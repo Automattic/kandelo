@@ -1,5 +1,6 @@
 script_path = "packages/registry/python-browser-bundle/build-python-browser-bundle.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "packages/registry/python-browser-bundle/sessions.json",
   "packages/registry/python-browser-bundle/build-python-browser-bundle.sh",
   "images/vfs/scripts/build-python-zip.sh",
@@ -7,4 +8,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "bab3cc2f7779bca1d35c1303f89b25082e0220d4"
-revision = 3
+revision = 5

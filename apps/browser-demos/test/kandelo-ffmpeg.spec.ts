@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "../playwright-test";
+import { expect, type Locator, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -171,6 +172,8 @@ function fixtureSha256(name: string): string {
 test("ffmpeg encodes and decodes bit-exactly in a browser machine", async ({ page }) => {
   test.setTimeout(600_000);
   await open(page, "shell");
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
   // The terminal shows rows, not bytes, so compare digests computed in the
   // machine: the framecrc text must equal the committed fixture exactly.
   const enc = await runTerminalCommand(page,
@@ -218,6 +221,7 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
 });
 
 test.describe("in the Omarchy desktop", () => {
+  test.skip(true, "Omarchy is explicitly retired; mixed graphical FFplay clients in the shared desktop remain a follow-up");
   // The desktop machine declares a 1920x1080 minimum display.
   test.use({ viewport: { width: 1920, height: 1200 } });
 

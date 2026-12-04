@@ -1,3 +1,8 @@
+import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
+import { ConnectedNamesFile } from "./networking/connected-names-file";
+import { assertInitialExecutionBackend } from './execution-backend';
+import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
+import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProcessGenerationLeaseDisposition } from "./process-generation-detach";
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
@@ -65,9 +70,8 @@ import { DeferredByteSpool } from "./vfs/deferred-byte-spool";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { OpfsOverlayStorageFile } from "./vfs/overlay-storage";
-import { writeAndVerifyRootfsImage } from "./vfs/staged-rootfs-image";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
-import { collectBootOverlayGenerations, compactOverlayGenerationForBoot, enableBestOverlayGeneration, LiveOverlayCompactor, NoValidOverlayGenerationError } from "./vfs/overlay-generation-selection";
+import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
 import { restoreBrowserKernelInitMounts } from "./browser-kernel-vfs-init";
@@ -87,8 +91,10 @@ import { ThreadExitCoordinator } from "./thread-exit-coordinator";
 import {
   classifiedSignalOrFallback,
   classifiedTrapExitStatus,
+  observeWasmIndirectCallTrap,
   signalExitStatus,
   SIGSEGV,
+  type WasmIndirectCallTrap,
 } from "./trap-signals";
 import {
   removeThreadWorkerRegistryEntry,
@@ -97,6 +103,7 @@ import {
 import { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import {
   createWorkerQuiescence,
+  createThreadWorkerReadiness,
   prepareProcessWorkerAbsence,
   sealProcessWorkerAbsence,
   processWorkerRetirementProven,
@@ -110,6 +117,8 @@ import { RootfsSnapshotGate } from "./rootfs-snapshot-gate";
 import {
   ForkReplayGateCoordinator,
   observeForkReplayWorker,
+  retireForkReplayWorker,
+  waitForForkReplayRetirement,
 } from "./fork-replay-gate";
 import { ForkExternrefProcessOwner } from "./fork-externref-process-owner";
 import type { ForkExternrefGeneration } from "./fork-reference-broker";
@@ -122,7 +131,7 @@ import type {
   CentralizedThreadInitMessage,
   WorkerToHostMessage,
 } from "./worker-protocol";
-import { ThreadPageAllocator } from "./thread-allocator";
+import { readThreadTlsRequirements, type ThreadPageAllocator } from "./thread-allocator";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, PAGES_PER_THREAD } from "./constants";
 import { KernelScratchError } from "./kernel-scratch";
 import {
@@ -157,7 +166,10 @@ import {
   ExactProcessGenerationDetachLedger,
   type ExactProcessGenerationDetachResult,
 } from "./process-generation-detach";
-import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
+import {
+  ProcessMemoryCreatorGate,
+  isProcessMemoryCreatorAdmissionClosed,
+} from "./process-memory-creator-gate";
 import { sampleProcessMemoryStats } from "./fork-mechanism-trace";
 import type {
   HostDiagnostic,
@@ -174,7 +186,6 @@ import { parseGlAuditMode } from "./webgl/native-audit";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -191,9 +202,10 @@ const O_WRONLY_CREAT_TRUNC =
   OPEN_FLAGS.O_WRONLY | OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_TRUNC;
 // State
 let kernelWorker: CentralizedKernelWorker;
+let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayIndex: PersistentOverlayStorage | null = null;
-let liveOverlayCompactor: LiveOverlayCompactor | null = null;
+let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
 let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
@@ -382,6 +394,7 @@ interface ThreadWorkerInfo {
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
   termination?: Promise<void>;
+  readiness: ReturnType<typeof createThreadWorkerReadiness>;
 }
 const threadWorkers = new Map<number, ThreadWorkerInfo[]>();
 const threadExits = new ThreadExitCoordinator();
@@ -522,6 +535,8 @@ async function terminateThreadWorkers(
     return true;
   }
   threadWorkers.delete(pid);
+  // Stop pending clone admissions without manufacturing a Worker/memory fence.
+  for (const thread of threads) thread.readiness.retire();
   await Promise.all(
     threads.map((thread) =>
       thread.workerAbsence.seal()
@@ -653,7 +668,7 @@ const activeBridgeRequests = new Set<number>();
 
 const ownedJobs = new OwnedJobs(pid => {
   // A committed child can still be awaiting its Worker; let launch settle first.
-  if (processes.has(pid)) kernelWorker.signalProcess(pid, 9);
+  if (processes.has(pid) || groupedSession?.has(pid)) kernelWorker.signalProcess(pid, 9);
 }, 256 * 1024, family => kernelWorker.reapOwnedJobExitedProcesses(family), error => {
   terminatePoisonedKernelWorker(error instanceof Error ? error : new Error(String(error)));
 });
@@ -730,6 +745,7 @@ function acknowledgeMainFramebufferRelease(requestId: number): void {
 }
 
 function terminatePoisonedKernelWorker(error: Error): void {
+  connectedNamesFile?.close(); connectedNamesFile = undefined;
   if (kernelFatalReported) return;
   kernelFatalReported = true;
   const detail = formatError(error);
@@ -882,6 +898,7 @@ async function createFreshProcessMemory(
   threadAllocator: ThreadPageAllocator;
 }> {
   const heapBase = extractHeapBase(programBytes);
+  const tlsRequirements = readThreadTlsRequirements(programBytes);
   const layout = computeProcessMemoryLayout({
     maxPages: processMaxPages,
     defaultThreadSlots,
@@ -897,12 +914,17 @@ async function createFreshProcessMemory(
       maximumPages: layout.maximumPages,
     });
   } catch (e) {
-    console.error(
-      "[kernel-worker] process memory allocation failed",
-      JSON.stringify(
-        processMemoryAllocationDiagnostics(pid, ptrWidth, layout, heapBase, context),
-      ),
-    );
+    // Only the closed owner's private cancellation is expected teardown.
+    // Constructor/transport failures, including copied error text, stay loud.
+    if (!isProcessMemoryCreatorAdmissionClosed(e)) {
+      console.error(
+        "[kernel-worker] process memory allocation failed",
+        JSON.stringify({
+          ...processMemoryAllocationDiagnostics(pid, ptrWidth, layout, heapBase, context),
+          error: formatError(e),
+        }),
+      );
+    }
     throw e;
   }
   try {
@@ -912,7 +934,7 @@ async function createFreshProcessMemory(
       memory,
       memoryLease,
       layout,
-      threadAllocator: threadAllocatorForLayout(layout, ptrWidth, pid),
+      threadAllocator: threadAllocatorForLayout(layout, ptrWidth, pid, tlsRequirements),
     };
   } catch (error) {
     // No browser Worker or kernel registration exists yet, so rollback is an
@@ -925,6 +947,7 @@ async function createFreshProcessMemory(
 // ── Init ──
 
 const remoteSegmentRuntime = new RemoteSegmentRuntime();
+let connectedNamesFile: ConnectedNamesFile | undefined;
 
 async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   observeProcessGenerations = msg.observeProcessGenerations === true;
@@ -932,7 +955,16 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   processMemoryCreators.assertOpen("kernel initialization");
   initReady = false;
   initFailure = null;
-  if (msg.opfsImage !== undefined) {
+  validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistenceName !== undefined);
+  const v3Identity = msg.experimentalKifsV3Identity;
+  if (v3Identity !== undefined) {
+    if (msg.opfsImage === undefined || msg.vfsImage.byteLength !== 0
+      || msg.opfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
+      || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined
+      || msg.requireExistingRootfsPersistence || msg.rootfsMountSpec !== undefined) {
+      throw new Error("KIFS v3 requires a standalone disposable OPFS file with default mounts");
+    }
+  } else if (msg.opfsImage !== undefined) {
     if (msg.vfsImage.byteLength !== 0) {
       throw new Error("rootfs image cannot have both OPFS and in-memory sources");
     }
@@ -1059,6 +1091,84 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   workerAdapter = new BrowserWorkerAdapter(msg.workerEntryUrl);
 
   // Create CentralizedKernelWorker
+  const prepareExecLaunch = async (request: PreparedExecLaunchRequest) => {
+        const creatorAdmission = processMemoryCreators.acquire(
+          "an exec process Worker",
+        );
+        try {
+          const { pid } = request;
+          const execGeneration = processes.get(pid);
+          const previousWorker = execGeneration?.worker;
+          const result = await (groupedSession?.has(pid) ? groupedSession.exec(request) : handleExec(request));
+          if (
+            typeof result === "number"
+            && result < 0
+            && execGeneration
+            && processes.get(pid) === execGeneration
+            && vforkLifetimes.isActiveBorrower(execGeneration)
+          ) {
+            vforkLifetimes.noteFailedExec(execGeneration, -result);
+          }
+          if (typeof result === "number") {
+            creatorAdmission.release();
+            return result;
+          }
+
+          let planState: "ready" | "settled" = "ready";
+          return {
+            onCommitFailure: async (commitResult?: number) => {
+              if (planState !== "ready") return;
+              planState = "settled";
+              try {
+                await result.onCommitFailure(commitResult);
+              } finally {
+                creatorAdmission.release();
+              }
+            },
+            startAfterCommit: async () => {
+              if (planState !== "ready") {
+                throw new Error("exec replacement plan already settled");
+              }
+              planState = "settled";
+              try {
+                const startResult = await result.startAfterCommit();
+                // Fire after handleExec updates the kernel Process.argv. If this is
+                // sent before registerProcess(..., { argv }), Kandelo's Procs tab
+                // refreshes against stale cmdline data and only corrects on remount.
+                // Fatal post-commit handoffs return 0 too, but install no new worker.
+                const installedWorker = processes.get(pid)?.worker;
+                if (
+                  startResult === 0
+                  && installedWorker
+                  && installedWorker !== previousWorker
+                ) {
+                  const executionState =
+                    await retryKernelEntryResultForGeneration(
+                      () =>
+                        processes.get(pid)?.worker === installedWorker
+                        && !kernelWorker.isExecHandoffActive(pid),
+                      () => kernelWorker.isProcessExecutionActive(pid),
+                    );
+                  if (
+                    executionState.status === "current"
+                    && executionState.value
+                  ) {
+                    post({ type: "proc_event", kind: "exec", pid });
+                  }
+                }
+                if (startResult === 0 && groupedSession?.has(pid)) post({ type: "proc_event", kind: "exec", pid });
+                return startResult;
+              } finally {
+                creatorAdmission.release();
+              }
+            },
+          } satisfies PreparedExecLaunchPlan;
+        } catch (error) {
+          creatorAdmission.release();
+          throw error;
+        }
+  };
+
   kernelWorker = new CentralizedKernelWorker(
     {
       maxWorkers: msg.config.maxWorkers,
@@ -1122,82 +1232,14 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
               () => launch(),
             ));
       },
-      onExec: async (request) => {
-        const creatorAdmission = processMemoryCreators.acquire(
-          "an exec process Worker",
-        );
-        try {
-          const { pid } = request;
-          const execGeneration = processes.get(pid);
-          const previousWorker = execGeneration?.worker;
-          const result = await handleExec(request);
-          if (
-            typeof result === "number"
-            && result < 0
-            && execGeneration
-            && processes.get(pid) === execGeneration
-            && vforkLifetimes.isActiveBorrower(execGeneration)
-          ) {
-            vforkLifetimes.noteFailedExec(execGeneration, -result);
-          }
-          if (typeof result === "number") {
-            creatorAdmission.release();
-            return result;
-          }
-
-          let planState: "ready" | "settled" = "ready";
-          return {
-            onCommitFailure: (commitResult?: number) => {
-              if (planState !== "ready") return;
-              planState = "settled";
-              try {
-                result.onCommitFailure(commitResult);
-              } finally {
-                creatorAdmission.release();
-              }
-            },
-            startAfterCommit: async () => {
-              if (planState !== "ready") {
-                throw new Error("exec replacement plan already settled");
-              }
-              planState = "settled";
-              try {
-                const startResult = await result.startAfterCommit();
-                // Fire after handleExec updates the kernel Process.argv. If this is
-                // sent before registerProcess(..., { argv }), Kandelo's Procs tab
-                // refreshes against stale cmdline data and only corrects on remount.
-                // Fatal post-commit handoffs return 0 too, but install no new worker.
-                const installedWorker = processes.get(pid)?.worker;
-                if (
-                  startResult === 0
-                  && installedWorker
-                  && installedWorker !== previousWorker
-                ) {
-                  const executionState =
-                    await retryKernelEntryResultForGeneration(
-                      () =>
-                        processes.get(pid)?.worker === installedWorker
-                        && !kernelWorker.isExecHandoffActive(pid),
-                      () => kernelWorker.isProcessExecutionActive(pid),
-                    );
-                  if (
-                    executionState.status === "current"
-                    && executionState.value
-                  ) {
-                    post({ type: "proc_event", kind: "exec", pid });
-                  }
-                }
-                return startResult;
-              } finally {
-                creatorAdmission.release();
-              }
-            },
-          } satisfies PreparedExecLaunchPlan;
-        } catch (error) {
-          creatorAdmission.release();
-          throw error;
-        }
-      },
+      onExec: prepareExecLaunch,
+      onGroupedExec: prepareExecLaunch,
+      onGroupedFork: request => processMemoryCreators.run('a grouped fork Worker', () => {
+        ownedJobs.inherit(request.parentPid, request.childPid);
+        post({ type: 'proc_event', kind: 'spawn', pid: request.childPid, ppid: request.parentPid });
+        return groupedSession!.fork(request);
+      }),
+      onGroupedClone: request => processMemoryCreators.run('a grouped pthread Worker', () => groupedSession!.clone(request)),
       onSpawn: (parentPid, childPid, program, envp) => {
         ownedJobs.inherit(parentPid, childPid);
         return processMemoryCreators.run(
@@ -1216,7 +1258,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, _tid, channelOffset) => handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: (pid, exitStatus) => handleExit(pid, exitStatus),
     },
   );
@@ -1240,17 +1282,25 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them. Mirrors the Node entry.
-  let finalizeRootfsTransport: (() => void) | undefined;
-  if (rootImage.has()) {
-    if (msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
+  let finalizeRootfsTransport: ((standalone?: boolean) => void) | undefined;
+  if (v3Identity !== undefined) {
+    const file = await openOpfsFileReference(msg.opfsImage!);
+    const storage = await OpfsOverlayStorageFile.openHandle(file, storageCloseLedger);
+    persistentOverlay = storage;
+    kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
+  }
+  if (v3Identity !== undefined || rootImage.has()) {
+    if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
       deferredByteSpool = await DeferredByteSpool.open(() => openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName), kernelWorker.rootfsTransportMetadataBudget());
     }
     finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
-      imageRead: opfsImageReader === null
-        ? imageReadFromContainer(msg.vfsImage)
-        : (at, destination) => opfsImageReader!.readAt(at, destination),
-      imageLength: opfsImageReader?.length ?? msg.vfsImage.byteLength,
-      persistentImageBinding: msg.rootfsPersistentImageBinding,
+      ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
+        imageRead: opfsImageReader === null
+          ? imageReadFromContainer(msg.vfsImage)
+          : (at, destination) => opfsImageReader!.readAt(at, destination),
+        imageLength: opfsImageReader?.length ?? msg.vfsImage.byteLength,
+        persistentImageBinding: msg.rootfsPersistentImageBinding,
+      }),
       onLazyProgress: (event) => post({ type: "lazy_download", event }),
       foreignPrefixes: rootfsForeignPrefixes,
       nosuid: rootImage.nosuid(),
@@ -1278,8 +1328,18 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.config.exchangeByteLimit !== undefined) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
-  await kernelWorker.init(msg.kernelWasmBytes);
-  finalizeRootfsTransport?.();
+  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
+  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+  // Group participants retire independently while peers keep allocating. On
+  // JSC provision the admitted extent before any instance binds, so later
+  // allocation never grows shared storage during another VM's teardown.
+  // The ceiling stays unchanged; allocated payload pages remain budgeted.
+  groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
+    kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, false,
+    (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
+    (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }),
+    isJavaScriptCoreUserAgent(navigator.userAgent) ? msg.config.experimentalMemoryGroup.maximumPages : 1);
+  if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
   // after `init` because the kernel owns `/`, and before any guest process is
@@ -1291,7 +1351,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // session is terminated by the MITM, so a guest that does not trust the CA
   // would otherwise fail later with a confusing certificate error.
   const installBrowserCa = () => {
-    if (!rootImage.has()) return;
+    if (!rootImage.has() || v3Identity !== undefined) return;
     try {
       kernelWorker.rootfsMkdirParents(BROWSER_MITM_CA_BUNDLE_PATH, 0o755);
       if (msg.experimentalResizablePersistenceName !== undefined) {
@@ -1415,48 +1475,47 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       ),
       remove: (slot, file) => OpfsOverlayStorageFile.removeFile(persistenceName, slot, file),
     } satisfies import("./vfs/overlay-generation-selection").OverlayGenerationFiles;
-    const selected = await enableBestOverlayGeneration(
-      files,
-      (storage, index, checkpointEnd) => {
-        if (resizable) kernelWorker.enableResizableRootfsPersistence(storage, index, checkpointEnd);
-        else kernelWorker.enableFixedRootfsPersistence(storage, index, checkpointEnd);
-      },
-      msg.requireExistingRootfsPersistence,
-      (source, target, index) => kernelWorker.convertUnindexedRootfsPersistence(source, target, index, resizable),
-      (error) => {
-        post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `conversion cleanup failed: ${formatError(error)}` });
-      },
+    const boot = await kernelWorker.bootComputerPersistence(
+      files, resizable, msg.requireExistingRootfsPersistence,
+      (message, source) => post({
+        type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
+      }),
+      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled,
     );
-    const handoff = {
-      memoryPressure: () => kernelWorker.rootfsJournalStateMemory().pressure,
-      prepare: (storage: PersistentOverlayStorage) => kernelWorker.prepareRootfsPersistenceCompaction(storage),
-      checkpoint: (index: PersistentOverlayStorage) => kernelWorker.checkpointPreparedRootfsPersistence(index),
-      activate: () => kernelWorker.activateRootfsPersistenceCompaction(),
-      cancel: () => kernelWorker.cancelRootfsPersistenceCompaction(),
-      fail: (error: UnconfirmedOverlayActivationError) => kernelWorker.failPersistenceWriter(error),
-    };
-    const recovered = await collectBootOverlayGenerations(selected, files, (error) => {
-      post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `generation retirement failed: ${formatError(error)}` });
-    });
-    const active = await compactOverlayGenerationForBoot(recovered, files, handoff, (error) => {
-      post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `boot compaction deferred (ENOSPC): ${formatError(error)}` });
-    });
-    persistentOverlay = active.journal;
-    persistentOverlayIndex = active.index ?? null;
-    processMemoryCreators.assertOpen("persistent compactor initialization");
-    liveOverlayCompactor = new LiveOverlayCompactor(active, files, handoff, (next) => {
-      persistentOverlay = next.journal;
-      persistentOverlayIndex = next.index ?? null;
-    }, (error) => {
-      if (error instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(error);
-      post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `live compaction failed: ${formatError(error)}` });
-    });
+    if ("volume" in boot) {
+      persistentOverlay = boot.volume;
+      persistentOverlayIndex = boot.redo ?? null;
+      finalizeRootfsTransport?.(true);
+      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
+        persistentOverlay = volume;
+        persistentOverlayIndex = redo ?? null;
+      }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
+        message: `KIFS compaction failed: ${error}` }));
+    } else {
+      const { active, handoff } = boot;
+      persistentOverlay = active.journal;
+      persistentOverlayIndex = active.index ?? null;
+      processMemoryCreators.assertOpen("persistent compactor initialization");
+      liveOverlayCompactor = new LiveOverlayCompactor(active, files, handoff, (next) => {
+        persistentOverlay = next.journal;
+        persistentOverlayIndex = next.index ?? null;
+      }, (error) => {
+        if (error instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(error);
+        post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: `live compaction failed: ${formatError(error)}` });
+      });
+    }
   }
 
   if (msg.experimentalResizablePersistenceName !== undefined) installBrowserCa();
 
+  connectedNamesFile = new ConnectedNamesFile(kernelWorker, io.network, (error) => {
+    post({ type: "host_diagnostic", pid: 0, source: "Connected names", message: `Connected-name publication failed: ${String(error)}` });
+  });
+  await connectedNamesFile.start();
+
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
+  kernelWorker.startRootfsWriteback();
   liveOverlayCompactor?.start();
   if (liveOverlayCompactor !== null) {
     const compactor = liveOverlayCompactor;
@@ -1474,7 +1533,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   pcmConnection.onmessage = event => {
     if (event.data?.type === "attach") pcmConnection?.postMessage(pcmMirror?.transport);
   };
-  post({ type: "ready", pcmPort: connection.port2 }, [connection.port2]);
+  post({
+    type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
+    rootfsJournalEnabled: kernelWorker.getRootfsJournalEnabled(),
+  }, [connection.port2]);
 }
 
 // ── Spawn ──
@@ -1526,6 +1588,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       }
       const module = await compileTopLevelProgram(msg.requestId, msg.programBytes);
       if (!module) return;
+      assertInitialExecutionBackend(msg.executionBackend, WebAssembly.Module.customSections(module, INITIAL_GROUP_SECTION).length > 0, groupedSession !== undefined);
       suppliedProgram = { bytes: msg.programBytes, module };
     }
 
@@ -1546,6 +1609,18 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
     ): Promise<number> => {
       const path = msg.programPath ?? msg.argv[0];
       const pages = msg.maxPages ?? maxPages;
+      if (groupedSession?.accepts(programModule)) {
+        const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
+        if (msg.pty) {
+          const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid)); ptyByPid.set(pid, ptyIdx);
+          if (msg.ptyCols != null && msg.ptyRows != null) kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
+        } else {
+          await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
+          if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
+        }
+        await groupedSession.launch(pid, programBytes, programModule, argv, launchEnv, pages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
+        respond(msg.requestId, pid); return 0;
+      }
       const ptrWidth = detectPtrWidth(programBytes);
       const {
         memory,
@@ -1566,6 +1641,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       // host turn instead of turning contention into a launch failure.
       await retryKernelEntryResult(() =>
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
+          directProgramModule: committedSecureExec === undefined ? programModule : undefined,
           ptrWidth,
           argv,
           env: launchEnv,
@@ -1631,8 +1707,10 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       createdForkHostImports = forkHostImports;
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
         programModule,
         memory,
         channelOffset,
@@ -1686,7 +1764,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         onCommitFailure: () => {},
         startAfterCommit: () => startProgram(request.targetBytes, request.targetModule, request.argv,
           kernelWorker.takeCommittedExecSecureExec(pid)),
-      }));
+      }), await groupedSession?.initialPathGroup(), msg.executionBackend);
       if (result < 0) throw new PreparedExecTargetError("initial program commit failed", -result);
     } else {
       await startProgram(suppliedProgram!.bytes, suppliedProgram!.module, msg.argv);
@@ -1775,7 +1853,7 @@ function installProcessWorkerListeners(
   const finalize = (
     status: number,
     crashSignum?: number,
-    failure?: Pick<HostDiagnostic, "source" | "message">,
+    failure?: Pick<HostDiagnostic, "source" | "message"> & { trap?: WasmIndirectCallTrap },
   ) => {
     if (exited) return;
     if (intentionallyTerminated.has(worker as object)) return;
@@ -1799,6 +1877,7 @@ function installProcessWorkerListeners(
         failure === undefined
           ? (signalFromExitStatus(status) === null ? "exit" : "signal")
           : "trap",
+        failure?.trap,
       );
     }
   };
@@ -1826,6 +1905,7 @@ function installProcessWorkerListeners(
       {
         source: "worker.onerror",
         message: `[kernel-worker] worker error pid=${pid}: ${err.message}`,
+        trap: observeWasmIndirectCallTrap(err),
       },
     );
   });
@@ -1888,6 +1968,7 @@ function installProcessWorkerListeners(
         {
           source: "worker-main error message",
           message: `[process-worker] ${m.message ?? "unknown error"}`,
+          trap: m.wasmIndirectCallTrap,
         },
       );
     } else if (m.type === "exit" && m.pid === pid) {
@@ -2102,6 +2183,7 @@ async function handleVfork(
         maxAddr: childLayout.maxAddr,
         mmapBase: childLayout.mmapBase,
         borrowedAddressSpace: true,
+        inheritedThreadSlot: continuation.slot,
       }));
     registered = true;
     // Inheritance refuses to start while another kernel entry holds the gate
@@ -2155,6 +2237,7 @@ async function handleVfork(
       type: "centralized_init",
       pid: childPid,
       programBytes: parentInfo.programBytes,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
       programModule: parentInfo.programModule,
       memory: parentMemory,
       channelOffset: childChannelOffset,
@@ -2170,7 +2253,7 @@ async function handleVfork(
       forkPrivatePrefixAddr:
         childChannelOffset - FORK_SAVE_BUFFER_SIZE,
       forkPrivatePrefixBytes: borrowedReplay.prefixBytes,
-      forkScratchAddr: workspaceAllocation.tlsOffset,
+      forkScratchAddr: workspaceAllocation.controlOffset,
       forkScratchBytes: borrowedReplay.scratchBytes,
       forkReplayGate: forkReplay.gate,
       forkChildThreadFnPtr: forkReplayContext?.fnPtr,
@@ -2208,7 +2291,9 @@ async function handleVfork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadAllocator: threadAllocatorForLayout(childLayout, ptrWidth, childPid),
+      threadAllocator: threadAllocatorForLayout(
+        childLayout, ptrWidth, childPid, parentInfo.threadAllocator.tlsRequirements,
+      ),
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
       vforkWorkspace: workspaceOwnership,
@@ -2499,6 +2584,7 @@ async function handleOrdinaryFork(
         ptrWidth,
         maxAddr: childLayout.maxAddr,
         mmapBase: childLayout.mmapBase,
+        inheritedThreadSlot: continuation.slot,
       }));
     registered = true;
     // Inheritance refuses to start while another kernel entry holds the gate
@@ -2553,6 +2639,7 @@ async function handleOrdinaryFork(
       type: "centralized_init",
       pid: childPid,
       programBytes: parentInfo.programBytes,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
       programModule: parentInfo.programModule,
       memory: childMemory,
       channelOffset: childChannelOffset,
@@ -2595,7 +2682,9 @@ async function handleOrdinaryFork(
       ptrWidth,
       secureExec: childInitData.secureExec,
       layout: childLayout,
-      threadAllocator: threadAllocatorForLayout(childLayout, ptrWidth, childPid),
+      threadAllocator: threadAllocatorForLayout(
+        childLayout, ptrWidth, childPid, parentInfo.threadAllocator.tlsRequirements,
+      ),
       forkReplayContext,
       externrefGeneration: externrefGrant.generation,
     };
@@ -2606,6 +2695,7 @@ async function handleOrdinaryFork(
       launchedWorker,
       childPid,
       () => processes.get(childPid)?.worker === launchedWorker,
+      true,
     );
     installProcessWorkerListeners(worker, childPid);
     const startDisposition = await retryKernelEntryResult(() =>
@@ -2650,21 +2740,42 @@ async function handleOrdinaryFork(
       return [];
     }
     await forkReplay.waitUntilReady();
+    forkReplay.throwIfCancelled();
     if (processes.get(childPid)?.worker !== launchedWorker) {
       throw new Error(
         `Fork child ${childPid} changed generation before replay commit`,
       );
     }
-    if (!await retryKernelEntryResult(
+    const mayLaunch = await retryKernelEntryResult(
       () => kernelWorker.shouldLaunchPendingChild(childPid),
-    )) {
-      throw new Error(`Fork child ${childPid} exited before replay commit`);
+    );
+    forkReplay.throwIfCancelled();
+    if (!mayLaunch) {
+      // Rust may deliver a fatal signal after reconstruction but before commit.
+      // Exit retains the waitable child and owns exact-generation retirement.
+      childForkHostImports?.close();
+      const signal = await retryKernelEntryResult(
+        () => kernelWorker.finalizePendingChildTermination(childPid),
+      );
+      forkReplay.throwIfCancelled();
+      if (signal < 0) {
+        throw new Error(`Cannot confirm exited fork child ${childPid} before replay commit`);
+      }
+      lifecycleTeardownStarted = true;
+      await awaitFinalizedProcessTeardown(
+        childPid,
+        signal > 0 ? signalExitStatus(signal) : 0,
+        launchedWorker,
+        signal > 0 ? signal : undefined,
+      );
+      return [];
     }
     // WHY: keep the child blocked inside its inherited fork import until the
     // exact fresh Worker generation proves reconstruction completed. onFork
     // resolves only after the shared gate is committed.
     forkReplay.commit();
   } catch (error) {
+    if (await waitForForkReplayRetirement(forkReplay, error)) return [];
     if (lifecycleTeardownStarted) throw error;
     const mainNeverCreated = childGeneration
       ? sealProcessWorkerAbsence(childGeneration)
@@ -2928,8 +3039,10 @@ async function handleExec(
 
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
         pid,
         programBytes: bytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(bytes),
         programModule,
         memory: newMemory,
         channelOffset: newChannelOffset,
@@ -3221,6 +3334,10 @@ async function handlePosixSpawn(
   post({ type: "proc_event", kind: "spawn", pid: childPid, ppid: parentPid });
 
   const { programBytes, programModule, argv } = program;
+  if (groupedSession?.accepts(programModule)) {
+    await groupedSession.launch(childPid, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
+    return 0;
+  }
   const ptrWidth = detectPtrWidth(programBytes);
   let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
@@ -3301,6 +3418,7 @@ async function handlePosixSpawn(
       type: "centralized_init",
       pid: childPid,
       programBytes,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
       programModule,
       memory: newMemory,
       channelOffset: newChannelOffset,
@@ -3486,7 +3604,7 @@ async function handleClone(
   try {
     const attachmentState = await retryKernelEntryResultForGeneration(
       belongsToCompiledProcessImage,
-      () => kernelWorker.attachThreadChannel(attachment, alloc.channelOffset),
+      () => kernelWorker.attachThreadChannel(attachment, alloc.channelOffset, alloc.slotByteLength),
     );
     if (attachmentState.status === "stale") {
       throw new Error(`Process ${pid} changed generation during clone attachment`);
@@ -3520,6 +3638,7 @@ async function handleClone(
     pid,
     tid,
     programBytes: processInfo.programBytes,
+    programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
     programModule: threadModule,
     memory,
     processChannelOffset: processInfo.channelOffset,
@@ -3532,8 +3651,7 @@ async function handleClone(
     stackPtr,
     tlsPtr,
     ctidPtr,
-    tlsOffset: alloc.tlsOffset,
-    tlsAllocAddr: alloc.tlsAllocAddr,
+    tls: alloc.tls,
     ptrWidth: processInfo.ptrWidth,
     kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
     kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
@@ -3544,7 +3662,9 @@ async function handleClone(
   );
   bindForkHostImports(threadWorker, forkHostImports);
   if (!threadWorkers.has(pid)) threadWorkers.set(pid, []);
+  const readiness = createThreadWorkerReadiness();
   threadEntry = {
+    readiness,
     worker: threadWorker,
     channelOffset: alloc.channelOffset,
     tid,
@@ -3591,6 +3711,7 @@ async function handleClone(
     removeThreadWorkerRegistryEntry(threadWorkers, pid, threadEntry);
   };
   const terminateThreadEntry = (): Promise<void> => {
+    readiness.retire();
     if (!threadEntry.termination) {
       // Seal before any await: a delayed SIGCONT must never start this slot
       // after absence allowed its channel and allocator page to be reused.
@@ -3607,7 +3728,7 @@ async function handleClone(
   const isCurrentThreadGeneration = () =>
     !intentionallyTerminated.has(threadWorker as object)
     && belongsToCurrentProcessImage();
-  const failThread = (reason: string, awaitQuiescence = false) => {
+  const failThread = (reason: string, awaitQuiescence = false, trap?: WasmIndirectCallTrap) => {
     if (!isCurrentThreadGeneration()) {
       void terminateThreadEntry();
       return;
@@ -3624,13 +3745,15 @@ async function handleClone(
     kernelWorker.finalizeThreadExit(pid, tid, alloc.channelOffset);
     if (!awaitQuiescence) void terminateThreadEntry();
     if (disposition.kind === "guest-fatal-trap") {
-      handleExit(pid, disposition.exitStatus, disposition.signum);
+      handleExit(pid, disposition.exitStatus, disposition.signum, undefined, "signal", trap);
     }
   };
 
   threadWorker.on("message", (msg: unknown) => {
     const m = msg as WorkerToHostMessage;
-    if (m.type === "exec_retired" && m.tid === tid) {
+    if (m.type === "thread_ready" && m.pid === pid && m.tid === tid) {
+      readiness.ready();
+    } else if (m.type === "exec_retired" && m.tid === tid) {
       threadEntry.execRetirement.settle();
     } else if (m.type === "thread_exit") {
       if (!isCurrentThreadGeneration()) {
@@ -3653,12 +3776,13 @@ async function handleClone(
       } else {
         void terminateThreadEntry();
       }
-    } else if ((m as { type?: string }).type === "error") {
+    } else if (m.type === "error") {
       // worker-main posted {type:"error"} — instantiation failure, top-level
       // throw, etc. Without this the parent's pthread_join blocks forever.
       failThread(
-        (m as { message?: string }).message ?? "thread error",
+        m.message ?? "thread error",
         true,
+        m.wasmIndirectCallTrap,
       );
     } else if (m.type === "vm_interrupt_timer") {
       if (!isCurrentThreadGeneration() || m.pid !== pid) return;
@@ -3668,7 +3792,7 @@ async function handleClone(
     }
   });
   threadWorker.on("error", (err: Error) => {
-    failThread(`worker error: ${err.message ?? err}`);
+    failThread(`worker error: ${err.message ?? err}`, false, observeWasmIndirectCallTrap(err));
   });
 
   let startDisposition: ReturnType<
@@ -3701,6 +3825,10 @@ async function handleClone(
     void terminateThreadEntry();
     throw new Error(`Process ${pid} changed generation before thread Worker launch`);
   }
+  // Construction alone does not mean this asynchronous Worker can run yet.
+  // Its exact readiness or retirement settles the existing clone transaction;
+  // no timeout becomes success and no terminal fence is fabricated.
+  await readiness.promise;
 
 }
 
@@ -3711,13 +3839,16 @@ function handleExit(
   expectedWorker = processes.get(pid)?.worker,
   vforkReason: VforkExactCompletionReason =
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
+  trap?: WasmIndirectCallTrap,
 ): void {
+  if (groupedSession?.exit(pid, exitStatus)) return;
   void finishProcessExit(
     pid,
     exitStatus,
     crashSignum,
     expectedWorker,
     vforkReason,
+    trap,
   );
 }
 
@@ -3728,6 +3859,7 @@ async function finishProcessExit(
   expectedWorker = processes.get(pid)?.worker,
   vforkReason: VforkExactCompletionReason =
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
+  trap?: WasmIndirectCallTrap,
 ): Promise<void> {
   if (!expectedWorker) return;
   const info = processes.get(pid);
@@ -3755,7 +3887,7 @@ async function finishProcessExit(
     // `hostReaped`: when the kernel already processed a clean
     // SYS_EXIT_GROUP for this pid, this is a no-op. Mirrors
     // `finalizeProcessWorker` in host/src/node-kernel-worker-entry.ts.
-    try { kernelWorker.notifyHostProcessCrashed(pid, crashSignum); } catch { /* best-effort */ }
+    try { kernelWorker.notifyHostProcessCrashed(pid, crashSignum, trap); } catch { /* best-effort */ }
 
     // Keep the pid registered until the process worker is gone. musl's
     // _Exit() loops on SYS_exit after SYS_exit_group returns; while worker
@@ -3829,7 +3961,7 @@ async function finishProcessExit(
 
     if (!detachResult.mayReapPid) return;
     try {
-      kernelWorker.reapHostOwnedExitedProcess(pid);
+      await retryKernelEntryResult(() => kernelWorker.reapHostOwnedExitedProcess(pid));
     } catch (error) {
       reportHostDiagnostic({
         pid,
@@ -3844,6 +3976,12 @@ async function finishProcessExit(
     ownedJobs.detached(pid);
   })();
   processTeardowns.set(expectedWorker, teardown);
+  if (retireForkReplayWorker(expectedWorker, teardown)) {
+    // Replay cancellation can wake guest glue before the queued Rust
+    // retirement wake sets its marker. Exit already owns this exact child;
+    // keep its fence listeners active without diagnosing a second crash.
+    intentionallyTerminated.add(expectedWorker);
+  }
 
   post({
     type: "exit",
@@ -4071,7 +4209,7 @@ async function handleClipboardOffer(
 async function handleExportRootfsImage(
   msg: Extract<MainToKernelMessage, { type: "export_rootfs_image" }>,
 ) {
-  if (!rootImage.has()) {
+  if (!kernelWorker?.hasRootfs()) {
     respondError(msg.requestId, "VFS is not initialized");
     return;
   }
@@ -4090,9 +4228,7 @@ async function handleExportRootfsImage(
           "rootfs export requires a quiescent kernel with no live or tearing-down processes",
         );
       }
-      // The kernel exports the image it owns: the base tree with every guest
-      // change reconciled into it (`kernel_rootfs_export_container_read`).
-      return kernelWorker.rootfsExportContainerRead();
+      return kernelWorker.exportRootfsImageBytes(() => openOpfsDeferredByteStorage());
     });
     respondTransferredBytes(msg.requestId, image);
   } catch (error) {
@@ -4103,7 +4239,7 @@ async function handleExportRootfsImage(
 async function handleExportRootfsImageToFile(
   msg: Extract<MainToKernelMessage, { type: "export_rootfs_image_to_file" }>,
 ) {
-  if (!rootImage.has()) {
+  if (!kernelWorker?.hasRootfs()) {
     respondError(msg.requestId, "VFS is not initialized");
     return;
   }
@@ -4111,62 +4247,68 @@ async function handleExportRootfsImageToFile(
     respondError(msg.requestId, "rootfs export requires an initialized kernel");
     return;
   }
+  const save = () => storageCloseLedger.run(async () => {
+    const handle = await (await openOpfsFileReference(msg.file)).createSyncAccessHandle();
+    const close = storageCloseLedger.retain(() => { handle.close(); });
+    let completed = false;
+    let started = false;
+    try {
+      if (handle.getSize() !== 0) {
+        throw new Error("rootfs export requires an empty OPFS staging file");
+      }
+      started = true;
+      const storage: StagedRootfsImageStorage = {
+        writeAllAt(offset, bytes) {
+          let written = 0;
+          while (written < bytes.byteLength) {
+            const count = handle.write(bytes.subarray(written), { at: offset + written });
+            if (count <= 0 || count > bytes.byteLength - written) {
+              throw new Error("rootfs export OPFS write made no progress");
+            }
+            written += count;
+          }
+        },
+        readExactAt(offset, bytes) {
+          let read = 0;
+          while (read < bytes.byteLength) {
+            const count = handle.read(bytes.subarray(read), { at: offset + read });
+            if (count <= 0 || count > bytes.byteLength - read) {
+              throw new Error("rootfs export OPFS read made no progress");
+            }
+            read += count;
+          }
+        },
+        setSize: (length) => handle.truncate(length),
+        flush: () => handle.flush(),
+        getSize: () => handle.getSize(),
+      };
+      const progress = msg.reportProgress
+        ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
+        : undefined;
+      const integrity = msg.portable
+        ? await verifyStagedRootfsImageAsync(storage,
+            await rootfsSnapshotGate.runSnapshot(() =>
+              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))),
+            progress)
+        : kernelWorker.writeRootfsImageTo(storage, progress);
+      completed = true;
+      return integrity;
+    } finally {
+      if (started && !completed) {
+        try {
+          handle.truncate(0);
+          handle.flush();
+        } catch {}
+      }
+      close();
+    }
+  });
   try {
-    const integrity = await rootfsSnapshotGate.runSnapshot(async () => {
+    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0 || workerTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
-      const handle = await (await openOpfsFileReference(msg.file)).createSyncAccessHandle();
-      const close = storageCloseLedger.retain(() => { handle.close(); });
-      let completed = false;
-      let started = false;
-      try {
-        if (handle.getSize() !== 0) {
-          throw new Error("rootfs export requires an empty OPFS staging file");
-        }
-        started = true;
-        const integrity = writeAndVerifyRootfsImage(
-          (visit) => kernelWorker.rootfsExportContainerVisitBorrowed(visit),
-          {
-            writeAllAt(offset, bytes) {
-              let written = 0;
-              while (written < bytes.byteLength) {
-                const count = handle.write(bytes.subarray(written), { at: offset + written });
-                if (count <= 0 || count > bytes.byteLength - written) {
-                  throw new Error("rootfs export OPFS write made no progress");
-                }
-                written += count;
-              }
-            },
-            readExactAt(offset, bytes) {
-              let read = 0;
-              while (read < bytes.byteLength) {
-                const count = handle.read(bytes.subarray(read), { at: offset + read });
-                if (count <= 0 || count > bytes.byteLength - read) {
-                  throw new Error("rootfs export OPFS read made no progress");
-                }
-                read += count;
-              }
-            },
-            setSize: (length) => handle.truncate(length),
-            flush: () => handle.flush(),
-            getSize: () => handle.getSize(),
-          },
-          msg.reportProgress
-            ? (progress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
-            : undefined,
-        );
-        completed = true;
-        return integrity;
-      } finally {
-        if (started && !completed) {
-          try {
-            handle.truncate(0);
-            handle.flush();
-          } catch {}
-        }
-        close();
-      }
+      return save();
     });
     respond(msg.requestId, integrity);
   } catch (error) {
@@ -4176,6 +4318,10 @@ async function handleExportRootfsImageToFile(
 
 async function handleTerminateProcess(msg: Extract<MainToKernelMessage, { type: "terminate_process" }>) {
   const pid = msg.pid;
+  if (groupedSession?.has(pid)) {
+    await retryKernelEntryResult(() => kernelWorker.signalProcess(pid, 9));
+    respond(msg.requestId, true); return;
+  }
   const info = processes.get(pid);
   if (info) vmInterruptTimers.clear(pid, info);
 
@@ -4416,6 +4562,15 @@ function handlePickListenerTarget(
 }
 
 async function performDestroy() {
+  kernelWorker?.stopRootfsWriteback();
+  // Stop admitting frames immediately, but drain process owners in parallel.
+  // Observe rejection now and report it only after all other cleanup runs.
+  // An early image failure can leave storage open before the kernel exists.
+  const bitmapRetirement = kernelWorker?.closeKmsBitmapRelays().then(
+    () => null, error => ({ error }),
+  ) ?? Promise.resolve(null);
+  await groupedSession?.destroy();
+  groupedSession = undefined;
   await liveOverlayCompactor?.stop();
   liveOverlayCompactor = null;
   await storageCloseLedger.beginRetirement();
@@ -4436,7 +4591,9 @@ async function performDestroy() {
     post({ type: "destroy_progress", event }),
   );
   let retiringPids = new Set<number>();
-  try { retiringPids = await kernelWorker.beginKernelTeardown(); } catch (e) {
+  try {
+    if (kernelWorker !== undefined) retiringPids = await kernelWorker.beginKernelTeardown();
+  } catch (e) {
     console.error(`[kernel-worker] beginKernelTeardown failed: ${e}`);
   }
   destroyProgress.startDraining(retiringPids.size);
@@ -4561,7 +4718,7 @@ async function performDestroy() {
   try {
     closeKernelRealmStorage([
       () => framebufferMirrors.clear(),
-      () => remoteSegmentRuntime.close(),
+      () => { connectedNamesFile?.close(); connectedNamesFile = undefined; remoteSegmentRuntime.close(); },
       () => { pcmMirror?.close(); pcmMirror = null; },
       () => { pcmAudioActivity?.stop(); pcmAudioActivity = null; },
       () => { pcmConnection?.close(); pcmConnection = null; },
@@ -4582,6 +4739,11 @@ async function performDestroy() {
   } catch (error) {
     storageCleanupFailure = { error: storageCleanupFailure === null ? error
       : new AggregateError([storageCleanupFailure.error, error], "kernel storage cleanup failed") };
+  }
+  const bitmapFailure = await bitmapRetirement;
+  if (bitmapFailure !== null) {
+    storageCleanupFailure = { error: storageCleanupFailure === null ? bitmapFailure.error
+      : new AggregateError([storageCleanupFailure.error, bitmapFailure.error], "kernel device/storage cleanup failed") };
   }
   if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
   initReady = false;
@@ -4612,12 +4774,22 @@ async function handleDestroy(
 ) {
   try {
     initReady = false;
+    connectedNamesFile?.close(); connectedNamesFile = undefined;
     // WHY: browser message and syscall callbacks overlap whenever an async
     // handler yields. The shared gate closes admission synchronously, drains
     // every creator already in flight, and runs this terminal sweep only once.
     // Browser main still terminates this whole worker realm on timeout.
-    const destroy = processMemoryCreators.closeAndRunAfterDrain(performDestroy);
-    processMemoryFactory?.dispose();
+    const groupedShutdown = groupedSession?.requestShutdown();
+    void groupedShutdown?.catch(() => {});
+    const destroy = processMemoryCreators.closeAndRunAfterDrain(async () => {
+      await groupedShutdown;
+      return performDestroy();
+    });
+    // Carry the gate's terminal refusal through pending allocation rollback;
+    // genuine construction or worker-retirement failures keep their diagnostics.
+    processMemoryFactory?.dispose(
+      processMemoryCreators.closedAdmissionCancellation("process memory construction"),
+    );
     deferredByteSpool?.cancelTransfers();
     const result = await destroy;
     respond(msg.requestId, result);
@@ -4641,7 +4813,8 @@ function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" 
 }
 
 function handleMouseInject(msg: Extract<MainToKernelMessage, { type: "mouse_inject" }>) {
-  kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
+  if ("packets" in msg) kernelWorker.injectMouseEventBatch(msg.packets);
+  else kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
 }
 
 /**
@@ -4828,13 +5001,14 @@ const sw = globalThis as unknown as {
 
 sw.onmessage = (e: MessageEvent) => {
   const msg = e.data as MainToKernelMessage;
-  if (handleRemoteNetworkMessage(remoteSegmentRuntime, msg, initReady, respond, respondError)) return;
+  if (handleRemoteNetworkMessage(remoteSegmentRuntime, msg, initReady, respond, respondError, () => connectedNamesFile!.ready())) return;
   switch (msg.type) {
     case "init":
       void processMemoryCreators.run("kernel initialization", () =>
         storageCloseLedger.run(() => handleInit(msg))).catch((err) => {
         if (err instanceof UnconfirmedOverlayActivationError) kernelWorker.failPersistenceWriter(err);
         const error = formatError(err);
+        connectedNamesFile?.close(); connectedNamesFile = undefined;
         remoteSegmentRuntime.close();
         initReady = false;
         initFailure = error;
@@ -4918,6 +5092,13 @@ sw.onmessage = (e: MessageEvent) => {
       } catch (err) {
         respondError(msg.requestId, (err as Error)?.message ?? String(err));
       }
+      break;
+    }
+    case "get_memory_group_usage": {
+      void (groupedSession?.usage() ?? Promise.resolve(null)).then(
+        usage => respond(msg.requestId, usage),
+        error => respondError(msg.requestId, formatError(error)),
+      );
       break;
     }
     case "get_storage_metadata_memory_usage": {

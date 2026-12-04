@@ -2,12 +2,24 @@
 
 pub mod channel_record;
 pub mod channel_scalar;
+pub mod stat_cache_wire;
 pub mod dri_sync;
 pub mod dri_owned;
 pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
 pub mod kms_cursor;
+pub mod memory_group;
+pub mod group_storage;
+pub mod group_operation;
+pub mod group_completion;
+pub mod exec_control;
+pub mod root_control;
+pub mod retirement_control;
+pub mod group_access;
+pub mod group_memory_change;
+pub mod group_memory_layout;
+pub mod group_exec;
 pub mod process_layout;
 
 // The program ABI is owned separately so host-only edits do not rebuild
@@ -75,12 +87,90 @@ pub mod extension_requests {
     /// host-intercepted `SYS_SPAWN` (500).
     pub const KLOG_V1: u32 = 600;
 
+    /// Grouped SDK private memory.grow; handled by the actual completion owner,
+    /// never the base syscall dispatcher. One unsigned delta; no caller-selected
+    /// image, root or physical frame. The Wasm result is old pages or -1.
+    pub const MEMORY_GROUP_GROW_V1: u32 = 601;
+
+    /// Ordinary channel request negotiated by kandelo.psync.v1.
+    pub const PSYNC_V1: u32 = 602;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
     /// return a count rather than a transfer length.
     pub const KMSG_CAPACITY_BYTES: usize = 128 * 1024;
 }
+
+/// Process-shared pthread requests that ABI-56 programs issue.
+///
+/// WHY a separate record: the ABI-56 libc overlay
+/// (`libc/musl-overlay/src/thread/wasm32posix/pthread_*.c`) issues these
+/// numbers for `PTHREAD_PROCESS_SHARED` mutexes, condition variables and
+/// barriers, so every ABI-56 program that uses one binds to them. They
+/// predate the program digest's syscall table and are absent from it. Adding
+/// them to the digested `syscalls` section would change the frozen ABI-56
+/// digest and refuse every existing program, so `xtask dump-abi` records them
+/// in the `program_legacy_requests` section, under the "frozen baseline
+/// record" surface: checked, but outside the digest. Their numbers and
+/// argument meanings must not change while ABI-56 programs are supported.
+/// See docs/abi-versioning.md, "Frozen baseline records", and
+/// docs/plans/2026-11-15-process-shared-synchronization-design.md.
+pub mod legacy_pshared {
+    pub const MUTEX_INIT: u32 = 400;
+    pub const MUTEX_LOCK: u32 = 401;
+    pub const MUTEX_TRYLOCK: u32 = 402;
+    pub const MUTEX_UNLOCK: u32 = 403;
+    pub const MUTEX_DESTROY: u32 = 404;
+    pub const COND_INIT: u32 = 405;
+    pub const COND_WAIT_BEGIN: u32 = 406;
+    pub const COND_WAIT_CHECK: u32 = 407;
+    pub const COND_SIGNAL: u32 = 408;
+    pub const COND_BROADCAST: u32 = 409;
+    pub const COND_DESTROY: u32 = 410;
+    pub const BARRIER_INIT: u32 = 411;
+    pub const BARRIER_WAIT: u32 = 412;
+    pub const BARRIER_DESTROY: u32 = 413;
+    pub const COND_WAIT_ABORT: u32 = 414;
+
+    /// One recorded request: number, the overlay's `SYS_PSHARED_*` name, its
+    /// arguments in channel order, and its result convention.
+    pub struct Request {
+        pub number: u32,
+        pub name: &'static str,
+        pub args: &'static [&'static str],
+        pub result: &'static str,
+    }
+
+    const ID_OR_ERRNO: &str = "new nonzero object id, or -errno";
+    const ZERO_OR_ERRNO: &str = "0, or -errno";
+
+    /// Every request, in number order.
+    pub const REQUESTS: &[Request] = &[
+        Request { number: MUTEX_INIT, name: "SYS_PSHARED_MUTEX_INIT", args: &["mutex_type"], result: ID_OR_ERRNO },
+        Request { number: MUTEX_LOCK, name: "SYS_PSHARED_MUTEX_LOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_TRYLOCK, name: "SYS_PSHARED_MUTEX_TRYLOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_UNLOCK, name: "SYS_PSHARED_MUTEX_UNLOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_DESTROY, name: "SYS_PSHARED_MUTEX_DESTROY", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_INIT, name: "SYS_PSHARED_COND_INIT", args: &[], result: ID_OR_ERRNO },
+        Request { number: COND_WAIT_BEGIN, name: "SYS_PSHARED_COND_WAIT_BEGIN", args: &["cond_id", "mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_WAIT_CHECK, name: "SYS_PSHARED_COND_WAIT_CHECK", args: &["cond_id", "mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_SIGNAL, name: "SYS_PSHARED_COND_SIGNAL", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_BROADCAST, name: "SYS_PSHARED_COND_BROADCAST", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_DESTROY, name: "SYS_PSHARED_COND_DESTROY", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: BARRIER_INIT, name: "SYS_PSHARED_BARRIER_INIT", args: &["count"], result: ID_OR_ERRNO },
+        Request { number: BARRIER_WAIT, name: "SYS_PSHARED_BARRIER_WAIT", args: &["barrier_id"], result: "PTHREAD_BARRIER_SERIAL_THREAD (-1) for one waiter per round, 0 for the others, or -errno" },
+        Request { number: BARRIER_DESTROY, name: "SYS_PSHARED_BARRIER_DESTROY", args: &["barrier_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_WAIT_ABORT, name: "SYS_PSHARED_COND_WAIT_ABORT", args: &["cond_id"], result: "0" },
+    ];
+}
+
+/// Kernel-host byte-range access, from the guest's perspective. The import
+/// accepts exactly one direction, never an unchecked mask or bounds-only mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ProcessMemoryAccess { Read = 1, Write = 2 }
+
 
 pub mod platform_limits {
     pub const ARG_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -118,6 +208,10 @@ pub mod platform_limits {
     /// Largest private host/kernel transfer allocation representable by the
     /// u32 byte-length wire used by tokenized scratch reservations.
     pub const MAX_TRANSFER_ALLOCATION_BYTES: usize = u32::MAX as usize;
+    /// Machine-wide admission budget for retained kernel I/O allocations.
+    pub const LIVE_IO_BUDGET_BYTES: usize = 30 * 1024 * 1024;
+    /// Highest combined I/O budget selected by the supported host profiles.
+    pub const MAX_KERNEL_IO_BUDGET_BYTES: usize = 128 * 1024 * 1024;
     pub const IOV_MAX: usize = 1024;
     /// Largest `msg_controllen` a caller may present to `sendmsg`/`recvmsg`.
     ///
@@ -966,6 +1060,8 @@ pub enum Errno {
     EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
+    EOWNERDEAD = program_extensions::psync_v1::ERRNO_EOWNERDEAD,
+    ENOTRECOVERABLE = program_extensions::psync_v1::ERRNO_ENOTRECOVERABLE,
 }
 
 impl Errno {
@@ -1044,6 +1140,8 @@ impl Errno {
             113 => Some(Errno::EHOSTUNREACH),
             114 => Some(Errno::EALREADY),
             115 => Some(Errno::EINPROGRESS),
+            130 => Some(Errno::EOWNERDEAD),
+            131 => Some(Errno::ENOTRECOVERABLE),
             _ => None,
         }
     }
@@ -1061,6 +1159,8 @@ pub mod flags {
     pub const O_TRUNC: u32 = 0o1000;
     pub const O_APPEND: u32 = 0o2000;
     pub const O_NONBLOCK: u32 = 0o4000;
+    /// musl's O_SYNC and O_RSYNC also include this data-sync bit.
+    pub const O_DSYNC: u32 = 0o10000;
     pub const O_ASYNC: u32 = 0o20000;
     pub const O_DIRECTORY: u32 = 0o200000;
     pub const O_NOFOLLOW: u32 = 0o400000;
@@ -1984,9 +2084,29 @@ mod wait_abi_tests {
 
 /// select() constants.
 pub mod select {
+    use super::{Errno, platform_limits::MAX_KERNEL_IO_BUDGET_BYTES};
+
     pub const FD_SETSIZE: usize = 1024;
     /// Size of fd_set in bytes (FD_SETSIZE / 8).
     pub const FD_SET_BYTES: usize = FD_SETSIZE / 8;
+
+    /// The descriptor table charges at least this many bytes per heap slot.
+    pub const MIN_FD_SLOT_CHARGE: usize = 16;
+    pub const INLINE_FD_SLOTS: usize = 3;
+    /// A bitmap can address every descriptor physically representable by the
+    /// shared I/O budget, even after a process lowers its open-file limit.
+    pub const MAX_NFDS: usize =
+        INLINE_FD_SLOTS + MAX_KERNEL_IO_BUDGET_BYTES / MIN_FD_SLOT_CHARGE;
+
+    /// Kernel channel slots are eight-byte-aligned for either guest word size.
+    /// Keep the original slot offsets for ordinary fd_set calls.
+    pub fn slot_bytes(nfds: i64) -> Result<usize, Errno> {
+        let nfds = usize::try_from(nfds).map_err(|_| Errno::EINVAL)?;
+        if nfds > MAX_NFDS {
+            return Err(Errno::EINVAL);
+        }
+        Ok(FD_SET_BYTES.max(nfds.div_ceil(64) * 8))
+    }
 }
 
 /// Clock ID constants for clock_gettime/clock_settime.
@@ -2187,6 +2307,15 @@ pub mod process_memory {
 pub mod abi {
     pub use wasm_posix_program_abi::abi::*;
 
+    /// Engine observations with enough information to describe a failed indirect call.
+    /// A zero reason on `kernel_mark_process_signaled` carries only a signal.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum WasmIndirectCallTrap {
+        SignatureMismatch = 1,
+        NullOrSignatureMismatch = 2,
+    }
+
     /// Patterns (applied as prefix match) for kernel-wasm exports that
     /// are implementation details of the toolchain, not part of the
     /// host/kernel ABI. The snapshot excludes any export whose name
@@ -2278,7 +2407,22 @@ pub mod abi {
     ///    minimum from 19 pages to 21, and the kernel serves the `kandelo.klog.v1`
     ///    program extension through `extension_requests::KLOG_V1` and its
     ///    descriptor in `host_abi::EXTENSION_REQUEST_DESCRIPTORS`.
-    pub const HOST_ADAPTER_VERSION: u32 = 6;
+    /// 7: bounded entropy continuations, process-range validation, and private
+    ///    guest-address I/O transport.
+    /// 8–37: opt-in memory-group ownership and execution (feature branch).
+    /// 38: length-derived select bitmap slots above FD_SETSIZE.
+    /// 39: direct shared-group page-table scanning.
+    /// 40: integrate kernel-owned epoll waits with those group contracts.
+    /// 41: carry the engine-observed indirect-call trap in a signal exit.
+    /// 42: publish a kernel-owned transfer bound for the deferred byte import.
+    /// 43: detach fragmented SysV attachments through the ordinary channel.
+    /// 44: register and transport the negotiated process-shared POSIX requests.
+    /// 45: publish the admitted executable's content identity.
+    /// 46: resolve deferred asset URLs while writing a portable disk image.
+    pub const HOST_ADAPTER_VERSION: u32 = 46;
+    /// A bounded entropy batch yielded without completing its guest syscall.
+    /// Negative errno values occupy -1..=-4095; this is transport-only status.
+    pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -2382,6 +2526,10 @@ pub mod abi {
         }
     }
 
+    /// A positive record completion at this offset plus the signal number
+    /// reports process termination. Lower values describe caught delivery.
+    pub const RECORD_COMPLETION_EXIT: i32 = 256;
+
     /// Sorted single source for generated host checks and artifact admission.
     /// Keep scheduled records after promotion so the reviewed deadline remains
     /// visible. Optional interfaces without a deadline never auto-promote.
@@ -2400,9 +2548,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
-        HostAdapterKernelExport::required("kernel_epoll_wait_finish"),
-        HostAdapterKernelExport::optional("kernel_epoll_wait_retry_state"),
-        HostAdapterKernelExport::required("kernel_epoll_wait_token"),
+        HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
+        HostAdapterKernelExport::required("kernel_entropy_read_step"),
         HostAdapterKernelExport::required("kernel_exchange_activate"),
         HostAdapterKernelExport::required("kernel_exchange_add_entry"),
         HostAdapterKernelExport::required("kernel_exchange_agent_failed"),
@@ -2426,6 +2573,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_commit"),
         HostAdapterKernelExport::required("kernel_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
+        HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
         HostAdapterKernelExport::required("kernel_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
@@ -2435,15 +2583,38 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_fd_path"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
+        HostAdapterKernelExport::required("kernel_get_process_exit_published"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
+        HostAdapterKernelExport::optional("kernel_group_completion"),
+        HostAdapterKernelExport::optional("kernel_group_exec_control"),
+        HostAdapterKernelExport::optional("kernel_group_exec_target_bind_image"),
+        HostAdapterKernelExport::optional("kernel_group_memory_break"),
+        HostAdapterKernelExport::optional("kernel_group_memory_change_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_change_validate"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_action"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_layout"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_fork"),
+        HostAdapterKernelExport::optional("kernel_group_memory_layout_install"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_release"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_reuse"),
+        HostAdapterKernelExport::optional("kernel_group_operation"),
+        HostAdapterKernelExport::optional("kernel_group_owned_mapping_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_owned_mapping_validate"),
+        HostAdapterKernelExport::optional("kernel_group_retirement_control"),
+        HostAdapterKernelExport::optional("kernel_group_root_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
+        HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
+        HostAdapterKernelExport::required("kernel_handle_guest_io"),
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
+        HostAdapterKernelExport::optional("kernel_initial_group_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
         HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),
@@ -2458,6 +2629,26 @@ pub mod abi {
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
+        HostAdapterKernelExport::optional("kernel_memory_group_configure"),
+        HostAdapterKernelExport::optional("kernel_memory_group_create"),
+        HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
+        HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
+        HostAdapterKernelExport::optional("kernel_memory_group_remove"),
+        HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
+        HostAdapterKernelExport::optional("kernel_memory_group_seal"),
+        HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
+        HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_create"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_drop"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_fork"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_mapping"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_sweep"),
+        HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
+        HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
         HostAdapterKernelExport::required("kernel_pcm_clock_update"),
@@ -2476,6 +2667,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
+        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
@@ -2483,6 +2675,25 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
+        HostAdapterKernelExport::required("kernel_rootfs_deferred_transfer_size_address"),
+        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
+        HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
+        HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
+        HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
@@ -4055,7 +4266,12 @@ pub mod gl {
     /// Version of the GLES op-table. Bumped independently of `ABI_VERSION`
     /// when the cmdbuf opcode set changes; the libGLESv2 stub records this
     /// at compile time; GLIO_INIT accepts compatible versions 1..=OP_VERSION.
-    pub const OP_VERSION: u32 = 17;
+    pub const OP_VERSION: u32 = 18;
+    /// Operation table bound into the supported ABI-56 program snapshot.
+    /// This is the existing table those binaries requested, not the maximum
+    /// additive table accepted by the current runtime. Keep its layouts and
+    /// meanings unchanged as OP_VERSION advances through GLIO_INIT negotiation.
+    pub const BASELINE_OP_VERSION: u32 = 17;
     /// One owned TLV replaces public-name staging for bounded client draws.
     /// Keep this record in the program digest even during the unpublished epoch.
     pub mod inline_client_draw {
@@ -4182,6 +4398,8 @@ pub mod gl {
     pub const OP_BIND_TEXTURE: u16 = 0x0202;
     pub const OP_TEX_IMAGE_2D: u16 = 0x0203;
     pub const OP_TEX_SUB_IMAGE_2D: u16 = 0x0204;
+    /// Version 18: same 36-byte RGBA/UNSIGNED_BYTE header; BGRA8 source pixels.
+    pub const OP_TEX_SUB_IMAGE_2D_BGRA8: u16 = 0x020D;
     pub const OP_TEX_PARAMETERI: u16 = 0x0205;
     pub const OP_ACTIVE_TEXTURE: u16 = 0x0206;
     pub const OP_GENERATE_MIPMAP: u16 = 0x0207;

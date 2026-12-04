@@ -12,7 +12,7 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
   VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
 fi
-VFS="$VFS_DIR/nginx-python-vfs.vfs.zst"
+VFS="$VFS_DIR/nginx-python-vfs.kandelo-disk"
 
 # Resolve CPython (interpreter + runtime zip).
 CPYTHON_DIR="${WASM_POSIX_DEP_CPYTHON_DIR:-}"
@@ -28,7 +28,7 @@ PYTHON_RUNTIME="$CPYTHON_DIR/python-runtime.zip"
 }
 RUNTIME_ROOT="$WORK_DIR/python-runtime"
 rm -rf "$RUNTIME_ROOT"; mkdir -p "$RUNTIME_ROOT"
-unzip -q "$PYTHON_RUNTIME" -d "$RUNTIME_ROOT"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$PYTHON_RUNTIME" "$RUNTIME_ROOT"
 
 # tsx's IPC channel binds a unix-domain socket under TMPDIR. The resolver's
 # own WASM_POSIX_DEP_WORK_DIR embeds a long content-hash cache key, and that
@@ -51,4 +51,4 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary nginx-python-vfs "$VFS_DIR/nginx-python-vfs.vfs.zst"
+install_local_binary nginx-python-vfs "$VFS_DIR/nginx-python-vfs.kandelo-disk"

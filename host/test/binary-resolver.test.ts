@@ -263,7 +263,7 @@ function fixtureClosureRelPaths(names: readonly string[]): string[] {
   return names.map((name) => `${dir}/${name}`);
 }
 
-function fixtureRelPath(extension: ".wasm" | ".vfs" | ".vfs.zst" | ".dat"): string {
+function fixtureRelPath(extension: ".wasm" | ".vfs" | ".kandelo-disk" | ".dat"): string {
   return fixtureClosureRelPaths([`artifact${extension}`])[0];
 }
 
@@ -609,6 +609,63 @@ describe("program package source freshness boundary", () => {
     expect(() => resolveProgramOriginalWasmArtifact(fixture.relPath, fixture.name, executable, wrongRoot)).toThrow(/selected immutable package generation/);
     chmodSync(original, 0o644);
     expect(() => resolveProgramOriginalWasmArtifact(fixture.relPath, fixture.name, executable, root)).toThrow(/read-only/);
+  });
+
+  it("resolves an original through the generation that supplied the executable", () => {
+    const repo = makeTempRepo();
+    process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = repo;
+    const fixture = createScalarOutputFixture("disabled");
+    const originalWasm = "originals/input.wasm";
+    const manifestPath = join(fixturePackageDirectory(fixture.name), "package.toml");
+    writeFileSync(manifestPath, `${readFileSync(manifestPath, "utf8")}\noriginal_wasm = "${originalWasm}"\n`);
+    const members: FixtureProjectionMember[] = [{
+      kind: "output",
+      sourceArtifact: fixture.sourceArtifact,
+      mirrorPath: basename(fixture.relPath),
+      outputName: basename(fixture.relPath, ".wasm"),
+      forkInstrumentation: "disabled",
+      originalWasm,
+    }];
+    writeFixturePackageProjection(fixture.name, members);
+
+    const root = writeSourceOnlyProjectionWithKernel(join(repo, "local-binaries/source-only-v1"));
+    const cacheKey = "6".repeat(64);
+    const originalRelPath = `programs/wasm32/.originals/${fixture.name}/${cacheKey}/${originalWasm}`;
+    const legacyRelPath = originalRelPath.replace(cacheKey, fixtureCacheKey(fixture.name));
+    const projected = fixtureRegistryPackages[fixture.name] as { manifestSha256: string };
+    const manifestSha256 = projected.manifestSha256;
+    const authorityPath = join(root, ".kandelo/source-only-program-projection-v1.json");
+    const authority = JSON.parse(readFileSync(authorityPath, "utf8"));
+    authority.projection.identities[fixture.name] = { manifestSha256,
+      cacheKeys: { wasm32: cacheKey, wasm64: "7".repeat(64) } };
+    authority.projection.packages[fixture.name] = { ...projected, cacheKeys: { wasm32: cacheKey } };
+
+    const artifacts = [
+      [originalRelPath, originalWasm, Buffer.from("\0asm\x01\0\0\0")],
+      [fixture.relPath, fixture.sourceArtifact, executableWasmWithAbi(ABI_VERSION)],
+    ] as const;
+    const materialized = artifacts.map(([mirrorPath, sourceArtifact, bytes]) => {
+      const path = writeCandidate(root, mirrorPath, bytes);
+      chmodSync(path, 0o444);
+      return { mirrorPath, sourceArtifact, mode: 0o444, size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex") };
+    });
+    authority.nodes.push({
+      node: { kind: "package", name: fixture.name, targetArch: "wasm32" },
+      manifestSha256, cacheKeySha256: cacheKey, cacheReceiptSha256: "8".repeat(64),
+      members: materialized,
+    });
+    authority.nodes.sort((left: { node: { name: string } }, right: { node: { name: string } }) =>
+      left.node.name < right.node.name ? -1 : 1
+    );
+    writeFileSync(authorityPath, JSON.stringify(authority));
+
+    const paths = [fixture.relPath, originalRelPath];
+    expect(programOutputClosureRelPaths(fixture.relPath)).toEqual(paths);
+    expect(tryResolveBinaries(paths)).toEqual(paths.map(path => join(root, path)));
+    expect(tryResolveBinarySet(paths)).toEqual(paths.map(path => join(root, path)));
+    expect(resolveLazyAssetPath(`kandelo-lazy:${originalRelPath}`)).toBe(join(root, originalRelPath));
+    expect(() => resolveBinary(legacyRelPath)).toThrow(/association changed/);
   });
 
   it("rejects a direct dependency whose projected package closure is incomplete", () => {
@@ -1466,7 +1523,7 @@ describe("binary resolver artifact policy", () => {
     expect(findRepoRoot(installedModule)).toBe(consumer);
   });
 
-  // No `.vfs`/`.vfs.zst` tier-choice cases: the resolver no longer reads an
+  // No `.vfs`/`.kandelo-disk` tier-choice cases: the resolver no longer reads an
   // image's declared kernel ABI. The kernel refuses an image built for another
   // ABI when it loads it (`image_policy::check_declared_abi`, reached from
   // `rootfs::load_image`), which is the layer that owns that contract. Wasm
@@ -1610,6 +1667,48 @@ version = "1.0.0"
     writeFixtureRegistryIndex();
 
     expect(programOutputClosureRelPaths(relPath)).toEqual([relPath]);
+  });
+
+  it("accepts a package row that reports its declared fictions, and rejects a malformed one", () => {
+    const name = fixturePackageName();
+    const sourceArtifact = `${name}.wasm`;
+    const relPath = `programs/wasm32/${sourceArtifact}`;
+    writeFixturePackageManifest(name, `kind = "program"
+name = "${name}"
+version = "1.0.0"
+`);
+    writeFixturePackageProjection(name, [{
+      kind: "output",
+      sourceArtifact,
+      mirrorPath: sourceArtifact,
+      outputName: name,
+      forkInstrumentation: "disabled",
+    }]);
+    fixtureRegistryIdentities.kernel = {
+      manifestSha256: "a".repeat(64),
+      cacheKeys: { wasm32: "b".repeat(64), wasm64: "c".repeat(64) },
+    };
+    const row = fixtureRegistryPackages[name] as Record<string, unknown>;
+    row.fictions = [{
+      name: "mprotect",
+      reason: "fiber stack guard pages",
+      selection: "mprotect:prot_none=accept-unenforced,prot_none_max=65536",
+    }];
+    writeFixtureRegistryIndex();
+    expect(programOutputClosureRelPaths(relPath)).toEqual([relPath]);
+
+    for (const fictions of [
+      [],
+      [{ name: "mprotect", reason: " ", selection: "mprotect:prot_none=accept-unenforced" }],
+      [{ name: "mprotect", reason: "r", selection: "mmap:x=1" }],
+      [{ name: "mprotect", reason: "r", selection: "mprotect:a=b", extra: 1 }],
+    ]) {
+      row.fictions = fictions;
+      writeFixtureRegistryIndex();
+      expect(() => programOutputClosureRelPaths(relPath)).toThrow(/malformed fictions/);
+    }
+    delete row.fictions;
+    writeFixtureRegistryIndex();
   });
 
   it("matches Rust first-hit semantics by ignoring a directory without package.toml", () => {
@@ -3019,7 +3118,7 @@ exit 2
     chmodSync(xtask, 0o755);
 
     for (const relPath of [
-      "host/wasm/rootfs.vfs.zst",
+      "host/wasm/rootfs.kandelo-disk",
       "examples/gencat.wasm",
       "examples/pthread_channel_reuse_test.wasm",
       "examples/wait_lifecycle_test.wasm",

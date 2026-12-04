@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use wasm_posix_shared::Errno;
 
 use crate::ofd::FileType;
-use crate::process::{EpollInstance, EventFdState, Process, SignalFdState, TimerFdState};
+use crate::process::{EventFdState, Process, SignalFdState, TimerFdState};
 
 #[derive(Debug)]
 struct SharedBacking<T> {
@@ -26,14 +26,12 @@ struct SharedBacking<T> {
     /// is the end of the description's lifetime.
     pins: u32,
     value: T,
-    #[cfg(test)]
     generation: u64,
 }
 
 /// A stable-index table with one reference per owning OFD in each process.
 pub struct SharedBackingTable<T> {
     entries: crate::IoBuffer<Option<SharedBacking<T>>>,
-    #[cfg(test)]
     next_generation: u64,
 }
 
@@ -69,10 +67,9 @@ impl BackingReleaseEffects {
 }
 
 impl<T> SharedBackingTable<T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             entries: crate::IoBuffer::new(),
-            #[cfg(test)]
             next_generation: 1,
         }
     }
@@ -83,19 +80,9 @@ impl<T> SharedBackingTable<T> {
     pub fn try_alloc(&mut self, value: T) -> Result<usize, Errno> {
         let index = self.entries.iter().position(Option::is_none).unwrap_or(self.entries.len());
         if index == self.entries.len() { self.entries.try_reserve(1)?; }
-        #[cfg(test)]
-        let entry = {
-            let generation = self.next_generation;
-            self.next_generation = self.next_generation.wrapping_add(1).max(1);
-            SharedBacking {
-                refs: 1,
-                pins: 0,
-                value,
-                generation,
-            }
-        };
-        #[cfg(not(test))]
-        let entry = SharedBacking { refs: 1, pins: 0, value };
+        let generation = self.next_generation;
+        self.next_generation = generation.checked_add(1).ok_or(Errno::ENOSPC)?;
+        let entry = SharedBacking { refs: 1, pins: 0, value, generation };
 
         if index == self.entries.len() { self.entries.push(Some(entry)); }
         else { self.entries[index] = Some(entry); }
@@ -202,6 +189,10 @@ impl<T> SharedBackingTable<T> {
         None
     }
 
+    pub(crate) fn mapping_pin_count(&self, idx: usize) -> Option<u32> {
+        self.entries.get(idx).and_then(Option::as_ref).map(|entry| entry.pins)
+    }
+
     /// Whether some OFD still owns the value, as opposed to only a mapping.
     pub fn is_owned(&self, idx: usize) -> bool {
         self.entries
@@ -217,7 +208,6 @@ impl<T> SharedBackingTable<T> {
             .map(|entry| entry.refs)
     }
 
-    #[cfg(test)]
     pub fn generation(&self, idx: usize) -> Option<u64> {
         self.entries
             .get(idx)
@@ -230,6 +220,7 @@ impl<T> SharedBackingTable<T> {
 #[derive(Debug)]
 pub struct MemFdBacking {
     pub data: crate::IoBuffer<u8>,
+    group_storage: Option<MemFdGroupStorage>,
     pub offset: i64,
     /// Advanced by every mutation of `data` (write, pwrite, ftruncate, a
     /// shared-mapping writeback). The shared-mapping layer compares it to
@@ -237,12 +228,86 @@ pub struct MemFdBacking {
     pub content_gen: u64,
 }
 
+#[derive(Debug)]
+struct MemFdGroupStorage {
+    object: crate::memory::GroupSharedMapping,
+    length: usize,
+    committed: bool,
+}
+
 impl MemFdBacking {
     pub fn new() -> Self {
         Self {
             data: crate::IoBuffer::new(),
+            group_storage: None,
             offset: 0,
             content_gen: 0,
+        }
+    }
+
+    /// Once promoted, descriptor metadata and reads name the same object as
+    /// every VMA. The empty kernel byte buffer is no longer file contents.
+    pub fn len(&self) -> usize {
+        self.group_storage.as_ref().filter(|g| g.committed).map_or(self.data.len(), |g| g.length)
+    }
+
+    pub fn read_at(&self, offset: usize, output: &mut [u8], host: &mut dyn crate::process::HostIO) -> Result<usize, Errno> {
+        let count = output.len().min(self.len().saturating_sub(offset));
+        if count == 0 { return Ok(0); }
+        if let Some(storage) = self.group_storage.as_ref().filter(|g| g.committed) {
+            let read = storage.object.physical()?.read(offset as u64, &mut output[..count], host)?;
+            return if read == count { Ok(read) } else { Err(Errno::EIO) };
+        }
+        output[..count].copy_from_slice(&self.data[offset..offset + count]);
+        Ok(count)
+    }
+
+    fn discard_abandoned_group_storage(&mut self) {
+        if self.group_storage.as_ref().is_some_and(|g| !g.committed && g.object.only_inode_hold()) {
+            self.group_storage = None;
+        }
+    }
+
+    pub(crate) fn prepare_group_storage(&mut self, group: u32, id: u64, mapped_len: usize, pins: u32)
+        -> Result<crate::memory::GroupSharedMapping, Errno> {
+        self.discard_abandoned_group_storage();
+        if let Some(storage) = &self.group_storage {
+            if storage.object.group() != group { return Err(Errno::EACCES); }
+            if !storage.committed { return Err(Errno::EBUSY); }
+            if mapped_len != storage.object.length() { return Err(Errno::EOPNOTSUPP); }
+            return Ok(storage.object.clone());
+        }
+        // The current capture owns one pin. A pre-existing ordinary/private
+        // mapping must not become disconnected when bytes move to the group.
+        if pins != 1 { return Err(Errno::EOPNOTSUPP); }
+        let rounded = self.data.len().checked_add(65535).ok_or(Errno::ENOMEM)? & !65535;
+        if rounded == 0 || rounded != mapped_len { return Err(Errno::EOPNOTSUPP); }
+        let object = crate::memory::GroupSharedMapping::new(group, id, rounded)?;
+        self.group_storage = Some(MemFdGroupStorage { object: object.clone(), length: self.data.len(), committed: false });
+        Ok(object)
+    }
+
+    pub(crate) fn group_storage_committed(&self) -> bool {
+        self.group_storage.as_ref().is_some_and(|g| g.committed)
+    }
+
+    pub(crate) fn group_storage_alive(&self, group: u32, id: u64) -> bool {
+        self.group_storage.as_ref().is_some_and(|g| g.object.group() == group && g.object.id() == id
+            && (g.committed || !g.object.only_inode_hold()))
+    }
+
+    pub(crate) fn commit_group_storage(&mut self, id: u64) -> Result<(), Errno> {
+        let storage = self.group_storage.as_mut().filter(|g| g.object.id() == id).ok_or(Errno::ESRCH)?;
+        if storage.committed { return Err(Errno::EALREADY); }
+        if self.data.len() != storage.length { return Err(Errno::EAGAIN); }
+        self.data = crate::IoBuffer::new();
+        storage.committed = true;
+        Ok(())
+    }
+
+    pub(crate) fn cancel_group_storage(&mut self, id: u64) {
+        if self.group_storage.as_ref().is_some_and(|g| g.object.id() == id && !g.committed) {
+            self.group_storage = None;
         }
     }
 
@@ -251,8 +316,25 @@ impl MemFdBacking {
         self.content_gen = self.content_gen.wrapping_add(1);
     }
 
+    /// Descriptor I/O and mapped stores address the same authoritative pages.
+    /// Extending EOF remains unsupported; refuse before writing any prefix.
+    pub fn write_at_with_host(&mut self, offset: usize, bytes: &[u8], host: &mut dyn crate::process::HostIO) -> Result<usize, Errno> {
+        if bytes.is_empty() { return Ok(0); }
+        self.discard_abandoned_group_storage();
+        let Some(storage) = &self.group_storage else { return self.write_at(offset, bytes); };
+        if !storage.committed { return Err(Errno::EOPNOTSUPP); }
+        let end = offset.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
+        if end > storage.length { return Err(Errno::EOPNOTSUPP); }
+        let count = storage.object.physical()?.write(offset as u64, bytes, host)?;
+        if count > bytes.len() { return Err(Errno::EIO); }
+        if count != 0 { self.touch_modified(); }
+        Ok(count)
+    }
+
     pub fn write_at(&mut self, offset: usize, bytes: &[u8]) -> Result<usize, Errno> {
         if bytes.is_empty() { return Ok(0); }
+        self.discard_abandoned_group_storage();
+        if self.group_storage.is_some() { return Err(Errno::EOPNOTSUPP); }
         let end = offset.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
         if end > self.data.len() {
             self.data.try_reserve(end - self.data.len())?;
@@ -264,6 +346,10 @@ impl MemFdBacking {
     }
 
     pub fn resize(&mut self, length: usize) -> Result<(), Errno> {
+        self.discard_abandoned_group_storage();
+        if let Some(storage) = &self.group_storage {
+            return if storage.committed && storage.length == length { Ok(()) } else { Err(Errno::EOPNOTSUPP) };
+        }
         if length > self.data.len() { self.data.try_reserve(length - self.data.len())?; }
         if length == 0 { self.data = crate::IoBuffer::new(); }
         else { self.data.resize(length, 0); }
@@ -347,7 +433,7 @@ static PROCFS_BUFS: GlobalBackingTable<ProcfsBacking> = GlobalBackingTable::new(
 static SYNTHETIC_REGULARS: GlobalBackingTable<SyntheticRegularBacking> =
     GlobalBackingTable::new();
 static PCM_STREAMS: GlobalBackingTable<crate::audio::PcmStream> = GlobalBackingTable::new();
-static EPOLLS: GlobalBackingTable<EpollInstance> = GlobalBackingTable::new();
+static EPOLLS: spin::Mutex<Option<crate::epoll::Table>> = spin::Mutex::new(None);
 
 // Keep synthetic backing handles disjoint from the small negative sentinels
 // used by pipes, devices, and procfs.
@@ -373,6 +459,25 @@ pub fn with_signalfds<R>(
 
 pub fn with_memfds<R>(f: impl for<'a> FnOnce(&'a mut SharedBackingTable<MemFdBacking>) -> R) -> R {
     MEMFDS.with(f)
+}
+
+pub(crate) fn memfd_inode(index: usize) -> u64 {
+    0x4D454D00 + index as u64 // "MEM\0" + index
+}
+
+pub(crate) fn release_memfd(
+    index: usize,
+    release: impl FnOnce(&mut SharedBackingTable<MemFdBacking>, usize) -> bool,
+) -> bool {
+    let (released, retired_generation) = with_memfds(|table| {
+        let generation = table.generation(index);
+        let released = release(table, index);
+        (released, generation.filter(|_| table.generation(index).is_none()))
+    });
+    if let Some(generation) = retired_generation {
+        crate::psync::retire_file(0, memfd_inode(index), generation);
+    }
+    released
 }
 
 pub fn with_procfs_bufs<R>(
@@ -417,8 +522,8 @@ fn synthetic_regular_idx(host_handle: i64) -> Result<usize, Errno> {
 /// Epoll instances, one per open file description that `epoll_create1`
 /// created. Sharing them here is what lets a `fork` child use an inherited
 /// epoll descriptor and see the parent's registrations, and vice versa.
-pub fn with_epolls<R>(f: impl for<'a> FnOnce(&'a mut SharedBackingTable<EpollInstance>) -> R) -> R {
-    EPOLLS.with(f)
+pub fn with_epolls<R>(f: impl for<'a> FnOnce(&'a mut crate::epoll::Table) -> R) -> R {
+    f(EPOLLS.lock().get_or_insert_with(crate::epoll::Table::new))
 }
 
 pub fn with_pcm_streams<R>(
@@ -455,8 +560,9 @@ pub fn manages_ofd(file_type: FileType, host_handle: i64) -> bool {
         && (crate::procfs::is_procfs_buf_handle(host_handle)
             || crate::executable_backing::is_executable_handle(host_handle)
             || is_synthetic_regular_handle(host_handle)
-            || crate::tmpfs::is_tmpfs_file_handle(host_handle)
-            || crate::rootfs::is_rootfs_file_handle(host_handle)))
+            || crate::tmpfs::is_tmpfs_file_handle(host_handle)))
+        || (matches!(file_type, FileType::Regular | FileType::Directory)
+            && crate::rootfs::is_rootfs_file_handle(host_handle))
 }
 
 /// Whether an encoded handle currently names a live backing owned here.
@@ -496,8 +602,8 @@ pub fn is_live_managed_ofd(file_type: FileType, host_handle: i64) -> bool {
         FileType::Regular if crate::tmpfs::is_tmpfs_file_handle(host_handle) => {
             crate::tmpfs::handle_is_live(host_handle)
         }
-        FileType::Regular if crate::rootfs::is_rootfs_file_handle(host_handle) => {
-            crate::rootfs::handle_is_live(host_handle)
+        FileType::Regular | FileType::Directory if crate::rootfs::is_rootfs_file_handle(host_handle) => {
+            crate::rootfs::owns_inode_description(host_handle, file_type == FileType::Directory)
         }
         _ => false,
     }
@@ -665,7 +771,7 @@ pub fn add_ref_for_ofd(file_type: FileType, host_handle: i64) -> Result<bool, Er
                 return Err(Errno::EBADF);
             }
         }
-        FileType::Regular if crate::rootfs::is_rootfs_file_handle(host_handle) => {
+        FileType::Regular | FileType::Directory if crate::rootfs::is_rootfs_file_handle(host_handle) => {
             if !crate::rootfs::add_ref_handle(host_handle) {
                 return Err(Errno::EBADF);
             }
@@ -692,7 +798,7 @@ pub fn release_for_ofd(file_type: FileType, host_handle: i64) -> bool {
         FileType::SignalFd => negative_handle_idx(host_handle)
             .is_ok_and(|idx| with_signalfds(|table| table.release(idx))),
         FileType::MemFd => negative_handle_idx(host_handle)
-            .is_ok_and(|idx| with_memfds(|table| table.release(idx))),
+            .is_ok_and(|idx| release_memfd(idx, SharedBackingTable::release)),
         FileType::PcmPlayback => {
             negative_handle_idx(host_handle).is_ok_and(|idx| {
                 let freed = with_pcm_streams(|table| table.release(idx));
@@ -715,7 +821,7 @@ pub fn release_for_ofd(file_type: FileType, host_handle: i64) -> bool {
         FileType::Regular if crate::tmpfs::is_tmpfs_file_handle(host_handle) => {
             crate::tmpfs::release_handle(host_handle)
         }
-        FileType::Regular if crate::rootfs::is_rootfs_file_handle(host_handle) => {
+        FileType::Regular | FileType::Directory if crate::rootfs::is_rootfs_file_handle(host_handle) => {
             crate::rootfs::release_handle(host_handle)
         }
         FileType::CharDevice if crate::exchange::is_exchange_handle(host_handle) => {

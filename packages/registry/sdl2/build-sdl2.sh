@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build upstream SDL 2 for Kandelo with its unmodified OSS dsp audio
+# Build upstream SDL 2 for Kandelo with its OSS dsp audio
 # backend, its KMSDRM and Wayland video backends, and its direct evdev
 # input path. The Wayland backend (step 12) runs GL clients against
 # wlcompositor through libwayland-client + the wl_egl_window shim
@@ -87,6 +87,13 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0008-prepare-kms-drawable-before-
 # The selected preferred mode is not the saved state of a disabled display.
 # Keep genuine restore errors loud; this generic correction is D-60.
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0009-kmsdrm-restore-disabled-crtc.patch"
+# SDL's dynamic API looks for a replacement SDL shared library, which
+# Kandelo does not build; its dlopen call linked the dynamic loader into
+# every SDL program (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0010-kandelo-disable-dynamic-api.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0011-match-test-timeout-timer-callback.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0012-keep-direct-kms-absolute-pointer-focused.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-shutdown.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
@@ -151,9 +158,16 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
 # builds take.
 #
 # SDL_LoadObject itself is real (--enable-loadso, backed by dlopen):
-# programs such as ScummVM load their own plugins through it. A program
-# that links -ldl gets Kandelo's dynamic loader; one that does not gets
-# musl's stub, which fails honestly with "Dynamic loading not supported".
+# programs such as ScummVM load their own plugins through it. The SDK
+# links its dynamic loader into any program that calls dlopen, with or
+# without -ldl. The dynamic API is off (patch 0010), so a program gets the
+# loader only when it calls SDL_LoadObject.
+#
+# --disable-video-vulkan: Kandelo has no Vulkan driver or loader. With
+# Vulkan on, the KMSDRM and Wayland backends each carry a
+# SDL_Vulkan_LoadLibrary that opens libvulkan through SDL_LoadObject, which
+# linked the dynamic loader into every SDL video program.
+# SDL_Vulkan_LoadLibrary now reports that Vulkan is not configured.
 (
     cd "$BUILD_DIR"
     LIBDRM_CFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
@@ -193,6 +207,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --disable-video-dummy \
         --disable-video-opengl \
         --enable-video-opengl-es2 \
+        --disable-video-vulkan \
         --enable-events \
         --enable-input-events \
         --enable-render \
@@ -210,7 +225,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --disable-assembly \
         CC="$CC" CXX="$CXX" AR="$AR" RANLIB="$RANLIB" \
         NM="$NM" STRIP="$STRIP" \
-        CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1" \
+        CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1 -DSDL_DSP_INTERRUPTIBLE_PLAYBACK=1" \
         CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
         LDFLAGS="-L$LIBDRM_PREFIX/lib -L$WASM_POSIX_SYSROOT/lib" \
         ac_cv_func_sysctlbyname=no \

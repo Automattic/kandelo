@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-ruby-todo"
 architecture = "wasm32"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 builder = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 
 # A dedicated Ruby server image, assembled on an empty filesystem (like the

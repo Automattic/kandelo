@@ -25,6 +25,8 @@ when they are involved.
 When a concern arises, identify the concrete operation, resource,
 and boundary at issue. Continue independent, permitted work and
 report the specific remaining blocker.
+For a Codex cybersecurity warning during this work, see
+[task scope and false-positive reporting](docs/agent-guidance/codex-feedback.md).
 
 This file is the loaded guidance for agents working in this repository. Treat
 it as a contract router: it names the platform contracts that must be preserved
@@ -91,6 +93,12 @@ outside `.context/` in `test-results/`. Copy any evidence needed after
 archival into retained storage before removing the workspace. See
 [`docs/repository-organization.md`](docs/repository-organization.md#worktree-local-storage)
 for storage ownership and cleanup.
+Run `python3 scripts/retained_context.py` before preparing a handoff or
+archiving. Treat size warnings as a prompt for ongoing cleanup, not a cap.
+Use `agent-job start --discard-on-success` only when the entire successful
+run's log and scratch can be discarded; the next start or `agent-job tidy`
+retires it after writers exit. Keep required evidence and source experiments
+unmarked until reviewed. Never truncate unique source or failure evidence.
 
 ## Agent Work Loop
 
@@ -103,8 +111,14 @@ For nontrivial work:
 4. Preserve Node.js/browser parity unless a documented platform boundary says
    otherwise.
 5. Update the authoritative docs for any changed behavior.
-6. Run validation that supports the exact claim you will make.
-7. Report what changed, what was run, and what was not run.
+6. Derive data from its authoritative inputs. Commit a derived copy only when
+   a concrete requirement cannot reasonably be met by deriving it at use time
+   or during the build. Document the requirement and the authoritative inputs.
+   For copies that track current inputs, generate them deterministically and
+   check for drift in normal validation. Verify deliberately frozen fixtures
+   against their pinned source or artifact.
+7. Run validation that supports the exact claim you will make.
+8. Report what changed, what was run, and what was not run.
 
 For a reviewed patch integration, use the optional
 [`scripts/agent-integrate` workflow](docs/agent-integration.md) to validate
@@ -126,7 +140,7 @@ changes, package artifacts, or performance claims.
 | Validation and completion claims | `docs/agent-guidance/validation.md` | `docs/repository-organization.md` |
 | Debugging, POSIX, process, VFS, devices | `docs/agent-guidance/debugging-and-posix.md` | `docs/architecture.md`, `docs/posix-status.md` |
 | ABI versioning and snapshot policy | `docs/agent-guidance/abi.md` | `docs/abi-versioning.md`, `docs/fork-instrumentation.md` |
-| Host runtime and Node/browser parity | `docs/agent-guidance/host-runtime.md` | `docs/architecture.md`, `docs/browser-support.md` |
+| Rust-first kernel, host capabilities, and host parity | `docs/agent-guidance/host-runtime.md` | `docs/architecture.md`, `docs/browser-support.md` |
 | Package schema, builds, resolver, cache | `docs/agent-guidance/packages-and-builds.md` | `docs/package-management.md`, `docs/porting-guide.md`, `docs/sdk-guide.md` |
 | Browser demos, VFS images, sharing, users | `docs/agent-guidance/browser-and-user.md` | `docs/browser-support.md` |
 | Filesystem image hierarchy and installed guest paths | `docs/agent-guidance/images.md` | `docs/filesystem-layout.md` |
@@ -159,14 +173,21 @@ mute system output. Audible playback needs explicit user intent and the
 
 Runs under 10 minutes: one foreground Bash call with output to a log file.
 Longer runs: use `scripts/agent-job start`. Interactive main sessions: run
-`scripts/agent-job wait <id> --timeout 0` once with Bash's
-`run_in_background`, then act on its single completion notification.
+`scripts/agent-job wait <id> --timeout 0` with Bash's
+`run_in_background: true` and `timeout: 7200000`. Its 7,000 s window
+leaves time to report before the 7,200,000 ms background cap. On each
+still-running notification, run the printed re-arm command once in the
+background with the same Bash settings, then wait for the next
+notification. Use notifications alone, without manual polls or foreground
+wait loops.
 Headless main sessions repeat foreground `scripts/agent-job wait <id>`
 (up to 9 minutes per call). Subagents use `wait <id> --timeout 240` for
 targeted work, one wait per Bash call; return known long jobs to the parent.
-Repeat only on the still-running wait-window notice; `FAILED (exit 124)` is
-final. Find peer builds with `list --all` and wait on their id (or
-`wait --peer <text>`); after a selector timeout retry by resolved id.
+Repeat only on the still-running wait-window notice. CLI exit 124 means
+the job is still running. A completed job that exits 124 reports
+`FAILED (exit 124)` and returns CLI exit 1. Find peer builds with
+`list --all` and wait on their id (or `wait --peer <text>`). After a
+selector timeout, retry by resolved id.
 Do not poll with Monitor/status-file loops, `sleep` or `pgrep -f`, end a
 headless/subagent turn to wait, or make subagents wait on whole-tree builds.
 See [waiting on long builds](docs/agent-guidance/validation.md#waiting-on-long-builds-and-suites).
@@ -203,10 +224,20 @@ be rebuilt through the normal path; do not add implicit compatibility shims.
 ## Host Runtime Contract
 
 Read [host runtime guidance](docs/agent-guidance/host-runtime.md) before
-changing host runtime, worker protocols or adapters. Node.js and browser
-hosts are peers; shared runtime changes need both, unless a real platform
-boundary explains the difference. The kernel always runs in a dedicated
-worker. Never instantiate `CentralizedKernelWorker` on the main thread.
+changing kernel control flow, portable runtime policy, worker protocols or
+adapters. Implement guest semantics and portable control flow in Rust. Use
+`crates/runtime-core` for policy and state, `crates/kernel` for the Wasm
+boundary, and `crates/shared` for versioned wire contracts. Hosts manage engine
+resources, transport requests and results, and provide platform I/O. Rust
+decides what host events mean for a guest. Move an existing TypeScript policy
+decision into Rust before extending it. An exception requires maintainer
+approval and a documented removal condition.
+
+Node.js and browser hosts are peers. Shared runtime changes need both unless
+a documented platform boundary explains the difference. Keep the same kernel
+usable from non-JavaScript engines such as Wasmtime. On the JavaScript hosts,
+run the kernel in a dedicated worker. Never instantiate
+`CentralizedKernelWorker` on the main thread.
 
 Memory ceilings consume reservation budget on WebKit/JavaScriptCore at
 construction. Account for that cost before adding or raising one; budgets
@@ -238,6 +269,9 @@ Kandelo is not Linux. Never define `__linux__` in SDK flags, `config.site` or
 the sysroot. Prefer feature macros or cache variables for upstream probes;
 a per-package `-D__linux__` is a commented last resort requiring a maintainer
 conversation. Package patches must not hide ordinary Kandelo POSIX gaps.
+Every carried patch opens with a comment header giving its purpose, reason,
+justification and exit condition; see
+[patch documentation](docs/agent-guidance/packages-and-builds.md#patch-documentation).
 
 ## Browser And User Contract
 
@@ -246,6 +280,12 @@ before changing browser demos, `KernelHost`, boot descriptors, sharing,
 persistence, service-worker bridges or image metadata. Reusable session
 contracts belong in `web-libs/kandelo-session`; React wiring and page
 fixtures belong in `apps/browser-demos`.
+
+To deliver a guest file to a browser user, run `kandelo-publish FILE` inside
+Kandelo and direct the user to **Save** on its output card. Publication is
+not confirmation of a host download. See the
+[file-transfer guide](docs-site/guide/moving-files.md) for directories,
+streams, command options, and agent instructions.
 
 Treat boot descriptors and shared URLs as untrusted input: version them,
 bound their size/mounts and validate paths/source kinds. Describe persistence,
@@ -287,12 +327,15 @@ Pin every third-party `.github/` action to a full 40-character SHA with its
 version in a trailing comment. Same-repo `./.github/...` references are the
 only exception. Never restore mutable tag or branch refs.
 
-Use short `Area: Purpose` commit/PR titles. PR descriptions have `## Why`,
-`## What changed` and `## Validation`; state what ran and what did not. Keep
-prose plain and descriptions short. Do not hard-wrap PR prose; wrap commit
-bodies at 72 columns except tables, code, generated text and URLs. Preserve
-human contributor authorship when rewriting history and verify it before
-force-pushing. Never credit AI tools in commits or PR descriptions.
+Use short `Area: Purpose` commit and PR titles that name the outcome.
+Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
+Explain what is changing in Kandelo and why it matters to users or
+maintainers. State the outcome this PR delivers, how the patch achieves
+it, and what checks ran or were skipped.
+Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
+commit bodies at 72 columns except tables, code, generated text and URLs.
+Preserve human contributor authorship when rewriting history and verify it
+before force-pushing. Never credit AI tools in commits or PR descriptions.
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies
@@ -312,7 +355,7 @@ layer whose platform behavior is wrong.
 | `crates/shared/` | Shared ABI constants, syscall/interface definitions, host/kernel contract types |
 | `crates/fork-instrument/` | Wasm fork continuation instrumentation |
 | `abi/` | Committed ABI snapshot and generated ABI evidence |
-| `host/src/` | TypeScript host runtime shared by Node.js and browser |
+| `host/src/` | Node.js and browser adapters for the Wasm engine, transport, and platform I/O |
 | `host/test/` | Host/kernel runtime behavior tests |
 | `web-libs/` | Browser-independent reusable UI/session contracts |
 | `apps/browser-demos/` | Browser app, demo pages, app-local presentation helpers |

@@ -13,6 +13,7 @@ import { useMachineProgress, useKernelHost, useStatus } from "../kernel-host/rea
 import type { PtyHandle } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { TerminalLinkContext } from "../../../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "../../../lib/terminal-links";
+import { loadTerminalBaseFont, TerminalFontWriter } from "../../../lib/terminal-fonts";
 import { requestTerminalAutoFocus } from "./terminal-focus";
 import { useExchangeDrop } from "../app/exchange-drop";
 import { ExchangeDropOverlay } from "../app/ExchangeToasts";
@@ -126,6 +127,7 @@ const ShellTerminalHost: React.FC<{
   const fitTerminalRef = React.useRef<(() => void) | null>(null);
   const viewRef = React.useRef({ active, autoFocus });
   viewRef.current = { active, autoFocus };
+  const [fontFamily, setFontFamily] = React.useState<string | null>(null);
   const [attached, setAttached] = React.useState(false);
   const [attachError, setAttachError] = React.useState<string | null>(null);
 
@@ -138,10 +140,19 @@ const ShellTerminalHost: React.FC<{
   }, [active, onFocusTerminalChange]);
 
   React.useEffect(() => {
+    if (status !== "running" || fontFamily !== null) return;
+    let active = true;
+    void loadTerminalBaseFont(document).then(family => {
+      if (active) setFontFamily(family);
+    });
+    return () => { active = false; };
+  }, [status, fontFamily]);
+
+  React.useEffect(() => {
     // Don't open the PTY until the kernel is running. The chassis-driven
     // status comes from useStatus after the live boot path finishes.
     if (status !== "running") return;
-    if (!containerRef.current) return;
+    if (!containerRef.current || fontFamily === null) return;
 
     // React StrictMode mounts this effect twice. Clear renderer nodes that
     // xterm leaves behind without removing the host-owned logical PTY.
@@ -150,13 +161,14 @@ const ShellTerminalHost: React.FC<{
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 13,
-      fontFamily: '"JetBrains Mono", "SF Mono", Menlo, monospace',
+      fontFamily,
       theme: readShellTheme(containerRef.current),
       allowProposedApi: true,
     });
     terminalRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const output = new TerminalFontWriter(term, containerRef.current.ownerDocument);
     term.open(containerRef.current);
     const applyTheme = () => {
       term.options.theme = readShellTheme(containerRef.current);
@@ -184,7 +196,7 @@ const ShellTerminalHost: React.FC<{
     const previewFailure = (error: unknown) => {
       if (disposed) return;
       const message = `Preview failed: ${error instanceof Error ? error.message : String(error)}`;
-      term.writeln(`\r\n${message}`);
+      output.write(`\r\n${message}\r\n`);
       onPreviewError?.(message);
     };
     const previewRequests = term.parser.registerOscHandler(PREVIEW_OSC, data => {
@@ -199,14 +211,10 @@ const ShellTerminalHost: React.FC<{
     });
     let unsubData = () => {};
     let disposed = false;
-    // Fitting the terminal depends on the flex layout, the dock's reserved
-    // height (--kdock-height), and xterm's character measurement all being
-    // final. None of those are guaranteed on this first synchronous pass, so a
-    // single fit here can spawn the shell at the wrong winsize and leave it
-    // there — the ResizeObserver below only re-fits on a box-size change, so
-    // without this the size stays wrong until the user physically resizes the
-    // window. safeFit() is retried after layout settles (see resettle below).
-    const safeFit = () => {
+    // Fitting depends on the flex layout, dock space and character metrics.
+    // Observe visible layout before fitting, then resettle after fonts load
+    // so a shell started with xterm's initial dimensions receives its size.
+    const fitNow = () => {
       if (disposed || !viewRef.current.active || !containerRef.current) return;
       if (containerRef.current.clientWidth === 0 || containerRef.current.clientHeight === 0) return;
       try {
@@ -215,6 +223,27 @@ const ShellTerminalHost: React.FC<{
         /* xterm can throw if measured before layout; a later pass retries */
       }
     };
+    let intersects = false;
+    let fitFrame = 0;
+    const safeFit = () => {
+      if (disposed || !viewRef.current.active || !intersects || fitFrame) return;
+      fitFrame = window.requestAnimationFrame(() => {
+        fitFrame = 0;
+        fitNow();
+      });
+    };
+    // Why: xterm suspends its renderer while hidden. Fitting before its
+    // visibility callback resumes rendering can size the scroll range from
+    // the old row count and strand new output below the visible terminal.
+    // Fit on the frame after visibility is observed, preserving scrollback.
+    const fitVisibility = new IntersectionObserver((entries) => {
+      const entry = entries.at(-1);
+      if (!entry) return;
+      intersects = entry.isIntersecting;
+      safeFit();
+    });
+    fitVisibility.observe(term.element!);
+
     fitTerminalRef.current = safeFit;
     safeFit();
     const focusTerminal = () => {
@@ -265,8 +294,8 @@ const ShellTerminalHost: React.FC<{
           return;
         }
         ptyRef.current = pty;
-        unsubData = pty.onData((bytes) => term.write(bytes));
-        term.write("", () => { replayingHistory = false; });
+        unsubData = pty.onData((bytes) => output.write(bytes));
+        output.write("", () => { replayingHistory = false; });
         const onInput = term.onData((data) => pty.write(data));
         const onResize = term.onResize(({ cols, rows }) => {
           if (viewRef.current.active) pty.resize(cols, rows);
@@ -321,14 +350,17 @@ const ShellTerminalHost: React.FC<{
       }
       document.removeEventListener("pointerdown", onDocumentPointerDown, true);
       themeObserver.disconnect();
+      fitVisibility.disconnect();
+      if (fitFrame) window.cancelAnimationFrame(fitFrame);
       links.dispose();
       previewRequests.dispose();
+      output.dispose();
       term.dispose();
       terminalRef.current = null;
       fitTerminalRef.current = null;
       setAttached(false);
     };
-  }, [host, status, terminal.path, onPreviewError]);
+  }, [host, status, terminal.path, fontFamily, onPreviewError]);
 
   React.useEffect(() => {
     if (!active) return;
@@ -346,7 +378,7 @@ const ShellTerminalHost: React.FC<{
         isDisposed: () => terminalRef.current !== term || !viewRef.current.active });
     });
     return () => cancelAnimationFrame(frame);
-  }, [active, autoFocus, status]);
+  }, [active, autoFocus, status, fontFamily]);
 
   return (
     <div className="kshell-terminal-slot" hidden={!active} aria-hidden={!active}>
@@ -383,7 +415,7 @@ const PreBoot: React.FC<{ status: string }> = ({ status }) => {
         lineHeight: 1.1,
       }}>
 {`      (        Kandelo Linux 6.8.0
-       )       Booting a browser VFS image.
+       )       Starting a Kandelo computer.
       (
  ___|||___     status: ${status}
 |  | | |  |    image: ${image}

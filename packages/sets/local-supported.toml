@@ -1,6 +1,8 @@
 schema = 1
 policy = "source-only-v1"
 dependency_only = [
+  "node-core-source",
+  "node-amaro-serde-source",
   "bytepath-source",
   "genesis-plus-gx-source",
   "snkrx-source",
@@ -17,12 +19,43 @@ dependency_only = [
   "sqlite-amalgamation-source",
   "sqlite3-ruby-source",
   "wordpress-sqlite-integration-source",
-  "asciidoc-source",
-  "docbook-xml-source",
-  "docbook-xsl-source",
-  "scdoc-source",
 ]
-registry_non_roots = []
+registry_non_roots = [
+  { name = "node-native-lifetime-tests", reason = "unshipped native Node lifetime qualification fixture; resolved explicitly by diagnostic runs" },
+  { name = "flang-browser-bundle", reason = "optional Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
+]
+
+[[packages]]
+name = "kandelo-ffi-adapter"
+class = "platform"
+
+[[packages]]
+name = "node-libffi"
+class = "platform"
+
+[[packages]]
+name = "node-amaro"
+class = "platform"
+
+[[packages]]
+name = "node-undici-llhttp"
+class = "platform"
+
+[[packages]]
+name = "libuv"
+class = "platform"
+
+
+
+[[packages]]
+name = "spidermonkey-core"
+class = "platform"
+
+
+[[packages]]
+name = "v8-tracing"
+class = "platform"
+
 
 [[packages]]
 name = "service-activity-tools"
@@ -119,12 +152,136 @@ name = "flex-docs"
 class = "browser-product"
 
 [[packages]]
+name = "patch"
+class = "user-software"
+
+[[packages]]
+name = "patch-docs"
+class = "browser-product"
+
+[[packages]]
+name = "wasm-tools"
+class = "user-software"
+
+[[packages]]
+name = "wasm-tools-docs"
+class = "browser-product"
+
+[[packages]]
+name = "autoconf"
+class = "user-software"
+
+[[packages]]
+name = "automake"
+class = "user-software"
+
+[[packages]]
+name = "libtool"
+class = "user-software"
+
+[[packages]]
+name = "autoconf-archive"
+class = "user-software"
+
+[[packages]]
+name = "gettext"
+class = "user-software"
+
+[[packages]]
+name = "help2man"
+class = "user-software"
+
+[[packages]]
+name = "texinfo"
+class = "user-software"
+
+[[packages]]
+name = "pkgconf"
+class = "user-software"
+
+[[packages]]
+name = "bison"
+class = "user-software"
+
+[[packages]]
+name = "gperf"
+class = "user-software"
+
+[[packages]]
+name = "ninja"
+class = "user-software"
+
+[[packages]]
+name = "meson"
+class = "user-software"
+
+[[packages]]
+name = "cmake"
+class = "user-software"
+
+[[packages]]
+name = "autoconf-docs"
+class = "browser-product"
+
+[[packages]]
+name = "automake-docs"
+class = "browser-product"
+
+[[packages]]
+name = "bison-docs"
+class = "browser-product"
+
+[[packages]]
+name = "gettext-docs"
+class = "browser-product"
+
+[[packages]]
+name = "gperf-docs"
+class = "browser-product"
+
+[[packages]]
+name = "cmake-docs"
+class = "browser-product"
+
+[[packages]]
+name = "help2man-docs"
+class = "browser-product"
+
+[[packages]]
+name = "libtool-docs"
+class = "browser-product"
+
+[[packages]]
+name = "meson-docs"
+class = "browser-product"
+
+[[packages]]
+name = "ninja-docs"
+class = "browser-product"
+
+[[packages]]
+name = "pkgconf-docs"
+class = "browser-product"
+
+[[packages]]
+name = "texinfo-docs"
+class = "browser-product"
+
+[[packages]]
 name = "binaryen"
 class = "platform"
 
 [[packages]]
+name = "binaryen-docs"
+class = "browser-product"
+
+[[packages]]
 name = "wasm-fork-instrument"
 class = "platform"
+
+[[packages]]
+name = "wasm-fork-instrument-docs"
+class = "browser-product"
 
 [[packages]]
 name = "bzip2"
@@ -151,8 +308,8 @@ name = "clang"
 class = "platform"
 
 [[packages]]
-name = "cli11"
-class = "platform"
+name = "clang-docs"
+class = "browser-product"
 
 [[packages]]
 name = "coreutils"
@@ -183,6 +340,10 @@ name = "kandelo-cc"
 class = "platform"
 
 [[packages]]
+name = "kandelo-cc-docs"
+class = "browser-product"
+
+[[packages]]
 name = "python-browser-bundle"
 class = "browser-product"
 
@@ -199,14 +360,6 @@ name = "dash"
 class = "user-software"
 
 [[packages]]
-name = "dbus"
-class = "user-software"
-
-[[packages]]
-name = "dbus-docs"
-class = "browser-product"
-
-[[packages]]
 name = "diffutils"
 class = "user-software"
 
@@ -217,6 +370,10 @@ class = "browser-product"
 [[packages]]
 name = "dosbox-pure"
 class = "user-software"
+
+[[packages]]
+name = "dosbox-pure-docs"
+class = "browser-product"
 
 [[packages]]
 name = "dinit"
@@ -235,12 +392,20 @@ name = "espeak-ng"
 class = "user-software"
 
 [[packages]]
+name = "espeak-ng-docs"
+class = "browser-product"
+
+[[packages]]
 name = "expat"
 class = "platform"
 
 [[packages]]
 name = "fbdoom"
 class = "user-software"
+
+[[packages]]
+name = "fbdoom-docs"
+class = "browser-product"
 
 [[packages]]
 name = "fcft"
@@ -297,6 +462,10 @@ class = "platform"
 [[packages]]
 name = "game-import"
 class = "user-software"
+
+[[packages]]
+name = "game-import-docs"
+class = "browser-product"
 
 [[packages]]
 name = "gawk"
@@ -367,12 +536,12 @@ name = "harper"
 class = "user-software"
 
 [[packages]]
-name = "harper-browser-bundle"
-class = "user-software"
+name = "harper-docs"
+class = "browser-product"
 
 [[packages]]
-name = "hyprland-protocols"
-class = "platform"
+name = "harper-browser-bundle"
+class = "user-software"
 
 [[packages]]
 name = "icu"
@@ -399,11 +568,19 @@ name = "kandelo-exchange"
 class = "platform"
 
 [[packages]]
+name = "kandelo-exchange-docs"
+class = "browser-product"
+
+[[packages]]
 name = "kandelo-sdk"
 class = "test-support"
 
 [[packages]]
 name = "kandelo-sdk-browser-bundle"
+class = "browser-product"
+
+[[packages]]
+name = "go-toolchain"
 class = "browser-product"
 
 [[packages]]
@@ -440,10 +617,6 @@ class = "platform"
 
 [[packages]]
 name = "libcxx"
-class = "platform"
-
-[[packages]]
-name = "libdbus"
 class = "platform"
 
 [[packages]]
@@ -511,10 +684,6 @@ name = "libpng"
 class = "platform"
 
 [[packages]]
-name = "librsvg"
-class = "platform"
-
-[[packages]]
 name = "libsigcxx"
 class = "platform"
 
@@ -536,10 +705,6 @@ class = "platform"
 
 [[packages]]
 name = "wayland-protocols"
-class = "platform"
-
-[[packages]]
-name = "wlr-protocols"
 class = "platform"
 
 [[packages]]
@@ -565,6 +730,10 @@ class = "platform"
 [[packages]]
 name = "login"
 class = "platform"
+
+[[packages]]
+name = "login-docs"
+class = "browser-product"
 
 [[packages]]
 name = "lsof"
@@ -625,6 +794,10 @@ class = "test-support"
 [[packages]]
 name = "modeset"
 class = "user-software"
+
+[[packages]]
+name = "modeset-docs"
+class = "browser-product"
 
 [[packages]]
 name = "msmtpd"
@@ -751,28 +924,12 @@ name = "posix-utils-lite"
 class = "user-software"
 
 [[packages]]
-name = "qtbase"
-class = "platform"
-
-[[packages]]
-name = "qtdeclarative"
-class = "platform"
-
-[[packages]]
-name = "qtgallery"
-class = "user-software"
-
-[[packages]]
-name = "qtshadertools"
-class = "platform"
+name = "proc-docs"
+class = "browser-product"
 
 [[packages]]
 name = "quickjs-ng"
 class = "platform"
-
-[[packages]]
-name = "quickshell"
-class = "user-software"
 
 [[packages]]
 name = "redis"
@@ -785,6 +942,10 @@ class = "browser-product"
 [[packages]]
 name = "retro-emulators"
 class = "user-software"
+
+[[packages]]
+name = "retro-emulators-docs"
+class = "browser-product"
 
 [[packages]]
 name = "rootfs"
@@ -811,7 +972,15 @@ name = "ruby-browser-bundle"
 class = "browser-product"
 
 [[packages]]
+name = "rubygems-docs"
+class = "browser-product"
+
+[[packages]]
 name = "scummvm"
+class = "user-software"
+
+[[packages]]
+name = "scummvm-static"
 class = "user-software"
 
 [[packages]]
@@ -823,7 +992,15 @@ name = "freeciv"
 class = "user-software"
 
 [[packages]]
+name = "freeciv-docs"
+class = "browser-product"
+
+[[packages]]
 name = "freeciv-browser-bundle"
+class = "browser-product"
+
+[[packages]]
+name = "freeciv-play-docs"
 class = "browser-product"
 
 [[packages]]
@@ -847,8 +1024,8 @@ name = "sdl2-demo"
 class = "user-software"
 
 [[packages]]
-name = "wayland-demo"
-class = "user-software"
+name = "sdl2-demo-docs"
+class = "browser-product"
 
 [[packages]]
 name = "sdl2-mixer"
@@ -879,20 +1056,20 @@ name = "sway"
 class = "user-software"
 
 [[packages]]
-name = "sway-docs"
+name = "swaybar-docs"
 class = "browser-product"
 
 [[packages]]
-name = "labwc"
-class = "user-software"
-
-[[packages]]
-name = "labwc-docs"
+name = "sway-docs"
 class = "browser-product"
 
 [[packages]]
 name = "sfwbar"
 class = "user-software"
+
+[[packages]]
+name = "kandelo-desktop-docs"
+class = "browser-product"
 
 [[packages]]
 name = "sfwbar-docs"
@@ -963,8 +1140,16 @@ name = "sudo-lite"
 class = "platform"
 
 [[packages]]
+name = "sudo-lite-docs"
+class = "browser-product"
+
+[[packages]]
 name = "sysklogd"
 class = "platform"
+
+[[packages]]
+name = "sysklogd-docs"
+class = "browser-product"
 
 [[packages]]
 name = "tar"
@@ -987,6 +1172,10 @@ name = "toybox"
 class = "platform"
 
 [[packages]]
+name = "toybox-docs"
+class = "browser-product"
+
+[[packages]]
 name = "termchat"
 class = "user-software"
 
@@ -1005,6 +1194,10 @@ class = "platform"
 [[packages]]
 name = "tyrquake"
 class = "user-software"
+
+[[packages]]
+name = "tyrquake-docs"
+class = "browser-product"
 
 [[packages]]
 name = "unzip"
@@ -1057,6 +1250,14 @@ class = "browser-product"
 [[packages]]
 name = "zip"
 class = "user-software"
+
+[[packages]]
+name = "zigcli"
+class = "user-software"
+
+[[packages]]
+name = "zigcli-docs"
+class = "browser-product"
 
 [[packages]]
 name = "zip-docs"
@@ -1141,6 +1342,10 @@ name = "rustc"
 class = "user-software"
 
 [[packages]]
+name = "rust-tools-docs"
+class = "browser-product"
+
+[[packages]]
 name = "rust-llvm"
 class = "platform"
 
@@ -1155,6 +1360,10 @@ class = "browser-product"
 [[packages]]
 name = "rust-coverage-tools"
 class = "user-software"
+
+[[packages]]
+name = "rust-coverage-tools-docs"
+class = "browser-product"
 
 [[packages]]
 name = "rust-docs"
@@ -1182,9 +1391,9 @@ reason = "retired standalone browser product"
 name = "redis-vfs"
 class = "user-software"
 
-[[exclusions]]
+[[packages]]
 name = "mariadb-vfs"
-reason = "retired standalone browser product; use WordPress with MariaDB"
+class = "test-support"
 
 [[products]]
 id = "browser-redis"
@@ -1206,3 +1415,86 @@ reason = "experimental guest Rust SDK bundle"
 [[exclusions]]
 name = "rust-native-fixtures"
 reason = "optional guest Rust native-dependency acceptance inputs"
+
+# Shared fonts, keymaps and Sway configuration without the retired compositors.
+[[packages]]
+name = "desktop-data"
+class = "browser-product"
+
+# The retired gallery profile stays out of the shell. Browser and Node
+# compositor fixtures still use these guests, including wlterm on Cage/Sway.
+[[packages]]
+name = "wayland-demo"
+class = "test-support"
+
+[[packages]]
+name = "hyprland-protocols"
+class = "test-support"
+
+[[packages]]
+name = "wlr-protocols"
+class = "test-support"
+
+# The host suite exercises a real decorated labwc session.
+[[packages]]
+name = "labwc"
+class = "test-support"
+
+# Labwc links this renderer for its SVG icon handling.
+[[packages]]
+name = "librsvg"
+class = "test-support"
+
+# Retired desktop recipes remain available for explicitly selected builds.
+
+[[exclusions]]
+name = "cli11"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "dbus"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "dbus-docs"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "labwc-docs"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "libdbus"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "qtbase"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "qtdeclarative"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "qtgallery"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "qtgallery-docs"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "qtshadertools"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "quickshell"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "quickshell-docs"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "wayland-demo-docs"
+reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"

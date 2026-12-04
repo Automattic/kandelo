@@ -22,6 +22,11 @@ it routes work through these commands. Key subcommands:
 - `bundle-program` — zip-bundle one program's binary + runtime + LICENSE.
 - `build-deps` — package dependency resolver: local overrides, cache, then
   source builds (see [Package Management](../../docs/package-management.md)).
+- `audit-fork-optimization` — compare instrumentation plans, final sizes,
+  and declared workloads for a captured program link. See
+  [fork instrumentation](../../docs/fork-instrumentation.md).
+- `perf-program` — benchmark a guest command or a declared package workload.
+  See [program workloads](../../docs/profiling.md#program-workloads).
 - `archive-extract-member` — stream one exact regular member from a package
   `.tar.zst` archive into a new file, publishing it only after the complete
   archive has validated.
@@ -44,9 +49,6 @@ pass an explicit host target:
 # macOS Apple silicon
 cargo test  -p xtask --target aarch64-apple-darwin
 cargo build -p xtask --target aarch64-apple-darwin
-
-# macOS Intel
-cargo test  -p xtask --target x86_64-apple-darwin
 
 # Linux
 cargo test  -p xtask --target x86_64-unknown-linux-gnu

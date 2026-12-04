@@ -54,6 +54,8 @@ with absolute compiler paths or direct sysroot reads.
 | C++ programs | `depends_on` libcxx plus `kandelo_package_prepare_private_sysroot`, as in `packages/registry/dinit/` |
 | Rust programs and dependency portability | `sdk/rust/README.md` "Porting Rust dependencies"; termchat is the standalone program reference, librsvg/rsvg-convert cover native dependencies |
 | Fork-using programs | `docs/fork-instrumentation.md` |
+| Choosing fork optimization order | Use `xtask audit-fork-optimization` when comparing build orders for an executable. See [optimization around instrumentation](../../../docs/fork-instrumentation.md#optimization-around-instrumentation). |
+| Measuring a guest command | Use `xtask perf-program`. For a reusable package benchmark, see [program workloads](../../../docs/profiling.md#program-workloads). |
 | The build compiles helpers and runs them to generate headers or data the program reads (type sizes, struct layouts, OS names must be the target's) | Build inside a Kandelo machine with `scripts/guest-build.sh`: `docs/package-management.md` "Building inside Kandelo". `host/test/fixtures/guest-build/gen-header` is the smallest working example. Do not patch layouts to agree with a host-built helper |
 | Large compiler builds or engine resource failures | `docs/porting-guide.md` "Large compiler builds and runtime limits"; `docs/browser-support.md` "Firefox executable-code limit" |
 | Include it in `./run.sh setup` / `local-build` | Add a `[[packages]]` entry to `packages/sets/local-supported.toml` (the local-build set; an unlisted package is never built there) |
@@ -149,9 +151,12 @@ cross build:
 - The guest compiler is `cc` (`c++`, `wasm32posix-ar`, ...). The build
   image is the rootfs with every tool resident (`make`, `m4`, `awk`, ...);
   check with `command -v` in the guest. `yacc` is Berkeley yacc and `lex`
-  is flex, without their `-ly`/`-ll` libraries. Several other base tools
-  from `posix-utils-lite` are placeholders that report success without
-  doing the work (`patch`, `compress`, `iconv`, `ed`, ...): see
+  is flex, without their `-ly`/`-ll` libraries; `patch` is GNU patch; `ar`,
+  `ranlib`, `nm`, `strip`, `objdump` and the other binary tools are LLVM's
+  (there is no plain `readelf`; use `llvm-readobj`). Several other base
+  tools from `posix-utils-lite` are placeholders that report success
+  without doing the work (`compress`,
+  `iconv`, `ed`, ...): see
   "Base-image utilities that are placeholders" in `docs/posix-status.md`
   before relying on one in a build.
 - Dependencies are `--input` mounts (`/deps/<name>`), so paths written into

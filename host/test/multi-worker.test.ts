@@ -576,8 +576,7 @@ describe("CentralizedKernelWorker Process Management", () => {
         fnPtr,
         argPtr,
         forkBufAddr: TEST_THREAD_FORK_CONTINUATION,
-        slotStart,
-        slotLen,
+        slot: { address: slotStart, byteLength: slotLen },
       },
     });
     expect(readMailboxResult(memory, threadChannelOffset)).toEqual({
@@ -983,7 +982,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
 
       expect(removeProcess).toHaveBeenCalledWith(childPid);
-      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11);
+      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11, 0);
       expect(onExit).toHaveBeenCalledWith(parentPid, 139);
       // The dead process's Worker is woken with EINTR and a retirement marker
       // so it can unwind; see handleExitedProcessChannel.
@@ -1464,7 +1463,10 @@ describe("CentralizedKernelWorker Process Management", () => {
 
   it("does not erase replacement clear-TID metadata from a stale clone completion", async () => {
     const pid = 126;
-    const tid = 79;
+    // Rust task IDs are monotonic identities within a kernel instance, so the
+    // replacement image's clone receives a new TID, never the stale one.
+    const oldTid = 79;
+    const tid = 80;
     const oldCtidPtr = 0x00040000;
     const newCtidPtr = 0x00050000;
     const oldMemory = new WebAssembly.Memory({
@@ -1479,7 +1481,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     });
     const channelOffset = WASM_PAGE_SIZE;
     const threadChannelOffset = 2 * WASM_PAGE_SIZE;
-    new DataView(oldMemory.buffer).setInt32(oldCtidPtr, tid, true);
+    new DataView(oldMemory.buffer).setInt32(oldCtidPtr, oldTid, true);
     new DataView(newMemory.buffer).setInt32(newCtidPtr, tid, true);
     let resolveClone!: () => void;
     let cloneCount = 0;
@@ -1498,17 +1500,28 @@ describe("CentralizedKernelWorker Process Management", () => {
       return Promise.resolve();
     });
     let kernelMemory!: WebAssembly.Memory;
+    let cloneDispatches = 0;
     const handleChannel = vi.fn((rawOffset: number | bigint) => {
       const view = new DataView(
         kernelMemory.buffer,
         Number(rawOffset),
         CH_TOTAL_SIZE,
       );
-      view.setBigInt64(CH_RETURN, BigInt(tid), true);
+      cloneDispatches++;
+      view.setBigInt64(
+        CH_RETURN,
+        BigInt(cloneDispatches === 1 ? oldTid : tid),
+        true,
+      );
       view.setUint32(CH_ERRNO, 0, true);
       return 0;
     });
-    const threadExit = vi.fn(() => BigInt(newCtidPtr));
+    // Exec already removed the old image's unlaunched task (ESRCH); only the
+    // replacement thread still owns clear-TID metadata.
+    const threadExit = vi.fn(
+      (_pid: number, exitingTid: number, _threadRan: number) =>
+        exitingTid === oldTid ? -3n : BigInt(newCtidPtr),
+    );
     harness = createGatedLifecycleHarness({
       callbacks: { onClone },
       kernelExports: {
@@ -1559,13 +1572,17 @@ describe("CentralizedKernelWorker Process Management", () => {
     resolveClone();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+    // The stale completion rolls back only its own unlaunched task.
+    expect(threadExit).toHaveBeenCalledExactlyOnceWith(pid, oldTid, 0);
     harness.worker.finalizeThreadExit(
       pid,
       tid,
       threadChannelOffset,
     );
-    expect(threadExit).toHaveBeenCalledTimes(1);
-    expect(threadExit).toHaveBeenCalledWith(pid, tid, 1);
+    expect(threadExit).toHaveBeenCalledTimes(2);
+    expect(threadExit).toHaveBeenLastCalledWith(pid, tid, 1);
+    expect(threadExit.mock.calls.filter(([, exitingTid]) => exitingTid === tid))
+      .toEqual([[pid, tid, 1]]);
     expect(
       Atomics.load(
         new Int32Array(oldMemory.buffer, channelOffset),
@@ -1577,6 +1594,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   it("does not lower compact process max_addr when adding dynamic pthread channels", async () => {
     const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
+    const tid = 322;
     let kw!: CentralizedKernelWorker;
     kw = createCentralizedKernelWorkerTestDouble({
       callbacks: {
@@ -1596,10 +1614,11 @@ describe("CentralizedKernelWorker Process Management", () => {
         kernelExports: {
           kernel_drain_wakeup_events: vi.fn(() => 0),
           kernel_get_process_exit_signal: vi.fn(() => -1),
-          kernel_get_process_state: vi.fn(() => 0),
+          kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
+          kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
           kernel_handle_channel: vi.fn((offset: number) => {
             const kernelView = new DataView(kernelMemory.buffer, offset);
-            kernelView.setBigInt64(CH_RETURN, 7n, true);
+            kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
             kernelView.setUint32(CH_ERRNO, 0, true);
             return 0;
           }),
@@ -1628,7 +1647,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       },
     );
     const memory = new WebAssembly.Memory({
-      initial: highThreadChannelOffset / WASM_PAGE_SIZE + 1,
+      initial: Math.ceil((highThreadChannelOffset + CH_TOTAL_SIZE) / WASM_PAGE_SIZE),
       maximum: DEFAULT_MAX_PAGES,
       shared: true,
     });
@@ -1644,10 +1663,11 @@ describe("CentralizedKernelWorker Process Management", () => {
       memory,
       mainChannelOffset,
       ABI_SYSCALLS.Clone,
-      [0, 0, 0, 0, 0, 0],
+      [0, 0x00800000, 0, 0x00900000, 0, 0],
     );
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
+    expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
     expect(setMaxAddr).toHaveBeenCalledTimes(1);
     expect(setMaxAddr).toHaveBeenCalledWith(321, maxAddr);
   });

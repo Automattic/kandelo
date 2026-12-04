@@ -3,12 +3,13 @@ import { acquireBrowserPersistenceComputerLease } from "../../../host/src/browse
 import { validateBootDescriptor } from "./boot-descriptor";
 import type { BootDescriptor } from "./kernel-host";
 import type { ComputerRetention, StoredComputer } from "./computer-library";
-import { assertComputerStorageFormat, DEFAULT_COMPUTER_RETENTION, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT } from "./computer-library";
+import { assertComputerStorageFormat, DEFAULT_COMPUTER_RETENTION, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT } from "./computer-library";
 import { randomComputerName } from "./computer-name";
 
 export const TEMPORARY_COMPUTER_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_COMPUTER_METADATA_BYTES = 128 * 1024;
 const MAX_COMPUTERS = 256;
+const LOCAL_IMAGE_FILE = "imported.vfs";
 
 function missing(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotFoundError";
@@ -28,6 +29,11 @@ async function writeFile(directory: FileSystemDirectoryHandle, name: string, tex
     await writer.abort().catch(() => {});
     throw error;
   }
+}
+
+export async function readBrowserComputerLocalImage(id: string): Promise<File> {
+  const directory = await browserComputerDirectory(id, false);
+  return (await directory.getFileHandle(LOCAL_IMAGE_FILE)).getFile();
 }
 
 export class BrowserComputerStore {
@@ -57,7 +63,9 @@ export class BrowserComputerStore {
       || (record.retention === "saved" ? record.expiresAt !== null
         : !Number.isSafeInteger(record.expiresAt) || record.expiresAt! < record.lastOpenedAt)
       || (record.partialImageSha256 !== undefined
-        && (typeof record.partialImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.partialImageSha256)))) {
+        && (typeof record.partialImageSha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.partialImageSha256)))
+      || (record.referenceImageIdentity !== undefined
+        && (typeof record.referenceImageIdentity !== "string" || !/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(record.referenceImageIdentity)))) {
       throw new Error(`Computer ${id} has invalid metadata`);
     }
     validateBootDescriptor(record.descriptor);
@@ -104,8 +112,9 @@ export class BrowserComputerStore {
     return this.locked(() => this.listUnlocked());
   }
 
-  create(descriptor: BootDescriptor, retention: ComputerRetention = DEFAULT_COMPUTER_RETENTION, profileId: string | null = descriptor.id, title?: string): Promise<StoredComputer> {
+  create(descriptor: BootDescriptor, retention: ComputerRetention = DEFAULT_COMPUTER_RETENTION, profileId: string | null = descriptor.id, title?: string, image?: File): Promise<StoredComputer> {
     validateBootDescriptor(descriptor);
+    if (isLocalVfsImage(descriptor) !== (image !== undefined)) throw new Error("A local disk image must be opened from a file on this device");
     if (profileId !== null && (typeof profileId !== "string" || !profileId || profileId.length > 128)) throw new Error("Invalid computer profile ID");
     if (descriptor.boot.inputs?.length || descriptor.boot.parameters?.runScript !== undefined) {
       throw new Error("Disk-backed computers do not yet accept boot-link inputs or scripts");
@@ -126,15 +135,28 @@ export class BrowserComputerStore {
       await writeFile(directory, "creating", "1");
       await directory.getDirectoryHandle("retained", { create: true });
       await directory.getDirectoryHandle("provisioning", { create: true });
+      if (image !== undefined) {
+        try {
+          const handle = await directory.getFileHandle(LOCAL_IMAGE_FILE, { create: true });
+          await image.stream().pipeTo(await handle.createWritable());
+        } catch (error) {
+          await this.removeUnlocked(record.id).catch(() => {});
+          throw error;
+        }
+      }
       await this.writeUnlocked(record);
       await directory.removeEntry("creating");
       return record;
     });
   }
 
-  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string }): Promise<StoredComputer> {
+  update(id: string, change: { title?: string; retention?: "saved"; opened?: boolean; profileId?: string; partialImageSha256?: string; referenceImageIdentity?: string }): Promise<StoredComputer> {
     return this.locked(async () => {
       const record = await this.readUnlocked(id);
+      if (change.referenceImageIdentity !== undefined) {
+        if (!/^(vfs|download)-sha256:[0-9a-f]{64}$/.test(change.referenceImageIdentity)) throw new Error("Invalid reference image identity");
+        record.referenceImageIdentity = change.referenceImageIdentity;
+      }
       if (change.partialImageSha256 !== undefined) {
         if (!/^[0-9a-f]{64}$/.test(change.partialImageSha256)) throw new Error("Invalid partial image digest");
         record.partialImageSha256 = change.partialImageSha256;
@@ -225,6 +247,7 @@ export class BrowserComputerStore {
               let emptyCreation = true;
               for await (const [name, entry] of directory.entries()) {
                 if (name === "creating") continue;
+                if (name === LOCAL_IMAGE_FILE && entry.kind === "file") continue;
                 if ((name !== "retained" && name !== "provisioning") || entry.kind !== "directory") {
                   emptyCreation = false;
                   break;

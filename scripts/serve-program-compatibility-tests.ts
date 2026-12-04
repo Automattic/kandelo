@@ -26,7 +26,7 @@ try {
   process.env.KANDELO_BROWSER_DEMO_INPUTS = "program-compatibility-test";
   process.env.VITE_BASE = "/";
   await build({ root: app, configFile: join(app, "vite.config.ts"), build: { outDir: directory, emptyOutDir: true } });
-  writeFileSync(join(directory, "program-compatibility.vfs"), await createProgramCompatibilityImage());
+  writeFileSync(join(directory, "program-compatibility.kandelo-disk"), await createProgramCompatibilityImage());
   server = await preview({
     root: app, configFile: false, build: { outDir: directory },
     preview: {

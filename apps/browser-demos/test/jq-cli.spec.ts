@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-binaries";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
@@ -9,7 +10,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
-test("base shell boots and fetches packaged jq on first use", async ({ page }) => {
+persistentTest("base shell boots and fetches packaged jq on first use", async ({ page }) => {
   test.setTimeout(240_000);
   const downloads: string[] = [];
   page.on("request", (request) => {
@@ -90,7 +91,7 @@ test("lazy jq filters JSON with regexes and decimal precision in a browser", asy
         filter: await run(["-c", "[.items[] | select(.active) | .value] | add"],
           '{"items":[{"active":true,"value":2},{"active":false,"value":99},{"active":true,"value":3}]}'),
         regex: await run(["-nc", '"café-42" | capture("(?<word>\\\\p{L}+)-(?<number>[0-9]+)")']),
-        decimal: await run(["-nc", "123456789012345678901234567890"], "", "/bin/jq"),
+        decimal: await run(["-nc", "123456789012345678901234567890"]),
         falseStatus: await run(["-ne", "false"]),
         downloadsAtBoot,
         completedDownloads: downloads.filter(({ status }) => status === "complete").length,

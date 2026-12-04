@@ -1,4 +1,5 @@
-import { expect, test } from "../playwright-test";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -56,7 +57,7 @@ test("shell loads Composer on first use and generates a working autoloader", asy
   const firstDownloads = [...downloads];
 
   const alias = await runTerminalCommand(
-    page, "/bin/composer --version --no-ansi", "Composer version 2.10.3", 120_000,
+    page, "/usr/bin/composer --version --no-ansi", "Composer version 2.10.3", 120_000,
   );
   expect(alias.exitCode, alias.output).toBe(0);
   expect(downloads).toEqual(firstDownloads);

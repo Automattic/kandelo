@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "../playwright-test";
-import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { startPersistentImageSource, type PersistentImageSource } from "./support/persistent-image-source";
 import { loginToWordPress } from "./support/wordpress-login";
 import { expectWordPressEditor, publishWordPressPost } from "./support/wordpress-editor";
@@ -14,23 +13,12 @@ import {
   previewFrame,
 } from "./support/kandelo-machine";
 
-function imageReady(image: string): boolean {
-  return [image, "programs/wasm32/bash.wasm"].every((path) => {
-    try {
-      return tryResolveBinary(path) !== null;
-    } catch {
-      return false;
-    }
-  });
-}
-
 for (const storageMode of ["experimental", "library"] as const) {
-for (const { profile, title: machineTitle, image } of [
-  { profile: "wordpress-sqlite", title: "WordPress SQLite", image: "wordpress" },
-  { profile: "wordpress-mariadb", title: "WordPress MariaDB", image: "lamp" },
+for (const { profile, title: machineTitle } of [
+  { profile: "wordpress-sqlite", title: "WordPress SQLite" },
+  { profile: "wordpress-mariadb", title: "WordPress MariaDB" },
 ]) {
 test(`${machineTitle} posts and uploads survive OPFS restart without checkpointing or the source image (${storageMode})`, async ({ playwright, browserName }, testInfo) => {
-  test.skip(process.env.KANDELO_TEST_MACHINE_URLS === undefined && !imageReady(`programs/wasm32/${image}.vfs.zst`), "ABI-matched browser WordPress product is required");
   test.setTimeout(540_000);
   const projectUse = testInfo.project.use as {
     channel?: string;
@@ -70,9 +58,16 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       }
       const originalImage = targetUrl.searchParams.get("vfs");
       if (originalImage === null) throw new Error("WordPress machine URL has no image");
-      source = await startPersistentImageSource(originalImage, projectUse.extraHTTPHeaders);
-      targetUrl.searchParams.set("vfs", source.url);
-      const target = targetUrl.href;
+      // Serve the app and its real product from the same test origin. The
+      // source server sees the worker's fetch even when Playwright routing
+      // cannot intercept it, and the app still recognizes its product URL.
+      const imageUrl = new URL(originalImage, targetUrl);
+      expect(imageUrl.origin).toBe(targetUrl.origin);
+      const imageSource = source = await startPersistentImageSource(imageUrl.href, projectUse.extraHTTPHeaders);
+      const sourceOrigin = new URL(imageSource.url).origin;
+      const mirroredTarget = new URL(`${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`, sourceOrigin);
+      mirroredTarget.searchParams.set("vfs", imageSource.url);
+      const target = mirroredTarget.href;
       const installationStarted = performance.now();
       await page.goto(target, { waitUntil: "domcontentloaded" });
       if (profile === "wordpress-mariadb" && browserName === "chromium") {
@@ -140,8 +135,8 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
         if (!response.ok) throw new Error(`Embedding uploaded media failed: ${response.status} ${await response.text()}`);
       }, { appPrefix, nonce, postId, sourceUrl: uploaded.sourceUrl });
 
-      expect(source.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
-      source.disableImage();
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
+      imageSource.disableImage();
       const installationMemory = await imageWorkerMemory(page, true);
       const recoveryStarted = performance.now();
       const reopenUrl = page.url();
@@ -185,8 +180,8 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       await loginToWordPress(recoveryFrame, reopenedPrefix);
       await gotoInPreview(recoveryFrame, reopenedPrefix, "wp-admin/post-new.php");
       await expectWordPressEditor(recoveryFrame);
-      sourceRequestsDuringRecovery = source.observations().refusedImageRequests;
-      expect(source.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
+      sourceRequestsDuringRecovery = imageSource.observations().refusedImageRequests;
+      expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
       if (profile === "wordpress-mariadb" && browserName === "chromium") {
         await recoveryPage.screenshot({ path: "../../.scratch/persistent-mariadb-demo.png" });
       }
@@ -216,8 +211,11 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       else await context.close().catch(() => {});
     }
   } finally {
-    try { await source?.close(); }
-    finally { rmSync(userDataDir, { recursive: true, force: true }); }
+    try {
+      await source?.close();
+    } finally {
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
   }
 });
 }

@@ -1,5 +1,6 @@
 import { mergeChangedByteRuns } from "../shared-byte-runs";
 import { isKernelExportFailure } from "../kernel-entry-gate.js";
+import { allocateByteSnapshot, publishMappedBytes } from "./byte-snapshot";
 
 const mappingMemoryBufferGetter = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype,"buffer")!.get!;
 const mappingApply = Reflect.apply;
@@ -15,11 +16,16 @@ function mappingMemoryBuffer(memory: WebAssembly.Memory): ArrayBuffer {
  * Address-space retirement removes mappings only; only the kernel's final
  * destroy notification releases storage.
  *
- * Wasm memories cannot alias the same bytes. At map/unmap, device submission,
- * cursor/scanout presentation and imported-read readiness boundaries, merge
- * changed bytes from each mapping's private snapshot into canonical storage.
- * An unchanged reader cannot overwrite a newer writer. Overlapping unsynchronized
- * writes have no ordering guarantee; applications must synchronize their writers.
+ * Ordinary process memories cannot alias the same bytes. At map/unmap,
+ * device submission, cursor/scanout presentation and imported-read readiness
+ * boundaries, merge each ordinary mapping's changes into canonical storage.
+ * An unchanged reader cannot overwrite a newer writer.
+ *
+ * Grouped mappings already alias a kernel-owned object. Their bindings hold
+ * virtual-address metadata only: device reads copy that object into independent
+ * staging, and device writes publish to the object directly. Never interpret
+ * those virtual addresses as physical Memory offsets or write staging back over
+ * newer guest stores. Applications must synchronize overlapping writers.
  */
 export type GbmBoCreateInput = {
   pid: number;
@@ -31,7 +37,7 @@ export type GbmBoCreateInput = {
 };
 
 export type GbmBoBinding = {
-  /** Offset within the process's wasm Memory. */
+  /** Guest virtual address; grouped bindings never index raw Memory with it. */
   addr: number;
   /** Exact process mapping length, including permitted trailing page padding.
    * Coherence copies are independently clipped to canonical BO storage. */
@@ -94,14 +100,27 @@ type InternalBinding = GbmBoBinding & {
   boOffset: number;
   /** Independent baseline; never a guest memory view. */
   snapshot: Uint8Array;
+  /** Independent bounded baseline storage; never imports a guest memory. */
+  snapshotMemory?: WebAssembly.Memory;
   primed: boolean;
   /** One admission identity; splits retain it, replacements never do. */
   lineage: MappingLineage;
+  /** A comparison is reusable only while this exact address space stays parked. */
+  cleanEpoch?: bigint;
+  cleanBytes?: number;
+  /** Canonical revision last imported into this mapping and its baseline. */
+  seenWrites?: number;
 };
 type MappingLineage = {
   memory: WebAssembly.Memory | null;
   fragments: Set<InternalBinding>;
 };
+export type GroupBoBacking = Readonly<{ resource: bigint; pages: readonly number[]; length: number }>;
+export type GroupBoObjectIO = {
+  read: (backing: GroupBoBacking, offset: number, output: Uint8Array) => number;
+  write: (backing: GroupBoBacking, offset: number, input: Uint8Array) => number;
+};
+
 type InternalEntry = {
   bo_id: number;
   size: number;
@@ -118,6 +137,10 @@ type InternalEntry = {
    * derive data from the bytes (a converted YUV image) redo it only when
    * this moves. */
   writes: number;
+  /** Legacy mutable pixel views cannot report later writes; keep their readers conservative. */
+  exposedPixels: boolean;
+  groupBacking?: GroupBoBacking;
+  ordinaryStorage?: boolean;
 };
 
 /** Consulted only for a NEW mapping admission. Later coherence and cleanup
@@ -134,6 +157,8 @@ export interface GbmBoRegistryOptions {
   /** A fatal mapping fault (see GbmMappingFault), reported before it is
    * thrown. The kernel wires this to its fatal host-fault path. */
   onFault?: (fault: GbmMappingFault) => void;
+  getProcessQuiescentEpoch?: (pid: number, memory: WebAssembly.Memory) => bigint;
+  onProcessMemoryChanged?: (pid: number, memory: WebAssembly.Memory) => void;
 }
 
 export class GbmBoRegistry {
@@ -145,6 +170,28 @@ export class GbmBoRegistry {
   private bindingCounts = new Map<number, number>();
   /** External change observers may inspect but not reenter a staged mutation. */
   private mutating = false;
+  private groupObjectIO: GroupBoObjectIO | null = null;
+
+  setGroupObjectIO(io: GroupBoObjectIO): void { this.groupObjectIO = io; }
+
+  /** Refresh bounded device staging from authoritative group bytes. It is
+   * never a guest alias or a source for a later writeback into the object. */
+  private refreshGroupBytes(entry: InternalEntry, limit = entry.size): void {
+    if (!entry.groupBacking) return;
+    const length = Math.min(entry.size, limit);
+    const canonical = new Uint8Array(entry.sab);
+    const scratch = new Uint8Array(Math.min(65536, length));
+    let changed = false;
+    for (let at = 0; at < length;) {
+      const count = Math.min(scratch.length, length - at);
+      const part = scratch.subarray(0, count);
+      if (this.groupObjectIO?.read(entry.groupBacking, at, part) !== count)
+        this.fault(`GBM BO ${entry.bo_id}: grouped device storage is unavailable`);
+      if (mergeChangedByteRuns(part, 0, canonical, at, canonical, at, count)) changed = true;
+      at += count;
+    }
+    if (changed) entry.writes++;
+  }
 
   private stageLineages(removed: InternalBinding[], added: InternalBinding[]): Map<MappingLineage, Set<InternalBinding>> {
     const staged = new Map<MappingLineage, Set<InternalBinding>>();
@@ -186,10 +233,25 @@ export class GbmBoRegistry {
   }
   private getProcessMemory: ProcessMemoryResolver | null;
   private onFault: GbmBoRegistryOptions["onFault"] | null;
+  private getProcessQuiescentEpoch: GbmBoRegistryOptions["getProcessQuiescentEpoch"] | null;
+  private onProcessMemoryChanged: GbmBoRegistryOptions["onProcessMemoryChanged"] | null;
 
   constructor(opts: GbmBoRegistryOptions = {}) {
     this.getProcessMemory = opts.getProcessMemory ?? null;
     this.onFault = opts.onFault ?? null;
+    this.getProcessQuiescentEpoch = opts.getProcessQuiescentEpoch ?? null;
+    this.onProcessMemoryChanged = opts.onProcessMemoryChanged ?? null;
+  }
+
+  setProcessMemoryCoherence(
+    epoch: GbmBoRegistryOptions["getProcessQuiescentEpoch"],
+    changed: GbmBoRegistryOptions["onProcessMemoryChanged"],
+  ): void {
+    this.getProcessQuiescentEpoch = epoch ?? null;
+    this.onProcessMemoryChanged = changed ?? null;
+    // A stamp belongs to the authority that issued it, including in embedders
+    // that replace callbacks without replacing their process memories.
+    for (const e of this.bos.values()) for (const b of this.bindings(e)) b.cleanEpoch = undefined;
   }
 
   /** Report and throw a fatal mapping fault. An exception the reporter
@@ -227,6 +289,7 @@ export class GbmBoRegistry {
         bindingsByPid: new Map(),
         pendingReaders: new Set(),
         writes: 0,
+        exposedPixels: false,
       });
     }
     for (const l of this.listeners) l(b.pid, b.bo_id, "create");
@@ -243,6 +306,16 @@ export class GbmBoRegistry {
 
   bind(pid: number, bo_id: number, addr: number, len: number, boOffset = 0,
     allocationLength?: number): number {
+    return this.admitMapping(pid, bo_id, addr, len, boOffset, allocationLength);
+  }
+
+  bindGroup(pid: number, bo_id: number, addr: number, len: number, boOffset: number,
+    allocationLength: number, backing: GroupBoBacking): number {
+    return this.admitMapping(pid, bo_id, addr, len, boOffset, allocationLength, backing);
+  }
+
+  private admitMapping(pid: number, bo_id: number, addr: number, len: number, boOffset: number,
+    allocationLength?: number, backing?: GroupBoBacking): number {
     const entry = this.bos.get(bo_id);
     if (this.mutating || !entry || !Number.isSafeInteger(addr) || !Number.isSafeInteger(len) ||
         !Number.isSafeInteger(boOffset) || addr < 0 || len < 0 || boOffset < 0 ||
@@ -250,6 +323,15 @@ export class GbmBoRegistry {
     if (allocationLength !== undefined && (!Number.isSafeInteger(allocationLength) ||
         allocationLength <= 0 || allocationLength < len || !Number.isSafeInteger(addr + allocationLength))) return -1;
 
+    if (backing) {
+      if (!this.groupObjectIO || typeof backing.resource !== "bigint" || backing.resource <= 0n || backing.resource > 0xffffffffffffffffn ||
+          backing.pages.length * 65536 !== backing.length || backing.pages.some(page => !Number.isInteger(page) || page <= 0 || page >= 16384) ||
+          !Number.isSafeInteger(backing.length) || backing.length !== Math.ceil(entry.size / 65536) * 65536 ||
+          boOffset + len > backing.length || entry.ordinaryStorage ||
+          (entry.groupBacking && (entry.groupBacking.resource !== backing.resource ||
+            entry.groupBacking.length !== backing.length || entry.groupBacking.pages.some((page, at) => page !== backing.pages[at])))) return -1;
+    } else if (entry.groupBacking) return -1;
+    const firstGroupMap = backing && !entry.groupBacking;
     const previousBos = this.bos, previousCounts = this.bindingCounts;
     this.mutating = true;
     let committed = false;
@@ -286,9 +368,9 @@ export class GbmBoRegistry {
             aliases.delete(binding.addr);
             const fragment = (offset: number, length: number) => {
               const source = binding.snapshot.subarray(offset, offset + length);
-              const snapshot = new Uint8Array(source.byteLength);
-              const child = {...binding, addr: binding.addr + offset,
-                len: length, boOffset: binding.boOffset + offset, snapshot};
+              const baseline = allocateByteSnapshot(source.byteLength, binding.lineage.memory);
+              const child = {...binding, cleanEpoch: undefined, addr: binding.addr + offset,
+                len: length, boOffset: binding.boOffset + offset, ...baseline};
               aliases.set(child.addr, child);
               fragments.push({binding:child,source});
             };
@@ -301,15 +383,17 @@ export class GbmBoRegistry {
       }
       const target = cloneEntry(entry);
       target.pids.add(pid);
+      if (backing) target.groupBacking = Object.freeze({...backing, pages: Object.freeze([...backing.pages])});
+      else target.ordinaryStorage = true;
       // Same-address admission without a VMA replacement is still a new
       // generation. Publish/detach the old object, never silently overwrite it.
       const previous = target.bindingsByPid.get(pid)!.get(addr);
       if (previous) { retiring.push({entry,binding:previous}); unbound.add(bo_id); }
-      const lineage: MappingLineage = {memory:this.getProcessMemory?.(pid) ?? null,
+      const lineage: MappingLineage = {memory:backing ? null : this.getProcessMemory?.(pid) ?? null,
         fragments:new Set()};
       if (lineage.memory) mappingMemoryBuffer(lineage.memory);
-      const admitted: InternalBinding = {pid,addr,len,boOffset,primed:false,lineage,
-        snapshot:new Uint8Array(Math.max(0,Math.min(len,entry.size-boOffset)))};
+      const admitted: InternalBinding = {pid,addr,len,boOffset,primed:!!backing,lineage,
+        ...allocateByteSnapshot(backing ? 0 : Math.max(0,Math.min(len,entry.size-boOffset)),lineage.memory)};
       target.bindingsByPid.get(pid)!.set(addr, admitted);
       const stagedLineages = this.stageLineages(retiring.map(value => value.binding),
         [...fragments.map(value => value.binding), admitted]);
@@ -324,12 +408,19 @@ export class GbmBoRegistry {
       for (const record of retiring) this.flushMemoryToSab(record.entry,record.binding);
       for (const {binding,source} of fragments) binding.snapshot.set(source);
       for (const {original,next} of changed.values()) {
+        // Retiring writers may have published since this metadata was staged.
+        next.writes = original.writes;
+        next.exposedPixels = original.exposedPixels;
         next.pendingReaders = new Set(original.pendingReaders);
         if (!next.bindingsByPid.get(pid)?.size) {
           next.bindingsByPid.delete(pid);
           next.pendingReaders.delete(pid);
         }
       }
+      // The first map transfers any earlier device writes once. A failed
+      // constructor owns an unpublished object that Rust will cancel; an
+      // existing group's live bytes are never replaced from this staging SAB.
+      if (firstGroupMap && this.groupObjectIO!.write(backing!, 0, new Uint8Array(entry.sab)) !== entry.size) return -1;
       this.bos = nextBos;
       this.bindingCounts = nextCounts;
       for (const oldBo of unbound) for (const listener of this.listeners) listener(pid,oldBo,"unbind");
@@ -387,8 +478,8 @@ export class GbmBoRegistry {
         aliases.delete(binding.addr); removed.push(binding);
         const fragment = (offset: number, length: number) => {
           const source = binding.snapshot.subarray(offset,offset+length);
-          const child = {...binding,addr:binding.addr+offset,len:length,boOffset:binding.boOffset+offset,
-            snapshot:new Uint8Array(source.length)};
+          const child = {...binding,cleanEpoch:undefined,addr:binding.addr+offset,len:length,boOffset:binding.boOffset+offset,
+            ...allocateByteSnapshot(source.length,binding.lineage.memory)};
           aliases.set(child.addr,child); added.push(child); baselines.push({binding:child,source});
         };
         if (start > binding.addr) fragment(0,start-binding.addr);
@@ -476,6 +567,7 @@ export class GbmBoRegistry {
     try {
       const e = this.bos.get(bo_id);
       if (!e) return false;
+      if (e.groupBacking) return false; // Direct mappings are already aliased, never primed from a raw Memory.
       const binding = addr === undefined ? this.latestBinding(e,pid) : e.bindingsByPid.get(pid)?.get(addr);
       if (!binding || this.mutating || (binding.lineage.memory !== null && binding.lineage.memory !== memory)) return false;
       const copyLen = Math.max(0,Math.min(binding.len, e.size - binding.boOffset));
@@ -487,6 +579,9 @@ export class GbmBoRegistry {
       binding.snapshot.set(src);
       binding.lineage.memory = memory;
       binding.primed = true;
+      binding.seenWrites = e.writes;
+      binding.cleanEpoch = undefined;
+      this.onProcessMemoryChanged?.(pid, memory);
       e.pendingReaders.delete(pid);
       return true;
     } catch (error) {
@@ -505,6 +600,7 @@ export class GbmBoRegistry {
       const targets: {entry: InternalEntry; binding: InternalBinding;
         destination: Uint8Array; source: Uint8Array; length: number}[] = [];
       for (const entry of this.bos.values()) {
+        if (entry.groupBacking) continue;
         const aliases = entry.bindingsByPid.get(pid);
         if (!aliases) continue;
         this.syncToSab(entry.bo_id);
@@ -520,6 +616,8 @@ export class GbmBoRegistry {
       if (targets.some(target => target.destination.byteLength !== target.length)) return false;
       for (const {entry,binding,destination,source} of targets) {
         destination.set(source); binding.snapshot.set(source); binding.lineage.memory=memory; binding.primed=true;
+        binding.seenWrites=entry.writes; binding.cleanEpoch=undefined;
+        this.onProcessMemoryChanged?.(pid,memory);
         entry.pendingReaders.delete(pid);
       }
       return true;
@@ -538,7 +636,7 @@ export class GbmBoRegistry {
     binding: InternalBinding,
     byteLimit = Infinity,
   ): void {
-    if (!binding.primed) return;
+    if (e.groupBacking || !binding.primed) return;
     // Messages are built only on the fault path: this runs at every
     // publication boundary (submit, scanout, readiness).
     const mem = binding.lineage.memory;
@@ -550,18 +648,23 @@ export class GbmBoRegistry {
     if (binding.snapshot.length < copyLen)
       this.fault(`${primedMapping(e,binding)} has a ${binding.snapshot.length}-byte baseline for a ${copyLen}-byte publication`);
     if (!copyLen) return;
+    const epoch = this.getProcessQuiescentEpoch?.(binding.pid, mem) ?? -1n;
+    if (epoch >= 0n && binding.cleanEpoch === epoch && (binding.cleanBytes ?? 0) >= copyLen) return;
     const dst = new Uint8Array(e.sab, Math.min(binding.boOffset,e.size), copyLen);
-    const src = new Uint8Array(mappingMemoryBuffer(mem), binding.addr, copyLen);
-    const snapshot = binding.snapshot;
     // Publish and advance the baseline together, using only the bytes that
     // reached canonical storage. Reading src again here could swallow stores
     // made by a still-running producer after its changed run was copied.
-    if (mergeChangedByteRuns(src, 0, snapshot, 0, dst, 0, copyLen, true)) {
+    if (publishMappedBytes(mem, binding.addr, binding, dst, copyLen)) {
       e.writes++;
       // A reader must consume the final publication even if this writer's
       // mapping disappears before the reader's next poll/epoll/select return.
       for (const reader of this.bindings(e)) if (reader !== binding) e.pendingReaders.add(reader.pid);
     }
+    // Active writers are always compared. Recheck after publication: host
+    // writes or a changed authority must not make a partial scan look clean.
+    binding.cleanEpoch = epoch >= 0n && this.getProcessQuiescentEpoch?.(binding.pid, mem) === epoch
+      ? epoch : undefined;
+    binding.cleanBytes = copyLen;
     // An unchanged scan already agrees with this independent baseline. Do
     // not copy the whole mapping again or capture later, unpublished stores.
   }
@@ -583,14 +686,26 @@ export class GbmBoRegistry {
   /** The canonical bytes' write count (see InternalEntry.writes); call
    * syncToSab first to merge pending CPU writes. Undefined for unknown bos. */
   writeCount(bo_id: number): number | undefined {
-    return this.bos.get(bo_id)?.writes;
+    const entry = this.bos.get(bo_id);
+    return entry?.writes;
   }
 
   /** Direct view onto a bo's canonical pixel SAB. Undefined for unknown bos. */
   pixelView(bo_id: number): Uint8Array | undefined {
     const e = this.bos.get(bo_id);
     if (!e) return undefined;
+    if (e.groupBacking) throw new Error("Direct grouped BO writes require publishDevicePixels");
+    e.exposedPixels = true;
     return new Uint8Array(e.sab);
+  }
+
+  /** Borrow canonical bytes for synchronous device reads. Callers must not
+   * mutate or retain this view as a writer; device writes use publishDevicePixels.
+   * syncToSab imports guest CPU changes before consumption, for either backend.
+   * pixelView retains the conservative contract for unrestricted mutable views. */
+  readPixelView(bo_id: number): Uint8Array | undefined {
+    const e = this.bos.get(bo_id);
+    return e ? new Uint8Array(e.sab) : undefined;
   }
 
   /** Publish a complete device write and refresh every live mapped reader.
@@ -600,6 +715,12 @@ export class GbmBoRegistry {
   publishDevicePixels(bo_id: number, pixels: Uint8Array): boolean {
     const e = this.bos.get(bo_id);
     if (!e || pixels.byteLength !== e.size) return false;
+    if (e.groupBacking) {
+      if (this.groupObjectIO?.write(e.groupBacking, 0, pixels) !== e.size) return false;
+      new Uint8Array(e.sab).set(pixels);
+      e.writes++;
+      return true;
+    }
     try {
       const canonical = new Uint8Array(e.sab);
       const targets: {pid: number; length: number; view: Uint8Array; source: Uint8Array; snapshot: Uint8Array}[] = [];
@@ -623,8 +744,15 @@ export class GbmBoRegistry {
       e.writes++;
       for (const {pid, view, source, snapshot} of targets) {
         view.set(source);
-        snapshot.set(view);
+        // The guest can store immediately after its copy; baseline only the
+        // stable canonical bytes so that store remains a pending publication.
+        snapshot.set(source);
         e.pendingReaders.delete(pid);
+      }
+      for (const binding of this.bindings(e)) if (binding.primed) {
+        binding.seenWrites = e.writes;
+        binding.cleanEpoch = undefined;
+        this.onProcessMemoryChanged?.(binding.pid, binding.lineage.memory!);
       }
       return true;
     } catch { return false; }
@@ -644,6 +772,7 @@ export class GbmBoRegistry {
   syncToSab(bo_id: number, byteLimit = Infinity): void {
     const e = this.bos.get(bo_id);
     if (!e) return;
+    if (e.groupBacking) { this.refreshGroupBytes(e, byteLimit); return; }
     for (const binding of this.bindings(e)) this.flushMemoryToSab(e, binding, byteLimit);
   }
 
@@ -662,6 +791,7 @@ export class GbmBoRegistry {
     // few processes taking part in buffer sharing.
     if (!this.bindingCounts.has(pid)) return false;
     for (const e of this.bos.values()) {
+      if (e.groupBacking) continue;
       const aliases = e.bindingsByPid.get(pid);
       if (!aliases || ![...aliases.values()].some(binding => binding.primed)) continue;
       if (e.bindingsByPid.size > 1 || aliases.size > 1 || e.pendingReaders.has(pid)) return true;
@@ -673,6 +803,7 @@ export class GbmBoRegistry {
    * view and baseline at a readiness boundary. */
   syncImportsForPid(pid: number, memory: WebAssembly.Memory): void {
     for (const e of this.bos.values()) {
+      if (e.groupBacking) continue;
       const aliases = e.bindingsByPid.get(pid);
       if (!aliases) continue;
       this.syncToSab(e.bo_id);
@@ -682,9 +813,17 @@ export class GbmBoRegistry {
         if (binding.lineage.memory !== memory) { complete = false; continue; }
         const copyLen = Math.max(0,Math.min(binding.len, e.size - binding.boOffset));
         if (binding.addr + binding.len > mappingMemoryBuffer(memory).byteLength) { complete = false; continue; }
+        if (!e.exposedPixels && Number.isSafeInteger(e.writes) && binding.seenWrites === e.writes) continue;
         const dst = new Uint8Array(mappingMemoryBuffer(memory), binding.addr, copyLen);
-        dst.set(new Uint8Array(e.sab, Math.min(binding.boOffset,e.size), copyLen));
-        binding.snapshot.set(dst);
+        // Canonical storage is stable on this worker. Advance the baseline
+        // from that source, never from a destination a live guest can change
+        // immediately after the copy. Preserve writes outside changed runs.
+        if (mergeChangedByteRuns(new Uint8Array(e.sab, Math.min(binding.boOffset,e.size), copyLen),
+          0, binding.snapshot, 0, dst, 0, copyLen, "source")) {
+          binding.cleanEpoch = undefined;
+          this.onProcessMemoryChanged?.(pid, memory);
+        }
+        binding.seenWrites = e.writes;
       }
       if (complete) e.pendingReaders.delete(pid);
     }

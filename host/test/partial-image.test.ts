@@ -33,6 +33,22 @@ const manifest: PartialManifest | null = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8"))
   : null;
 
+function fortranSmokeProbe(): string {
+  const fixtures = join(repoRoot, "packages/registry/flang-browser-bundle/fixtures");
+  return [
+    "flang --version",
+    "cat > interop.c <<'KANDELO_C_SOURCE'",
+    readFileSync(join(fixtures, "interop.c"), "utf8").trimEnd(),
+    "KANDELO_C_SOURCE",
+    "cat > smoke.f90 <<'KANDELO_FORTRAN_SOURCE'",
+    readFileSync(join(fixtures, "smoke.f90"), "utf8").trimEnd(),
+    "KANDELO_FORTRAN_SOURCE",
+    "cc -c interop.c -o interop.o",
+    "flang smoke.f90 interop.o -o fortran-smoke",
+    "./fortran-smoke",
+  ].join("\n");
+}
+
 /** A program each package installs, to prove it runs from the image. */
 const PROBES: Record<string, string> = {
   tmux: "tmux -V",
@@ -55,6 +71,31 @@ const PROBES: Record<string, string> = {
   // hang: a `/dev/kmsg` reader ended early by `head`, followed by a process
   // opening an AF_UNIX datagram socket, never completed. It was measured as
   // fixed over five consecutive runs, so if it comes back it surfaces here.
+  patch: "patch --version | head -n 1",
+  // The LLVM binary tools under their binutils names; each name selects the
+  // tool's mode, so `ranlib`, `strip` and `addr2line` print their own usage.
+  // No plain `readelf` (see LLVM_BINARY_TOOL_SPECS).
+  clang: "for t in ar ranlib nm strip objcopy objdump llvm-readelf size strings c++filt addr2line; do " +
+    "\"$t\" --version | grep -q 'LLVM version' && echo \"llvm-tool-ok $t\"; done; " +
+    "readlink /usr/bin/strip; command -v readelf || echo no-readelf",
+  "patch-docs": "man -w patch",
+  // With no PYTHONHOME, in a plain and in a login shell alike, the
+  // interpreter finds its prefix and exec_prefix (the lib-dynload landmark)
+  // from the archive's layout, without "Could not find platform dependent
+  // libraries".
+  "python-browser-bundle": "for login in '' -l; do bash $login -c " +
+    "\"python3 -c 'import sys; print(\\\"python-prefix\\\", sys.prefix, sys.exec_prefix)'\" 2>&1; done",
+  cmake: "cmake --version | head -n 1; ctest --version | head -n 1; cpack --version | head -n 1",
+  "cmake-docs": "man -w cmake",
+  zigcli: [
+    "mkdir -p /tmp/zigcli-test",
+    "printf 'const answer = 42;\\n// note\\n\\n' > /tmp/zigcli-test/main.zig",
+    "tree -m ascii /tmp/zigcli-test",
+    "loc -m ascii /tmp/zigcli-test",
+    "hexdump --color never --length 5 /tmp/zigcli-test/main.zig",
+  ].join("\n"),
+  "zigcli-docs": "for tool in tree loc hexdump; do MANPAGER=cat man 1 \"$tool\"; done",
+  "wasm-tools": "wasm-tools --version; wasm-tools validate /usr/bin/wasm-tools && echo wasm-tools-validate-ok",
   toybox: "dmesg -r | head -n 1; dmesg -S | head -n 1 | sed 's/^/klog: /'; logger -s -t probe hello 2>&1",
 };
 
@@ -92,12 +133,18 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
 
   it("boots Bash and runs the named packages' programs", async () => {
     const probes = manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!);
+    if (manifest!.selection.includes("flang-browser-bundle")) {
+      probes.push(fortranSmokeProbe());
+    }
     const script = ["set -eu", "echo partial-boot-ok", ...probes].join("\n");
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];
     const host = new NodeKernelHost({
-      maxWorkers: 4,
+      // Test the explicit opt-in with its selected prepared image. Production
+      // hosts never infer this capability from image metadata.
+      maxWorkers: 8,
+      experimentalMemoryGroup: { maximumPages: 8192 },
       rootfsImage: imageBytes(),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
@@ -107,18 +154,41 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     });
     await host.init(arrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
     try {
-      const fs = KandeloImageFs.create();
-      fs.loadImage(imageBytes());
-      const bash = fs.readFile("/bin/bash");
-      const exitCode = await host.spawn(arrayBuffer(bash), ["bash", "-c", script], {
+      if (manifest!.selection.includes("flang-browser-bundle")) {
+        const fs = KandeloImageFs.create();
+        fs.loadImage(imageBytes());
+        for (const path of [
+          "/usr/bin/flang",
+          "/usr/lib/kandelo/fortran/libflang_rt.runtime.a",
+          "/usr/lib/kandelo/fortran/mod/iso_c_binding.mod",
+          "/usr/share/man/man1/flang.1",
+        ]) {
+          expect(fs.isPathDeferred(path), path).toBe(true);
+        }
+        expect(lazy.some((event) => event.includes("flang.zip"))).toBe(false);
+      }
+      const ordinary = await host.spawnFromVfs('/bin/bash', ['bash', '-c', script], {
         env: ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/maker", "TERM=xterm", "TMPDIR=/tmp"],
         cwd: "/home/maker",
         uid: 1000,
         gid: 1000,
         stdin: new Uint8Array(),
       });
-      expect(exitCode, `stdout=${stdout}\nstderr=${stderr}\nlazy=${lazy.join("\n")}`).toBe(0);
+      expect(await ordinary.exit, `stdout=${stdout}\nstderr=${stderr}\nlazy=${lazy.join("\n")}`).toBe(0);
       expect(stdout).toContain("partial-boot-ok");
+      if (manifest!.selection.includes("flang-browser-bundle")) {
+        expect(stdout).toMatch(/^fortran-spike-ok 42$/m);
+        expect(lazy.some((event) => event.includes("flang.zip"))).toBe(true);
+      }
+      // The base shell's compatible outputs come from their producer settings.
+      // This must work even when no compositor or desktop package was selected.
+      const grouped = await host.spawnFromVfs('/bin/bash', ['bash', '-c',
+        "printf 'generic-shared-path\\n' | grep shared | sed 's/generic-shared/producer-shared/'"], {
+        executionBackend: 'memory-group', stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
+      });
+      expect(await grouped.exit, stderr).toBe(0);
+      expect(stdout).toContain('producer-shared-path');
+      expect((await host.getMemoryGroupUsage())?.admission.tasks).toBe(0);
       if (manifest!.packages.includes("tmux")) expect(stdout).toMatch(/tmux \d/);
       if (manifest!.packages.includes("less")) expect(stdout).toMatch(/less \d+/);
       if (manifest!.packages.includes("fbdoom")) expect(stdout).toContain("fbdoom-wrapper-ok");
@@ -130,6 +200,42 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toMatch(/klog: \[\s*\d+\.\d{6}\] \S/);
         expect(stdout).toContain("probe: hello");
       }
+      if (manifest!.packages.includes("patch")) expect(stdout).toContain("GNU patch 2.8");
+      if (manifest!.packages.includes("clang")) {
+        for (const tool of ["ar", "ranlib", "nm", "strip", "objcopy", "objdump", "llvm-readelf", "size", "strings", "c++filt", "addr2line"]) {
+          expect(stdout).toContain(`llvm-tool-ok ${tool}\n`);
+        }
+        // The posix-utils-lite placeholder was displaced, not left beside it.
+        expect(stdout).toContain("/usr/bin/llvm-objcopy\n");
+        expect(stdout).toContain("no-readelf\n");
+      }
+      if (manifest!.packages.includes("wasm-tools")) {
+        expect(stdout).toContain("wasm-tools 1.263.0");
+        expect(stdout).toContain("wasm-tools-validate-ok");
+      }
+      if (manifest!.packages.includes("python-browser-bundle")) {
+        expect(stdout.match(/^python-prefix \/usr \/usr$/gm)).toHaveLength(2);
+        expect(stdout).not.toContain("Could not find platform");
+      }
+      if (manifest!.packages.includes("patch-docs")) {
+        expect(stdout).toContain("/usr/share/man/man1/patch.1");
+      }
+      if (manifest!.packages.includes("cmake")) {
+        for (const tool of ["cmake", "ctest", "cpack"]) expect(stdout).toContain(`${tool} version 4.5.0\n`);
+      }
+      if (manifest!.packages.includes("cmake-docs")) {
+        expect(stdout).toContain("/usr/share/man/man1/cmake.1");
+      }
+      if (manifest!.packages.includes("zigcli")) {
+        expect(stdout).toContain("main.zig");
+        expect(stdout).toMatch(/Zig\s*\|\s*1\s*\|\s*3\s*\|\s*1\s*\|\s*1\s*\|\s*1/);
+        expect(stdout).toContain("63 6f 6e 73 74");
+      }
+      if (manifest!.packages.includes("zigcli-docs")) {
+        expect(stdout).toContain("display a directory tree");
+        expect(stdout).toContain("count lines of code");
+        expect(stdout).toContain("display file contents in hexadecimal");
+      }
       if (manifest!.packages.includes("cargo")) expect(stdout).toContain("cargo 1.97.0-nightly");
       if (manifest!.packages.includes("rustc")) expect(stdout).toContain("rustc 1.97.0-nightly");
       if (manifest!.packages.includes("kandelo-rustc")) expect(stdout).toContain("/usr");
@@ -140,7 +246,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     } finally {
       await host.destroy().catch(() => {});
     }
-  }, 180_000);
+  }, manifest?.selection.includes("flang-browser-bundle") ? 300_000 : 180_000);
 
   it("does not carry programs it was not asked for", () => {
     const fs = KandeloImageFs.create();
@@ -150,8 +256,11 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     };
     if (!manifest!.selection.includes("ffmpeg")) expect(absent("/usr/bin/ffmpeg")).toBe(true);
     if (!manifest!.selection.includes("scummvm")) expect(absent("/usr/bin/scummvm")).toBe(true);
-    if (!manifest!.selection.includes("python-browser-bundle")) {
-      expect(absent("/etc/profile.d/python.sh")).toBe(true);
+    if (!manifest!.selection.includes("flang-browser-bundle")) {
+      expect(absent("/usr/bin/flang")).toBe(true);
+    }
+    if (!manifest!.selection.includes("node-browser-bundle")) {
+      expect(absent("/etc/profile.d/node.sh")).toBe(true);
     }
   });
 });

@@ -1,3 +1,6 @@
+import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
+import { DEV_TOOL_BINARY_SPECS } from "./dev-tools";
+
 /**
  * GNU coreutils multicall binary command names.
  *
@@ -45,6 +48,10 @@ export interface VfsBinarySpec {
   /** The package that provides the file, when it is not `id` — a package
    *  whose runtime data files each need their own spec. */
   dependency?: string;
+  /** Base-image placeholder paths this program replaces. The base rootfs
+   *  installs posix-utils-lite stand-ins there; a composer that installs
+   *  this program removes them first, so its own path or alias wins. */
+  displaces?: readonly string[];
 }
 
 /**
@@ -67,6 +74,27 @@ export function shellLazySpecDependency(spec: VfsBinarySpec): string {
   return spec.dependency ?? spec.id;
 }
 
+/** The base-image placeholder paths `spec`'s program replaces. */
+export function shellLazySpecDisplaces(spec: VfsBinarySpec): readonly string[] {
+  return spec.displaces ?? [];
+}
+
+/**
+ * Remove the base-image placeholders a program replaces, so its own path and
+ * aliases can claim them. Symlinking over an existing entry is a silent
+ * no-op, which would leave the placeholder in place.
+ */
+export function displaceBasePlaceholders(fs: VfsImageFilesystem, paths: readonly string[]): void {
+  for (const path of paths) {
+    try {
+      fs.lstat(path);
+    } catch {
+      continue;
+    }
+    fs.unlink(path);
+  }
+}
+
 /** The lazy file's permission bits. */
 export function shellLazySpecMode(spec: VfsBinarySpec): number {
   return spec.mode ?? 0o755;
@@ -75,6 +103,93 @@ export function shellLazySpecMode(spec: VfsBinarySpec): number {
 export function shellLazyPlaceholderUrl(spec: VfsBinarySpec): string {
   return `${SHELL_LAZY_URL_PREFIX}${spec.resolverPath}`;
 }
+
+/**
+ * The LLVM binary tools, from the clang package's outputs. They answer to
+ * their binutils names by argv[0] (llvm-ar as ranlib, llvm-objcopy as strip,
+ * llvm-symbolizer as addr2line), so each of those names is a symlink to the
+ * one program. There is deliberately no plain `readelf`: Kandelo programs
+ * are Wasm, and scripts that call `readelf` ask ELF questions (`readelf -d`
+ * for NEEDED and SONAME) that llvm-readobj answers on Wasm with empty output
+ * and exit 0. Without the name, such a script fails visibly instead of
+ * concluding there are no dependencies; llvm-readobj and llvm-readelf stay. They replace the base image's
+ * posix-utils-lite ar, nm, strip and strings: its nm guessed symbols from
+ * strings in the file, its ar dropped existing members, its strip removed
+ * every custom section, including the ABI section a program needs to load,
+ * and its strings ignored its options.
+ *
+ * The shell installs them as lazy files and the build image as resident
+ * files; both read this list.
+ */
+export const LLVM_BINARY_TOOL_SPECS = [
+  {
+    id: "llvm-ar",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-ar.wasm",
+    vfsPath: "/usr/bin/llvm-ar",
+    symlinks: ["/usr/bin/ar", "/usr/bin/llvm-ranlib", "/usr/bin/ranlib"],
+    displaces: ["/usr/bin/ar"],
+  },
+  {
+    id: "llvm-nm",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-nm.wasm",
+    vfsPath: "/usr/bin/llvm-nm",
+    symlinks: ["/usr/bin/nm"],
+    displaces: ["/usr/bin/nm"],
+  },
+  {
+    id: "llvm-objcopy",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-objcopy.wasm",
+    vfsPath: "/usr/bin/llvm-objcopy",
+    symlinks: ["/usr/bin/objcopy", "/usr/bin/llvm-strip", "/usr/bin/strip"],
+    displaces: ["/usr/bin/strip"],
+  },
+  {
+    id: "llvm-strings",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-strings.wasm",
+    vfsPath: "/usr/bin/llvm-strings",
+    symlinks: ["/usr/bin/strings"],
+    displaces: ["/usr/bin/strings"],
+  },
+  {
+    id: "llvm-objdump",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-objdump.wasm",
+    vfsPath: "/usr/bin/llvm-objdump",
+    symlinks: ["/usr/bin/objdump"],
+  },
+  {
+    id: "llvm-readobj",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-readobj.wasm",
+    vfsPath: "/usr/bin/llvm-readobj",
+    symlinks: ["/usr/bin/llvm-readelf"],
+  },
+  {
+    id: "llvm-size",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-size.wasm",
+    vfsPath: "/usr/bin/llvm-size",
+    symlinks: ["/usr/bin/size"],
+  },
+  {
+    id: "llvm-cxxfilt",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-cxxfilt.wasm",
+    vfsPath: "/usr/bin/llvm-cxxfilt",
+    symlinks: ["/usr/bin/c++filt"],
+  },
+  {
+    id: "llvm-symbolizer",
+    dependency: "clang",
+    resolverPath: "programs/wasm32/clang/llvm-symbolizer.wasm",
+    vfsPath: "/usr/bin/llvm-symbolizer",
+    symlinks: ["/usr/bin/llvm-addr2line", "/usr/bin/addr2line"],
+  },
+] as const satisfies readonly VfsBinarySpec[];
 
 /**
  * Every program the shell image adds, as a lazy file: the image records its
@@ -99,18 +214,18 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "mariadb", dependency: "mariadb", resolverPath: "programs/mariadb/mariadb.wasm", vfsPath: "/usr/bin/mariadb", symlinks: ["/usr/bin/mysql"] },
   {
     id: "coreutils",
-    resolverPath: "programs/coreutils.wasm",
+    resolverPath: "programs/coreutils/coreutils.wasm",
     vfsPath: "/bin/coreutils",
     symlinks: [...COREUTILS_NAMES, "["].map(coreutilsCommandPath),
   },
   {
     id: "grep",
-    resolverPath: "programs/grep.wasm",
+    resolverPath: "programs/grep/grep.wasm",
     vfsPath: "/bin/grep", symlinks: ["/bin/egrep", "/bin/fgrep"],
   },
   {
     id: "sed",
-    resolverPath: "programs/sed.wasm",
+    resolverPath: "programs/sed/sed.wasm",
     vfsPath: "/bin/sed", symlinks: [],
   },
   { id: "bc", resolverPath: "programs/bc.wasm", vfsPath: "/usr/bin/bc", symlinks: [] },
@@ -119,7 +234,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "m4", resolverPath: "programs/m4.wasm", vfsPath: "/usr/bin/m4", symlinks: [] },
   { id: "make", resolverPath: "programs/make.wasm", vfsPath: "/usr/bin/make", symlinks: [] },
   { id: "tar", resolverPath: "programs/tar.wasm", vfsPath: "/bin/tar", symlinks: [] },
-  { id: "curl", resolverPath: "programs/curl.wasm", vfsPath: "/usr/bin/curl", symlinks: [] },
+  { id: "curl", resolverPath: "programs/curl/curl.wasm", vfsPath: "/usr/bin/curl", symlinks: [] },
   {
     id: "netcat",
     resolverPath: "programs/netcat/nc.wasm",
@@ -137,7 +252,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "ffprobe", dependency: "ffmpeg", resolverPath: "programs/ffmpeg/ffprobe.wasm", vfsPath: "/usr/bin/ffprobe", symlinks: [] },
   { id: "ffplay", dependency: "ffmpeg", resolverPath: "programs/ffmpeg/ffplay.wasm", vfsPath: "/usr/bin/ffplay", symlinks: [] },
   {
-    id: "git-remote-http",
+    id: "git-remote-http", dependency: "git",
     resolverPath: "programs/git/git-remote-http.wasm",
     vfsPath: "/usr/bin/git-remote-http", symlinks: ["/usr/bin/git-remote-https", "/usr/bin/git-remote-ftp", "/usr/bin/git-remote-ftps"],
   },
@@ -164,16 +279,19 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "zip", resolverPath: "programs/zip.wasm", vfsPath: "/usr/bin/zip", symlinks: [] },
   {
     id: "unzip",
-    resolverPath: "programs/unzip.wasm",
+    resolverPath: "programs/unzip/unzip.wasm",
     vfsPath: "/usr/bin/unzip", symlinks: ["/usr/bin/zipinfo", "/usr/bin/funzip"],
   },
   { id: "lsof", resolverPath: "programs/lsof.wasm", vfsPath: "/usr/bin/lsof", symlinks: [] },
   { id: "nano", resolverPath: "programs/nano.wasm", vfsPath: "/usr/bin/nano", symlinks: [] },
   { id: "tmux", resolverPath: "programs/tmux.wasm", vfsPath: "/usr/bin/tmux", symlinks: [] },
   { id: "termchat", resolverPath: "programs/termchat/termchat.wasm", vfsPath: "/usr/bin/termchat", symlinks: [] },
+  { id: "tree", dependency: "zigcli", resolverPath: "programs/zigcli/tree.wasm", vfsPath: "/usr/bin/tree", symlinks: [] },
+  { id: "loc", dependency: "zigcli", resolverPath: "programs/zigcli/loc.wasm", vfsPath: "/usr/bin/loc", symlinks: [] },
+  { id: "hexdump", dependency: "zigcli", resolverPath: "programs/zigcli/hexdump.wasm", vfsPath: "/usr/bin/hexdump", symlinks: [] },
   // The Omarchy desktop's terminal. Large, so it stays lazy: no other
   // machine sharing this image pays to fetch it.
-  { id: "foot", resolverPath: "programs/foot.wasm", vfsPath: "/usr/bin/foot", symlinks: [] },
+  { id: "foot", resolverPath: "programs/foot/foot.wasm", vfsPath: "/usr/bin/foot", symlinks: [] },
   { id: "love", resolverPath: "programs/love/love.wasm", vfsPath: "/usr/bin/love", symlinks: [] },
   // The cage kiosk compositor (the cage machine's command).
   { id: "cage", resolverPath: "programs/cage/cage.wasm", vfsPath: "/usr/bin/cage", symlinks: [] },
@@ -211,7 +329,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
     mode: 0o644,
   },
   // swaybg draws the wallpaper sway's config names; sway execs it by name.
-  { id: "swaybg", resolverPath: "programs/swaybg.wasm", vfsPath: "/usr/bin/swaybg", symlinks: [] },
+  { id: "swaybg", resolverPath: "programs/swaybg/swaybg.wasm", vfsPath: "/usr/bin/swaybg", symlinks: [] },
   // Shared desktop panel, its real loadable app menu, configuration and
   // launchers. Keep optional desktop bytes lazy in the ordinary shell image.
   { id: "sfwbar", resolverPath: "programs/sfwbar/sfwbar.wasm", vfsPath: "/usr/bin/sfwbar", symlinks: [] },
@@ -222,14 +340,6 @@ export const SHELL_LAZY_BINARY_SPECS = [
     vfsPath: "/usr/bin/kandelo-sfwbar",
     symlinks: [],
     mode: 0o755,
-  },
-  {
-    id: "sfwbar-appmenu",
-    dependency: "sfwbar",
-    resolverPath: "programs/sfwbar/appmenu.so",
-    vfsPath: "/usr/lib/sfwbar/appmenu.so",
-    symlinks: [],
-    mode: 0o644,
   },
   {
     id: "sfwbar-config",
@@ -279,47 +389,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
     symlinks: [],
     mode: 0o644,
   },
-  {
-    id: "sfwbar-wayland-demo-desktop",
-    dependency: "sfwbar",
-    resolverPath: "programs/sfwbar/wayland-demo.desktop",
-    vfsPath: "/usr/share/applications/wayland-demo.desktop",
-    symlinks: [],
-    mode: 0o644,
-  },
   // The stacking desktop and its notification client stay lazy like sway.
-  { id: "labwc", resolverPath: "programs/labwc/labwc.wasm", vfsPath: "/usr/bin/labwc", symlinks: [] },
-  {
-    id: "labnag",
-    dependency: "labwc",
-    resolverPath: "programs/labwc/labnag.wasm",
-    vfsPath: "/usr/bin/labnag",
-    symlinks: [],
-  },
-  {
-    id: "labwc-config",
-    dependency: "labwc",
-    resolverPath: "programs/labwc/labwc-rc.xml",
-    vfsPath: "/etc/xdg/labwc/rc.xml",
-    symlinks: [],
-    mode: 0o644,
-  },
-  {
-    id: "labwc-menu",
-    dependency: "labwc",
-    resolverPath: "programs/labwc/labwc-menu.xml",
-    vfsPath: "/etc/xdg/labwc/menu.xml",
-    symlinks: [],
-    mode: 0o644,
-  },
-  {
-    id: "labwc-foot-config",
-    dependency: "labwc",
-    resolverPath: "programs/labwc/labwc-foot.ini",
-    vfsPath: "/etc/xdg/labwc/foot.ini",
-    symlinks: [],
-    mode: 0o644,
-  },
   {
     id: "sway-config",
     dependency: "sway",
@@ -379,6 +449,14 @@ export const SHELL_LAZY_BINARY_SPECS = [
     vfsPath: "/usr/share/scummvm/fonts.dat", symlinks: [],
     mode: 0o644,
   },
+  // Explicit static variant; separate paths let both package forms coexist.
+  { id: "scummvm-static", resolverPath: "programs/scummvm-static/scummvm-static.wasm", vfsPath: "/usr/libexec/scummvm-static", symlinks: [] },
+  ...["scummremastered.zip", "scummmodern.zip", "scummclassic.zip", "gui-icons.dat", "fonts.dat"].map(file => ({
+    id: `scummvm-static-data-${file}`, dependency: "scummvm-static",
+    resolverPath: `programs/scummvm-static/share/scummvm-static/${file}`,
+    vfsPath: `/usr/share/scummvm-static/${file}`, symlinks: [],
+  })),
+
   // ScummVM's engine plugins (the package's lib/scummvm runtime files).
   // ScummVM dlopen()s only the engine a game needs, so each is its own lazy
   // file: a machine downloads the engines of the games it plays.
@@ -445,61 +523,6 @@ export const SHELL_LAZY_BINARY_SPECS = [
     symlinks: [],
     mode: 0o644,
   },
-  // The Omarchy shell (omarchydesktop starts it) and the Qt client the
-  // launcher offers. quickshell.wasm alone is 82 MB.
-  { id: "quickshell", resolverPath: "programs/quickshell.wasm", vfsPath: "/usr/bin/quickshell", symlinks: [] },
-  { id: "qtgallery", resolverPath: "programs/qtgallery.wasm", vfsPath: "/usr/bin/qtgallery", symlinks: [] },
-  {
-    id: "dbus",
-    resolverPath: "programs/dbus/dbus-daemon.wasm",
-    vfsPath: "/usr/bin/dbus-daemon", symlinks: [],
-  },
-  // The Wayland desktops' in-tree programs. The desktops' launchers exec them
-  // by name from PATH; a lazy file is an ordinary executable there, so only a
-  // machine that starts a desktop fetches them. notify-send statically links
-  // glib and gio (~5.8 MB), which alone would outweigh much of the eager image.
-  {
-    id: "wlcompositor",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/wlcompositor.wasm",
-    vfsPath: "/usr/bin/wlcompositor", symlinks: [],
-  },
-  {
-    id: "wlterm",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/wlterm.wasm",
-    vfsPath: "/usr/bin/wlterm", symlinks: [],
-  },
-  {
-    id: "wlclock",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/wlclock.wasm",
-    vfsPath: "/usr/bin/wlclock", symlinks: [],
-  },
-  {
-    id: "wlpaint",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/wlpaint.wasm",
-    vfsPath: "/usr/bin/wlpaint", symlinks: [],
-  },
-  {
-    id: "klauncher",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/klauncher.wasm",
-    vfsPath: "/usr/bin/klauncher", symlinks: [],
-  },
-  {
-    id: "notify-send",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/notify-send.wasm",
-    vfsPath: "/usr/bin/notify-send", symlinks: [],
-  },
-  {
-    id: "kclipd",
-    dependency: "wayland-demo",
-    resolverPath: "programs/wayland-demo/kclipd.wasm",
-    vfsPath: "/usr/bin/kclipd", symlinks: [],
-  },
   // The single-program machines' workloads. Each machine's profile command
   // execs its program, which is the first read of these bytes.
   {
@@ -544,5 +567,13 @@ export const SHELL_LAZY_BINARY_SPECS = [
   // (packages/registry/shell/eager-budget.json) is what every visitor
   // downloads before the first prompt. The cost is a fetch on the boot path;
   // a machine that cannot fetch it boots without logging and says so.
-  { id: "syslogd", dependency: "sysklogd", resolverPath: "programs/syslogd.wasm", vfsPath: "/usr/sbin/syslogd", symlinks: [] },
+  { id: "syslogd", dependency: "sysklogd", resolverPath: "programs/sysklogd/syslogd.wasm", vfsPath: "/usr/sbin/syslogd", symlinks: [] },
+  ...LLVM_BINARY_TOOL_SPECS,
+  // pkgconf, Bison, gperf, install-info, gettext and CMake
+  // (images/vfs/lib/init/dev-tools.ts).
+  ...DEV_TOOL_BINARY_SPECS,
+  // The Bytecode Alliance's Wasm toolkit (print, validate, objdump, dump,
+  // strip, ...). It reads Kandelo programs natively, including dylink.0 and
+  // the kandelo.* custom sections the LLVM tools only name.
+  { id: "wasm-tools", resolverPath: "programs/wasm32/wasm-tools.wasm", vfsPath: "/usr/bin/wasm-tools", symlinks: [] },
 ] as const satisfies readonly VfsBinarySpec[];

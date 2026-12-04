@@ -1,5 +1,5 @@
 import { connectorModeSize } from "../../../host/src/dri/kms-registry";
-import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
+import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
@@ -9,8 +9,12 @@ import type { ClipboardPasteFailure } from "./clipboard-paste";
 import { ExchangeSession, type ExchangeLike } from "./exchange-session";
 import type { WebPreviewTarget } from "./web-preview-address";
 import { advanceLazyDownloadSummary } from "./lazy-download";
+import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
+import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
+import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
+import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
 // KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
 //
@@ -51,6 +55,21 @@ export interface KernelVfsPathStat {
 export interface KernelVfsDirEntry extends KernelVfsPathStat {
   name: string;
   target?: string;
+}
+
+/** Bounded reads pinned to one attached computer; replacement invalidates them. */
+export interface KernelVfsReader {
+  readDir(path: string): Promise<KernelVfsDirEntry[] | null>;
+  readRange(path: string, offset: number, length: number): Promise<Uint8Array | null>;
+}
+
+export interface ReferenceVfsReader extends KernelVfsReader {
+  dispose(): Promise<void>;
+}
+
+export interface ReferenceFiles {
+  unavailableReason?: string;
+  open(signal: AbortSignal): Promise<ReferenceVfsReader>;
 }
 
 /**
@@ -149,7 +168,7 @@ export interface MachineProgress {
   unit: "processes" | "bytes";
   status: "loading" | "complete" | "error";
   error?: string;
-  operation?: "download" | "mount";
+  operation?: "download" | "import" | "mount";
   decompression?: ImageDecompressionProgress;
 }
 
@@ -239,7 +258,13 @@ export interface KernelOwnedJobScope {
 }
 
 export interface KernelLike {
+  exportBootableImage?(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
+  /** Optional copied group counters; reading never creates a group or backing. */
+  getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
   // WHY there is no synchronous VFS handle here: the kernel worker owns the
   // filesystem, and the main thread must never hold worker-shared memory —
   // on WebKit only Worker.terminate() reclaims it. Every read below is an
@@ -295,6 +320,7 @@ export interface KernelLike {
    * bit0=left, bit1=right, bit2=middle.
    */
   injectMouseEvent?(dx: number, dy: number, buttons: number): void;
+  injectMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /**
    * Inject one evdev record into `/dev/input/event{0,1}`. `device` is
    * 0 for the keyboard, 1 for the pointer; the remaining fields mirror
@@ -418,6 +444,7 @@ export interface KernelLike {
     programPath: string,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -608,6 +635,10 @@ export interface DmesgProgress {
   status: "loading" | "complete" | "error";
 }
 
+export interface PtyLaunchOptions {
+  executionBackend?: "ordinary" | "memory-group";
+}
+
 export interface PtySize {
   cols: number;
   rows: number;
@@ -628,6 +659,7 @@ export interface PtyHandle {
 }
 
 export interface TerminalProgram {
+  executionBackend?: "ordinary" | "memory-group";
   programPath: string;
   programBytes?: ArrayBuffer;
   argv: string[];
@@ -736,6 +768,8 @@ export interface KmsDisplayHandle {
    *  positive Y up). `buttons` uses PS/2 bits: bit0=left, bit1=right,
    *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
   sendMouseEvent(dx: number, dy: number, buttons: number): void;
+  /** Send every legacy packet of one relative motion in the original order. */
+  sendMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /** Inject an absolute-position pointer update into evdev
    *  `/dev/input/event1`. `x`/`y` are framebuffer pixels (origin
    *  top-left, matching the canvas drawing buffer); `buttons` uses the
@@ -822,6 +856,11 @@ export interface DemoPresentation {
    * A value of 1.5 gives all guest content the same 150% presentation scale,
    * independently of browser density; the virtual display reports 96 DPI. */
   displayScale?: number;
+  /** Use a CSS-reference guest grid bounded by these pixel dimensions,
+   * preserving aspect within the connector's minimum mode. The browser fits
+   * the resulting scanout; this changes actual guest allocation, independently of HiDPI.
+   * A bounded virtual display reports reference 96 DPI. */
+  displayMaxSize?: { width: number; height: number };
 }
 
 // ── Process lifecycle events ──────────────────────────────────────────────
@@ -874,6 +913,8 @@ export interface MountInfo {
 
 export interface FilesystemConfiguration {
   storage: "memory" | "opfs";
+  /** On-disk KIFS version reported by the mounted root. */
+  version?: number;
   computerId?: string;
   format?: string;
   directory?: string;
@@ -942,7 +983,7 @@ export interface GalleryItem {
   base: string;
   packages: string[];
   bootCommand: string[];
-  /** Direct .vfs or .vfs.zst image URL used for bootable deep links. */
+  /** Direct disk image URL used for bootable deep links. */
   vfsImageUrl?: string;
   /**
    * Resolve an optional local image URL only when the user launches this item.
@@ -965,7 +1006,16 @@ export interface GalleryQuery {
 
 // ── The interface ──────────────────────────────────────────────────────────
 
+export interface BootableImageArtifact {
+  name: string;
+  file: File;
+  sha256: string;
+  release(): Promise<void>;
+}
+
 export interface KernelHost {
+  /** Original reference image, independent of the current writable filesystem. */
+  referenceFiles?: ReferenceFiles;
   captureOwnedJobs?(): KernelOwnedJobScope;
   services?: import("./computer-services").ComputerServiceController;
   readonly computers?: import("./computer-library").ComputerLibrary;
@@ -1019,7 +1069,7 @@ export interface KernelHost {
    * descendant then belong to that family. A normal UI attach does not own
    * or cancel the terminal merely by opening/closing a rendering handle.
    */
-  attachPty(path?: string, opts?: PtySize, ownedJob?: { id: string; timeoutMs: number }): Promise<PtyHandle>;
+  attachPty(path?: string, opts?: PtySize, ownedJob?: { id: string; timeoutMs: number }, launch?: PtyLaunchOptions): Promise<PtyHandle>;
   /** Remove the logical PTY, including its process and pending restart. */
   removePty(path: string): void;
   /** Resolve after a command has been written, without waiting for a prompt. */
@@ -1069,6 +1119,8 @@ export interface KernelHost {
   // numbers to a program want these.
   readVfsFile(path: string, maxBytes?: number): Promise<Uint8Array | null>;
   readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null>;
+  captureVfsReader(): KernelVfsReader;
+  exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact>;
 
   // owned jobs
   /**
@@ -1228,6 +1280,7 @@ class ListenerSet<T> {
 }
 
 interface LivePtySession {
+  executionBackend?: "ordinary" | "memory-group";
   path: string;
   pid: number;
   logicalGeneration: number;
@@ -1373,6 +1426,7 @@ export interface LiveKernelHostOptions {
    * to bash; pages that ship dash or another shell should override.
    */
   shell?: {
+    executionBackend?: "ordinary" | "memory-group";
     programPath?: string;
     /**
      * Fallback bytes for kernels that cannot spawn programPath from their VFS.
@@ -1444,6 +1498,7 @@ const NOT_IMPLEMENTED = (m: string) =>
   );
 
 export class LiveKernelHost implements KernelHost {
+  referenceFiles?: ReferenceFiles;
   services?: import("./computer-services").ComputerServiceController;
   private filesystemConfiguration: Readonly<FilesystemConfiguration> | null = null;
   computers?: import("./computer-library").ComputerLibrary;
@@ -1509,6 +1564,7 @@ export class LiveKernelHost implements KernelHost {
   private offAudioActivity: (() => void) | null = null;
 
   private kernel?: KernelLike;
+  private vfsReadGeneration = 0;
   private shell?: NonNullable<LiveKernelHostOptions["shell"]>;
   private terminalSessions?: TerminalSessionPolicy;
   private ptySessions = new Map<string, LivePtySession>();
@@ -1595,6 +1651,8 @@ export class LiveKernelHost implements KernelHost {
 
   /** Replace the wrapped KernelLike. Used after `boot` resolves. */
   attachKernel(kernel: KernelLike): void {
+    this.referenceFiles = undefined;
+    this.vfsReadGeneration++;
     this.services = undefined;
     this.filesystemConfiguration = null;
     const previousKernel = this.kernel;
@@ -1644,6 +1702,8 @@ export class LiveKernelHost implements KernelHost {
 
   /** Clear the wrapped kernel after a failed boot without changing status. */
   detachKernel(): void {
+    this.referenceFiles = undefined;
+    this.vfsReadGeneration++;
     const detachedKernel = this.kernel;
     this.imageActivities = undefined;
     this.kmsOwnerStats.clear();
@@ -1715,7 +1775,16 @@ export class LiveKernelHost implements KernelHost {
 
   /** Update the presentation intent and fan out to subscribers. */
   setPresentation(presentation: DemoPresentation): void {
-    this.presentation = { ...presentation, runningPrimary: presentation.runningPrimary.slice() };
+    const previous = this.presentation;
+    this.presentation = { ...presentation, runningPrimary: presentation.runningPrimary.slice(),
+      ...(presentation.displayMaxSize ? { displayMaxSize: { ...presentation.displayMaxSize } } : {}) };
+    // A preserved pane must report the new preferred grid before another
+    // graphical client starts; an old native-density report is not readiness.
+    if (previous.displayScale !== presentation.displayScale ||
+        previous.displayMaxSize?.width !== presentation.displayMaxSize?.width ||
+        previous.displayMaxSize?.height !== presentation.displayMaxSize?.height) {
+      this.requestKmsDisplaySizeMeasurement();
+    }
     this.presentationListeners.emit(this.getPresentation());
   }
 
@@ -2146,6 +2215,7 @@ export class LiveKernelHost implements KernelHost {
     path: string = "/dev/pts/0",
     opts?: PtySize,
     ownedJob?: { id: string; timeoutMs: number },
+    launch?: PtyLaunchOptions,
   ): Promise<PtyHandle> {
     if (!this.kernel) {
       throw new Error(
@@ -2171,6 +2241,7 @@ export class LiveKernelHost implements KernelHost {
         this.terminalSessions,
         opts,
         ownedJob,
+        launch,
       ),
     );
 
@@ -2260,8 +2331,10 @@ export class LiveKernelHost implements KernelHost {
     policy: TerminalSessionPolicy | undefined,
     opts: PtySize | undefined,
     ownedJob?: { id: string; timeoutMs: number },
+    launch?: PtyLaunchOptions,
   ): Promise<LivePtySession> {
     let session = this.ptySessions.get(sessionKey);
+    if (session && launch?.executionBackend !== undefined && session.executionBackend !== launch.executionBackend) throw new Error("A live terminal cannot change execution backend");
     if (ownedJob && session) throw new Error("An owned terminal must use a fresh PTY path");
     if (session && !session.closed && !(await this.isPtySessionAlive(session.pid))) {
       if (session.supervised) {
@@ -2283,6 +2356,7 @@ export class LiveKernelHost implements KernelHost {
 
     if (!session) {
       session = {
+        executionBackend: launch?.executionBackend,
         path: sessionKey,
         pid: 0,
         logicalGeneration: 1,
@@ -2340,6 +2414,7 @@ export class LiveKernelHost implements KernelHost {
     let exitPromise: Promise<number>;
     if (program.programPath && kernel.spawnFromVfs) {
       const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
+        executionBackend: session.executionBackend ?? program.executionBackend,
         pty: true,
         ...(ownedJob ? { ownedJob } : {}),
         env: program.env,
@@ -2352,7 +2427,7 @@ export class LiveKernelHost implements KernelHost {
       pid = spawned.pid;
       exitPromise = spawned.exit;
     } else {
-      if (ownedJob) throw new Error("Owned terminals require VFS process-family support");
+      if (ownedJob || session.executionBackend === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
       if (!program.programBytes) {
         throw new Error(
           "LiveKernelHost.attachPty: the configured terminal program is VFS-only, " +
@@ -2652,11 +2727,70 @@ export class LiveKernelHost implements KernelHost {
     return kernel.readFileFromVfs(path);
   }
 
+  async exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact> {
+    const kernel = this.kernel;
+    if (this.getStatus() !== "running" || !kernel?.exportBootableImage) {
+      throw new Error("Bootable image export requires a running VFS computer");
+    }
+    const title = this.getBootDescriptor().title ?? "";
+    const stem = title.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 100);
+    const name = `${stem || "kandelo"}${KANDELO_DISK_EXTENSION}`;
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-image-exports", { create: true });
+    const stagingName = `${crypto.randomUUID()}.vfs`;
+    const release = () => directory.removeEntry(stagingName);
+    const assertCurrent = () => {
+      if (this.kernel !== kernel || this.getStatus() !== "running") {
+        throw new Error("The computer changed during image export");
+      }
+    };
+    try {
+      const handle = await directory.getFileHandle(stagingName, { create: true });
+      assertCurrent();
+      const { length, imageSha256 } = await kernel.exportBootableImage(handle, onProgress);
+      assertCurrent();
+      const file = await handle.getFile();
+      assertCurrent();
+      if (file.size !== length || imageSha256 === undefined) {
+        throw new Error("The staged image does not match the export result");
+      }
+      return { name, file, sha256: imageSha256, release };
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
+    }
+  }
+
   async readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null> {
     if (!this.kernel?.readDirFromVfs) {
       throw new Error("LiveKernelHost.readVfsDir: the attached kernel has no VFS surface.");
     }
     return this.kernel.readDirFromVfs(path);
+  }
+
+  captureVfsReader(): KernelVfsReader {
+    const kernel = this.kernel;
+    const generation = this.vfsReadGeneration;
+    if (!kernel?.readDirFromVfs || !kernel.readFileRangeFromVfs) throw new Error("This computer cannot export files.");
+    const check = () => {
+      // A reboot must not splice two computers' contents into one archive.
+      if (this.kernel !== kernel || this.vfsReadGeneration !== generation) throw new Error("The computer changed during export. Start a new export.");
+    };
+    return {
+      readDir: async path => {
+        check();
+        const entries = await kernel.readDirFromVfs!(path);
+        check();
+        return entries;
+      },
+      readRange: async (path, offset, length) => {
+        check();
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 262144) throw new Error("Invalid export read range.");
+        const bytes = await kernel.readFileRangeFromVfs!(path, offset, length);
+        check();
+        if (bytes && bytes.byteLength > length) throw new Error("Export read exceeded its requested size.");
+        return bytes;
+      },
+    };
   }
 
   // ── KernelHost: owned jobs ──────────────────────────────────────────────
@@ -2900,6 +3034,7 @@ export class LiveKernelHost implements KernelHost {
   }
 
   async getKernelState(): Promise<KernelStateKV[]> {
+    const kernel = this.kernel;
     // sysctl-style flat view, filled out as procfs paths become available.
     const probes: Array<[key: string, path: string]> = [
       ["kernel.hostname", "/proc/sys/kernel/hostname"],
@@ -2920,6 +3055,25 @@ export class LiveKernelHost implements KernelHost {
       }
     }
     out.push({ k: "kandelo.kernel", v: this._descriptor.runtime.kernel });
+    if (kernel?.getMemoryGroupUsage) {
+      // Inspect only the attached machine. A late reply from a replaced
+      // kernel must not label the new machine with the old group's counters.
+      const changed = () => new Error("Kernel changed during state inspection; refresh to read the current machine");
+      if (kernel !== this.kernel) throw changed();
+      const usage = await kernel.getMemoryGroupUsage();
+      if (kernel !== this.kernel) throw changed();
+      if (usage !== null) {
+        const prefix = "kandelo.memory_group";
+        out.push({ k: `${prefix}.pageBytes`, v: "65536" });
+        for (const section of ["admission", "backing"] as const) {
+          const counters = usage[section];
+          if (counters === null) out.push({ k: `${prefix}.${section}`, v: "unallocated" });
+          else for (const [key, value] of Object.entries(counters)) {
+            out.push({ k: `${prefix}.${section}.${key}`, v: String(value) });
+          }
+        }
+      }
+    }
     return out;
   }
 
@@ -3220,6 +3374,10 @@ export class LiveKernelHost implements KernelHost {
     if (scale !== null && (!Number.isFinite(scale) || scale < 0.5 || scale > 4)) throw new Error("KMS display scale must be between 0.5 and 4");
     if (this.kmsDisplayScale === scale) return;
     this.kmsDisplayScale = scale;
+    this.requestKmsDisplaySizeMeasurement();
+  }
+
+  private requestKmsDisplaySizeMeasurement(): void {
     // A preserved pane may already have a native-density size. Invalidate
     // that report and request a fresh measurement before another client starts.
     this.kmsDisplaySizes.clear();
@@ -3398,10 +3556,15 @@ export class LiveKernelHost implements KernelHost {
         // Only the current layout owner's report may change this connector.
         if (!entry || entry.target !== this.kmsResizeTargets.get(canvas)) return;
         const dp = entry.devicePixelContentBoxSize?.[0];
-        const scale = this.kmsDisplayScale ?? this.getPresentation().displayScale;
+        const presentation = this.getPresentation();
+        const maximum = presentation.displayMaxSize;
+        // A bounded demo uses the reference CSS grid, without HiDPI
+        // supersampling, before fitting it to its advertised pixel budget.
+        const scale = this.kmsDisplayScale ?? presentation.displayScale
+          ?? (maximum === undefined ? undefined : 1);
         // WHY: bitmap clients must see one readable pixel grid, including
         // hit testing and device state. Enlarging only fonts breaks their
-        // theme geometry. Compositors keep native output when unset.
+        // theme geometry. Output stays native when neither scale nor a size limit is declared.
         const requestedWidth = scale !== undefined
           ? entry.contentRect.width / scale
           : dp?.inlineSize ?? entry.contentRect.width * (globalThis.devicePixelRatio || 1);
@@ -3413,12 +3576,17 @@ export class LiveKernelHost implements KernelHost {
         // Use the connector's actual bounded grid for virtual physical size
         // too, so rounding and minimum modes cannot introduce another DPI
         // multiplier. Native output retains CSS-derived reference size.
-        const { width, height } = scale === undefined
-          ? { width: requestedWidth, height: requestedHeight }
-          : connectorModeSize({ width: requestedWidth, height: requestedHeight });
+        // Image-owned resolution limits bound real BOs, rather than only
+        // enlarging CSS while the guest continues rendering native pixels.
+        const reduction = maximum === undefined ? 1
+          : Math.min(1, maximum.width / requestedWidth, maximum.height / requestedHeight);
+        const virtual = scale !== undefined || maximum !== undefined;
+        const { width, height } = virtual
+          ? connectorModeSize({ width: requestedWidth * reduction, height: requestedHeight * reduction })
+          : { width: requestedWidth, height: requestedHeight };
         const physicalMm = {
-          width: ((scale === undefined ? entry.contentRect.width : width) * 25.4) / 96,
-          height: ((scale === undefined ? entry.contentRect.height : height) * 25.4) / 96,
+          width: ((virtual ? width : entry.contentRect.width) * 25.4) / 96,
+          height: ((virtual ? height : entry.contentRect.height) * 25.4) / 96,
         };
         this.kmsDisplaySizes.set(crtcId, { width, height });
         kernel.kmsSetDisplaySize?.(crtcId, width, height, physicalMm);
@@ -3438,6 +3606,10 @@ export class LiveKernelHost implements KernelHost {
       stats,
       sendMouseEvent: (dx, dy, buttons) => {
         kernel.injectMouseEvent?.(dx, dy, buttons);
+      },
+      sendMouseEventBatch: packets => {
+        if (kernel.injectMouseEventBatch) kernel.injectMouseEventBatch(packets);
+        else for (const { dx, dy, buttons } of packets) kernel.injectMouseEvent?.(dx, dy, buttons);
       },
       sendPointerAbs: (x, y, buttons) => {
         const inject = kernel.injectInputEvent;
@@ -3520,7 +3692,8 @@ export class LiveKernelHost implements KernelHost {
   }
 
   getPresentation(): DemoPresentation {
-    return { ...this.presentation, runningPrimary: this.presentation.runningPrimary.slice() };
+    return { ...this.presentation, runningPrimary: this.presentation.runningPrimary.slice(),
+      ...(this.presentation.displayMaxSize ? { displayMaxSize: { ...this.presentation.displayMaxSize } } : {}) };
   }
 
   subscribePresentation(cb: (state: DemoPresentation) => void): () => void {

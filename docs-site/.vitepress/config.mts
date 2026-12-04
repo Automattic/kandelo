@@ -4,7 +4,7 @@ const repo = "https://github.com/Automattic/kandelo";
 
 export default defineConfig({
   title: "Kandelo Guide",
-  description: "User-facing guide for booting Kandelo VFS images in the browser.",
+  description: "User-facing guide for starting computers from Kandelo disk images.",
   base: process.env.VITEPRESS_BASE ?? "/",
   cleanUrls: true,
   lastUpdated: true,
@@ -29,13 +29,14 @@ export default defineConfig({
         items: [
           { text: "Overview", link: "/" },
           { text: "Current Kandelo UI", link: "/guide/current-ui" },
+          { text: "Move Files In and Out", link: "/guide/moving-files" },
           { text: "Your Own Browser App", link: "/guide/browser-apps" },
         ],
       },
       {
         text: "Images And Publishing",
         items: [
-          { text: "VFS Images", link: "/guide/vfs-images" },
+          { text: "Disk Images", link: "/guide/vfs-images" },
           { text: "Publish Software", link: "/guide/publish-software" },
         ],
       },

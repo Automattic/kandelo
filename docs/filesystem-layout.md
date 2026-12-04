@@ -18,7 +18,9 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/usr/sbin` | Service daemons and nonessential administration, such as mariadbd, redis-server and php-fpm |
 | `/usr/libexec` | Private executable helpers; game engines, upstream Cargo and the Rust compiler behind their SDK entry points, and the service control helper |
 | `/usr/lib` | Libraries, runtime modules, npm, Erlang and the private Qt installation tree |
+| `/usr/lib/go` | Go installation root. `/usr/bin/go` links to its command so Go can discover the matching tools and source tree relative to its executable. |
 | `/usr/lib/kandelo/wasm32posix` | Guest SDK sysroot, glue and cross-compilation configuration |
+| `/usr/lib/kandelo/fortran` | Target-specific Flang runtime archive and intrinsic modules used by the guest Fortran compiler |
 | `/usr/lib/rustlib` | Matching target specification, prebuilt standard library and profiler runtime for the guest Rust compiler |
 | `/usr/share/kandelo/rust-sdk` | The experimental Rust SDK's static build-component identity manifest |
 | `/usr/share` | Architecture-independent application data, manuals, terminfo, licenses and demo catalogs |
@@ -31,6 +33,7 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/var/log` | Logs; MariaDB logs use `/var/log/mysql` |
 | `/var/cache` | Regenerable application caches |
 | `/run` | Boot-lifetime state, sockets and PID files; `/var/run` links here and `/var/lock` links to `/run/lock` |
+| `/run/kandelo/hosts-connected` | Generated live computer names and aliases; root-owned directory 0755 and file 0644, atomically replaced by the kernel-worker network owner |
 | `/tmp`, `/var/tmp` | Temporary files, with mode 1777; MariaDB's private temporary directory is `/var/tmp/mysql` |
 | `/home/maker`, `/root` | User and administrator homes |
 | `/dev`, `/proc` | Kernel-provided devices and process information; no fake on-disk substitutes |
@@ -52,6 +55,12 @@ was built from a package. The coreutils multicall implementation lives at
 `chroot` is administrative and lives in `/usr/sbin`. Semantic aliases such
 as `awk`, `vi`, `gunzip`, `mysql` and `/bin/sh` remain; they are different
 command names, not duplicate installations of the same name.
+
+The Node runtime is installed once as `/usr/bin/spidermonkey-node`.
+`/usr/bin/node` is a relative symlink to `spidermonkey-node`, so standard Node
+shebangs and npm commands keep working while the executable names its engine.
+The interpreter downloads as `spidermonkey-node.wasm.zst`. Node’s native
+helpers and npm download separately.
 
 The installed `more`, `ed`, `tar`, `gzip`, `gunzip` and `zcat` commands use
 `/bin` as specified by FHS sections 3.4.2–3.4.3. Minimal images may omit
@@ -102,7 +111,7 @@ base-rootfs build also audits its artifact before stamping success. For a
 manual audit, run under the repository dev shell:
 
 ```sh
-node --import tsx scripts/check-image-layout.ts IMAGE.vfs.zst
+node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
 ```
 
 This checks duplicate command locations, shipped files under `/usr/local`
@@ -117,8 +126,15 @@ kernel copies the image's directory layout and uid/gid/mode beneath `/run`
 into its fresh scratch filesystem; files, sockets and symlinks are omitted.
 This preserves user and service runtime directories without restoring stale
 PID files. Image inspection and composition do not perform boot initialization.
+The native scratch layout also creates `/run/kandelo` for OS-managed runtime
+state, including image-less boots. Connected-computer names belong here because
+they expire with the network session and boot; administrator overrides remain
+in `/etc/hosts`. Publication alone does not configure libc lookup order; see
+the [worker publication contract](architecture.md).
 Guest-build input mounts must use canonical paths outside scratch filesystems.
 The build runner rejects `/tmp`, `/run`, and the standard `/var/run` and
 `/var/lock` aliases, including their descendants, because guest path resolution
 would hide those host-backed inputs beneath scratch storage. This validation
 does not resolve arbitrary symlinks in custom images.
+
+SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.

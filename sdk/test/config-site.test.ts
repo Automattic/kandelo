@@ -8,12 +8,12 @@ function dynamicLoadingSiteFacts(overrides: Record<string, string> = {}): string
   const printFacts = [
     '. "$1";',
     'printf "%s\\n"',
-    '"$ac_cv_func_dlopen"',
-    '"$ac_cv_lib_dl_dlopen"',
-    '"$ac_cv_search_dlclose"',
-    '"$ac_cv_search_dlerror"',
-    '"$ac_cv_search_dlopen"',
-    '"$ac_cv_search_dlsym"',
+    '"${ac_cv_func_dlopen-unset}"',
+    '"${ac_cv_lib_dl_dlopen-unset}"',
+    '"${ac_cv_search_dlclose-unset}"',
+    '"${ac_cv_search_dlerror-unset}"',
+    '"${ac_cv_search_dlopen-unset}"',
+    '"${ac_cv_search_dlsym-unset}"',
   ].join(' ');
   const output = execFileSync(
     'bash',
@@ -123,29 +123,16 @@ function presentStdioExtSiteFacts(overrides: Record<string, string> = {}): strin
 }
 
 describe('config.site dynamic loading facts', () => {
-  it('routes dlfcn library searches through the SDK -ldl glue', () => {
-    expect(dynamicLoadingSiteFacts()).toEqual([
-      'no',
-      'yes',
-      '-ldl',
-      '-ldl',
-      '-ldl',
-      '-ldl',
-    ]);
+  // The SDK links its dlopen loader into any program that calls the dlfcn
+  // functions, so configure probes them for real instead of reading presets.
+  it('leaves the dlfcn probes to configure', () => {
+    expect(dynamicLoadingSiteFacts()).toEqual(Array(6).fill('unset'));
   });
 
   it('preserves caller overrides', () => {
     expect(dynamicLoadingSiteFacts({
-      ac_cv_func_dlopen: 'yes',
       ac_cv_search_dlopen: 'custom-dlopen-provider',
-    })).toEqual([
-      'yes',
-      'yes',
-      '-ldl',
-      '-ldl',
-      'custom-dlopen-provider',
-      '-ldl',
-    ]);
+    })).toEqual(['unset', 'unset', 'unset', 'unset', 'custom-dlopen-provider', 'unset']);
   });
 });
 
@@ -189,5 +176,64 @@ describe('config.site gnulib behavior facts', () => {
       gl_cv_func_strcasecmp_works: 'no',
       gl_cv_func_strerror_0_works: 'no',
     })).toEqual(['no', 'no']);
+  });
+});
+
+function hostOperatingSystemSiteFact(overrides: Record<string, string> = {}): string {
+  const output = execFileSync(
+    'bash',
+    ['-c', '. "$1"; printf "%s\\n" "$gl_cv_host_operating_system"', 'bash', CONFIG_SITE],
+    { encoding: 'utf8', env: { ...process.env, ...overrides } },
+  );
+  return output.trimEnd();
+}
+
+describe('config.site operating-system identity', () => {
+  // gnulib would otherwise derive "GNU/Linux" from the linux-musl host tuple.
+  it('names Kandelo as the operating system for gnulib host-os', () => {
+    expect(hostOperatingSystemSiteFact()).toBe('Kandelo');
+  });
+
+  it('preserves a caller-provided operating-system name', () => {
+    expect(hostOperatingSystemSiteFact({ gl_cv_host_operating_system: 'Other' })).toBe('Other');
+  });
+});
+
+function siteFacts(names: readonly string[], overrides: Record<string, string> = {}): string[] {
+  const printFacts = ['. "$1";', 'printf "%s\\n"', ...names.map((name) => `"$${name}"`)].join(' ');
+  const env: Record<string, string | undefined> = { ...process.env, ...overrides };
+  if (!('WASM_POSIX_TARGET_ARCH' in overrides)) delete env.WASM_POSIX_TARGET_ARCH;
+  for (const name of names) if (!(name in overrides)) delete env[name];
+  const output = execFileSync('bash', ['-c', printFacts, 'bash', CONFIG_SITE], {
+    encoding: 'utf8',
+    env,
+  });
+  return output.trimEnd().split('\n');
+}
+
+describe('config.site answers that agree with the sysroot and kernel', () => {
+  // musl's clock_t is long.
+  it('sizes clock_t for each target', () => {
+    expect(siteFacts(['ac_cv_sizeof_clock_t'])).toEqual(['4']);
+    expect(siteFacts(['ac_cv_sizeof_clock_t'], { WASM_POSIX_TARGET_ARCH: 'wasm32' })).toEqual(['4']);
+    expect(siteFacts(['ac_cv_sizeof_clock_t'], { WASM_POSIX_TARGET_ARCH: 'wasm64' })).toEqual(['8']);
+  });
+
+  it('reports functions present that link and work', () => {
+    expect(siteFacts(['ac_cv_func_clock_nanosleep', 'ac_cv_func_pthread_create'])).toEqual(['yes', 'yes']);
+  });
+
+  // close_range is not in musl's libc.a; mprotect is not in libc.a either (it
+  // is opt-in through -lkandelo-mprotect, because Wasm cannot enforce page
+  // protection), so both stay absent for configure.
+  it('keeps close_range and mprotect absent', () => {
+    expect(siteFacts(['ac_cv_func_close_range', 'ac_cv_func_mprotect'])).toEqual(['no', 'no']);
+  });
+
+  it('preserves caller overrides', () => {
+    expect(siteFacts(['ac_cv_sizeof_clock_t', 'ac_cv_func_pthread_create'], {
+      ac_cv_sizeof_clock_t: '16',
+      ac_cv_func_pthread_create: 'no',
+    })).toEqual(['16', 'no']);
   });
 });

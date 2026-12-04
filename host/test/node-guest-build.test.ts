@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { validateGuestBuildRequest } from "../src/node-guest-build";
+import { parseGuestBuildArgs, validateGuestBuildRequest } from "../src/guest-build-request";
 
 const base = {
   workspace: "/abs/work",
@@ -13,7 +13,9 @@ describe("validateGuestBuildRequest", () => {
   it("mounts the workspace read-write at /build and runs there", () => {
     const plan = validateGuestBuildRequest(base);
     expect(plan.mounts).toEqual([
-      { mountPoint: "/build", hostPath: "/abs/work", readonly: false },
+      // Exclusive: the caller's private copy, which nothing else writes during
+      // the run, so appends (O_APPEND) work there.
+      { mountPoint: "/build", hostPath: "/abs/work", readonly: false, exclusiveNativeWriters: true },
     ]);
     expect(plan.cwd).toBe("/build");
   });
@@ -93,11 +95,10 @@ describe("validateGuestBuildRequest", () => {
 });
 
 describe("parseGuestBuildArgs", () => {
-  it("parses the full flag set and the command after --", async () => {
-    const { parseGuestBuildArgs } = await import("../../scripts/guest-build");
+  it("parses the full flag set and the command after --", () => {
     expect(parseGuestBuildArgs([
       "--kernel", "/k.wasm",
-      "--image", "/img.vfs.zst",
+      "--image", "/img.kandelo-disk",
       "--workspace", "/w",
       "--input", "/deps/ncurses=/abs/ncurses",
       "--input", "/deps/zlib=/abs/zlib",
@@ -109,7 +110,7 @@ describe("parseGuestBuildArgs", () => {
       "--", "/bin/sh", "-c", "make -j2",
     ])).toEqual({
       kernel: "/k.wasm",
-      image: "/img.vfs.zst",
+      image: "/img.kandelo-disk",
       log: "/w/guest.log",
       request: {
         workspace: "/w",
@@ -125,8 +126,7 @@ describe("parseGuestBuildArgs", () => {
     });
   });
 
-  it("refuses unknown flags, missing values, missing -- and missing required flags", async () => {
-    const { parseGuestBuildArgs } = await import("../../scripts/guest-build");
+  it("refuses unknown flags, missing values, missing -- and missing required flags", () => {
     const required = [
       "--kernel", "/k", "--image", "/i", "--workspace", "/w",
       "--timeout-ms", "1000", "--source-date-epoch", "0",

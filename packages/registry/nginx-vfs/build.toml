@@ -20,10 +20,12 @@ inputs = [
   "images/vfs/scripts/source-rootfs-shell-overlay.ts",
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
+  "images/vfs/scripts/read-build-inputs.ts",
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
   "images/vfs/lib/init/shell-binaries.ts",
+  "images/vfs/lib/init/dev-tools.ts",
   "images/rootfs/etc/services",
   # The builder reads the shared resolver and VFS format transitively. Track
   # those ownership boundaries without making unrelated host changes rebuild
@@ -57,4 +59,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 15
+revision = 16

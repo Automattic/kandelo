@@ -18,5 +18,5 @@ script_path = "packages/registry/wordpress-family-vfs/build.sh"
 
 [[outputs]]
 name = "wordpress-family-vfs"
-wasm = "wordpress-family-vfs.vfs.zst"
+wasm = "wordpress-family-vfs.kandelo-disk"
 fork_instrumentation = "disabled"

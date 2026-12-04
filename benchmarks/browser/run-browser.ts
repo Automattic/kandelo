@@ -115,9 +115,8 @@ export function materializePublicAsset(
 
   mkdirSync(dirname(publicPath), { recursive: true });
   // Sealed package files are read-only, and copyFileSync preserves that mode.
-  // The public copy is not sealed: it lives where the image builders write
-  // (`./run.sh build mariadb-vfs` writes public/mariadb.vfs.zst), so it gets
-  // ordinary file permissions, or the next image build fails with EACCES.
+  // Standalone image builders can write to public/, so the public copy gets
+  // ordinary file permissions to keep it writable for a later image build.
   // Staging and renaming still replaces it whole on every refresh.
   const staging = mkdtempSync(resolve(dirname(publicPath), ".benchmark-asset-"));
   try {
@@ -142,22 +141,22 @@ export function prepareBrowserBenchmarkAssets(
   const selections: Record<string, BrowserBenchmarkAssetSelection> = {};
   if (suiteNames.includes("wordpress")) {
     selections["browser.wordpress.vfs"] = materializePublicAsset(
-      "programs/wordpress.vfs.zst",
-      "wordpress.vfs.zst",
+      "programs/wordpress.kandelo-disk",
+      "wordpress.kandelo-disk",
     );
   }
 
   if (suiteNames.some((suite) => suite === "mariadb-aria" || suite === "mariadb-innodb")) {
     selections["browser.mariadb.wasm32.vfs"] = materializePublicAsset(
-      "programs/mariadb-vfs.vfs.zst",
-      "mariadb.vfs.zst",
+      "programs/mariadb-vfs.kandelo-disk",
+      "mariadb.kandelo-disk",
     );
   }
 
   if (suiteNames.some((suite) => suite === "mariadb-aria-64" || suite === "mariadb-innodb-64")) {
     selections["browser.mariadb.wasm64.vfs"] = materializePublicAsset(
-      "programs/wasm64/mariadb-vfs.vfs.zst",
-      "mariadb-64.vfs.zst",
+      "programs/wasm64/mariadb-vfs.kandelo-disk",
+      "mariadb-64.kandelo-disk",
     );
   }
 

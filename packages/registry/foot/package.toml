@@ -5,7 +5,7 @@ kind = "program"
 
 name = "foot"
 version = "1.17.2"
-kernel_abi = 17
+kernel_abi = 56
 depends_on = [
   "fcft@3.1.9",
   "fontconfig@2.15.0",
@@ -13,7 +13,7 @@ depends_on = [
   "pixman@0.46.4",
   "tllist@1.1.0",
   "utf8proc@2.9.0",
-  "libwayland@1.24.0",
+  "libwayland@1.26.0",
   "libxkbcommon@1.13.2",
   "libffi@0.1.0",
   "libxml2@2.13.8",
@@ -45,3 +45,10 @@ script_path = "packages/registry/foot/build-foot.sh"
 [[outputs]]
 name = "foot"
 wasm = "foot.wasm"
+
+# Normal derived output; the ordinary executable remains available.
+[[outputs]]
+name = "foot-shared"
+wasm = "foot-shared.zip"
+shared_memory_from = "foot"
+fork_instrumentation = "disabled"

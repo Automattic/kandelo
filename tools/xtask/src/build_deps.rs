@@ -45,6 +45,9 @@
 //!                          `--force-source-build` bypasses the selected
 //!                          package's cache/index entry.
 
+#[path = "shared_memory_outputs.rs"]
+mod shared_memory_outputs;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsFd;
@@ -2190,6 +2193,33 @@ pub(crate) struct ProgramPackageProjection {
     pub(crate) cache_keys: BTreeMap<String, String>,
     pub(crate) dependency_closures: BTreeMap<String, Vec<ProgramDependencyIdentity>>,
     pub(crate) members: Vec<ProgramPackageProjectionMember>,
+    /// The package's declared fictions, absent when it declares none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fictions: Vec<ProgramFictionDeclaration>,
+}
+
+/// A declared fiction as the program package index reports it: provenance
+/// for whoever installs the package, next to the stamp each linked program
+/// carries (`kandelo.fictions`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProgramFictionDeclaration {
+    pub(crate) name: String,
+    pub(crate) reason: String,
+    /// `name:key=value,...` as declared, keys sorted.
+    pub(crate) selection: String,
+}
+
+fn program_fiction_declarations(manifest: &DepsManifest) -> Vec<ProgramFictionDeclaration> {
+    manifest
+        .fictions
+        .iter()
+        .map(|fiction| ProgramFictionDeclaration {
+            name: fiction.name.clone(),
+            reason: fiction.reason.trim().to_string(),
+            selection: fiction_selection_text(fiction),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -3100,6 +3130,16 @@ pub(crate) struct SourceOnlyProgramProjectionAuthority<'a> {
 
 #[cfg(unix)]
 impl SourceOnlyProgramProjectionAuthority<'_> {
+    /// Check one package's retained receipt against its cache entry and
+    /// current key before the projection authority is published.
+    ///
+    /// `dependency_keys` is shared by every package one publication checks:
+    /// each package's own key is recomputed from its inputs here, but the
+    /// keys of its dependencies are reused from it, because deriving each
+    /// closure from scratch hashed the shared dependencies again for every
+    /// package. The publication then calls `recheck_package_keys`, which
+    /// derives every key again from scratch, so a dependency whose inputs
+    /// change while this runs still fails it.
     pub(crate) fn validate_package_receipt(
         &self,
         target: &DepsManifest,
@@ -3109,6 +3149,7 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
         abi_version: u32,
         verify_cache: bool,
         receipt: &PackageNodeReceiptV1,
+        dependency_keys: &mut BTreeMap<String, [u8; 32]>,
     ) -> Result<(), String> {
         self.lock.validate()?;
         if target.kind == ManifestKind::Source {
@@ -3117,15 +3158,8 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
                 target.spec()
             ));
         }
-        let cache_key = compute_sha_for_policy(
-            target,
-            registry,
-            arch,
-            abi_version,
-            ResolvePolicy::SourceOnlyV1,
-            &mut BTreeMap::new(),
-            &mut Vec::new(),
-        )?;
+        let cache_key =
+            source_only_package_key(target, registry, arch, abi_version, Some(dependency_keys))?;
         let canonical = canonical_path(&roots.compiled, target, arch, abi_version, &cache_key);
         let before = capture_source_only_package_authority(
             target,
@@ -3135,6 +3169,7 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
             arch,
             abi_version,
             verify_cache,
+            Some(dependency_keys),
         )?;
         let actual_cache_receipt = before.cache_receipt_sha256.clone();
         // `manifest_sha256` is the digest of the package.toml FILE, and it is
@@ -3241,6 +3276,7 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
             arch,
             abi_version,
             verify_cache,
+            Some(dependency_keys),
         )?;
         require_same_source_only_package_authority(
             target,
@@ -3248,6 +3284,38 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
             &after,
             "during supervisor finalization",
         )?;
+        self.lock.validate()
+    }
+
+    /// Derive every checked package's key again from scratch and require it
+    /// to equal the key its receipt records. `validate_package_receipt` reused
+    /// dependency keys across packages; this is the check that the inputs of
+    /// every package in every closure were still the same at the end.
+    pub(crate) fn recheck_package_keys<'m>(
+        &self,
+        registry: &Registry,
+        abi_version: u32,
+        checked: impl IntoIterator<Item = (&'m DepsManifest, TargetArch, &'m PackageNodeReceiptV1)>,
+    ) -> Result<(), String> {
+        self.lock.validate()?;
+        let mut fresh = BTreeMap::new();
+        for (target, arch, receipt) in checked {
+            let key = compute_sha_for_policy(
+                target,
+                registry,
+                arch,
+                abi_version,
+                ResolvePolicy::SourceOnlyV1,
+                &mut fresh,
+                &mut Vec::new(),
+            )?;
+            if hex(&key) != receipt.cache_key_sha256 {
+                return Err(format!(
+                    "{}: package inputs changed while the projection was being finalized",
+                    target.spec()
+                ));
+            }
+        }
         self.lock.validate()
     }
 
@@ -3425,6 +3493,16 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
         _abi_version: u32,
         _verify_cache: bool,
         _receipt: &PackageNodeReceiptV1,
+        _dependency_keys: &mut BTreeMap<String, [u8; 32]>,
+    ) -> Result<(), String> {
+        Err("source-only projection authority requires Unix no-follow filesystem semantics".into())
+    }
+
+    pub(crate) fn recheck_package_keys<'m>(
+        &self,
+        _registry: &Registry,
+        _abi_version: u32,
+        _checked: impl IntoIterator<Item = (&'m DepsManifest, TargetArch, &'m PackageNodeReceiptV1)>,
     ) -> Result<(), String> {
         Err("source-only projection authority requires Unix no-follow filesystem semantics".into())
     }
@@ -5451,22 +5529,12 @@ fn package_context_cache_keys(
     manifest: &DepsManifest,
     registry: &Registry,
 ) -> Result<BTreeMap<String, String>, String> {
-    package_context_cache_keys_for_policy(
+    package_context_cache_keys_with_memo(
         manifest,
         registry,
         current_abi_version(),
         ResolvePolicy::Default,
-    )
-}
-
-fn package_context_cache_keys_for_policy(
-    manifest: &DepsManifest,
-    registry: &Registry,
-    abi_version: u32,
-    policy: ResolvePolicy,
-) -> Result<BTreeMap<String, String>, String> {
-    package_context_cache_keys_with_memo(
-        manifest, registry, abi_version, policy, &mut BTreeMap::new(),
+        &mut BTreeMap::new(),
     )
 }
 
@@ -5648,6 +5716,7 @@ fn program_dependency_closure_for_policy(
     arch: TargetArch,
     abi_version: u32,
     policy: ResolvePolicy,
+    memo: &mut BTreeMap<String, [u8; 32]>,
 ) -> Result<Vec<ProgramDependencyIdentity>, String> {
     let mut identities = BTreeMap::new();
     collect_program_dependency_identities(
@@ -5656,7 +5725,7 @@ fn program_dependency_closure_for_policy(
         arch,
         &mut identities,
         &mut Vec::new(),
-        &mut BTreeMap::new(),
+        memo,
         abi_version,
         policy,
     )?;
@@ -5884,6 +5953,7 @@ fn program_package_index_for_root_once(
             cache_keys,
             dependency_closures,
             members,
+            fictions: program_fiction_declarations(manifest),
         };
         for arch in &projection.arches {
             for member in &projection.members {
@@ -5965,6 +6035,13 @@ pub(crate) fn source_only_program_package_index_for_nodes(
     let mut packages = BTreeMap::<String, ProgramPackageProjection>::new();
     let mut required_identities = BTreeSet::new();
     let mut resolver_paths = Vec::<(String, String, String)>::new();
+    // WHY: one cache-key memo for the whole index. Every program's key covers
+    // its dependency closure, so deriving each one from an empty memo hashed
+    // the shared dependencies again for every program and architecture, which
+    // made the index the slowest step of a full local build. Memo entries are
+    // keyed by package, architecture, ABI and policy, and the index is one
+    // derivation of the tree as it stands, so sharing them changes no key.
+    let mut key_memo = BTreeMap::new();
     for node in selected_nodes {
         let manifest = registry.load(&node.package_name)?;
         if !manifest.target_arches.contains(&node.target_arch) {
@@ -5985,17 +6062,19 @@ pub(crate) fn source_only_program_package_index_for_nodes(
             node.target_arch,
             abi_version,
             ResolvePolicy::SourceOnlyV1,
+            &mut key_memo,
         )?;
         required_identities.extend(
             dependency_closure
                 .iter()
                 .map(|identity| identity.package_name.clone()),
         );
-        let identity_keys = package_context_cache_keys_for_policy(
+        let identity_keys = package_context_cache_keys_with_memo(
             &manifest,
             registry,
             abi_version,
             ResolvePolicy::SourceOnlyV1,
+            &mut key_memo,
         )?;
         let selected_key = identity_keys
             .get(node.target_arch.as_str())
@@ -6039,6 +6118,7 @@ pub(crate) fn source_only_program_package_index_for_nodes(
                 cache_keys: BTreeMap::new(),
                 dependency_closures: BTreeMap::new(),
                 members: members.clone(),
+                fictions: program_fiction_declarations(&manifest),
             });
         if projection.members != members {
             return Err(format!(
@@ -6071,11 +6151,12 @@ pub(crate) fn source_only_program_package_index_for_nodes(
                 manifest_sha256: stable_package_manifest_sha256(
                     &manifest.dir.join("package.toml"),
                 )?,
-                cache_keys: package_context_cache_keys_for_policy(
+                cache_keys: package_context_cache_keys_with_memo(
                     &manifest,
                     registry,
                     abi_version,
                     ResolvePolicy::SourceOnlyV1,
+                    &mut key_memo,
                 )?,
             },
         );
@@ -7140,6 +7221,53 @@ fn compute_sha_with_identity_context(
     )
 }
 
+/// The entry under which the cache-key memo records `target`'s key.
+fn cache_key_memo_entry(
+    target: &DepsManifest,
+    arch: TargetArch,
+    abi_version: u32,
+    policy: ResolvePolicy,
+) -> String {
+    format!("{}|{}|{}|{:?}", target.spec(), arch.as_str(), abi_version, policy)
+}
+
+/// `target`'s SourceOnlyV1 cache key from its inputs as they are now.
+///
+/// With `dependency_keys`, the keys of its dependencies come from that memo
+/// (and are recorded there), but `target`'s own key is always recomputed, so
+/// its own inputs are read again on every call. Without it, the whole
+/// dependency closure is derived from scratch, as every caller once did.
+fn source_only_package_key(
+    target: &DepsManifest,
+    registry: &Registry,
+    arch: TargetArch,
+    abi_version: u32,
+    dependency_keys: Option<&mut BTreeMap<String, [u8; 32]>>,
+) -> Result<[u8; 32], String> {
+    let mut fresh = BTreeMap::new();
+    let memo = match dependency_keys {
+        Some(memo) => {
+            memo.remove(&cache_key_memo_entry(
+                target,
+                arch,
+                abi_version,
+                ResolvePolicy::SourceOnlyV1,
+            ));
+            memo
+        }
+        None => &mut fresh,
+    };
+    compute_sha_for_policy(
+        target,
+        registry,
+        arch,
+        abi_version,
+        ResolvePolicy::SourceOnlyV1,
+        memo,
+        &mut Vec::new(),
+    )
+}
+
 fn compute_sha_with_identity_context_for_platform(
     target: &DepsManifest,
     registry: &Registry,
@@ -7171,13 +7299,7 @@ fn compute_sha_with_identity_context_for_platform(
     // a canonical cache path with wasm32 in the dir but the wasm64
     // sha in the suffix — which then can't possibly be satisfied by
     // either archive.
-    let memo_key = format!(
-        "{}|{}|{}|{:?}",
-        target.spec(),
-        arch.as_str(),
-        abi_version,
-        policy
-    );
+    let memo_key = cache_key_memo_entry(target, arch, abi_version, policy);
     if let Some(cached) = memo.get(&memo_key) {
         return Ok(*cached);
     }
@@ -7315,7 +7437,7 @@ fn compute_sha_with_identity_context_for_platform(
             // unchanged — the resolver then serves a canonical
             // directory that doesn't match the new declaration and
             // archive-stage packs broken archives. Bug discovered in
-            // PR #384 (lamp.vfs → lamp.vfs.zst).
+            // PR #384 (lamp.vfs → lamp.kandelo-disk).
             //
             // Ordering: hashed in authored Vec order (no sort). That
             // matches how consumers like `mirror_program_outputs`
@@ -7362,6 +7484,24 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b"|");
                 }
             }
+            // Declared fictions change what the SDK links into every
+            // program the build produces. The reason is free text and, like
+            // comments, determines nothing.
+            if !target.fictions.is_empty() {
+                h.update(b"kandelo-fictions-v1\n");
+                for fiction in &target.fictions {
+                    h.update((fiction.name.len() as u64).to_le_bytes());
+                    h.update(fiction.name.as_bytes());
+                    h.update((fiction.config.len() as u64).to_le_bytes());
+                    for (key, value) in &fiction.config {
+                        let value = value.to_string();
+                        for field in [key.as_bytes(), value.as_bytes()] {
+                            h.update((field.len() as u64).to_le_bytes());
+                            h.update(field);
+                        }
+                    }
+                }
+            }
             if target.target_arches != [TargetArch::Wasm32] {
                 h.update(b"kandelo-target-arches-v1\n");
                 for arch_entry in &target.target_arches {
@@ -7406,6 +7546,17 @@ fn compute_sha_with_identity_context_for_platform(
                 if out.fork_instrumentation != ForkInstrumentationPolicy::Auto {
                     h.update(b"|fork_instrumentation=");
                     h.update(out.fork_instrumentation.as_str().as_bytes());
+                }
+                let optimization = out.fork_optimization;
+                if !optimization.is_default() {
+                    h.update(b"|fork_optimization=");
+                    h.update(optimization.pre().as_str().as_bytes());
+                    h.update(b",");
+                    h.update(optimization.post().as_str().as_bytes());
+                    h.update([b',', u8::from(optimization.requires_facts())]);
+                }
+                if let Some(source) = &out.shared_memory_from {
+                    h.update(b"|shared_memory_from="); h.update(source.as_bytes());
                 }
                 if let Some(original) = &out.original_wasm {
                     h.update(b"|original_wasm=");
@@ -7466,6 +7617,9 @@ fn compute_sha_with_identity_context_for_platform(
             h.update(b"\n");
         }
     }
+    for input in shared_memory_outputs::input_digests(target)? {
+        h.update(b"shared-memory-output-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
+    }
     if policy == ResolvePolicy::SourceOnlyV1
         && matches!(target.kind, ManifestKind::Library | ManifestKind::Program)
     {
@@ -7524,6 +7678,7 @@ const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "sdk/activate.sh",
     "sdk/bin",
     "sdk/config.site",
+    "sdk/lld/0001-kandelo-dynamic-symbol-index.patch",
     "sdk/package.json",
     "sdk/package-lock.json",
     "sdk/src",
@@ -8793,9 +8948,9 @@ where
             target.spec()
         ));
     }
-    if target.version != "21.1.7" {
+    if target.version != "23.1.3" {
         return Err(format!(
-            "{}: dev-shell libcxx identity supports exact LLVM version 21.1.7",
+            "{}: dev-shell libcxx identity supports exact LLVM version 23.1.3",
             target.spec()
         ));
     }
@@ -9504,6 +9659,7 @@ fn capture_source_only_package_authority(
     arch: TargetArch,
     abi_version: u32,
     verify_cache: bool,
+    mut dependency_keys: Option<&mut BTreeMap<String, [u8; 32]>>,
 ) -> Result<SourceOnlyPackageAuthority, String> {
     let manifest_path = target.dir.join("package.toml");
     let manifest_before = stable_package_manifest_sha256(&manifest_path)?;
@@ -9518,14 +9674,12 @@ fn capture_source_only_package_authority(
             manifest.dir.display()
         ));
     }
-    let cache_key = compute_sha_for_policy(
+    let cache_key = source_only_package_key(
         &manifest,
         registry,
         arch,
         abi_version,
-        ResolvePolicy::SourceOnlyV1,
-        &mut BTreeMap::new(),
-        &mut Vec::new(),
+        dependency_keys.as_deref_mut(),
     )?;
     let cache_key_sha256 = hex(&cache_key);
     let expected_canonical =
@@ -9614,14 +9768,12 @@ fn capture_source_only_package_authority(
     let reloaded = registry.load(&target.name).map_err(|error| {
         format!("{}: recheck source-only package authority: {error}", target.spec())
     })?;
-    let key_after = compute_sha_for_policy(
+    let key_after = source_only_package_key(
         &reloaded,
         registry,
         arch,
         abi_version,
-        ResolvePolicy::SourceOnlyV1,
-        &mut BTreeMap::new(),
-        &mut Vec::new(),
+        dependency_keys,
     )?;
     if manifest_before != manifest_after
         || reloaded.dir != manifest.dir
@@ -10136,6 +10288,7 @@ where
         arch,
         abi_version,
         verify_cache,
+        None,
     )?;
     before_projection().map_err(|error| {
         format!(
@@ -10159,6 +10312,7 @@ where
             arch,
             abi_version,
             verify_cache,
+            None,
         )?;
         require_same_source_only_package_authority(
             target,
@@ -10187,6 +10341,7 @@ where
                 arch,
                 abi_version,
                 verify_cache,
+                None,
             )?;
             require_same_source_only_package_authority(
                 target,
@@ -10205,6 +10360,7 @@ where
             arch,
             abi_version,
             verify_cache,
+            None,
         )?;
         require_same_source_only_package_authority(
             target,
@@ -12499,6 +12655,124 @@ struct PrimarySourceHandoff {
     source_dir: PathBuf,
 }
 
+/// The environment variable through which a package build hands its declared
+/// fictions to the SDK driver (`crates/kandelo-cc/src/fictions.rs`).
+pub(crate) const FICTIONS_ENV: &str = "KANDELO_FICTIONS";
+
+/// The registry of declared fictions, relative to the repository root.
+pub(crate) const FICTION_REGISTRY_DIR: &str = "sdk/fictions";
+
+/// One declaration's selection text, `name:key=value,...` with keys sorted,
+/// after checking it against the registry entry
+/// `sdk/fictions/<name>.toml`: the fiction exists, every key is in its
+/// config schema, and every value has the key's type. The SDK driver checks
+/// the selection again (it is the authority on what it links); this check
+/// fails the build before any recipe runs, naming the manifest.
+pub(crate) fn fiction_declaration_selection(
+    declaration: &crate::pkg_manifest::FictionDeclaration,
+    repo_root: &Path,
+) -> Result<String, String> {
+    let name = &declaration.name;
+    let path = repo_root
+        .join(FICTION_REGISTRY_DIR)
+        .join(format!("{name}.toml"));
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        format!(
+            "[[fictions]] {name:?} is not a declared fiction ({}: {error})",
+            path.display()
+        )
+    })?;
+    let registry: toml::Value =
+        toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    if registry.get("name").and_then(toml::Value::as_str) != Some(name.as_str()) {
+        return Err(format!("{}: name does not match the file name", path.display()));
+    }
+    let schema = registry
+        .get("config")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| format!("{}: no [config.*] schema", path.display()))?;
+    let mut pairs = Vec::with_capacity(declaration.config.len());
+    for (key, value) in &declaration.config {
+        let Some(entry) = schema.get(key).and_then(toml::Value::as_table) else {
+            let known: Vec<&str> = schema.keys().map(String::as_str).collect();
+            return Err(format!(
+                "[[fictions]] {name}: no config key {key:?}; the registry defines: {}",
+                known.join(", ")
+            ));
+        };
+        let text = match entry.get("type").and_then(toml::Value::as_str) {
+            Some("enum") => {
+                let allowed: Vec<&str> = entry
+                    .get("values")
+                    .and_then(toml::Value::as_array)
+                    .map(|values| values.iter().filter_map(toml::Value::as_str).collect())
+                    .unwrap_or_default();
+                match value.as_str() {
+                    Some(word) if allowed.contains(&word) => word.to_string(),
+                    _ => {
+                        return Err(format!(
+                            "[[fictions]] {name}: {key} must be one of {}",
+                            allowed.join(", ")
+                        ));
+                    }
+                }
+            }
+            Some("size") => match value.as_integer() {
+                Some(n) if n >= 0 => n.to_string(),
+                _ => {
+                    return Err(format!(
+                        "[[fictions]] {name}: {key} must be a non-negative byte count"
+                    ));
+                }
+            },
+            other => {
+                return Err(format!(
+                    "{}: config.{key} has unknown type {other:?}",
+                    path.display()
+                ));
+            }
+        };
+        pairs.push(format!("{key}={text}"));
+    }
+    let selection = format!("{name}:{}", pairs.join(","));
+    debug_assert_eq!(selection, fiction_selection_text(declaration));
+    Ok(selection)
+}
+
+/// A declaration as selection text, `name:key=value,...` with keys sorted,
+/// unchecked: integers in decimal, words as written.
+pub(crate) fn fiction_selection_text(
+    declaration: &crate::pkg_manifest::FictionDeclaration,
+) -> String {
+    let pairs: Vec<String> = declaration
+        .config
+        .iter()
+        .map(|(key, value)| match value {
+            toml::Value::String(word) => format!("{key}={word}"),
+            other => format!("{key}={other}"),
+        })
+        .collect();
+    format!("{}:{}", declaration.name, pairs.join(","))
+}
+
+/// The value of [`FICTIONS_ENV`] for `target`'s build: every declaration's
+/// selection, `;`-separated, or `None` for a package that declares none.
+pub(crate) fn fiction_selections(
+    target: &DepsManifest,
+    repo_root: &Path,
+) -> Result<Option<String>, String> {
+    if target.fictions.is_empty() {
+        return Ok(None);
+    }
+    let selections = target
+        .fictions
+        .iter()
+        .map(|declaration| fiction_declaration_selection(declaration, repo_root))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{}: {error}", target.spec()))?;
+    Ok(Some(selections.join(";")))
+}
+
 fn configure_primary_source_environment(
     command: &mut Command,
     target: &DepsManifest,
@@ -13205,6 +13479,7 @@ fn validate_source_only_cache_artifacts_from_receipt(
                         failures.join("; ")
                     ));
                 }
+                shared_memory_outputs::validate(target, output, &root.path)?;
                 if let Some(original) = &output.original_wasm {
                     let entry = require_source_only_receipt_entry(target, receipt, original, "original Wasm", true)?;
                     if entry.mode & 0o7111 != 0 {
@@ -14353,6 +14628,127 @@ fn package_build_path(repo: &Path, toolchain: PackageToolchain, inherited: &OsSt
     std::env::join_paths(paths).map_err(|error| format!("package build PATH: {error}"))
 }
 
+/// Final executable identity must exist before deriving a source-bound output.
+fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
+    abi_version: u32, cache_key_sha: &str) -> Result<(), String> {
+    let stamp_key = hex_to_32(cache_key_sha).map_err(|error| {
+        format!(
+            "{}: cache_key_sha is not a valid sha256 hex digest: {error}",
+            target.spec()
+        )
+    })?;
+    // Sibling of the build key: the ABI-contract digest
+    // (the program digest, `local_abi_identity`) this artifact was built
+    // against. Stamped on EVERY program (kernel, userspace, and every
+    // guest) so the host can compare a guest's stamp against the
+    // running kernel's own kandelo.abi.contract stamp at exec and
+    // refuse a stale guest even when the ABI version numbers coincide.
+    // This is the same digest folded into the SourceOnlyV1 cache key,
+    // so it is reliable, not best-effort: propagate errors like the
+    // build-key stamp.
+    let abi_contract_digest =
+        crate::local_abi_identity::local_abi_contract_digest(repo_root, abi_version)
+            .map_err(|error| {
+                format!(
+                    "{}: compute ABI contract digest for stamp: {error}",
+                    target.spec()
+                )
+            })?;
+    for output in target.program_outputs.iter().filter(|output| output.shared_memory_from.is_none()) {
+        let member = tmp.join(&output.wasm);
+        let bytes = std::fs::read(&member).map_err(|error| {
+            format!(
+                "{}: read built wasm output {}: {error}",
+                target.spec(),
+                member.display()
+            )
+        })?;
+        // Both the build-key and abi-contract stamps are wasm custom
+        // sections: they only apply to a loadable wasm module. Some
+        // `program` packages declare non-wasm outputs (e.g. a lazy VFS
+        // archive `*.zip`/`*.zst` or a data blob) whose bytes have no
+        // wasm magic; there is nothing to stamp on them, and feeding
+        // them to the wasm stamper would fail on a bad magic header.
+        // Skip those members -- they carry no ABI/build identity and
+        // are never loaded as a module (verify-fresh and the belt
+        // check only ever read `.wasm` members).
+        if !bytes.starts_with(b"\0asm") {
+            continue;
+        }
+        let stamped = crate::build_stamp::stamp_program_output(
+            &bytes,
+            &stamp_key,
+            &abi_contract_digest,
+        )
+        .map_err(|error| {
+            format!(
+                "{}: stamp ABI contract digest on wasm output {}: {error}",
+                target.spec(),
+                member.display()
+            )
+        })?;
+        // The built member may be read-only: a `make install` binary
+        // is commonly mode 0555, the fork-instrument step deliberately
+        // preserves that mode, and the resolver-scratch copy inherits
+        // it. This stamp is the authoritative writer of the final bytes
+        // into the pre-publication build stage, so overwrite in place
+        // (preserving the inode, which some packages hard-link, e.g.
+        // mandoc's `man` -> `mandoc`): temporarily restore owner-write,
+        // then re-apply the original mode so the published artifact
+        // keeps its executable/read-only bits.
+        #[cfg(unix)]
+        let restore_mode = {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&member)
+                .map_err(|error| {
+                    format!(
+                        "{}: stat stamped wasm output {}: {error}",
+                        target.spec(),
+                        member.display()
+                    )
+                })?
+                .permissions()
+                .mode();
+            if mode & 0o200 == 0 {
+                std::fs::set_permissions(
+                    &member,
+                    std::fs::Permissions::from_mode(mode | 0o200),
+                )
+                .map_err(|error| {
+                    format!(
+                        "{}: make stamped wasm output writable {}: {error}",
+                        target.spec(),
+                        member.display()
+                    )
+                })?;
+                Some(mode)
+            } else {
+                None
+            }
+        };
+        std::fs::write(&member, stamped).map_err(|error| {
+            format!(
+                "{}: write stamped wasm output {}: {error}",
+                target.spec(),
+                member.display()
+            )
+        })?;
+        #[cfg(unix)]
+        if let Some(mode) = restore_mode {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&member, std::fs::Permissions::from_mode(mode))
+                .map_err(|error| {
+                    format!(
+                        "{}: restore stamped wasm output mode {}: {error}",
+                        target.spec(),
+                        member.display()
+                    )
+                })?;
+        }
+    }
+    Ok(())
+}
+
 fn build_into_cache(
     target: &DepsManifest,
     registry: &Registry,
@@ -14433,6 +14829,13 @@ fn build_into_cache(
         // transition, not an initial cache hit.
         return Ok(LocalBuildDisposition::Published);
     }
+    if target.build.toolchain == PackageToolchain::Sdk
+        && repo_root.join("crates/kandelo-cc/Cargo.toml").is_file()
+    {
+        // Prepare the host tool before the recipe gets a private HOME and
+        // Cargo configuration. Its vendor tree serves the guest build.
+        crate::local_build::ensure_package_sdk_driver(repo_root)?;
+    }
     let basename = canonical
         .file_name()
         .and_then(|name| name.to_str())
@@ -14495,6 +14898,7 @@ fn build_into_cache(
         Ok(paths) => paths,
         Err(error) => return Err(error),
     };
+    let dependency_shared_memory_inputs = shared_memory_outputs::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_original_inputs = write_dependency_original_inputs(target, registry, &dependency_paths,
         arch, abi_version, policy, &work.recipe_work)?;
 
@@ -14552,6 +14956,14 @@ fn build_into_cache(
         cmd.env("WASM_POSIX_DEP_REVISION", target.revision.to_string());
         cmd.env("WASM_POSIX_DEP_TARGET_ARCH", arch.as_str());
         cmd.env("WASM_POSIX_DEP_PKG_CONFIG_PATH", pkgconfig_path);
+        cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
+        if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
+        // A package's declared fictions reach every SDK link of its build;
+        // a package without one must not inherit a caller's selection.
+        match fiction_selections(target, repo_root)? {
+            Some(selections) => cmd.env(FICTIONS_ENV, selections),
+            None => cmd.env_remove(FICTIONS_ENV),
+        };
         cmd.env_remove("WASM_POSIX_DEP_ORIGINAL_INPUTS");
         if let Some(path) = &dependency_original_inputs {
             cmd.env("WASM_POSIX_DEP_ORIGINAL_INPUTS", path);
@@ -14709,6 +15121,14 @@ fn build_into_cache(
         ));
     }
 
+    // Derivatives bind exact installed bytes, including the normal source stamp.
+    // Other packages retain their established later stamping order.
+    if policy == ResolvePolicy::SourceOnlyV1 && target.kind == ManifestKind::Program
+        && shared_memory_outputs::enabled(target) {
+        stamp_program_outputs(target, &tmp, repo_root, abi_version, cache_key_sha)?;
+    }
+    shared_memory_outputs::finalize(target, &tmp, arch, false)?;
+
     // Kind-aware validation. Library and program manifests carry a
     // declared outputs list (libs/headers/pkgconfig/files or program wasms)
     // that `validate_outputs` checks one-by-one. Source manifests have
@@ -14782,123 +15202,10 @@ fn build_into_cache(
         work.cleanup_source_only().map_err(|error| {
             format!("{}: clean package work scratch before publication: {error}", target.spec())
         })?;
-        if target.kind == ManifestKind::Program {
-            let stamp_key = hex_to_32(cache_key_sha).map_err(|error| {
-                format!(
-                    "{}: cache_key_sha is not a valid sha256 hex digest: {error}",
-                    target.spec()
-                )
-            })?;
-            // Sibling of the build key: the ABI-contract digest
-            // (the program digest, `local_abi_identity`) this artifact was built
-            // against. Stamped on EVERY program (kernel, userspace, and every
-            // guest) so the host can compare a guest's stamp against the
-            // running kernel's own kandelo.abi.contract stamp at exec and
-            // refuse a stale guest even when the ABI version numbers coincide.
-            // This is the same digest folded into the SourceOnlyV1 cache key,
-            // so it is reliable, not best-effort: propagate errors like the
-            // build-key stamp.
-            let abi_contract_digest =
-                crate::local_abi_identity::local_abi_contract_digest(repo_root, abi_version)
-                    .map_err(|error| {
-                        format!(
-                            "{}: compute ABI contract digest for stamp: {error}",
-                            target.spec()
-                        )
-                    })?;
-            for output in &target.program_outputs {
-                let member = tmp.join(&output.wasm);
-                let bytes = std::fs::read(&member).map_err(|error| {
-                    format!(
-                        "{}: read built wasm output {}: {error}",
-                        target.spec(),
-                        member.display()
-                    )
-                })?;
-                // Both the build-key and abi-contract stamps are wasm custom
-                // sections: they only apply to a loadable wasm module. Some
-                // `program` packages declare non-wasm outputs (e.g. a lazy VFS
-                // archive `*.zip`/`*.zst` or a data blob) whose bytes have no
-                // wasm magic; there is nothing to stamp on them, and feeding
-                // them to the wasm stamper would fail on a bad magic header.
-                // Skip those members -- they carry no ABI/build identity and
-                // are never loaded as a module (verify-fresh and the belt
-                // check only ever read `.wasm` members).
-                if !bytes.starts_with(b"\0asm") {
-                    continue;
-                }
-                let stamped = crate::build_stamp::stamp_program_output(
-                    &bytes,
-                    &stamp_key,
-                    &abi_contract_digest,
-                )
-                .map_err(|error| {
-                    format!(
-                        "{}: stamp ABI contract digest on wasm output {}: {error}",
-                        target.spec(),
-                        member.display()
-                    )
-                })?;
-                // The built member may be read-only: a `make install` binary
-                // is commonly mode 0555, the fork-instrument step deliberately
-                // preserves that mode, and the resolver-scratch copy inherits
-                // it. This stamp is the authoritative writer of the final bytes
-                // into the pre-publication build stage, so overwrite in place
-                // (preserving the inode, which some packages hard-link, e.g.
-                // mandoc's `man` -> `mandoc`): temporarily restore owner-write,
-                // then re-apply the original mode so the published artifact
-                // keeps its executable/read-only bits.
-                #[cfg(unix)]
-                let restore_mode = {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = std::fs::metadata(&member)
-                        .map_err(|error| {
-                            format!(
-                                "{}: stat stamped wasm output {}: {error}",
-                                target.spec(),
-                                member.display()
-                            )
-                        })?
-                        .permissions()
-                        .mode();
-                    if mode & 0o200 == 0 {
-                        std::fs::set_permissions(
-                            &member,
-                            std::fs::Permissions::from_mode(mode | 0o200),
-                        )
-                        .map_err(|error| {
-                            format!(
-                                "{}: make stamped wasm output writable {}: {error}",
-                                target.spec(),
-                                member.display()
-                            )
-                        })?;
-                        Some(mode)
-                    } else {
-                        None
-                    }
-                };
-                std::fs::write(&member, stamped).map_err(|error| {
-                    format!(
-                        "{}: write stamped wasm output {}: {error}",
-                        target.spec(),
-                        member.display()
-                    )
-                })?;
-                #[cfg(unix)]
-                if let Some(mode) = restore_mode {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&member, std::fs::Permissions::from_mode(mode))
-                        .map_err(|error| {
-                            format!(
-                                "{}: restore stamped wasm output mode {}: {error}",
-                                target.spec(),
-                                member.display()
-                            )
-                        })?;
-                }
-            }
+        if target.kind == ManifestKind::Program && !shared_memory_outputs::enabled(target) {
+            stamp_program_outputs(target, &tmp, repo_root, abi_version, cache_key_sha)?;
         }
+
     }
 
     if policy == ResolvePolicy::Default {
@@ -15698,6 +16005,14 @@ fn wasm_artifact_policy_failures_for(
     fork_instrumentation: ForkInstrumentationPolicy,
     required_exports: &[&str],
 ) -> Vec<String> {
+    wasm_artifact_policy_failures_with_extensions(bytes, fork_instrumentation, required_exports,
+        wasm_artifact::program_extensions::IMPLEMENTED)
+}
+
+fn wasm_artifact_policy_failures_with_extensions(
+    bytes: &[u8], fork_instrumentation: ForkInstrumentationPolicy,
+    required_exports: &[&str], supported: &[&str],
+) -> Vec<String> {
     if !is_wasm_bytes(bytes) {
         if required_exports.is_empty() {
             return Vec::new();
@@ -15735,7 +16050,7 @@ fn wasm_artifact_policy_failures_for(
     // executable/side module uses the shared process import audit, including
     // cache admission and direct installation, before publication.
     if required_exports != wasm_posix_shared::abi::HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS {
-        match crate::package_imports::failures(bytes, &crate::repo_root()) {
+        match crate::package_imports::failures_with_extensions(bytes, &crate::repo_root(), supported) {
             Ok(import_failures) => failures.extend(import_failures),
             Err(error) => failures.push(format!("process import audit: {error}")),
         }
@@ -17197,6 +17512,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     out.fork_instrumentation,
                     required_exports_for_program_output(target, out),
                 )?;
+                shared_memory_outputs::validate(target, out, dir)?;
                 if let Some(original) = &out.original_wasm {
                     let original_path = validate_declared_artifact(target, dir, original,
                         "original Wasm", "missing from cache entry", true)?;
@@ -17340,6 +17656,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     out.fork_instrumentation,
                     required_exports_for_program_output(target, out),
                 )?;
+                shared_memory_outputs::validate(target, out, out_dir)?;
             }
             for runtime_file in &target.runtime_files {
                 validate_declared_artifact(
@@ -18131,13 +18448,21 @@ fn cmd_output_path(m: &DepsManifest, wasm_basename: &str) -> Result<(), String> 
 /// instrument the source artifact. Returning destination and policy together
 /// prevents separate manifest reads from observing different registry state.
 fn cmd_output_metadata(m: &DepsManifest, wasm_artifact: &str) -> Result<(), String> {
-    let output = m.output_for_wasm_artifact(wasm_artifact)?;
-    let value = output_metadata_value(m, output);
-    println!(
-        "{}",
-        serde_json::to_string(&value).map_err(|e| format!("serialize output metadata: {e}"))?
-    );
+    println!("{}", resolved_output_metadata(m, wasm_artifact)?);
     Ok(())
+}
+
+pub(crate) fn package_output_metadata(
+    package: &str,
+    artifact: &str,
+) -> Result<(PathBuf, serde_json::Value), String> {
+    let manifest = load_target(package, &Registry::from_env(&repo_root()))?;
+    let metadata = resolved_output_metadata(&manifest, artifact)?;
+    Ok((manifest.dir, metadata))
+}
+
+fn resolved_output_metadata(m: &DepsManifest, artifact: &str) -> Result<serde_json::Value, String> {
+    Ok(output_metadata_value(m, m.output_for_wasm_artifact(artifact)?))
 }
 
 fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::ProgramOutput) -> serde_json::Value {
@@ -18145,6 +18470,9 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "source_artifact": output.wasm,
         "mirror_path": m.output_dest_rel_for(output),
         "fork_instrumentation": output.fork_instrumentation.as_str(),
+        "fork_pre_optimize": output.fork_optimization.pre().as_str(),
+        "fork_post_optimize": output.fork_optimization.post().as_str(),
+        "fork_require_facts": output.fork_optimization.requires_facts(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -18886,6 +19214,9 @@ fn install_local_artifact(
         session,
     )?;
 
+    if !claimed_before_member {
+        shared_memory_outputs::finalize(manifest, &generation, arch, true)?;
+    }
     let present = validate_local_generation_tree(manifest, &generation, &expected)?;
     if present < expected.len() {
         if claimed_before_member {
@@ -26024,8 +26355,78 @@ spdx = "TestLicense"
         .unwrap()
     }
 
+    #[test]
+    fn cache_key_sha_covers_declared_fictions_but_not_their_reason() {
+        let root = tempdir("sha-prog-fictions");
+        let reg = Registry { roots: vec![root.clone()] };
+        let outputs = "[[outputs]]\nname = \"app\"\nwasm = \"app.wasm\"\n";
+        let declare = |reason: &str, config: &str| {
+            format!("{outputs}\n[[fictions]]\nname = \"mprotect\"\nreason = \"{reason}\"\nconfig = {config}\n")
+        };
+        write_program_manifest(&root, "app", "1.0", outputs);
+        let none = sha_of(&reg, "app");
+        write_program_manifest(&root, "app", "1.0", &declare("guards", "{ prot_none = \"accept-unenforced\" }"));
+        let declared = sha_of(&reg, "app");
+        assert_ne!(none, declared, "declaring a fiction must change the key");
+        write_program_manifest(&root, "app", "1.0", &declare("other words", "{ prot_none = \"accept-unenforced\" }"));
+        assert_eq!(declared, sha_of(&reg, "app"), "the reason is free text");
+        write_program_manifest(
+            &root,
+            "app",
+            "1.0",
+            &declare("guards", "{ prot_none = \"accept-unenforced\", prot_none_max = 65536 }"),
+        );
+        assert_ne!(declared, sha_of(&reg, "app"), "the config must change the key");
+    }
+
+    #[test]
+    fn fiction_declarations_are_checked_against_the_registry() {
+        use crate::pkg_manifest::FictionDeclaration;
+        let repo = repo_root();
+        let declaration = |config: &str| FictionDeclaration {
+            name: "mprotect".into(),
+            reason: "r".into(),
+            config: toml::from_str(config).unwrap(),
+        };
+        assert_eq!(
+            fiction_declaration_selection(
+                &declaration("prot_none = \"accept-unenforced\"\nprot_none_max = 65536"),
+                &repo
+            )
+            .unwrap(),
+            "mprotect:prot_none=accept-unenforced,prot_none_max=65536"
+        );
+        let error = |config: &str| fiction_declaration_selection(&declaration(config), &repo).unwrap_err();
+        assert!(error("exec = \"accept-unenforced\"").contains("no config key"));
+        assert!(error("prot_none = \"yes\"").contains("one of enotsup, accept-unenforced"));
+        assert!(error("prot_none_max = \"64k\"").contains("byte count"));
+        let unknown = FictionDeclaration { name: "mmap".into(), ..declaration("a = \"b\"") };
+        assert!(fiction_declaration_selection(&unknown, &repo).unwrap_err().contains("not a declared fiction"));
+    }
+
+    /// Every registry package's declarations name real fictions with valid
+    /// configuration, so a typo fails here rather than in a long build.
+    #[test]
+    fn registry_fiction_declarations_are_valid() {
+        let repo = repo_root();
+        let registry = repo.join("packages/registry");
+        let mut declared = 0;
+        for entry in fs::read_dir(&registry).unwrap() {
+            let manifest_path = entry.unwrap().path().join("package.toml");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let manifest = DepsManifest::load(&manifest_path).unwrap();
+            if let Some(selections) = fiction_selections(&manifest, &repo).unwrap() {
+                declared += 1;
+                assert!(!selections.is_empty());
+            }
+        }
+        assert!(declared > 0, "no registry package declares a fiction");
+    }
+
     /// The exact failure mode from PR #384: a program changes its
-    /// declared output filename (e.g. `lamp.vfs` → `lamp.vfs.zst`) but
+    /// declared output filename (e.g. `lamp.vfs` → `lamp.kandelo-disk`) but
     /// nothing else. Before the fix, cache_key_sha was unchanged so
     /// the resolver served the old canonical directory containing the
     /// old filename, and `archive-stage` silently packed broken
@@ -26048,7 +26449,7 @@ spdx = "TestLicense"
         // PR #384 transition.
         let toml_path = root.join("lamp/package.toml");
         let text = std::fs::read_to_string(&toml_path).unwrap();
-        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.vfs.zst")).unwrap();
+        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.kandelo-disk")).unwrap();
         let sha_after = sha_of(&reg, "lamp");
 
         assert_ne!(
@@ -26116,6 +26517,143 @@ spdx = "TestLicense"
             sha_before, sha_after,
             "changing a program output's fork instrumentation policy must invalidate the cache key"
         );
+    }
+
+    #[test]
+    fn shared_memory_sources_receive_final_identity_before_derivation() {
+        let root = tempdir("shared-final-source-identity");
+        write_program_manifest(&root, "probe", "1.0.0", r#"[[outputs]]
+name = "probe"
+wasm = "probe.wasm"
+[[outputs]]
+name = "shared"
+wasm = "shared.zip"
+shared_memory_from = "probe"
+fork_instrumentation = "disabled"
+"#);
+        let registry = Registry { roots: vec![root.clone()] };
+        let target = registry.load("probe").unwrap();
+        let output = root.join("output");
+        std::fs::create_dir(&output).unwrap();
+        let source = output.join("probe.wasm");
+        let raw = minimal_executable_wasm();
+        std::fs::write(&source, &raw).unwrap();
+        let key = "a".repeat(64);
+        stamp_program_outputs(&target, &output, &crate::repo_root(), wasm_posix_shared::ABI_VERSION, &key).unwrap();
+        let finalized = std::fs::read(&source).unwrap();
+        assert_ne!(Sha256::digest(&raw), Sha256::digest(&finalized));
+        assert_eq!(crate::build_stamp::read_build_key(&finalized).unwrap(), Some([0xaa; 32]));
+        stamp_program_outputs(&target, &output, &crate::repo_root(), wasm_posix_shared::ABI_VERSION, &key).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), finalized);
+        assert!(!output.join("shared.zip").exists());
+    }
+
+    #[test]
+    fn shared_memory_import_admission_requires_explicit_backend_policy() {
+        let supported = super::shared_memory_outputs::grouped_program_extensions();
+        for (name, memory, allowed) in [
+            ("memory", "memory 1 2 shared", true),
+            ("wrong", "memory 1 2 shared", false),
+            ("memory", "memory i64 1 2 shared", false),
+            ("memory", "global i32", false),
+        ] {
+            let bytes = wat::parse_str(format!(r#"(module (import "kandelo.memory-group.v3" "{name}" ({memory})))"#)).unwrap();
+            assert!(!wasm_artifact_policy_failures_for(&bytes, ForkInstrumentationPolicy::Auto, &[]).is_empty());
+            assert_eq!(wasm_artifact_policy_failures_with_extensions(&bytes, ForkInstrumentationPolicy::Auto, &[], &supported).is_empty(), allowed);
+        }
+    }
+
+    #[test]
+    fn shared_memory_growth_import_requires_exact_grouped_policy() {
+        use wasm_posix_shared::program_extensions::memory_group_growth_v1 as growth;
+        let supported = super::shared_memory_outputs::grouped_program_extensions();
+        for (module, name, declaration, allowed) in [
+            (growth::MODULE, growth::IMPORT, "func (param i32) (result i32)", true),
+            (growth::MODULE, growth::IMPORT, "func (param i64) (result i32)", false),
+            (growth::MODULE, growth::IMPORT, "func (param i32) (result i64)", false),
+            (growth::MODULE, growth::IMPORT, "global i32", false),
+            (growth::MODULE, "wrong", "func (param i32) (result i32)", false),
+            ("kandelo.memory-group-growth.v2", growth::IMPORT, "func (param i32) (result i32)", false),
+        ] {
+            let bytes = wat::parse_str(format!(r#"(module
+                (import "kandelo.memory-group.v3" "memory" (memory 1 2 shared))
+                (import "{module}" "{name}" ({declaration})))"#)).unwrap();
+            let ordinary = wat::parse_str(format!(r#"(module
+                (import "{module}" "{name}" ({declaration}))
+                (memory 1 2 shared))"#)).unwrap();
+            assert!(!wasm_artifact_policy_failures_for(&ordinary, ForkInstrumentationPolicy::Auto, &[]).is_empty());
+            assert_eq!(wasm_artifact_policy_failures_with_extensions(&bytes,
+                ForkInstrumentationPolicy::Auto, &[], &supported).is_empty(), allowed);
+        }
+    }
+
+    #[test]
+    fn fork_optimization_keys_effective_output_policy() {
+        let root = tempdir("fork-optimization-cache-key");
+        let outputs = r#"[[outputs]]
+name = "one"
+wasm = "one.wasm"
+[[outputs]]
+name = "two"
+wasm = "two.wasm"
+"#;
+        write_program_manifest(&root, "probe", "1.0.0", outputs);
+        let registry = Registry { roots: vec![root.clone()] };
+        let path = root.join("probe/package.toml");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let reference = sha_of(&registry, "probe");
+        let explicit_defaults = format!(
+            "fork_optimization = {{ pre = \"none\", post = \"Os\", require_facts = false }}\n{original}"
+        );
+        std::fs::write(&path, explicit_defaults).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), reference);
+
+        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\" }";
+        let package_default = format!("{policy}\n{original}");
+        std::fs::write(&path, &package_default).unwrap();
+        let on_both = sha_of(&registry, "probe");
+        assert_ne!(on_both, reference);
+        std::fs::write(&path, original.replace("[[outputs]]", &format!("[[outputs]]\n{policy}"))).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), on_both);
+
+        let second = "wasm = \"two.wasm\"";
+        let reset = format!("{second}\nfork_optimization = {{ pre = \"none\", require_facts = true }}");
+        std::fs::write(&path, package_default.replace(second, &reset)).unwrap();
+        let on_one = sha_of(&registry, "probe");
+        assert_ne!(on_one, on_both);
+        let manifest = registry.load("probe").unwrap();
+        let one = output_metadata_value(&manifest, &manifest.program_outputs[0]);
+        let two = output_metadata_value(&manifest, &manifest.program_outputs[1]);
+        assert_eq!(one["fork_pre_optimize"], "Oz");
+        assert_eq!(two["fork_pre_optimize"], "none");
+        assert_eq!(two["fork_post_optimize"], "O2");
+        assert_eq!(two["fork_require_facts"], true);
+
+        std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
+        assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
+    }
+
+    #[test]
+    fn shared_memory_source_binding_changes_cache_identity() {
+        let root = tempdir("shared-source-cache-key");
+        write_program_manifest(&root, "probe", "1.0.0", r#"[[outputs]]
+name = "one"
+wasm = "one.wasm"
+[[outputs]]
+name = "two"
+wasm = "two.wasm"
+[[outputs]]
+name = "shared"
+wasm = "shared.zip"
+shared_memory_from = "one"
+fork_instrumentation = "disabled"
+"#);
+        let registry = Registry { roots: vec![root.clone()] };
+        let before = sha_of(&registry, "probe");
+        let path = root.join("probe/package.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace(r#"shared_memory_from = "one""#, r#"shared_memory_from = "two""#)).unwrap();
+        assert_ne!(before, sha_of(&registry, "probe"));
     }
 
     #[test]
@@ -26602,7 +27140,7 @@ printf 'consumer' > "$WASM_POSIX_DEP_OUT_DIR/lib/libconsumer.a""#,
         assert_eq!(receipt.materialized_members.len(), 2);
         assert_eq!(read_source_only_cache_receipt(&canonical, &receipt.cache_key_sha256).unwrap().unwrap(), receipt);
         with_source_only_program_projection_lock(&output, |authority| {
-            authority.validate_package_receipt(&target, &registry, &roots, TEST_ARCH, TEST_ABI, true, &receipt)
+            authority.validate_package_receipt(&target, &registry, &roots, TEST_ARCH, TEST_ABI, true, &receipt, &mut BTreeMap::new())
         }).unwrap();
         let original_member = receipt.materialized_members.iter().find(|member| member.source_artifact == "originals/app.wasm").unwrap();
         assert_eq!(fs::read(output.join(&original_member.mirror_path)).unwrap(), original);
@@ -30577,7 +31115,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 spdx = "MIT"
 [[outputs]]
 name = "shell"
-wasm = "image/shell.vfs.zst"
+wasm = "image/shell.kandelo-disk"
 [[outputs]]
 name = "extras"
 wasm = "archives/extras-bootstrap.zip"
@@ -30842,8 +31380,8 @@ wasm = "shell.zip"
             "scalar publication must not delete a path a concurrent package publisher can own"
         );
         assert_eq!(
-            fs::read(old_live.join("shell.vfs.zst")).unwrap(),
-            b"old-output-image/shell.vfs.zst\n"
+            fs::read(old_live.join("shell.kandelo-disk")).unwrap(),
+            b"old-output-image/shell.kandelo-disk\n"
         );
         assert_eq!(
             fs::read_link(binaries.join("programs/wasm32/shell.zip")).unwrap(),
@@ -31003,7 +31541,7 @@ wasm = "scalar.zip"
         // already-validated fixture to prove the installer independently
         // preserves the invariant before touching a preexisting live tree.
         let mut collision_manifest = atomic_mirror_manifest("share/runtime/nested/index.dat");
-        collision_manifest.runtime_files[0].artifact = "shell.vfs.zst".to_string();
+        collision_manifest.runtime_files[0].artifact = "shell.kandelo-disk".to_string();
         let collision_canonical = root.join("cache/collision-identity");
         populate_atomic_mirror_identity(&collision_canonical, &collision_manifest, "collision");
         let collision_error = place_binaries_symlinks(
@@ -34475,7 +35013,7 @@ libs = ["lib/libF3b.a"]
             package.join("package.toml"),
             r#"kind = "library"
 name = "libcxx"
-version = "21.1.7"
+version = "23.1.3"
 depends_on = []
 [source]
 url = "https://github.com/llvm/llvm-project"
@@ -34500,10 +35038,10 @@ libs = ["lib/libc++.a"]
         std::fs::create_dir_all(libunwind.join("libunwind")).unwrap();
         std::fs::write(libcxx.join("runtimes/CMakeLists.txt"), "cmake").unwrap();
         let clang = prefix.join("bin/clang");
-        std::fs::write(&clang, "#!/bin/sh\nprintf 'clang version 21.1.7 base\\n'\n").unwrap();
+        std::fs::write(&clang, "#!/bin/sh\nprintf 'clang version 23.1.3 base\\n'\n").unwrap();
         std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
         let environment = BTreeMap::from([
-            ("LLVM_VERSION".to_string(), "21.1.7".into()),
+            ("LLVM_VERSION".to_string(), "23.1.3".into()),
             ("LLVM_PREFIX".to_string(), prefix.as_os_str().to_owned()),
             (
                 "WASM_POSIX_LLVM_LIBCXX_SOURCE".to_string(),
@@ -34585,7 +35123,7 @@ libs = ["lib/libc++.a"]
 
         std::fs::write(
             &clang,
-            "#!/bin/sh\nprintf 'clang version 21.1.7 changed\\n'\n",
+            "#!/bin/sh\nprintf 'clang version 23.1.3 changed\\n'\n",
         )
         .unwrap();
         let compiler_changed =
@@ -34594,14 +35132,14 @@ libs = ["lib/libc++.a"]
 
         std::fs::write(
             &clang,
-            "#!/bin/sh\nprintf 'clang version 21.1.7 changed\\n'; printf 'stderr one\\n' >&2\n",
+            "#!/bin/sh\nprintf 'clang version 23.1.3 changed\\n'; printf 'stderr one\\n' >&2\n",
         )
         .unwrap();
         let stderr_one =
             dev_shell_source_identity_with_environment(&manifest, &environment, &store).unwrap();
         std::fs::write(
             &clang,
-            "#!/bin/sh\nprintf 'clang version 21.1.7 changed\\n'; printf 'stderr two\\n' >&2\n",
+            "#!/bin/sh\nprintf 'clang version 23.1.3 changed\\n'; printf 'stderr two\\n' >&2\n",
         )
         .unwrap();
         let stderr_two =
@@ -34609,7 +35147,7 @@ libs = ["lib/libc++.a"]
         assert_ne!(stderr_one, stderr_two, "compiler stderr is identity");
         std::fs::write(
             &clang,
-            "#!/bin/sh\nprintf 'clang version 21.1.7 changed\\n'\n",
+            "#!/bin/sh\nprintf 'clang version 23.1.3 changed\\n'\n",
         )
         .unwrap();
 
@@ -34671,7 +35209,7 @@ libs = ["lib/libc++.a"]
             );
         }
         let mut invalid_environment = environment.clone();
-        invalid_environment.insert("LLVM_VERSION".to_string(), "21.1.8".into());
+        invalid_environment.insert("LLVM_VERSION".to_string(), "23.1.4".into());
         assert!(dev_shell_source_identity_with_environment(
             &manifest,
             &invalid_environment,
@@ -34832,7 +35370,7 @@ libs = ["lib/libc++.a"]
         );
         std::fs::rename(&missing_clang, &clang).unwrap();
 
-        std::fs::write(&clang, "#!/bin/sh\nprintf 'clang version 21.1.8\\n'\n").unwrap();
+        std::fs::write(&clang, "#!/bin/sh\nprintf 'clang version 23.1.4\\n'\n").unwrap();
         assert!(
             dev_shell_source_identity_with_environment(&manifest, &environment, &store)
                 .unwrap_err()
@@ -34840,7 +35378,7 @@ libs = ["lib/libc++.a"]
         );
         std::fs::write(
             &clang,
-            "#!/bin/sh\nprintf 'clang version 21.1.7\\n' >&2\nexit 7\n",
+            "#!/bin/sh\nprintf 'clang version 23.1.3\\n' >&2\nexit 7\n",
         )
         .unwrap();
         assert!(
@@ -39120,6 +39658,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
                 TEST_ABI,
                 true,
                 &receipt,
+                &mut BTreeMap::new(),
             )
         })
         .unwrap();
@@ -39134,6 +39673,7 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
                 TEST_ABI,
                 true,
                 &receipt,
+                &mut BTreeMap::new(),
             )
         })
         .unwrap_err();
@@ -39154,10 +39694,91 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
                 TEST_ABI,
                 true,
                 &receipt,
+                &mut BTreeMap::new(),
             )
         })
         .unwrap_err();
         assert!(error.contains("materialized") || error.contains("member"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn projection_publication_reuses_dependency_keys_and_rechecks_them_from_scratch() {
+        let repo = tempdir("projection-dependency-keys-repo");
+        prepare_local_rebuild_fixture_repo(&repo);
+        write_counted_lib_fixture(&repo, "base", &[], &repo.join("counter"));
+        write_source_only_repository_inputs(&repo, "base");
+        write_program(
+            &repo,
+            "app",
+            "1.0.0",
+            &["base@1.0.0"],
+            &emit_wasm_build_script("app.wasm", &minimal_executable_wasm()),
+            &[("app", "app.wasm")],
+        );
+        write_source_only_repository_inputs(&repo, "app");
+        let manifest_path = repo.join("app/package.toml");
+        fs::write(
+            &manifest_path,
+            fs::read_to_string(&manifest_path).unwrap().replace(
+                "wasm = \"app.wasm\"",
+                "wasm = \"app.wasm\"\nfork_instrumentation = \"disabled\"",
+            ),
+        )
+        .unwrap();
+        let registry = Registry { roots: vec![repo.clone()] };
+        let _repo_root = crate::install_repo_root_override(repo.clone()).unwrap();
+        let base = registry.load("base").unwrap();
+        let app = registry.load("app").unwrap();
+        let (cache_base, compiled) = source_only_test_roots("projection-dependency-keys-cache");
+        let roots = SourceOnlyCacheRoots { base: cache_base, compiled };
+        let output = tempdir("projection-dependency-keys-output");
+        let base_receipt = run_local_rebuild_fixture(&base, &registry, &roots, &repo, &output, false)
+            .unwrap()
+            .package_receipt
+            .unwrap();
+        let app_receipt = run_local_rebuild_fixture(&app, &registry, &roots, &repo, &output, false)
+            .unwrap()
+            .package_receipt
+            .unwrap();
+        let checked = [(&base, TEST_ARCH, &base_receipt), (&app, TEST_ARCH, &app_receipt)];
+
+        // Unchanged inputs: both receipts validate against one shared memo,
+        // and the from-scratch recheck agrees.
+        with_source_only_program_projection_lock(&output, |authority| {
+            let mut dependency_keys = BTreeMap::new();
+            for (target, arch, receipt) in checked {
+                authority.validate_package_receipt(
+                    target, &registry, &roots, arch, TEST_ABI, true, receipt,
+                    &mut dependency_keys,
+                )?;
+            }
+            authority.recheck_package_keys(&registry, TEST_ABI, checked)
+        })
+        .unwrap();
+
+        // The library's input changes after its key is in the memo. The
+        // program's own check reuses that remembered key and passes, which is
+        // why the publication must recheck every key from scratch.
+        let error = with_source_only_program_projection_lock(&output, |authority| {
+            let mut dependency_keys = BTreeMap::new();
+            authority.validate_package_receipt(
+                &base, &registry, &roots, TEST_ARCH, TEST_ABI, true, &base_receipt,
+                &mut dependency_keys,
+            )?;
+            fs::write(repo.join("base/source-only-input.txt"), "changed while finalizing\n")
+                .unwrap();
+            authority.validate_package_receipt(
+                &app, &registry, &roots, TEST_ARCH, TEST_ABI, true, &app_receipt,
+                &mut dependency_keys,
+            )?;
+            authority.recheck_package_keys(&registry, TEST_ABI, checked)
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("base") && error.contains("changed while the projection was being finalized"),
+            "{error}"
+        );
     }
 
     /// Task 5 of the kernel-staleness Stage 1 fix: a wasm output published by

@@ -1,3 +1,4 @@
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -14,6 +15,7 @@ export type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   EnumProcsRequestMessage,
@@ -59,6 +61,7 @@ import type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   EnumProcsRequestMessage,
@@ -139,6 +142,7 @@ export interface InitMessage {
   remoteNetwork?: RemoteSegmentInit;
   kernelWasmBytes: ArrayBuffer;
   config: {
+    experimentalMemoryGroup?: TrustedMemoryGroupOptions;
     maxWorkers: number;
     maxPages?: number;
     kernelMaxPages?: number;
@@ -168,10 +172,13 @@ export interface InitMessage {
    */
   rootfsImage?: ArrayBuffer;
   rootfsImageFile?: string;
+  experimentalKifsV3Identity?: string;
   rootfsImageIntegrity?: import("./vfs/opfs-image-reader").OpfsImageIntegrity;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -214,6 +221,8 @@ export interface OwnedJobMessage {
 }
 
 export interface SpawnMessage {
+  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
+  executionBackend?: "ordinary" | "memory-group";
   type: "spawn";
   requestId: number;
   /** Own this process and its descendants as one cancellable command family. */
@@ -341,6 +350,7 @@ export interface ExportRootfsImageToFileMessage {
   type: "export_rootfs_image_to_file";
   requestId: number;
   path: string;
+  portable?: true;
 }
 
 export type MainToKernelMessage =
@@ -380,6 +390,7 @@ export type MainToKernelMessage =
   | OwnedJobMessage
   | GetForkCountRequestMessage
   | GetKernelMemoryPagesRequestMessage
+  | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
   | SignalProcessMessage

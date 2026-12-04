@@ -35,24 +35,24 @@ REPRO_FLAGS=(
     "-fmacro-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 )
 
-# libSDL2.a is built with the KMSDRM video backend, so it references
-# libdrm, libgbm and (through SDL_egl.c's SDL_VIDEO_STATIC_ANGLE path)
-# EGL/GLES2 even in a fixture that only ever calls SDL_INIT_AUDIO, so the
-# link fails unless the sysroot libraries SDL2 calls into are linked too.
-SDL2_PLATFORM_LIBS="$(wasm32posix-pkg-config --libs gbm libdrm egl glesv2)"
-# libSDL2.a includes the Wayland video backend, which calls into
-# libwayland-{client,egl,cursor} and libxkbcommon, and libwayland-client
-# marshals through libffi. They are static archives
-# from those packages, so link them here: `-Wl,--allow-undefined` would
-# otherwise turn every wl_*/xkb_* call into an `env.*` import the host
-# resolves to a throwing stub, and SDL tries the Wayland driver before KMSDRM.
-SDL2_WAYLAND_LIBS="-L${WASM_POSIX_DEP_LIBWAYLAND_DIR:?resolver did not provide the direct libwayland dependency}/lib -L${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?resolver did not provide the direct libxkbcommon dependency}/lib -L${WASM_POSIX_DEP_LIBFFI_DIR:?resolver did not provide the direct libffi dependency}/lib -lwayland-client -lwayland-egl -lwayland-cursor -lxkbcommon -lffi"
+# The relocatable sdl2.pc supplies the complete static link list, including
+# the KMSDRM and GLES stubs installed in the SDK sysroot. Give it the search
+# paths for the actual package archives from this build's dependency closure.
+export PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
+SDL2_LIBRARY_PATHS=(
+    "-L$SDL2_PREFIX/lib"
+    "-L${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}/lib"
+    "-L${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}/lib"
+    "-L${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}/lib"
+)
+SDL2_LINK_FLAGS="$(wasm32posix-pkg-config --static --libs sdl2)"
+read -r -a SDL2_LIBS <<< "$SDL2_LINK_FLAGS"
 
 echo "==> Building the SDL2 blocking-write pacing fixture..."
 "$CC" -O2 "${REPRO_FLAGS[@]}" -DSDL_MAIN_HANDLED \
     -I"$SDL2_PREFIX/include/SDL2" \
     "$SCRIPT_DIR/src/sdl2-dsp-test.c" \
-    "$SDL2_PREFIX/lib/libSDL2.a" $SDL2_WAYLAND_LIBS $SDL2_PLATFORM_LIBS -lm \
+    "${SDL2_LIBRARY_PATHS[@]}" "${SDL2_LIBS[@]}" -lm \
     -o "$INSTALL_DIR/sdl2-dsp-test.wasm"
 
 echo "==> Building the SDL3 GETOSPACE pacing fixture..."

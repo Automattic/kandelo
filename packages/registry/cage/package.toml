@@ -9,7 +9,7 @@ version = "0.3.1"
 kernel_abi = 56
 depends_on = [
   "wlroots@0.20.2",
-  "libwayland@1.24.0",
+  "libwayland@1.26.0",
   "wayland-protocols@1.47",
   "libdrm@2.4.134",
   "libxkbcommon@1.13.2",
@@ -91,3 +91,10 @@ guest_path = "/usr/share/cage/xkeyboard-config.zip"
 [[runtime_files]]
 artifact = "libinput-quirks.zip"
 guest_path = "/usr/share/cage/libinput-quirks.zip"
+
+# Normal derived output; the ordinary executable remains available.
+[[outputs]]
+name = "cage-shared"
+wasm = "cage-shared.zip"
+shared_memory_from = "cage"
+fork_instrumentation = "disabled"

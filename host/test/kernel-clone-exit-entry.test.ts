@@ -56,6 +56,7 @@ afterEach(() => {
 interface TestChannel {
   readonly pid: number;
   readonly memory: WebAssembly.Memory;
+  source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
   consecutiveSyscalls: number;
@@ -88,6 +89,7 @@ function makeHarness(
     shared: true,
   });
   const channel: TestChannel = {
+    source: processMemory,
     pid: 41,
     memory: processMemory,
     channelOffset: 0,
@@ -150,7 +152,7 @@ function makeHarness(
     pendingSelectRetries: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,
-      memory: channel.memory,
+      memory: channel.memory, source: channel.source,
       execGeneration: 0n,
       channels: [channel],
       ptrWidth: pointerWidth,
@@ -158,7 +160,6 @@ function makeHarness(
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    syscallRing: new Map(),
     syscallTraceCap: 64,
     syscallTraceEnabled: false,
     syscallTraceRing: [],
@@ -223,7 +224,7 @@ async function flushLifecycleContinuations(): Promise<void> {
 }
 
 describe("clone and exit entry authority", () => {
-  it.each([false, true])("rejects an obsolete clone completion after retirement (reject=%s)", async rejectLaunch => {
+  it.each([false, true])("rolls back an unattached clone without publishing into its retired request (reject=%s)", async rejectLaunch => {
     let resolveLaunch!: () => void;
     let rejectLaunchPromise!: (error: Error) => void;
     const launch = new Promise<void>((resolve, reject) => {
@@ -242,19 +243,28 @@ describe("clone and exit entry authority", () => {
       },
     });
     harness.worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: vi.fn() });
-    writeSyscall(harness.channel, ABI_SYSCALLS.Clone, [0n, 0x8000n, 0n, 0x9000n, 0n]);
-    harness.worker.handleSyscall(harness.channel);
-    await harness.worker.beginKernelTeardown();
-    expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
-    writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [137n]);
-    if (rejectLaunch) rejectLaunchPromise(new Error("late launch rejection"));
-    else resolveLaunch();
-    await flushLifecycleContinuations();
-    expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_PENDING);
-    expect(rollback).not.toHaveBeenCalled();
-    expect(onExit).not.toHaveBeenCalled();
-    harness.worker.handleSyscall(harness.channel);
-    expect(onExit).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 137);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      writeSyscall(harness.channel, ABI_SYSCALLS.Clone, [0n, 0x8000n, 0n, 0x9000n, 0n]);
+      harness.worker.handleSyscall(harness.channel);
+      await harness.worker.beginKernelTeardown();
+      expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
+      writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [137n]);
+      if (rejectLaunch) rejectLaunchPromise(new Error("late launch rejection"));
+      else resolveLaunch();
+      await flushLifecycleContinuations();
+      // Teardown revoked the clone's publication authority, so the reused
+      // mailbox keeps its pending exit. The allocated Rust task is still this
+      // attempt's to remove: an unlaunched TID (threadRan=0) never survives.
+      expect(channelResult(harness.channel).status).toBe(CHANNEL_STATUS_PENDING);
+      expect(rollback).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 73, 0);
+      expect(consoleError).toHaveBeenCalledWith(expect.stringContaining(rejectLaunch
+        ? "late launch rejection"
+        : "onClone returned without attaching kernel tid 73"));
+      expect(onExit).not.toHaveBeenCalled();
+      harness.worker.handleSyscall(harness.channel);
+      expect(onExit).toHaveBeenCalledExactlyOnceWith(harness.channel.pid, 137);
+    } finally { consoleError.mockRestore(); }
   });
 
   it.each([4, 8] as const)("retires parked and later sibling requests without repeating Rust exit for width %s", async width => {
@@ -558,6 +568,30 @@ describe("clone and exit entry authority", () => {
       "queued canvas dimensions",
       "queued evdev record",
     ]);
+  });
+
+  it("drains Rust wakeups after the whole evdev frame is queued", () => {
+    const order: string[] = [];
+    const inputEvent = vi.fn((_device: number, eventType: number) => {
+      order.push(`event ${eventType}`);
+      return 0;
+    });
+    const drainWakeups = vi.fn(() => {
+      order.push("wake drain");
+      return 0;
+    });
+    const { worker } = makeHarness(4, {}, {
+      kernel_input_event: inputEvent,
+      kernel_drain_wakeup_events: drainWakeups,
+    });
+
+    worker.injectInputEventBatch([
+      { device: 0, ev_type: 1, code: 30, value: 1 },
+      { device: 0, ev_type: 0, code: 0, value: 0 },
+    ]);
+
+    expect(order).toEqual(["event 1", "event 0", "wake drain"]);
+    expect(inputEvent.mock.calls).toEqual([[0, 1, 30, 1], [0, 0, 0, 0]]);
   });
 
   it("keeps host exit state private when Rust cannot prove the committed status", async () => {

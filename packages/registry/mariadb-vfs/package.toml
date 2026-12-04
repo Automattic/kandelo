@@ -8,12 +8,12 @@ kernel_abi = 7
 #     Bootstrap SQL prefers `packages/registry/mariadb/mariadb-install{,-64}/`
 #     when a local source build has populated it, otherwise it is extracted
 #     from the MariaDB source tarball on demand.
-#   - calls `resolveBinary("programs/bash.wasm")` (strict — throws if missing)
+#   - calls `resolveBinary("programs/bash/bash.wasm")` (strict — throws if missing)
 #     to bake bash as `/bin/sh` (installBashAsPosixShell) for dinit's
 #     scripted bootstrap services
 #   - calls `resolveBinary("programs/dash.wasm")` (strict — throws if missing)
 #     to bake `/bin/dash` as an ordinary command at its own name
-#   - calls `resolveBinary("programs/coreutils.wasm")` (strict — throws if
+#   - calls `resolveBinary("programs/coreutils/coreutils.wasm")` (strict — throws if
 #     missing) so the reviewed utility set cannot depend on ambient binaries
 #   - calls `addDinitInit(...)` which calls `resolveDinitBinaries()` (strict —
 #     throws if neither tryResolveBinary nor the source-tree path resolves)
@@ -54,4 +54,4 @@ script_path = "packages/registry/mariadb-vfs/build-mariadb-vfs.sh"
 
 [[outputs]]
 name = "mariadb-vfs"
-wasm = "mariadb-vfs.vfs.zst"
+wasm = "mariadb-vfs.kandelo-disk"

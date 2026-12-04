@@ -20,6 +20,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::slice;
+use core::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use wasm_posix_shared::{
@@ -44,9 +45,7 @@ use crate::process_snapshot_wire::{
     process_snapshot_record_bytes, write_process_snapshot_record, ProcessSnapshotHeader,
 };
 use crate::signal::{
-    apply_default_signal_action_with_locks, deliver_pending_signals_for_tid_with_locks,
-    deliver_pending_signals_with_locks, dequeue_signal_for,
-    DefaultSignalOutcome,
+    deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
 use crate::syscalls;
 use crate::lifecycle::{
@@ -120,6 +119,9 @@ unsafe extern "C" {
     // Native validation rejected these transport bytes. Eviction only;
     // the failed read still returns EIO and does not automatically retry.
     fn host_discard_deferred(uri_ptr: *const u8, uri_len: u32);
+    fn host_resolve_export_lazy_url(
+        uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
+    ) -> i32;
     // Bytes of a Kandelo exchange input at `offset`, from the host side that
     // offered its source. -EAGAIN while the host fetches them; the host wakes
     // the blocked syscall when they arrive. `source` and `offset` are 64-bit
@@ -132,6 +134,19 @@ unsafe extern "C" {
         buf_ptr: *mut u8,
         buf_len: u32,
     ) -> i32;
+    fn host_group_memory_create(resource: u64, initial: u32, maximum: u32) -> i32;
+    fn host_group_memory_drop(resource: u64) -> i32;
+    fn host_group_memory_pages(resource: u64) -> i32;
+    fn host_group_memory_grow(resource: u64, additional: u32) -> i32;
+    fn host_group_memory_read(resource: u64, address: u32, output: *mut u8, length: u32) -> i32;
+    fn host_group_memory_write(resource: u64, address: u32, input: *const u8, length: u32) -> i32;
+    fn host_group_memory_fill(resource: u64, address: u32, length: u32, byte: u32) -> i32;
+    fn host_group_memory_copy(resource: u64, destination: u32, source: u32, length: u32) -> i32;
+    fn host_group_memory_atomic_load(resource: u64, address: u32) -> i64;
+    fn host_group_memory_next_nonzero(resource: u64, address: u32, words: u32) -> i64;
+    fn host_group_memory_atomic_store(resource: u64, address: u32, value: u32) -> i32;
+    fn host_group_memory_atomic_compare_exchange(resource: u64, address: u32, expected: u32, replacement: u32) -> i64;
+    fn host_group_memory_atomic_notify(resource: u64, address: u32, count: u32) -> i32;
     // Positioned read of the VFS image's own container bytes, so the kernel can
     // parse the image it booted from instead of consuming a tree the host
     // walked for it (`rootfs::load_image`). There is exactly one image per
@@ -336,6 +351,8 @@ unsafe extern "C" {
     // see `HostIO::gbm_bo_destroy` and `syscalls::apply_dri_release_effect`.
     fn host_gbm_bo_destroy(pid: i32, bo_id: u32) -> i32;
     fn host_gbm_bo_bind(pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32;
+    fn host_gbm_bo_bind_group(pid: i32, bo_id: u32, addr: usize, len: usize,
+        bo_offset: u64, resource: u64, pages_ptr: *const u32, pages_count: u32, object_len: usize) -> i32;
     fn host_gbm_bo_unbind(pid: i32, bo_id: u32, addr: usize, len: usize) -> i32;
     fn host_gl_bind(pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64);
     fn host_gl_unbind(pid: i32, session_id: u32) -> i32;
@@ -373,6 +390,7 @@ unsafe extern "C" {
     /// `publish_transfer_directly`.
     fn host_publish_wait_completion(pid: i32, channel_addr: u64, ret: i64, errno: u32) -> i32;
     fn host_proc_read_bytes(pid: i32, addr: u64, dst_ptr: *mut u8, len: u32) -> i32;
+    fn host_proc_validate_range(pid: i32, addr: u64, len: u32, access: u32) -> i32;
     /// Compare a complete process range against a live initialized Rust
     /// snapshot. 0 is equal, 1 differs, and a negative value is an errno.
     /// The host may read but never mutate or retain the snapshot allocation.
@@ -453,9 +471,13 @@ fn checked_host_transfer_result(result: i32, capacity: usize) -> Result<usize, E
 /// before any request is made, because the filesystem is the layer that knows
 /// an image described a file and said nothing about where its bytes are. A
 /// second check here would be a guard that cannot fail.
-fn fetch_deferred_uri(uri: &[u8], buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+fn fetch_deferred_uri(uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
     let capacity = checked_host_buffer_len(buf.len())?;
     let uri_len = u32::try_from(uri.len()).map_err(|_| Errno::EIO)?;
+    if size == u64::MAX {
+        return Err(Errno::EOVERFLOW);
+    }
+    DEFERRED_TRANSFER_SIZE.store(size, Ordering::Relaxed);
     let result = unsafe {
         host_fetch_deferred(
             uri.as_ptr(),
@@ -466,7 +488,19 @@ fn fetch_deferred_uri(uri: &[u8], buf: &mut [u8], offset: u64) -> Result<usize, 
             (offset >> 32) as u32,
         )
     };
+    DEFERRED_TRANSFER_SIZE.store(u64::MAX, Ordering::Relaxed);
     checked_host_transfer_result(result, buf.len())
+}
+
+static DEFERRED_TRANSFER_SIZE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Publish the address of a read-only transport word during host setup.
+/// The owning worker serializes kernel entry. This little-endian u64 holds the
+/// exact transfer bound for the synchronous deferred read, or MAX when idle.
+/// Reading it during the import needs no second entry into the kernel.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_deferred_transfer_size_address() -> *const u64 {
+    DEFERRED_TRANSFER_SIZE.as_ptr()
 }
 
 fn checked_host_i64_result(result: i64) -> Result<i64, Errno> {
@@ -478,6 +512,13 @@ fn checked_host_i64_result(result: i64) -> Result<i64, Errno> {
         Some(error) => Err(error),
         None => Err(Errno::EIO),
     }
+}
+
+fn checked_group_memory_status(status: i32) -> Result<(), Errno> {
+    match checked_host_i64_result(i64::from(status))? { 0 => Ok(()), _ => Err(Errno::EIO) }
+}
+fn checked_group_memory_word(value: i64) -> Result<u32, Errno> {
+    u32::try_from(checked_host_i64_result(value)?).map_err(|_| Errno::EIO)
 }
 
 fn split_i64_words(value: i64) -> (u32, i32) {
@@ -559,8 +600,8 @@ impl HostIO for WasmHostIO {
         checked_host_transfer_result(result, buf.len())
     }
 
-    fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
-        fetch_deferred_uri(uri, buf, offset)
+    fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
+        fetch_deferred_uri(uri, buf, offset, size)
     }
 
     fn discard_deferred(&mut self, uri: &[u8]) {
@@ -583,7 +624,49 @@ impl HostIO for WasmHostIO {
         };
         checked_host_transfer_result(result, buf.len())
     }
-
+    fn group_memory_create(&mut self, resource: u64, initial: u32, maximum: u32) -> Result<(), Errno> {
+        checked_group_memory_status(unsafe { host_group_memory_create(resource, initial, maximum) })
+    }
+    fn group_memory_drop(&mut self, resource: u64) -> Result<(), Errno> {
+        checked_group_memory_status(unsafe { host_group_memory_drop(resource) })
+    }
+    fn group_memory_fill(&mut self, resource: u64, address: u32, length: u32, byte: u8) -> Result<(), Errno> {
+        checked_group_memory_status(unsafe { host_group_memory_fill(resource, address, length, u32::from(byte)) })
+    }
+    fn group_memory_copy(&mut self, resource: u64, destination: u32, source: u32, length: u32) -> Result<(), Errno> {
+        checked_group_memory_status(unsafe { host_group_memory_copy(resource, destination, source, length) })
+    }
+    fn group_memory_next_nonzero(&self, resource: u64, address: u32, words: u32) -> Result<u64, Errno> {
+        let result = unsafe { host_group_memory_next_nonzero(resource, address, words) };
+        if result < 0 { checked_group_memory_word(result)?; }
+        Ok(result as u64)
+    }
+    fn group_memory_atomic_store(&mut self, resource: u64, address: u32, value: u32) -> Result<(), Errno> {
+        checked_group_memory_status(unsafe { host_group_memory_atomic_store(resource, address, value) })
+    }
+    fn group_memory_pages(&self, resource: u64) -> Result<u32, Errno> {
+        checked_group_memory_word(unsafe { host_group_memory_pages(resource) } as i64)
+    }
+    fn group_memory_grow(&mut self, resource: u64, additional: u32) -> Result<u32, Errno> {
+        checked_group_memory_word(unsafe { host_group_memory_grow(resource, additional) } as i64)
+    }
+    fn group_memory_atomic_load(&self, resource: u64, address: u32) -> Result<u32, Errno> {
+        checked_group_memory_word(unsafe { host_group_memory_atomic_load(resource, address) } as i64)
+    }
+    fn group_memory_atomic_compare_exchange(&mut self, resource: u64, address: u32, expected: u32, replacement: u32) -> Result<u32, Errno> {
+        checked_group_memory_word(unsafe { host_group_memory_atomic_compare_exchange(resource, address, expected, replacement) } as i64)
+    }
+    fn group_memory_atomic_notify(&mut self, resource: u64, address: u32, count: u32) -> Result<u32, Errno> {
+        checked_group_memory_word(unsafe { host_group_memory_atomic_notify(resource, address, count) } as i64)
+    }
+    fn group_memory_read(&self, resource: u64, address: u32, output: &mut [u8]) -> Result<(), Errno> {
+        let length = checked_host_buffer_len(output.len())?;
+        checked_group_memory_status(unsafe { host_group_memory_read(resource, address, output.as_mut_ptr(), length) })
+    }
+    fn group_memory_write(&mut self, resource: u64, address: u32, input: &[u8]) -> Result<(), Errno> {
+        let length = checked_host_buffer_len(input.len())?;
+        checked_group_memory_status(unsafe { host_group_memory_write(resource, address, input.as_ptr(), length) })
+    }
     fn image_read(&mut self, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
         let capacity = checked_host_buffer_len(buf.len())?;
         let result = unsafe {
@@ -1168,6 +1251,14 @@ impl HostIO for WasmHostIO {
         unsafe { host_gbm_bo_bind(pid, bo_id, addr, len, bo_offset) }
     }
 
+    fn gbm_bo_bind_group(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize,
+        bo_offset: u64, object: &runtime_core::memory::GroupSharedMapping) -> i32 {
+        object.with_physical_pages(|resource, pages| unsafe {
+            host_gbm_bo_bind_group(pid, bo_id, addr, len, bo_offset,
+                resource, pages.as_ptr(), pages.len() as u32, object.length())
+        }).unwrap_or_else(|error| -(error as i32))
+    }
+
     fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 {
         unsafe { host_gbm_bo_unbind(pid, bo_id, addr, len) }
     }
@@ -1267,6 +1358,17 @@ impl HostIO for WasmHostIO {
 
     fn proc_read_bytes(&mut self, pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
         unsafe { host_proc_read_bytes(pid, addr, dst.as_mut_ptr(), dst.len() as u32) }
+    }
+
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<runtime_core::IoBuffer<u8>, Errno> {
+        crate::memory::SharedMappingIo::read_process_owned(&mut WasmSharedMappingIo::new(), pid, addr, len)
+    }
+
+    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+        match u32::try_from(len) {
+            Ok(len) => unsafe { host_proc_validate_range(pid, addr, len, access as u32) },
+            Err(_) => -(Errno::EFAULT as i32),
+        }
     }
 
     fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
@@ -1566,31 +1668,11 @@ impl crate::memory::SharedMappingIo for WasmSharedMappingIo {
     }
 
     fn shm_read(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        if dst.is_empty() {
-            return Ok(());
-        }
-        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let read = ipc.shm_read_chunk(seg_id, offset, dst)?;
-        // A short read means the request ran past the segment. Zero-filling the
-        // remainder would manufacture bytes no writer produced.
-        if read as usize != dst.len() {
-            return Err(Errno::EINVAL);
-        }
-        Ok(())
+        unsafe { crate::ipc::global_ipc_table() }.read_mapping_bytes(seg_id, offset, dst)
     }
 
     fn shm_write(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        if src.is_empty() {
-            return Ok(());
-        }
-        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let written = ipc.shm_write_chunk(seg_id, offset, src)?;
-        if written as usize != src.len() {
-            return Err(Errno::EINVAL);
-        }
-        Ok(())
+        unsafe { crate::ipc::global_ipc_table() }.write_mapping_bytes(seg_id, offset, src)
     }
 
     fn report_writeback_loss(&mut self, pid: u32, map_addr: u64, file_key: &str, reason: &str) {
@@ -1652,6 +1734,11 @@ fn gkl_acquire() {
 fn gkl_release() {
     if unsafe { *GKL_DEPTH.0.get() } == 1 {
         apply_pending_process_exits();
+        // Private metadata drops enqueue already admitted close effects. No
+        // process/MM borrow survives this outer-scope boundary or host call.
+        if let Err(error) = runtime_core::private_mapping::drain_releases(&mut WasmHostIO) {
+            panic!("private mapping native close failed: {error:?}");
+        }
     }
     let depth = unsafe { &mut *GKL_DEPTH.0.get() };
     *depth -= 1;
@@ -2344,7 +2431,7 @@ pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32)
     let image_len = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
     let mut host = WasmHostIO;
     match crate::rootfs::load_image(image_len, |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
             Ok(0)
@@ -2361,8 +2448,166 @@ pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32)
 
 struct HostOverlayStorage;
 
+/// Open an explicitly selected standalone KIFS v3 root using the active
+/// positioned-storage imports. No legacy loader is consulted.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_mount_kifs_v3(
+    identity0: u32,
+    identity1: u32,
+    identity2: u32,
+    identity3: u32,
+    identity4: u32,
+    identity5: u32,
+    identity6: u32,
+    identity7: u32,
+) -> i32 {
+    let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
+    match crate::rootfs::mount_kifs_v3(Box::new(HostOverlayStorage), identity) {
+        Ok(crc32c) => i32::from(crc32c),
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Open an explicitly selected disposable checkpoint with a journal in slot 2.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
+    initialize: u32,
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    if initialize > 1 { return -(Errno::EINVAL as i32); }
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::mount_kifs_v3_journaled(
+        Box::new(HostOverlayStorage),
+        Box::new(HostOverlayCompactionStorage),
+        identity,
+        initialize == 1,
+    ) {
+        Ok(crc32c) => i32::from(crc32c),
+        Err(error) => -(error as i32),
+    }
+}
+
+fn volume_identity(words: [u32; 8]) -> [u8; 32] {
+    let mut identity = [0; 32];
+    for (word, bytes) in words.into_iter().zip(identity.chunks_exact_mut(4)) {
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    identity
+}
+
+/// Stage and trial a quiescent saved computer while retaining its mounted journal.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_stage_saved_kifs_v3(
+    target_slot: u32, development_volume: u32,
+    identity0: u32, identity1: u32, identity2: u32, identity3: u32,
+    identity4: u32, identity5: u32, identity6: u32, identity7: u32,
+) -> i32 {
+    if development_volume > 1 { return -(Errno::EINVAL as i32); }
+    let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
+    let result = persistent_storage_slot(target_slot).and_then(|target| {
+        crate::rootfs::stage_saved_kifs_v3(target, development_volume == 1, identity, |request, bytes| match request {
+            crate::rootfs::ByteReq::Image { offset } => WasmHostIO.image_read(bytes, offset),
+            _ => Err(Errno::ENOTSUP),
+        })
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
 fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result<usize, Errno> {
     WasmHostIO.image_read(destination, offset)
+}
+
+/// Flush the initial log without replacing the mounted legacy source.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::initialize_saved_kifs_journal(
+        HostOverlayStorage, HostOverlayCompactionStorage, identity,
+    ) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_kifs_compaction_needed() -> i32 {
+    match crate::rootfs::kifs_compaction_needed() {
+        Ok(needed) => i32::from(needed), Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_handoff(
+    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    let result = fence_all_mapped_files().and_then(|()| {
+        crate::rootfs::prepare_kifs_handoff(Box::new(HostOverlayTargetStorage), identity)
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_activate_kifs_handoff() -> i32 {
+    match crate::rootfs::activate_kifs_handoff(Box::new(HostOverlayStorage)) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_cancel_kifs_handoff() -> i32 {
+    match crate::rootfs::cancel_kifs_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+/// Prepare a journal checkpoint in the existing spare overlay slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
+    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    let result = fence_all_mapped_files().and_then(|()| {
+        crate::rootfs::prepare_kifs_journal_checkpoint(
+            Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
+        )
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_log() -> i32 {
+    match crate::rootfs::prepare_kifs_journal_log(
+        Box::new(HostOverlayTargetStorage), Box::new(HostOverlayCompactionStorage),
+    ) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_cancel_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::cancel_kifs_journal_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_activate_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::finish_kifs_journal_handoff(Ok(())) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
+}
+
+/// Copy the quiescent mounted KIFS v3 namespace to an empty, positioned target.
+/// The active volume stays attached to its original storage.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_compact_kifs_v3() -> i32 {
+    match fence_all_mapped_files().and_then(|()| crate::rootfs::compact_kifs_v3(HostOverlayTargetStorage)) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2396,7 +2641,7 @@ pub extern "C" fn kernel_rootfs_load_persistent_image(
         cache,
         read_physical_persistent_image,
         |request, bytes| match request {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, bytes, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, bytes, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -2683,27 +2928,24 @@ fn flush_rootfs_file_mappings(fd: i32) -> Result<(), Errno> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_checkpoint_prepared_persistence(index_slot: u32) -> i32 {
-    let storage: Box<dyn crate::persistent_overlay::OverlayStorage + Send> = match index_slot {
-        0 => Box::new(HostOverlayStorage),
-        1 => Box::new(HostOverlayTargetStorage),
-        2 => Box::new(HostOverlayCompactionStorage),
-        _ => return -(Errno::EINVAL as i32),
-    };
-    match crate::rootfs::checkpoint_prepared_persistence(storage) {
+    match persistent_storage_slot(index_slot).and_then(crate::rootfs::checkpoint_prepared_persistence) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
 
+fn persistent_storage_slot(slot: u32) -> Result<Box<dyn crate::persistent_overlay::OverlayStorage + Send>, Errno> {
+    match slot {
+        0 => Ok(Box::new(HostOverlayStorage)),
+        1 => Ok(Box::new(HostOverlayTargetStorage)),
+        2 => Ok(Box::new(HostOverlayCompactionStorage)),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_prepare_persistence_compaction(target_slot: u32) -> i32 {
-    let storage: Box<dyn crate::persistent_overlay::OverlayStorage + Send> = match target_slot {
-        0 => Box::new(HostOverlayStorage),
-        1 => Box::new(HostOverlayTargetStorage),
-        2 => Box::new(HostOverlayCompactionStorage),
-        _ => return -(Errno::EINVAL as i32),
-    };
-    match crate::rootfs::prepare_persistence_compaction(storage) {
+    match persistent_storage_slot(target_slot).and_then(crate::rootfs::prepare_persistence_compaction) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -2929,7 +3171,7 @@ pub extern "C" fn kernel_rootfs_read_file(
     }
     let mut host = WasmHostIO;
     match crate::rootfs::read_file_at(path, offset, buf, |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
             Ok(0)
@@ -2994,7 +3236,7 @@ pub extern "C" fn kernel_rootfs_write_file(
         mode,
         truncate != 0,
         |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -3003,6 +3245,33 @@ pub extern "C" fn kernel_rootfs_write_file(
         },
     ) {
         Ok(written) => written as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Atomically rename a staged entry in the kernel-owned namespace. Both paths
+/// are canonical absolute paths lent from the host's kernel scratch allocation.
+/// The existing VFS rename keeps open readers on the previous inode alive.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_rename_file(
+    old_ptr: *const u8,
+    old_len: u32,
+    new_ptr: *const u8,
+    new_len: u32,
+) -> i32 {
+    if old_len == 0 || new_len == 0 {
+        return -(Errno::ENOENT as i32);
+    }
+    if old_ptr.is_null() || new_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if let Err(error) = fence_all_mapped_files() {
+        return -(error as i32);
+    }
+    let old = unsafe { core::slice::from_raw_parts(old_ptr, old_len as usize) };
+    let new = unsafe { core::slice::from_raw_parts(new_ptr, new_len as usize) };
+    match syscalls::rename_kernel_file(&mut WasmHostIO, old, new) {
+        Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
@@ -3325,6 +3594,32 @@ pub extern "C" fn kernel_rootfs_export_container_read(
             return -(error as i32);
         }
     }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, None)
+}
+
+/// Read the bootable image of the published rootfs. Process memory stays live
+/// and unpublished MAP_SHARED stores are outside the snapshot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_export_portable_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+) -> i32 {
+    fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut url = crate::IoBuffer::try_filled(crate::sdef::MAX_URI_LEN as usize, 0)?;
+        let status = unsafe {
+            host_resolve_export_lazy_url(uri.as_ptr(), uri.len() as u32, url.as_mut_ptr(), url.len() as u32)
+        };
+        let length = checked_host_transfer_result(status, url.len())?;
+        url.truncate(length);
+        if url.is_empty() { return Err(Errno::EINVAL); }
+        Ok(url)
+    }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, Some(&resolve))
+}
+
+fn rootfs_export_container_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+    resolve: Option<&crate::rootfs::ExportLazyUrlResolver>,
+) -> i32 {
     if buf_len > i32::MAX as usize {
         return -(Errno::EOVERFLOW as i32);
     }
@@ -3338,8 +3633,8 @@ pub extern "C" fn kernel_rootfs_export_container_read(
     };
     let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
     let mut host = WasmHostIO;
-    match crate::rootfs::export_container_read(offset, buf, &mut |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+    match crate::rootfs::export_container_read_with_urls(offset, buf, resolve, &mut |req, b| match req {
+        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
             Ok(0)
@@ -3371,6 +3666,24 @@ pub extern "C" fn kernel_set_main_channel_addr(pid: u32, addr: u64) -> i32 {
         }
         None => -(Errno::ESRCH as i32),
     }
+}
+
+/// Record the extension for a fresh host-supplied module without an exec
+/// target. Retained executable targets install it during exec commit.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_psync_admit_image(pid: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else { return -(Errno::ESRCH as i32); };
+    if pid == crate::process_table::SYNTHETIC_INIT_PID
+        || !matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
+    {
+        return -(Errno::ESRCH as i32);
+    }
+    if proc.exec_generation != 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    proc.admit_psync().map_or_else(|error| -(error as i32), |()| 0)
 }
 
 /// `brk(0)` returns a value above the program's data section and stack
@@ -3770,6 +4083,18 @@ pub extern "C" fn kernel_fork_process(parent_pid: u32, caller_tid: u32, mode: u3
         return -(Errno::EINVAL as i32);
     };
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    // Grouped images must report their paused logical growth through the
+    // dedicated receipt-bound export before their MM can be snapshotted.
+    match table.process_memory_group(parent_pid) {
+        Ok(Some(_)) => {
+            if !table.get(parent_pid).is_some_and(|proc| proc.is_live_explicit_tid(caller_tid)) {
+                return -(Errno::ESRCH as i32);
+            }
+            return -(Errno::EOPNOTSUPP as i32);
+        },
+        Ok(None) => {},
+        Err(error) => return -(error as i32),
+    }
     match table.fork_process_for_caller_with_mode(parent_pid, caller_tid, mode) {
         Ok(child_pid) => {
             let mut host = WasmHostIO;
@@ -3965,6 +4290,18 @@ pub extern "C" fn kernel_get_process_exit_signal(pid: u32) -> i32 {
     }
 }
 
+/// Return 1 after host exit acknowledgement, 0 before it, or -ESRCH for an
+/// absent/reaped process. This reads the existing kernel-owned publication
+/// bit; it does not create a host-side lifetime record or publish an exit.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_get_process_exit_published(pid: u32) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.process_exit_published(pid) {
+        Ok(published) => i32::from(published),
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Return the host-visible parent pid for a process, or -ESRCH if absent or
 /// still hidden inside an unpublished spawn transaction.
 #[unsafe(no_mangle)]
@@ -3992,6 +4329,788 @@ pub extern "C" fn kernel_get_process_state(pid: u32) -> i32 {
         Some(ProcessState::Exited) => PROCESS_STATE_EXITED,
         Some(ProcessState::Limbo) | None => -(Errno::ESRCH as i32),
     }
+}
+
+/// Memory-group admission metadata is an independent kernel-host capability.
+/// These exports do not advertise a ready execution/stop backend. Fixed output
+/// records belong to kernel scratch leases, never guest address-space pointers.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_protocol_version() -> u32 {
+    wasm_posix_shared::memory_group::PROTOCOL_VERSION
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_capabilities() -> u32 {
+    wasm_posix_shared::memory_group::CAPABILITY_ADMISSION | wasm_posix_shared::group_memory_change::CAPABILITY
+        | wasm_posix_shared::group_memory_layout::CAPABILITY | wasm_posix_shared::group_exec::CAPABILITY
+}
+
+/// Bounded kernel-scratch output only. Future identity is kernel minted; no
+/// prepared target or old MM is consumed by allocation admission failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_exec_prepare(pid: u32, tid: u32, target: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
+    use wasm_posix_shared::group_exec::{PREPARATION_BYTES, Preparation};
+    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if out_len as usize != PREPARATION_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let prepared = match table.prepare_grouped_exec(pid, tid, target) {
+        Ok(prepared) => prepared, Err(error) => return -(error as i32),
+    };
+    let output = unsafe { core::slice::from_raw_parts_mut(out_ptr, PREPARATION_BYTES) };
+    Preparation { receipt: prepared.receipt.record(), initial_pages: prepared.initial_pages, maximum_pages: prepared.maximum_pages }
+        .encode(output).map(|()| PREPARATION_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_exec_layout(record_ptr: *const u8, record_len: u32) -> i32 {
+    use wasm_posix_shared::group_memory_layout::{BYTES, Record};
+    if record_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if record_len as usize != BYTES { return -(Errno::EINVAL as i32); }
+    let record = match Record::decode(unsafe { core::slice::from_raw_parts(record_ptr, BYTES) }) {
+        Ok(record) => record, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.configure_grouped_exec(record).map(|()| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_exec_action(receipt_ptr: *const u8, receipt_len: u32, action: u32) -> i32 {
+    use wasm_posix_shared::{memory_group::{RECEIPT_BYTES, ReceiptRecord}, group_exec};
+    if receipt_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES { return -(Errno::EINVAL as i32); }
+    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(receipt) => receipt, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match action {
+        group_exec::VALIDATE => table.validate_grouped_exec(receipt),
+        group_exec::CANCEL => table.cancel_grouped_exec(receipt, &mut WasmHostIO),
+        group_exec::FINISH_CANCELLATION => table.finish_grouped_exec_cancellation(receipt),
+        _ => Err(Errno::EINVAL),
+    }.map(|()| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_layout_install(record_ptr: *const u8, record_len: u32) -> i32 {
+    use wasm_posix_shared::group_memory_layout::{BYTES, Record};
+    if record_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if record_len as usize != BYTES { return -(Errno::EINVAL as i32); }
+    let record = match Record::decode(unsafe { core::slice::from_raw_parts(record_ptr, BYTES) }) {
+        Ok(record) => record, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.install_group_memory_layout(record).map(|()| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_break(pid: u32, tid: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    table.group_memory_break(pid, tid).map(|address| address as i64).unwrap_or_else(|error| -(error as i64))
+}
+
+/// Private grouped fork after an acknowledged host-owned image barrier. All
+/// identity words are copied scalars, never guest pointers or caller PIDs to
+/// allocate. The normal fork export remains unchanged for ordinary execution.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_fork(group: u32, pid: u32, tid: u32,
+    serial_lo: u32, serial_hi: u32, generation_lo: u32, generation_hi: u32, observed_pages: u32,
+) -> i32 {
+    let receipt = wasm_posix_shared::memory_group::ReceiptRecord { group, pid, tid,
+        serial: serial_lo as u64 | ((serial_hi as u64) << 32),
+        generation: generation_lo as u64 | ((generation_hi as u64) << 32) };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    group_fork_with_bindings(table, receipt, observed_pages)
+        .map(|child| child as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+fn group_fork_with_bindings(table: &mut runtime_core::process_table::ProcessTable,
+    receipt: wasm_posix_shared::memory_group::ReceiptRecord, observed_pages: u32,
+) -> Result<u32, Errno> {
+    let child = table.fork_group_memory_process(receipt, observed_pages)?;
+    let mut host = WasmHostIO;
+    let accepted = table.get(child).unwrap().dri_bindings.iter().all(|binding| {
+        let backing = crate::dri::with_registry(|r| r.group_storage_binding(binding.bo_id));
+        backing.is_some_and(|object| object.group() == receipt.group
+            && host.gbm_bo_bind_group(child as i32, binding.bo_id, binding.addr, binding.len,
+                binding.bo_offset, &object) >= 0)
+    });
+    if !accepted {
+        match lifecycle::run(table, &mut host, LifecycleRequest::Remove { pid: child, reap: false }) {
+            Ok(LifecycleCompletion::Removed(result)) => finish_removed_process(result),
+            Ok(_) => unreachable!("grouped fork binding rollback completion"),
+            Err(error) => panic!("grouped fork binding rollback failed for child {child}: {error:?}"),
+        }
+        return Err(Errno::ENOMEM);
+    }
+    Ok(child)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_owned_mapping_prepare(pid: u32, tid: u32, observed_pages: u32,
+    packet_ptr: *mut u8, packet_len: u32, out_ptr: *mut u8, out_capacity: u32) -> i32 {
+    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
+    if packet_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if packet_len != 320 || out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let packet = unsafe { core::slice::from_raw_parts_mut(packet_ptr, packet_len as usize) };
+    match table.prepare_group_owned_mapping(pid, tid, observed_pages, packet, &mut WasmHostIO) {
+        Ok(None) => 0,
+        Ok(Some(description)) => {
+            // Exact constants and a Rust-produced record make encoding infallible.
+            // Never erase custody if that internal invariant is broken.
+            description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
+                .expect("valid grouped driver mapping description");
+            DESCRIPTION_BYTES as i32
+        }
+        Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_owned_mapping_validate(pid: u32, tid: u32, token: u32, transaction: u64,
+    out_ptr: *mut u8, out_capacity: u32) -> i32 {
+    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
+    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.validate_group_owned_mapping(pid, tid, token, transaction) {
+        Ok(description) => description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
+            .map(|()| DESCRIPTION_BYTES as i32).unwrap_or_else(|error| -(error as i32)),
+        Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_change_prepare(
+    pid: u32, tid: u32, request_ptr: *const u8, request_len: u32,
+    out_ptr: *mut u8, out_capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::group_memory_change::{DESCRIPTION_BYTES, REQUEST_BYTES, Request};
+    if request_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if out_capacity as usize != DESCRIPTION_BYTES || request_len as usize != REQUEST_BYTES {
+        return -(Errno::EINVAL as i32);
+    }
+    let request = match Request::decode(unsafe { core::slice::from_raw_parts(request_ptr, request_len as usize) }) {
+        Ok(request) => request, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let description = match table.prepare_group_memory_change_with_io(pid, tid, request.syscall, request.args, request.observed_pages, &mut WasmHostIO) {
+        Ok(description) => description, Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) };
+    match description.record().encode(out) {
+        Ok(()) => DESCRIPTION_BYTES as i32,
+        Err(error) => match table.cancel_group_memory_change_with_io(pid, tid, description.token, &mut WasmHostIO) {
+            Ok(()) => -(error as i32), Err(_) => -(Errno::EIO as i32),
+        },
+    }
+}
+
+/// A virtual slot selected by Rust, or a negative errno. No kernel pointer.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_thread_control_reuse(pid: u32, caller_tid: u32, thread_tid: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.reuse_group_thread_control(pid, caller_tid, thread_tid).map(|address| address as i64)
+        .unwrap_or_else(|error| -(error as i64))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_thread_control_release(group: u32, pid: u32, tid: u32,
+    serial_lo: u32, serial_hi: u32, generation_lo: u32, generation_hi: u32) -> i32 {
+    let receipt = wasm_posix_shared::memory_group::ReceiptRecord { group, pid, tid,
+        serial: (u64::from(serial_hi) << 32) | u64::from(serial_lo),
+        generation: (u64::from(generation_hi) << 32) | u64::from(generation_lo) };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if table.retirement_control_retains(receipt) { return -(Errno::EBUSY as i32); }
+    table.release_group_storage_control(receipt, &mut WasmHostIO).map(|()| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_thread_control_prepare(
+    pid: u32, caller_tid: u32, thread_tid: u32, observed_pages: u32,
+    out_ptr: *mut u8, out_capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
+    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let description = match table.prepare_group_thread_control(pid, caller_tid, thread_tid, observed_pages) {
+        Ok(value) => value, Err(error) => return -(error as i32),
+    };
+    match description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) }) {
+        Ok(()) => DESCRIPTION_BYTES as i32,
+        Err(error) => match table.cancel_group_memory_change_with_io(pid, caller_tid, description.token, &mut WasmHostIO) {
+            Ok(()) => -(error as i32), Err(_) => -(Errno::EIO as i32),
+        },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_memory_change_validate(
+    pid: u32, tid: u32, token_lo: u32, token_hi: u32, out_ptr: *mut u8, out_capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES;
+    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if out_capacity as usize != DESCRIPTION_BYTES { return -(Errno::EINVAL as i32); }
+    let token = (u64::from(token_hi) << 32) | u64::from(token_lo);
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let description = match table.validate_group_memory_change(pid, tid, token) {
+        Ok(description) => description, Err(error) => return -(error as i32),
+    };
+    description.record().encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, DESCRIPTION_BYTES) })
+        .map(|()| DESCRIPTION_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_create(group: u32, initial_pages: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups.resolve_group(group).and_then(|group| groups.create_storage(group, initial_pages, &mut WasmHostIO))
+        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_drop(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups.resolve_group(group).and_then(|group| groups.drop_storage(group, &mut WasmHostIO))
+        .map(|()| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_prepare(receipt_ptr: *const u8, receipt_len: u32,
+    initial: u32, maximum: u32, scratch: u32, out_ptr: *mut u8, capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::REPLY_BYTES};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let record = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(record) => record, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = (|| {
+        let descriptor = if record.pid == record.tid {
+            let groups = table.memory_groups();
+            let admission = groups.resolve_receipt(record)?;
+            groups.prepare_storage_image(admission, runtime_core::memory_group::ImageLayout {
+                initial_pages: initial, maximum_pages: maximum, scratch_bytes: scratch,
+            }, &mut WasmHostIO)?
+        } else {
+            if initial != 0 || maximum != 0 || scratch != 0 { return Err(Errno::EINVAL); }
+            table.prepare_group_storage_thread(record, &mut WasmHostIO)?
+        };
+        let reply = runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None };
+        reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
+        Ok(REPLY_BYTES as i32)
+    })();
+    result.unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_action(receipt_ptr: *const u8, receipt_len: u32,
+    action: u32, token: u64, argument: u32, out_ptr: *mut u8, capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::{Action, REPLY_BYTES}};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let record = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(record) => record, Err(error) => return -(error as i32),
+    };
+    let action = match Action::try_from(action) { Ok(action) => action, Err(error) => return -(error as i32) };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage && (table.exec_control_retains_image(record) || table.retirement_control_retains(record)) { return -(Errno::EAGAIN as i32); }
+    let result = if action == wasm_posix_shared::group_storage::Action::ReleaseStoppedImage {
+        table.release_group_storage_image(record, &mut WasmHostIO)
+    } else {
+        table.memory_groups().storage_action(record, action, token, argument, &mut WasmHostIO)
+    };
+    result
+        .and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) }))
+        .map(|()| REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_fork(parent_ptr: *const u8, parent_len: u32,
+    child_ptr: *const u8, child_len: u32, epoch: u32, out_ptr: *mut u8, capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::{memory_group::{ReceiptRecord, RECEIPT_BYTES}, group_storage::REPLY_BYTES};
+    if parent_ptr.is_null() || child_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if parent_len as usize != RECEIPT_BYTES || child_len as usize != RECEIPT_BYTES || capacity as usize != REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let result = (|| {
+        let parent = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(parent_ptr, RECEIPT_BYTES) })?;
+        let child = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(child_ptr, RECEIPT_BYTES) })?;
+        let _gkl = GklGuard::acquire();
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &mut WasmHostIO)?;
+        runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None }
+            .encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
+        Ok(REPLY_BYTES as i32)
+    })();
+    result.unwrap_or_else(|error: Errno| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
+    use wasm_posix_shared::group_completion as W;
+    if input_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if input_len as usize != W::REQUEST_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let request=match W::Request::decode(unsafe{core::slice::from_raw_parts(input_ptr,W::REQUEST_BYTES)}) { Ok(request)=>request,Err(error)=>return -(error as i32) };
+    let _gkl=GklGuard::acquire();
+    let table=unsafe{&mut *PROCESS_TABLE.0.get()};
+    table.group_completion_control(request,&mut WasmHostIO)
+        .and_then(|reply|reply.encode(unsafe{core::slice::from_raw_parts_mut(out_ptr,W::REPLY_BYTES)}))
+        .map(|()|W::REPLY_BYTES as i32).unwrap_or_else(|error|-(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_retirement_control(receipt_ptr: *const u8, receipt_len: u32,
+    command: u32, argument: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
+    use wasm_posix_shared::{group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(receipt) => receipt, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.retirement_control(receipt, command, argument, &mut WasmHostIO)
+        .and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
+        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_root_control(group: u32, pid: u32, receipt_ptr: *const u8, receipt_len: u32,
+    command: u32, ceiling: u32, default_slots: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
+    use wasm_posix_shared::{root_control::command as C, group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = if command == C::BEGIN {
+        if unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }.iter().any(|v| *v != 0) { return -(Errno::EINVAL as i32); }
+        table.begin_root_control(group, pid, ceiling, default_slots, &mut WasmHostIO)
+    } else {
+        if default_slots != 0 || (!matches!(command, C::PLATFORM_COMPLETED | C::PLATFORM_FAILED | C::ENTER_NATIVE) && ceiling != 0) { return -(Errno::EINVAL as i32); }
+        let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+            Ok(receipt) if receipt.group == group && receipt.pid == pid && receipt.tid == pid => receipt,
+            _ => return -(Errno::EINVAL as i32),
+        };
+        table.root_control_effect(receipt, command, ceiling, &mut WasmHostIO)
+    };
+    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
+        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_exec_control(receipt_ptr: *const u8, receipt_len: u32,
+    command: u32, target: u32, out_ptr: *mut u8, capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::{exec_control as C, group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(receipt) => receipt, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = if command == C::command::BEGIN { table.begin_exec_control(receipt, target, &mut WasmHostIO) }
+        else { table.exec_control_effect(receipt, command, target, &mut WasmHostIO) };
+    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
+        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u32,
+    command: u32, token: u64, argument: u32, request_ptr: *const u8, request_len: u32,
+    out_ptr: *mut u8, capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::{group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
+    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
+    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(receipt) => receipt, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let mut result = match command {
+        W::command::BEGIN if token == 0 && argument == 0 => {
+            if request_ptr.is_null() || request_len as usize != W::REQUEST_BYTES { return -(Errno::EINVAL as i32); }
+            table.begin_group_operation(receipt, unsafe { core::slice::from_raw_parts(request_ptr, W::REQUEST_BYTES) }, &mut WasmHostIO)
+        }
+        W::command::POLL if request_len == 0 && argument == 0 => table.poll_group_operation(receipt, token, None, &mut WasmHostIO),
+        W::command::CANCEL if request_len == 0 => table.poll_group_operation(receipt, token, Some(argument), &mut WasmHostIO),
+        W::command::THREAD_BOUND | W::command::THREAD_DETACHED if request_len == 0 && argument == 0 =>
+            table.report_group_thread_binding(receipt, token, command == W::command::THREAD_DETACHED, &mut WasmHostIO),
+        W::command::THREAD_BINDING_FAILED | W::command::THREAD_BINDING_NO_MEMORY if request_len == 0 && argument == 0 =>
+            table.report_group_thread_binding_failure(receipt, token, command == W::command::THREAD_BINDING_NO_MEMORY, &mut WasmHostIO),
+        W::command::THREAD_BINDING_ENTER if request_len == 0 => table.enter_group_thread_binding(receipt, token, argument),
+        W::command::FORK_LAUNCHED | W::command::FORK_IMAGE_RETIRED | W::command::FORK_DETACHED if request_len == 0 =>
+            table.report_group_fork_effect(receipt, token, command, argument, &mut WasmHostIO),
+        native if (W::command::FORK_NATIVE_POLL..=W::command::FORK_NATIVE_NOT_APPLIED).contains(&native) && request_len == 0 =>
+            table.group_fork_launch_control(receipt, token, native, argument, &mut WasmHostIO),
+        W::command::FORK_SETUP_FAILED | W::command::FORK_SETUP_NO_MEMORY if request_len == 0 && argument == 0 =>
+            table.report_group_fork_setup_failure(receipt, token, command == W::command::FORK_SETUP_NO_MEMORY, &mut WasmHostIO),
+        native if (W::command::THREAD_NATIVE_POLL..=W::command::THREAD_NATIVE_NOT_APPLIED).contains(&native) && request_len == 0 =>
+            table.group_thread_launch_control(receipt, token, native, argument, &mut WasmHostIO),
+        W::command::THREAD_SETUP_FAILED | W::command::THREAD_SETUP_NO_MEMORY | W::command::THREAD_SETUP_UNAVAILABLE if request_len == 0 && argument == 0 =>
+            table.report_group_thread_setup_failure(receipt, token, command, &mut WasmHostIO),
+        W::command::ACK if request_len == 0 && argument == 0 => {
+            return table.acknowledge_group_operation(receipt, token).map(|()| 0).unwrap_or_else(|error| -(error as i32));
+        }
+        _ => return -(Errno::EINVAL as i32),
+    };
+    // Native lifecycle effects execute in this same real kernel entry. JS
+    // cannot supply a target PID or advance a different continuation's phase.
+    for _ in 0..4 {
+        let Ok(reply) = &result else { break; };
+        let operation = reply.operation;
+        match reply.effect {
+            W::effect::KERNEL_THREAD_EXIT => {
+                let target = match table.group_operation_thread_exit_target(receipt, operation) {
+                    Ok(target) => target, Err(error) => return -(error as i32),
+                };
+                let clear_child_tid = match table.group_operation_thread_exit_clears_child_tid(receipt, operation) {
+                    Ok(clear) => clear, Err(error) => return -(error as i32),
+                };
+                let current = table.get(target.pid).is_some_and(|proc| proc.exec_generation == target.generation);
+                let exited = if current { lifecycle::thread_exit(table, &mut WasmHostIO, target.pid, target.tid, clear_child_tid).map(|_| ()) } else { Ok(()) };
+                match exited {
+                    Ok(()) | Err(Errno::ESRCH) => {
+                        if let Err(error) = table.finish_group_operation_thread_exit(receipt, operation) { return -(error as i32); }
+                        result = table.poll_group_operation(receipt, operation, None, &mut WasmHostIO);
+                    }
+                    Err(Errno::EBUSY) | Err(Errno::EAGAIN) => {
+                        let mut reply = W::Reply::new(receipt, operation, W::effect::YIELD); reply.delay = 10; result = Ok(reply);
+                    }
+                    Err(error) => return -(error as i32),
+                }
+            }
+            W::effect::KERNEL_FORK_CREATE => {
+                let pages = match table.group_operation_fork_create_input(receipt, operation) {
+                    Ok(pages) => pages, Err(error) => return -(error as i32),
+                };
+                let child = group_fork_with_bindings(table, receipt, pages);
+                if let Err(error) = table.finish_group_operation_fork_create(receipt, operation, child) { return -(error as i32); }
+                result = table.poll_group_operation(receipt, operation, None, &mut WasmHostIO);
+            }
+            W::effect::KERNEL_FORK_REMOVE => {
+                let target = match table.group_operation_fork_remove_target(receipt, operation) {
+                    Ok(target) => target, Err(error) => return -(error as i32),
+                };
+                if table.get(target.pid).is_some_and(|proc| proc.exec_generation != target.generation) { return -(Errno::ESRCH as i32); }
+                let removed = if table.get(target.pid).is_none() { Ok(()) } else {
+                    match lifecycle::run(table, &mut WasmHostIO, LifecycleRequest::Remove { pid: target.pid, reap: false }) {
+                        Ok(LifecycleCompletion::Removed(removed)) => { finish_removed_process(removed); Ok(()) },
+                        Ok(_) => unreachable!("grouped fork removal completion"),
+                        Err(error) => Err(error),
+                    }
+                };
+                match removed {
+                    Ok(()) => result = table.finish_group_operation_fork_remove(receipt, operation, &mut WasmHostIO),
+                    Err(Errno::EBUSY) | Err(Errno::EAGAIN) => {
+                        let mut reply = W::Reply::new(receipt, operation, W::effect::YIELD); reply.delay = 10; result = Ok(reply);
+                    }
+                    Err(error) => return -(error as i32),
+                }
+            }
+            _ => break,
+        }
+    }
+    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
+        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_mapping(receipt_ptr: *const u8, receipt_len: u32,
+    command: u32, token: u64, driver: u32, transaction: u64, argument: u32,
+) -> i32 {
+    use wasm_posix_shared::memory_group::{ReceiptRecord, RECEIPT_BYTES};
+    if receipt_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if receipt_len as usize != RECEIPT_BYTES { return -(Errno::EINVAL as i32); }
+    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
+        Ok(receipt) => receipt, Err(error) => return -(error as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.group_storage_mapping_action(receipt, command, token, driver, transaction, argument, &mut WasmHostIO)
+        .map(|value| value as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut u8, capacity: u32) -> i32 {
+    use wasm_posix_shared::group_storage::SNAPSHOT_BYTES;
+    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
+    if capacity as usize != SNAPSHOT_BYTES { return -(Errno::EINVAL as i32); }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups.resolve_group(group).and_then(|group| groups.storage_snapshot(group, &mut WasmHostIO,
+        unsafe { core::slice::from_raw_parts_mut(out_ptr, SNAPSHOT_BYTES) }))
+        .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_sweep(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups.resolve_group(group).and_then(|group| groups.sweep_storage_objects(group, &mut WasmHostIO))
+        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_configure(maximum_pages: u32, maximum_groups: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table
+        .memory_groups()
+        .configure(maximum_pages, maximum_groups)
+        .map(|()| 0)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_create(pages: u32, processes: u32, tasks: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table
+        .memory_groups()
+        .create(runtime_core::memory_group::MemoryGroupLimits {
+            maximum_pages: pages,
+            maximum_processes: processes,
+            maximum_tasks: tasks,
+        })
+        .map(|id| id.as_raw() as i32)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_seal(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups
+        .resolve_group(group)
+        .and_then(|id| groups.seal(id))
+        .map(|()| 0)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+/// Stop one actual group member and return its native-notification identity.
+/// Zero means no live member remains; physical owners may still be retiring.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_stop_next(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let mut host = WasmHostIO;
+    table.memory_groups().resolve_group(group)
+        .and_then(|id| table.stop_next_memory_group_member(id, &mut host))
+        .map(|pid| pid.unwrap_or(0) as i32)
+        .unwrap_or_else(|error| -(error as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_remove(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups
+        .resolve_group(group)
+        .and_then(|id| groups.remove_empty(id))
+        .map(|()| 0)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_snapshot(
+    group: u32,
+    out_ptr: *mut u8,
+    out_capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::memory_group::{SNAPSHOT_BYTES, SNAPSHOT_FIELDS};
+    if out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if out_capacity as usize != SNAPSHOT_BYTES {
+        return -(Errno::EINVAL as i32);
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    let snapshot = match groups
+        .resolve_group(group)
+        .and_then(|id| groups.snapshot(id))
+    {
+        Ok(snapshot) => snapshot,
+        Err(e) => return -(e as i32),
+    };
+    let values = [
+        snapshot.id.as_raw(),
+        snapshot.limits.maximum_pages,
+        snapshot.limits.maximum_processes,
+        snapshot.limits.maximum_tasks,
+        u32::from(snapshot.accepting),
+        snapshot.processes,
+        snapshot.tasks,
+        snapshot.quarantined_tasks,
+        snapshot.backings,
+        snapshot.images,
+    ];
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, SNAPSHOT_BYTES) };
+    for ((_, offset), value) in SNAPSHOT_FIELDS.iter().zip(values) {
+        out[*offset..*offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    SNAPSHOT_BYTES as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_prepare_process(
+    group: u32,
+    pid: u32,
+    generation_lo: u32,
+    generation_hi: u32,
+) -> i32 {
+    let generation = (u64::from(generation_hi) << 32) | u64::from(generation_lo);
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.exec_generation(pid) {
+        Ok(current) if current == generation => {}
+        Ok(_) => return -(Errno::EAGAIN as i32),
+        Err(e) => return -(e as i32),
+    }
+    let group = match table.memory_groups().resolve_group(group) {
+        Ok(group) => group,
+        Err(e) => return -(e as i32),
+    };
+    table
+        .prepare_process_memory_group(group, pid)
+        .map(|_| 0)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_task_receipt(
+    pid: u32,
+    tid: u32,
+    out_ptr: *mut u8,
+    out_capacity: u32,
+) -> i32 {
+    use wasm_posix_shared::memory_group::RECEIPT_BYTES;
+    if out_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if out_capacity as usize != RECEIPT_BYTES {
+        return -(Errno::EINVAL as i32);
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let receipt = match table.memory_group_task(pid, tid) {
+        Ok(Some(receipt)) => receipt,
+        Ok(None) => return -(Errno::ENOENT as i32),
+        Err(e) => return -(e as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, RECEIPT_BYTES) };
+    receipt
+        .record()
+        .encode(out)
+        .map(|()| RECEIPT_BYTES as i32)
+        .unwrap_or_else(|e| -(e as i32))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_task_action(
+    receipt_ptr: *const u8,
+    receipt_len: u32,
+    action: u32,
+) -> i32 {
+    use wasm_posix_shared::memory_group::{RECEIPT_BYTES, ReceiptRecord, TaskAction};
+    if receipt_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if receipt_len as usize != RECEIPT_BYTES {
+        return -(Errno::EINVAL as i32);
+    }
+    let action = match TaskAction::try_from(action) {
+        Ok(action) => action,
+        Err(e) => return -(e as i32),
+    };
+    let record = match ReceiptRecord::decode(unsafe {
+        core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES)
+    }) {
+        Ok(record) => record,
+        Err(e) => return -(e as i32),
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = if action == TaskAction::CancelUnconstructed {
+        let groups = table.memory_groups();
+        groups.resolve_receipt(record).and_then(|receipt| groups.cancel_unconstructed_with_storage(receipt, &mut WasmHostIO))
+    } else {
+        table.memory_group_task_action(record, action)
+    };
+    if let Err(e) = result {
+        return -(e as i32);
+    }
+    // Init has no waiter to retry a reap which was blocked by execution
+    // custody at exit publication. Only the last exact stop may finish it;
+    // unpublished exits must remain for the host's normal exit observer.
+    if action == TaskAction::RetireQuiescent
+        && !table.memory_group_removal_pending(record.pid)
+        && table.get(record.pid).is_some_and(|p| {
+            p.ppid == crate::process_table::SYNTHETIC_INIT_PID
+                && p.state == ProcessState::Exited && p.exit_published
+        })
+    {
+        return reap_for_init_and_cleanup(record.pid);
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_retire_image(
+    pid: u32,
+    generation_lo: u32,
+    generation_hi: u32,
+) -> i32 {
+    let generation = (u64::from(generation_hi) << 32) | u64::from(generation_lo);
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = table
+        .memory_groups()
+        .retire_image(pid, generation)
+        .map(|()| 0)
+        .unwrap_or_else(|e| -(e as i32));
+    if result == 0 {
+        // Cancelling a committed, never-started exec may remove the last
+        // host hold after all outgoing execution receipts already retired.
+        runtime_core::wait_park::note_children_changed();
+        if !table.memory_group_removal_pending(pid)
+            && table.get(pid).is_some_and(|p| {
+                p.ppid == crate::process_table::SYNTHETIC_INIT_PID
+                    && p.state == ProcessState::Exited && p.exit_published
+            })
+        {
+            return reap_for_init_and_cleanup(pid);
+        }
+    }
+    result
 }
 
 /// Copy the exact unsigned image generation into an owned host scratch lease.
@@ -4109,13 +5228,24 @@ pub extern "C" fn kernel_take_process_timer_cleanup(
 /// Used by the host when the Worker dies before the guest reaches SYS_EXIT.
 /// The process remains as an Exited zombie until a parent wait consumes it.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_mark_process_signaled(pid: u32, signum: u32) -> i32 {
+pub extern "C" fn kernel_mark_process_signaled(pid: u32, signum: u32, trap: u32) -> i32 {
+    use abi::WasmIndirectCallTrap;
+    let trap = match trap {
+        0 => None,
+        value if value == WasmIndirectCallTrap::SignatureMismatch as u32 => {
+            Some(WasmIndirectCallTrap::SignatureMismatch)
+        }
+        value if value == WasmIndirectCallTrap::NullOrSignatureMismatch as u32 => {
+            Some(WasmIndirectCallTrap::NullOrSignatureMismatch)
+        }
+        _ => return -(Errno::EINVAL as i32),
+    };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match lifecycle::run(
         table,
         &mut WasmHostIO,
-        LifecycleRequest::SignalExit { pid, signum },
+        LifecycleRequest::SignalExit { pid, signum, trap },
     ) {
         Ok(LifecycleCompletion::Signaled) => 0,
         Ok(_) => unreachable!("signal exit lifecycle completion"),
@@ -4150,121 +5280,6 @@ pub extern "C" fn kernel_has_sa_nocldstop(pid: u32) -> i32 {
         Some(proc) => {
             let action = proc.signals.get_action(wasm_posix_shared::signal::SIGCHLD);
             i32::from(action.flags & wasm_posix_shared::signal::SA_NOCLDSTOP != 0)
-        }
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Swap thread `tid` of `pid` onto a temporary blocked-signal mask for the
-/// duration of a host-converted epoll_pwait/ppoll wait (the host runs those
-/// waits as non-blocking poll retries, so the kernel never sees one blocking
-/// syscall it could scope the mask to). Uses the per-task LIFO mask-wait
-/// context: the signal-delivery machinery restores the saved mask after
-/// delivering the signal that ended the wait. Idempotent while a swap is
-/// active (a host retry re-enters the active top context).
-/// Returns 0 on success, -ESRCH if the process does not exist.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_swap_poll_sigmask(pid: u32, tid: u32, mask: u64) -> i32 {
-    use wasm_posix_shared::signal::{SIGKILL, SIGSTOP};
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get_mut(pid) {
-        Some(proc) => {
-            let m = mask
-                & !(crate::signal::sig_bit(SIGKILL)
-                    | crate::signal::sig_bit(SIGSTOP));
-            proc.enter_signal_mask_wait_for(
-                tid,
-                crate::signal::SignalMaskWaitKind::EpollPwait,
-                m,
-            );
-            0
-        }
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Query the exact generation retained by this task's parked epoll call.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_epoll_wait_token(pid: u32, tid: u32) -> u64 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    table
-        .get(pid)
-        .and_then(|proc| proc.epoll_waits.iter().find(|(owner, _)| *owner == tid))
-        .map(|(_, lease)| lease.token)
-        .unwrap_or(0)
-}
-
-/// A private non-delivering check of one retained epoll wait. Only 1 certifies
-/// StillBlocked; 0/negative means the host must run its ordinary retry. This
-/// is not a guest syscall/coherence boundary and never publishes a result.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_epoll_wait_retry_state(
-    pid: u32,
-    tid: u32,
-    token: u64,
-    deadline_handle: u64,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Err(error) = table.bind_current_tid(pid, tid) {
-        return -(error as i32);
-    }
-    let result = (|| {
-        let mut host = WasmHostIO;
-        if deadline_handle != 0 {
-            let now = crate::wait_park::now_ns(&mut host)?;
-            if !crate::wait_queue::global::epoll_deadline_pending(
-                crate::wait_queue::ChannelGeneration(deadline_handle),
-                pid,
-                tid,
-                now,
-            ) {
-                return Ok(false);
-            }
-        }
-        let (proc, mut peers, _) = table
-            .current_process_peers_and_locks()
-            .ok_or(Errno::ESRCH)?;
-        syscalls::epoll_wait_still_blocked(proc, &mut host, tid, token, &mut peers)
-    })();
-    table.clear_current_tid_binding();
-    match result {
-        Ok(true) => 1,
-        Ok(false) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Retire only this execution's wait. An old worker's asynchronous retirement
-/// after exec must never cancel the replacement image's wait on the same TID.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_epoll_wait_finish(pid: u32, tid: u32, token: u64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    crate::epoll::finish_wait_token(proc, tid, token);
-    0
-}
-
-/// Restore the mask kernel_swap_poll_sigmask saved, unless a signal became
-/// deliverable under the temporary mask — then the swap stays active so the
-/// dequeue path both delivers that signal and performs the restore itself.
-/// Returns 0 on success, -ESRCH if the process does not exist.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_restore_poll_sigmask(pid: u32, tid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get_mut(pid) {
-        Some(proc) => {
-            if proc.deliverable_for(tid) == 0 {
-                proc.finish_signal_mask_wait_for(
-                    tid,
-                    crate::signal::SignalMaskWaitKind::EpollPwait,
-                );
-            }
-            0
         }
         None => -(Errno::ESRCH as i32),
     }
@@ -4649,126 +5664,31 @@ pub extern "C" fn kernel_dequeue_signal(
     out_ptr: *mut u8,
     out_capacity: u32,
 ) -> i32 {
-    use crate::signal::SignalHandler;
     use wasm_posix_shared::kernel_scratch_wire as signal_wire;
-
-    if let Err(error) = crate::process_wire::validate_signal_delivery_output(out_ptr, out_capacity)
-    {
+    if let Err(error) = crate::process_wire::validate_signal_delivery_output(out_ptr, out_capacity) {
         return -(error as i32);
     }
-    // A default action applied here can end the process; the guard applies
-    // that exit to the rest of the table before returning.
+    // Default actions can exit the process. Apply the table-wide exit through
+    // this same guard before any caller can publish a prepared signal.
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let (proc, advisory_locks) = match table.task_and_advisory_locks(pid, tid) {
-        Some(pair) => pair,
-        None => return -(Errno::ESRCH as i32),
+    if table.memory_group_task(pid, tid).ok().flatten().is_some() {
+        // Grouped caught-signal custody belongs to its retained completion.
+        // The ordinary scratch dequeue may not consume a second signal.
+        return -(Errno::EOPNOTSUPP as i32);
+    }
+    let (proc, locks) = match table.task_and_advisory_locks(pid, tid) {
+        Some(pair) => pair, None => return -(Errno::ESRCH as i32),
     };
-    loop {
-        // Peek at the lowest-numbered deliverable signal for this thread:
-        // directed-pending bits (ThreadInfo.signals.pending) have priority over
-        // shared-pending bits (Process.signals.pending), but we collapse to a
-        // single bitmask here — the actual dequeue routine below picks the
-        // right queue.
-        let Some(signum) = proc.next_deliverable_signal(tid) else {
-            return 0;
-        };
-        let action = proc.signals.get_action(signum);
-        match action.handler {
-            SignalHandler::Handler(idx) => {
-                // A blocking atomic KMS commit past its point of no return
-                // waits uninterruptibly, as Linux's commit tail does: a
-                // caught signal stays pending until the commit returns.
-                if crate::dri::atomic::waits_uninterruptibly(proc, tid)
-                    // GL parked on a buffer's implicit fences: on Linux the
-                    // call never waits, so it never fails with EINTR.
-                    || crate::dri::implicit_sync::waits_uninterruptibly(proc.pid, tid)
-                {
-                    return 0;
-                }
-                let (_sig, si_value, si_code, siginfo_word_1, siginfo_word_2) =
-                    dequeue_signal_for(proc, tid, signum);
-                // The handler interrupts a parked DRM_IOCTL_WAIT_VBLANK
-                // (EINTR); its resolved target must not outlive the call.
-                crate::dri::forget_vblank_waits(proc, tid);
-                // Likewise a parked sync-object wait's fence snapshot.
-                crate::dri::syncobj::forget_task(proc.pid, tid);
-                // ppoll, pselect, and sigsuspend keep their replacement mask
-                // installed until the logical wait finally completes. Form
-                // the handler mask from that current mask and place the same
-                // current mask in the delivery record for normal handler
-                // return. The saved pre-wait mask stays Rust-owned across an
-                // SA_RESTART resubmission and is consumed only by terminal
-                // wait completion or exact host-owned cancellation.
-                let old_mask = proc.install_caught_handler_mask_for(tid, action.mask, signum);
-                // If SA_ONSTACK and alt stack is configured (not SS_DISABLE),
-                // mark that we're executing on the alt stack.
-                const SA_ONSTACK: u32 = 0x08000000;
-                const SS_ONSTACK: u32 = 1;
-                const SS_DISABLE: u32 = 2;
-                // Track whether we're transitioning onto the alt stack
-                let mut switch_to_alt_stack = false;
-                if action.flags & SA_ONSTACK != 0
-                    && proc.alt_stack_flags & SS_DISABLE == 0
-                    && proc.alt_stack_sp != 0
-                {
-                    // Only switch stacks when first entering alt stack (depth 0 → 1).
-                    // Nested signals on the alt stack keep the current __stack_pointer.
-                    if proc.alt_stack_depth == 0 {
-                        switch_to_alt_stack = true;
-                    }
-                    proc.alt_stack_depth += 1;
-                    proc.alt_stack_flags |= SS_ONSTACK;
-                }
-                // Encode into owned bytes before touching the destination.
-                // The host publishes this complete record from one exclusive
-                // lease, so no observer can see a partially replaced wire.
-                let encoded = crate::process_wire::encode_signal_delivery_record(
-                    crate::process_wire::SignalDeliveryRecord {
-                        signum,
-                        handler: idx,
-                        flags: action.flags,
-                        si_value_bits: si_value,
-                        old_mask,
-                        si_code,
-                        siginfo_word_1,
-                        siginfo_word_2,
-                        alt_sp: if switch_to_alt_stack {
-                            proc.alt_stack_sp
-                        } else {
-                            0
-                        },
-                        alt_size: if switch_to_alt_stack {
-                            proc.alt_stack_size
-                        } else {
-                            0
-                        },
-                    },
-                );
-                let buf = unsafe {
-                    slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize)
-                };
-                buf.copy_from_slice(&encoded);
-                return signum as i32;
-            }
-            SignalHandler::Default => {
-                let _ = dequeue_signal_for(proc, tid, signum);
-                let mut host = WasmHostIO;
-                match apply_default_signal_action_with_locks(
-                    proc,
-                    advisory_locks,
-                    &mut host,
-                    signum,
-                ) {
-                    DefaultSignalOutcome::Continue => continue,
-                    DefaultSignalOutcome::Stopped | DefaultSignalOutcome::Exited => return 0,
-                }
-            }
-            SignalHandler::Ignore => {
-                let _ = dequeue_signal_for(proc, tid, signum);
-                continue;
-            }
+    match crate::signal::dequeue_caught_signal_for_task(proc, locks, &mut WasmHostIO, tid) {
+        Ok(Some(record)) => {
+            let encoded = crate::process_wire::encode_signal_delivery_record(record);
+            unsafe { slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize) }
+                .copy_from_slice(&encoded);
+            record.signum as i32
         }
+        Ok(None) => 0,
+        Err(error) => -(error as i32),
     }
 }
 
@@ -4981,6 +5901,38 @@ pub extern "C" fn kernel_exec_target_size(owner_pid: u32, target: u32) -> i64 {
     }
 }
 
+/// Write the identity of the prepared byte observation. Zero means no proof,
+/// eight bytes carry a LE kernel-local file version, and 32 a portable archive key.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_target_content_identity(
+    owner_pid: u32, target: u32, out_ptr: usize, out_len: usize,
+) -> i32 {
+    if out_ptr == 0 || out_len < 32 || out_ptr.checked_add(32).is_none() {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(owner_pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    use crate::exec_target::ExecContentIdentity;
+    let identity = match crate::exec_target::content_identity(proc, owner_pid, target) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return 0,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, 32) };
+    match identity {
+        ExecContentIdentity::FileVersion(id) => {
+            out[..8].copy_from_slice(&id.get().to_le_bytes());
+            8
+        }
+        ExecContentIdentity::Archive(key) => {
+            out.copy_from_slice(&key);
+            32
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_target_read(
     owner_pid: u32,
@@ -5013,6 +5965,21 @@ pub extern "C" fn kernel_exec_target_read(
     }
 }
 
+/// Select an SDK-prepared group image while keeping the ordinary executable's
+/// descriptor, credentials and generation as the authority. No page or task is
+/// admitted until the subsequent normal group launch/exec transaction.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_group_exec_target_bind_image(
+    owner_pid: u32, target: u32, image: u32, group: u32,
+) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let mut host = WasmHostIO;
+    match table.bind_memory_group_exec_image(&mut host, group, owner_pid, target, image) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Decide what the retained target is (`exec_target::admit`) and write the
 /// answer to `out`: `[kind: u8]`, then for a script (kind 1)
 /// `[has_arg: u8][interp_len: u32][arg_len: u32][interp][arg]`, or for a
@@ -5027,6 +5994,21 @@ pub extern "C" fn kernel_exec_target_admit(
     out_ptr: usize,
     out_len: usize,
 ) -> i32 {
+    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, None)
+}
+
+/// Optional host capability: inspect a fresh root's exact retained executable
+/// for an explicitly configured group, without reserving an execution image.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_initial_group_exec_target_admit(
+    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: u32,
+) -> i32 {
+    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, Some(group))
+}
+
+fn exec_target_admission_output(
+    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: Option<u32>,
+) -> i32 {
     if out_len == 0
         || out_len > i32::MAX as usize
         || out_ptr == 0
@@ -5036,10 +6018,11 @@ pub extern "C" fn kernel_exec_target_admit(
     }
     let out: &mut [u8] = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get(owner_pid) else {
-        return -(Errno::ESRCH as i32);
+    let result = match group {
+        Some(group) => table.admit_initial_group_exec_target(group, owner_pid, token, expected_abi),
+        None => table.admit_exec_target(owner_pid, token, expected_abi),
     };
-    let admission = match crate::exec_target::admit(proc, owner_pid, token, expected_abi) {
+    let admission = match result {
         Ok(admission) => admission,
         Err(error) => return -(error as i32),
     };
@@ -5346,7 +6329,9 @@ enum ChannelTransport {
     Record,
 }
 
-fn handle_owned_channel_allocation(
+// Specialize the private guest-address transport at compile time. Ordinary
+// raw/record calls retain their original transport and parking decisions.
+fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
@@ -5493,22 +6478,16 @@ fn handle_owned_channel_allocation(
     let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, &args));
     let mut outcome = if let Err(error) = activation {
         ChannelDispatchOutcome::narrow(-(error as i32))
+    } else if GUEST_IO {
+        channel_guest_io(syscall_nr, &args)
     } else {
-        match channel_scalar::result_kind(syscall_nr) {
-            ChannelResultKind::I64 | ChannelResultKind::ProcessAddress => {
-                dispatch_channel_wide_result(syscall_nr, &args, scratch_region)
-            }
-            ChannelResultKind::I32 => ChannelDispatchOutcome::narrow(dispatch_channel_syscall(
-                syscall_nr,
-                &args,
-                scratch_region,
-            )),
-        }
+        dispatch_channel_result(syscall_nr, &args, scratch_region)
     };
     // A blocking transfer on a kernel pipe that would block parks here, after
     // the first attempt ran on the host-staged buffer (the hot path is
     // unchanged); see `park_blocked_transfer`.
     if has_task_binding
+        && !GUEST_IO
         && retry_token == 0
         && outcome.channel_errno == Errno::EAGAIN as u32
         && matches!(
@@ -5601,13 +6580,69 @@ pub extern "C" fn kernel_handle_channel(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation(
+    handle_owned_channel_allocation::<false>(
         scratch_ptr,
         capacity as usize,
         pid,
         retry_token,
         ChannelTransport::Raw,
     )
+}
+
+/// Dispatch large scalar I/O using the original guest address and length.
+/// Only this private transport interprets these pointer slots as guest memory;
+/// ordinary raw/record channels retain their existing scratch interpretation.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
+    pid: u32, retry_token: i64) -> i32 {
+    if capacity as usize != wasm_posix_shared::channel::MIN_CHANNEL_SIZE {
+        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+        return -(Errno::EINVAL as i32);
+    }
+    handle_owned_channel_allocation::<true>(scratch_ptr, capacity as usize, pid,
+        retry_token, ChannelTransport::Raw)
+}
+
+fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>, tid: u32,
+    syscall: u32, fd: i32) -> ChannelDispatchOutcome {
+    match result {
+        Ok(syscalls::GuestIoOutcome::Complete(n)) => ChannelDispatchOutcome::narrow(n as i32),
+        Ok(syscalls::GuestIoOutcome::EntropyPending(token)) => ChannelDispatchOutcome {
+            channel_result: token,
+            channel_errno: crate::entropy_read::ENTROPY_READ_PENDING as u32,
+            export_result: crate::entropy_read::ENTROPY_READ_PENDING,
+        },
+        Ok(syscalls::GuestIoOutcome::UnixDatagramWrite(request)) => {
+            // Process/lock borrows in the caller have reached their last use.
+            // Keep the active exact-OFD binding installed through completion.
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            let pid = table.current_pid();
+            let mut host = WasmHostIO;
+            let result = syscalls::complete_guest_unix_datagram_write(
+                table, pid, &mut host, tid, syscall, fd, request);
+            if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
+                let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut host, tid);
+            }
+            guest_io_result(result, tid, syscall, fd)
+        }
+        Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
+    }
+}
+
+fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
+    let (_gkl, tid, proc, locks) = unsafe { get_process_tid_and_advisory_locks() };
+    let random = syscall == wasm_posix_shared::abi::extended_syscalls::SYS_GETRANDOM;
+    // Normalize C unsigned values to the caller's width, independently of the
+    // kernel's address model. Cross-memory imports prove the actual range.
+    let unsigned = |value: i64| if proc.pointer_width == 4 { value as u32 as u64 } else { value as u64 };
+    let address = unsigned(args[if random { 0 } else { 1 }]);
+    let length = unsigned(args[if random { 1 } else { 2 }]);
+    let mut host = WasmHostIO;
+    let result = syscalls::sys_guest_io(proc, &mut host, locks, tid,
+        syscall, args[0] as i32, address, length, args[3]);
+    syscalls::drain_deferred_scm_rights_releases(locks, &mut host);
+    let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut host, tid);
+    guest_io_result(result, tid, syscall, args[0] as i32)
 }
 
 /// Dispatch one request whose guest set `REQUEST_FLAG_OPAQUE_RECORD`.
@@ -5629,12 +6664,59 @@ pub extern "C" fn kernel_handle_channel_record(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation(
+    handle_owned_channel_allocation::<false>(
         scratch_ptr,
         capacity as usize,
         pid,
         0,
         ChannelTransport::Record,
+    )
+}
+
+/// Run one opaque request and prepare its signal handoff without leaving the
+/// kernel. The host still owns channel publication and may retain an earlier
+/// prepared signal by using the ordinary record export.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_handle_channel_record_complete(
+    scratch_ptr: usize,
+    capacity: u32,
+    pid: u32,
+    tid: u32,
+    deliver: u32,
+) -> i32 {
+    use wasm_posix_shared::{channel, kernel_scratch_wire};
+    use wasm_posix_shared::abi::RECORD_COMPLETION_EXIT;
+
+    if capacity as usize != channel::MIN_CHANNEL_SIZE || deliver > 1 {
+        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+        return -(Errno::EINVAL as i32);
+    }
+    if scratch_ptr == 0 || scratch_ptr.checked_add(capacity as usize).is_none() {
+        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+        return -(Errno::EFAULT as i32);
+    }
+    let bind = kernel_set_current_tid(pid, tid);
+    if bind < 0 {
+        return bind;
+    }
+    // The ordinary export writes syscall failures to the response header and
+    // consumes task binding, including when record validation fails.
+    let syscall = unsafe { ((scratch_ptr + channel::SYSCALL_OFFSET) as *const u32).read_unaligned() };
+    let capture = syscalls::stat_lease::begin(u32::from_le(syscall), deliver);
+    kernel_handle_channel_record(scratch_ptr, capacity, pid);
+    drop(capture);
+    let exit = kernel_get_process_exit_signal(pid);
+    if exit > 0 {
+        return RECORD_COMPLETION_EXIT + exit;
+    }
+    if deliver == 0 {
+        return 0;
+    }
+    kernel_dequeue_signal(
+        pid,
+        tid,
+        (scratch_ptr + channel::SIG_BASE) as *mut u8,
+        kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
     )
 }
 
@@ -5760,14 +6842,7 @@ fn dispatch_channel_mmap(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_mmap(
-        proc,
-        &mut host,
-        address,
-        length,
-        protection,
-        flags,
-        descriptor,
-        byte_offset,
+        proc, &mut host, address, length, protection, flags, descriptor, byte_offset,
     );
     if let Ok(mapped_address) = result {
         unsafe { crate::memory::global_shared_mapping_table() }
@@ -5800,6 +6875,17 @@ fn dispatch_channel_mremap(
     let old_address = checked_channel_process_address(126, args, 0)?;
     let old_length = checked_channel_process_size(126, args, 1)?;
     let new_length = checked_channel_process_size(126, args, 2)?;
+    let flags = args[3] as u32;
+    // MREMAP_FIXED's destination is the fifth argument. The host validated
+    // and canonicalized it to the caller's pointer width; without the flag
+    // the slot carries no meaning and is ignored, as on Linux.
+    let new_address = if flags & 2 != 0 {
+        let bits = u32::from(current_caller_pointer_width()?) * 8;
+        let raw = checked_channel_pointer_bits(args[4], bits)?;
+        usize::try_from(raw).map_err(|_| Errno::EINVAL)?
+    } else {
+        0
+    };
     {
         let _gkl = GklGuard::acquire();
         let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
@@ -5810,12 +6896,7 @@ fn dispatch_channel_mremap(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_mremap(
-        proc,
-        &mut host,
-        old_address,
-        old_length,
-        new_length,
-        args[3] as u32,
+        proc, &mut host, old_address, old_length, new_length, flags, new_address,
     );
     if result.is_err() {
         unsafe { crate::memory::global_shared_mapping_table() }.cancel_remap_mapping();
@@ -5824,12 +6905,30 @@ fn dispatch_channel_mremap(
     result
 }
 
-fn dispatch_channel_wide_result(
+fn dispatch_channel_result(
     nr: u32,
     args: &[i64; 6],
     scratch_region: ChannelScratchRegion,
 ) -> ChannelDispatchOutcome {
     match (nr, channel_scalar::result_kind(nr)) {
+        // Keep the continuation token in this read's typed result. No global
+        // pending-marker scan or second process-table lookup is needed.
+        (82, ChannelResultKind::I32) => {
+            let width = match current_caller_pointer_width().and_then(|width| {
+                unsafe { validate_channel_scratch_arguments(nr, args, scratch_region, width) }
+                    .map(|_| width)
+            }) {
+                Ok(width) => width,
+                Err(error) => return ChannelDispatchOutcome::narrow(-(error as i32)),
+            };
+            channel_vector_io(nr, args[0] as i32,
+                channel_scalar::process_address_argument(nr, args, 1) as u64,
+                crate::msghdr::caller_iovec_count(args[2] as i32), u32::from(width),
+                syscalls::VectorIoKind::Read)
+        }
+        (_, ChannelResultKind::I32) => {
+            ChannelDispatchOutcome::narrow(dispatch_channel_syscall(nr, args, scratch_region))
+        }
         (5, ChannelResultKind::I64) => {
             ChannelDispatchOutcome::exact(dispatch_channel_lseek(args, scratch_region))
         }
@@ -6443,6 +7542,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         wasm_posix_shared::extension_requests::KLOG_V1 => {
             kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
         }
+        wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
             // SYS_REALPATH: (path, buf, buf_len)
@@ -6587,11 +7687,14 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             let read_pointer = channel_mut_ptr!(1, u8);
             let write_pointer = channel_mut_ptr!(2, u8);
             let except_pointer = channel_mut_ptr!(3, u8);
+            let Ok(slot_bytes) = wasm_posix_shared::select::slot_bytes(args[0]) else {
+                return -(Errno::EINVAL as i32);
+            };
             let fd_set_capacity = |pointer: *mut u8| {
                 if pointer.is_null() {
                     0
                 } else {
-                    wasm_posix_shared::select::FD_SET_BYTES as u32
+                    slot_bytes as u32
                 }
             };
             kernel_select(
@@ -6890,12 +7993,17 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         ), // SYS_GETRESGID
         135 => {
             let size = process_size_u32!(0);
-            let list_pointer = if size == 0 {
-                core::ptr::null_mut()
+            let (list_pointer, capacity) = if size == 0 {
+                (core::ptr::null_mut(), 0)
             } else {
-                channel_mut_ptr!(1, u32)
+                // The host lends at most NGROUPS_MAX entries and forwards the
+                // caller's count unchanged (see `descriptor_size`).
+                match validated_scratch.len(1) {
+                    Ok(capacity) => (channel_mut_ptr!(1, u32), capacity as u32),
+                    Err(error) => return -(error as i32),
+                }
             };
-            kernel_getgroups(size, list_pointer)
+            getgroups_into(size, list_pointer, capacity)
         } // SYS_GETGROUPS
         136 => kernel_setgroups(process_size_u32!(0), channel_const_ptr!(1, u32)), // SYS_SETGROUPS
 
@@ -7377,7 +8485,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 Err(e) => -(e as i32),
             }
         }
-        // SYS_SHMAT (345), SYS_SHMDT (346): intercepted by host for process memory management
+        // SYS_SHMAT (345): the host allocates and populates the guest range.
         345 => {
             // The current kernel implementation ignores the requested attach
             // address, but still validate the complete raw pointer so a future
@@ -7445,21 +8553,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             let event_ptr = channel_const_ptr!(3, u8);
             kernel_epoll_ctl(a1, a2, a3, event_ptr)
         }
-        241 => {
-            let events_ptr = channel_mut_ptr!(1, u8);
-            let sigmask_ptr = channel_const_ptr!(4, u8);
-            if !sigmask_ptr.is_null()
-                && process_size!(5)
-                    != wasm_posix_shared::kernel_scratch_wire::SIGNAL_MASK_BYTES as usize
-            {
-                return -(Errno::EINVAL as i32);
-            }
-            kernel_epoll_pwait(a1, events_ptr, a3, a4, sigmask_ptr)
-        }
-        379 => {
-            let events_ptr = channel_mut_ptr!(1, u8);
-            kernel_epoll_pwait(a1, events_ptr, a3, a4, core::ptr::null())
-        }
+        241 => channel_epoll_pwait(a1, args[1] as u64, a3, a4, args[4] as u64, args[5] as u64),
+        379 => channel_epoll_pwait(a1, args[1] as u64, a3, a4, 0, 0),
 
         // eventfd
         242 => kernel_eventfd2(a1 as u32, a2 as u32), // SYS_EVENTFD2: (initval, flags)
@@ -7528,23 +8623,17 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         }
 
         // SYS_SCHED_GET_PRIORITY_MAX: POSIX requires at least 32 levels for SCHED_RR/SCHED_FIFO
-        234 => {
-            let policy = a1;
-            if policy >= 0 && policy <= 2 {
-                32
-            } else {
-                -(Errno::EINVAL as i32)
-            }
-        }
+        234 => match a1 {
+            0 => 0, // SCHED_OTHER has one static priority.
+            1 | 2 => 32,
+            _ => -(Errno::EINVAL as i32),
+        },
         // SYS_SCHED_GET_PRIORITY_MIN
-        235 => {
-            let policy = a1;
-            if policy >= 0 && policy <= 2 {
-                1
-            } else {
-                -(Errno::EINVAL as i32)
-            }
-        }
+        235 => match a1 {
+            0 => 0,
+            1 | 2 => 1,
+            _ => -(Errno::EINVAL as i32),
+        },
 
         // Scheduler parameters use the complete native 48-byte structure.
         230 => {
@@ -7693,7 +8782,10 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             if output_pointer.is_null() {
                 return -(Errno::EFAULT as i32);
             }
-            let info = syscalls::sys_sysinfo();
+            let info = match syscalls::sys_sysinfo() {
+                Ok(info) => info,
+                Err(error) => return -(error as i32),
+            };
             let mut encoded = alloc::vec![0; model.sysinfo_size()];
             if let Err(error) = crate::process_wire::write_sysinfo(&mut encoded, &info, model) {
                 return -(error as i32);
@@ -8426,127 +9518,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             }
         }
 
-        // ───── PTHREAD_PROCESS_SHARED primitives ─────
-        // See crates/kernel/src/pshared.rs. Blocking ops return EAGAIN so
-        // the host retry loop re-invokes them.
-        400 => {
-            // SYS_PSHARED_MUTEX_INIT: (mtype)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            t.mutex_init(a1 as u32) as i32
-        }
-        401 => {
-            // SYS_PSHARED_MUTEX_LOCK: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.mutex_lock(a1 as u32, pid) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        402 => {
-            // SYS_PSHARED_MUTEX_TRYLOCK: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.mutex_trylock(a1 as u32, pid) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        403 => {
-            // SYS_PSHARED_MUTEX_UNLOCK: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.mutex_unlock(a1 as u32, pid) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        404 => {
-            // SYS_PSHARED_MUTEX_DESTROY: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.mutex_destroy(a1 as u32) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        405 => {
-            // SYS_PSHARED_COND_INIT: ()
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            t.cond_init() as i32
-        }
-        406 => {
-            // SYS_PSHARED_COND_WAIT_BEGIN: (cond_id, mutex_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.cond_wait_begin(a1 as u32, a2 as u32, pid) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        407 => {
-            // SYS_PSHARED_COND_WAIT_CHECK: (cond_id, mutex_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.cond_wait_check(a1 as u32, a2 as u32, pid) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        408 => {
-            // SYS_PSHARED_COND_SIGNAL: (cond_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.cond_signal(a1 as u32) {
-                Ok(_pid) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        409 => {
-            // SYS_PSHARED_COND_BROADCAST: (cond_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.cond_broadcast(a1 as u32) {
-                Ok(_n) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        410 => {
-            // SYS_PSHARED_COND_DESTROY: (cond_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.cond_destroy(a1 as u32) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        411 => {
-            // SYS_PSHARED_BARRIER_INIT: (count)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.barrier_init(a1 as u32) {
-                Ok(id) => id as i32,
-                Err(e) => -(e as i32),
-            }
-        }
-        412 => {
-            // SYS_PSHARED_BARRIER_WAIT: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            match t.barrier_wait(a1 as u32, pid) {
-                Ok(v) => v,
-                Err(e) => -(e as i32),
-            }
-        }
-        413 => {
-            // SYS_PSHARED_BARRIER_DESTROY: (id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            match t.barrier_destroy(a1 as u32) {
-                Ok(()) => 0,
-                Err(e) => -(e as i32),
-            }
-        }
-        414 => {
-            // SYS_PSHARED_COND_WAIT_ABORT: (cond_id)
-            let t = unsafe { crate::pshared::global_pshared_table() };
-            let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-            t.cond_wait_abort(a1 as u32, pid);
-            0
+        // ───── PTHREAD_PROCESS_SHARED objects of ABI-56 programs ─────
+        // Recorded in abi/snapshot.json (`program_legacy_requests`). A call
+        // that must block parks in the kernel (`wait_retry::RetryOp::Pshared`).
+        wasm_posix_shared::legacy_pshared::MUTEX_INIT
+            ..=wasm_posix_shared::legacy_pshared::COND_WAIT_ABORT => {
+            channel_legacy_pshared(nr, a1 as u32, a2 as u32)
         }
         syscall_numbers::SYS_THREAD_CANCEL => {
             // SYS_THREAD_CANCEL: (target_tid). Host-owned wait state is woken
@@ -8862,6 +9839,11 @@ pub extern "C" fn kernel_ipc_shmat_for_process(
         }
         _ => return -(Errno::ESRCH as i32),
     };
+    // A grouped participant must not enter the host's ordinary synthetic-mmap
+    // and byte-mirror attachment path. Refuse before ipc.shmat charges nattch.
+    if let Err(error) = table.validate_legacy_mapping_backend(pid) {
+        return -(error as i32);
+    }
     let ipc = unsafe { crate::ipc::global_ipc_table() };
     match ipc.shmat(shmid, pid, flags as u32, uid, gid) {
         Ok(size) => match i32::try_from(size) {
@@ -9026,13 +10008,10 @@ pub extern "C" fn kernel_ipc_shmdt_addr_for_task(pid: u32, tid: u32, addr: usize
 /// Dispatch-bound shmdt wrapper used by the scalar syscall path.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_ipc_shmdt_addr(addr: usize) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let pid = table.current_pid();
-    let tid = table.current_tid();
-    if pid == 0 || tid == 0 || table.validate_task(pid, tid).is_err() {
-        return -(Errno::ESRCH as i32);
-    }
-    match ipc_shmdt_addr(pid, addr, true) {
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let result = syscalls::sys_shmdt(proc, &mut WasmHostIO, addr);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut WasmHostIO);
+    match result {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     }
@@ -9208,7 +10187,6 @@ fn fence_all_mapped_files() -> Result<(), Errno> {
 
 /// `SHM_RDONLY`. `crate::ipc`'s copy is private, and fork inheritance is the
 /// only other site that must reproduce a guest's attach flags.
-const SHM_RDONLY_FLAG: i32 = 0o10000;
 
 fn shared_mapping_errno(result: Result<(), Errno>) -> i32 {
     match result {
@@ -9612,12 +10590,11 @@ pub extern "C" fn kernel_shared_mapping_release_process(
 struct WasmSysvAttachmentOps;
 
 impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
-    fn attach(&mut self, pid: u32, seg_id: i32, read_only: bool) -> Result<usize, Errno> {
-        let flags = if read_only { SHM_RDONLY_FLAG } else { 0 };
-        let size = kernel_ipc_shmat_for_process(pid, seg_id, 0, flags);
-        if size < 0 {
-            return Err(Errno::from_u32(size.unsigned_abs()).unwrap_or(Errno::EIO));
-        }
+    fn attach(&mut self, pid: u32, seg_id: i32, _read_only: bool) -> Result<usize, Errno> {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        table.validate_legacy_mapping_backend(pid)?;
+        let ipc = unsafe { crate::ipc::global_ipc_table() };
+        let size = ipc.inherit_shm_attachment(seg_id, pid)?;
         Ok(size as usize)
     }
 
@@ -10075,6 +11052,34 @@ fn execute_transfer_io_for_task(
     result
 }
 
+/// Execute a bounded batch. i32::MIN means pending, not a guest errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_entropy_read_step(pid: u32, tid: u32, token: i64, interrupted: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Err(error) = table.bind_current_tid(pid, tid) { return -(error as i32); }
+    let result: Result<i32, Errno> = (|| {
+        let (proc, locks) = table.current_process_and_advisory_locks().ok_or(Errno::ESRCH)?;
+        let mut batch = proc.entropy_reads.take(tid, token)?;
+        let result = batch.step(proc, &mut WasmHostIO, interrupted != 0);
+        if result == crate::entropy_read::ENTROPY_READ_PENDING { proc.entropy_reads.put_back(batch); }
+        let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut WasmHostIO, tid);
+        Ok(result)
+    })();
+    table.clear_current_tid_binding();
+    result.unwrap_or_else(|error| -(error as i32))
+}
+
+/// Idempotent retirement may target an exited/replaced task, but never calls
+/// host code or accesses that task's former address space.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_entropy_read_cancel(pid: u32, tid: u32, token: i64) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get_mut(pid) { let _ = proc.entropy_reads.take(tid, token); }
+    0
+}
+
 /// Execute one large scalar or vector I/O operation against a Reserved token.
 ///
 /// Vector syscall numbers deliberately map to exactly one scalar kernel
@@ -10131,7 +11136,7 @@ pub extern "C" fn kernel_transfer_channel_execute(
 
         // handle_owned_channel_allocation consumes the exact binding and runs
         // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation(
+        let _syscall_mirror = handle_owned_channel_allocation::<false>(
             bytes.as_mut_ptr() as usize,
             bytes.len(),
             pid,
@@ -10298,53 +11303,22 @@ pub fn kernel_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: *const u8) -> i3
     result
 }
 
-/// Wait for events on an epoll instance.
-/// Returns number of ready events (>= 0), or negative errno on error.
-pub fn kernel_epoll_pwait(
-    epfd: i32,
-    events_ptr: *mut u8,
-    maxevents: i32,
-    timeout: i32,
-    sigmask_ptr: *const u8,
+/// Dispatch epoll with caller addresses, so a park retains no scratch memory.
+fn channel_epoll_pwait(
+    fd: i32, events: u64, capacity: i32, timeout_ms: i32, mask: u64, mask_size: u64,
 ) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some((proc, mut peers, advisory_locks)) = table.current_process_peers_and_locks() else {
-        return -(Errno::ESRCH as i32);
-    };
+    let (_gkl, proc, mut peers, locks) = unsafe { get_process_peers_and_locks() };
+    let task = channel_guest_task(proc);
     let mut host = WasmHostIO;
-
-    // Read signal mask if provided
-    let sigmask = if !sigmask_ptr.is_null() {
-        Some(unsafe { *(sigmask_ptr as *const u64) })
-    } else {
-        None
-    };
-
-    let result = match syscalls::sys_epoll_pwait_with_peers(proc, &mut host, epfd, maxevents, timeout, sigmask, &mut peers,
-    )
-    {
-        Ok((count, events)) => {
-            for (i, (ev, data)) in events.iter().enumerate() {
-                let event = wasm_posix_shared::WasmEpollEvent {
-                    events: *ev,
-                    _pad: 0,
-                    data: *data,
-                };
-                unsafe {
-                    core::ptr::write_unaligned(
-                        events_ptr
-                            .add(i * core::mem::size_of::<wasm_posix_shared::WasmEpollEvent>())
-                            .cast::<wasm_posix_shared::WasmEpollEvent>(),
-                        event,
-                    );
-                }
-            }
-            count
-        }
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    let outcome = (|| {
+        let bits = u32::from(task.pointer_width) * 8;
+        let events = channel_scalar::process_size_for_pointer_bits(events, bits).ok_or(Errno::EFAULT)?;
+        let mask = channel_scalar::process_size_for_pointer_bits(mask, bits).ok_or(Errno::EFAULT)?;
+        crate::wait_epoll::Request::start(proc, &mut peers, &mut host, task,
+            fd, events, capacity, timeout_ms, mask, mask_size)
+    })();
+    let result = report_park(outcome);
+    deliver_pending_signals_with_locks(proc, locks, &mut host);
     result
 }
 
@@ -11230,12 +12204,12 @@ pub fn kernel_sigaltstack(
     0
 }
 
-/// Validate a PID and caller's permission to query/modify its scheduling
+/// Validate a task ID and caller's permission to query or modify its scheduling
 /// parameters.
 ///
 /// Returns 0 if PID is valid and the caller has permission (pid==0 means
 /// current process, always allowed). Returns -ESRCH if the target doesn't
-/// exist, -EPERM if the caller's uid doesn't match per `can_signal()`.
+/// exist, -EPERM if the caller lacks scheduling permission.
 fn kernel_sched_validate_pid(pid: i32) -> i32 {
     if pid == 0 {
         return 0; // pid 0 means current process
@@ -11244,7 +12218,10 @@ fn kernel_sched_validate_pid(pid: i32) -> i32 {
     let sender_euid = caller.effective_uid();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Err(error) = table.ensure_init() { return -(error as i32); }
-    match table.get(pid as u32) {
+    let id = pid as u32;
+    // Keep process targets, including synthetic init, addressable for POSIX
+    // credential checks. Musl's pthread APIs pass worker TIDs here as well.
+    match table.get(id).or_else(|| table.get_process_containing_task(id)) {
         None => -(Errno::ESRCH as i32),
         Some(target) => {
             if syscalls::can_query_sched(
@@ -11603,6 +12580,11 @@ pub fn kernel_utimensat(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // WHY: a null path with length zero is the futimens form of utimensat.
     // Rust still requires raw slice pointers to be non-null when empty.
+    if path_ptr.is_null() && path_len == 0 {
+        if let Err(e) = syscalls::check_utimensat_null_path(dirfd) {
+            return -(e as i32);
+        }
+    }
     let path = if path_len == 0 {
         &[]
     } else if path_ptr.is_null() {
@@ -11630,7 +12612,7 @@ pub fn kernel_utimensat(
 pub fn kernel_madvise(addr: usize, len: usize, advice: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
-    let result = match syscalls::sys_madvise(proc, addr, len, advice) {
+    let result = match syscalls::sys_madvise(proc, &mut host, addr, len, advice) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
@@ -11792,6 +12774,13 @@ pub fn kernel_getresgid(
 /// getgroups — get supplementary group IDs.
 /// Returns count on success, negative errno on error.
 fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), Errno> {
+    // A negative int size is EINVAL (POSIX: smaller than the number of
+    // groups) whatever the destination; runtime-core's sys_getgroups owns
+    // the same rule. Checking it first keeps a NULL list from turning the
+    // answer into EFAULT.
+    if (size as i32) < 0 {
+        return Err(Errno::EINVAL);
+    }
     if size > 0 && list_ptr.is_null() {
         return Err(Errno::EFAULT);
     }
@@ -11800,18 +12789,27 @@ fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), E
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_getgroups(size: u32, list_ptr: *mut u32) -> i32 {
+    // WHY: a direct caller lends size * sizeof(gid_t), bounded to
+    // NGROUPS_MAX entries (no list is longer).
+    getgroups_into(
+        size,
+        list_ptr,
+        size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+    )
+}
+
+/// getgroups with the caller's count and the bytes actually lent at
+/// `list_ptr`. A count-only query never names or inspects a destination.
+fn getgroups_into(size: u32, list_ptr: *mut u32, capacity: u32) -> i32 {
     if let Err(error) = validate_getgroups_destination(size, list_ptr) {
         return -(error as i32);
     }
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_getgroups(proc, size) {
-        // WHY: the host lends size * sizeof(gid_t), bounded to NGROUPS_MAX
-        // entries (no list is longer). Count-only queries never name or
-        // inspect a destination.
         Ok(groups) => match syscalls::copy_getgroups_to_destination(
             size,
             list_ptr,
-            size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+            capacity,
             groups,
         ) {
             Ok(count) => count as i32,
@@ -12127,9 +13125,6 @@ pub fn kernel_recvmsg(
     pointer_width: u32,
     retry_token: i64,
 ) -> i32 {
-    use wasm_posix_shared::fd_flags::FD_CLOEXEC;
-    use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_CTRUNC};
-
     let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let mut host = WasmHostIO;
     let operation = crate::blocked_retry::BlockingRetryOperation::Recvmsg;
@@ -12161,170 +13156,15 @@ pub fn kernel_recvmsg(
             return -($error as i32);
         }};
     }
-    let width = match pointer_width {
-        4 => 4u8,
-        8 => 8u8,
-        _ => bail!(Errno::EINVAL),
-    };
-    let pid = proc.pid as i32;
-    let header = match crate::msghdr::read_msghdr(&mut host, pid, msg_addr as u64, width) {
-        Ok(header) => header,
-        Err(error) => bail!(error),
-    };
-    let iovecs = match crate::msghdr::read_iovecs(
-        &mut host,
-        pid,
-        header.iov_addr,
-        header.iov_count,
-        width,
-    ) {
-        Ok(iovecs) => iovecs,
-        Err(error) => bail!(error),
-    };
-    let capacity = match crate::msghdr::iovec_total(&iovecs) {
-        Ok(capacity) => capacity,
-        Err(error) => bail!(error),
-    };
-    let mut payload = match crate::guest_ptr::zeroed_io_staging(
-        capacity,
-        wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES,
-    ) {
-        Ok(payload) => payload,
-        Err(error) => bail!(error),
-    };
-    // A receive address buffer can be larger than the widest address the
-    // kernel can produce. Reserve only `sockaddr_storage`; validating the
-    // unused tail would conflate the caller's capacity with its use.
-    let addr_capacity = (header.name_len as usize).min(
-        wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES as usize,
-    );
-    let mut addr_staging =
-        match crate::guest_ptr::zeroed_io_staging(addr_capacity, addr_capacity.max(1)) {
-            Ok(staging) => staging,
-            Err(error) => bail!(error),
-        };
-
-    let (mut result, mut received) = match syscalls::sys_recvmsg(
-        proc,
-        &mut host,
-        fd,
-        &mut payload,
-        flags,
-        &mut addr_staging,
-    ) {
-        Ok(received) => (received.return_len as i32, Some(received)),
-        Err(err) => (-(err as i32), None),
-    };
-    if result == -(Errno::EAGAIN as i32) {
-        if let Err(error) = syscalls::ensure_blocking_retry_ofd_binding(
-            proc,
-            advisory_locks,
-            &mut host,
-            tid,
-            138,
-            fd,
-            None,
-        ) {
-            result = -(error as i32);
-        }
-    }
+    if pointer_width != u32::from(proc.pointer_width) { bail!(Errno::EINVAL); }
+    let received = runtime_core::guest_recvmsg::GuestRecvmsg::receive(proc, &mut host,
+        advisory_locks, tid, fd, msg_addr as u64, flags);
     finish_direct_blocking_retry_dispatch(proc, owns_active, owns_dispatch);
-
-    // Publish all result metadata even for a zero-byte datagram: a zero-length
-    // message can still carry descriptors and output flags.
-    let mut published_control_len = 0u32;
-    let mut installed_scm_rights = runtime_core::IoBuffer::new();
-    let mut published_name_len: Option<u32> = None;
-    let delivered_a_message = received.is_some();
-    let mut output_msg_flags = received
-        .as_ref()
-        .map_or(0, |received| received.output_flags);
-    if let Some(received) = received.as_mut() {
-        // Scatter the received bytes back across the caller's iovecs. The
-        // receive was bounded by their total, so this cannot overrun; a short
-        // result simply leaves the trailing buffers untouched.
-        let delivered = received.return_len.min(payload.len());
-        if let Err(error) =
-            crate::msghdr::scatter(&mut host, pid, &iovecs, &payload[..delivered])
-        {
-            result = -(error as i32);
-        }
-
-        if header.name_addr != 0 {
-            let addr_bytes = received.addr_len.min(addr_staging.len());
-            if addr_bytes > 0 {
-                if let Err(error) = crate::guest_ptr::write_guest_bytes(
-                    &mut host,
-                    pid,
-                    header.name_addr,
-                    &addr_staging[..addr_bytes],
-                ) {
-                    result = -(error as i32);
-                }
-            }
-            // msg_name PRESENCE, not its capacity, controls whether
-            // msg_namelen is a value-result field. A non-null zero-capacity
-            // pointer still receives the complete length -- that is how a
-            // caller learns its address buffer was too small.
-            published_name_len = Some(received.addr_len as u32);
-        }
-
-        if !received.ancillary_fds.is_empty() {
-            let in_flight = core::mem::take(&mut received.ancillary_fds);
-            if result < 0 {
-                drop(in_flight);
-                unsafe { crate::pipe::global_pipe_table().finish_ancillary_transition(); }
-            } else {
-                let fd_flags = if flags & MSG_CMSG_CLOEXEC != 0 {
-                    FD_CLOEXEC
-                } else {
-                    0
-                };
-                match syscalls::publish_scm_rights(
-                    proc, advisory_locks, &mut host, in_flight,
-                    crate::msghdr::ScmRightsOutput { addr: header.control_addr,
-                        capacity: header.control_len, pointer_width: width, fd_flags },
-                ) {
-                    Ok(publication) => {
-                        published_control_len = publication.control_len;
-                        if publication.truncated { output_msg_flags |= MSG_CTRUNC; }
-                        installed_scm_rights = publication.descriptors;
-                    }
-                    Err(error) => result = -(error as i32),
-                }
-            }
-        }
-    }
-
-    // Publish for a delivered message even when it carried zero bytes: a
-    // zero-length datagram still has descriptors and output flags, and the
-    // caller must be able to tell "no ancillary data" from a stale length it
-    // set before the call.
-    //
-    // But ONLY for a delivered message. On EAGAIN the host parks a retry and
-    // calls again with the same `msghdr`; zeroing `msg_controllen` here would
-    // leave that retry with no control capacity, so a descriptor that fitted
-    // the caller's buffer the first time would arrive truncated the second.
-    // Linux likewise leaves the header untouched on a failed `recvmsg`.
-    if delivered_a_message {
-        if let Err(error) = crate::msghdr::write_msghdr_results(
-            &mut host,
-            pid,
-            msg_addr as u64,
-            width,
-            published_name_len,
-            published_control_len,
-            output_msg_flags,
-        ) {
-            result = -(error as i32);
-        }
-    }
-
-    if result < 0 {
-        syscalls::rollback_scm_rights_fds(proc, advisory_locks, &mut host, installed_scm_rights);
-    }
+    let result = match received.and_then(|received| received.publish(proc, &mut host, advisory_locks)) {
+        Ok(length) => length as i32,
+        Err(error) => -(error as i32),
+    };
     syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
-
     deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
     result
 }
@@ -12512,6 +13352,18 @@ pub fn kernel_mprotect(addr: usize, len: usize, prot: u32) -> i32 {
         Err(e) => -(e as i32),
     };
     let mut host = WasmHostIO;
+    // WHY here: a request that removes read or write access succeeds without
+    // effect (Wasm memory has no page protection). libc refuses it with
+    // ENOTSUP unless the program declared the mprotect fiction, so a success
+    // here is that fiction (or a raw syscall) in use; the log says so, once
+    // per process image.
+    const READ_WRITE: u32 = 0x1 | 0x2;
+    if result == 0
+        && prot & READ_WRITE != READ_WRITE
+        && proc.memory.take_first_unenforced_protection()
+    {
+        crate::kmsg::klog_protection_not_enforced(&mut host, proc.pid, addr, len, prot);
+    }
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -13140,7 +13992,6 @@ fn cross_process_unix_connect(
     fd: i32,
     addr: &[u8],
 ) -> Result<(), Errno> {
-    use crate::pipe::PipeBuffer;
     use crate::socket::{SocketDomain, SocketState, SocketType};
 
     // sys_connect already validated this address before the cross-process
@@ -13214,9 +14065,7 @@ fn cross_process_unix_connect(
     // Allocate pipes only after both endpoints have been validated, so a
     // stale or wrong-type registry entry cannot leak global pipe slots.
     let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_pair(
-        PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?,
-    )?;
+    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_unix_stream_pair()?;
 
     let pending = crate::socket::PendingConnection {
         local_addr: [0;4],
@@ -14273,7 +15122,7 @@ pub extern "C" fn kernel_umask(mask: u32) -> u32 {
 pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_uname(buf) {
+    let result = match syscalls::sys_uname(buf, proc.pointer_width) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
@@ -14456,13 +15305,13 @@ fn channel_vector_io(
     iovcnt: u32,
     pointer_width: u32,
     kind: syscalls::VectorIoKind,
-) -> i32 {
+) -> ChannelDispatchOutcome {
     let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let mut host = WasmHostIO;
 
     let result = match caller_pointer_width_byte(pointer_width) {
-        Err(error) => -(error as i32),
-        Ok(width) => match syscalls::sys_vector_io(
+        Err(error) => Err(error),
+        Ok(width) => syscalls::sys_vector_io(
             proc,
             &mut host,
             advisory_locks,
@@ -14473,18 +15322,12 @@ fn channel_vector_io(
             iovcnt,
             width,
             kind,
-        ) {
-            Ok(n) => match i32::try_from(n) {
-                Ok(n) => n,
-                Err(_) => -(Errno::EOVERFLOW as i32),
-            },
-            Err(error) => -(error as i32),
-        },
+        ),
     };
 
     syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
+    guest_io_result(result, tid, syscall_nr, fd)
 }
 
 /// writev -- gather the caller's buffers and write them as one operation.
@@ -14496,7 +15339,7 @@ fn channel_writev(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i3
         iovcnt,
         pointer_width,
         syscalls::VectorIoKind::Write,
-    )
+    ).export_result
 }
 
 /// readv -- one read, whose returned prefix scatters into the caller's buffers.
@@ -14508,7 +15351,7 @@ fn channel_readv(fd: i32, iov_addr: u64, iovcnt: u32, pointer_width: u32) -> i32
         iovcnt,
         pointer_width,
         syscalls::VectorIoKind::Read,
-    )
+    ).export_result
 }
 
 /// Accept only the `RWF_*` flags this kernel implements.
@@ -14542,7 +15385,7 @@ fn channel_preadv(
         syscalls::VectorIoKind::Pread {
             offset: joined_positioned_offset(offset_lo, offset_hi),
         },
-    )
+    ).export_result
 }
 
 /// pwritev/pwritev2 -- positioned gather write. The offset arrives split.
@@ -14564,7 +15407,7 @@ fn channel_pwritev(
         syscalls::VectorIoKind::Pwrite {
             offset: joined_positioned_offset(offset_lo, offset_hi),
         },
-    )
+    ).export_result
 }
 
 /// sendfile -- copy data between file descriptors.
@@ -14806,8 +15649,8 @@ pub fn kernel_readlinkat(
 
 /// select — synchronous I/O multiplexing.
 ///
-/// Each fd_set uses the shared generated width. Null means the set is unused.
-/// Returns number of ready fds, or negative errno on error.
+/// Each present bitmap uses the validated channel slot capacity for nfds.
+/// Returns the number of ready bits across the sets, or negative errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_select(
     nfds: i32,
@@ -14821,7 +15664,9 @@ pub extern "C" fn kernel_select(
 ) -> i32 {
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
 
-    let fd_set_bytes = wasm_posix_shared::select::FD_SET_BYTES;
+    let Ok(fd_set_bytes) = wasm_posix_shared::select::slot_bytes(nfds as i64) else {
+        return -(Errno::EINVAL as i32);
+    };
     let pointer_range = |ptr: *mut u8, capacity: u32| -> Result<Option<(usize, usize)>, Errno> {
         if ptr.is_null() {
             return if capacity == 0 {
@@ -15948,6 +16793,129 @@ fn channel_futex(uaddr: u64, op: u32, val: u32, timeout: u64, uaddr2: u64, val3:
     ))
 }
 
+fn channel_psync(args: &[i64; 6]) -> i32 {
+    let (_gkl, proc, _locks) = unsafe { get_process_and_advisory_locks() };
+    if !proc.psync_admitted {
+        return -(Errno::ENOSYS as i32);
+    }
+    let task = channel_guest_task(proc);
+    let outcome = (|| {
+        let request = runtime_core::psync::Request {
+            opcode: args[0] as u32,
+            address: usize::try_from(checked_channel_pointer_bits(args[1], u32::from(task.pointer_width) * 8)?)
+                .map_err(|_| Errno::EFAULT)?,
+            initial: args[2] as u32,
+            clock: args[3] as u32,
+            deadline: checked_channel_pointer_bits(args[4], u32::from(task.pointer_width) * 8)?,
+        };
+        if args[5] != 0 { return Err(Errno::EINVAL); }
+        runtime_core::psync::request(proc, &mut WasmHostIO, task, request)
+    })();
+    report_park(outcome)
+}
+
+/// One legacy process-shared request (`wasm_posix_shared::legacy_pshared`)
+/// from the calling task. See `crate::pshared` for the semantics.
+///
+/// A blocking request that cannot complete parks the caller and is
+/// re-executed whenever its object changes; an operation that may unblock
+/// others notes their objects' wake sources, and the settle that follows
+/// this kernel entry re-executes the parked calls.
+fn channel_legacy_pshared(nr: u32, a1: u32, a2: u32) -> i32 {
+    use wasm_posix_shared::legacy_pshared as req;
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let task = channel_guest_task(proc);
+    let who = crate::pshared::Owner { pid: task.pid, tid: task.tid };
+    let table = unsafe { crate::pshared::global_pshared_table() };
+    let wake = |ids: &[u32]| {
+        crate::wait_park::with(|parks| {
+            for &id in ids {
+                parks.note_source_ready(crate::wait_queue::WakeSource::PShared { id });
+            }
+        });
+    };
+    let id_or_errno = |r: Result<u32, Errno>| match r {
+        Ok(id) => id as i32,
+        Err(e) => -(e as i32),
+    };
+    let unit = |r: Result<(), Errno>| match r {
+        Ok(()) => 0,
+        Err(e) => -(e as i32),
+    };
+    let result = match nr {
+        req::MUTEX_INIT => id_or_errno(table.mutex_init(a1)),
+        req::MUTEX_TRYLOCK => unit(table.mutex_trylock(a1, who)),
+        req::MUTEX_UNLOCK => match table.mutex_unlock(a1, who) {
+            Ok(wakes) => {
+                wake(&wakes);
+                0
+            }
+            Err(e) => -(e as i32),
+        },
+        req::MUTEX_DESTROY => unit(table.mutex_destroy(a1)),
+        req::COND_INIT => id_or_errno(table.cond_init()),
+        req::COND_WAIT_BEGIN => match table.cond_wait_begin(a1, a2, who) {
+            Ok(wakes) => {
+                wake(&wakes);
+                0
+            }
+            Err(e) => -(e as i32),
+        },
+        req::COND_SIGNAL => match table.cond_signal(a1) {
+            Ok(_) => {
+                wake(&[a1]);
+                0
+            }
+            Err(e) => -(e as i32),
+        },
+        req::COND_BROADCAST => match table.cond_broadcast(a1) {
+            Ok(_) => {
+                wake(&[a1]);
+                0
+            }
+            Err(e) => -(e as i32),
+        },
+        req::COND_DESTROY => unit(table.cond_destroy(a1)),
+        req::BARRIER_INIT => id_or_errno(table.barrier_init(a1)),
+        req::BARRIER_DESTROY => unit(table.barrier_destroy(a1)),
+        req::COND_WAIT_ABORT => {
+            table.cond_wait_abort(a1, who);
+            0
+        }
+        req::MUTEX_LOCK | req::COND_WAIT_CHECK | req::BARRIER_WAIT => {
+            let mutex = if nr == req::COND_WAIT_CHECK { a2 } else { 0 };
+            let (outcome, wakes) =
+                crate::wait_retry::attempt_pshared(nr, a1, mutex, task.pid, task.tid);
+            wake(&wakes);
+            let outcome = match outcome {
+                Err(Errno::EAGAIN) => {
+                    let op = crate::wait_retry::RetryOp::Pshared { request: nr, id: a1, mutex };
+                    crate::wait_park::with(|parks| {
+                        parks.park(
+                            task.pid,
+                            task.tid,
+                            // The same kind of wait as the futex a
+                            // process-private object would use.
+                            crate::wait_queue::WaitKind::Futex,
+                            alloc::vec![op.source()],
+                            None,
+                            crate::wait_park::Resume::Retry(op),
+                        )
+                    })
+                    .map(syscalls::ParkOutcome::Parked)
+                }
+                Ok(value) => Ok(syscalls::ParkOutcome::Done(value)),
+                Err(e) => Err(e),
+            };
+            report_park(outcome)
+        }
+        _ => -(Errno::ENOSYS as i32),
+    };
+    let mut host = WasmHostIO;
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result
+}
+
 /// The calling task, as the waiting syscalls name it.
 fn channel_guest_task(proc: &Process) -> syscalls::GuestTask {
     let pid = proc.pid;
@@ -16515,6 +17483,9 @@ fn publish_transfer_directly(pid: u32, tid: u32, op: &crate::wait_retry::RetryOp
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let Some(proc) = table.get(pid) else { return 0 };
     if proc.state != crate::process::ProcessState::Running
+        // Grouped publication has its own retained ProcessTable completion
+        // identity and physical hold. It must finish through that owner.
+        || table.memory_group_task(pid, tid).ok().flatten().is_some()
         || !proc.is_live_explicit_tid(tid)
         || crate::wait_park::signal_targets_task(proc, tid)
         || proc.memory.has_shared_mapping()
@@ -16649,26 +17620,29 @@ pub fn kernel_pselect6(
     mask_hi: u32,
 ) -> i32 {
     let (_gkl, proc, mut peers, advisory_locks) = unsafe { get_process_peers_and_locks() };
+    let Ok(fd_set_bytes) = wasm_posix_shared::select::slot_bytes(nfds as i64) else {
+        return -(Errno::EINVAL as i32);
+    };
 
     let readfds = if readfds_ptr.is_null() {
         None
     } else {
         Some(unsafe {
-            core::slice::from_raw_parts_mut(readfds_ptr, wasm_posix_shared::select::FD_SET_BYTES)
+            core::slice::from_raw_parts_mut(readfds_ptr, fd_set_bytes)
         })
     };
     let writefds = if writefds_ptr.is_null() {
         None
     } else {
         Some(unsafe {
-            core::slice::from_raw_parts_mut(writefds_ptr, wasm_posix_shared::select::FD_SET_BYTES)
+            core::slice::from_raw_parts_mut(writefds_ptr, fd_set_bytes)
         })
     };
     let exceptfds = if exceptfds_ptr.is_null() {
         None
     } else {
         Some(unsafe {
-            core::slice::from_raw_parts_mut(exceptfds_ptr, wasm_posix_shared::select::FD_SET_BYTES)
+            core::slice::from_raw_parts_mut(exceptfds_ptr, fd_set_bytes)
         })
     };
 
@@ -16945,7 +17919,10 @@ pub extern "C" fn kernel_pipe_write(
         Some(p) => p,
         None => return -(Errno::EBADF as i32),
     };
-    pipe.write(buf) as i32
+    match pipe.try_write(buf) {
+        Ok(written) => written as i32,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Close the write end of a pipe buffer (signals EOF to the reader).
@@ -17692,12 +18669,55 @@ pub extern "C" fn kernel_drain_wakeup_events(
     settle_signal_waits();
     release_orphaned_ofd_locks();
     settle_retry_waits();
+    if crate::wait_park::with(|parks| parks.epoll_ready()) {
+        if let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) {
+            settle_epoll_waits(now);
+        }
+    }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     if crate::wait_park::settle(table) {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     crate::wakeup::drain(out, max_events)
+}
+
+/// Recheck retained epoll descriptions before expiring guest deadlines.
+fn settle_epoll_waits(now: i64) {
+    let waiters = crate::wait_park::with(|parks| parks.take_epoll_waiters(now));
+    let mut host = WasmHostIO;
+    for (id, pid, tid, request) in waiters {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        if table.bind_current_tid(pid, tid).is_err() {
+            continue;
+        }
+        let result = match table.current_process_peers_and_locks() {
+            Some((proc, mut peers, _)) if proc.state != crate::process::ProcessState::Stopped => {
+                request.retry(proc, &mut peers, &mut host, tid)
+            }
+            _ => Err(Errno::EAGAIN),
+        };
+        table.clear_current_tid_binding();
+        let value = match result {
+            Ok(value) => value,
+            Err(Errno::EAGAIN) => continue,
+            Err(error) => -(error as i32),
+        };
+        crate::wait_park::with(|parks| parks.finish_epoll_waiter(id, value));
+    }
+}
+
+fn release_finished_epoll_waits() {
+    let finished = crate::wait_park::with(|parks| parks.take_finished_epoll());
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    for (pid, tid, token, restore_mask) in finished {
+        if let Some(proc) = table.get_mut(pid) {
+            let released = crate::epoll::finish_wait_token(proc, tid, token);
+            if released && restore_mask {
+                proc.finish_signal_mask_wait_for(tid, crate::signal::SignalMaskWaitKind::EpollPwait);
+            }
+        }
+    }
 }
 
 /// Collect the results the kernel decided for parked tasks.
@@ -17729,10 +18749,8 @@ pub extern "C" fn kernel_drain_wait_completions(
     } else {
         None
     };
-    // Timerfds are the other timed kernel state the host's timer serves (see
-    // kernel_wait_next_timeout_ns). Account the due ones now: their epoll
-    // interests are notified here, and the untargeted wake record makes the
-    // host retry the poll/select/epoll/read waits it keeps blocked.
+    // Account timerfds before rechecking epoll. Their expiration also raises
+    // a wake record for poll/select/read, which still have host-owned waits.
     if syscalls::timerfd_fire_due(&mut WasmHostIO) {
         crate::wakeup::push_timer_expired();
     }
@@ -17740,6 +18758,9 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_signal_waits();
     release_orphaned_ofd_locks();
     settle_retry_waits();
+    if let Some(now) = now {
+        settle_epoll_waits(now);
+    }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let drained = crate::wait_park::with(|parks| {
@@ -17771,6 +18792,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     // Every decision above, the sweep's EINTRs included, is unpublished
     // until this returns: release the finished calls' pins first.
     release_completed_retry_bindings();
+    release_finished_epoll_waits();
     drained
 }
 
@@ -18478,6 +19500,47 @@ pub extern "C" fn kernel_drain_fs_changes(out_ptr: *mut u8, out_len: u32) -> i32
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     match crate::fs_changes::drain(out) {
         Ok(read) => read as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The mounted KIFS format version, or zero when no KIFS image or volume is mounted.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_format_version() -> u32 {
+    crate::rootfs::mounted_format_version().unwrap_or(0)
+}
+
+/// Whether the active root filesystem can certify cached stat results.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_supports_stat_lease() -> i32 {
+    i32::from(crate::rootfs::is_enabled() && crate::rootfs::supports_stat_certification())
+}
+
+/// Take the certificate for the exact successful stat record request.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_stat_lease(
+    out_ptr: *mut u8,
+    capacity: u32,
+    pid: u32,
+    tid: u32,
+    syscall: u32,
+) -> i32 {
+    let len = capacity as usize;
+    if len != wasm_posix_shared::stat_cache_wire::BYTES
+        || out_ptr.is_null()
+        || (out_ptr as usize).checked_add(len).is_none()
+    {
+        return -(Errno::EINVAL as i32);
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(pid) else {
+        return 0;
+    };
+    let output = unsafe { core::slice::from_raw_parts_mut(out_ptr, len) };
+    match syscalls::stat_lease::take(proc, tid, syscall, output) {
+        Ok(true) => capacity as i32,
+        Ok(false) => 0,
         Err(error) => -(error as i32),
     }
 }

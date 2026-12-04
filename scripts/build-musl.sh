@@ -297,6 +297,69 @@ for upstream, intermediate, final in replacements:
 path.write_text(text)
 PY
 
+# A thread's start routine runs inside a language-runtime entry, as main does
+# (__kandelo_main_entry in src/env/__libc_start_main.c). The default runs the
+# routine and exits the thread; the SDK's C++ runtime glue
+# (libc/glue/cxxrt_entry.cpp) overrides it to call std::terminate for a C++
+# exception that no handler caught. The bodies that call the start routine
+# stay in pthread_create.c, the file whose functions
+# crates/fork-instrument/src/facts/side.rs declares as the thread registry's
+# dispatch sites.
+python3 - "$MUSL_DIR/src/thread/pthread_create.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+
+replacements = [
+    (
+        "static int start(void *p)\n{",
+        """/* Kandelo: run a thread's start routine and exit the thread. Not
+ * inlined, so each start-routine call has one dispatch site. */
+__attribute__((noinline))
+_Noreturn void __kandelo_run_pthread(void *(*start)(void *), void *arg)
+{
+\t__pthread_exit(start(arg));
+}
+
+__attribute__((noinline))
+_Noreturn void __kandelo_run_thrd(int (*start)(void *), void *arg)
+{
+\t__pthread_exit((void *)(uintptr_t)start(arg));
+}
+
+/* Kandelo: the thread's language-runtime entry; see build-musl.sh. */
+weak _Noreturn void __kandelo_pthread_entry(void *(*start)(void *), void *arg)
+{
+\t__kandelo_run_pthread(start, arg);
+}
+
+weak _Noreturn void __kandelo_thrd_entry(int (*start)(void *), void *arg)
+{
+\t__kandelo_run_thrd(start, arg);
+}
+
+static int start(void *p)
+{""",
+    ),
+    (
+        "\t__pthread_exit(args->start_func(args->start_arg));\n",
+        "\t__kandelo_pthread_entry(args->start_func, args->start_arg);\n",
+    ),
+    (
+        "\t__pthread_exit((void *)(uintptr_t)start(args->start_arg));\n",
+        "\t__kandelo_thrd_entry(start, args->start_arg);\n",
+    ),
+]
+for upstream, kandelo in replacements:
+    if text.count(upstream) != 1:
+        raise SystemExit(f"build-musl: could not patch pthread_create.c pattern: {upstream.splitlines()[0]!r}")
+    text = text.replace(upstream, kandelo, 1)
+
+path.write_text(text)
+PY
+
 # Copy CRT overlay (e.g., Wasm-specific crt1.c with proper main signature)
 if [ -d "$OVERLAY_DIR/crt" ]; then
     cp -r "$OVERLAY_DIR/crt/"* "$MUSL_DIR/crt/"
@@ -306,6 +369,11 @@ fi
 # 2. Write config.mak
 # ---------------------------------------------------------------
 echo "==> Writing config.mak..."
+# -fvisibility=default: musl's public interface has default visibility, as
+# on every Unix, and its internals are marked hidden in its own sources.
+# Clang's WebAssembly default is hidden, which kept a plugin host's
+# -rdynamic from exporting the libc functions its modules call. The static
+# library's code is the same either way.
 cat > "$MUSL_DIR/config.mak" << EOF
 ARCH = $ARCH
 srcdir = .
@@ -313,7 +381,7 @@ prefix = $SYSROOT
 CC = $CC --target=$TARGET
 AR = $AR
 RANLIB = $RANLIB
-CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -fno-trapping-math $CALLTYPES_FLAGS
+CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -fno-trapping-math -fvisibility=default $CALLTYPES_FLAGS
 CFLAGS_AUTO =
 LDFLAGS_AUTO =
 LIBCC =
@@ -423,6 +491,29 @@ echo "==> Building opt-in ucontext stand-ins..."
 rm -f "$SYSROOT/lib/libkandelo-ucontext-unsupported.a"
 "$AR" rcs "$SYSROOT/lib/libkandelo-ucontext-unsupported.a" "$SYSROOT/lib/ucontext_unsupported.o"
 rm -f "$SYSROOT/lib/ucontext_unsupported.o"
+
+# ---------------------------------------------------------------
+# 8b'. Build the opt-in mprotect (NOT part of libc.a)
+# ---------------------------------------------------------------
+# Wasm cannot enforce page protection, so libc.a defines no public mprotect
+# and a program that calls it fails to link. Software that only makes memory
+# accessible opts in with -lkandelo-mprotect, whose mprotect() refuses
+# requests that would remove access with ENOTSUP; see the source. Two
+# members: the policy-driven implementation, and the truthful mprotect()
+# over it. A link that declares the mprotect fiction gets a generated
+# mprotect() from the SDK driver instead of the second member.
+echo "==> Building opt-in mprotect..."
+for member in kandelo_mprotect_policy kandelo_mprotect; do
+    "$CC" --target=$TARGET -O2 \
+        -matomics -mbulk-memory \
+        -I"$SYSROOT/include" \
+        -c "$REPO_ROOT/libc/glue/$member.c" \
+        -o "$SYSROOT/lib/$member.o"
+done
+rm -f "$SYSROOT/lib/libkandelo-mprotect.a"
+"$AR" rcs "$SYSROOT/lib/libkandelo-mprotect.a" \
+    "$SYSROOT/lib/kandelo_mprotect_policy.o" "$SYSROOT/lib/kandelo_mprotect.o"
+rm -f "$SYSROOT/lib/kandelo_mprotect_policy.o" "$SYSROOT/lib/kandelo_mprotect.o"
 
 # ---------------------------------------------------------------
 # 8c. Private kernel-owned device runtime (pulled only when referenced)

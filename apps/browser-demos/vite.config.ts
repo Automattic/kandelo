@@ -1,5 +1,6 @@
-import { assertTerminalWorkerEntries } from "./vite/worker-entry-exports";
+import { dropWorkerEntryExports } from "./vite/worker-entry-exports";
 import { fileURLToPath } from "url";
+import { createRequire } from "node:module";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
@@ -20,6 +21,7 @@ import {
   resolveIndependentBinaries,
   withProgramIndexFreshness,
 } from "../../host/src/binary-resolver";
+import { browserRootfsCandidates } from "../../host/src/browser-rootfs-candidates";
 import { browserBinariesImports } from "./browser-binary-imports.mjs";
 import {
   browserImageModule32ModuleSpecifier,
@@ -48,6 +50,7 @@ import { handleDevCorsProxyRequest } from "./vite/dev-cors-proxy";
 import { devSignallingServer } from "./vite/dev-signalling";
 import { batchedResolverFiles, devLazyAssets } from "./vite/dev-lazy-assets";
 import { devPartialImage } from "./vite/dev-partial-image";
+import { terminalFontAssets } from "./vite/terminal-font-assets.mjs";
 import { normalizeDeploymentBase } from "../../web-libs/kandelo-session/src/deployment-scope";
 import {
   createVfsProductDeploymentPlugin,
@@ -167,7 +170,7 @@ const sourceOnlyViteAssets = configuredSourceOnlyRoot === null
     createSourceOnlyBinarySnapshotSession(),
     [
       "kernel.wasm",
-      "programs/wasm32/rootfs.vfs.zst",
+      "programs/wasm32/rootfs.kandelo-disk",
       ...authoredBrowserBinaryRelPaths,
     ],
     {
@@ -351,7 +354,7 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  * installed-package tiers). There is no legacy fallback path; a missing
  * kernel fails loudly instead.
  *
- * `@rootfs-vfs` resolves to `<repoRoot>/host/wasm/rootfs.vfs.zst` (built by
+ * `@rootfs-vfs` resolves to `<repoRoot>/host/wasm/rootfs.kandelo-disk` (built by
  * mkrootfs during `./run.sh setup`).
  *
  * `@kandelo-image-module32-wasm` resolves `kandelo_image_module32.wasm`, the
@@ -370,10 +373,14 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
   return {
     name: "resolve-kernel-artifacts-alias",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, _importer, options) {
       const queryIdx = source.indexOf("?");
       const pathPart = queryIdx === -1 ? source : source.slice(0, queryIdx);
       const query = queryIdx === -1 ? "" : source.slice(queryIdx);
+
+      if (options.scan && [KERNEL, ROOTFS, IMAGE_MODULE32, POSITIONED_IMAGE_MODULE32].includes(pathPart)) {
+        return { id: source, external: true };
+      }
 
       if (pathPart === KERNEL) {
         if (sourceOnlyViteAssets !== null) {
@@ -422,21 +429,15 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
       if (pathPart === ROOTFS) {
         if (configuredSourceOnlyRoot !== null) {
           return sourceOnlyViteAssets!.resolve(
-            "programs/wasm32/rootfs.vfs.zst",
+            "programs/wasm32/rootfs.kandelo-disk",
           );
         }
-        const candidates = [
-          path.resolve(repoRoot, "host/wasm/rootfs.vfs.zst"),
-          path.resolve(repoRoot, "local-binaries/rootfs.vfs.zst"),
-          path.resolve(repoRoot, "binaries/rootfs.vfs.zst"),
-          path.resolve(repoRoot, "local-binaries/programs/wasm32/rootfs.vfs.zst"),
-          path.resolve(repoRoot, "binaries/programs/wasm32/rootfs.vfs.zst"),
-        ];
+        const candidates = browserRootfsCandidates(repoRoot);
         for (const file of candidates) {
           if (fs.existsSync(file)) return access.approve(file) + query;
         }
         this.error(
-          "rootfs.vfs.zst not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
+          "rootfs.kandelo-disk not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
             candidates.map((file) => `  Looked at: ${file}`).join("\n"),
         );
       }
@@ -444,51 +445,6 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
     },
     configureServer(server) {
       access.attachServer(server);
-    },
-  };
-}
-
-/**
- * Vite plugin (worker build only): strip the dead `export { … }` that rolldown
- * synthesizes on worker entry chunks.
- *
- * A worker entry is a terminal module — nothing imports it — so the export is
- * dead. But its presence makes WebKit/Safari evaluate the module worker TWICE:
- * the second (uninitialized) evaluation reinstalls `self.onmessage` bound to a
- * fresh module state whose `initReady` is false, which shadows the first
- * evaluation's handler and silently parks the kernel's lazy-VFS registration
- * messages — deadlocking `kernel.init()` so the shell never boots. Chromium and
- * Firefox evaluate the module once and are unaffected. Dropping the export
- * makes the worker a plain single-evaluation module on every engine.
- *
- * The "proper" lever for this is `preserveEntrySignatures: false`, but as of
- * 2026-07-02 (Vite 8 / rolldown 1.0.3) setting it under `worker.rollupOptions`
- * had zero effect here (byte-identical output): rolldown-vite does not thread
- * that option into the worker build. So we strip the artifact at `renderChunk`
- * instead — a build-time output transform, not a runtime workaround. Revisit
- * once rolldown-vite honors `preserveEntrySignatures` for worker builds (or
- * stops emitting the dead export), and this plugin can be dropped for the
- * option.
- */
-function dropWorkerEntryExports(): Plugin {
-  const strippedEntryFacades = new Set<string>();
-  return {
-    name: "drop-worker-entry-exports",
-    enforce: "post",
-    renderChunk(code, chunk) {
-      if (!chunk.isEntry) return null;
-      const stripped = code.replace(/\bexport\s*\{[^}]*\}\s*;?\s*$/, "");
-      if (stripped === code) return null;
-      if (chunk.facadeModuleId === null) {
-        this.error(
-          `stripped worker entry ${chunk.fileName} lacks a stable facade identity`,
-        );
-      }
-      strippedEntryFacades.add(chunk.facadeModuleId);
-      return { code: stripped, map: null };
-    },
-    generateBundle(_options, bundle) {
-      assertTerminalWorkerEntries(strippedEntryFacades, bundle, message => this.error(message));
     },
   };
 }
@@ -1048,6 +1004,26 @@ function selectedDemoInputs(): typeof demoInputs | Record<string, string> {
 
 const disableBrowserTestHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR === "1";
 
+function disableBrowserTestDevSocket(): Plugin {
+  const vitePackage = createRequire(import.meta.url).resolve("vite/package.json");
+  const client = normalizePath(path.join(path.dirname(vitePackage), "dist/client/client.mjs"));
+  const connect = "transport.connect(createHMRHandler(handleMessage));";
+  return {
+    name: "kandelo-browser-test-dev-socket",
+    apply: "serve",
+    enforce: "pre",
+    transform(code, id) {
+      if (id !== client) return;
+      // Vite still injects its dev client with server.ws disabled. Keep its
+      // CSS helpers and skip the socket that can reload a running test page.
+      if (code.indexOf(connect) === -1 || code.indexOf(connect) !== code.lastIndexOf(connect)) {
+        this.error("Update the browser-test dev socket hook for this Vite client");
+      }
+      return code.replace(connect, "");
+    },
+  };
+}
+
 export default defineConfig(() => {
   const base = normalizeDeploymentBase(process.env.VITE_BASE ?? "/");
 
@@ -1058,42 +1034,48 @@ export default defineConfig(() => {
       alias: browserRepositoryAliases(repoRoot),
     },
     plugins: [
+      disableBrowserTestHmr && disableBrowserTestDevSocket(),
       vfsProductsPlugin(base),
       devPartialImage({ partialDir: path.resolve(repoRoot, "local-binaries/partial") }),
       react(),
+      terminalFontAssets(),
       browserTestGlAudit(),
       // Before the SourceOnly store, and like it `enforce: "pre"`: the
       // store's middleware answers the pinned path this route rewrites a
       // lazy-asset request to, so this one must run first.
-      devLazyAssets({
-        serve: sourceOnlyViteAssets === null
-          ? batchedResolverFiles({
-            projectionPath: path.resolve(
-              repoRoot,
-              "local-binaries/source-only-v1/.kandelo/source-only-program-projection-v1.json",
-            ),
-            identity: (file) => {
-              try {
-                const metadata = fs.statSync(file);
-                return `${metadata.size}:${metadata.mtimeMs}`;
-              } catch {
-                return null;
-              }
+      devLazyAssets(sourceOnlyViteAssets === null
+          ? {
+            prepareOnStart: process.env.KANDELO_BROWSER_TEST_PREPARE_LAZY_ASSETS === "1",
+            ...batchedResolverFiles({
+              projectionPath: path.resolve(
+                repoRoot,
+                "local-binaries/source-only-v1/.kandelo/source-only-program-projection-v1.json",
+              ),
+              identity: (file) => {
+                try {
+                  const metadata = fs.statSync(file);
+                  return `${metadata.size}:${metadata.mtimeMs}`;
+                } catch {
+                  return null;
+                }
+              },
+              listMembers: (file) =>
+                (JSON.parse(fs.readFileSync(file, "utf8")) as {
+                  nodes: { members: { mirrorPath: string }[] }[];
+                }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
+              resolveBatch: (relPaths) =>
+                withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
+              resolveOne: tryResolveBinary,
+              approve: (file) => binaryDevAccess.approve(file),
+            }),
+          }
+          : {
+            serve(relPath) {
+              const pinned = sourceOnlyViteAssets.servePath(relPath);
+              return pinned === null ? null : { kind: "path", path: pinned };
             },
-            listMembers: (file) =>
-              (JSON.parse(fs.readFileSync(file, "utf8")) as {
-                nodes: { members: { mirrorPath: string }[] }[];
-              }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
-            resolveBatch: (relPaths) =>
-              withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
-            resolveOne: tryResolveBinary,
-            approve: (file) => binaryDevAccess.approve(file),
-          })
-          : (relPath) => {
-            const pinned = sourceOnlyViteAssets.servePath(relPath);
-            return pinned === null ? null : { kind: "path", path: pinned };
           },
-      }),
+      ),
       ...(sourceOnlyViteAssets === null
         ? []
         : [sourceOnlyViteAssets.plugin()]),
@@ -1112,6 +1094,7 @@ export default defineConfig(() => {
       port: preferredLocalPort,
       headers: crossOriginIsolationHeaders,
       hmr: disableBrowserTestHmr ? false : undefined,
+      ws: disableBrowserTestHmr ? false : undefined,
       watch: disableBrowserTestHmr
         ? {
             ignored: ["**/test-runs/**", "**/host/dist/**"],
@@ -1125,6 +1108,12 @@ export default defineConfig(() => {
         allow: [repoRoot, browserExternalArtifactRoot],
       },
     },
+    // Discovery can replace optimized modules while a test page is loading.
+    // Prebundle the CommonJS React entry points before serving test pages.
+    optimizeDeps: disableBrowserTestHmr ? {
+      noDiscovery: true,
+      include: ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"],
+    } : undefined,
     preview: {
       host: "127.0.0.1",
       port: preferredLocalPort,
@@ -1163,6 +1152,7 @@ export default defineConfig(() => {
       "**/*.sql",
       "**/*.vfs",
       "**/*.vfs.zst",
+      "**/*.kandelo-disk",
       "**/*.zip",
     ],
   };

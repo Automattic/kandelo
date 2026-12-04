@@ -48,14 +48,14 @@ pub(crate) struct PartialImage {
 /// for it and has no partial build; `images_match_the_product_registry` keeps
 /// this table equal to `packages/sets/local-supported.toml`.
 pub(crate) const PARTIAL_IMAGES: &[PartialImage] = &[
-    PartialImage { name: "shell", product_id: "browser-main-shell", package: "shell", output: "shell.vfs.zst" },
-    PartialImage { name: "nginx", product_id: "browser-nginx", package: "nginx-vfs", output: "nginx-vfs.vfs.zst" },
-    PartialImage { name: "nginx-php", product_id: "browser-nginx-php", package: "nginx-php-vfs", output: "nginx-php-vfs.vfs.zst" },
-    PartialImage { name: "nginx-python", product_id: "browser-nginx-python", package: "nginx-python-vfs", output: "nginx-python-vfs.vfs.zst" },
-    PartialImage { name: "wordpress", product_id: "browser-wordpress", package: "wordpress", output: "wordpress.vfs.zst" },
-    PartialImage { name: "lamp", product_id: "browser-lamp", package: "lamp", output: "lamp.vfs.zst" },
-    PartialImage { name: "web-stack", product_id: "browser-web-stack", package: "web-stack-vfs", output: "web-stack-vfs.vfs.zst" },
-    PartialImage { name: "wordpress-family", product_id: "browser-wordpress-family", package: "wordpress-family-vfs", output: "wordpress-family-vfs.vfs.zst" },
+    PartialImage { name: "shell", product_id: "browser-main-shell", package: "shell", output: "shell.kandelo-disk" },
+    PartialImage { name: "nginx", product_id: "browser-nginx", package: "nginx-vfs", output: "nginx-vfs.kandelo-disk" },
+    PartialImage { name: "nginx-php", product_id: "browser-nginx-php", package: "nginx-php-vfs", output: "nginx-php-vfs.kandelo-disk" },
+    PartialImage { name: "nginx-python", product_id: "browser-nginx-python", package: "nginx-python-vfs", output: "nginx-python-vfs.kandelo-disk" },
+    PartialImage { name: "wordpress", product_id: "browser-wordpress", package: "wordpress", output: "wordpress.kandelo-disk" },
+    PartialImage { name: "lamp", product_id: "browser-lamp", package: "lamp", output: "lamp.kandelo-disk" },
+    PartialImage { name: "web-stack", product_id: "browser-web-stack", package: "web-stack-vfs", output: "web-stack-vfs.kandelo-disk" },
+    PartialImage { name: "wordpress-family", product_id: "browser-wordpress-family", package: "wordpress-family-vfs", output: "wordpress-family-vfs.kandelo-disk" },
 ];
 
 /// Packages every partial shell carries besides the rootfs closure. The CA
@@ -220,7 +220,7 @@ pub(crate) struct PartialManifest {
 }
 
 pub(crate) fn image_file_name(image: &PartialImage) -> String {
-    format!("{}-partial.vfs.zst", image.name)
+    format!("{}-partial.kandelo-disk", image.name)
 }
 
 fn now_rfc3339() -> String {
@@ -240,7 +240,8 @@ fn clear_previous(dir: &Path) -> Result<(), String> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name == MANIFEST_NAME || name == "demo.json" || name == "registry"
-            || name.ends_with("-partial.vfs.zst") || name.ends_with(".partial-tmp")
+            || name.ends_with("-partial.kandelo-disk") || name.ends_with("-partial.vfs.zst")
+            || name.ends_with(".partial-tmp")
         {
             let path = entry.path();
             if path.is_dir() {
@@ -614,7 +615,14 @@ fn run_package_tests(repo: &Path, packages: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let mut vitest = Command::new("npx");
-    vitest.current_dir(repo.join("host")).args(["vitest", "run"]);
+    vitest
+        .current_dir(repo.join("host"))
+        .args(["vitest", "run"])
+        .env("WASM_POSIX_RESOLUTION_POLICY", "source-only-v1")
+        .env(
+            "WASM_POSIX_SOURCE_ONLY_BINARY_ROOT",
+            repo.join("local-binaries/source-only-v1"),
+        );
     for dir in &dirs {
         vitest.arg(dir);
     }
@@ -705,7 +713,7 @@ mod tests {
             schema: 1,
             image: "shell".into(),
             product_id: "browser-main-shell".into(),
-            file: "shell-partial.vfs.zst".into(),
+            file: image_file_name(&PARTIAL_IMAGES[0]),
             sha256: "00".into(),
             bytes: 1,
             packages: vec!["tmux".into()],
@@ -715,6 +723,7 @@ mod tests {
             built_at: "2026-11-07T00:00:00Z".into(),
         };
         let value = serde_json::to_value(&manifest).unwrap();
+        assert_eq!(value["file"], "shell-partial.kandelo-disk");
         for key in ["schema", "image", "productId", "file", "sha256", "bytes", "packages", "selection", "activities", "excludedActivities", "builtAt"] {
             assert!(value.get(key).is_some(), "missing {key}");
         }

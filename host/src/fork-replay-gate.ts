@@ -87,6 +87,35 @@ type ForkReplayCoordinatorPhase =
   | "committed"
   | "cancelled";
 
+const observedReplays = new WeakMap<WorkerHandle, ForkReplayGateCoordinator>();
+const processRetirements = new WeakMap<Error, {
+  coordinator: ForkReplayGateCoordinator;
+  completion: Promise<void>;
+}>();
+
+/** Called by the exact process-exit owner after publishing its teardown.
+ * A Worker exit event alone cannot authorize abandoning a fork transaction. */
+export function retireForkReplayWorker(worker: WorkerHandle, completion: Promise<void>): boolean {
+  const coordinator = observedReplays.get(worker);
+  if (!coordinator || (coordinator.currentPhase !== "pending"
+      && coordinator.currentPhase !== "ready")) return false;
+  const error = new Error(`${coordinator.context}: process exit owns replay retirement`);
+  processRetirements.set(error, { coordinator, completion });
+  coordinator.cancel(error);
+  return true;
+}
+
+/** Preserve the first failure and join the existing exit owner. Never roll
+ * back its waitable child or claim that termination proves memory quiescence. */
+export async function waitForForkReplayRetirement(
+  coordinator: ForkReplayGateCoordinator, error: unknown,
+): Promise<boolean> {
+  const retirement = error instanceof Error ? processRetirements.get(error) : undefined;
+  if (!retirement || retirement.coordinator !== coordinator) return false;
+  await retirement.completion;
+  return true;
+}
+
 function cancellationError(context: string, reason: unknown): Error {
   if (reason instanceof Error) return reason;
   return new Error(
@@ -138,6 +167,10 @@ export class ForkReplayGateCoordinator {
     return this.readyPromise;
   }
 
+  throwIfCancelled(): void {
+    if (this.phase === "cancelled") throw this.cancelledWith!;
+  }
+
   commit(): void {
     if (this.phase === "cancelled") {
       throw this.cancelledWith
@@ -174,12 +207,16 @@ export function observeForkReplayWorker(
   worker: WorkerHandle,
   pid: number,
   isCurrentGeneration: () => boolean,
-): void {
+  retireWithProcessExit = false,
+): () => void {
+  // Ordinary fork may join its independent child's exit owner. vfork keeps
+  // its borrower-specific completion and address-space containment protocol.
+  if (retireWithProcessExit) observedReplays.set(worker, coordinator);
   const protocolFailure = (detail: string): void => {
     coordinator.cancel(new Error(`${coordinator.context}: ${detail}`));
   };
 
-  worker.on("message", (raw: unknown) => {
+  const onMessage = (raw: unknown): void => {
     const message = raw as Partial<WorkerToHostMessage>;
     if (message.type === "fork_replay_ready") {
       if (message.pid !== pid) {
@@ -209,14 +246,21 @@ export function observeForkReplayWorker(
         );
       }
     }
-  });
+  };
 
-  worker.on("error", (error: Error) => {
+  const onError = (error: Error): void => {
     protocolFailure(
       `Worker error before replay readiness: ${error.message || String(error)}`,
     );
-  });
-  worker.on("exit", (code: number) => {
+  };
+  const onExit = (code: number): void => {
     protocolFailure(`Worker exited before replay readiness (code=${code})`);
-  });
+  };
+  worker.on("message", onMessage);
+  worker.on("error", onError);
+  worker.on("exit", onExit);
+  return () => {
+    worker.off("message", onMessage); worker.off("error", onError); worker.off("exit", onExit);
+    if (observedReplays.get(worker) === coordinator) observedReplays.delete(worker);
+  };
 }

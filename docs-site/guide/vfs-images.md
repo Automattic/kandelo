@@ -1,25 +1,32 @@
-# VFS Images
+# Kandelo Disk Images
 
 ::: warning API stability
-The VFS binary format, image metadata, and helper APIs are experimental. Images should declare their intended kernel ABI, and maintainers should expect to rebuild images after ABI or tooling changes.
+The disk image format, its metadata, and helper APIs are experimental. If you build disk images, declare the intended kernel ABI and plan to rebuild them after ABI or tooling changes.
 :::
 
-A Kandelo VFS image is a serialized filesystem tree. It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, and image builders write it through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
+A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, and image builders write it through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
 
-Kandelo accepts:
+## Why `.kandelo-disk`?
 
-- `.vfs` - uncompressed image bytes;
-- `.vfs.zst` - zstd-compressed image bytes.
+Kandelo builds and exports bootable images as `.kandelo-disk`. The extension
+identifies a Kandelo disk in a file manager or download list, and the hyphen
+keeps the two words easy to read.
 
-The host detects zstd-compressed images and decodes them before handing the
-bytes to the kernel; the kernel refuses an image whose ABI, seals or
-deferred-file sections it cannot verify. To inspect an image offline, use
+Raw and Zstandard-compressed disks share the same suffix so a future native
+Kandelo app can register one file association for both. Kandelo detects
+compression from the file bytes, and the disk header carries the format
+version. This lets the extension stay stable as the format evolves. The
+importer also accepts legacy `.vfs` and `.vfs.zst` files.
+
+The host decompresses Zstandard data before passing it to the kernel. The
+kernel refuses an image whose ABI, seals or deferred-file sections it cannot
+verify. To inspect an image offline, use
 `node tools/mkrootfs/bin/mkrootfs.mjs inspect` or
 `cargo run -p xtask -- vfs-image describe <image>`.
 
-## When To Use A VFS Image
+## When To Use A Disk Image {#when-to-use-a-vfs-image}
 
-Use a VFS image when a browser machine needs:
+Use a disk image when a browser computer needs any of the following.
 
 - an interpreter or shell plus runtime files;
 - Unix-style configuration under `/etc`;
@@ -30,6 +37,28 @@ Use a VFS image when a browser machine needs:
 
 For a single tiny Wasm program and no filesystem tree, a custom lab can boot the canonical rootfs image and write its files with `writeFileToVfs()`, but that is not the preferred path for user-facing demos.
 
+## Export a Running Computer
+
+Open **More → Export → Export disk image**, then choose **Save image** when the
+`.kandelo-disk` is ready. Kandelo holds guest syscalls while capturing the root
+filesystem. Open terminals and services continue in the original computer
+after the capture. A boot from the export starts a fresh computer with the
+captured files. Boot-local storage such as `/tmp` starts empty.
+
+Open **Library → New computer → Import disk image**. Drop or choose a
+`.kandelo-disk`, `.vfs`, or `.vfs.zst` file, or enter the image’s full
+HTTP(S) URL. Select **Import and boot**
+to create a temporary computer in this browser. To retain it, select **Keep
+this computer** in the Library. If the image is hosted on another origin, its
+server must allow Kandelo to fetch it via CORS.
+
+You can also host the export at a new URL and boot it using `?vfs=...`.
+Deferred files and archives in a Kandelo export load on demand from their
+original asset URLs. For an image with relative asset references, importing
+by URL resolves those references relative to the downloaded image's URL.
+When importing a local image you built yourself, use absolute HTTP(S) URLs
+for deferred assets that live outside the Kandelo deployment.
+
 ## Build From A Manifest
 
 The `mkrootfs` CLI builds, inspects, extracts, and edits VFS images.
@@ -37,23 +66,29 @@ The `mkrootfs` CLI builds, inspects, extracts, and edits VFS images.
 From the repo root:
 
 ```bash
+abi=$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' crates/program-abi/src/lib.rs)
 node tools/mkrootfs/bin/mkrootfs.mjs build MANIFEST images/rootfs \
-  -o host/wasm/rootfs.vfs.zst \
-  --kernel-abi 49
+  -o ./rootfs.kandelo-disk \
+  --compress \
+  --kernel-abi "$abi"
 ```
 
-The canonical rootfs build is wrapped by:
+The rootfs wrapper includes the repository's package manifest and writes a
+compressed `host/wasm/rootfs.kandelo-disk`. Set `ROOTFS_OUT` to choose a path.
 
 ```bash
 bash scripts/build-rootfs.sh
 ```
 
+The partial-image build also writes a compressed disk to
+`local-binaries/partial/<image>-partial.kandelo-disk`.
+
 For custom images, use your own source tree and manifest:
 
 ```bash
 node tools/mkrootfs/bin/mkrootfs.mjs build ./MY-MANIFEST ./rootfs \
-  -o ./dist/my-machine.vfs \
-  --kernel-abi 49
+  -o ./dist/my-machine.kandelo-disk \
+  --kernel-abi "$abi"
 ```
 
 ## Manifest Grammar
@@ -93,20 +128,20 @@ Example:
 /home/maker      d  0755  1000  1000
 /etc/passwd      f  0644  0     0
 /bin/sh          l  0777  0     0  target=/usr/bin/bash
-/usr/bin/bash    f  0755  0     0  lazy_url=binaries/programs/wasm32/bash.wasm lazy_size=1234567
+/usr/bin/bash    f  0755  0     0  lazy_url=binaries/programs/wasm32/bash/bash.wasm lazy_size=1234567
 archive          url=./runtime.zip base=/usr fmode=0644 dmode=0755 uid=0 gid=0
 ```
 
 ## Inspect An Image
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.vfs --metadata
+node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.kandelo-disk --metadata
 ```
 
 JSON output is available for scripts:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.vfs \
+node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.kandelo-disk \
   --metadata \
   --format json
 ```
@@ -116,7 +151,7 @@ node tools/mkrootfs/bin/mkrootfs.mjs inspect ./dist/my-machine.vfs \
 Extract a VFS image to a host directory:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs extract ./dist/my-machine.vfs ./out/rootfs \
+node tools/mkrootfs/bin/mkrootfs.mjs extract ./dist/my-machine.kandelo-disk ./out/rootfs \
   --manifest
 ```
 
@@ -127,7 +162,7 @@ node tools/mkrootfs/bin/mkrootfs.mjs extract ./dist/my-machine.vfs ./out/rootfs 
 Use `mkrootfs add` for a small ad-hoc edit:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.vfs /etc/motd \
+node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /etc/motd \
   --file ./motd \
   --mode 0644 \
   --uid 0 \
@@ -138,8 +173,8 @@ node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.vfs /etc/motd \
 Other forms:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.vfs /opt --dir --mode 0755
-node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.vfs /bin/sh --symlink /usr/bin/bash --force
+node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /opt --dir --mode 0755
+node tools/mkrootfs/bin/mkrootfs.mjs add ./dist/my-machine.kandelo-disk /bin/sh --symlink /usr/bin/bash --force
 ```
 
 For repeatable images, prefer changing the source tree or manifest and rebuilding.

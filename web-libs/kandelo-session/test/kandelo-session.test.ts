@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { validateMemoryGroupUsage } from "../../../host/src/memory-group-usage";
 import {
   LiveKernelHost,
   type BootDescriptor,
@@ -295,6 +296,76 @@ function makeVfs(
 
 // ── LiveKernelHost ─────────────────────────────────────────────────────
 
+describe("LiveKernelHost: optional memory-group inspection", () => {
+  const snapshot = () => validateMemoryGroupUsage({
+    admission: { group: 7, maximumPages: 8192, maximumProcesses: 100, maximumTasks: 200,
+      processes: 4, tasks: 5, quarantinedTasks: 1, backings: 1, images: 4, accepting: true },
+    backing: { group: 7, images: 3, replicas: 8, exposedReplicas: 2, quarantinedReplicas: 1,
+      allocatedPages: 96, pendingWaitDrains: 1, nativeObservers: 2, mappingStagingBytes: 1024,
+      retainedMappingReferences: 6, sharedObjects: 1, sharedPages: 4, sharedImageReferences: 5,
+      maximumPages: 8192, highWaterPages: 120, physicalExtentPages: 128,
+      pausedImages: 1, unacknowledgedReplicas: 1, waitQueueLock: 0, waitQueueNodes: 2,
+      pendingCompletions: 1 },
+  })!;
+
+  it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
+    const usage = snapshot();
+    const inspect = vi.fn().mockResolvedValue(usage);
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: inspect });
+    expect(inspect).not.toHaveBeenCalled();
+    const values = Object.fromEntries((await host.getKernelState()).map(row => [row.k, row.v]));
+    expect(values).toMatchObject({
+      "kandelo.memory_group.pageBytes": "65536",
+      "kandelo.memory_group.admission.group": "7",
+      "kandelo.memory_group.admission.accepting": "true",
+      "kandelo.memory_group.backing.allocatedPages": "96",
+      "kandelo.memory_group.backing.sharedPages": "4",
+      "kandelo.memory_group.backing.sharedImageReferences": "5",
+      "kandelo.memory_group.backing.physicalExtentPages": "128",
+      "kandelo.memory_group.backing.mappingStagingBytes": "1024",
+    });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    values["kandelo.memory_group.backing.sharedPages"] = "999";
+    expect(usage.backing?.sharedPages).toBe(4);
+    inspect.mockResolvedValueOnce({ ...usage, backing: null });
+    const fresh = await host.getKernelState();
+    expect(fresh).toContainEqual({ k: "kandelo.memory_group.backing", v: "unallocated" });
+    expect(fresh.some(row => row.k === "kandelo.memory_group.backing.sharedPages")).toBe(false);
+  });
+
+  it("adds no group rows when the attached host has no opted-in group", async () => {
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: async () => null });
+    expect((await host.getKernelState()).some(row => row.k.startsWith("kandelo.memory_group"))).toBe(false);
+  });
+
+  it("surfaces a busy allocator instead of reusing a preceding snapshot", async () => {
+    const error = new Error("Memory-group inspection refused: EAGAIN");
+    const inspect = vi.fn().mockResolvedValueOnce(snapshot()).mockRejectedValueOnce(error);
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: inspect });
+    await host.getKernelState();
+    await expect(host.getKernelState()).rejects.toBe(error);
+  });
+
+  it("rejects an old machine's late counters after kernel replacement", async () => {
+    let finish!: (value: ReturnType<typeof snapshot>) => void;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: () => {
+      start();
+      return new Promise(resolve => { finish = resolve; });
+    } });
+    const pending = host.getKernelState();
+    await started;
+    host.attachKernel({});
+    finish(snapshot());
+    await expect(pending).rejects.toThrow("Kernel changed during state inspection");
+  });
+});
+
 describe("LiveKernelHost: mounted filesystem configuration", () => {
   it("reports the mounted OPFS base instead of presenting the download URL as its storage", async () => {
     const host = new LiveKernelHost({ descriptor: DUMMY_DESCRIPTOR, status: "running" });
@@ -429,6 +500,28 @@ describe("LiveKernelHost: worker-owned VFS", () => {
 });
 
 describe("LiveKernelHost: raw VFS surface", () => {
+  it("pins bounded export reads to one attachment, including pending reads and same-object reattachment", async () => {
+    let finish!: (value: Uint8Array) => void;
+    const range = vi.fn(async (_path: string, _offset: number, _length: number): Promise<Uint8Array> => new Uint8Array([7]));
+    const kernel = { readDirFromVfs: vi.fn(async () => []), readFileRangeFromVfs: range } as unknown as KernelLike;
+    const host = new LiveKernelHost({ kernel });
+    const reader = host.captureVfsReader();
+    expect(await reader.readDir("/")).toEqual([]);
+    expect(await reader.readRange("/file", 2, 1)).toEqual(new Uint8Array([7]));
+    expect(range).toHaveBeenCalledWith("/file", 2, 1);
+    for (const [offset, length] of [[-1, 1], [0.5, 1], [0, 0], [0, 262145]]) await expect(reader.readRange("/file", offset, length)).rejects.toThrow("Invalid export read range");
+    range.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = reader.readRange("/file", 0, 1);
+    host.attachKernel(kernel);
+    finish(new Uint8Array([1]));
+    await expect(pending).rejects.toThrow("computer changed");
+    await expect(reader.readDir("/")).rejects.toThrow("computer changed");
+    const next = host.captureVfsReader();
+    host.detachKernel();
+    await expect(next.readRange("/file", 0, 1)).rejects.toThrow("computer changed");
+    expect(() => host.captureVfsReader()).toThrow("cannot export");
+  });
+
   it("reports a missing path as null rather than an error", async () => {
     const host = new LiveKernelHost({
       kernel: {
@@ -1814,6 +1907,7 @@ const LOGIN_SESSION_POLICY = {
 } satisfies TerminalSessionPolicy;
 
 type TerminalSpawn = {
+  executionBackend?: "ordinary" | "memory-group";
   pid: number;
   programPath: string;
   argv: string[];
@@ -1847,6 +1941,7 @@ function terminalSessionHarness(
       const pid = nextPid++;
       spawns.push({
         pid,
+        executionBackend: options?.executionBackend,
         programPath,
         argv: argv.slice(),
         uid: options?.uid,
@@ -1922,6 +2017,20 @@ async function settleTerminalSessionWork(): Promise<void> {
 describe("LiveKernelHost: supervised terminal sessions", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("selects grouped execution only for an explicit fresh terminal and keeps it across restart", async () => {
+    vi.useFakeTimers();
+    const harness = terminalSessionHarness();
+    await harness.host.attachPty("/dev/pts/0");
+    await harness.host.attachPty("/dev/pts/1", undefined, undefined, { executionBackend: "memory-group" });
+    expect(harness.spawns.map(s => s.executionBackend)).toEqual([undefined, "memory-group"]);
+    await expect(harness.host.attachPty("/dev/pts/0", undefined, undefined, { executionBackend: "memory-group" })).rejects.toThrow("cannot change");
+    harness.exit(2);
+    await settleTerminalSessionWork();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(harness.spawns[2].executionBackend).toBe("memory-group");
+    harness.host.detachKernel();
   });
 
   it("autologins once per logical PTY and UI reattachment starts no process", async () => {
@@ -2004,7 +2113,7 @@ describe("LiveKernelHost: supervised terminal sessions", () => {
       afterExit: { programPath: "/bin/new-login", argv: ["new-login"] } });
     await vi.advanceTimersByTimeAsync(250);
     expect(harness.spawns.at(-1)?.argv).toEqual(["login", "-p"]);
-    expect(harness.spawns.at(-1)?.programPath).toBe("/usr/bin/login");
+    expect(harness.spawns.at(-1)?.programPath).toBe("/bin/login");
   });
 
   it("resets restart delay after a process survives for two seconds", async () => {
@@ -2282,7 +2391,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
 
   it("preserves a lazy gallery image resolver without invoking it", async () => {
     const host = new LiveKernelHost();
-    const resolveVfsImageUrl = vi.fn(async () => "/node-vfs.vfs.zst");
+    const resolveVfsImageUrl = vi.fn(async () => "/node-vfs.kandelo-disk");
     host.setGalleryItems([{
       id: "node",
       title: "Node",
@@ -2298,7 +2407,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
 
     const [item] = await host.galleryQuery({ tab: "presets" });
     expect(resolveVfsImageUrl).not.toHaveBeenCalled();
-    await expect(item.resolveVfsImageUrl?.()).resolves.toBe("/node-vfs.vfs.zst");
+    await expect(item.resolveVfsImageUrl?.()).resolves.toBe("/node-vfs.kandelo-disk");
     expect(resolveVfsImageUrl).toHaveBeenCalledOnce();
   });
 });
@@ -3032,7 +3141,7 @@ describe("Kandelo VFS consumer capacity contract", () => {
       },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
-      "main-shell.vfs.zst",
+      "main-shell.kandelo-disk",
     )).not.toThrow();
   });
 
@@ -3041,13 +3150,13 @@ describe("Kandelo VFS consumer capacity contract", () => {
       { byteLength: 16 * 1024 * 1024, maxByteLength: 512 * 1024 * 1024 },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       256 * 1024 * 1024,
-      "custom.vfs.zst",
+      "custom.kandelo-disk",
     )).toThrow("metadata does not match");
     expect(() => assertVfsImageFitsProfile(
       { byteLength: 16 * 1024 * 1024, maxByteLength: 768 * 1024 * 1024 },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       undefined,
-      "custom.vfs.zst",
+      "custom.kandelo-disk",
     )).toThrow("profile permits");
   });
 });
@@ -3251,6 +3360,86 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       expect(host.getKmsDisplaySize()).toEqual({ width: 1440, height: 810 });
       for (const scale of [0, 0.49, 4.01, NaN, Infinity]) expect(() => host.setKmsDisplayScale(scale)).toThrow();
     });
+  });
+
+  it.each([1, 2, 3])("bounds real guest pixels at browser density %s", (density) => {
+    withFakeResizeObserver(() => {
+      const host = new LiveKernelHost(), kernel = makeKmsKernel();
+      host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
+      host.attachKernel(kernel as any); host.attachKmsDisplay(makeCanvas());
+      FakeResizeObserver.instances[0].cb([{
+        devicePixelContentBoxSize: [{ inlineSize: 3840 * density, blockSize: 2160 * density }],
+        contentRect: { width: 3840, height: 2160 },
+      }]);
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
+      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 1280, 720, mmFor(1280, 720));
+    });
+  });
+
+  it("does not supersample a smaller bounded display on a HiDPI screen", () => {
+    withFakeResizeObserver(() => {
+      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
+      host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
+      host.attachKmsDisplay(makeCanvas());
+      FakeResizeObserver.instances[0].cb([{
+        devicePixelContentBoxSize: [{ inlineSize: 1600, blockSize: 1200 }],
+        contentRect: { width: 800, height: 600 },
+      }]);
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 800, height: 600 });
+    });
+  });
+
+  it.each([
+    [3840, 2052, 1280, 684],
+    [2560, 1332, 1280, 666],
+    [800, 600, 800, 600],
+    [480, 320, 640, 480],
+  ])("fits the maximum and connector minimum for %sx%s", (w, h, width, height) => {
+    withFakeResizeObserver(() => {
+      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
+      host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
+      host.attachKmsDisplay(makeCanvas()); fireResize(FakeResizeObserver.instances[0], w, h);
+      expect(host.getKmsDisplaySize(1)).toEqual({ width, height });
+    });
+  });
+
+  it("remeasures a preserved display when its image-owned limit changes or is removed", () => {
+    withFakeResizeObserver(() => {
+      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
+      const canvas = makeCanvas(); host.attachKmsDisplay(canvas);
+      const ro = FakeResizeObserver.instances[0]; fireResize(ro, 3840, 2160);
+      const maximum = { width: 1280, height: 720 };
+      host.setPresentation({ ...host.getPresentation(), displayMaxSize: maximum });
+      expect(host.getKmsDisplaySize(1)).toBeUndefined(); expect(ro.target).toBe(canvas);
+      maximum.width = 1920;
+      fireResize(ro, 3840, 2160);
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
+      const reported = host.getPresentation(); reported.displayMaxSize!.width = 1920;
+      expect(host.getPresentation().displayMaxSize).toEqual({ width: 1280, height: 720 });
+      host.setPresentation(host.getPresentation());
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
+      const native = host.getPresentation(); delete native.displayMaxSize;
+      host.setPresentation(native); expect(host.getKmsDisplaySize(1)).toBeUndefined();
+      fireResize(ro, 3840, 2160);
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 3840, height: 2160 });
+    });
+  });
+
+  it("validates and preserves an image-owned display pixel limit", () => {
+    const config = { version: 1, profiles: { limited: { presentation: {
+      bootPrimary: "syslog", runningPrimary: ["kms"], terminalAccess: "drawer", internalsAccess: "drawer",
+      displayMaxSize: { width: 1280, height: 720 },
+    } } } } as any;
+    validateKandeloDemoConfig(config);
+    expect(resolveDemoPresentation(config, "limited")?.displayMaxSize).toEqual({ width: 1280, height: 720 });
+    for (const displayMaxSize of [null, [], {}, {width:1280}, {width:"1280",height:720},
+      {width:639,height:720}, {width:3841,height:720}, {width:1280,height:479},
+      {width:1280,height:2161}, {width:1280.5,height:720}, {width:Infinity,height:720},
+      {width:1280,height:NaN}, {width:1280,height:720,extra:true}]) {
+      expect(() => validateKandeloDemoConfig({ ...config, profiles: { limited: { presentation: {
+        ...config.profiles.limited.presentation, displayMaxSize,
+      } } } })).toThrow("presentation.displayMaxSize");
+    }
   });
 
   it("keeps native device resolution for a compositor without displayScale", () => {

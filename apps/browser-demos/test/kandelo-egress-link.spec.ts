@@ -1,5 +1,6 @@
-import { expect, test } from "../playwright-test";
-import { gotoMachine } from "./support/kandelo-machine";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
+import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
 // The browser's internet egress is a NAT link of its own
@@ -8,10 +9,15 @@ import { runTerminalCommand } from "./support/terminal-command";
 // fails with EHOSTUNREACH. Inside the guest 127.0.0.1 is the guest itself,
 // so the dev server is reached by a name that resolves to it.
 
-test("internet streams leave from the guest's own NAT address", async ({ page, baseURL }) => {
+test.beforeEach(async ({ page }) => {
   test.setTimeout(240_000);
   await gotoMachine(page, "shell");
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await waitForMachineBootInput(page);
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
+});
+
+test("internet streams leave from the guest's own NAT address", async ({ page, baseURL }) => {
   const port = new URL(baseURL!).port;
   const curl = await runTerminalCommand(page,
     `curl -s -o /dev/null -w 'egress %{remote_ip} %{local_ip}\\n' http://127.0.0.1.nip.io:${port}/`);
@@ -20,12 +26,9 @@ test("internet streams leave from the guest's own NAT address", async ({ page, b
 });
 
 test("a UDP datagram for beyond the machine fails with EHOSTUNREACH", async ({ page }) => {
-  test.setTimeout(240_000);
-  await gotoMachine(page, "shell");
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   // fbdoom's LAN search broadcasts; outside a session only the gateway is on
   // the link, and it cannot carry UDP. fbdoom waits after a fatal error
-  // rather than exiting, so the search runs under timeout.
-  const search = await runTerminalCommand(page, "timeout 20 fbdoom -localsearch 2>&1; true");
+  // so the timeout also sends SIGKILL if the program stays in its error loop.
+  const search = await runTerminalCommand(page, "timeout --kill-after=2s 20s fbdoom -localsearch 2>&1; true");
   expect(search.output).toContain("UDP send failed: Host is unreachable");
 });

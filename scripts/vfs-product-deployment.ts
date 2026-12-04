@@ -755,7 +755,7 @@ export function vfsProductDeploymentPath(
   digest: string,
   abi: number,
 ): string {
-  return `products/${id}/sha256-${digest}/${id}-${abi}.vfs.zst`;
+  return `products/${id}/sha256-${digest}/${id}-${abi}.kandelo-disk`;
 }
 
 function pathIsWithin(root: string, path: string): boolean {

@@ -349,7 +349,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
 ///
 /// # Why it tracks depth, which a substring search would not
 ///
-/// A shipped image's metadata carries the field TWICE. `lamp.vfs.zst` and its
+/// A shipped image's metadata carries the field TWICE. `lamp.kandelo-disk` and its
 /// siblings are:
 ///
 /// ```json

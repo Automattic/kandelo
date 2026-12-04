@@ -6,11 +6,13 @@ import * as ReactDOM from "react-dom/client";
 import { initializeTheme } from "./app/theme";
 import { SessionInvitationPreview } from "./app/SessionInvitationPreview";
 import { App } from "./app/App";
+import { SetupStatus } from "./app/SetupStatus";
 import { PERSISTENCE_RELEASE_WARNING } from "./app/PersistenceReleaseWarning";
 import { KernelHostProvider } from "./kernel-host/react";
 import type { KernelHost } from "./kernel-host";
 import { COMPUTER_QUERY_PARAM, readKandeloBootQuery } from "./url-state";
 import { sessionInvitation } from "../../lib/network-session";
+import { recordPageLoad } from "./app/usage-events";
 import {
   BootDescriptorError,
   decodeBootDescriptor,
@@ -48,10 +50,8 @@ const mount = (host: KernelHost, invitation: ReturnType<typeof sessionInvitation
 void (async () => {
   let invitation: ReturnType<typeof sessionInvitation> = null;
   let setupError: string | undefined;
-  const renderStatus = () => root.render(<div style={{ padding: 32, maxWidth: 780 }}>
-    <strong>{setupError ? "LiveKernelHost setup failed" : "Preparing this computer…"}</strong>
-    {setupError && <pre role="alert" style={{ whiteSpace: "pre-wrap" }}>{setupError}</pre>}
-  </div>);
+  const renderStatus = () => root.render(<SetupStatus error={setupError} />);
+  renderStatus();
   const closePreview = () => { invitationOpen = false; renderStatus(); };
   const dismissPreview = () => { invitationDismissed = true; closePreview(); };
   try {
@@ -115,6 +115,15 @@ void (async () => {
     const legacyScriptIgnored =
       linkDescriptor !== null &&
       typeof (linkDescriptor as { script?: unknown }).script !== "undefined";
+    // Classify the address before the host rewrites it (a cold load becomes
+    // `?computer=`, and an invitation's query is removed).
+    recordPageLoad({
+      computer: qs.has(COMPUTER_QUERY_PARAM),
+      vfsImage: bootQuery.vfsImageUrl !== null,
+      descriptorLink: linkDescriptor !== null,
+      descriptorScript: !!linkDescriptor?.boot.inputs?.length || linkDescriptor?.boot.parameters?.runScript !== undefined,
+      invitation: invitation === null ? "none" : invitation.offer === undefined ? "network" : "activity",
+    });
 
     // WHY: the restored image owns its shell and optional runtime entries.
     // Keeping every demo on one assembler prevents a demo-specific overlay

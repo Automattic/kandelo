@@ -1,0 +1,9 @@
+{
+  "name": "kandelo-usage-stats",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-timeout=15000 test/catalog.test.ts",
+    "test:database": "node --test --test-concurrency=1 --test-timeout=300000 test/collector-contract.ts test/spacefast-collector.ts"
+  }
+}

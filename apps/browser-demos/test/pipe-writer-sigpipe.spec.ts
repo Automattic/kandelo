@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "../playwright-test";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 
 // A writer blocked on a full pipe whose reader exits must die by SIGPIPE

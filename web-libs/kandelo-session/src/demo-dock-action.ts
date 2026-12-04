@@ -104,6 +104,15 @@ export function dockActionProgress(output: string, programName: string): DockAct
   return { status, percent };
 }
 
+/** The replacement command must complete its echo before a prompt can end it. */
+export function shellCommandEchoed(output: string, command: string): boolean {
+  const expected = command.trimEnd();
+  if (!expected) return false;
+  const lines = output.replace(ANSI_ESCAPE, "").split(/\r?\n/);
+  lines.pop();
+  return lines.some(line => line.endsWith(expected));
+}
+
 /**
  * Whether the shell has printed its prompt again, i.e. the action's command
  * exited instead of becoming the machine's new foreground program.

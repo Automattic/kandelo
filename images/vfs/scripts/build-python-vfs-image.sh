@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Build a Python stdlib VFS image for the browser demo.
-# Produces: apps/browser-demos/public/python.vfs.zst
+# Produces: apps/browser-demos/public/python.kandelo-disk
 #
 set -euo pipefail
 
@@ -14,4 +14,4 @@ echo "==> Building Python VFS image..."
 npx tsx "$SCRIPT_DIR/build-python-vfs-image.ts"
 
 echo "==> Done."
-ls -lh apps/browser-demos/public/python.vfs.zst
+ls -lh apps/browser-demos/public/python.kandelo-disk

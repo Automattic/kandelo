@@ -3,7 +3,7 @@ layout: home
 hero:
   name: Kandelo
   text: A browser computer for real software
-  tagline: Boot a VFS image and run shells, server software, command-line tools, and graphical experiments in a browser tab.
+  tagline: Start from a Kandelo disk image and run shells, servers, command-line tools, and graphical programs in a browser tab.
   actions:
     - theme: brand
       text: Open Kandelo
@@ -15,16 +15,16 @@ hero:
       text: Build a Browser App
       link: /guide/browser-apps
 features:
-  - title: VFS images are the machine
-    details: A VFS image carries the programs, files, configs, and metadata Kandelo needs to boot a browser machine quickly.
+  - title: Disk images
+    details: A disk image stores the programs, files, and settings a Kandelo computer needs to start.
   - title: More than one process
     details: Kandelo can run shells, command-line tools, web servers, databases, and early framebuffer/audio demos as cooperating Wasm processes.
   - title: Bring your own software
-    details: Build VFS images and publish them through direct links or repeatable package-source releases.
+    details: Build disk images and publish them through direct links or repeatable package-source releases.
 ---
 
 ::: warning API stability
-Kandelo's browser host, VFS image tooling, package-source workflow, and demo metadata are experimental. Public shapes can change at any time. Pin the Kandelo commit or package version you build against, and expect to update your integration as the project evolves.
+Kandelo's browser host, disk image tooling, package-source workflow, and demo metadata are experimental. Public shapes can change at any time. Pin the Kandelo commit or package version you build against, and expect to update your integration as the project evolves.
 :::
 
 ## What This Site Covers
@@ -32,14 +32,14 @@ Kandelo's browser host, VFS image tooling, package-source workflow, and demo met
 Use these docs if you want to:
 
 - boot and share machines in the current Kandelo browser UI;
-- host a `.vfs` or `.vfs.zst` image and open it through Kandelo;
+- host a `.kandelo-disk` file and open it through Kandelo;
 - build a custom browser app that starts Kandelo directly;
-- create, inspect, modify, and publish VFS images;
-- publish repeatable package-source releases and share their VFS images.
+- create, inspect, modify, and publish disk images;
+- publish repeatable package-source releases and share their disk images.
 
 ## The Dream
 
-The dream is still to "fold a computer into a URL": a link should be able to identify a VFS image, verify the software it references, choose a boot command, and carry small bits of user state. Serious systems will keep large artifacts as signed, cacheable downloads, but the URL should be enough to tell Kandelo what to boot.
+The dream is still to "fold a computer into a URL": a link should be able to identify a disk image, verify the software it references, choose a boot command, and carry small bits of user state. Serious systems will keep large artifacts as signed, cacheable downloads, but the URL should be enough to tell Kandelo what to boot.
 
 For lower-level implementation details, keep using the repository docs:
 

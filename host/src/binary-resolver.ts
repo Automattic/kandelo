@@ -110,7 +110,13 @@ function resolverRepoRoot(): string {
 }
 
 function packageRoot(): string {
-  return resolve(currentModuleDir(), "..");
+  const moduleDir = currentModuleDir();
+  const parent = dirname(moduleDir);
+  // The standalone resolver CLI bundles this module into scripts/. In a
+  // source checkout it must still see the host package's artifact tier.
+  return basename(moduleDir) === "scripts" && isRepoRoot(parent)
+    ? join(parent, "host")
+    : parent;
 }
 
 function hasSourceCheckout(): boolean {
@@ -205,7 +211,7 @@ function requirePortableResolverPath(relPath: string): string {
  *   `programs/vim.zip`               (implicit wasm32 — see below)
  *   `programs/git/git.wasm`          (implicit wasm32)
  *   `programs/php/icu.dat`           (implicit wasm32 runtime file)
- *   `programs/wasm64/mariadb-vfs.vfs.zst` (explicit arch)
+ *   `programs/wasm64/mariadb-vfs.kandelo-disk` (explicit arch)
  *
  * Per-arch layout: `binaries/programs/` and `local-binaries/programs/`
  * are split into `wasm32/` and `wasm64/` subtrees so multi-arch
@@ -233,8 +239,8 @@ function packagedBinaryCandidates(
 ): string[] {
   const adjusted = applyDefaultArch(relPath);
   const candidates = [join(root, adjusted)];
-  if (relPath === "rootfs.vfs.zst") {
-    candidates.push(join(root, "rootfs.vfs.zst"));
+  if (relPath === "rootfs.kandelo-disk") {
+    candidates.push(join(root, "rootfs.kandelo-disk"));
   }
   return candidates;
 }
@@ -342,6 +348,21 @@ function binaryCandidateTiers(): BinaryCandidateTier[] {
     },
   });
   return tiers;
+}
+
+/**
+ * A cheap absence check for setup checks. A candidate is not proof of
+ * admissibility: callers still need the resolver to validate its identity.
+ * In particular an absent program need not first build the index checker.
+ */
+export function hasBinaryCandidate(relPath: string): boolean {
+  const sourceOnlyRoot = sourceOnlyBinaryRoot();
+  if (sourceOnlyRoot !== null) {
+    return existsSync(join(sourceOnlyRoot, applyDefaultArch(relPath)));
+  }
+  return binaryCandidateTiers().some((tier) =>
+    tier.candidatesFor(relPath).some((path) => existsSync(path))
+  );
 }
 
 interface ProgramPackageClosureMember {
@@ -484,6 +505,55 @@ interface ProgramPackageProjection {
   cacheKeys: Record<string, string>;
   dependencyClosures: Record<string, ProgramDependencyIdentity[]>;
   members: ProgramPackageProjectionMember[];
+  /** Declared fictions (sdk/fictions), absent when the package declares none. */
+  fictions?: ProgramFictionDeclaration[];
+}
+
+/**
+ * A package's declared fiction: behaviour Kandelo reports as provided
+ * without providing it, selected by the package for its executable links.
+ * Provenance only; the resolver does not act on it.
+ */
+export interface ProgramFictionDeclaration {
+  name: string;
+  reason: string;
+  /** `name:key=value,...` as declared. */
+  selection: string;
+}
+
+function parseProgramFictionDeclarations(
+  raw: unknown,
+  indexPath: string,
+  packageName: string,
+): ProgramFictionDeclaration[] {
+  const malformed = () => new Error(
+    `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} has malformed fictions`,
+  );
+  if (!Array.isArray(raw) || raw.length === 0) throw malformed();
+  const names = new Set<string>();
+  return raw.map((entry): ProgramFictionDeclaration => {
+    if (
+      typeof entry !== "object"
+      || entry === null
+      || !hasExactObjectKeys(entry, ["name", "reason", "selection"])
+    ) {
+      throw malformed();
+    }
+    const { name, reason, selection } = entry as Record<string, unknown>;
+    if (
+      typeof name !== "string"
+      || !/^[a-z0-9][a-z0-9_-]*$/.test(name)
+      || names.has(name)
+      || typeof reason !== "string"
+      || reason.trim() === ""
+      || typeof selection !== "string"
+      || !selection.startsWith(`${name}:`)
+    ) {
+      throw malformed();
+    }
+    names.add(name);
+    return { name, reason, selection };
+  });
 }
 
 interface ProgramDependencyIdentity {
@@ -982,6 +1052,7 @@ function parseProgramPackageProjection(
         "cacheKeys",
         "dependencyClosures",
         "members",
+        ...(Object.hasOwn(rawPackage, "fictions") ? ["fictions"] : []),
       ])
       || !Array.isArray((rawPackage as { arches?: unknown }).arches)
       || typeof (rawPackage as { cacheKeys?: unknown }).cacheKeys !== "object"
@@ -1241,12 +1312,20 @@ function parseProgramPackageProjection(
         `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} does not match its contextual package identity`,
       );
     }
+    const fictions = Object.hasOwn(rawPackage, "fictions")
+      ? parseProgramFictionDeclarations(
+        (rawPackage as { fictions: unknown }).fictions,
+        indexPath,
+        packageName,
+      )
+      : undefined;
     packages.set(packageName, {
       manifestSha256,
       arches: arches as string[],
       cacheKeys: cacheKeys as Record<string, string>,
       dependencyClosures: parsedDependencyClosures,
       members,
+      ...(fictions ? { fictions } : {}),
     });
   }
   const requiredIdentities = new Set(packages.keys());
@@ -1961,7 +2040,8 @@ function validateSourceOnlyMember(
     const inspectArtifactBytes = !member.associatedOriginal && (
       member.mirrorPath.endsWith(".wasm")
       || member.mirrorPath.endsWith(".vfs")
-      || member.mirrorPath.endsWith(".vfs.zst"));
+      || member.mirrorPath.endsWith(".vfs.zst")
+      || member.mirrorPath.endsWith(".kandelo-disk"));
     const retainedBytes = captureBytes || inspectArtifactBytes
       ? Buffer.alloc(member.size)
       : null;
@@ -2749,9 +2829,25 @@ export function programOutputClosureRelPaths(relPath: string): string[] | null {
     const closure = discoverProgramPackageClosure(isOriginalCompanionPath(adjusted)
       ? originalCompanionRequest(adjusted).executableRel : relPath);
     if (!closure) return null;
-    const arch = applyDefaultArch(relPath).split("/")[1]!;
-    return [...closure.members.map(member => member.relPath), ...closure.members.flatMap(member =>
-      member.originalWasm === undefined ? [] : [originalCompanionRelPath(closure.packageName, arch, member.cacheKey, member.originalWasm)])];
+    const paths = closure.members.map(member => member.relPath);
+    const originals = closure.members.filter(member => member.originalWasm !== undefined);
+    if (originals.length === 0) return paths;
+
+    // A retained original belongs to the tier that supplied its executable.
+    // The legacy index and the local SourceOnly receipt can have different keys.
+    const selected = tryResolveBinarySetFromTiers(paths, closure.members);
+    const loaded = selected && sourceOnlyProjectionForExecutable(paths[0]!, selected[0]!);
+    if (loaded) {
+      const owner = loaded.ownerByMirrorPath.get(paths[0]!);
+      if (!owner || owner.packageName !== closure.packageName) {
+        throw new Error("Original lookup lost its selected SourceOnly package");
+      }
+      return [...paths, ...owner.members.filter(member => member.associatedOriginal)
+        .map(member => member.mirrorPath)];
+    }
+    const arch = adjusted.split("/")[1]!;
+    return [...paths, ...originals.map(member =>
+      originalCompanionRelPath(closure.packageName, arch, member.cacheKey, member.originalWasm!))];
   });
 }
 
@@ -2814,12 +2910,34 @@ export function resolveProgramOriginalWasmArtifact(
       const output = closure.members.find((member) => member.relPath === applyDefaultArch(relPath));
       if (output?.originalWasm === undefined) return null;
       const canonical = realpathSync(resolvedExecutablePath);
+      const loaded = sourceOnlyProjectionForExecutable(applyDefaultArch(relPath), canonical);
+      if (loaded) return resolveSourceOnlyOriginal(loaded, relPath, expectedPackageName, canonical);
       const root = canonicalRootForArtifact(canonical, output.sourceArtifact);
       if (root === null) throw new Error("Original lookup executable lost its canonical package root");
       return resolveProgramOriginalWasmArtifact(relPath, expectedPackageName, canonical, root);
     });
   }
-  const loaded = readSourceOnlyProjection();
+  return resolveSourceOnlyOriginal(readSourceOnlyProjection(), relPath, expectedPackageName, resolvedExecutablePath);
+}
+
+function ambientSourceOnlyTier(): BinaryCandidateTier | undefined {
+  return binaryCandidateTiers().find(tier => tier.identity === "source-only-generation");
+}
+
+function sourceOnlyProjectionForExecutable(
+  relPath: string,
+  canonical: string,
+): LoadedSourceOnlyProjection | null {
+  const tier = ambientSourceOnlyTier();
+  return tier && join(tier.root, relPath) === canonical ? readSourceOnlyProjectionAt(tier.root) : null;
+}
+
+function resolveSourceOnlyOriginal(
+  loaded: LoadedSourceOnlyProjection,
+  relPath: string,
+  expectedPackageName: string,
+  resolvedExecutablePath: string,
+): ResolvedProgramOriginalWasmArtifact | null {
   const adjusted = applyDefaultArch(relPath);
   const owner = loaded.ownerByMirrorPath.get(adjusted);
   if (!owner) return null;
@@ -3672,11 +3790,22 @@ function originalCompanionRequest(adjusted: string): { packageName: string; exec
   const packageName = components[3];
   const projection = packageName === undefined ? null : selectedProgramPackage(packageName);
   const cacheKey = projection?.cacheKeys[arch];
-  if (!projection || cacheKey === undefined) throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
-  const output = projection.members.find(member => member.kind === "output" &&
-    member.originalWasm !== undefined && originalCompanionRelPath(projection.packageName, arch, cacheKey, member.originalWasm) === adjusted);
-  if (!output) throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
-  return { packageName: projection.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  if (projection && cacheKey !== undefined) {
+    const output = projection.members.find(member => member.kind === "output" &&
+      member.originalWasm !== undefined && originalCompanionRelPath(projection.packageName, arch, cacheKey, member.originalWasm) === adjusted);
+    if (output) return { packageName: projection.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  }
+
+  const tier = ambientSourceOnlyTier();
+  if (tier) {
+    const loaded = readSourceOnlyProjectionAt(tier.root);
+    const owner = loaded.ownerByMirrorPath.get(adjusted);
+    const projected = owner && loaded.projection.packages.get(owner.packageName);
+    const output = owner && projected?.members.find(member => member.kind === "output" &&
+      member.originalWasm !== undefined && originalCompanionRelPath(owner.packageName, arch, owner.cacheKeySha256, member.originalWasm) === adjusted);
+    if (owner && output) return { packageName: owner.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  }
+  throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
 }
 
 function originalCompanionForExecutable(adjusted: string, executable: string): string {

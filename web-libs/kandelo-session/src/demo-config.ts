@@ -14,6 +14,7 @@ export interface DemoPresentationConfig {
   touchControls?: boolean;
   hostPointer?: boolean;
   displayScale?: number;
+  displayMaxSize?: DemoPresentation["displayMaxSize"];
 }
 
 /**
@@ -150,6 +151,7 @@ const MAX_DOCK_MENU_ENTRIES = 40;
  * when it is answered.
  */
 export interface DemoRuntimeConfig {
+  executionBackend?: "ordinary" | "memory-group";
   features: DemoRuntimeFeature[];
   requests: DemoResourceRequests;
 }
@@ -165,6 +167,7 @@ export interface DemoRuntimeConfig {
  * reach for that rather than the raw block.
  */
 export interface DemoRuntimeConfigInput {
+  executionBackend?: "ordinary" | "memory-group";
   features?: DemoRuntimeFeature[];
   requests?: DemoResourceRequests;
 }
@@ -551,6 +554,9 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
     throw new Error(`${field} must be an object`);
   }
 
+  if (value.executionBackend !== undefined && value.executionBackend !== "ordinary" && value.executionBackend !== "memory-group") {
+    throw new Error(`${field}.executionBackend must be ordinary or memory-group`);
+  }
   const features: DemoRuntimeFeature[] = [];
   if (value.features !== undefined) {
     if (!Array.isArray(value.features)) {
@@ -588,6 +594,7 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
   return {
     features,
     requests: normalizeResourceRequests(value.requests, `${field}.requests`),
+    ...(value.executionBackend === undefined ? {} : { executionBackend: value.executionBackend as "ordinary" | "memory-group" }),
   };
 }
 
@@ -1204,6 +1211,17 @@ function normalizePresentationConfig(config: unknown): DemoPresentation {
     throw new Error("presentation.displayScale must be a number between 0.5 and 4");
   }
 
+  let displayMaxSize: DemoPresentation["displayMaxSize"];
+  if (config.displayMaxSize !== undefined) {
+    const size = config.displayMaxSize;
+    if (!isRecord(size) || Object.keys(size).some(key => key !== "width" && key !== "height") ||
+        typeof size.width !== "number" || !Number.isInteger(size.width) || size.width < 640 || size.width > 3840 ||
+        typeof size.height !== "number" || !Number.isInteger(size.height) || size.height < 480 || size.height > 2160) {
+      throw new Error("presentation.displayMaxSize must contain whole-pixel width 640-3840 and height 480-2160");
+    }
+    displayMaxSize = { width: size.width, height: size.height };
+  }
+
   return {
     bootPrimary,
     runningPrimary,
@@ -1212,6 +1230,7 @@ function normalizePresentationConfig(config: unknown): DemoPresentation {
     ...(typeof config.touchControls === "boolean" ? { touchControls: config.touchControls } : {}),
     ...(typeof config.hostPointer === "boolean" ? { hostPointer: config.hostPointer } : {}),
     ...(config.displayScale !== undefined ? { displayScale: config.displayScale as number } : {}),
+    ...(displayMaxSize === undefined ? {} : { displayMaxSize }),
   };
 }
 

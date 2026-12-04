@@ -1,6 +1,6 @@
 # Porting Guide
 
-This guide covers how to port C/C++ software to Kandelo, create Node.js runners, and prepare browser-facing package images.
+This guide covers how to port C, C++, and Zig software to Kandelo, create Node.js runners, and prepare browser-facing package images.
 
 ## Overview
 
@@ -22,10 +22,9 @@ wasm32posix-configure [--enable-static] [other flags]
 make
 ```
 
-Executable links allow unresolved symbols only from the generated host
-import list (`-Wl,--allow-undefined-file=...`). Since ABI 46, ordinary
-Autoconf link probes reject missing functions; they no longer succeed for
-every symbol. Shared-library side modules still allow unresolved symbols
+The SDK permits unresolved executable symbols only from its generated list
+of base host imports and versioned extensions. Ordinary Autoconf link probes
+reject missing functions. Shared-library side modules still allow unresolved symbols
 because the dynamic loader resolves them against the main program.
 See [SDK Guide](sdk-guide.md) for the linking contract.
 
@@ -58,9 +57,19 @@ compile/link diagnostic before adding a cache override. Check
 libraries explicitly in `LIBS` rather than forcing library searches to
 report success.
 
-**CMake projects** (MariaDB, PCRE2):
+**CMake projects** (MariaDB and its PCRE2 build):
+
+Source `sdk/activate.sh` and use `sdk/cmake/kandelo-toolchain.cmake` for wasm32
+or `sdk/cmake/kandelo-wasm64-toolchain.cmake` for wasm64. Both set the system
+name to `Kandelo`, select Unix behavior, link executable probes through the
+SDK, and produce executables with the `.wasm` suffix. The SDK is the sole owner of the
+executable link contract used by recipes.
+
 ```bash
-cmake -B build -DCMAKE_TOOLCHAIN_FILE=wasm32-posix-toolchain.cmake [flags]
+KANDELO_REPO=/path/to/kandelo
+source "$KANDELO_REPO/sdk/activate.sh"
+export WASM_POSIX_SYSROOT="$KANDELO_REPO/sysroot"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$KANDELO_REPO/sdk/cmake/kandelo-toolchain.cmake"
 cmake --build build
 ```
 
@@ -75,7 +84,7 @@ make CC=wasm32posix-cc AR=wasm32posix-ar RANLIB=wasm32posix-ranlib [flags]
 
 **fork() support**: If the program uses `fork()` or fork-like behavior, run
 `wasm-fork-instrument` after linking and after any `wasm-opt` pass of your
-own. The tool runs `wasm-opt -O2` over its output itself. Fork-like behavior includes `vfork()`, `_Fork()`, shell
+own. The tool runs `wasm-opt -Os` over its output itself, skipping Binaryen's `constraint-analysis` pass (see [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)). Fork-like behavior includes `vfork()`, `_Fork()`, shell
 pipelines, command substitution, `system()`, `popen()`, and helper processes
 implemented through fork.
 ```bash
@@ -152,26 +161,19 @@ Write that package's version file by hand, or clear `CMAKE_SIZEOF_VOID_P`
 before `write_basic_package_version_file`. CMake's helper bakes the pointer
 width of the machine that built the tool into a bitness check, and a wasm32
 consumer then rejects the package it just found — reported as
-`version: 6.10.2 (64bit)` under "configuration files were considered but not
-accepted". A test project written in `LANGUAGES NONE` has no pointer width and
-will not reproduce it; set `CMAKE_SIZEOF_VOID_P` to 4 so it does.
+`version: <Qt version> (64bit)` under "configuration files were considered
+but not accepted". A test project written in `LANGUAGES NONE` has no pointer
+width and will not reproduce it; set `CMAKE_SIZEOF_VOID_P` to 4 so it does.
 
-**OS detection in headers**: `CMAKE_SYSTEM_NAME=Linux` settles the build
-system only. Source that branches on preprocessor macros still sees a
-toolchain defining `__unix__` and `__wasm32__` but not `__linux__`, which the
-SDK withholds on purpose — Kandelo has no Linux kernel (`sdk/config.site`).
-A port whose headers demand a known OS needs `-D__linux__=1` in its own recipe,
-as `basu`, `erlang`, `spidermonkey` and `qtbase` do. Expect the consequence:
-the source then takes Linux paths, and each one must be backed. Qt needed its
-futex path disabled and an empty `<linux/fs.h>` supplied from the package's own
-include directory.
+**OS detection in headers**. The SDK identifies the OS as Kandelo in CMake
+and defines `__unix__` and the Wasm architecture macro for the compiler.
+Use upstream's POSIX paths and select extensions with feature-test macros.
+For example, MariaDB requests `_GNU_SOURCE` so musl exposes declarations for
+the GNU functions its linked probes find.
 
-Every consumer of that library needs the same defines. They are not recorded in
-the archive: a program including `<QGuiApplication>` without `-D__linux__=1`
-stops at the same `qsystemdetection.h` error the recipe hit, and one without
-`-DQT_LINUXBASE` compiles against headers that disagree with the archives about
-the futex. Carry the recipe's target defines into the consumer's compile line —
-see `packages/registry/qtbase/test/build-gui-smoke.sh`.
+Older ports such as Qt rely on scoped compatibility defines. Those defines
+must also be present when compiling consumers of their headers. See
+`packages/registry/qtbase/test/build-gui-smoke.sh` for the existing Qt contract.
 
 **Baked install prefixes**: A library that records its configure-time
 `CMAKE_INSTALL_PREFIX` writes the resolver's staging directory — whose name
@@ -259,6 +261,23 @@ ioctl sequence, complete drain, and zero discarded data.
 npx tsx examples/run-example.ts /path/to/program.wasm [args]
 ```
 
+## Porting Zig software
+
+Use the patched Zig from the Kandelo dev shell. Programs built with Zig's
+standard target options select the guest with `zig build -Dtarget=wasm32-kandelo-musl`.
+Build scripts that assemble their own target query can set the OS tag to
+`.kandelo` and the ABI to `.musl`. Select the portable POSIX or libc paths
+when reviewing an application's OS checks.
+
+Zig delegates the executable link to `wasm32posix-cc` so Kandelo's startup,
+ABI stamp and link policy stay in the SDK driver. The delegation and its
+revisit criteria are described in the [Zig SDK guide](sdk-guide.md#zig-programs).
+Install executables through the usual package helpers so the declared fork
+policy is applied. Zig objects lack `kandelo.calltypes` facts, and the
+instrumenter has the same function-pointer conversion gap as for Rust.
+Record test failures as platform feedback and trace missing POSIX behavior
+through the SDK, libc and kernel.
+
 ## Shipping man pages
 
 When porting software, give every command the image installs a man page,
@@ -294,7 +313,12 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
 - `install_package_man_pages <docs-pkg> "$SRC" <spec>...` stages each page
   and installs the ZIP. `relpath[:name]` copies a page (the section comes
   from the destination name); `alias.1=page.1` adds a symlink for a command
-  the image installs under a second name, such as `unxz` for `xz`.
+  the image installs under a second name, such as `unxz` for `xz`;
+  `+dir` links every page staged before it into another man tree, for a
+  program that looks pages up in its own directory (`npm-docs` links npm's
+  pages into `/usr/lib/npm/man` for `npm help`; `npm help` itself
+  does not run yet, because it loads `node:readline/promises`, which
+  Kandelo's node does not provide).
 - `kandelo_man_pages_substitute <in> <out> <token=value>...` fills in a
   page template the way upstream's own build does (`grep.in.1`,
   `php.1.in`). Take each value from the program package's configure flags
@@ -302,15 +326,20 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
   separate documentation toolchain is not a substitution; see the next
   item.
 - A page upstream generates during its own build comes from upstream's
-  generator, run over the pinned source. `kandelo_man_pages_build_scdoc`
-  and `kandelo_man_pages_scdoc` render scdoc pages (`sway-docs`);
-  `scripts/xmlto-man.sh` stands in for `xmlto man` over DocBook
-  (`dbus-docs`, and `git-docs` through git's own `Documentation/Makefile`).
-  Generators that are not part of the dev shell (scdoc, AsciiDoc, DocBook
-  XSL, the DocBook DTD) are pinned `kind = "source"` packages the docs
-  package depends on. A generator that stamps a date gets the release's
-  date from `kandelo_man_pages_release_date`, because the dev shell pins
-  the build clock to 1980.
+  generator, run over the pinned source. The generators come from the dev
+  shell (`flake.nix`): scdoc (`kandelo_man_pages_scdoc`, as in
+  `sway-docs`), asciidoc and xmlto with DocBook (`dbus-docs`, and
+  `git-docs` through git's own `Documentation/Makefile`), Sphinx over
+  LLVM's command guide (`clang-docs` and `rust-coverage-tools-docs`, both
+  through `scripts/llvm-command-guide-man-pages.sh`) and ronn
+  (`espeak-ng-docs`). A docs recipe declares each one as a `[[host_tools]]`
+  entry. Add a missing generator to the dev shell rather than vendoring
+  it. A tool that only reaches the dev shell through another package's
+  dependencies is not declared: `./run.sh setup`, `local-build` and
+  `partial` leave it off a package build's `PATH`. A generator that
+  stamps a date gets the release's date from
+  `kandelo_man_pages_release_date`, because the dev shell pins the build
+  clock to 1980.
 - When configure decides what a page says (paths, defaults, enabled
   components), the docs package runs upstream's configure with the
   program package's own flags, kept in one file both recipes source
@@ -341,7 +370,18 @@ keeps programs as lazy files the capture cannot fetch, so a script's
 interpreter is named too (`composer-docs` names bash for its `#!/bin/sh`
 launcher). `redis-docs` is a typical example. `lsof-docs` is a special
 case: lsof is Kandelo's own implementation, and its page is written for
-it.
+it. `proc-docs` is the same kind of page, for the kernel's `/proc` files.
+
+Kandelo's own commands get their pages the same way, from `--help` that
+Kandelo writes for them. Each answers `--help` on standard output with a
+`Usage:` line, a blank line, a one-line summary (the page's NAME line), a
+blank line, then the description and GNU-style options; and `--version`
+with exactly `NAME (Kandelo PACKAGE) VERSION`, the package that installs
+it and that package's version. Both are checked before the command does
+anything else, so a daemon or display client can answer them without a
+display. `kandelo_man_pages_own_commands` captures a list of such
+commands, checks those formats, and dates their pages with Kandelo's
+reference time; `fbdoom-docs` is a typical example.
 
 - Stage pages as `share/man/man<section>/<name>.<section>` inside the
   archive, and mount it at `/usr/`, yielding
@@ -380,17 +420,14 @@ it.
 The [lazy-archive contract](#shipping-runtime-files-the-lazy-archive-pattern)
 below applies to these docs bundles too, even for a single small man page.
 
-### Shell commands without man pages
+### Commands without man pages
 
-These commands are in the shell image but have no page yet. `man` reports
-`No entry for <name> in the manual` for them, which is the truthful answer.
-
-| Commands | Why there is no page yet |
-|---|---|
-| `freeciv`, `freeciv-server` | Freeciv's meson build, which the package uses, fills the page templates with C-quoted strings (`.UR ""https://www.freeciv.org/""`), so mandoc drops the links and shows the quotes; this is an upstream defect, and the autotools rules that fill them correctly would be a second configuration |
-| `swaybar`, `git-remote-http` (also installed as `git-remote-https`, `git-remote-ftp`, `git-remote-ftps`) | Upstream has no page for them: `sway-bar(5)` and `swaybar-protocol(7)` document swaybar, and `gitremote-helpers(7)` documents remote helpers |
-| `gem` | RubyGems has no upstream page, and help2man runs its preformatted usage and example lines together (`gem install rake gem list --local ...` reads as one command), so the third tier does not give a usable page |
-| `posix-utils-lite` commands, `kandelo-exchange`, `kandelo-publish`, `login`, `sudo-lite`, `dos-play` and other Kandelo wrappers | Kandelo is upstream and has not written pages for them |
+Some commands in an image have no page: no upstream page exists, and no
+generator or `--help` output can produce a faithful one. `man` then reports
+`No entry for <name> in the manual`, which is the truthful answer. Say why
+in a `README.md` in the package that installs the command
+(`packages/registry/<name>/README.md`), so the reason stays with the package
+and goes away with it.
 
 ### The man-page index
 
@@ -421,7 +458,16 @@ Any time a ported program needs more than a handful of runtime files that togeth
 
 ### How it works
 
-At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a zip's central directory, then creates deferred inodes for each file under `mountPrefix` and records the archive URL in the image. At runtime the kernel owns those inodes: on first read of any member it asks the host for the archive through `host_fetch_deferred`, keeps the archive and the members it extracts in kernel memory, and serves later reads from there. `stat` alone never downloads content. The fetch happens once per booted machine; nothing is evicted while the machine runs, which is why large archives count against the kernel's memory budget (see `docs/agent-guidance/host-runtime.md`).
+At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a ZIP's central directory, creates deferred inodes under `mountPrefix`, and records the archive URL. On first read of a member the kernel fetches the archive and decodes the requested member. A persistent rootfs can read the compressed object through bounded positioned reads. `stat` alone never downloads content.
+
+The package ZIPs use Zstandard (ZIP method 93) for regular files. Directory
+records and symlink targets are stored. `registerLazyZstdFile` serves one
+guest file from a standalone `.zst` asset containing one Zstandard frame.
+It declares the decoded file size and mode and verifies the compressed bytes
+with the same SHA-256 check as the ZIPs. Keep the frame's decoder window at or
+below 8 MiB. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
+helpers are in `node-native.zip`, and the npm and npx launchers and modules
+are in `npm.zip`. Both launchers use `/usr/bin/node`.
 
 The URL a shell archive records is its package-mirror path in the
 `kandelo-lazy:` grammar, such as `kandelo-lazy:programs/wasm32/vim.zip`,
@@ -453,7 +499,11 @@ Bundle builders must create the archive through
 `images/vfs/scripts/create-deterministic-zip.sh`. The helper gives independent
 package and image builds the same byte identity by sorting entry paths,
 normalizing distribution modes and ZIP-compatible timestamps, and stripping
-host-specific extra fields. Both the bundle wrapper and every helper that
+host-specific extra fields. Use `python3.14 images/vfs/scripts/extract-deterministic-zip.py`
+when a build recipe needs to unpack a package ZIP with Unix modes and symlinks.
+The Kandelo dev shell provides Python 3.14 with method 93 support. The guest
+`unzip` command also reads method 93, including the downloadable Rust SDK. Both the
+bundle wrapper and every helper that
 determines its bytes belong in the bundle package's `build.toml` `inputs`.
 
 Programs whose runtime files are small enough to version in-tree (NetHack's `nhdat` after DLB packing, for instance) can skip step 2 and have the zip script pull directly from the build's `out/` directory.
@@ -1075,7 +1125,7 @@ Once the package is in the canonical shell's contract (its role in
 shell carrying the rootfs base and only your package:
 
 ```bash
-./run.sh partial shell myprog             # local-binaries/partial/shell-partial.vfs.zst
+./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
 ./run.sh browser --partial                # boot it as its own gallery machine
 ```
@@ -1127,7 +1177,7 @@ executable example:
 ```toml
 # images/vfs/products/browser-ruby-todo.toml
 id = "browser-ruby-todo"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 ```
 
 ```toml
@@ -1136,7 +1186,7 @@ name = "ruby-todo-vfs"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
@@ -1267,10 +1317,10 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | basu | `packages/registry/basu/build-basu.sh` | meson bypass | 0.2.1 (standalone sd-bus, extracted from systemd by mako's author): hand config.h, errno gperf tables generated with the wasm cpp, no libcap/audit; built with `-D__linux__` — the kernel emulates the Linux ABI (SO_PEERCRED, SCM_CREDENTIALS) and without it bus-socket.c hits "#error auth not implemented for this OS" |
 | mako | `packages/registry/mako/build-mako.sh` | meson bypass | 1.10.0: mako + makoctl on basu's sd-bus; upstream shared-memory pools. The remaining patches rename `parse_boolean` to avoid basu's incompatible static-link symbol and give no-op listeners exact callback types; no icons (add gdk-pixbuf + `HAVE_ICONS` when a demo needs images) |
 | libsigcxx | `packages/registry/libsigcxx/build-libsigcxx.sh` | autoconf | 2.10.3 (last release shipping configure): the gtkmm stack's signal library. Package name avoids `+` — the resolver's per-dep env var (`WASM_POSIX_DEP_<NAME>_DIR`) must be a valid shell identifier |
-| glibmm / cairomm / pangomm / atkmm / gtkmm3 | `packages/registry/{glibmm,cairomm,pangomm,atkmm,gtkmm3}/build-*.sh` | autoconf | The last autotools release of each `-2.4`/`-1.0`/`-1.4`/`-1.6`/`-3.0` ABI series (2.62.0, 1.12.2, 2.42.0, 2.28.0, 3.24.2); every later point release is meson-only. All C++ TUs need `-fwasm-exceptions`. Each builds only its library subdir and installs via the top-level `install-data-am` (umbrella headers + generated config headers + .pc, without recursing into tools/tests/examples). glibmm carries one patch: libc++ dropped the non-standard `char_traits<unsigned char>`, so `contenttype.cc`'s orphaned `basic_string<guchar>` overload is deleted. cairomm/pangomm/gtkmm3 pass the freetype/fontconfig includes explicitly — the host pkg-config does not reliably traverse `cairo.pc`'s `Requires.private` for `--cflags` |
+| glibmm / cairomm / pangomm / atkmm / gtkmm3 | `packages/registry/{glibmm,cairomm,pangomm,atkmm,gtkmm3}/build-*.sh` | autoconf | The last autotools release of each `-2.4`/`-1.0`/`-1.4`/`-1.6`/`-3.0` ABI series (2.62.0, 1.12.2, 2.42.0, 2.28.0, 3.24.2); every later point release is meson-only. The recipes still pass `-fwasm-exceptions`, which the SDK now adds to every C++ compile itself. Each builds only its library subdir and installs via the top-level `install-data-am` (umbrella headers + generated config headers + .pc, without recursing into tools/tests/examples). glibmm carries one patch: libc++ dropped the non-standard `char_traits<unsigned char>`, so `contenttype.cc`'s orphaned `basic_string<guchar>` overload is deleted. cairomm/pangomm/gtkmm3 pass the freetype/fontconfig includes explicitly — the host pkg-config does not reliably traverse `cairo.pc`'s `Requires.private` for `--cflags` |
 | gtk-layer-shell | `packages/registry/gtk-layer-shell/build-gtk-layer-shell.sh` | meson bypass | 0.9.2: layer-shell for GTK3 windows; wayland-scanner glue for wlr-layer-shell + xdg-shell, version macros passed as `-D` (no version-header template in this release) |
 | libxkbregistry | `packages/registry/libxkbregistry/build-libxkbregistry.sh` | meson bypass | The `rxkb_*` half of libxkbcommon 1.7.0 (one TU against libxml2), split into its own package so adding it does not re-key libxkbcommon and cascade a rebuild through gtk3 and every compositor consumer. Waybar's `hyprland/language` module links it |
-| fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions`, and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
+| fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
 | waybar | `packages/registry/waybar/build-waybar.sh` | meson bypass | 0.14.0, the O2 gate's bar: core + the dependency-free compositor module families (hyprland, sway, river, dwl, niri, wayfire, wlr-taskbar) + `simpleclock`. The `is_linux` modules (battery, cpu, memory, systemd units) stay out — their headers are guarded on `__linux__`, which wasm32-unknown-unknown does not define, and nothing here serves `/proc`, `/sys` or logind. `src/glib-static-init.c` forces glib's initializer ahead of gobject's with a priority-101 constructor: upstream relies on shared-library load order for that, which a static link does not have |
 | FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer, so it needs GL: browser only |
 

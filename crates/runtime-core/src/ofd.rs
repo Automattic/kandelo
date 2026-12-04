@@ -317,7 +317,7 @@ pub fn host_handle_ref_count(h: i64) -> u32 {
 /// The set of flags that F_SETFL is allowed to modify (POSIX semantics).
 const SETFL_MODIFIABLE: u32 = O_APPEND | O_NONBLOCK;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileType {
     Regular,
     Directory,
@@ -1072,10 +1072,12 @@ struct SharedOfdStateInner {
     owner_pid: Cell<u32>,
     position_generation: Cell<u64>,
     epoll_identity: Cell<Option<OfdId>>,
+    vfs_watch: Cell<Option<OfdId>>,
 }
 
 impl Drop for SharedOfdStateInner {
     fn drop(&mut self) {
+        if let Some(id) = self.vfs_watch.get() { crate::vfs_events::retire(id); }
         if let Some(id) = self.epoll_identity.get() {
             // A sender waiting on this datagram receiver's full queue can
             // write without blocking once its last owner closes (and fail).
@@ -1109,6 +1111,7 @@ impl SharedOfdState {
             owner_pid: Cell::new(owner_pid),
             position_generation: Cell::new(0),
             epoll_identity: Cell::new(None),
+            vfs_watch: Cell::new(None),
         })?))
     }
 
@@ -1261,6 +1264,10 @@ impl OpenFileDesc {
         self.shared_state.set_owner_pid(value);
     }
 
+    pub(crate) fn mark_vfs_watch(&self) {
+        self.shared_state.0.vfs_watch.set(Some(self.ofd_id));
+    }
+
     pub fn mark_epoll_watched(&self) {
         self.shared_state.0.epoll_identity.set(Some(self.ofd_id));
     }
@@ -1321,7 +1328,9 @@ impl OpenFileDesc {
 
         debug_assert!(self.offset() >= 0, "directory cookies cannot be negative");
         let cookie = self.offset().max(0);
-        self.dir_host_handle = if self.host_handle == crate::procfs::PROCFS_DIR_HANDLE
+        self.dir_host_handle = if crate::rootfs::is_rootfs_file_handle(self.host_handle) {
+            crate::rootfs::ROOTFS_DIR_SENTINEL
+        } else if self.host_handle == crate::procfs::PROCFS_DIR_HANDLE
             || self.host_handle == crate::devfs::DEVFS_DIR_HANDLE
             || self.host_handle == crate::sysfs::SYSFS_DIR_HANDLE
         {
@@ -1663,6 +1672,9 @@ impl OfdTable {
                 !ofd.exec_close_quarantined,
                 "cannot retire uncertain executable OFD without proof"
             );
+            if ofd.shared_state.0.epoll_identity.get().is_some() {
+                crate::epoll::invalidate_authority(ofd.ofd_id);
+            }
             ofd.ref_count -= 1;
             ofd.ref_count == 0
         } else {

@@ -15,6 +15,7 @@ import type {
 } from "../../../../../web-libs/kandelo-session/src/exchange-session";
 import { useExchangeBatches, useExchangeOutputs, useKernelHost } from "../kernel-host/react";
 import { pickedItems } from "./exchange-drop";
+import { countUsage, offerFiles } from "./usage-events";
 
 const DONE_VISIBLE_MS = 6000;
 
@@ -119,7 +120,10 @@ const OutputRow: React.FC<{ output: ExchangeOutputView }> = ({ output }) => {
     setSaving(true);
     setError(null);
     try {
-      if (await saveOutput(output, () => exchange.readOutput(output.id))) exchange.finishOutput(output.id);
+      if (await saveOutput(output, () => exchange.readOutput(output.id))) {
+        countUsage("files.saved");
+        exchange.finishOutput(output.id);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -176,7 +180,7 @@ export function useExchangePicker(): { open: () => void; input: React.ReactNode 
       data-testid="exchange-picker-input"
       onChange={(event) => {
         const files = event.currentTarget.files;
-        if (files && files.length > 0) void host.getExchange().offer(pickedItems(files), "picker");
+        if (files && files.length > 0) offerFiles(host.getExchange(), pickedItems(files), "picker");
         event.currentTarget.value = "";
       }}
     />
@@ -211,7 +215,7 @@ export const ExchangePickControl: React.FC<{ label: string; accept?: readonly st
         data-testid={`${testIdPrefix}-exchange-input`}
         onChange={(event) => {
           const files = event.currentTarget.files;
-          if (files && files.length > 0) void host.getExchange().offer(pickedItems(files), "picker");
+          if (files && files.length > 0) offerFiles(host.getExchange(), pickedItems(files), "picker");
           event.currentTarget.value = "";
         }}
       />

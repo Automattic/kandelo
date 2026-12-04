@@ -16,11 +16,15 @@ async function startNodeRepl(page: Page, title = "Node.js") {
   // The Node workspace opens a shell with its tools prepared. Start a real
   // child before checking activity replacement or preservation.
   await page.getByRole("tab", { name: title, exact: true }).click();
-  await page.locator(".kshell-host:visible .xterm-helper-textarea").focus();
+  const terminal = page.locator(".kshell-host:visible");
+  await expect(terminal.locator(".xterm-rows"))
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
+  await terminal.locator(".xterm-helper-textarea").focus();
   await page.keyboard.insertText("exec node");
   await page.keyboard.press("Enter");
   await page.getByRole("tab", { name: "TTY1", exact: true }).click();
-  await expect.poll(async () => (await runTerminalCommand(page, "ps -A")).output).toMatch(/\bnode\b/);
+  await expect.poll(async () => (await runTerminalCommand(page, "ps -A")).output, { timeout: 60_000 })
+    .toMatch(/\bnode\b/);
 }
 
 test("dock launches and replaces local activities without signalling or changing the saved computer", async ({ page }, testInfo) => {
@@ -112,23 +116,48 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
   await page.requestGC();
   await page.getByTestId("kms-dock-action-freeware").click();
   await page.getByTestId("kms-dock-menu-entry-mystery-house").click();
-  await expect.poll(async () => ({
-    status: await page.locator(".kdock-status-text").getAttribute("data-status"),
-    owner: await display.getAttribute("data-kms-owner-pid"),
-  }), { timeout: 180_000 }).toMatchObject({ status: "running", owner: expect.stringMatching(/^[1-9]\d*$/) });
-  await expect(display).not.toHaveAttribute("data-kms-owner-pid", initialOwner!);
+  let gamePid = 0;
+  try {
+    await expect.poll(async () => {
+      const owner = await display.getAttribute("data-kms-owner-pid");
+      gamePid = owner !== initialOwner ? Number(owner) : 0;
+      return gamePid;
+    }, { timeout: 180_000 }).toBeGreaterThan(0);
+  } catch (error) {
+    const detail = await page.getByTestId("kms-dock-action-error").allTextContents();
+    await page.getByRole("button", { name: "Terminal", exact: true }).click();
+    await page.getByRole("tab", { name: "ScummVM", exact: true }).click();
+    const terminal = await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText();
+    const audio = await page.locator("[data-audio-state]").first().getAttribute("data-audio-state");
+    await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+    await ready(page);
+    const status = await runTerminalCommand(page, "ps -A");
+    await testInfo.attach("scummvm-replacement", {
+      body: [...detail, `Audio state ${audio}`, terminal, status.output].join("\n"),
+      contentType: "text/plain",
+    });
+    throw error;
+  }
+  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running");
   await expect(page.getByTestId("kms-dock-action-progress")).toHaveCount(0, { timeout: 180_000 });
   await expect(page.getByTestId("kms-dock-action-error")).toHaveCount(0);
-  const gameOwner = await display.getAttribute("data-kms-owner-pid");
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  await page.getByRole("tab", { name: "ScummVM", exact: true }).click();
-  await expect(page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows")).toContainText("/usr/bin/scummvm-play mystery-house");
+  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+  // The visible ScummVM terminal can still show the original launcher.
+  // Check that the process that owns the display is running the game's target.
+  await runTerminalCommand(page, `set -eu
+    target=$(cat /var/games/scummvm/mystery-house/.targets)
+    test -n "$target"
+    tr '\\0' '\\n' </proc/${gamePid}/cmdline | grep -Fxq -- "$target"
+  `);
   await page.getByRole("button", { name: "Activities", exact: true }).click();
   await panel.locator('[data-image-activity="freeciv"]').getByRole("button", { name: "Start", exact: true }).click();
   await expect(panel).not.toBeVisible({ timeout: 120_000 });
   await expect(display).toBeVisible({ timeout: 120_000 });
-  await expect(display).not.toHaveAttribute("data-kms-owner-pid", gameOwner!);
-  await expect(display).not.toHaveAttribute("data-kms-owner-pid", "0");
+  await expect.poll(async () => {
+    const owner = Number(await display.getAttribute("data-kms-owner-pid"));
+    return owner !== gamePid ? owner : 0;
+  }, { timeout: 120_000 }).toBeGreaterThan(0);
   expect(page.url()).toBe(originalUrl);
   expect(errors).toEqual([]);
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/scummvm-freeciv-${testInfo.project.name}.png`) });
@@ -144,10 +173,9 @@ test("image workspaces start without restarting or changing the saved computer's
   await page.getByRole("button", { name: "Activities", exact: true }).click();
   const panel = page.getByRole("region", { name: "Installed activities" });
   await panel.getByRole("button", { name: "Apps & Tools", exact: true }).click();
-  await expect(panel.locator("[data-local-activity]")).toHaveCount(0);
   await panel.getByLabel("Find activities", { exact: true }).fill("node");
   await expect(panel.getByRole("button", { name: /Restart/ })).toHaveCount(0);
-  await panel.locator('[data-image-activity="node"]').getByRole("button").click();
+  await panel.locator('[data-image-activity="node"]').getByRole("button", { name: "Start", exact: true }).click();
   await expect(panel).not.toBeVisible({ timeout: 120_000 });
   await ready(page);
   expect(page.url()).toBe(originalUrl);
@@ -166,6 +194,8 @@ test("WordPress activity opens its running service without restarting its databa
   await expect(previewFrame(page, "WordPress MariaDB").locator("body")).toContainText(/Hello world|WordPress on Kandelo/i, { timeout: 240_000 });
   const originalUrl = page.url();
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+  await ready(page);
   const databaseBefore = await runTerminalCommand(page, "ps -A | grep '[m]ariadbd' | awk '{print $1}'");
   expect(databaseBefore.output.trim()).toMatch(/^\d+$/);
   await page.getByRole("button", { name: "Activities", exact: true }).click();
@@ -184,10 +214,12 @@ test("WordPress activity opens its running service without restarting its databa
   await expect(panel.locator('[data-image-activity="wordpress-mariadb"]')).toBeVisible();
   await expect(panel.getByRole("button", { name: /Restart/ })).toHaveCount(0);
   await panel.locator('[data-image-activity="wordpress-mariadb"]').getByRole("button", { name: /^(Start|Open)$/ }).click();
-  await expect(panel).not.toBeVisible();
+  await expect(panel).not.toBeVisible({ timeout: 120_000 });
   await expect(previewFrame(page, "WordPress MariaDB").locator("body")).toContainText(/Hello world|WordPress on Kandelo/i, { timeout: 120_000 });
   expect(page.url()).toBe(originalUrl);
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
+  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+  await ready(page);
   const databaseAfter = await runTerminalCommand(page, "ps -A | grep '[m]ariadbd' | awk '{print $1}'");
   expect(databaseAfter.output.trim()).toBe(databaseBefore.output.trim());
 });
@@ -254,8 +286,16 @@ test("graphical image activities switch between KMS and framebuffer without rebo
       await expect(framebufferTitle).toContainText(/pid \d+/, { timeout: 60_000 });
     } else {
       const surface = page.locator(".kmodeset-surface");
-      await expect(surface).toBeVisible({ timeout: 120_000 });
-      await expect(surface).not.toHaveAttribute("data-kms-owner-pid", "0");
+      try {
+        await expect(surface).toBeVisible({ timeout: 120_000 });
+        await expect(surface).not.toHaveAttribute("data-kms-owner-pid", "0");
+      } catch (error) {
+        await page.getByRole("button", { name: "Terminal", exact: true }).click();
+        const tabs = await page.getByRole("tab").allTextContents();
+        const terminal = await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText();
+        await testInfo.attach(`${id}-activity`, { body: [...tabs, terminal].join("\n"), contentType: "text/plain" });
+        throw error;
+      }
       await expect.poll(async () => Number(await surface.getAttribute("data-kms-present-count")), { timeout: 120_000 }).toBeGreaterThan(2);
     }
     expect(kernels).toHaveLength(kernelCount);

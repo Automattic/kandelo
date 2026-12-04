@@ -9,12 +9,19 @@
 # flat src/ directory so this list stays a glob.
 kandelo_cc_inputs_stamp() {
     local repo_root="$1"
+    # Configure and Cargo build scripts may change the caller's locale.
+    # Shell glob expansion must order the same inputs in every recipe.
+    local LC_ALL=C
     cksum \
         "$repo_root/Cargo.toml" \
         "$repo_root/Cargo.lock" \
         "$repo_root/rust-toolchain.toml" \
         "$repo_root/crates/kandelo-cc/Cargo.toml" \
         "$repo_root/crates/kandelo-cc/src/"*.rs \
+        "$repo_root/crates/program-abi/Cargo.toml" \
+        "$repo_root/crates/program-abi/src/"*.rs \
+        "$repo_root/crates/wasm-artifact/Cargo.toml" \
+        "$repo_root/crates/wasm-artifact/src/"*.rs \
         "$repo_root/sdk/src/kandelo-cc-inputs.sh" \
         "$repo_root/scripts/build-kandelo-cc.sh"
 }

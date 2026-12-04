@@ -62,7 +62,7 @@ test("loads the checked catalog and exposes package-backed image roots", () => {
 
   const rootfs = catalog.productById("platform-rootfs");
   const shell = catalog.productById("browser-main-shell");
-  assert.equal(shell.output, "shell.vfs.zst");
+  assert.equal(shell.output, "shell.kandelo-disk");
   assert.deepEqual(
     rootfs.software.package,
     [

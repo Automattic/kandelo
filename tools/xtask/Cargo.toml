@@ -31,6 +31,9 @@ runtime-core = { path = "../../crates/runtime-core" }
 fork-instrument = { path = "../../crates/fork-instrument" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `autoconf-probes run-conftest` carries probe programs and their outputs to
+# the probe server as base64 inside JSON. Already in the lockfile via ureq.
+base64 = "0.22"
 # Pinned to a single minor. wasmparser has churned across minors
 # (CompositeType vs CompositeInnerType, SubType shape, etc). A passive
 # `cargo update` should not silently break the snapshot generator.
@@ -41,7 +44,7 @@ toml = "0.8"
 # (Phase A-bis Task 5). Preserves comments and formatting; the parsing
 # crate (`toml`) is value-only and would lose layout on round-trip.
 toml_edit = "0.22"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate", "zstd"] }
 # Remote-fetch path (Task A.9). `ureq` is used because the resolver only
 # needs sync, blocking HTTP and ureq pulls a much smaller transitive
 # tree than reqwest. `zstd` + `tar` decode the binary-cache archive.
@@ -60,6 +63,9 @@ xz2 = "0.1"
 regex = "1"
 rustix = { version = "1", features = ["fs", "process"] }
 
+# Private compiler outputs for generated SDK execution primitives.
+tempfile = "3"
+
 [dev-dependencies]
 # Assembles the small fixture modules the `kernel_imports` generator
 # tests parse, so the import-section round-trip is checked against
@@ -67,7 +73,3 @@ rustix = { version = "1", features = ["fs", "process"] }
 # `wat = "1"` matches fork-instrument, host-native, fork-codec and
 # wasm-local-root-spill.
 wat = "1"
-# Used by source_extract + build_deps integration tests for ergonomic
-# tempdirs. Not promoted to a runtime dep: the source_extract zip path
-# uses std::io::Cursor instead of NamedTempFile.
-tempfile = "3"

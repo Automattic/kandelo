@@ -4,6 +4,7 @@ inputs = [
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/init/shell-binaries.ts",
+  "images/vfs/lib/init/dev-tools.ts",
 
   "host/src/native-artifact-identity.ts",
   "packages/registry/mariadb-test/build-mariadb-test.sh",
@@ -51,4 +52,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "8c53383229fab78f97b098c3207a655159c03041"
-revision    = 10
+revision    = 11

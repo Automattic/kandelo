@@ -1,4 +1,6 @@
 extern crate alloc;
+pub(crate) mod change;
+pub(crate) mod linear;
 use alloc::collections::BTreeMap;
 #[cfg(test)]
 use alloc::collections::BTreeSet;
@@ -10,6 +12,15 @@ use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 use crate::IoBuffer;
 use crate::prepared_map::{MapMemory, PreparedEntry, PreparedMap, PreparedMapSlot};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static LAST_ADDRESS_SPACE_ID: AtomicU64 = AtomicU64::new(0);
+static LAST_ANONYMOUS_OBJECT_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_identity(sequence: &AtomicU64) -> Option<u64> {
+    sequence.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .ok().map(|previous| previous + 1)
+}
 
 /// The object a file-backed mapping maps, as `/proc/<pid>/maps` reports it.
 ///
@@ -29,6 +40,106 @@ pub struct MappingFile {
     /// Pathname column, already in Linux's spelling for unlinked objects
     /// (for example `/memfd:name (deleted)`).
     pub name: Vec<u8>,
+    /// Exact optional source for grouped private remap growth. Ordinary file
+    /// labels carry no source capability. Fragments share its one backing hold.
+    pub(crate) private_source: Option<crate::private_mapping::Source>,
+    /// Optional kernel-owned direct backing, shared by VMA fragments/forks.
+    pub(crate) group_shared: Option<GroupSharedMapping>,
+    pub(crate) psync_backing: Option<PsyncFileBacking>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PsyncFileBacking {
+    Kernel { generation: u64 },
+    Host(crate::private_mapping::Source),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PsyncKey {
+    File { dev: u64, ino: u64, generation: u64, offset: u64 },
+    HostFile { dev: u64, ino: u64, offset: u64 },
+    Anonymous { object: u64, offset: u64 },
+    Sysv { shmid: i32, generation: u64, offset: u64 },
+    Private { space: u64, address: usize },
+}
+
+#[derive(Debug, Clone)]
+struct PsyncAnonymousMapping {
+    lifetime: crate::io_owner::IoRc<crate::psync::Lifetime>,
+    offset: u64,
+}
+
+impl PsyncAnonymousMapping {
+    fn same_object(&self, other: &Self) -> bool {
+        self.lifetime.identity() == other.lifetime.identity()
+    }
+}
+
+impl PartialEq for PsyncAnonymousMapping {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_object(other) && self.offset == other.offset
+    }
+}
+
+impl Eq for PsyncAnonymousMapping {}
+
+/// A direct in-memory backing created by an exact grouped mapping transaction.
+/// Its identity and bounds are kernel authority; host physical offsets never
+/// enter this record. Clones share the admitted metadata and object lifetime.
+#[derive(Debug, Clone)]
+pub struct GroupSharedMapping(crate::io_owner::IoArc<GroupSharedObject>);
+struct GroupSharedObject {
+    group: u32,
+    id: u64,
+    length: usize,
+    physical: spin::Mutex<Option<crate::io_owner::IoArc<crate::memory_group::object::SharedPages>>>,
+    _metadata: crate::metadata_budget::MetadataReservation<'static>,
+}
+impl core::fmt::Debug for GroupSharedObject {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GroupSharedObject").field("group", &self.group).field("id", &self.id).field("length", &self.length).finish()
+    }
+}
+impl PartialEq for GroupSharedMapping {
+    fn eq(&self, other: &Self) -> bool { self.0.identity() == other.0.identity() }
+}
+impl Eq for GroupSharedMapping {}
+impl GroupSharedMapping {
+    pub(crate) fn new(group: u32, id: u64, length: usize) -> Result<Self, Errno> {
+        if group == 0 || id == 0 || length == 0 { return Err(Errno::EINVAL); }
+        let bytes = core::mem::size_of::<MappingFile>().checked_add(64)
+            .and_then(|n| n.checked_mul(2)).ok_or(Errno::ENOMEM)?;
+        let metadata = crate::io_buffer::IO_MEMORY.reserve(bytes)?;
+        Ok(Self(crate::io_owner::IoArc::try_new(GroupSharedObject { group, id, length,
+            physical: spin::Mutex::new(None), _metadata: metadata })?))
+    }
+    pub fn group(&self) -> u32 { self.0.group }
+    pub(crate) fn id(&self) -> u64 { self.0.id }
+    pub fn length(&self) -> usize { self.0.length }
+    /// Lend a bounded physical transport descriptor during one synchronous
+    /// host operation. No logical name lookup or ProcessTable re-entry is
+    /// needed by the adapter; the model continues to own page lifetime.
+    pub fn with_physical_pages<T>(&self, work: impl FnOnce(u64, &[u32]) -> T) -> Result<T, Errno> {
+        self.physical()?.with_pages(work)
+    }
+    pub(crate) fn only_inode_hold(&self) -> bool { self.0.strong_count() == 1 }
+    pub(crate) fn install_physical(&self, pages: crate::io_owner::IoArc<crate::memory_group::object::SharedPages>) -> Result<(), Errno> {
+        if pages.group() != self.group() || pages.object() != self.id() || pages.byte_length() != self.length() || !pages.allocated() {
+            return Err(Errno::EINVAL);
+        }
+        let mut physical = self.0.physical.lock();
+        if physical.is_some() { return Err(Errno::EALREADY); }
+        *physical = Some(pages);
+        Ok(())
+    }
+    pub(crate) fn physical(&self) -> Result<crate::io_owner::IoArc<crate::memory_group::object::SharedPages>, Errno> {
+        self.0.physical.lock().as_ref().cloned().ok_or(Errno::EAGAIN)
+    }
+    pub(crate) fn cancel_physical(&self, pages: &crate::io_owner::IoArc<crate::memory_group::object::SharedPages>) -> Result<(), Errno> {
+        let mut binding = self.0.physical.lock();
+        if binding.as_ref().is_none_or(|bound| bound.identity() != pages.identity()) { return Err(Errno::ESRCH); }
+        *binding = None; Ok(())
+    }
 }
 
 /// Rust-owned identity and resource authority for one opt-in device mapping.
@@ -37,6 +148,21 @@ pub(crate) struct ExactMappingIdentity {
     pub id: u64,
     pub source_file: u64,
     pub source_bo: Option<u32>,
+}
+
+/// What one stretch of process memory is, as `madvise()` must know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdviceTarget {
+    /// A `MAP_PRIVATE | MAP_ANONYMOUS` mapping, or the `brk` heap.
+    PrivateAnonymous,
+    /// A `MAP_SHARED` mapping, anonymous or file-backed.
+    Shared,
+    /// A `MAP_PRIVATE` mapping of a file.
+    PrivateFile,
+    /// Process memory that is not a mapping or the heap: the program image
+    /// and stack below the initial break, host-reserved thread regions, and
+    /// the host control area.
+    Other,
 }
 
 /// Tracks a single mmap'd region.
@@ -51,6 +177,8 @@ pub struct MappedRegion {
     /// The mapped object for a file-backed mapping; `None` for anonymous
     /// memory.
     pub file: Option<Rc<MappingFile>>,
+    /// Shared anonymous object ID and the offset of this fragment within it.
+    anonymous_backing: Option<PsyncAnonymousMapping>,
     /// Opt-in driver cleanup authority, independent of address and BO reuse.
     /// Ordinary mmap and the fork wire format carry no such authority.
     pub(crate) exact_mapping: Option<ExactMappingIdentity>,
@@ -66,6 +194,7 @@ impl MappedRegion {
             flags,
             file_offset: 0,
             file: None,
+            anonymous_backing: None,
             exact_mapping: None,
         }
     }
@@ -78,6 +207,13 @@ impl MappedRegion {
             self.file_offset.saturating_add(delta as u64)
         } else {
             0
+        }
+    }
+
+    fn advance_backing(&mut self, delta: usize) {
+        self.file_offset = self.offset_after(delta);
+        if let Some(backing) = self.anonymous_backing.as_mut() {
+            backing.offset += delta as u64;
         }
     }
 }
@@ -99,6 +235,12 @@ pub struct MemoryLayoutMetadata {
 
 /// Kernel memory manager for mmap/munmap/brk.
 pub struct MemoryManager {
+    address_space_id: u64,
+    psync_lifetime: Option<crate::io_owner::IoRc<crate::psync::Lifetime>>,
+    /// Opt-in virtual image/heap intervals; ordinary processes pay one pointer.
+    grouped_linear: Option<crate::IoBox<linear::GroupLinearMemory>>,
+    /// Exact staged-change owner; ordinary operations leave this empty.
+    pending_change: Option<core::num::NonZeroU64>,
     /// List of active mappings, kept sorted by address.
     mappings: IoBuffer<MappedRegion>,
     last_exact_mapping_id: u64,
@@ -122,6 +264,11 @@ pub struct MemoryManager {
     data_limit: u64,
     /// Program break at process start, used to compute data segment growth.
     initial_brk: usize,
+    /// Whether this process image has made an `mprotect` request Kandelo
+    /// reported as successful without enforcing it (one that removes read or
+    /// write access). Only the first is logged. A new image (exec) and a fork
+    /// child start with a new memory manager, so each logs its own first.
+    unenforced_protection_seen: bool,
 }
 
 /// Why [`MemoryManager::try_mmap_anonymous`] refused a mapping.
@@ -157,6 +304,10 @@ impl MemoryManager {
 
     pub fn new() -> Self {
         MemoryManager {
+            address_space_id: next_identity(&LAST_ADDRESS_SPACE_ID).expect("address-space IDs exhausted"),
+            psync_lifetime: None,
+            grouped_linear: None,
+            pending_change: None,
             mappings: IoBuffer::new(),
             reserved_regions: IoBuffer::new(),
             last_exact_mapping_id: 0,
@@ -167,7 +318,15 @@ impl MemoryManager {
             brk_limit: Self::DEFAULT_MAX_ADDR,
             data_limit: u64::MAX,
             initial_brk: Self::INITIAL_BRK,
+            unenforced_protection_seen: false,
         }
+    }
+
+    /// True the first time it is called for this process image: whether a
+    /// successful `mprotect` that Kandelo does not enforce is the first, and
+    /// so the one to log.
+    pub fn take_first_unenforced_protection(&mut self) -> bool {
+        !core::mem::replace(&mut self.unenforced_protection_seen, true)
     }
 
     /// Read-only access to the mmap mappings (for fork serialization).
@@ -178,6 +337,13 @@ impl MemoryManager {
         self.mappings
             .iter()
             .any(|m| m.flags & wasm_posix_shared::mmap::MAP_SHARED != 0)
+    }
+
+    pub(crate) fn has_unsupported_group_shared_mapping(&self, group: u32) -> bool {
+        self.mappings.iter().any(|mapping| mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+            && !mapping.file.as_ref().and_then(|file| file.private_source.as_ref()).is_some_and(|source| source.is_immutable_shared())
+            && !mapping.file.as_ref().and_then(|file| file.group_shared.as_ref())
+                    .is_some_and(|object| object.0.group == group))
     }
 
     pub fn mappings(&self) -> &[MappedRegion] {
@@ -319,7 +485,7 @@ impl MemoryManager {
     /// and [`MmapRefusal::KernelMemoryExhausted`], are the ones a caller reports
     /// to the kernel log: the guest sees only `ENOMEM` either way.
     pub fn try_mmap_anonymous(&mut self, hint: usize, len: usize, prot: u32, flags: u32) -> Result<usize, MmapRefusal> {
-        use wasm_posix_shared::mmap::MAP_FIXED;
+        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_SHARED};
 
         if len == 0 {
             return Err(MmapRefusal::Invalid);
@@ -330,6 +496,14 @@ impl MemoryManager {
         let aligned_len = match len.checked_add(0xFFFF) {
             Some(v) => v & !0xFFFF,
             None => return Err(MmapRefusal::AddressSpaceExhausted), // overflow → too large
+        };
+        let anonymous_backing = if flags & (MAP_SHARED | MAP_ANONYMOUS) == MAP_SHARED | MAP_ANONYMOUS {
+            let id = next_identity(&LAST_ANONYMOUS_OBJECT_ID).ok_or(MmapRefusal::KernelMemoryExhausted)?;
+            let lifetime = crate::io_owner::IoRc::try_new(crate::psync::Lifetime::anonymous(id))
+                .map_err(|_| MmapRefusal::KernelMemoryExhausted)?;
+            Some(PsyncAnonymousMapping { lifetime, offset: 0 })
+        } else {
+            None
         };
 
         let fixed = hint != 0 && (flags & MAP_FIXED) != 0;
@@ -392,7 +566,9 @@ impl MemoryManager {
         // or unmapping again here could fail after losing the original VMA.
         // Insert sorted by address
         let pos = self.mappings.partition_point(|m| m.addr < addr);
-        self.mappings.insert(pos, MappedRegion::anonymous(addr, aligned_len, prot, flags));
+        let mut mapping = MappedRegion::anonymous(addr, aligned_len, prot, flags);
+        mapping.anonymous_backing = anonymous_backing;
+        self.mappings.insert(pos, mapping);
 
         Ok(addr)
     }
@@ -403,6 +579,12 @@ impl MemoryManager {
         match self.mappings.iter_mut().find(|m| m.addr == addr) {
             Some(mapping) => {
                 mapping.file_offset = file_offset;
+                // The ordinary allocator adds MAP_ANONYMOUS while reserving
+                // an address for a file. Grouped anonymous mappings instead
+                // use a synthetic file label for their direct backing.
+                if self.grouped_linear.is_none() {
+                    mapping.anonymous_backing = None;
+                }
                 mapping.file = Some(file);
                 true
             }
@@ -416,7 +598,7 @@ impl MemoryManager {
     /// child's mappings are exactly the parent's. The backing object is a
     /// shared reference, as Linux's child VMAs share the parent's `struct
     /// file`, so it is taken from the parent rather than re-encoded.
-    pub fn inherit_mapping_files(&mut self, parent: &[MappedRegion]) {
+    pub fn inherit_mapping_backings(&mut self, parent: &[MappedRegion]) {
         for mapping in &mut self.mappings {
             if let Some(source) = parent
                 .iter()
@@ -424,8 +606,77 @@ impl MemoryManager {
             {
                 mapping.file_offset = source.file_offset;
                 mapping.file = source.file.clone();
+                mapping.anonymous_backing = source.anonymous_backing.clone();
             }
         }
+    }
+
+    pub(crate) fn inherit_address_space_identity(&mut self, parent: &Self) {
+        self.address_space_id = parent.address_space_id;
+        self.psync_lifetime = parent.psync_lifetime.clone();
+    }
+
+    pub(crate) fn retain_psync_address_space(&mut self) -> Result<(), Errno> {
+        if self.psync_lifetime.is_none() {
+            self.psync_lifetime = Some(crate::io_owner::IoRc::try_new(
+                crate::psync::Lifetime::private(self.address_space_id),
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_psync(&mut self) {
+        self.psync_lifetime = None;
+        for mapping in &mut self.mappings {
+            mapping.anonymous_backing = None;
+        }
+    }
+
+    pub(crate) fn psync_mapping_key(&self, address: usize) -> PsyncKey {
+        let index = self.mappings.partition_point(|m| m.addr <= address);
+        if let Some(mapping) = index.checked_sub(1).and_then(|i| self.mappings.get(i)) {
+            let delta = address - mapping.addr;
+            if delta < mapping.len && mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0 {
+                if let Some(backing) = &mapping.anonymous_backing {
+                    return backing.lifetime.anonymous_key(backing.offset + delta as u64);
+                }
+                if let Some(file) = &mapping.file {
+                    let offset = mapping.offset_after(delta);
+                    match &file.psync_backing {
+                        Some(PsyncFileBacking::Kernel { generation }) => return PsyncKey::File {
+                            dev: file.dev, ino: file.ino, generation: *generation, offset,
+                        },
+                        Some(PsyncFileBacking::Host(_)) => return PsyncKey::HostFile {
+                            dev: file.dev, ino: file.ino, offset,
+                        },
+                        None => {}
+                    }
+                }
+            }
+        }
+        PsyncKey::Private { space: self.address_space_id, address }
+    }
+
+    pub(crate) fn psync_host_inode(&self, address: usize) -> Option<crate::private_mapping::Source> {
+        let index = self.mappings.partition_point(|m| m.addr <= address).checked_sub(1)?;
+        let mapping = &self.mappings[index];
+        if address - mapping.addr >= mapping.len {
+            return None;
+        }
+        match mapping.file.as_ref()?.psync_backing.as_ref()? {
+            PsyncFileBacking::Host(inode) => Some(inode.clone()),
+            PsyncFileBacking::Kernel { .. } => None,
+        }
+    }
+
+    pub(crate) fn preserve_remapped_backing(&mut self, addr: usize, mut original: MappedRegion, delta: usize) {
+        // The destination was allocated first, but still denotes the source object.
+        original.advance_backing(delta);
+        let mapping = self.mappings.iter_mut().find(|m| m.addr == addr)
+            .expect("new remap destination missing");
+        mapping.file_offset = original.file_offset;
+        mapping.file = original.file;
+        mapping.anonymous_backing = original.anonymous_backing;
     }
 
     /// Find the first gap in [mmap_base, max_addr) that can fit `needed` bytes.
@@ -577,6 +828,34 @@ impl MemoryManager {
         Ok(self.munmap_prepared(addr, aligned_len))
     }
 
+    /// Remove the live VM ranges selected by a prepared shmdt. Admission
+    /// happens before mutation so a split cannot leave a partial detach.
+    pub fn unmap_sysv_fragments(&mut self, edit: &SysvUnmap) -> Result<(), Errno> {
+        if self.grouped_linear.is_some() || self.pending_change.is_some() {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        let mut ranges = IoBuffer::try_with_capacity(edit.removed.len())?;
+        let mut splits = 0;
+        for (address, len) in edit.removed_ranges() {
+            let address = usize::try_from(address).map_err(|_| Errno::EINVAL)?;
+            let len = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
+            let end = address.checked_add(len).ok_or(Errno::EINVAL)?;
+            if address & 0xFFFF != 0 || len == 0 || self.overlaps_reserved_regions(address, len) {
+                return Err(Errno::EINVAL);
+            }
+            let mapping = self.mappings.iter().find(|mapping| {
+                mapping.addr <= address && mapping.addr + mapping.len >= end
+            }).ok_or(Errno::EFAULT)?;
+            splits += usize::from(mapping.addr < address && end < mapping.addr + mapping.len);
+            ranges.push((address, len));
+        }
+        self.reserve_mapping_slots(splits)?;
+        for (address, len) in ranges {
+            self.munmap_prepared(address, len);
+        }
+        Ok(())
+    }
+
     fn munmap_prepared(&mut self, addr: usize, aligned_len: usize) -> bool {
         let unmap_end = addr.saturating_add(aligned_len);
         let mut found = false;
@@ -611,22 +890,16 @@ impl MemoryManager {
                 (false, true) => {
                     // The surviving tail still maps the same file bytes it
                     // did, so its offset advances with its start address.
-                    let offset = self.mappings[i].offset_after(unmap_end - m_addr);
+                    self.mappings[i].advance_backing(unmap_end - m_addr);
                     self.mappings[i].addr = unmap_end;
                     self.mappings[i].len = m_end - unmap_end;
-                    self.mappings[i].file_offset = offset;
                     break;
                 }
                 (true, true) => {
-                    let right = MappedRegion {
-                        addr: unmap_end,
-                        len: m_end - unmap_end,
-                        prot: self.mappings[i].prot,
-                        flags: self.mappings[i].flags,
-                        file_offset: self.mappings[i].offset_after(unmap_end - m_addr),
-                        file: self.mappings[i].file.clone(),
-                        exact_mapping: self.mappings[i].exact_mapping,
-                    };
+                    let mut right = self.mappings[i].clone();
+                    right.advance_backing(unmap_end - m_addr);
+                    right.addr = unmap_end;
+                    right.len = m_end - unmap_end;
                     self.mappings[i].len = addr - m_addr;
                     self.mappings.insert(i + 1, right);
                     break;
@@ -709,6 +982,106 @@ impl MemoryManager {
         self.mappings
             .iter()
             .any(|m| addr >= m.addr && addr < m.addr + m.len)
+    }
+
+    /// Whether every page of `[addr, addr + len)` is process memory: below the
+    /// program break (program image, stack and `brk` heap), in a mapping, in a
+    /// host-reserved region (thread stacks), in the host control gap, or at or
+    /// above the mmap ceiling where the host places channels and TLS. A page in
+    /// the mmap area that no mapping covers is not. This is the `ENOMEM` test
+    /// of `madvise()`; Wasm linear memory itself has no unmapped pages.
+    pub fn range_is_process_memory(&self, addr: usize, len: usize) -> bool {
+        let Some(end) = addr.checked_add(len) else {
+            return false;
+        };
+        let break_end = Self::align_page_up(self.program_break);
+        let mut cursor = addr;
+        while cursor < end {
+            if cursor < break_end {
+                cursor = break_end;
+                continue;
+            }
+            if cursor >= self.max_addr {
+                return true;
+            }
+            if self.brk_limit < self.mmap_base
+                && cursor >= self.brk_limit
+                && cursor < self.mmap_base
+            {
+                cursor = self.mmap_base;
+                continue;
+            }
+            let covering = self
+                .mappings
+                .iter()
+                .map(|m| (m.addr, m.len))
+                .chain(self.reserved_regions.iter().map(|r| (r.addr, r.len)))
+                .find(|&(start, len)| start <= cursor && cursor < start.saturating_add(len));
+            match covering {
+                Some((start, len)) => cursor = start.saturating_add(len),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Split `[addr, addr + len)` into stretches by [`AdviceTarget`], in
+    /// address order, appending them to `out`. A page in the mmap area that
+    /// no mapping covers is `ENOMEM`, as [`Self::range_is_process_memory`]
+    /// decides.
+    pub fn advice_targets(
+        &self,
+        addr: usize,
+        len: usize,
+        out: &mut Vec<(usize, usize, AdviceTarget)>,
+    ) -> Result<(), Errno> {
+        use wasm_posix_shared::mmap::MAP_SHARED;
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        let heap_end = Self::align_page_up(self.program_break);
+        let mut cursor = addr;
+        while cursor < end {
+            let mapping = self
+                .mappings
+                .iter()
+                .find(|m| m.addr <= cursor && cursor < m.addr.saturating_add(m.len));
+            let (stop, target) = if let Some(m) = mapping {
+                let target = if m.flags & MAP_SHARED != 0 {
+                    AdviceTarget::Shared
+                } else if m.file.is_some() {
+                    AdviceTarget::PrivateFile
+                } else {
+                    AdviceTarget::PrivateAnonymous
+                };
+                (m.addr.saturating_add(m.len), target)
+            } else if cursor < self.initial_brk {
+                (self.initial_brk, AdviceTarget::Other)
+            } else if cursor < heap_end {
+                (heap_end, AdviceTarget::PrivateAnonymous)
+            } else if let Some(r) = self
+                .reserved_regions
+                .iter()
+                .find(|r| r.addr <= cursor && cursor < r.addr.saturating_add(r.len))
+            {
+                (r.addr.saturating_add(r.len), AdviceTarget::Other)
+            } else if self.brk_limit < self.mmap_base
+                && cursor >= self.brk_limit
+                && cursor < self.mmap_base
+            {
+                (self.mmap_base, AdviceTarget::Other)
+            } else if cursor >= self.max_addr {
+                (end, AdviceTarget::Other)
+            } else {
+                return Err(Errno::ENOMEM);
+            };
+            let stop = stop.min(end);
+            out.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+            match out.last_mut() {
+                Some(last) if last.1 == cursor && last.2 == target => last.1 = stop,
+                _ => out.push((cursor, stop, target)),
+            }
+            cursor = stop;
+        }
+        Ok(())
     }
 
     /// Check if `len` bytes starting at `addr` are free (no overlap with existing mappings
@@ -853,9 +1226,11 @@ impl MemoryManager {
         addr.saturating_add(0xFFFF) & !0xFFFF
     }
 
-    /// Extend an existing mapping at `addr` from `old_len` to `new_len`.
-    /// The caller must ensure the space is free (via `can_grow_at`). Returns
-    /// whether an exact mapping was found and updated.
+    /// Extend the mapping that starts at `addr` from `old_len` to `new_len`.
+    /// `addr` is the mapping's start, which may lie below the range `mremap`
+    /// named when that range is the mapping's tail. The caller must ensure the
+    /// space is free (via `can_grow_at`). Returns whether an exact mapping was
+    /// found and updated.
     pub fn extend_mapping(&mut self, addr: usize, old_len: usize, new_len: usize) -> bool {
         for m in &mut self.mappings {
             if m.addr == addr && m.len == old_len {
@@ -877,6 +1252,15 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_unenforced_protection_of_an_image_is_reported() {
+        let mut manager = MemoryManager::new();
+        assert!(manager.take_first_unenforced_protection());
+        assert!(!manager.take_first_unenforced_protection());
+        // A new image (exec) or fork child starts with a new manager.
+        assert!(MemoryManager::new().take_first_unenforced_protection());
+    }
+
+    #[test]
     fn exact_mapping_counter_exhaustion_never_wraps_or_reuses_a_failed_reservation() {
         let mut parent = MemoryManager::new();
         assert_eq!(parent.reserve_exact_mapping_id(), Ok(1));
@@ -887,6 +1271,33 @@ mod tests {
         assert_eq!(parent.reserve_exact_mapping_id(), Err(Errno::ENOMEM));
         child.inherit_exact_mapping_ids(&parent);
         assert_eq!(child.reserve_exact_mapping_id(), Err(Errno::ENOMEM));
+    }
+
+    #[test]
+    fn advice_targets_classify_mappings_heap_and_program_memory() {
+        let page = 0x10000;
+        let mut manager = MemoryManager::new();
+        let base = MemoryManager::MMAP_BASE;
+        manager.set_brk_base(base - 4 * page);
+        assert_eq!(manager.set_brk(base - 2 * page), base - 2 * page);
+        let private = manager.mmap_anonymous(base, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let shared = manager.mmap_anonymous(base + page, page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED);
+        assert_eq!((private, shared), (base, base + page));
+        let mut targets = Vec::new();
+        manager.advice_targets(base - 5 * page, 3 * page, &mut targets).unwrap();
+        assert_eq!(targets, vec![
+            (base - 5 * page, base - 4 * page, AdviceTarget::Other),
+            (base - 4 * page, base - 2 * page, AdviceTarget::PrivateAnonymous),
+        ]);
+        // The gap between the heap and the first mapping is unmapped.
+        let mut gap = Vec::new();
+        assert_eq!(manager.advice_targets(base - 2 * page, 3 * page, &mut gap), Err(Errno::ENOMEM));
+        let mut maps = Vec::new();
+        manager.advice_targets(base, 2 * page, &mut maps).unwrap();
+        assert_eq!(maps, vec![
+            (base, base + page, AdviceTarget::PrivateAnonymous),
+            (base + page, base + 2 * page, AdviceTarget::Shared),
+        ]);
     }
 
     #[test]
@@ -1922,6 +2333,32 @@ impl SharedMappingStat {
     }
 }
 
+/// Byte access needed to reconcile a SysV mirror before a VM edit.
+pub(crate) trait SysvMappingIo {
+    fn read_sysv_process(&mut self, pid: u32, addr: u64, len: usize) -> Result<IoBuffer<u8>, Errno>;
+    fn write_sysv_process(&mut self, pid: u32, addr: u64, src: &[u8]) -> Result<(), Errno>;
+    fn read_sysv_segment(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno>;
+    fn write_sysv_segment(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno>;
+}
+
+impl<T: SharedMappingIo + ?Sized> SysvMappingIo for T {
+    fn read_sysv_process(&mut self, pid: u32, addr: u64, len: usize) -> Result<IoBuffer<u8>, Errno> {
+        self.read_process_owned(pid, addr, len)
+    }
+
+    fn write_sysv_process(&mut self, pid: u32, addr: u64, src: &[u8]) -> Result<(), Errno> {
+        self.write_process(pid, addr, src)
+    }
+
+    fn read_sysv_segment(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        self.shm_read(seg_id, offset, dst)
+    }
+
+    fn write_sysv_segment(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        self.shm_write(seg_id, offset, src)
+    }
+}
+
 /// Capabilities the mapping table needs from its environment.
 ///
 /// Process read/write operations cross to the host through byte-copy imports;
@@ -2473,10 +2910,52 @@ pub struct SysvShmMapping {
     pub read_only: bool,
     pub snapshot: IoBuffer<u8>,
     pub seen_version: u64,
+    /// Address returned by shmat, shared by all surviving fragments.
+    attachment: u64,
+    attachment_size: usize,
+    /// Offset of the first byte of this fragment in the segment.
+    segment_offset: u64,
+}
+
+impl SysvShmMapping {
+    fn try_copy_range(&self, start: usize, end: usize) -> Result<Self, Errno> {
+        let bytes = self.snapshot.get(start..end).ok_or(Errno::EINVAL)?;
+        Ok(Self {
+            seg_id: self.seg_id,
+            size: bytes.len(),
+            read_only: self.read_only,
+            snapshot: IoBuffer::copy_from(bytes)?,
+            seen_version: self.seen_version,
+            attachment: self.attachment,
+            attachment_size: self.attachment_size,
+            segment_offset: self.segment_offset.checked_add(start as u64).ok_or(Errno::EINVAL)?,
+        })
+    }
 }
 
 impl MapMemory for SysvShmMapping {
     fn heap_bytes(&self) -> Result<usize, Errno> { Ok(0) }
+}
+
+/// A prepared edit of the byte mirror. Each old entry stays live until the
+/// corresponding virtual mapping change succeeds.
+pub struct SysvUnmap {
+    removed: IoBuffer<SysvFragmentRemoval>,
+    survivors: PreparedMap<u64, SysvShmMapping>,
+}
+
+struct SysvFragmentRemoval {
+    start: u64,
+    size: usize,
+    attachment: u64,
+    seg_id: i32,
+}
+
+impl SysvUnmap {
+    /// The exact live virtual ranges of a fully detached attachment.
+    pub fn removed_ranges(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        self.removed.iter().map(|fragment| (fragment.start, fragment.size))
+    }
 }
 
 /// Yield the `[start, end)` runs where `source` differs from `snapshot`.
@@ -4716,6 +5195,9 @@ impl SharedMappingTable {
                 read_only,
                 snapshot,
                 seen_version,
+                attachment: map_addr,
+                attachment_size: size,
+                segment_offset: 0,
             },
         )?;
         io.write_process(pid, map_addr, &prepared.value().snapshot)?;
@@ -4745,7 +5227,7 @@ impl SharedMappingTable {
         &mut self,
         pid: u32,
         map_addr: u64,
-        io: &mut dyn SharedMappingIo,
+        io: &mut (impl SysvMappingIo + ?Sized),
     ) -> bool {
         let Some(mapping) = self.sysv.get(&pid).and_then(|m| m.get(&map_addr)) else {
             return true;
@@ -4753,10 +5235,11 @@ impl SharedMappingTable {
         let seg_id = mapping.seg_id;
         let size = mapping.size;
         let read_only = mapping.read_only;
+        let segment_offset = mapping.segment_offset;
         let seen_version = mapping.seen_version;
         let current_version = self.sysv_segment_version(seg_id);
 
-        let current = match io.read_process_owned(pid, map_addr, size) {
+        let current = match io.read_sysv_process(pid, map_addr, size) {
             Ok(current) => current,
             Err(_) => return false,
         };
@@ -4771,7 +5254,7 @@ impl SharedMappingTable {
         let Ok(mut authoritative) = IoBuffer::try_filled(size, 0) else {
             return false;
         };
-        if io.shm_read(seg_id, 0, &mut authoritative).is_err() {
+        if io.read_sysv_segment(seg_id, segment_offset, &mut authoritative).is_err() {
             return false;
         }
 
@@ -4795,7 +5278,7 @@ impl SharedMappingTable {
                 for (start, end) in changed_runs(src, snap) {
                     let bytes = &src[start..end];
                     if io
-                        .shm_write(seg_id, (offset + start) as u64, bytes)
+                        .write_sysv_segment(seg_id, segment_offset + (offset + start) as u64, bytes)
                         .is_err()
                     {
                         success = false;
@@ -4810,7 +5293,7 @@ impl SharedMappingTable {
         if published {
             *self.sysv_versions.get_mut(&seg_id).expect("tracked segment version missing") = current_version + 1;
         }
-        if io.write_process(pid, map_addr, &authoritative).is_err() {
+        if io.write_sysv_process(pid, map_addr, &authoritative).is_err() {
             return false;
         }
         let new_version = self.sysv_segment_version(seg_id);
@@ -4889,18 +5372,39 @@ impl SharedMappingTable {
         self.sysv.len()
     }
 
-    /// Number of SysV attachments owned by one process.
+    /// Number of SysV byte-mirror fragments owned by one process.
     pub fn sysv_mapping_count_for(&self, pid: u32) -> usize {
         self.sysv.get(&pid).map_or(0, |m| m.len())
     }
 
+    pub fn sysv_overlaps(&self, pid: u32, start: u64, end: u64) -> bool {
+        start < end && self.sysv.get(&pid).is_some_and(|entries| {
+            entries.iter().any(|(&addr, mapping)| addr < end && start < addr + mapping.size as u64)
+        })
+    }
+
+    /// Resolve a live fragment, since an attachment's original range can
+    /// contain holes or mappings that replaced some of its pages.
+    pub(crate) fn sysv_backing_at(&self, pid: u32, address: u64) -> Option<(i32, u64)> {
+        self.sysv.get(&pid)?.iter().find_map(|(&start, mapping)| {
+            let delta = address.checked_sub(start).filter(|&n| n < mapping.size as u64)?;
+            Some((mapping.seg_id, mapping.segment_offset + delta))
+        })
+    }
+
     /// Every attachment of one process as `(map_addr, seg_id, size, read_only)`.
     ///
-    /// Ordered by address, because the caller replays it into kernel-side
-    /// attachment records and a rollback walks it in reverse.
+    /// Ordered by the address of each attachment's first surviving fragment.
     pub fn sysv_attachments_for(&self, pid: u32) -> impl Iterator<Item = (u64, i32, usize, bool)> + '_ {
-        self.sysv.get(&pid).into_iter().flat_map(|mappings| mappings.iter())
-            .map(|(addr, mapping)| (*addr, mapping.seg_id, mapping.size, mapping.read_only))
+        self.sysv.get(&pid).into_iter().flat_map(|mappings| {
+            mappings.iter().filter_map(move |(&start, mapping)| {
+                let already_listed = mappings.iter().take_while(|&(&addr, _)| addr < start)
+                    .any(|(_, earlier)| earlier.attachment == mapping.attachment);
+                (!already_listed).then_some((
+                    mapping.attachment, mapping.seg_id, mapping.attachment_size, mapping.read_only,
+                ))
+            })
+        })
     }
 
     /// Give a forked child its parent's SysV attachments, atomically.
@@ -4939,8 +5443,11 @@ impl SharedMappingTable {
             self.failures.record("fork_sysv_prepare", child_pid, 0, 0, 0, -1, 0,
                 attachment_count.saturating_mul(core::mem::size_of::<u64>()), error))?;
         let mut failure: Option<Errno> = None;
-        for (map_addr, mapping) in self.sysv.get(&parent_pid).into_iter().flat_map(|entries| entries.iter()) {
-            let (map_addr, seg_id, size, read_only) = (*map_addr, mapping.seg_id, mapping.size, mapping.read_only);
+        let mut attachments = IoBuffer::new();
+        for attachment in self.sysv_attachments_for(parent_pid) {
+            attachments.try_push(attachment)?;
+        }
+        for (map_addr, seg_id, size, read_only) in attachments {
             match ops.attach(child_pid, seg_id, read_only) {
                 // An attachment whose size does not match the parent's record
                 // still incremented nattch, so it is released before unwinding.
@@ -4993,6 +5500,171 @@ impl SharedMappingTable {
         io: &mut dyn SharedMappingIo,
     ) -> bool {
         self.merge_and_refresh_sysv_mapping(pid, map_addr, io)
+    }
+
+    pub(crate) fn prepare_sysv_unmap(
+        &mut self,
+        pid: u32,
+        addr: u64,
+        len: u64,
+        io: &mut (impl SysvMappingIo + ?Sized),
+    ) -> Result<Option<SysvUnmap>, Errno> {
+        let end = addr.checked_add(len).ok_or(Errno::EINVAL)?;
+        self.prepare_sysv_vm_edit(pid, &[addr..end], None, io)
+    }
+
+    pub(crate) fn prepare_sysv_fixed_remap(
+        &mut self,
+        pid: u32,
+        old: core::ops::Range<u64>,
+        new: core::ops::Range<u64>,
+        io: &mut (impl SysvMappingIo + ?Sized),
+    ) -> Result<Option<SysvUnmap>, Errno> {
+        if old.is_empty() || new.is_empty() || (old.start < new.end && new.start < old.end) {
+            return Err(Errno::EINVAL);
+        }
+        let moved_len = (old.end - old.start).min(new.end - new.start);
+        let source = old.start..old.start + moved_len;
+        let dest = new.start;
+        let mut cuts = [old, new];
+        cuts.sort_unstable_by_key(|range| range.start);
+        self.prepare_sysv_vm_edit(pid, &cuts, Some((source, dest)), io)
+    }
+
+    /// A whole attachment moved by mremap must be detachable at its new base.
+    pub fn rebase_moved_sysv_attachment(&mut self, pid: u32, old: u64, end: u64, new: u64) -> bool {
+        let Some(entries) = self.sysv.get_mut(&pid) else { return false; };
+        let grew_new_base = entries.get(&new)
+            .is_some_and(|mapping| mapping.attachment == old && mapping.segment_offset == 0);
+        let all_fragments_moved = entries.iter().all(|(&addr, mapping)| {
+            mapping.attachment != old || (new <= addr && addr + mapping.size as u64 <= end)
+        });
+        if !grew_new_base || !all_fragments_moved { return false; }
+        let mut next = entries.keys().next().copied();
+        while let Some(addr) = next {
+            next = entries.next_after(&addr).map(|(&next, _)| next);
+            let mapping = entries.get_mut(&addr).expect("live SysV fragment");
+            if mapping.attachment == old {
+                mapping.attachment = new;
+            }
+        }
+        true
+    }
+
+    fn prepare_sysv_vm_edit(
+        &mut self,
+        pid: u32,
+        cuts: &[core::ops::Range<u64>],
+        relocated: Option<(core::ops::Range<u64>, u64)>,
+        io: &mut (impl SysvMappingIo + ?Sized),
+    ) -> Result<Option<SysvUnmap>, Errno> {
+        let Some(entries) = self.sysv.get(&pid) else { return Ok(None); };
+        let mut edit = SysvUnmap {
+            removed: IoBuffer::new(),
+            survivors: PreparedMap::new(),
+        };
+        for (&start, mapping) in entries.iter() {
+            let stop = start + mapping.size as u64;
+            if cuts.iter().any(|cut| !cut.is_empty() && start < cut.end && cut.start < stop) {
+                edit.removed.try_push(SysvFragmentRemoval {
+                    start, size: mapping.size, attachment: mapping.attachment, seg_id: mapping.seg_id,
+                })?;
+            }
+        }
+        if edit.removed.is_empty() {
+            return Ok(None);
+        }
+        for fragment in &edit.removed {
+            let start = fragment.start;
+            // Publish departing writes while the old virtual range still
+            // denotes the segment. The retained snapshots must use that
+            // synchronized view, including writes made outside a syscall.
+            if !self.merge_and_refresh_sysv_mapping(pid, start, io) {
+                return Err(Errno::EIO);
+            }
+            let mapping = self.sysv_mapping(pid, start).expect("prepared mapping disappeared");
+            let stop = start + mapping.size as u64;
+            let mut cursor = start;
+            for cut in cuts.iter().filter(|cut| !cut.is_empty()) {
+                let keep_end = stop.min(cut.start);
+                if cursor < keep_end {
+                    let retained = mapping.try_copy_range((cursor - start) as usize, (keep_end - start) as usize)?;
+                    edit.survivors.try_insert_io(cursor, retained)?;
+                }
+                cursor = cursor.max(cut.end);
+            }
+            if cursor < stop {
+                let right = mapping.try_copy_range((cursor - start) as usize, mapping.size)?;
+                edit.survivors.try_insert_io(cursor, right)?;
+            }
+            if let Some((source, dest)) = &relocated {
+                let from = start.max(source.start);
+                let to = stop.min(source.end);
+                if from < to {
+                    let moved = mapping.try_copy_range((from - start) as usize, (to - start) as usize)?;
+                    edit.survivors.try_insert_io(dest + (from - source.start), moved)?;
+                }
+            }
+        }
+        Ok(Some(edit))
+    }
+
+    pub(crate) fn prepare_sysv_detach(
+        &mut self,
+        pid: u32,
+        attachment: u64,
+        io: &mut (impl SysvMappingIo + ?Sized),
+    ) -> Result<SysvUnmap, Errno> {
+        let entries = self.sysv.get(&pid).ok_or(Errno::EINVAL)?;
+        let mut removed = IoBuffer::new();
+        for (&start, mapping) in entries.iter().filter(|(_, m)| m.attachment == attachment) {
+            removed.try_push(SysvFragmentRemoval {
+                start, size: mapping.size, attachment, seg_id: mapping.seg_id,
+            })?;
+        }
+        if removed.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        for fragment in &removed {
+            if !self.merge_and_refresh_sysv_mapping(pid, fragment.start, io) {
+                return Err(Errno::EIO);
+            }
+        }
+        Ok(SysvUnmap { removed, survivors: PreparedMap::new() })
+    }
+
+    pub fn commit_sysv_unmap(
+        &mut self,
+        pid: u32,
+        mut edit: SysvUnmap,
+        mut on_last_fragment: impl FnMut(u64, i32),
+    ) {
+        let entries = self.sysv.get_mut(&pid).expect("prepared SysV owner disappeared");
+        for (start, _) in edit.removed_ranges() {
+            entries.remove(&start).expect("prepared SysV fragment disappeared");
+        }
+        while !edit.survivors.is_empty() {
+            let start = *edit.survivors.keys().next().expect("prepared survivors not empty");
+            let fragment = edit.survivors.remove_entry(&start).expect("prepared survivor disappeared");
+            entries.publish_io(fragment);
+        }
+        edit.removed.sort_unstable_by_key(|fragment| fragment.attachment);
+        let mut previous = None;
+        for fragment in &edit.removed {
+            let attachment = fragment.attachment;
+            if previous != Some(attachment)
+                && !entries.values().any(|mapping| mapping.attachment == attachment)
+            {
+                on_last_fragment(attachment, fragment.seg_id);
+            }
+            previous = Some(attachment);
+        }
+        if entries.is_empty() {
+            self.sysv.remove(&pid);
+        }
+        for fragment in &edit.removed {
+            self.reclaim_sysv_version(fragment.seg_id);
+        }
     }
 
     /// Forget one attachment's byte mirror. Returns whether it was present.
@@ -5587,7 +6259,7 @@ impl SharedMappingTable {
             let mut latest = IoBuffer::try_filled(mapping.size, 0).inspect_err(|&error|
                 failures.record("fork_sysv_alloc", child_pid, *map_addr, mapping.size,
                     0, -1, 0, mapping.size, error))?;
-            io.shm_read(mapping.seg_id, 0, &mut latest).inspect_err(|&error|
+            io.shm_read(mapping.seg_id, mapping.segment_offset, &mut latest).inspect_err(|&error|
                 failures.record("fork_sysv_read", child_pid, *map_addr, mapping.size,
                     0, -1, 0, mapping.size, error))?;
             staged_sysv.try_insert_io(*map_addr, SysvShmMapping {
@@ -5596,6 +6268,9 @@ impl SharedMappingTable {
                 read_only: mapping.read_only,
                 snapshot: latest,
                 seen_version: self.sysv_versions.get(&mapping.seg_id).copied().unwrap_or(0),
+                attachment: mapping.attachment,
+                attachment_size: mapping.attachment_size,
+                segment_offset: mapping.segment_offset,
             }).inspect_err(|&error| failures.record("fork_sysv_metadata", child_pid,
                 *map_addr, mapping.size, 0, -1, 0, core::mem::size_of::<SysvShmMapping>(), error))?;
         }
@@ -9348,6 +10023,70 @@ mod shared_mapping_tests {
     }
 
     #[test]
+    fn psync_sysv_keys_use_segment_generation_and_attachment_offset() {
+        const IPC_PRIVATE: i32 = 0;
+        const IPC_RMID: i32 = 0;
+        let mut table = crate::ipc::IpcTable::new();
+        let mut mirrors = SharedMappingTable::new();
+        let mut io = MockIo::new().with_process(1, 0x40000).with_process(2, 0x40000);
+        let id = table.shmget(IPC_PRIVATE, 0x1000, 0o600, 1, 0, 0).unwrap();
+        let mut first = crate::process::Process::new(1);
+        let mut second = crate::process::Process::new(2);
+        table.shmat(id, 1, 0, 0, 0).unwrap();
+        first.record_shm_mapping(0x20000, id, 0x1000).unwrap();
+        io.shm.insert(id, vec![0; 0x1000]);
+        mirrors.track_sysv_mapping(1, 0x20000, id, 0x1000, false, &mut io).unwrap();
+        table.shmctl(id, IPC_RMID, 1, 0, 0).unwrap();
+        table.shmat(id, 2, 0, 0, 0).unwrap();
+        second.record_shm_mapping(0x30000, id, 0x1000).unwrap();
+        mirrors.track_sysv_mapping(2, 0x30000, id, 0x1000, false, &mut io).unwrap();
+        let old_key = first.psync_key(&table, &mirrors, 0x20008).unwrap();
+        assert_eq!(second.psync_key(&table, &mirrors, 0x30008), Ok(old_key));
+        let edit = mirrors.prepare_sysv_unmap(1, 0x20000, 0x100, &mut io).unwrap().unwrap();
+        mirrors.commit_sysv_unmap(1, edit, |_, _| panic!("surviving fragment"));
+        assert!(matches!(first.psync_key(&table, &mirrors, 0x20008), Ok(PsyncKey::Private { .. })));
+        assert_eq!(first.psync_key(&table, &mirrors, 0x20108), second.psync_key(&table, &mirrors, 0x30108));
+        mirrors.drop_sysv_mapping(1, 0x20100);
+        first.remove_shm_mapping(0x20000);
+        table.shmdt(id, 1).unwrap();
+        assert!(matches!(first.psync_key(&table, &mirrors, 0x20008), Ok(crate::memory::PsyncKey::Private { .. })));
+        assert_eq!(second.psync_key(&table, &mirrors, 0x30008), Ok(old_key));
+        mirrors.drop_sysv_mapping(2, 0x30000);
+        second.remove_shm_mapping(0x30000);
+        table.shmdt(id, 2).unwrap();
+        assert!(matches!(second.psync_key(&table, &mirrors, 0x30008), Ok(PsyncKey::Private { .. })));
+    }
+
+    #[test]
+    fn sysv_fragment_publishes_and_refreshes_at_its_segment_offset() {
+        let mut io = MockIo::new().with_process(1, 64);
+        io.shm.insert(7, b"abcdefgh".to_vec());
+        let mut table = SharedMappingTable::new();
+        table.track_sysv_mapping(1, 0, 7, 8, false, &mut io).unwrap();
+        let unmap = table.prepare_sysv_unmap(1, 0, 4, &mut io).unwrap().unwrap();
+        assert_eq!(table.sysv_mapping(1, 0).unwrap().size, 8);
+        table.commit_sysv_unmap(1, unmap, |_, _| panic!("attachment still has a fragment"));
+        assert!(table.sysv_mapping(1, 0).is_none());
+        assert_eq!(table.sysv_mapping(1, 4).unwrap().attachment, 0);
+
+        io.poke(1, 6, b"X");
+        assert!(table.sync_sysv_mapping(1, 4, &mut io));
+        assert_eq!(&io.shm[&7], b"abcdefXh");
+
+        io.shm.get_mut(&7).unwrap()[4] = b'Y';
+        *table.sysv_versions.get_mut(&7).unwrap() += 1;
+        assert!(table.sync_sysv_mapping(1, 4, &mut io));
+        assert_eq!(io.peek(1, 0, 8), b"abcdYfXh");
+
+        let unmap = table.prepare_sysv_unmap(1, 4, 4, &mut io).unwrap().unwrap();
+        let mut retired = None;
+        table.commit_sysv_unmap(1, unmap, |addr, id| assert_eq!(retired.replace((addr, id)), None));
+        assert_eq!(retired, Some((0, 7)));
+        assert!(table.sysv_mapping(1, 4).is_none());
+        assert!(!table.sysv_versions.contains_key(&7));
+    }
+
+    #[test]
     fn attachments_are_listed_by_address_for_replay_and_rollback() {
         let mut io = MockIo::new().with_process(1, 64);
         io.shm.insert(7, vec![b'.'; 8]);
@@ -9433,6 +10172,94 @@ mod shared_mapping_tests {
         assert!(table.sysv_mapping(2, 16).unwrap().read_only);
         assert_eq!(io.peek(2, 0, 8), b"SEVENSEG".to_vec());
         assert_eq!(io.peek(2, 16, 4), b"NINE".to_vec());
+    }
+
+    #[test]
+    fn fork_inherits_one_sysv_attachment_with_multiple_fragments() {
+        let mut io = MockIo::new().with_process(1, 64).with_process(2, 64);
+        io.shm.insert(7, b"abcdefghijkl".to_vec());
+        io.poke(2, 0, b"replacement!");
+        let mut table = SharedMappingTable::new();
+        table.track_sysv_mapping(1, 0, 7, 12, false, &mut io).unwrap();
+        let edit = table.prepare_sysv_unmap(1, 3, 4, &mut io).unwrap().unwrap();
+        table.commit_sysv_unmap(1, edit, |_, _| panic!("surviving fragments"));
+        let mut ops = MockAttachmentOps::new(&[(7, 12)]);
+        table.inherit_sysv_attachments(1, 2, &mut ops, &mut io).unwrap();
+
+        assert_eq!(ops.calls, ["attach(2,7)", "record(2,0,7)"]);
+        assert_eq!(table.sysv_attachments_for(2).collect::<Vec<_>>(), [(0, 7, 12, false)]);
+        assert_eq!(table.sysv_mapping_count_for(2), 2);
+        assert_eq!(io.peek(2, 0, 12), b"abclacehijkl");
+    }
+
+    #[test]
+    fn sysv_detach_prepares_only_the_selected_attachments_surviving_ranges() {
+        let mut io = MockIo::new().with_process(1, 64);
+        io.shm.insert(7, b"abcdefghijkl".to_vec());
+        io.shm.insert(9, b"keep".to_vec());
+        let mut table = SharedMappingTable::new();
+        table.track_sysv_mapping(1, 0, 7, 12, false, &mut io).unwrap();
+        let hole = table.prepare_sysv_unmap(1, 4, 4, &mut io).unwrap().unwrap();
+        table.commit_sysv_unmap(1, hole, |_, _| panic!("surviving fragments"));
+        table.track_sysv_mapping(1, 4, 9, 4, false, &mut io).unwrap();
+        io.poke(1, 9, b"Z");
+
+        let detach = table.prepare_sysv_detach(1, 0, &mut io).unwrap();
+        assert_eq!(detach.removed_ranges().collect::<Vec<_>>(), [(0, 4), (8, 4)]);
+        assert_eq!(&io.shm[&7], b"abcdefghiZkl");
+        let mut detached = Vec::new();
+        table.commit_sysv_unmap(1, detach, |addr, id| detached.push((addr, id)));
+        assert_eq!(detached, [(0, 7)]);
+        assert_eq!(table.sysv_attachments_for(1).collect::<Vec<_>>(), [(4, 9, 4, false)]);
+        assert_eq!(io.peek(1, 4, 4), b"keep");
+    }
+
+    #[test]
+    fn sysv_detach_unmaps_exact_fragments_without_touching_the_replacement_vma() {
+        use wasm_posix_shared::mmap::*;
+        let page = 0x10000;
+        let base = MemoryManager::MMAP_BASE;
+        let mut io = MockIo::new().with_process(1, base + 3 * page);
+        let mut memory = MemoryManager::new();
+        let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+        assert_eq!(memory.mmap_anonymous(base, 3 * page, PROT_READ, flags), base);
+        io.shm.insert(7, vec![0; 3 * page]);
+        let mut table = SharedMappingTable::new();
+        table.track_sysv_mapping(1, base as u64, 7, 3 * page, false, &mut io).unwrap();
+        let middle = base + page;
+        let replace = table.prepare_sysv_unmap(1, middle as u64, page as u64, &mut io).unwrap().unwrap();
+        assert_eq!(memory.mmap_anonymous(middle, page, PROT_WRITE, flags), middle);
+        table.commit_sysv_unmap(1, replace, |_, _| panic!("surviving fragments"));
+
+        let detach = table.prepare_sysv_detach(1, base as u64, &mut io).unwrap();
+        memory.unmap_sysv_fragments(&detach).unwrap();
+        assert_eq!(memory.mappings().len(), 1);
+        assert_eq!(memory.mappings()[0].addr, middle);
+        assert_eq!(memory.mappings()[0].prot, PROT_WRITE);
+    }
+
+    #[test]
+    fn sysv_fixed_remap_keeps_source_offset_and_retires_target_backing() {
+        let mut io = MockIo::new().with_process(1, 64);
+        io.shm.insert(7, b"abcdefghijkl".to_vec());
+        io.shm.insert(9, b"old!".to_vec());
+        let mut table = SharedMappingTable::new();
+        table.track_sysv_mapping(1, 0, 7, 12, false, &mut io).unwrap();
+        table.track_sysv_mapping(1, 24, 9, 4, false, &mut io).unwrap();
+        io.poke(1, 5, b"X");
+        let remap = table.prepare_sysv_fixed_remap(1, 4..12, 24..28, &mut io).unwrap().unwrap();
+        let copied = io.peek(1, 4, 4);
+        let mut retired = Vec::new();
+        table.commit_sysv_unmap(1, remap, |addr, id| retired.push((addr, id)));
+        io.poke(1, 24, &copied);
+
+        assert_eq!(retired, [(24, 9)]);
+        assert_eq!(table.sysv_backing_at(1, 5), None);
+        assert_eq!(table.sysv_backing_at(1, 25), Some((7, 5)));
+        assert_eq!(&io.shm[&7], b"abcdeXghijkl");
+        io.poke(1, 25, b"Y");
+        assert!(table.sync_sysv_mapping(1, 24, &mut io));
+        assert_eq!(&io.shm[&7], b"abcdeYghijkl");
     }
 
     #[test]

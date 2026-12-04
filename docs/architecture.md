@@ -9,9 +9,12 @@ and validation. This document remains the reference for implemented behavior.
 The B1 graphics shipment follows the maintainer's D-63 incremental
 release scope: selected graphical demos generally work, while known
 defects and full validation remain explicit follow-ups. The combined
-normal-built checkpoint passes 23 of 24 graphical cases; WebKit Cage
-startup fails before the rendering checks and its isolated control
-reproduces the failure. The implemented ownership and publication
+normal-built shipment checkpoint passed 23 of 24 graphical cases; WebKit
+Cage startup failed before rendering and its isolated control reproduced
+the failure. The [Cage follow-up](https://github.com/Automattic/kandelo/pull/1678)
+attributes that startup failure to the test's ephemeral storage context and
+records a separate terminal visibility/resize ordering repair. The original
+failures remain release evidence. The implemented ownership and publication
 contracts below still apply. This release makes no native-feel or
 full-conformance claim.
 
@@ -21,7 +24,7 @@ intermediate branch versions of host 4 had different interfaces and are
 not separate release contracts. Both original frozen fixture cohorts
 remain unchanged. See the [combined landing
 decision](graphics/compatibility-v1.md#combined-landing-decision-d-64-2026-11-08)
-for exact evidence, the unresolved startup defect and contributor
+for exact shipment evidence, the original startup failure and contributor
 credit.
 
 ## Overview
@@ -60,6 +63,83 @@ Kandelo is a shared, multi-process POSIX kernel that runs as WebAssembly. A sing
      │ + glue     │  │ + glue     │  │ + glue     │
      └────────────┘  └───────────┘  └───────────┘
 ```
+
+## Experimental process address spaces
+
+The internal shared-memory backend distinguishes a process's guest addresses
+from its physical instantiation memory. Ordinary processes keep genuine linear
+memory and direct native views. Grouped images use explicit checked byte,
+scalar and atomic operations over a page-table root; they expose no substitute
+`.buffer` or rewritten global constructors. Fork continuation, reference and
+loader metadata use the same image source. Grouped side modules are refused
+before dependency I/O; compatible static executables use the SDK producer.
+
+The dedicated kernel Worker registers an image source only through its owned
+published replica handle and an exact Rust receipt/generation check. Once an
+explicit source provider is installed, missing custody never falls back to a
+native or graphics lookup. Kernel process-byte imports, extent validation,
+syscall planning and completion use that source. The native snapshot comparator
+remains on its direct path; grouped comparisons request an owned read.
+
+Kernel image access outlives any one execution replica. Native channel listeners
+pin the exact physical word they armed until the engine promise settles, even
+after source revocation or a page-table change. Notification alone proves no
+retirement. Unpublished allocation rollback requires exact Rust cancellation;
+published or uncertain storage stays charged. Independent device buffers remain
+the only transport into persistent page/audio realms.
+
+Grouped anonymous map/unmap/protect/remap/brk dispatch retains one exact pending
+request, queues same-image mutations, and acquires Rust preparation only after
+the all-replica barrier supplies a stable logical extent. It copies arguments
+and bounded kernel records, observes native control-word progress
+outside kernel entry, then revalidates the caller, Rust metadata and root/PTE
+baseline before synchronous publication. Failed commit restores old entries;
+uncertain publication contains storage. Removed PTE references stay charged.
+Unpublished cancellation can finish after channel removal without changing a
+successor image, and a busy pool keeps cleanup custody. Its completion does
+not establish native-observer or Worker retirement. Rust owns budgeted linear
+image intervals, heap and reserved controls; protection/unmap preserve holes,
+and observed virtual growth does not recreate old unmapped pages. Grouped
+fork copies this metadata from its live kernel parent without changing the
+ordinary fork wire. Heap queries allocate no preparation, and growth admission
+failure preserves the old break. Private-file preparation retains the backing
+and OFD lock identity independently of the descriptor. Rust selects a bounded
+population interval and sequential read cursor; the host writes only fresh
+unpublished pages. Remap tails use that same file and byte offset after
+close/unlink. Population errors cancel the original plan before publication.
+Final native close effects use a budgeted cold journal drained by the outer
+kernel scope, after process/MM borrows end. Anonymous and private-file C probes
+exercise the normal SDK and process Worker entries on Node and the three
+browsers. Whole-page EOF/SIGBUS and truncation, remaining kernel-dereferenced
+I/O, physical fork/thread, shared-object and device effects remain unfinished.
+These mechanism checks do not establish POSIX conformance, reclamation or
+Node/browser performance acceptance.
+
+The Node/browser process entries share a memory-free prepare/ready exchange
+before one backing is transported on the authenticated parent channel. They
+validate the versioned artifact, reject an implicit Wasm start, and bind replica
+controls before initialization. Both public hosts now accept the explicit
+`experimentalMemoryGroup` launch option for bytes or installed VFS paths;
+ordinary artifacts retain their ordinary backend. Initial path validation uses
+an optional kernel capability bound to a configured group and the exact retained
+target. Commit owns the executable descriptor and advances generation before
+execution admission reserves its receipt. Grouped-parent `posix_spawn` also
+validates the pending child and parent group; it preserves the committed
+executable identity. The full app has not yet wired shared-mode configuration. Cancellation before decoding validates only the exact stopped
+identity and publishes the receiving realm's own terminal fence without
+constructing a guest instance. If shutdown cancels a prepared fork before the
+execution envelope has been sent, the host sends the cancellation over the
+initialization channel. The worker acknowledges retirement without receiving
+guest memory. A stop racing a retirement-marker read cannot authorize a read
+from revoked grouped storage.
+
+The desktop-first implementation also admits whole fixed-size tmpfs shared
+objects and immutable read leases on ephemeral rootfs files. Exact owned EGL
+command streams use staged private process pages; GL reads checked virtual
+bytes before the existing queue copies the submitted range. General object
+resize/offset semantics, fragmented driver unmapping, CPU BO mappings and
+full preview acceptance remain unfinished. See
+[shared-memory groups](shared-memory-groups.md).
 
 ## Three Layers
 
@@ -131,6 +211,9 @@ kernel_transfer_scratch_capacity(reservation_token) → reservation_capacity | 0
 kernel_transfer_scratch_cancel(reservation_token) → 0 | -errno
 kernel_transfer_io_execute(pid, tid, reservation_token, len, syscall, fd, offset, retry_token) → bytes | -errno
 kernel_transfer_channel_execute(pid, tid, reservation_token, retry_token) → 0 | -errno
+kernel_handle_guest_io(scratch_ptr, capacity, pid, retry_token) → result (private guest-pointer transport)
+kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
+kernel_entropy_read_cancel(pid, tid, token) → 0
 kernel_get_cwd(pid, buf, capacity) → required_or_written_bytes | -errno
 kernel_get_fd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
 kernel_get_dirfd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
@@ -198,6 +281,51 @@ them only for host directories mounted beneath its own `/`
 (`crates/runtime-core/src/hostdir.rs`). The listing above is abridged;
 `crates/shared/src/lib.rs` and `abi/snapshot.json` hold the full import set.
 
+The shared Node/browser `host_getrandom` adapter allocates an independent
+buffer of at most 65,536 bytes, the
+[Web Crypto per-call quota](https://www.w3.org/TR/webcrypto/#Crypto-method-getRandomValues).
+It publishes one initialized window to the Rust-lent destination and returns
+its byte count. The backing buffer, as well as its view, is bounded. Nonempty
+requests fail with `ENOSYS` if the cryptographic provider is unavailable; no
+weak-randomness fallback is permitted. Each window is copied only after its
+provider call succeeds, so a failed fill leaves that window unchanged. Rust
+owns syscall progress and preserves bytes from earlier completed windows.
+
+Large `/dev/urandom`, `/dev/random`, and `getrandom()` requests bypass the
+request-sized transfer reservation. During normal dispatch Rust selects the
+producer, copies any
+`readv()` table once (bounded by `IOV_MAX`), and validates each destination
+through the nonallocating `host_proc_validate_range` import. It generates and
+copies one window at a time into the guest, reusing bounded kernel scratch.
+The first batch runs in that same dispatch; after sixteen windows it can
+yield to the worker with an opaque task-bound token in the private result
+header (`errno = ENTROPY_READ_PENDING as u32`, `return = token`); only admitted
+destination metadata and progress survive between turns.
+Each continuation checks the original process registration and image generation.
+A later error or interruption returns the delivered prefix; before progress it
+returns errno. Cancellation, thread exit, exec, and process teardown retire
+pending state. The quota is not a device read limit, and 1 MiB has no special
+read semantics. The existing seeded image-build source still supplies build
+kernels; aligned windows preserve its block consumption.
+
+Other transfers retain their existing single-operation pipe, datagram, and
+OFD semantics. Large scalar requests use `kernel_handle_guest_io` with the original guest
+address and length in the fixed header. Rust gathers write bytes once into an
+admitted `IoBuffer` and retains it with the pinned open file description across
+EAGAIN, using the same retry state as `writev`. The host retains only scalar
+arguments and a retry token, with no payload-sized JavaScript snapshot or
+separate admission/release calls. This transport has a dedicated host handler;
+ordinary mailbox plans and scratch dispatch use their fixed channel export.
+The kernel specializes the guest-address transport at compile time. Ordinary
+`readv` selects entropy inside its existing kernel dispatch and returns its
+continuation token directly with that read's result, with no preliminary host
+probe or global pending-token lookup. Host continuation lookups run only for
+an already-active request or retry. Existing widened-channel reservations for
+other syscalls are unchanged. Large scalar payload admission refusal is
+`ENOMEM`; no memory
+ceiling is raised. Freeing scratch permits heap reuse but cannot shrink Wasm
+linear memory.
+
 `host_proc_read_bytes` / `host_proc_write_bytes` take a 64-bit guest address,
 so a wasm64 process's pointer above 4 GiB reaches the kernel intact. They are
 how the kernel reads the arguments it dereferences itself (see "Opaque syscall
@@ -210,7 +338,13 @@ import would stall all of them.
 
 **Location**: `host/src/`
 
-The host runtime loads and manages the kernel and process workers. It has two main classes:
+The host runtime instantiates the kernel and guest modules, manages engine
+resources, transports requests and results, and provides platform I/O. Rust
+owns guest state and portable runtime decisions. Existing TypeScript paths
+for syscall marshalling, blocking retry, and fork sequencing are migration
+work. Keep the kernel-host protocol usable by native Wasm engines.
+
+The JavaScript host has two main classes:
 
 **`CentralizedKernelWorker`** (`kernel-worker.ts`): The primary runtime. Creates the kernel Wasm instance, manages process registration, listens for syscall channel activity via `Atomics.waitAsync`, and dispatches to the kernel's `kernel_handle_channel` export. **Must be instantiated in a dedicated worker thread**, not on the main thread.
 
@@ -220,7 +354,7 @@ Key host components:
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| CentralizedKernelWorker | `kernel-worker.ts` | Manages kernel instance, process channels, blocking retry |
+| CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
 | NodePlatformIO | `platform/node.ts` | Node.js handle-only `*at` filesystem calls, networking, clocks, random |
 | VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
@@ -482,22 +616,23 @@ publishing a channel. This identity check keeps later process-memory ranges,
 framebuffers, mappings, and worker transport outside the kernel-allocation
 model even if an internal caller accidentally passes the wrong memory object.
 
-Scalar and vectored reads or writes at most `CH_DATA_SIZE` use the main
-channel region. The host validates the complete caller range or native iovec
-table, flattens a vector directly into the data area, and dispatches one scalar
-kernel operation. A vector is never split merely to fit scratch; preserving
-one logical operation is required for pipe atomicity, datagram boundaries,
-short reads, EOF, and operation-wide file-size limits.
+Scalar reads and writes at most `CH_DATA_SIZE` use the main channel region.
+Vector syscalls pass caller-native metadata to Rust, which copies and validates
+the table once and performs one operation. Entropy reads use the bounded
+cursor described above. Other vectors gather or stage under the I/O budget;
+a vector is never split merely to fit scratch. This preserves pipe atomicity,
+datagram boundaries, short reads, EOF, and operation-wide file-size limits.
 
-Larger operations reserve
-`crates/kernel/src/transfer.rs::TransferScratch`. Begin creates a fresh,
-initialized Rust-owned allocation and returns a positive token. The host reads
-the token's pointer and explicit capacity together, proves the current-memory
-range, and copies under one synchronous lease. For widened syscall and channel
-execution, execute changes the reservation from `Reserved` to `Executing`
-before releasing the mutex and entering exactly one kernel operation. A
-normal return, including an errno, changes it to `Ready`; cancellation then
-drops the allocation. No pointer-only execute path exists.
+Large scalar I/O uses the guest-address transport described above. Other
+widened channel and path operations reserve
+`crates/runtime-core/src/transfer.rs::TransferScratch`. Begin creates a fresh,
+initialized Rust-owned allocation and returns a positive token. The
+host reads the token's pointer and explicit capacity together, proves the
+current-memory range, and copies under one synchronous lease. Execute changes
+the reservation from `Reserved` to `Executing` before releasing the mutex and
+entering exactly one kernel operation. A normal return, including an errno,
+changes it to `Ready`; cancellation then drops the allocation. No pointer-only
+execute path exists.
 
 Canonical CWD and open-file-description path snapshots use the same allocation
 owner with a deliberately different `Reserved`-state lifetime. The host first
@@ -548,6 +683,12 @@ revalidate the exact host process generation before each PID-only kernel
 operation, so an `exec` that reuses the PID cannot receive a stale
 continuation's address-space or thread mutation. Child-launch paths use
 monotonic task IDs or the expected process memory as their equivalent guard.
+
+Host-owned process reaping follows the same immediate-entry rule after exact
+generation detachment. A busy gate refuses before retaining a reap callback;
+both hosts await a later-turn retry before recording job detachment. Rust
+still verifies parent ownership and exited state, so a guest parent's wait
+status remains available to that parent.
 
 A prepared exec rechecks the old worker's exact memory registration and
 still-pending exec syscall channel inside the commit entry. A cooperative
@@ -1303,6 +1444,14 @@ decision, clears readiness outputs, and restores any temporary `ppoll()` or
 `pselect6()` signal mask. The host rebuilds the pass from its immutable request
 snapshot; it does not overwrite the caller's original timeout or arguments.
 
+Both select syscalls copy only the word-rounded `nfds` extent of each guest
+bitmap. The public libc `fd_set` stays at 1024 bits. Host-adapter version 8
+admits wider, eight-byte-aligned kernel slots, using the existing token-owned
+channel reservation when the full layout exceeds the fixed mailbox. A wide
+retry retains only the supplied bitmap bytes under the host's shared retry
+bitmap budget. Closing a descriptor leaves subsequent checks against the
+current descriptor table. A failed check publishes no bitmap changes.
+
 `F_SETLKW` uses the same parking mechanism with a narrower wake contract. A
 conflict returns the internal retry result, and the host parks only that lock
 request. Unlock, conversion, close, exit, and other Rust-side changes that may
@@ -1312,7 +1461,12 @@ A short retry timer remains a scheduling safety net. `ENOLCK` is a completed
 guest-visible failure, not a retry result. Native runtimes can consume the same
 generic wake event without implementing advisory-lock storage.
 
-**Finite-timeout waits keep one kernel-owned deadline across retries.** Each retry re-enters the handler (`handleBlockingRetry`, `handleSelect`, `handlePselect6`, `handleEpollPwait`) from scratch, so a handler that recomputed `deadline = now + timeout` on every wake would never time out on a busy system — broad wakes arrive every ~10 ms and each one used to push the deadline out again. The deadline is kernel state on `CLOCK_MONOTONIC` (`crates/runtime-core/src/wait_queue.rs`): the first time a call is known to block, the host opens a wait with `kernel_wait_deadline_open(pid, tid, kind, timeout_ms)` and keeps only the returned handle on the channel (`ChannelInfo.waitHandle`); every re-entry asks `kernel_wait_deadline_remaining_ns`, and `clearReadinessWait` closes the handle when the call completes or is abandoned. A handle is an execution generation and is never reused, so a timer armed before an `exec` cannot complete a request issued after it. Because the clock is monotonic, a wall-clock step (an NTP correction, a DST change, a user setting the date) no longer moves pending timeouts. A call that finds its descriptor ready, fails, or is non-blocking never opens a deadline. The host still owns the park itself — the timer and the wake routing — and refuses to boot a kernel that lacks the deadline exports rather than falling back to wall-clock arithmetic.
+**Epoll parks in the kernel.** Rust pins the epoll description, keeps the
+monotonic deadline and optional mask, and writes events in the caller's memory.
+The host delivers its timer and publishes the completion. See the
+[epoll contract](epoll.md).
+
+**Host-retried finite waits keep one kernel-owned deadline across retries.** Each retry re-enters the handler (`handleBlockingRetry`, `handleSelect`, `handlePselect6`) from scratch, so a handler that recomputed `deadline = now + timeout` on every wake would never time out on a busy system — broad wakes arrive every ~10 ms and each one used to push the deadline out again. The deadline is kernel state on `CLOCK_MONOTONIC` (`crates/runtime-core/src/wait_queue.rs`): the first time a call is known to block, the host opens a wait with `kernel_wait_deadline_open(pid, tid, kind, timeout_ms)` and keeps only the returned handle on the channel (`ChannelInfo.waitHandle`); every re-entry asks `kernel_wait_deadline_remaining_ns`, and `clearReadinessWait` closes the handle when the call completes or is abandoned. A handle is an execution generation and is never reused, so a timer armed before an `exec` cannot complete a request issued after it. Because the clock is monotonic, a wall-clock step (an NTP correction, a DST change, a user setting the date) no longer moves pending timeouts. A call that finds its descriptor ready, fails, or is non-blocking never opens a deadline. The host still owns the park itself — the timer and the wake routing — and refuses to boot a kernel that lacks the deadline exports rather than falling back to wall-clock arithmetic.
 
 **epoll interests and delivery state belong to open file descriptions.**
 Instances live in the kernel-global backing table. Interests use Linux's
@@ -1327,9 +1481,13 @@ still observe that description while a sibling process holds it.
 A parked wait owns the exact epoll description and a unique kernel token,
 so fd reuse and late retirement after exec cannot redirect or cancel another
 wait. The shared Node/browser host retains only this token, the signal scope
-and the deadline; it keeps no interest-list mirror. Targeted pipe/accept
-wake tokens are latency hints, with bounded yielding retries for other
-sources and concurrent registration. Host network notification counters,
+and the deadline; it keeps no interest-list mirror. A reverse source index
+routes mutations to bounded, coalesced candidate queues, and nested callbacks
+follow only affected parent relationships. Indexed callbacks reaching a
+sleeping instance issue the existing coalesced broad wake, including concurrent
+registration into an empty set. Parking no longer clones/resolves the interest
+list for pipe/accept hints. Sampling-dependent providers retain the existing
+bounded yielding retry. Host network notification counters,
 signal queue generations, and the independent PCM consumer clock retain
 activity that happens between attempts. See the [epoll matrix](epoll.md) for
 interfaces, event bits, ownership details and explicit compatibility limits.
@@ -1712,6 +1870,12 @@ and after `dlclose`. Constructors still begin only after both the import and
 checkpoint return, so signal delivery and dynamic initialization add no
 host-to-Wasm reentrancy.
 
+Live pthread replicas resolve function-pointer imports from the current module
+closure, including the module's own exports. Their newly instantiated GOT cells
+may start at zero until those exports are published. This is distinct from a
+fork snapshot: saved import values and table positions must match exactly, and
+an inconsistent saved function pointer remains an error.
+
 The dlopen replay list and its atomic pthread-fork lock live in a transient,
 host-private control record. The same host build writes and reads that record
 during one process lifetime; guest code and persisted artifacts never
@@ -1868,8 +2032,7 @@ separate, unfinished work.
    Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
-   those same bytes from the kernel worker's
-   content-addressed cache (see
+   those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
    combined argv/environment
    representation and generated vector caps, and completes replacement
@@ -1889,9 +2052,15 @@ separate, unfinished work.
    yielding. Rust consumes the token,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. The process's pointer width is replaced there, from the
+   process transition. On the kernel's own filesystems an unchanged file
+   version proves the bytes, because every write retires the version, so
+   they are not read again. A bound shared-memory pair uses its source and
+   image content generations the same way. Files on host filesystems have
+   neither and are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
-   host never re-registers it. Commit closes CLOEXEC fds and directory
+   host never re-registers it. Rust also derives psync admission from those
+   bytes and reserves any required state before retiring the old image.
+   Commit closes CLOEXEC fds and directory
    streams, resets image-specific state including the program break, and
    preserves the exact
    kernel objects behind surviving descriptors without pathname re-resolution.
@@ -2306,8 +2475,8 @@ machine code however many workers it is posted to, while each separate
 compilation of the same bytes makes another copy (measurements below;
 SpiderMonkey was not measured). Compiled code is the dominant browser
 cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
-content process — so the kernel worker compiles a given program once while a
-compiled copy is still alive.
+content process — so the kernel worker shares a compiled copy across launches
+with the same executable identity.
 
 `WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
 instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
@@ -2321,16 +2490,30 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity is the exact bytes.** The key is the SHA-256 digest and byte
-length of the bytes being launched, plus the variant (`program` or `thread`),
-never a path. Exec and spawn read the target's current bytes from the kernel
-for every launch, so a file rewritten in place hashes differently at its next
-exec and can never run a module compiled from older contents. The thread
-variant is keyed on the *program's* digest; `patchWasmForThread` is a pure
-function of those bytes. When the patch leaves the bytes unchanged (a module
-without a start section), the thread module is the program module itself.
+**Identity comes from the prepared executable.** The optional
+`kernel_exec_target_content_identity` export describes the complete read.
+For a verified archive member, the kernel derives a portable key from the
+archive SHA-256, decoder method, compressed data offset and length, and
+decoded length. The key uses a versioned domain and is independent of the
+URL, inode, and filesystem format. A raw Zstandard asset starts at offset
+zero. The kernel returns a key only when all observed bytes came from the
+same authenticated extent. Compiling the same bytes from an unrelated
+source may yield a separate cache entry.
 
-**Admission is never skipped.** The cache replaces only the compile step.
+Ordinary kernel-owned files use their file version scoped to the kernel
+instance. Hard links share the underlying file's version. Writes and
+truncations retire the version. A verified standalone lazy file keeps the
+same version when its bytes are fetched and stored. An executable without
+a kernel identity gets a local ID for its admitted byte buffer. Separate file
+copies or separately supplied buffers can compile separately, even with equal bytes.
+The running process keeps its module and template ID so fork works after the
+last name is unlinked. The cache keys the program and thread variants
+separately using the same executable identity. When the thread patch leaves
+the bytes unchanged, the thread module is the program module itself.
+
+**Admission is never skipped.** Exec and spawn read the current target on
+each launch. The cache reuses compilation and recognizes verified archive
+extents and unchanged file versions.
 The ABI marker and artifact-policy checks still run on every launch's bytes
 before the lookup, exec permission and set-ID policy are still decided by the
 kernel's prepared target, and the process worker still re-runs the artifact
@@ -2338,12 +2521,22 @@ policy and fork-instrumentation validation on the module it is given. A
 compile failure is reported to every caller waiting on it and is never
 cached.
 
+Within one artifact-policy check, the import declarations, export names,
+and custom-section names are read once for the checks that use them. The
+program-extension and fork-contract checks share one successful decode of
+the detailed fork artifact facts. The same Worker can use the decoded
+function signatures when routing the admitted main module's imports. It
+also carries the ABI-marker absence from admission to the legacy warning
+after instantiation. ABI mismatches are rejected before instantiation.
+The Worker uses these facts for that invocation's owned bytes.
+See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).
+
 **Lifetime.** The cache's own index holds each module through a `WeakRef`.
 Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
-launches of the same bytes that overlap share one in-flight compilation.
+launches with the same executable identity share one in-flight compilation.
 
 On top of that a bounded retention window keeps recently launched modules
 strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
@@ -2356,12 +2549,11 @@ coreutils 10–13 times with weak references only, and once with the window
 (Node 24, measured). The bound keeps the retained code small next to the
 2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
 
-**Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
-in the kernel worker. A thread lookup reuses the digest recorded for the
-process's own bytes buffer. Hashing 78 MB took 33–42 ms on Node 24, and
-34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
-than the JavaScript byte-by-byte comparison it replaced on the spawn path
-(67–294 ms, 68 ms and 59 ms for the same bytes).
+**Cost.** A verified archive launch hashes only the small identity record
+for cache and fork-template lookup. The kernel still verifies the archive
+and its reads. The host can use a file version or assign a buffer ID
+without scanning the program bytes. Process and thread workers receive the
+original program's template ID from that lookup.
 
 An 11 MB synthetic module posted to 8 workers that each instantiated it
 and ran every function grew the process by about 140 MB on Node 24, 365 MB
@@ -2377,6 +2569,24 @@ in a real browser that three processes running the same threaded program
 compile one thread module between them.
 
 ## Memory Layout
+
+Opt-in shared-memory groups belong to Rust's `ProcessTable` and `MemoryGroups`, separately from POSIX process groups. The kernel owns admission and budgets, backing resource leases, physical page custody, image roots and replica scratch, shared objects, mapping transactions, barriers and exact retirement. Prepared construction can roll back; live, stopping or quarantined Workers prevent reuse. Old exec-image custody remains distinct from its successor. SDK private-memory growth sends its unsigned page delta through the admitted syscall channel. The kernel's existing storage owner allocates and zeroes frames, retains image custody and publishes the new virtual extent; the SDK does not allocate physical pages.
+
+Shared-object collection during a mapping operation is opportunistic. If a participant holds the notification queue or an exact native observation still pins an orphan, the kernel retains its physical pages and accounting for a later sweep. This retryable condition cannot turn a successful mapping into a fatal operation, including after mapping publication. Invalid storage state remains an error.
+
+Host-adapter 38 supplies raw bounded reads, writes, copies, growth and atomics over a kernel-issued backing resource. These imports bridge separate Wasm memories: the kernel's own pointers cannot directly address the group's `WebAssembly.Memory`. TypeScript retains the actual Memory, Worker and native Promise objects, transports kernel-issued descriptors and reports genuine completion. It does not choose physical pages, reconstruct mapping effects or decide when storage can be reused. Graphics mappings retain their Rust BO/object ownership; host device staging is independent. Program ABI 56 is unchanged. The public Node/browser launch API selects this backend only through explicit opt-in. See [shared-memory groups](shared-memory-groups.md) for the trust boundary, scope and validation requirements.
+
+Host-adapter 33 retains grouped syscall completions in the actual
+`ProcessTable`. Rust captures and consumes request flags, permits dispatch,
+retains full-width results and prepared signals, and selects publication,
+stop holds, native queue observations, interruption, terminal unwind and
+discard. A prepared admission can bind its native channel before Worker
+construction; it cannot dispatch until Rust starts the task. Completion holds
+prevent control/image reuse independently of native pins. Actual thread exit,
+process exit and exec commit grant the corresponding terminal authority.
+The host binds real objects, copies detached outputs, executes requested
+platform effects and reports exact observation settlement. An acknowledgement
+releases the completion hold; it proves neither Worker stop nor page reuse.
 
 Each process has a WebAssembly linear memory (shared, up to 1GB by default). The host does not instantiate that memory at the maximum size. It creates the memory large enough for the wasm import minimum plus the main-thread control pages, then grows it after successful guest allocation syscalls or after dynamically reserving a pthread control slot.
 
@@ -2406,6 +2616,15 @@ For current binaries, `control_base` is page-aligned from the larger of the impo
 
 The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the host gives each worker a distinct dynamically reserved slot and returns the slot to that process's allocator after thread exit.
 
+On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable.
+TLS that fits uses the first page. Larger or over-aligned TLS receives an
+aligned range after the four pages in the same reservation. The worker
+receives the explicit TLS address and length before `__wasm_init_tls` runs.
+The full reservation follows the thread's lifetime. Fork reserves the
+calling thread's range at the same address in the child and keeps its live
+TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
+[next program ABI](abi-versioning.md#required-changes-for-the-next-program-abi).
+
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
 `mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The host grows the process `WebAssembly.Memory` after successful brk/mmap/mremap syscalls and after dynamic pthread-slot reservations so returned guest addresses are backed before user code touches them.
@@ -2414,6 +2633,35 @@ For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
 
 ### Shared mapping coherence
+
+Rust assigns anonymous shared mappings an object ID when they are created.
+Fragments carry their offset in that object, so a split or move preserves
+the identity of each surviving byte. Fork copies those identities from the
+live parent without adding fields to the fork record. Private memory has an
+address-space identity that vfork borrows and exec replaces. Grouped mappings
+use the owning image's virtual mapping metadata for the same lookup.
+
+For shared regular files, Rust records device, inode and file offset.
+Kernel-owned inode namespaces assign new inode numbers or an allocation
+generation when a slot can be reused. For host-mounted regular files the
+host must keep the identity reported by stat valid while Rust retains the
+backing reference. Node satisfies this through the live native file handle,
+which keeps an unlinked inode allocated. The kernel owns the reference
+lifetime and the host owns the filesystem guarantee. No identity is carried
+between kernel sessions.
+
+SysV segment identities include a generation. `IPC_RMID` hides the key
+immediately, while the segment's bytes and public ID remain live until the
+last attachment detaches. An authorized caller can attach by ID while the
+segment is retained, matching Linux.
+When an address-range edit splits an attachment, each surviving mirror range
+keeps its offset into the segment. The VM syscall implementation in
+`runtime-core` publishes writes before changing the address range and commits
+the mirror update after the change succeeds. The Wasm adapter supplies the
+byte transfers. `shmdt` removes the attachment's remaining ranges and
+releases its segment reference once, so it leaves replacement mappings alone.
+Growing a SysV fragment with `mremap` returns `EOPNOTSUPP`. The coherence
+mirror represents the fixed segment bytes and cannot extend the backing.
 
 `/proc/kandelo/shared_mapping_failures` retains the first eight failed
 publication, refresh or fork-inheritance operations, plus total and dropped
@@ -2704,9 +2952,10 @@ This is syscall-boundary coherence, not shared physical memory. A process that
 only performs direct loads/stores does not import peer changes until one of its
 syscalls completes; for kernel-owned files its own stores reach a peer at the
 peer's next completion without a syscall of its own, and for host-owned
-mappings and SysV attachments only at its next syscall. Futex waits and wakes also target the caller's own
-process `SharedArrayBuffer`, so process-shared pthread mutexes/futexes remain
-unsupported across PIDs. In-kernel memfd shared mappings converge the same
+mappings and SysV attachments only at its next syscall. Raw futex waits and
+wakes use process-local keys, including inside shared-memory groups. Lock-free
+C11 atomics on memory shared across processes require coherent shared pages
+inside a shared-memory group. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
 cannot provide stable identity return `ENOTSUP`; `MAP_PRIVATE` is unaffected.
 File bytes past the current EOF are zero-filled or discarded on refresh/writeback rather than
@@ -2718,6 +2967,53 @@ changed bytes. These comparisons do not add dirty-store tracking or omit any
 publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
+
+Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
+barriers and spin locks through `kandelo.psync.v1` in both memory models.
+Group members use those same kernel transitions even when their Wasm
+atomics are coherent. Process-private objects use musl's user-space paths.
+Raw futex waits and wakes stay within the caller's process. Outside a
+group, lock-free C11 atomics cannot synchronize across processes.
+
+The kernel associates each state entry with its backing object and byte
+offset. For files the key includes the device, inode and generation.
+Anonymous mappings preserve an object id across fragments and forks,
+and SysV attachments use the segment id and generation. A private
+fallback is keyed to the address space, including a vfork loan. Grouped
+addresses are resolved through the member's mapping metadata. Each
+acquire and release crosses the ordinary memory boundary. The releaser's
+stores are visible when the acquirer returns, including when completion
+pulls bytes lazily from a releaser's kernel-owned file mapping.
+
+The table admits entries fallibly up to a fixed limit. State ends on
+explicit destruction or at the end of its backing object's lifetime.
+Named semaphores register their temporary inode before publication.
+Open handles remain usable after unlink, and state ends on final inode
+release. A host-mounted file entry retains the host's session identity
+until explicit destruction or machine stop. After restart an initialized
+file recreates fresh state from libc's supplied initialization attributes.
+
+Semaphore posts, mutex unlocks and spin unlocks hand state directly to
+the oldest eligible waiter. A condition waiter with a shared mutex
+moves to its mutex queue on signal, broadcast, timeout or cancellation
+and returns only after reacquiring the mutex. For a shared condition
+paired with a private mutex in one process, libc reads a kernel
+notification sequence before unlocking. The kernel checks the sequence
+and parks in one operation. Libc reacquires the private mutex before
+returning or acting on cancellation. Rwlocks prefer queued writers to new
+readers, and the last barrier arrival releases the round. Robust mutexes
+are owned by kernel TID. Each task heads an intrusive list of the
+robust mutexes it owns. Lock, unlock and handoff modify that list with
+a fixed number of table lookups and no allocation. Thread exit, process exit and exec
+walk the list and trigger owner-death handoffs. A stalled mutex stays
+held after its owner leaves.
+
+Parks use the normal wait queue and publish through the exact PID, TID and
+park generation on both hosts. A parked syscall is a blocked task state.
+It does not establish a grouped Worker's execution stop. The existing
+retirement protocol still requires the exact Worker fence or a supported
+native join before reusing that Worker's storage. Exit and exec retire the
+old image's parks, so later handoffs cannot complete retired channels.
 
 Every spawn or exec computes a fresh layout from the target binary's memory
 import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
@@ -2763,6 +3059,12 @@ It finally terminates the containing kernel Worker even if that bounded
 graceful detach attempt fails or times out. That realm boundary is the final
 release fallback; a false graceful result never asks the main thread to keep a
 partially detached kernel Worker alive.
+
+Browser destroy carries the closed creator gate's terminal cancellation into
+pending disposable memory allocations. Fork rollback still removes the exact
+uncommitted child and inherited host handles before accepting that disposition.
+Constructor errors, copied cancellation text and failed allocation-worker
+termination retain their failure identity and remain diagnostic.
 
 Every main generation prepares its own exact-handle absence proof before
 publication or deferred start. Cold exit, exec and destroy paths may accept that
@@ -2851,6 +3153,25 @@ snapshot and pending child backing, including concurrent pending allocations,
 and rechecks guest growth before publishing a constructed memory. Native
 constructor exhaustion maps to `ENOMEM` without changing unrelated errors.
 Machine shutdown closes creator admission before draining admitted work.
+If Rust exits a fork child while replay readiness is pending, the exact
+process-exit owner cancels that replay with its already-published teardown.
+Both hosts join that teardown instead of rolling back the exited child.
+A prior worker or protocol failure still wins; a synthetic Worker exit or
+matching error text cannot supply this ownership. The same cancellation is
+rechecked after readiness and after asynchronous launch-state queries.
+When that owner cancels pending replay, it marks only the exact child as
+intentionally retiring before yielding. Cancellation can wake guest glue
+before a queued Rust retirement marker is written. Fence listeners remain
+active; an expected cancellation must not become a second crash report.
+This handoff is enabled only for ordinary fork. A vfork borrower's existing
+lifetime completion and address-space containment protocol remains its owner.
+
+The browser construction factory preserves the closed creator owner's private
+cancellation reason for pending allocations and admitted preparation that
+resumes after disposal. Only that private reason is expected shutdown; copied
+error text, constructor failures and failed Worker termination remain visible.
+Allocation failure diagnostics retain the original error alongside context.
+
 This preserves the syscall-time snapshot even if a sibling thread execs while
 the child Worker is prepared. The child copies the current length, not the
 configured maximum, because `memory.size()` and the accessible address-space
@@ -2876,11 +3197,50 @@ The dynamic slot rules follow that POSIX shape:
 
 Retaining the caller slot instead of migrating its TLS into the main control prefix keeps fork replay simple: `wpk_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is one retained 256 KiB address-space reservation for fork-from-pthread children.
 
+### Process byte-transfer preflight
+
+`HostIO::proc_validate_range` carries an explicit guest access direction.
+The kernel/host import checks the complete virtual range and, for grouped
+images, the required page rights without copying a payload. Scalar and
+vector reads preflight output before consuming descriptor state and recheck
+on retry; entropy rechecks its remaining destinations on each resumed turn.
+Grouped scalar I/O uses the Rust guest-address path for every buffer size.
+Writes gather from readable memory, so a read-only source remains valid.
+Preflight is an observation, not a lease: actual byte transfers validate
+again. Mapping publication is serialized through the kernel worker; logical
+C memory growth can append pages but cannot revoke existing permissions.
+
+Generic grouped output plans and frozen retries check write authority before
+kernel effects. `runtime-core::guest_recvmsg::GuestRecvmsg` copies caller
+metadata, resolves the exact socket/OFD, observes bounded output shape from
+kernel-owned queue metadata and preflights before receive. The Wasm adapter
+ends its active retry binding before the owned result publishes fields and
+SCM_RIGHTS descriptors, so publication cannot accidentally target the parked
+carrier's OFD. A stale process/image refuses publication and releases its
+owned references. Name/control checks cover only the possible kernel output
+prefix; caller inputs, padding and unused capacity are not output buffers.
+DRI/GL output probes use explicit write preflight instead of reading an
+allocation sized to the output; KMS inputs explicitly request read access.
+Generic input and captured-length faults remain EFAULT before kernel effects. These observations do not promise that a later failing
+host callback or concurrent writer can be rolled back.
+
 ### Heap initialization (brk)
 
 The kernel's `MemoryManager` tracks `program_break` per process. On every `spawn` and `exec`, the host parses `__heap_base` from the new program's exports (`extractHeapBase` in `host/src/constants.ts`), computes the low control slab, and calls `kernel_set_brk_base(pid, control_end)` *before* the new worker can issue its first syscall. The new program's first `brk(0)` returns the first guest-managed byte after host control memory, so musl's malloc places the heap above the data, shadow-stack, and host control regions.
 
 The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and the host installs the new program's computed layout.
+
+### Prepared address-space metadata
+
+`memory::change` owns one-shot staged `mmap`, `munmap`, `mprotect`, `mremap`
+and `brk` metadata. Preparation retains baseline and proposed metadata under
+admitted I/O credit. Commit validates the exact manager, baseline, file
+references and offsets, then moves the proposal without another allocation.
+Cancellation drops its snapshots and never restores old metadata over newer
+state. The grouped coordinator stages backing and supported device effects
+behind the all-replica barrier before publication. Ordinary operations leave
+this staging owner empty. The idle manager holds one optional nonzero 64-bit
+transaction number; snapshots allocate only during preparation.
 
 ## Filesystem
 
@@ -3000,7 +3360,32 @@ types, seek constants and errno values to the host.
 
 ### The in-kernel root filesystem
 
-At boot the worker entry hands the kernel worker the decoded image bytes
+The Rust VFS resolves paths and checks permissions before dispatching
+to the mounted filesystem. KIFS v2 and v3 share the mount interface
+for pathname and descriptor I/O, namespace changes, capacity and
+sync. Backends implement their own allocation and persistence.
+The worker negotiates stat certification after mounting. A mount
+without certification uses the ordinary stat syscall.
+
+An activated KIFS v3 saved computer mounts its own positioned volume.
+Rust owns the copy-on-write tree of inode records, directory entries and
+file block references. File data and metadata consume one logical capacity.
+The worker supplies positioned I/O through a Node file or an OPFS handle.
+A mounted transaction combines adjacent appends in a bounded kernel buffer
+and drains it before installing a new live root. Reads follow that root.
+Grouped publication flushes the appended
+pages, writes and flushes one superblock, then writes and flushes the second.
+The two root replicas recover commits within a volume. Separate generation
+controls select a volume during upgrade or compaction. Ordinary v3 boot opens
+the selected volume directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
+
+Node and browser boot use the same generation selection protocol.
+The worker entries provide their storage handles. The activated
+generation selects the format for a saved computer. A format upgrade
+stages and verifies a successor before publishing it. Worker runtime
+paths use the configured snapshot and writeback capabilities.
+
+On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
 (`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
 kernel parses the image itself: it mounts the image's KIFS filesystem
 (`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
@@ -3010,7 +3395,7 @@ retired `KLZY` section, or one whose metadata declares a different
 `kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
 cause; there is no host-side fallback.
 
-Normally, the kernel keeps the tree's metadata, every guest change, and
+On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
 every file the guest creates in its own memory. Unmodified file content stays
 in the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
@@ -3018,6 +3403,14 @@ onto the bytes the worker entry holds (`imageReadFromContainer` in
 `host/src/vfs/rootfs-lazy-archives.ts`). Writing to an image-backed file
 copies it into kernel memory first unless experimental fixed-overwrite or
 resizable persistence is enabled.
+
+The Rust rootfs uses a mounted-filesystem interface for pathname metadata,
+symlink reads and pathname-based directory listing. Its two backends are the replayed
+legacy namespace and the standalone authenticated volume. Create and
+delete permission checks can reuse ancestor search from the current VFS
+resolution on either backend. The worker negotiates fast stat using the
+active mount's certification capability after mount. If the capability
+or the certificate export is unavailable, stat uses the ordinary syscall.
 
 `crates/runtime-core/src/persistent_overlay.rs` prototypes a separate,
 append-only durable overlay bound to a specific base-image SHA-256 digest. It
@@ -3318,11 +3711,15 @@ including inherited and queued `SCM_RIGHTS` references. Last I/O-endpoint
 release discards the volatile data and frees the buffer/credit even if names
 or path-only references retain the inode. Logical pipe capacity remains
 64 KiB, and neither open buffers nor this memory quota count as filesystem
-blocks or OPFS storage. Anonymous and socket stream rings use that same
-fallible I/O admission before allocation. Pipe arena capacity also retains
-I/O credits while slots are free; growth admits old and new backing together.
-Contiguous pair allocation prepares both payloads and arena capacity before
-publishing either pipe, and descriptor reservations roll back on refusal.
+blocks or OPFS storage. Anonymous pipes and TCP stream rings admit their
+backing before publication. Unix stream pairs start with empty rings and
+admit backing as writes need it, up to the same 64 KiB logical capacity in
+each direction. Growth preserves queued bytes and descriptor barriers, and
+read shutdown or final reader close releases the direction's backing.
+Pipe arena capacity retains I/O credits while slots are free. Arena and
+ring growth admit old and new backing together. Contiguous pair allocation
+prepares both slots before publishing either pipe, and descriptor
+reservations roll back on refusal.
 Host-stdin payload/slot preparation precedes closing the original fd 0.
 Impossible descriptor limits fail before that close, and failed later
 installation releases the unclaimed pipe and its payload. Unclaimed buffers
@@ -3653,7 +4050,8 @@ The compactor's ordinary failure backoff does not delay a demand request.
 
 After successful activation, the worker retries the original operation. This
 also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting. Regular-file `O_NONBLOCK` does not bypass storage
+are retained while waiting, including operations sent as opaque records by
+existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity
@@ -4510,9 +4908,38 @@ count and SHA-256 before boot.
 The host stages and reads kernel-owned files only through kernel exports
 (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
 `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
-`kernel_rootfs_mkdir_parents`). Writes, unlink and the browser's TLS root
+`kernel_rootfs_mkdir_parents`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
 certificate use these methods. Worker inspection uses
 the namespace methods below, including foreign mounts and cross-mount links.
+
+`CentralizedKernelWorker.rootfsRenameFile` publishes a staged entry with the
+existing tmpfs/rootfs rename operation, preserving open readers on the old
+inode and the native FIFO/Unix-socket registration policy. It accepts canonical
+absolute paths through two checked kernel scratch spans and does not borrow a
+guest process identity. Cross-authority moves fail with `EXDEV`; a kernel
+without the optional export fails with `ENOSYS`. Callers stage a complete file
+before renaming it: `rootfsWriteFile` truncates in place and is not itself an
+atomic publication primitive. Both hosts share this worker implementation.
+
+`ConnectedNamesFile` publishes `/run/kandelo/hosts-connected` in the dedicated
+kernel worker on both hosts. The native `/run` layout supplies its root-owned
+0755 parent even for image-less boots. The publisher checks directory ownership
+and modes, writes a complete 0644 staging file, then uses atomic rename. It
+does not edit `/etc/hosts`. Its source is the network owner's complete name,
+address and alias table, including real fallback virtual networks; Internet
+lookup results and UI snapshots are not membership sources. Departures remove
+only names still owned by the departing address. A machine ID cannot be reused
+until its previous attachment is retired.
+
+Initial publication precedes worker readiness; network-control replies await
+publication too. Membership changes schedule publication outside network
+callbacks, coalescing intermediate directory updates. Disposal revokes queued
+and staged generations before network/kernel retirement. Publication or staging
+cleanup errors produce host diagnostics and reject readiness/control replies;
+they do not count an older complete file as current. Failed publication retains
+the last complete file and attempts to remove the staging name. Interface tests
+exercise these rules but do not establish four-host guest DNS behavior. The
+libc resolver has not yet been changed to consume this file.
 
 For resizable persistent browsers, host-managed TLS provisioning runs after
 journal selection, recovery and any boot-time compaction, but before the worker
@@ -4582,6 +5009,19 @@ These hints are not a durable change log. Mapped writes and external changes
 to Node foreign mounts are not reported, and an inode modified through a
 hard-link name is not reported under every alias. See [WebMCP](webmcp.md)
 for the consumer-facing contract.
+
+Guest processes can subscribe through the optional `vfs-events` kernel feature.
+An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
+tmpfs descriptor. Mutations queue rename and change records with raw basenames
+for immediate directory children. Duplicated watcher descriptors share the
+queue until the last reference closes. A full queue reports overflow, so a
+consumer can rescan. Watches on the same directory share a bounded index
+of child inodes and names. Resident directories rebuild their index after a
+namespace change. Positioned directories build their index on the first
+write and update it as names are committed. The shared index budget is
+2 MiB. If a directory exceeds the budget, the kernel enumerates its names
+directly. The last watch releases its index. See
+[guest VFS events](posix-status.md) for the record format.
 
 ### Inspection of the live filesystem
 
@@ -4705,7 +5145,7 @@ walk from.
 
 `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/nsswitch.conf`,
 `/etc/resolv.conf`, and static OpenSSL policy/trust files under `/etc/ssl` are
-real files inside `host/wasm/rootfs.vfs.zst`, served through `/`. Any program
+real files inside `host/wasm/rootfs.kandelo-disk`, served through `/`. Any program
 that calls `getpwnam`, `gethostbyname`, `getservbyname`, or OpenSSL's default
 configuration/trust lookup reads the same image bytes that `cat` would. The
 kernel synthesizes `/etc/mtab` because it reports live mount state; it does
@@ -4760,10 +5200,10 @@ images may omit the field.
 `NodeKernelHost` accepts
 `rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
 `"default"` (the path used by the vitest suite), the host first resolves
-`programs/rootfs.vfs.zst` through the binary resolver's selected architecture
+`programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
-to the standalone `rootfs.vfs.zst` alias, which can resolve to
-`host/wasm/rootfs.vfs.zst`. A present artifact rejected by policy, or an I/O
+to the standalone `rootfs.kandelo-disk` alias, which can resolve to
+`host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
 failure, is not permission to boot a stale alias. Whatever the caller supplies,
 the host zstd-decodes
 it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
@@ -4815,7 +5255,7 @@ their separate result categories.
 ### Browser host
 
 `BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
-(per-demo `.vfs.zst`, typically built on top of the canonical rootfs as a base
+(per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
@@ -4864,7 +5304,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.vfs.zst`
+a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -4903,6 +5343,19 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
+`NodeKernelHost.exportBootableImage(path)` and
+`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
+published root filesystem. The existing serialized kernel entry keeps guest
+syscalls pending while the exporter writes its plan and file contents to local
+staging storage. Writable shared mappings contribute the changes already
+published to the filesystem. Read-back verification yields to the worker
+event loop after staging so guest syscalls can resume. The same portable writer
+reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+deferred file and archive URLs through the source machine's transport mapping
+without fetching their bodies, and writes those absolute addresses with their
+original integrity metadata. An export fails if a remaining lazy reference
+has no portable HTTP or HTTPS address.
+
 The file-export methods use a separately named synchronous borrowed-chunk
 path on both hosts. One ordinary host destination is allocated after entry
 admission and reused for the stream. Only `kernel-scratch.ts` can create its
@@ -4940,17 +5393,17 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.vfs.zst` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.vfs.zst` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.vfs.zst` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.vfs.zst` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.vfs.zst` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.vfs.zst` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.vfs.zst` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
-| WordPress | `wordpress.vfs.zst` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
-| LAMP | `lamp.vfs.zst` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.vfs.zst` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.vfs.zst` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
+| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
+| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
+| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
+| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
+| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
+| LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
+| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives and publication checks,
@@ -4960,9 +5413,9 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.vfs.zst` file is one zstd frame around a VFSI
-container (`crates/runtime-core/src/vfsi_container.rs`). Raw `.vfs` files
-carry the same container without compression. Decompressed:
+**Binary format.** A `.kandelo-disk` file carries a VFSI container
+(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
+Readers detect compression from the file header. The decoded layout is:
 
 ```
 Offset   Size   Field
@@ -5157,6 +5610,8 @@ This backend is used by `apps/browser-demos/pages/network/`, which boots multipl
 ### Node.js
 
 `TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
+
+`NodeKernelHost` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the computer's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the machine has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` machines are offline in the same way.
 
 The conformance runners select `OfflineEgressBackend`: it exposes the same
 guest internet interface as the browser while refusing external traffic.
@@ -5970,11 +6425,32 @@ runs, using the exact bytes that reached canonical storage, and marks
 readers pending. It never rereads the live producer to advance that
 baseline: stores made during the scan must remain detectable at the next
 publication, including stores to an earlier byte the scan already passed.
-Readiness refresh remains unconditional for the
-selected BO's mapped readers: mutable canonical pixel views do not provide
-an authoritative version that would permit skipping those refreshes.
-This remains boundary synchronization,
-not live aliasing between Wasm memories. A snapshot is bounded by the
+Each reader records the canonical revision it has imported. A current
+reader needs no copy; a stale reader imports only changed byte runs and
+advances its baseline from canonical bytes, so a concurrent guest store
+remains detectable. Unrestricted mutable `pixelView` access permanently
+disables that revision shortcut for the BO. Internal read-only consumers
+borrow `readPixelView`; device writes use `publishDevicePixels`.
+
+A mapping comparison can be reused only when the existing process mutation
+epoch proves every thread is parked and no vfork alias can write. The proof
+is checked against the original mapped memory, before and after the scan;
+unknown or running address spaces always scan. Host imports invalidate the
+same epoch. A prefix comparison proves only that prefix.
+
+Large mappings with authenticated constructor metadata use the existing
+read-only Wasm comparator on 64 KiB blocks. Each mapping owns an independent,
+nonshared baseline memory whose initial and maximum sizes both equal the
+rounded allocation. Instances and exports exist only during a synchronous
+borrow of the original process memory. Dirty blocks still use exact
+changed-byte publication; small mappings, unavailable native capabilities,
+and JavaScriptCore hosts (WebKit and Bun) use the JavaScript comparison with
+owned-array baselines. Fixed Wasm baselines spend additional reservation
+capacity on JavaScriptCore; optional comparison bookkeeping must not reduce
+the capacity available to guest processes. Splits allocate independent baselines, and
+retirement releases them with their mappings. No guest memory is sent to a
+persistent browser realm, and no ABI or memory-budget ceiling changes.
+This remains boundary synchronization, not live aliasing between Wasm memories. A snapshot is bounded by the
 mapping length and BO size and retired with its mapping; backing is retired
 only by the kernel's final-reference destroy notification. Partial DRI
 `munmap` trims or splits that ownership instead of revoking the whole
@@ -6826,11 +7302,19 @@ journal that would retry a refused deletion before later GL work, which
 nothing guarantees will ever come.
 
 The browser's optional image-owned `presentation.displayScale` advertises
-a readable virtual monitor for bitmap interfaces. The guest mode, 96-DPI
-reference dimensions, scanout, input range, and cursor use one grid. Without
-that setting, the existing native-device-pixel and physical-size path is
-preserved for compositors. See [display presentation](browser-support.md)
-for its bounds and resampling limitations.
+a readable virtual monitor for bitmap interfaces. `displayMaxSize` selects
+a CSS-reference grid without HiDPI supersampling and bounds its preferred
+pixel dimensions, preserving aspect within connector bounds. An explicit
+scale applies before this maximum. The guest mode, 96-DPI reference size,
+scanout, input range and cursor use one grid; this bounds real guest
+framebuffers rather than only enlarging their CSS presentation. Cage's
+profile opts into a 1280×720 maximum for demo responsiveness. Removing or
+changing the preference invalidates a preserved pane's size report before
+another client starts. Other images retain the native-device-pixel and
+physical-size path when neither setting is declared. Higher standard guest
+modes remain available, and this does not add live mode-switch notifications.
+See [display presentation](browser-support.md) for bounds and resampling
+limitations.
 
 KMS display stats distinguish scene presentations from page flips. Cursor-plane updates do not increment scene presentation counters. Slot 0 counts
 canvas presentations from the CPU/scanout presenters and successful direct
@@ -7073,7 +7557,18 @@ and a button), and foot, GTK3, libkwl and wlterm as session clients
 (`host/test/{foot,gtk3,libkwl,wlterm}-smoke.test.ts`), all on the pixman
 renderer. The tests share the session root in `host/test/wlroots-session.ts`.
 `apps/browser-demos/test/kandelo-cage.spec.ts` gates the GLES2 renderer in
-the browser.
+the browser. It uses the shared persistent-page fixture to exercise the
+storage-backed computer bootstrap. A failure to open the browser's OPFS
+root reports the native operation, error name/message and retained cause
+before any guest worker starts; it is not evidence of a compositor crash
+or of memory exhaustion. Repeated Cage checks cover keyboard repaint,
+host viewport resizing, clean client/display release and live machine
+restarts. The retained terminal fits after observed visibility and the
+following animation frame, allowing xterm's hidden renderer to resume
+before it measures the new scroll range. Each terminal cancels its own
+visibility observer and scheduled fit when disposed. See the
+[Cage follow-up PR](https://github.com/Automattic/kandelo/pull/1678) for scope and
+current validation.
 
 ## Wayland tiling compositor (`sway`)
 
@@ -7447,9 +7942,10 @@ does. The host validates every guest output range before asking the kernel to
 consume a record, so an `EFAULT` cannot lose child status or reap a zombie.
 
 Default stop actions park execution cooperatively at the syscall boundary. The
-kernel emits a process-transition event, and the shared Node/browser host holds
-prepared completions by exact channel identity, including every pthread
-channel, until SIGCONT. SIGCONT changes state immediately even when blocked,
+kernel emits a process-transition event. The shared Node/browser host holds
+ordinary completions by exact channel identity; grouped completions and their
+all-thread resume signal barrier remain in `ProcessTable` until SIGCONT.
+SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
 never reaches a syscall cannot be suspended immediately; that boundary is
@@ -8955,6 +9451,11 @@ The following "optimizations" in `kernel-worker.ts` were benchmarked and **all m
 
 4. **Conditional debug ring logging**: Skipping syscall ring buffer entries for 0-arg syscalls. The ring buffer is a fixed-size array push — negligible cost, but valuable for crash diagnostics.
 
+The crash history contains up to 30 syscalls on the live process
+registration. An exec replacement inherits the history. The browser reports
+Worker failure context while the registration is still live, and detaching
+the last registration releases the history.
+
 **Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
 
 **What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
@@ -8973,7 +9474,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.vfs.zst`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -8987,7 +9488,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.vfs.zst`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical
@@ -9001,6 +9502,7 @@ components.
 The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 - `--target=wasm32-unknown-unknown`
 - `-matomics -mbulk-memory -mexception-handling` (Wasm features)
+- `-fwasm-exceptions` for compiles with C++ input (C++ exceptions on by default)
 - `--sysroot=<path to musl sysroot>`
 - Links: `channel_syscall.c` + `compiler_rt.c` + `crt1.o` + `libc.a`
 - Linker flags: `--import-memory --shared-memory --max-memory=1073741824`
@@ -9008,7 +9510,9 @@ The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 For programs that use `fork()` or fork-like helpers, the in-tree
 `wasm-fork-instrument` tool (see
 [fork-instrumentation.md](fork-instrumentation.md)) runs after linking and
-after any `wasm-opt` pass, and then runs `wasm-opt -O2` over its own output.
+after any `wasm-opt` pass, and then runs `wasm-opt -Os` over its own output,
+skipping Binaryen's `constraint-analysis` pass (see
+[Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)).
 Build scripts call
 `scripts/run-wasm-fork-instrument.sh`, which builds the tool on demand if the
 prebuilt `tools/bin/wasm-fork-instrument` is absent. The tool auto-discovers
@@ -9845,3 +10349,15 @@ Integrated Swift/Node and three-engine headless controls validate these tooling
 contracts only. Physical opaque/partial/hidden-window adversarial controls and
 observer overhead remain unqualified. No complete-presentation coverage,
 originating native layer, application latency or native-feel claim follows.
+
+### Thread Worker startup and early process exit
+
+The shared Node/browser Worker protocol acknowledges pthread TLS, table and
+syscall-channel initialization before the existing clone transaction returns
+success. Merely constructing a Worker leaves asynchronous module loading and
+instantiation outstanding; an immediate parent abort could otherwise overtake
+that startup and require forced containment. Startup cancellation settles the
+same transaction without fabricating readiness. The startup acknowledgement
+is separate from `memory_quiescent` and never proves resource retirement.
+A running compute-only thread can still require the documented forced path.
+This change is undergoing the Node port's native and browser regression gates.

@@ -119,7 +119,7 @@ describe("package build input import closure", () => {
     // not silently reconstruct the former loose local WordPress tree.
     expect(localRunScript).not.toContain("../setup.sh");
     expect(localRunScript).toContain(
-      'scripts/resolve-binary.sh" programs/wordpress.vfs.zst',
+      'scripts/resolve-binary.sh" programs/wordpress.kandelo-disk',
     );
     expect(localRunScript).toContain('bash "$REPO_ROOT/run.sh" build wp-vfs');
   });
@@ -240,10 +240,10 @@ describe("package build input import closure", () => {
         "const coreutilsRoot = process.env.WASM_POSIX_DEP_COREUTILS_DIR;",
       );
       expect(builder).toMatch(
-        /coreutils:\s*new Uint8Array\(\s*readFileSync\(coreutilsRoot\s*\?\s*join\(coreutilsRoot, "coreutils\.wasm"\)\s*:\s*resolveBinary\("programs\/coreutils\.wasm"\)\)/,
+        /coreutils:\s*new Uint8Array\(\s*readFileSync\(coreutilsRoot\s*\?\s*join\(coreutilsRoot, "coreutils\.wasm"\)\s*:\s*resolveBinary\("programs\/coreutils\/coreutils\.wasm"\)\)/,
       );
       expect(builder).not.toContain(
-        'tryResolveBinary("programs/coreutils.wasm")',
+        'tryResolveBinary("programs/coreutils/coreutils.wasm")',
       );
     }
   });
@@ -285,7 +285,7 @@ function discoverVfsImagePackages(): string[] {
         .split(/^\s*\[\[outputs\]\]\s*$/m)
         .slice(1)
         .some((block) =>
-          /^\s*wasm\s*=\s*"[^"]+\.vfs(?:\.zst)?"\s*(?:#.*)?$/m.test(block),
+          /^\s*wasm\s*=\s*"[^"]+\.kandelo-disk"\s*(?:#.*)?$/m.test(block),
         );
     })
     .sort();

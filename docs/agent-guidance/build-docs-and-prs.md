@@ -200,31 +200,53 @@ commits as well.
 
 ### PR Titles And Descriptions
 
-Write PR titles and descriptions for a junior developer who has not followed
-the work. Keep them short, plain, and specific: a reviewer should understand
-the change in under a minute. A long description is not more rigorous; it is
-harder to review.
+A PR description explains what is changing in Kandelo and why the change
+matters to users or maintainers. Write for a developer who has not followed
+the work. Keep the title and description short, plain, and specific.
 
-**Title.** Use `Area: Purpose`, naming what changes for users or maintainers
-in ordinary words. Keep it short enough to read at a glance and to serve as
-the merge commit subject. Leave the mechanism, validation, and rationale to
-the description.
+**Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
+the PR delivers. A reader scanning the history should understand what became
+possible, correct, or more reliable.
 
-- Good: `Docs: Add credits`, `POSIX: Return EINTR from interrupted poll()`.
-- Too long: `Kernel: Rework restart handling so SA_RESTART resubmits
-  zero-progress outer ppoll waits across host retries`.
+**Description.** Use these headings in order.
 
-**Description.** Use these three sections, in this order:
+- `## Purpose`. Name the system capability, guarantee, or goal the change
+  serves. Explain what users or maintainers need to do or rely on, and
+  describe where current behavior falls short or what new need has arisen.
+  Close with the specific outcome this PR will deliver. If it advances a
+  larger goal, name the part it achieves.
+- `## Approach`. Explain what the patch does and how it delivers the
+  intended outcome. Include the decisions, tradeoffs, or compatibility
+  limits that explain why the change takes this form. Name files when they
+  help the reader find the relevant code.
+- `## Validation`. State which checks ran, what they showed, and which
+  relevant checks did not run.
 
-- `## Why`: one to three sentences. What is wrong or missing, and who it
-  affects.
-- `## What changed`: a few bullets, one line each, describing the resulting
-  behavior. Name a file only when a reviewer needs it to find something.
-- `## Validation`: what you ran and what you did not run, one line each.
+A sentence or two per section can be enough. Add headings for details that
+readers need to find quickly. Before posting, read the description on its
+own and check that it explains what the change means for the people affected.
 
-Most PRs need 10 to 20 lines. Add a short extra section only when a reviewer
-cannot judge the change without it, such as an ABI bump, a known gap, or a
-before/after table for a performance claim.
+For example, a PR that declares missing image build inputs could read as
+follows.
+
+> **Images: Rebuild when image sources change**
+>
+> ## Purpose
+>
+> Developers need to be able to rebuild an image and test the code they just edited. Fifteen image packages could reuse a stale image after an edit to an imported build helper. This PR makes those edits trigger a rebuild of the affected images.
+>
+> ## Approach
+>
+> Add the missing helpers to the declared inputs of each affected package so the cache key tracks them alongside the other image sources.
+>
+> ## Validation
+>
+> `build-input-import-closure.test.ts` passed for all 21 packages after the rebase. It failed for 15 on the base branch. The full local build passed before the rebase.
+
+When a PR adds a checked-in copy of derived data, show the concrete requirement
+that makes committing the copy necessary and why deriving it at use time or
+during the build cannot reasonably meet that requirement. Name the authoritative
+inputs and the check that catches drift or verifies a frozen fixture's provenance.
 
 **Plain language.**
 
@@ -248,12 +270,12 @@ Historical results must not be presented as current readiness. See
 ### Commit Messages
 
 Commit messages follow the same rules: simple, clear, and plain. The subject
-is a short `Area: Purpose` line. The body says what changed and why, in a few
-short paragraphs or bullets that a junior developer can follow. Keep the
-details a future reader needs, such as the reason for a non-obvious choice,
-an important limit, or the evidence for a claim. Leave out the investigation
-story, repeated points, and filler. Most bodies need 3 to 10 lines; a small,
-obvious change may need only the subject.
+is a short `Area: Purpose` line. The body explains the need, the outcome, and
+how the change delivers it in a few short paragraphs or bullets that a junior
+developer can follow. Keep the details a future reader needs, such as the
+reason for a non-obvious choice, an important limit, or the evidence for a
+claim. Leave out the investigation story, repeated points, and filler. Most
+bodies need 3 to 10 lines. A small, obvious change may need only the subject.
 
 **Wrapping.** Do not hard-wrap prose in PR descriptions: write one line per
 paragraph or list item. GitHub's squash merge builds the commit message from
@@ -302,12 +324,11 @@ rewriting another contributor's branch, inspect the original commits with
 For nontrivial runtime, ABI-adjacent, generated-code, package-artifact, or
 measurement-sensitive work, the commit body (or a maintainer comment) should
 briefly cover the problem, implementation, measured or observed effect,
-validation, skipped suites, and remaining risk, in a line or two each. The PR
-description summarizes the result in its three short sections. When reporting
-before/after numeric results, use a compact table instead of prose-only
-bullets, and include the run context needed to compare the numbers honestly
-(for example host, engine version, benchmark source, and whether rows came from
-the same run or from historical bead notes).
+validation, skipped suites, and remaining risk, in a line or two each.
+When reporting before/after numeric results, use a compact table and include
+the run context needed to compare the numbers honestly (for example host,
+engine version, benchmark source, and whether rows came from the same run
+or from historical bead notes).
 
 Documentation is part of the platform contract. If a change adds, removes,
 completes, limits, or changes user-visible behavior, API behavior, platform
@@ -348,8 +369,7 @@ Do not duplicate long policy text across many files. Keep one authoritative
 reference and point agent guidance to it.
 
 Agent final reports should make the contract scope and evidence explicit. A
-PR description answers only the questions that apply, briefly, inside its
-three sections:
+PR description answers the questions that apply:
 
 - What platform contract changed?
 - What claim is being made?

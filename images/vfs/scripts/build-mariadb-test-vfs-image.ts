@@ -11,7 +11,7 @@ import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binarie
  * than a service.
  *
  * Produces: $MARIADB_TEST_VFS_OUT (default:
- * apps/browser-demos/public/mariadb-test.vfs.zst).
+ * apps/browser-demos/public/mariadb-test.kandelo-disk).
  *
  * Usage:
  *   npx tsx images/vfs/scripts/build-mariadb-test-vfs-image.ts          # curated tests
@@ -44,7 +44,12 @@ import {
   type DinitBinaryInputs,
   type DinitService,
 } from "./dinit-image-helpers";
-import { prepareMariadbWritableDirectories } from "./mariadb-image-helpers";
+import {
+  MARIADB_DATA_MODE,
+  MARIADB_GID,
+  MARIADB_UID,
+  prepareMariadbWritableDirectories,
+} from "./mariadb-image-helpers";
 import { copyMariaDbTestSources } from "./mariadb-test-source-copy";
 import { ensureSourceExtract } from "./source-extract-helper";
 
@@ -125,10 +130,6 @@ BEGIN
   INSERT INTO test_suppressions (pattern) VALUES (pattern);
 END|
 delimiter ;|
-REPLACE INTO mysql.global_priv VALUES ('localhost','root','{"access":18446744073709551615}');
-REPLACE INTO mysql.global_priv VALUES ('127.0.0.1','root','{"access":18446744073709551615}');
-REPLACE INTO mysql.global_priv VALUES ('%','root','{"access":18446744073709551615}');
-FLUSH PRIVILEGES;
 `;
 
 const RESET_SQL = `DROP DATABASE IF EXISTS test;\nCREATE DATABASE test;\n`;
@@ -136,13 +137,11 @@ const RESET_SQL = `DROP DATABASE IF EXISTS test;\nCREATE DATABASE test;\n`;
 function commonMariadbArgs(): string[] {
   return [
     "/usr/sbin/mariadbd", "--no-defaults",
-    // mariadbd refuses to run as root by default; the bootstrap SQL
-    // populates mysql.user / global_priv so root@127.0.0.1 has full
-    // access. The daemon itself runs as the mysql user (uid 101).
+    // The upstream system-table SQL creates the passwordless loopback test
+    // account. Load it on server startup so tests see normal session semantics.
     "--user=mysql",
     "--datadir=/var/lib/mysql", "--tmpdir=/var/tmp/mysql",
     "--default-storage-engine=Aria",
-    "--skip-grant-tables",
     "--key-buffer-size=1048576", "--table-open-cache=10",
     "--sort-buffer-size=262144",
   ];
@@ -243,6 +242,12 @@ export async function buildMariadbTestVfsImage(
     ensureDirRecursive(fs, dir);
   }
   prepareMariadbWritableDirectories(fs);
+
+  // mysqltest and the mysql-owned server share $MYSQLTEST_VARDIR/tmp.
+  const mysqltestTmp = "/var/lib/mysql/tmp";
+  ensureDirRecursive(fs, mysqltestTmp);
+  fs.chown(mysqltestTmp, MARIADB_UID, MARIADB_GID);
+  fs.chmod(mysqltestTmp, MARIADB_DATA_MODE);
 
   // bash as /bin/sh, plus coreutils, for the bootstrap wrapper script (sh,
   // sleep, kill). Every Kandelo image binds /bin/sh to bash; dash stays an
@@ -349,13 +354,13 @@ async function main(): Promise<void> {
       : resolveBinary("programs/mariadb/mysqltest.wasm"))),
     bash: new Uint8Array(readFileSync(bashRoot
       ? join(bashRoot, "bash.wasm")
-      : resolveBinary("programs/bash.wasm"))),
+      : resolveBinary("programs/bash/bash.wasm"))),
     dash: new Uint8Array(readFileSync(dashRoot
       ? join(dashRoot, "dash.wasm")
       : resolveBinary("programs/dash.wasm"))),
     coreutils: new Uint8Array(readFileSync(coreutilsRoot
       ? join(coreutilsRoot, "coreutils.wasm")
-      : resolveBinary("programs/coreutils.wasm"))),
+      : resolveBinary("programs/coreutils/coreutils.wasm"))),
     dinit: {
       dinit: new Uint8Array(readFileSync(dinitPath)),
       dinitctl: new Uint8Array(readFileSync(dinitctlPath)),
@@ -365,7 +370,7 @@ async function main(): Promise<void> {
     testSuiteDirectory,
     includeAll: process.argv.includes("--all"),
     outputPath: process.env.MARIADB_TEST_VFS_OUT ??
-      join(REPO_ROOT, "apps/browser-demos/public/mariadb-test.vfs.zst"),
+      join(REPO_ROOT, "apps/browser-demos/public/mariadb-test.kandelo-disk"),
   });
 }
 

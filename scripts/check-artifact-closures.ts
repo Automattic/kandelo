@@ -87,9 +87,11 @@ for (const [name, entry] of Object.entries(index.packages)) {
   for (const arch of entry.arches) {
     const pkg = `${name}/${arch}`;
     const requested = entry.members.map((member) => `programs/${arch}/${member.mirrorPath}`);
-    const key = `${policy}:${entry.manifestSha256}:${entry.cacheKeys?.[arch] ?? ""}`;
     try {
       const paths = programOutputClosureRelPaths(requested[0]!) ?? requested;
+      // The selected SourceOnly tier can name a different retained original
+      // from the legacy index. Reuse evidence only for the same closure paths.
+      const key = JSON.stringify([policy, entry.manifestSha256, entry.cacheKeys?.[arch], paths]);
       const remembered = memo.entries[pkg];
       if (remembered && remembered.key === key
         && Array.isArray(remembered.files) && remembered.files.length === paths.length) {

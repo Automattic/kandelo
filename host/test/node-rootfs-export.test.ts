@@ -5,11 +5,17 @@ import {
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { createHash } from "node:crypto";
 
+import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { parseZipCentralDirectory } from "../src/vfs/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -419,6 +425,90 @@ describe("NodeKernelHost rootfs export contract", () => {
         }]);
       } finally {
         await rebooted.destroy();
+      }
+    },
+  );
+
+  it.skipIf(!haveKernel || !haveBlockForever || !haveWasiHello)(
+    "exports a bootable image while a process is alive and resolves lazy files and archives from the original location",
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), "kandelo-live-export-"));
+      const payload = Buffer.from("lazy asset from the original image\n");
+      const archive = zipSync({ "recipe.txt": payload });
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(request.url ?? "");
+        switch (request.url) {
+          case "/original/assets/payload":
+            response.end(payload);
+            break;
+          case "/original/assets/recipes.zip":
+            response.end(archive);
+            break;
+          default:
+            response.writeHead(404).end();
+        }
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const source = KandeloImageFs.create();
+      source.mkdir("/bin", 0o755);
+      source.mkdir("/state", 0o755);
+      source.mkdir("/opt", 0o755);
+      source.writeFile("/bin/wasi-hello", readFileSync(wasiHelloPath), 0o755);
+      source.registerLazyFile("/opt/deferred", "assets/payload", payload.length, 0o644,
+        createHash("sha256").update(payload).digest("hex"));
+      source.registerLazyArchive({
+        url: "assets/recipes.zip",
+        mountPrefix: "/opt/recipes",
+        entries: parseZipCentralDirectory(archive),
+        integrity: { bytes: archive.length, sha256: createHash("sha256").update(archive).digest("hex") },
+      });
+      const path = join(directory, "relocated.kandelo-disk");
+      const kernel = asArrayBuffer(readFileSync(kernelPath!));
+      const program = asArrayBuffer(readFileSync(blockForeverPath));
+      const host = new NodeKernelHost({
+        rootfsImage: await source.saveImage(),
+        rootfsLazyUrlBase: `${origin}/original/`,
+      });
+      let restored: NodeKernelHost | undefined;
+      try {
+        await host.init(kernel);
+        const started = Promise.withResolvers<number>();
+        const exit = host.spawn(program, ["block-forever"], { onStarted: started.resolve });
+        let exited = false;
+        void exit.then(() => { exited = true; });
+        const pid = await Promise.race([started.promise, exit.then(() => { throw new Error("guest exited before start"); })]);
+        await host.writeFileToVfs("/state/live", new Uint8Array([1]));
+        const result = await host.exportBootableImage(path);
+        expect(result.imageSha256).toBe(createHash("sha256").update(readFileSync(path)).digest("hex"));
+        expect(exited).toBe(false);
+        expect(requests).toEqual([]);
+        await host.writeFileToVfs("/state/live", new Uint8Array([2]));
+        await expect(host.exportBootableImage(path)).rejects.toThrow(/EEXIST/);
+        let restoredOutput = "";
+        restored = new NodeKernelHost({
+          rootfsImageFile: path,
+          rootfsLazyUrlBase: `${origin}/new/`,
+          onStdout: (_pid, bytes) => { restoredOutput += new TextDecoder().decode(bytes); },
+        });
+        await restored.init(kernel);
+        const guest = await restored.spawnFromVfs("/bin/wasi-hello", ["wasi-hello"]);
+        await expect(guest.exit).resolves.toBe(0);
+        expect(restoredOutput).toBe("Hello from WASI\n");
+        await expect(restored.readFileFromVfs("/state/live")).resolves.toEqual(new Uint8Array([1]));
+        const lazyBytes = await restored.readFileFromVfs("/opt/deferred");
+        expect(Buffer.from(lazyBytes ?? [])).toEqual(payload);
+        const archiveBytes = await restored.readFileFromVfs("/opt/recipes/recipe.txt");
+        expect(Buffer.from(archiveBytes ?? [])).toEqual(payload);
+        expect(new Set(requests)).toEqual(new Set(["/original/assets/payload", "/original/assets/recipes.zip"]));
+        await host.terminateProcess(pid, 143);
+        await expect(exit).resolves.toBe(143);
+      } finally {
+        await Promise.all([host.destroy(), restored?.destroy()]);
+        server.close();
+        rmSync(directory, { recursive: true, force: true });
       }
     },
   );

@@ -30,32 +30,6 @@ export const localOnlyBrowserImports = new Set([
   "programs/wasm32/fbtest.wasm",
 ]);
 
-export const registryPackagesWithoutBuildToml = new Set([
-  // Verified upstream sources are consumed by other recipes and do not
-  // publish compiled artifacts of their own.
-  "asciidoc-source",
-  "bytepath-source",
-  "docbook-xml-source",
-  "docbook-xsl-source",
-  "genesis-plus-gx-source",
-  "libyaml-source",
-  "ncurses-source",
-  "netsurf-buildsystem-source",
-  "pcaudiolib-source",
-  "pcre2-source",
-  "phpcacheadmin-source",
-  "retro-rom-240p-md",
-  "retro-rom-240p-snes",
-  "scdoc-source",
-  "snes9x-source",
-  "sqlite-amalgamation-source",
-  "sqlite-cli",
-  "sqlite3-ruby-source",
-  "snkrx-source",
-  "stb-source",
-  "wordpress-sqlite-integration-source",
-]);
-
 function hasExactObjectKeys(value, expectedKeys) {
   const actual = Object.keys(value).sort();
   const expected = [...expectedKeys].sort();
@@ -170,6 +144,8 @@ function readProgramPackageProjection(registryRoot) {
         "cacheKeys",
         "dependencyClosures",
         "members",
+        // Declared fictions are provenance (the host parser checks them).
+        ...(Object.hasOwn(packageProjection, "fictions") ? ["fictions"] : []),
       ])
       || typeof packageProjection?.manifestSha256 !== "string"
       || !/^[a-f0-9]{64}$/.test(packageProjection.manifestSha256)

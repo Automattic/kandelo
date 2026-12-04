@@ -13,17 +13,17 @@ export const OPTIONAL_DEMO_VFS_PATHS: Record<
   { label: string; relPaths: readonly string[] }
 > = {
   wordpress: {
-    label: "wordpress.vfs.zst",
+    label: "wordpress.kandelo-disk",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/wordpress.vfs.zst",
-      "../../../../../binaries/programs/wasm32/wordpress.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/wordpress.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/wordpress.kandelo-disk",
     ],
   },
   lamp: {
-    label: "lamp.vfs.zst",
+    label: "lamp.kandelo-disk",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/lamp.vfs.zst",
-      "../../../../../binaries/programs/wasm32/lamp.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/lamp.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/lamp.kandelo-disk",
     ],
   },
 };
@@ -33,16 +33,16 @@ export const OPTIONAL_DEMO_VFS_PATHS: Record<
 // returns a loader only for files that exist. The loader itself runs only when
 // the corresponding demo is requested.
 const OPTIONAL_DEMO_VFS_IMPORTERS = {
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/wordpress.vfs.zst", {
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/wordpress.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/wordpress.vfs.zst", {
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/wordpress.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/lamp.vfs.zst", {
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/lamp.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/lamp.vfs.zst", {
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/lamp.kandelo-disk", {
     query: "?url", import: "default",
   }),
 } as OptionalDemoVfsImporters;

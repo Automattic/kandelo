@@ -41,7 +41,6 @@ export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 # The SDK owns target, exception, memory, syscall and ABI flags.
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
-HOST_ZIP_BIN=zip
 COMMON_NATIVE_FLAGS=(-DLOVE_LINUX=1 -DLOVE_KANDELO=1 -DENABLE_OPT=0)
 CFLAGS_NATIVE=(
     "${COMMON_NATIVE_FLAGS[@]}"
@@ -102,20 +101,22 @@ done
 
 mkdir -p "$BUILD/obj"
 kandelo_package_stage_primary_source love "$SRC" "$WORK"
+# 2026-12-03: Apply patches relative to the unpacked source so Git does not
+# skip them when the resolver's checkout-local cache is under Kandelo's .git.
 for patch in "$HERE"/patches/*.patch; do
     echo "==> Applying $(basename "$patch")..."
-    (cd "$SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SRC" "$patch"
 done
 kandelo_package_stage_source_dependency bytepath-source "$BYTEPATH_SRC" "$WORK"
 for patch in "$HERE"/patches/bytepath/*.patch; do
     echo "==> Applying BYTEPATH $(basename "$patch")..."
-    (cd "$BYTEPATH_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$BYTEPATH_SRC" "$patch"
 done
 kandelo_package_stage_source_dependency stb-source "$STB_SRC" "$WORK"
 kandelo_package_stage_source_dependency snkrx-source "$SNKRX_SRC" "$WORK"
 for patch in "$HERE"/patches/snkrx/*.patch; do
     echo "==> Applying SNKRX $(basename "$patch")..."
-    (cd "$SNKRX_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SNKRX_SRC" "$patch"
 done
 
 obj_for() {
@@ -395,10 +396,8 @@ for game in pong snake breakout asteroids; do
 done
 
 # Deterministic archive metadata; no host-dependent permissions/timestamps.
-find "$ARCHIVE_ROOT" -type d -exec chmod 755 {} +
-find "$ARCHIVE_ROOT" -type f -exec chmod 644 {} +
-find "$ARCHIVE_ROOT" -exec touch -t 198001010000 {} +
-(cd "$ARCHIVE_ROOT" && find . -type f | LC_ALL=C sort | "$HOST_ZIP_BIN" -Xq "$BUILD/love-examples.zip" -@)
+bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
+    "$ARCHIVE_ROOT" "$BUILD/love-examples.zip"
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary love "$BUILD/love.wasm" "love.wasm"

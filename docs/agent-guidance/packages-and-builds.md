@@ -1,5 +1,11 @@
 # Package And Build Contract
 
+Keep port-specific usage, build notes, patches, workarounds, and limits in
+`packages/registry/<name>/README.md`. Follow the
+[package documentation convention](../repository-organization.md#package-layout)
+for the boundary between package notes, shared platform guides, and local
+investigation records.
+
 Packages are consumers of the platform and distribution units for reproducible
 artifacts. A package build should exercise the SDK, libc, resolver, sysroot,
 VFS image tooling, fork instrumentation, and kernel assumptions through the
@@ -107,13 +113,85 @@ test it against a scratch `KANDELO_SOURCE_CACHE_ROOT`, and set
 `KANDELO_CACHE_GC_AUTO=0` when a build must not collect. See
 [Cache garbage collection](../package-management.md#cache-garbage-collection).
 
+## Patch documentation
+
+Kandelo aims to build upstream software unpatched. Carrying a patch is a
+last resort.
+
+Before patching, look for a fix through the platform (libc, SDK, kernel,
+host), an upstream configure option or build flag, or a newer upstream
+release. When a patch is still needed, keep it as small as the problem.
+Where possible, gate it on the missing capability, so the code behaves as
+upstream does wherever that capability exists, and mark it
+`# @suggest-upstream` when upstream could take it (see below).
+
+Every patch the repository carries against third-party source documents
+itself. That covers package patches, SDK and toolchain patches under `sdk/`,
+and any `.patch` or `.diff` a build script applies. A reader must be able to
+tell from the patch file alone why it exists. Test fixtures whose patch
+content is the input under test are exempt.
+
+Open each patch with a comment header before the first diff header. GNU
+`patch` and `git apply` skip text before the first diff. In a `git
+format-patch` file, the commit message is the header. The header states:
+
+- **Purpose:** what the patch changes, grouped by file or hunk when it
+  touches several areas.
+- **Reason:** the failure or boundary that makes Kandelo need it. Give the
+  observed error, measurement or missing interface, not just "needed for
+  Kandelo".
+- **Justification:** why a patch is the right fix rather than a change to
+  Kandelo. Name the boundary it belongs to (upstream portability, a
+  WebAssembly or browser limit, a documented platform gap with its
+  follow-up), and the test or evidence that covers it.
+- **Exit:** the condition for dropping the patch, such as an upstream
+  release, a Kandelo feature landing, or a measurement that no longer holds.
+
+When the reason for an individual hunk is not obvious from the header, put a
+comment at that site in the patched source too. Explain the Kandelo reason
+there, not just the mechanics.
+
+Write header lines as `#` comments. Never start one with `--- `, `+++ `,
+`*** `, `@@`, `diff ` or `Index:`, because patch tools read those as diff
+syntax. Keep the header current when hunks change. When a patch you edit
+has no header, add one in the same change. The script that applies a
+patch needs only a short pointer comment; the patch is the authority, and
+package READMEs or `docs/package-management.md` summarize and link to it.
+After editing a patch, check that it still applies with
+`patch --fuzz=0` to the pinned source.
+
+## Upstream submission candidates
+
+Mark a package patch that may be suitable for upstream review with this
+standalone line in its leading explanatory text, before the first diff header:
+
+```text
+# @suggest-upstream
+```
+
+Keep the marker outside the diff hunks so it changes no patched source. Explain
+why the change belongs upstream in the preamble or package README, with the
+reproduction/evidence, any review limits, and the condition for dropping it.
+The marker means "review this candidate", not approval or permission to submit.
+
+Find candidates for a batch review with:
+
+```sh
+rg -l '^# @suggest-upstream$' packages/registry -g '*.patch' -g '*.diff'
+```
+
+After submission, record the upstream URL in the package README or patch
+preamble and remove the marker from the review queue. Keep the carried patch
+until the packaged upstream release includes the fix.
+
 ## Man pages for ports
 
 When upstream provides man pages (including its normally generated pages),
 aim to include lazy references for them where possible. The shell's existing
 pattern is a separate `<program>-docs` ZIP package mounted at `/usr/`, with
 pages under `/usr/share/man`; an existing lazy runtime bundle can also carry
-them. Software without man pages needs none invented for now. Follow
+them. Software without man pages needs none invented for now; say why a
+command has no page in a `README.md` in the package that installs it. Follow
 [Shipping man pages](../porting-guide.md#shipping-man-pages) for the package,
 image registration and validation details.
 
@@ -201,10 +279,33 @@ patch that compensates for that, consider building the package inside Kandelo
 with `scripts/guest-build.sh`. See "Building inside Kandelo" in
 `docs/package-management.md` for the recipe contract.
 
-Fork-using packages must be instrumented with
-`scripts/run-wasm-fork-instrument.sh` after linking and after optimization.
+Fork-using packages must run `scripts/run-wasm-fork-instrument.sh` on
+linked Wasm. Preserve linked code, names and call-type sections when the
+recipe relies on compiler facts. A recipe that checks for usable facts
+should check both the `source facts` line and a positive `bound` count in
+`--sink-report`. By default, the instrumenter optimizes the whole module
+after instrumentation. If a recipe also optimizes before instrumentation,
+document the package-specific reason and validate the resulting fork behavior.
+See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
+
+When investigating or changing fork optimization order, use
+`xtask audit-fork-optimization` to compare the current recipe and candidate
+orders from the same linked Wasm and toolchain. Compare whether compiler
+facts were used, how many functions received fork support, final Wasm size,
+and runtime on a representative workload. Treat function counts as a
+diagnostic and use workload timings to judge runtime. Choose settings per
+executable and record the reason for any change. See the
+[audit instructions](../fork-instrumentation.md#optimization-around-instrumentation)
+and [manifest settings](../package-management.md#fork-optimization-profiles).
+
+When you have a reusable workload, consider declaring it in
+`benchmarks.toml` so the audit can run it. Use `xtask perf-program` for a
+one-off guest command or to run a declared workload on its own. Use the
+same fixture image and workload for each candidate, check the guest result,
+and report which hosts and browser runtimes ran or were skipped. See
+[program workloads](../profiling.md#program-workloads).
 
 Package revisions are cache invalidation, not progress markers. Bump
 `build.toml.revision` only when output bytes legitimately change: source,

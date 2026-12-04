@@ -1,3 +1,7 @@
+import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
+import bitmapDisplayWorkerUrl from "./dri/kms-bitmap-display-worker.ts?worker&url";
+import { startKmsBitmapDisplay } from "./dri/kms-bitmap-display-bootstrap";
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
@@ -31,6 +35,7 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
+  ReadyMessage,
   VfsFileSnapshot,
   DestroyProgressEvent,
 } from "./browser-kernel-protocol";
@@ -39,7 +44,7 @@ import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
 } from "./networking/browser-cors-proxy";
-import type { InputEvent, InputSource } from "./input/input-source";
+import type { InputEvent, InputSource, MouseInputPacket } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 
 export type { HttpRequest, HttpResponse };
@@ -100,6 +105,8 @@ const defaultPcmWorkletUrl = new URL(
 );
 
 export interface BrowserKernelOptions {
+  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
+  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
   /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
@@ -228,12 +235,14 @@ export interface BrowserKernelBootOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
   /**
    * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.vfs.zst`
+   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
    * shipped with the worker entry. The worker takes ownership; the main
    * thread no longer has FS access.
    */
@@ -283,6 +292,8 @@ export interface BrowserKernelOwnedImageInitOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -302,6 +313,8 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   "vfsImage"
 > {
   vfsImageFile: FileSystemFileHandle;
+  /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
+  experimentalKifsV3Identity?: string;
   integrity?: OpfsImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
@@ -346,7 +359,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
 }
 
 /**
- * Decode a zstd-compressed VFS image (`rootfs.vfs.zst`, `*.vfs.zst`) into one
+ * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
  * whole ordinary ArrayBuffer view; return any other image unchanged.
  *
  * The kernel's image reader takes decoded bytes — zstd is a host-side
@@ -393,6 +406,8 @@ export class BrowserKernel {
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
   private initialized = false;
+  private rootfsFormatVersion: number | undefined;
+  private rootfsJournalEnabled = false;
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
@@ -587,6 +602,8 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -619,6 +636,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -655,6 +674,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
@@ -673,6 +694,7 @@ export class BrowserKernel {
       kernelWasmBytes: wasmBytes,
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
+      experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
       rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
@@ -684,6 +706,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -698,10 +722,13 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
+    experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: OpfsImageIntegrity;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
@@ -844,6 +871,8 @@ export class BrowserKernel {
             return;
           }
           if (e.data?.type === "ready") {
+            this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
+            this.rootfsJournalEnabled = (e.data as ReadyMessage).rootfsJournalEnabled === true;
             settleResolve();
           } else if (e.data?.type === "init_error") {
             if (this.releasePersistentJournalLease !== null) {
@@ -875,6 +904,7 @@ export class BrowserKernel {
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,
+          experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
@@ -888,9 +918,12 @@ export class BrowserKernel {
             : opts.rootfsMountSpec.map((mount) => ({ ...mount })),
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
+          kifsUpgradeProfile: opts.kifsUpgradeProfile,
+          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
+            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -1004,6 +1037,7 @@ export class BrowserKernel {
     programBytes: ArrayBuffer,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       env?: string[];
       cwd?: string;
       stdin?: Uint8Array;
@@ -1026,6 +1060,7 @@ export class BrowserKernel {
 
     const pid = await this.request(requestId, {
       type: "spawn",
+      executionBackend: options?.executionBackend,
       requestId,
       programBytes: bytesToSend,
       argv,
@@ -1073,6 +1108,7 @@ export class BrowserKernel {
     programPath: string,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -1089,6 +1125,7 @@ export class BrowserKernel {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
+      executionBackend: options?.executionBackend,
       requestId,
       programPath,
       argv,
@@ -1132,6 +1169,15 @@ export class BrowserKernel {
     return typeof result === "bigint" ? result : BigInt(result as number);
   }
 
+  /** The on-disk KIFS version reported at successful rootfs boot. */
+  getRootfsFormatVersion(): number | undefined {
+    return this.rootfsFormatVersion;
+  }
+
+  getRootfsJournalEnabled(): boolean {
+    return this.rootfsJournalEnabled;
+  }
+
   /**
    * Return the kernel Wasm instance's current size in 64 KiB pages.
    * This is kernel allocator telemetry, not guest process memory. Mirrors
@@ -1147,6 +1193,17 @@ export class BrowserKernel {
       throw new Error(`kernel worker returned an invalid memory-page count: ${String(result)}`);
     }
     return result;
+  }
+
+  /** Read independent admission/backing counters for this machine's opted-in
+   * group. Null means no group has been created; this never reserves memory.
+   * Physical extent is capacity, not resident memory or per-process usage.
+   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
+  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+    const requestId = this.nextRequestId++;
+    return validateMemoryGroupUsage(await this.request(requestId, {
+      type: "get_memory_group_usage", requestId,
+    }));
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1458,6 +1515,11 @@ export class BrowserKernel {
     this.sendToKernel({ type: "mouse_inject", dx, dy, buttons });
   }
 
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
+    this.sendToKernel({ type: "mouse_inject", packets });
+  }
+
   /**
    * Push one evdev record into the kernel's `/dev/input/event{0,1}`
    * ring. `device` is 0 for the keyboard, 1 for the pointer; the
@@ -1535,12 +1597,43 @@ export class BrowserKernel {
    * Pass `stats` to receive blit + page-flip telemetry (see
    * `attachKmsStats` for the slot layout).
    */
+  private kmsBitmapWorkers = new Map<number, ReturnType<typeof startKmsBitmapDisplay>>();
+
+  /** Opt-in browser presentation relay. Both attached canvases move into a
+   * disposable display Worker. The kernel renders into independent detached
+   * canvases and sends bounded device ImageBitmaps directly to that realm. */
+  kmsAttachBitmapRelay(crtcId: number, canvas: OffscreenCanvas, stats?: SharedArrayBuffer,
+    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas }): void {
+    if (!this.initialized || this.shuttingDown) throw new Error('Kernel is unavailable');
+    if (this.kmsBitmapWorkers.has(crtcId)) throw new Error('KMS bitmap display already attached');
+    const canvases = opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas];
+    if (canvases.some(c => c.width < 1 || c.width > 3840 || c.height < 1 || c.height > 2160)) {
+      throw new Error('KMS bitmap display exceeds its device extent');
+    }
+    const display = new Worker(bitmapDisplayWorkerUrl, { type: 'module' });
+    const sources = canvases.map(c => new OffscreenCanvas(c.width, c.height));
+    const ownedDisplay = startKmsBitmapDisplay(display, canvases,
+      () => this.initialized && !this.shuttingDown,
+      port => this.sendToKernel({type: 'kms_attach_canvas', crtcId, canvas: sources[0], stats,
+        opts: {mode: opts?.mode, cursorCanvas: sources[1], bitmapPort: port}}, [...sources, port]),
+      error => this.options.onHostDiagnostic?.({pid: 0,
+        source: 'kms-bitmap-display', message: error.message}));
+    this.kmsBitmapWorkers.set(crtcId, ownedDisplay);
+  }
+
   kmsAttachCanvas(
     crtcId: number,
     canvas: OffscreenCanvas,
     stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
   ): void {
+    // Grouped graphics must keep presentation in a disposable device realm.
+    // The ordinary app uses this API too, so choosing a group backend must
+    // carry its ownership policy through the existing KMS surface.
+    if (this.options.experimentalMemoryGroup !== undefined) {
+      this.kmsAttachBitmapRelay(crtcId, canvas, stats, opts);
+      return;
+    }
     this.sendToKernel(
       { type: "kms_attach_canvas", crtcId, canvas, stats, opts },
       opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas],
@@ -1950,6 +2043,22 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress);
+  }
+
+  /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
+  async exportBootableImage(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress, true);
+  }
+
+  async #exportRootfsFile(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+    portable?: true,
+  ): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -1961,6 +2070,7 @@ export class BrowserKernel {
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
+        ...(portable ? { portable } : {}),
       });
       if (!isStagedRootfsImageIntegrity(result)) {
         throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -2024,10 +2134,16 @@ export class BrowserKernel {
   /** Destroy the kernel and release all resources. */
   async destroy(): Promise<void> {
     this.audioClosing = true;
+    // These realms own only device images, never guest address spaces.
+    // Retire after kernel graceful shutdown below, before returning to callers.
     // Remove input-source DOM listeners regardless of worker state.
     this.attachedInputSource?.stop();
     this.attachedInputSource = null;
-    if (!this.workerStarted) return;
+    if (!this.workerStarted) {
+      for (const display of this.kmsBitmapWorkers.values()) display.terminate();
+      this.kmsBitmapWorkers.clear();
+      return;
+    }
     this.shuttingDown = true;
     const rejectedPersistentInitialization =
       this.rejectedPersistentInitializationWorker === this.kernelWorkerHandle;
@@ -2050,7 +2166,11 @@ export class BrowserKernel {
         this.persistenceShutdownFailure = outcome.result.persistenceSyncFailure ?? null;
       }
     }
+    for (const display of this.kmsBitmapWorkers.values()) display.terminate();
+    this.kmsBitmapWorkers.clear();
     this.initialized = false;
+    this.rootfsFormatVersion = undefined;
+    this.rootfsJournalEnabled = false;
     await this.pcmDriver?.close().catch(error => {
       const audioFailure = `PCM output shutdown failed: ${formatHostErrorDiagnostic(error)}`;
       gracefulDetachFailure = gracefulDetachFailure === undefined

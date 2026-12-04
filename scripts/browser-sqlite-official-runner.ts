@@ -9,7 +9,7 @@ import { ViteStartupOutput } from "./vite-startup-output";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
 const BROWSER_DIR = resolve(REPO_ROOT, "apps/browser-demos");
-const VFS_IMAGE = resolve(BROWSER_DIR, "public/sqlite-test.vfs.zst");
+const VFS_IMAGE = resolve(BROWSER_DIR, "public/sqlite-test.kandelo-disk");
 const VITE_HOST = "127.0.0.1";
 const VITE_BASE_PORT = Number(process.env.SQLITE_TEST_VITE_PORT ?? 5200);
 const SQLITE_TEST_UID = Number(process.env.SQLITE_TEST_UID ?? 1000);

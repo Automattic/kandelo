@@ -61,79 +61,27 @@ if [ ! -f Makefile ]; then
     echo "==> Configuring make for wasm32..."
 
     # gnulib cross-compilation overrides (same pattern as grep/sed)
-    export gl_cv_func_working_getdelim=yes
-    export gl_cv_func_working_strerror=yes
-    export gl_cv_func_strerror_0_works=yes
-    export gl_cv_func_printf_sizes_c99=yes
-    export gl_cv_func_printf_long_double=yes
-    export gl_cv_func_printf_infinite=yes
-    export gl_cv_func_printf_infinite_long_double=yes
-    export gl_cv_func_printf_directive_a=yes
-    export gl_cv_func_printf_directive_f=yes
-    export gl_cv_func_printf_directive_n=no
-    export gl_cv_func_printf_directive_ls=yes
-    export gl_cv_func_printf_positions=yes
-    export gl_cv_func_printf_flag_grouping=yes
-    export gl_cv_func_printf_flag_leftadjust=yes
-    export gl_cv_func_printf_flag_zero=yes
-    export gl_cv_func_printf_precision=yes
     export gl_cv_func_printf_enomem=yes
-    export gl_cv_func_snprintf_truncation_c99=yes
-    export gl_cv_func_snprintf_retval_c99=yes
-    export gl_cv_func_snprintf_directive_n=no
-    export gl_cv_func_snprintf_size1=yes
-    export gl_cv_func_vsnprintf_zerosize_c99=yes
-    export gl_cv_func_getcwd_null=yes
-    export gl_cv_func_getcwd_path_max=yes
     export gl_cv_func_getcwd_abort_bug=no
     export gl_cv_func_fnmatch_posix=yes
     export gl_cv_func_gettimeofday_clobber=no
-    export gl_cv_func_memchr_works=yes
     export gl_cv_func_mbrlen_empty_input=yes
-    export gl_cv_func_mbrtowc_empty_input=yes
-    export gl_cv_func_mbrtowc_incomplete_state=yes
     export gl_cv_func_mbrtowc_sanitycheck=yes
-    export gl_cv_func_mbrtowc_null_arg1=yes
-    export gl_cv_func_mbrtowc_null_arg2=yes
-    export gl_cv_func_mbrtowc_retval=yes
     export gl_cv_func_mbrtowc_nul_retval=yes
     export gl_cv_func_mbrtowc_regular_locale_utf8=yes
-    export gl_cv_func_mbrtowc_stores_incomplete=no
-    export gl_cv_func_mbrtoc32_empty_input=yes
     export gl_cv_func_mbrtoc32_regular_locale_utf8=yes
     export gl_cv_func_mbrtoc32_retval=yes
     export gl_cv_func_mbrtoc32_C_locale_utf8=no
     export gl_cv_C_locale_sans_EILSEQ=yes
-    export gl_cv_func_btowc_nul=yes
-    export gl_cv_func_wcrtomb_retval=yes
-    export gl_cv_func_iswcntrl_works=yes
-    export gl_cv_func_wcwidth_works=yes
-    export gl_cv_func_re_compile_pattern_working=no
-    export gl_cv_func_lstat_dereferences_slashed_symlink=yes
     export gl_cv_func_stat_dir_slash=yes
-    export gl_cv_func_stat_file_slash=yes
-    export gl_cv_func_realpath_works=yes
     export gl_cv_func_open_directory_works=yes
     export gl_cv_have_proc_self_fd=no
-    export gl_cv_func_fcntl_f_dupfd_cloexec=yes
-    export gl_cv_func_fcntl_f_dupfd_works=yes
     export gl_cv_func_sigaction_works=yes
-    export gl_cv_func_select_detects_ebadf=yes
-    export gl_cv_func_setenv_works=yes
-    export gl_cv_func_unsetenv_works=yes
     export gl_cv_func_getopt_gnu=yes
     export gl_cv_func_getopt_long_gnu=yes
-    export gl_cv_func_getopt_posix=yes
-    export gl_cv_func_stpncpy=yes
-    export gl_cv_func_strndup_works=yes
     export gl_cv_func_strnlen_working=yes
-    export gl_cv_func_dup2_works=yes
-    export gl_cv_func_working_mktime=yes
     export gl_cv_func_working_timegm=yes
-    export gl_cv_func_nanosleep=yes
-    export gl_cv_struct_dirent_d_ino=yes
     export gl_cv_struct_dirent_d_type=yes
-    export gl_cv_func_fflush_stdin=yes
 
     # Functions musl doesn't have
     export ac_cv_header_error_h=no
@@ -156,8 +104,6 @@ if [ ! -f Makefile ]; then
 
     # Cross-compilation values
     export ac_cv_func_closedir_void=no
-    export ac_cv_func_malloc_0_nonnull=yes
-    export ac_cv_func_realloc_0_nonnull=yes
     export ac_cv_func_calloc_0_nonnull=yes
     export ac_cv_func_strerror_r=yes
     export ac_cv_func_strerror_r_char_p=no
@@ -175,16 +121,47 @@ if [ ! -f Makefile ]; then
     export ac_cv_lib_dl_dlopen=no
     export ac_cv_func_dlopen=no
 
-    # Wasm32 clang only supports 0-arg or 2-arg main (not 3-arg envp form).
-    # MK_OS_ZOS selects the 2-arg main and uses extern environ instead.
-    export CFLAGS="-DMK_OS_ZOS"
-
     wasm32posix-configure \
         --disable-nls \
         --disable-load \
         2>&1 | tail -30
 
     echo "==> Configure complete."
+fi
+
+# make's jobserver must use pselect(). Without HAVE_PSELECT, make 4.4.1
+# falls back to its "dup trick": the SIGCHLD handler closes and resets a
+# dup of the jobserver read fd, and make_job_rfd() returns that global after
+# two fcntl() calls. A SIGCHLD delivered at either call makes it return -1,
+# and make stops with "duping jobs pipe" and a stale errno. Defining
+# MK_OS_ZOS (once used here to pick the 2-arg main) also undefines
+# HAVE_PSELECT, so check the configured result.
+if ! grep -q '^#define HAVE_PSELECT 1' src/config.h; then
+    echo "ERROR: make was configured without HAVE_PSELECT; its jobserver" \
+        "would use the racy dup fallback (see build-make.sh)" >&2
+    exit 1
+fi
+
+# --- Provide __main_argc_argv ---
+# Clang for wasm32 renames `int main(int, char **)` to __main_argc_argv,
+# which the CRT calls. make's main takes envp as a third argument, which
+# clang does not rename, so give the CRT the 2-arg entry point and pass
+# environ as envp, as the C runtime does on other POSIX systems.
+cat > kandelo-main.c <<'EOF'
+extern int main(int argc, char **argv, char **envp);
+extern char **environ;
+int __main_argc_argv(int argc, char **argv) {
+    return main(argc, argv, environ);
+}
+EOF
+wasm32posix-cc -c kandelo-main.c -o kandelo-main.o
+if ! grep -q 'kandelo-main\.o' Makefile; then
+    sed -i.bak 's|^LIBS = \(.*\)$|LIBS = \1 kandelo-main.o|' Makefile
+    rm -f Makefile.bak
+    if ! grep -q '^LIBS = .*kandelo-main\.o' Makefile; then
+        echo "ERROR: failed to add kandelo-main.o to make's LIBS" >&2
+        exit 1
+    fi
 fi
 
 # --- Build ---

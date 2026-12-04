@@ -2425,7 +2425,9 @@ export function readWasmCustomSectionNames(programBytes: ArrayBuffer): string[] 
  * Custom-section name carrying the 32-byte ABI-contract digest
  * (`ABI_VERSION` plus the program surface of abi/snapshot.json) a wasm
  * artifact was built against.
- * Stamped by the local-build engine (`tools/xtask/src/build_stamp.rs`,
+ * Stamped by the SDK driver on every executable it links
+ * (`crates/kandelo-cc`), on the build machine and inside Kandelo, and by the
+ * local-build engine (`tools/xtask/src/build_stamp.rs`,
  * `ABI_CONTRACT_SECTION`) onto every program — kernel, userspace, and every
  * guest. The host reads the kernel's own stamp at init and compares each
  * guest's stamp against it at exec, so a structural ABI change can't let a
@@ -2507,7 +2509,10 @@ export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): b
 }
 
 export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
-  const customSections = readWasmCustomSectionNames(programBytes);
+  return hasRelocatableObjectSections(readWasmCustomSectionNames(programBytes));
+}
+
+function hasRelocatableObjectSections(customSections: readonly string[]): boolean {
   return customSections.includes("linking") ||
     customSections.some((name) => name.startsWith("reloc."));
 }
@@ -2518,20 +2523,39 @@ export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
  */
 let abiContractMissingWarned = false;
 
+interface WasmArtifactPolicyOptions {
+  expectedAbi?: number | null;
+  expectedAbiContractDigest?: Uint8Array | null;
+  requiredExports?: readonly string[];
+  forbiddenExports?: readonly string[];
+  requireForkInstrumentation?: boolean;
+  forbidForkInstrumentation?: boolean;
+  /** Only the admitted group Worker path supplies this set. Ordinary
+   * launch keeps rejecting every unsupported required namespace. */
+  supportedProgramExtensions?: ReadonlySet<string>;
+}
+
 export function describeWasmArtifactPolicyFailures(
   programBytes: ArrayBuffer,
-  options: {
-    expectedAbi?: number | null;
-    expectedAbiContractDigest?: Uint8Array | null;
-    requiredExports?: readonly string[];
-    forbiddenExports?: readonly string[];
-    requireForkInstrumentation?: boolean;
-    forbidForkInstrumentation?: boolean;
-  } = {},
+  options?: WasmArtifactPolicyOptions,
 ): string[] {
+  return inspectWasmArtifactPolicy(programBytes, options).failures;
+}
+
+/** Return facts from the policy check so the Worker can use them for the
+ * same bytes it inspected during admission. */
+export function inspectWasmArtifactPolicy(
+  programBytes: ArrayBuffer,
+  options: WasmArtifactPolicyOptions = {},
+): {
+  failures: string[];
+  functionImports?: readonly WasmFunctionImportType[];
+  abiMarkerMissing: boolean;
+} {
   const failures: string[] = [];
   let declaredAbi: number | null = null;
-  if (wasmContainsLegacyAsyncify(programBytes)) {
+  const exportNames = readWasmExportNames(programBytes);
+  if (exportNames.some((name) => name.startsWith("asyncify_"))) {
     failures.push("contains asyncify_");
   }
 
@@ -2571,7 +2595,7 @@ export function describeWasmArtifactPolicyFailures(
     }
   }
 
-  const exports = new Set(readWasmExportNames(programBytes));
+  const exports = new Set(exportNames);
   if (options.requiredExports) {
     const missing = options.requiredExports.filter((name) => !exports.has(name));
     if (missing.length > 0) {
@@ -2586,13 +2610,15 @@ export function describeWasmArtifactPolicyFailures(
   }
 
   const presentWpkExports = WPK_FORK_EXPORTS.filter((name) => exports.has(name));
-  const importNames = readWasmImportNames(programBytes);
+  const imports = readWasmImportDescriptors(programBytes);
+  const importNames = imports.map(({ module, name }) => `${module}.${name}`);
+  let forkFacts: WasmForkArtifactFacts | undefined;
   if (importNames.some(name => name.startsWith(RESERVED_MODULE_PREFIX) || isProgramExtensionImportName(name.slice(name.lastIndexOf(".") + 1)))) {
     try {
-      const facts = readWasmForkArtifactFacts(programBytes);
+      forkFacts = readWasmForkArtifactFacts(programBytes);
       failures.push(...describeProgramExtensionFailures(
-        readWasmImportDescriptors(programBytes), facts.functionImportEntries,
-        facts.memoryPointerWidths,
+        imports, forkFacts.functionImportEntries, forkFacts.memoryPointerWidths,
+        options.supportedProgramExtensions,
       ));
     } catch (error) {
       failures.push(`cannot validate required program extensions: ${error instanceof Error ? error.message : String(error)}`);
@@ -2633,12 +2659,8 @@ export function describeWasmArtifactPolicyFailures(
     importedGlobalsDescriptorCount > 0 || importedTablesDescriptorCount > 0 ||
     unwindTransportCount > 0 ||
     hasUnwindTagImport;
-  if (
-    options.expectedAbi !== undefined &&
-    options.expectedAbi !== null &&
-    hasForkArtifactSurface &&
-    declaredAbi === null
-  ) {
+  const abiMarkerMissing = options.expectedAbi != null && declaredAbi === null;
+  if (hasForkArtifactSurface && abiMarkerMissing) {
     // WHY: the safety bit names an ABI-epoch contract. Without the program's
     // ABI marker, copied capability metadata could make an ABI 42 transform
     // look safe to an ABI 43 host.
@@ -2656,15 +2678,16 @@ export function describeWasmArtifactPolicyFailures(
   }
 
   const requireForkInstrumentation =
-    options.requireForkInstrumentation ?? !wasmIsRelocatableObject(programBytes);
+    options.requireForkInstrumentation ?? !hasRelocatableObjectSections(customSections);
   if (
     requireForkInstrumentation &&
     (hasForkArtifactSurface || importNames.includes("kernel.kernel_fork"))
   ) {
     const failureCount = failures.length;
     try {
+      forkFacts ??= readWasmForkArtifactFacts(programBytes);
       failures.push(
-        ...describeForkArtifactContractFailures(readWasmForkArtifactFacts(programBytes)),
+        ...describeForkArtifactContractFailures(forkFacts),
       );
     } catch (error) {
       failures.push(
@@ -2682,7 +2705,7 @@ export function describeWasmArtifactPolicyFailures(
     }
   }
 
-  return failures;
+  return { failures, functionImports: forkFacts?.functionImportEntries, abiMarkerMissing };
 }
 
 /**
@@ -2697,12 +2720,12 @@ function readGlobalInitAddr(src: Uint8Array, pos: number): bigint | null {
   const opcode = src[pos++];
   if (opcode === 0x41) {
     // i32.const
-    const [val] = readSLEB128_i32(src, pos);
-    return BigInt.asUintN(32, BigInt(val));
+    const [val, width] = readSLEB128_i32(src, pos);
+    return src[pos + width] === 0x0b ? BigInt.asUintN(32, BigInt(val)) : null;
   } else if (opcode === 0x42) {
     // i64.const
-    const [val] = readSLEB128_i64(src, pos);
-    return BigInt.asUintN(64, val);
+    const [val, width] = readSLEB128_i64(src, pos);
+    return src[pos + width] === 0x0b ? BigInt.asUintN(64, val) : null;
   }
   // Other init expressions (global.get, ref.func, etc.) are not used
   // for __heap_base by current LLD output.
@@ -2764,12 +2787,21 @@ function skipGlobalEntry(src: Uint8Array, pos: number): number {
  * large data sections like mariadbd).
  */
 export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
+  return extractGlobalConstants(programBytes, ["__heap_base"]).get("__heap_base") ?? null;
+}
+
+/** A missing export is absent from the map. An unsupported definition maps to null. */
+export function extractGlobalConstants(
+  programBytes: ArrayBuffer,
+  names: readonly string[],
+  immutable = false,
+): ReadonlyMap<string, bigint | null> {
   const src = new Uint8Array(programBytes);
-  if (src.length < 8) return null;
+  const values = new Map<string, bigint | null>();
+  if (!hasWasmMagic(src)) return values;
 
   let globalImports = 0;
-  let funcImports = 0;
-  let heapBaseGlobalIndex: number | null = null;
+  const globals = new Map<number, string[]>();
   let globalSectionContent: { offset: number; size: number } | null = null;
 
   let offset = 8; // skip magic + version
@@ -2780,20 +2812,19 @@ export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
 
     if (sectionId === 2) {
       // Import section — count global imports
-      const counts = { funcImports, globalImports };
+      const counts = { funcImports: 0, globalImports: 0 };
       let pos = contentOffset;
       const [importCount, countBytes] = readULEB128(src, pos);
       pos += countBytes;
       for (let i = 0; i < importCount; i++) {
         pos = skipImportEntry(src, pos, counts);
       }
-      funcImports = counts.funcImports;
       globalImports = counts.globalImports;
     } else if (sectionId === 6) {
       // Global section — defer until we know the global index
       globalSectionContent = { offset: contentOffset, size: sectionSize };
     } else if (sectionId === 7) {
-      // Export section — find __heap_base
+      // Export section — collect requested locally defined globals.
       let pos = contentOffset;
       const [exportCount, countBytes] = readULEB128(src, pos); pos += countBytes;
       for (let i = 0; i < exportCount; i++) {
@@ -2801,17 +2832,15 @@ export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
         const name = WASM_NAME_DECODER.decode(src.subarray(pos, pos + nameLen)); pos += nameLen;
         const kind = src[pos++];
         const [idx, idxBytes] = readULEB128(src, pos); pos += idxBytes;
-        if (kind === 3 && name === "__heap_base") {
-          heapBaseGlobalIndex = idx;
-          break;
+        if (names.includes(name)) {
+          values.set(name, null);
+          if (kind === 3 && idx >= globalImports) {
+            const index = idx - globalImports;
+            const aliases = globals.get(index) ?? [];
+            aliases.push(name);
+            globals.set(index, aliases);
+          }
         }
-      }
-      if (heapBaseGlobalIndex === null) return null;
-      if (globalSectionContent === null) {
-        // Sections appear in canonical order, so Global (id=6) comes
-        // before Export (id=7). Reaching here means the binary is
-        // malformed or the global is imported (not defined locally).
-        return null;
       }
       break;
     }
@@ -2819,21 +2848,24 @@ export function extractHeapBase(programBytes: ArrayBuffer): bigint | null {
     offset = contentOffset + sectionSize;
   }
 
-  if (heapBaseGlobalIndex === null || globalSectionContent === null) return null;
-
-  // The export's global index counts both imports and defined globals.
-  // Defined globals start at index `globalImports`.
-  const definedIndex = heapBaseGlobalIndex - globalImports;
-  if (definedIndex < 0) return null; // imported global, can't read its init here
+  if (globals.size === 0 || globalSectionContent === null) return values;
 
   let pos = globalSectionContent.offset;
   const [globalCount, countBytes] = readULEB128(src, pos); pos += countBytes;
-  if (definedIndex >= globalCount) return null;
-
-  for (let i = 0; i < definedIndex; i++) {
+  for (let i = 0; i < globalCount && globals.size !== 0; i++) {
+    const aliases = globals.get(i);
+    if (aliases) {
+      const mutability = readWasmValueType(src, pos, "global type").next;
+      if (!immutable || src[mutability] === 0) {
+        const value = readGlobalInitAddr(src, pos);
+        for (const name of aliases) values.set(name, value);
+      }
+      globals.delete(i);
+      if (globals.size === 0) break;
+    }
     pos = skipGlobalEntry(src, pos);
   }
-  return readGlobalInitAddr(src, pos);
+  return values;
 }
 
 /**

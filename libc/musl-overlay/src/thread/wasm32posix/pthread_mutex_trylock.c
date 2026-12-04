@@ -1,9 +1,5 @@
-/* wasm32posix override: pshared fast path in front of musl's native
- * trylock logic (copied verbatim from libc/musl/src/thread/pthread_mutex_trylock.c). */
 #include "pthread_impl.h"
-
-/* Must match crates/kernel/src/wasm_api.rs. */
-#define SYS_PSHARED_MUTEX_TRYLOCK 402
+#include "kandelo_psync_impl.h"
 
 int __pthread_mutex_trylock_owner(pthread_mutex_t *m)
 {
@@ -71,16 +67,11 @@ success:
 
 int __pthread_mutex_trylock(pthread_mutex_t *m)
 {
+	if (m->_m_type & KANDELO_MUTEX_SHARED)
+		return __kandelo_pthread_result(__kandelo_pthread_call(KANDELO_PSYNC_MUTEX_TRYLOCK, m, __kandelo_mutex_attributes(m->_m_type), 0, 0, 0, 0));
 	if ((m->_m_type&15) == PTHREAD_MUTEX_NORMAL)
 		return a_cas(&m->_m_lock, 0, EBUSY) & EBUSY;
 	return __pthread_mutex_trylock_owner(m);
 }
 
-int pthread_mutex_trylock(pthread_mutex_t *m)
-{
-	if ((m->_m_type & 128) && !(m->_m_type & 4)) {
-		long r = __syscall(SYS_PSHARED_MUTEX_TRYLOCK, m->__u.__i[1]);
-		return r < 0 ? -r : 0;
-	}
-	return __pthread_mutex_trylock(m);
-}
+weak_alias(__pthread_mutex_trylock, pthread_mutex_trylock);

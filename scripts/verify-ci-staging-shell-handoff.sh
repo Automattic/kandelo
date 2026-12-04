@@ -12,7 +12,7 @@ expected_head="${5:-}"
 expected_tree="${6:-}"
 expected_run_id="${7:-}"
 if [ "$#" -ne 7 ]; then
-    echo "usage: $0 <receipt.json> <shell.vfs.zst> <report.json> <expected-base-sha> <expected-head-sha> <expected-tree-sha> <expected-run-id>" >&2
+    echo "usage: $0 <receipt.json> <shell.kandelo-disk> <report.json> <expected-base-sha> <expected-head-sha> <expected-tree-sha> <expected-run-id>" >&2
     exit 2
 fi
 
@@ -68,7 +68,7 @@ if ! jq -e \
     --argjson abi "$abi" '
       type == "object" and
       .schema == 1 and
-      .image == "main-shell.vfs.zst" and
+      .image == "main-shell.kandelo-disk" and
       .metadata.kandelo_repository == $repository and
       .metadata.kandelo_abi == $abi and
       (.package_deferred_trees | type == "array" and length > 0) and

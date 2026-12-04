@@ -1,12 +1,22 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+
+const shellPaths = {
+  dash: "programs/wasm32/dash.wasm",
+  bash: "programs/wasm32/bash/bash.wasm",
+};
+const shells = ["dash", "bash"] as const;
+
+function readShells() {
+  return shells.map(name => readFileSync(resolveBinary(shellPaths[name])));
+}
 
 describe("Node native rootfs lazy cohort", () => {
   it("pins the complete native image cohort in one off-thread checkpoint on first use", async () => {
@@ -19,11 +29,11 @@ describe("Node native rootfs lazy cohort", () => {
       ?? resolve("../target/program-index-checker", hostTarget, "release/xtask");
     const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
     writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${quote(marker)}\nexec ${quote(checker)} "$@"\n`, { mode: 0o755 });
-    const expected = ["dash", "bash"].map((name) => readFileSync(resolveBinary(`programs/wasm32/${name}.wasm`)));
+    const expected = readShells();
     const fs = KandeloImageFs.create();
-    for (const [index, name] of ["dash", "bash"].entries()) {
+    for (const [index, name] of shells.entries()) {
       const bytes = expected[index];
-      fs.registerLazyFile(`/bin/${name}`, `binaries/programs/wasm32/${name}.wasm`, bytes.length, 0o755,
+      fs.registerLazyFile(`/bin/${name}`, `binaries/${shellPaths[name]}`, bytes.length, 0o755,
         createHash("sha256").update(bytes).digest("hex"));
     }
     // A latent bad asset must stay a per-URL error, never fail boot or another
@@ -38,7 +48,7 @@ describe("Node native rootfs lazy cohort", () => {
       // Artifact admission may use the checker during boot. Count only the
       // lazy cohort phase, after the image has been validated by Rust.
       writeFileSync(marker, "");
-      for (const [index, name] of ["dash", "bash"].entries()) {
+      for (const [index, name] of shells.entries()) {
         const bytes = await host.readFileFromVfs(`/bin/${name}`);
         expect(bytes).not.toBeNull();
         expect(Buffer.compare(bytes!, expected[index])).toBe(0);
@@ -66,20 +76,21 @@ describe("Node native rootfs lazy cohort", () => {
       const slow = join(directory, "slow");
       const wrapper = join(directory, "xtask");
       const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
-      const checker = resolve("../target/program-index-checker", hostTarget, "release/xtask");
+      const checker = process.env.WASM_POSIX_XTASK_BIN
+        ?? resolve("../target/program-index-checker", hostTarget, "release/xtask");
       const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
       // Sleep only once the flag exists, so boot-time artifact admission is
       // not slowed; then run the real checker when it has been prepared.
       writeFileSync(wrapper, [
         "#!/bin/sh",
         `case "$*" in *program-index-context-ensure*) [ -e ${quote(slow)} ] && sleep 35 ;; esac`,
-        existsSync(checker) ? `exec ${quote(checker)} "$@"` : "exit 0",
+        `exec ${quote(checker)} "$@"`,
         "",
       ].join("\n"), { mode: 0o755 });
-      const [dash, bash] = ["dash", "bash"].map((name) => readFileSync(resolveBinary(`programs/wasm32/${name}.wasm`)));
+      const [dash, bash] = readShells();
       const fs = KandeloImageFs.create();
       for (const [name, bytes] of [["dash", dash], ["bash", bash]] as const) {
-        fs.registerLazyFile(`/bin/${name}`, `binaries/programs/wasm32/${name}.wasm`, bytes.length, 0o755,
+        fs.registerLazyFile(`/bin/${name}`, `binaries/${shellPaths[name]}`, bytes.length, 0o755,
           createHash("sha256").update(bytes).digest("hex"));
       }
       const previous = process.env.WASM_POSIX_XTASK_BIN;

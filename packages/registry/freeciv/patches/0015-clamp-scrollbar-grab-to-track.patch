@@ -1,0 +1,99 @@
+Clamp scrollbar drags to the thumb's actual travel.
+
+A tall thumb leaves a gap between its last valid origin and the bottom
+of the track. The old bounds rejected motion within that gap and lost
+its displacement. Use the pointer's position relative to the original
+grab point, clamped to the thumb's legal origins, on every event.
+
+--- a/client/gui-sdl2/widget_scrollbar.c
++++ b/client/gui-sdl2/widget_scrollbar.c
+@@ -44,8 +44,6 @@
+   struct scroll_bar *vscroll;
+   float old_y;
+   int step;
+-  int prev_x;
+-  int prev_y;
+   int offset; /* number of pixels the mouse is away from the slider origin */
+ };
+ 
+@@ -978,49 +976,20 @@
+                                              void *data)
+ {
+   struct UP_DOWN *motion = (struct UP_DOWN *)data;
+-  int yrel;
+-  int y;
+-  int normalized_y;
+-  int net_slider_area;
+-  int net_count;
+-  float scroll_step;
+-
+-  yrel = motion_event->y - motion->prev_y;
+-  motion->prev_x = motion_event->x;
+-  motion->prev_y = motion_event->y;
+-
+-  y = motion_event->y - motion->vscroll->pscroll_bar->dst->dest_rect.y;
+-
+-  normalized_y = (y - motion->offset);
+-
+-  net_slider_area = (motion->vscroll->max - motion->vscroll->min - motion->vscroll->pscroll_bar->size.h);
+-  net_count = round((float)motion->vscroll->count / motion->vscroll->step) - motion->vscroll->active + 1;
+-  scroll_step = (float)net_slider_area / net_count;
+-
+-  if ((yrel != 0)
+-      && ((normalized_y >= motion->vscroll->min)
+-          || ((normalized_y < motion->vscroll->min)
+-              && (motion->vscroll->pscroll_bar->size.y > motion->vscroll->min)))
+-      && ((normalized_y <= motion->vscroll->max - motion->vscroll->pscroll_bar->size.h)
+-          || ((normalized_y > motion->vscroll->max)
+-              && (motion->vscroll->pscroll_bar->size.y < (motion->vscroll->max - motion->vscroll->pscroll_bar->size.h)))) ) {
++  struct scroll_bar *scroll = motion->vscroll;
++  struct widget *thumb = scroll->pscroll_bar;
++  const int max_y = SDL_max(scroll->min, scroll->max - thumb->size.h);
++  const int pointer_y = motion_event->y - thumb->dst->dest_rect.y;
++  const int target_y = SDL_clamp(pointer_y - motion->offset, scroll->min, max_y);
++  const int net_count = round((float)scroll->count / scroll->step) - scroll->active + 1;
++  const float scroll_step = (float)(max_y - scroll->min) / net_count;
++
++  if (target_y != thumb->size.y && max_y > scroll->min && net_count > 0) {
+     int count;
+ 
+-    /* Draw bcgd */
+-    widget_undraw(motion->vscroll->pscroll_bar);
+-    widget_mark_dirty(motion->vscroll->pscroll_bar);
+-
+-    if ((motion->vscroll->pscroll_bar->size.y + yrel) >
+-        (motion->vscroll->max - motion->vscroll->pscroll_bar->size.h)) {
+-
+-      motion->vscroll->pscroll_bar->size.y =
+-        (motion->vscroll->max - motion->vscroll->pscroll_bar->size.h);
+-
+-    } else if ((motion->vscroll->pscroll_bar->size.y + yrel) < motion->vscroll->min) {
+-      motion->vscroll->pscroll_bar->size.y = motion->vscroll->min;
+-    } else {
+-      motion->vscroll->pscroll_bar->size.y += yrel;
+-    }
++    widget_undraw(thumb);
++    widget_mark_dirty(thumb);
++    thumb->size.y = target_y;
+ 
+     count = round((motion->vscroll->pscroll_bar->size.y - motion->old_y) / scroll_step);
+ 
+@@ -1128,6 +1097,7 @@
+                                                 struct widget *end_widget_list)
+ {
+   struct UP_DOWN motion;
++  int press_x, press_y;
+ 
+   motion.step = get_step(vscroll);
+   motion.begin = begin_active_widget_list;
+@@ -1135,8 +1105,8 @@
+   motion.end_widget_list = end_widget_list;
+   motion.vscroll = vscroll;
+   motion.old_y = vscroll->pscroll_bar->size.y;
+-  get_pointer_event_position(&motion.prev_x, &motion.prev_y);
+-  motion.offset = motion.prev_y - vscroll->pscroll_bar->dst->dest_rect.y - vscroll->pscroll_bar->size.y;
++  get_pointer_event_position(&press_x, &press_y);
++  motion.offset = press_y - vscroll->pscroll_bar->dst->dest_rect.y - vscroll->pscroll_bar->size.y;
+ 
+   gui_event_loop((void *)&motion, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  scroll_mouse_button_up, scroll_mouse_motion_handler);

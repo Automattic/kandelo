@@ -9,10 +9,14 @@ const ENTRY_SOURCES = [
 ] as const;
 
 const REQUIRED_KERNEL_CALLBACKS = [
+  "onChildLaunchRolledBack",
   "onClone",
   "onExec",
   "onExit",
   "onFork",
+  "onGroupedClone",
+  "onGroupedExec",
+  "onGroupedFork",
   "onHostDiagnostic",
   "onKernelFatal",
   "onProcessMemoryTarget",

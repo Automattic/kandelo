@@ -151,15 +151,21 @@ const TEST_PROGRAMS = [
   "mqueue_test.c",
   "epoll_semantics_test.c",
   "mmap_file_test.c",
+  "mremap_madvise_test.c",
   "clock_getcpuclockid_test.c",
   "syscall_cp_offset_test.c",
   "select_signal_test.c",
   "dsp_signal_test.c",
   "lseek_invalid_test.c",
   "int128_division_test.c",
+  "compiler_builtins_test.c",
   "environment_lifecycle_test.c",
   "chown_sentinel_test.c",
+  "random_read_test.c",
   "fstatat_empty_path_test.c",
+  "at_empty_path_test.c",
+  "fchmodat_gnulib_probe_test.c",
+  "posix_edge_errnos_test.c",
   "pthread_channel_reuse_test.c",
   "wait_lifecycle_test.c",
   "orphan_reparent_test.c",
@@ -175,6 +181,7 @@ const TEST_PROGRAMS = [
   "unix_listener_exec_test.c",
   "putenv_test.c",
   "getaddrinfo_test.c",
+  "getaddrinfo_lookup.c",
   "process_native_layout_test.c",
   "timerfd_signalfd_scratch_test.c",
   "timerfd_wake_latency_test.c",
@@ -212,12 +219,14 @@ const TEST_PROGRAMS = [
   "thread-exit-group.c",
   "fifo_lifecycle_test.c",
   "kernel_allocator_churn_test.c",
+  "psync_semantics_test.c",
 ];
 
 /** Memory64 counterparts needed to prove pointer-width-neutral syscall input. */
 const WASM64_TEST_PROGRAMS = [...new Set([
   "lseek_invalid_test.c",
   "int128_division_test.c",
+  "compiler_builtins_test.c",
   ...readBrowserMemory64FixtureSources().map(source => basename(source)),
 ])];
 
@@ -244,6 +253,8 @@ const FORK_INSTRUMENTED_PROGRAMS = new Set([
   "unix_dgram_cross_process_test.c",
   // Forks a client so the daemon half is a different process.
   "syslog_client_test.c",
+  // Runs every case in a forked child, and most cases fork a peer.
+  "psync_semantics_test.c",
 ]);
 
 /** WAT fixtures used by host runtime tests. */

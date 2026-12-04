@@ -44,7 +44,7 @@ tests pass with zero skips on Node, Chromium, Firefox, and WebKit for both
 wasm32/wasm64 and both libevent epoll modes: 192 upstream case executions.
 The recorded main ABI-50 comparison fails 10 of 12 cases in every
 configuration. The complete upstream suite was not run. See
-[the libevent port](libevent.md) for scope, reproduction, and provenance.
+[the libevent port](../packages/registry/libevent/README.md) for scope, reproduction, and provenance.
 
 ## 2026-06-16 PHP PHPT Node Source-PR Full Run
 
@@ -387,7 +387,7 @@ PHP binary built by `packages/registry/php/build-php.sh` (PHP 8.3.15). The
 node host mounts the source tree at `/php-src`, mounts the PHP binary
 directory at `/kandelo-bin`, and runs tests from `/php-src` to match upstream
 `run-tests.php` working-directory semantics. The browser host uses the
-`php-test` Vite page and `apps/browser-demos/public/php-test.vfs.zst`. The
+`php-test` Vite page and `apps/browser-demos/public/php-test.kandelo-disk`. The
 harness fingerprints the inputs and rebuilds a stale image automatically;
 `--rebuild-vfs` forces a rebuild when diagnosing the builder itself.
 
@@ -457,7 +457,7 @@ scripts/run-php-upstream-tests.sh \
 ```
 
 The browser VFS builder layers PHP and the PHPT source tree onto the canonical
-`rootfs.vfs.zst`, so shell and utility coverage comes from the same packaged rootfs
+`rootfs.kandelo-disk`, so shell and utility coverage comes from the same packaged rootfs
 used by other Kandelo hosts. Set `ROOTFS_VFS` or `PHP_WASM` only when testing an
 explicit alternate artifact. The browser page rewrites the rootfs's relative
 lazy executable URLs to Vite-managed assets before the legacy shared-filesystem
@@ -698,7 +698,7 @@ completion:
   and `packages/registry/sqlite/build-testfixture.sh` both used
   `-DSQLITE_OMIT_WAL`.
 - The no-WAL flag has been removed from both builds. `sqlite3.wasm`,
-  `testfixture.wasm`, and `apps/browser-demos/public/sqlite-test.vfs.zst`
+  `testfixture.wasm`, and `apps/browser-demos/public/sqlite-test.kandelo-disk`
   were rebuilt with WAL enabled.
 - Targeted validation through the official runner:
   `test-runs/sqlite-official-node-full/20260601-213948/` ran

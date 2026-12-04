@@ -1,7 +1,7 @@
 //! The SDK's compile and link flags, and its reading of a caller's arguments.
 
 use crate::Result;
-use crate::arch::{WasmArch, target_triple, tool_prefix};
+use crate::arch::{Language, WasmArch, target_triple, tool_prefix};
 use std::collections::HashSet;
 
 pub fn compile_flags(arch: WasmArch) -> Vec<String> {
@@ -27,10 +27,97 @@ pub fn compile_flags(arch: WasmArch) -> Vec<String> {
             "-mllvm",
             "-wasm-use-legacy-eh=false",
             "-fno-trapping-math",
+            // An upstream -Werror build still gets a diagnostic for this cast.
+            "-Wcast-function-type-strict",
+            "-Wno-error=cast-function-type-strict",
         ]
         .map(String::from),
     );
     flags
+}
+
+/// The flags a compile of C++ adds to `compile_flags`.
+///
+/// C++ exceptions are on by default, as with every Unix C++ compiler, and
+/// Kandelo implements them with Wasm exception handling. Clang already
+/// enables C++ exceptions for C++ and selects the Wasm exception model
+/// (through the SjLj flag in `compile_flags`), but only -fwasm-exceptions
+/// makes the backend keep catch handlers and unwinding cleanups: without it
+/// every landing pad is deleted and a throw ends the program. The SDK owns
+/// this target fact, so CMake, Meson, autotools and plain makefiles need no
+/// flag of their own. `-fno-exceptions` still turns exceptions off, and a
+/// translation unit without exceptions compiles to the same code either way.
+pub fn cxx_compile_flags() -> Vec<String> {
+    vec!["-fwasm-exceptions".to_string()]
+}
+
+/// Flags whose value is the next argument and never an input file, beyond
+/// `FLAGS_WITH_VALUE` (which `parse_args` keeps as caller arguments).
+const OPAQUE_FLAGS_WITH_VALUE: &[&str] = &[
+    "-o",
+    "-Xclang",
+    "-mllvm",
+    "-Xlinker",
+    "-Xassembler",
+    "-Xpreprocessor",
+    "-z",
+];
+
+/// Inputs clang compiles as C++ by their suffix (clang's `types.def`).
+const CXX_INPUT_EXTS: &[&str] = &[
+    ".cc", ".cp", ".cxx", ".cpp", ".CPP", ".c++", ".C", ".CC", ".CXX", ".ii", ".mm", ".M", ".mii",
+    ".cppm", ".ccm", ".cxxm", ".c++m", ".hh", ".hpp", ".hxx", ".h++", ".H", ".ixx",
+];
+
+/// C-family inputs the C++ driver also compiles as C++, as clang++ does.
+const C_INPUT_EXTS: &[&str] = &[".c", ".i", ".h", ".m"];
+
+/// Does this invocation compile any input as C++?
+///
+/// Decided per input, as clang decides it: by the `-x` language in force
+/// for that input, otherwise by its suffix, with the C++ driver taking C
+/// sources as C++ too. A compile of C alone does not get the C++ flags, so
+/// C compiles exactly as before. An invocation whose inputs are hidden in a
+/// response file is C++ when the C++ driver runs it.
+pub fn compiles_cxx(language: Language, args: &[String]) -> bool {
+    let cxx_driver = language == Language::Cxx;
+    let mut forced: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-x" {
+            forced = args.get(i + 1).map(String::as_str);
+            i += 2;
+            continue;
+        }
+        if FLAGS_WITH_VALUE.contains(&arg) || OPAQUE_FLAGS_WITH_VALUE.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        let input = if let Some(language) = arg.strip_prefix("-x") {
+            forced = Some(language);
+            None
+        } else if arg == "-" || !arg.starts_with('-') {
+            Some(arg)
+        } else {
+            None
+        };
+        if let Some(input) = input {
+            let is_cxx = match forced {
+                Some(language) if language != "none" => language.contains("c++"),
+                _ if input.starts_with('@') => cxx_driver,
+                _ => {
+                    let ext = extension(input);
+                    CXX_INPUT_EXTS.contains(&ext) || (cxx_driver && C_INPUT_EXTS.contains(&ext))
+                }
+            };
+            if is_cxx {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// How a compile loads the KandeloCallTypes compiler plugin.
@@ -173,10 +260,12 @@ pub fn tokenize_gnu_response_file(source: &str) -> Vec<String> {
     let len = chars.len();
     let mut tokens = Vec::new();
     let mut token = String::new();
+    // Quotes can start an empty argument; payload length alone loses it.
+    let mut token_started = false;
 
     let mut i = 0;
     while i < len {
-        if token.is_empty() {
+        if !token_started {
             while i < len && is_gnu_response_whitespace(chars[i]) {
                 i += 1;
             }
@@ -186,6 +275,9 @@ pub fn tokenize_gnu_response_file(source: &str) -> Vec<String> {
         }
 
         let c = chars[i];
+        if !is_gnu_response_whitespace(c) {
+            token_started = true;
+        }
         if c == '\\' && i + 1 < len {
             i += 1;
             token.push(chars[i]);
@@ -211,8 +303,9 @@ pub fn tokenize_gnu_response_file(source: &str) -> Vec<String> {
         }
 
         if is_gnu_response_whitespace(c) {
-            if !token.is_empty() {
+            if token_started {
                 tokens.push(std::mem::take(&mut token));
+                token_started = false;
             }
             i += 1;
             continue;
@@ -222,7 +315,7 @@ pub fn tokenize_gnu_response_file(source: &str) -> Vec<String> {
         i += 1;
     }
 
-    if !token.is_empty() {
+    if token_started {
         tokens.push(token);
     }
     tokens
@@ -469,6 +562,33 @@ pub fn link_flags(
 }
 
 /// Link flags for building shared Wasm libraries (.so side modules).
+/// The visibility a compile gets unless the caller chooses one.
+///
+/// Unix visibility for code that can only end up in an executable. Clang
+/// gives WebAssembly symbols hidden visibility unless told otherwise, so
+/// -rdynamic and -Wl,--export-dynamic, which export default-visibility
+/// symbols, exported nothing a plugin could call. An executable's code is
+/// the same either way: only its export set under --export-dynamic
+/// changes. A caller's own -fvisibility, later on the command line, wins.
+///
+/// Position-independent compiles (-fPIC, -fpic, -shared) keep Clang's
+/// hidden default, because such code may become a side module: wasm-ld
+/// imports a side module's own weak default-visibility definitions (inline
+/// functions, template instances, implicit virtual destructors) so another
+/// module's copy can win, and the loader resolves imports only against the
+/// program and other modules. Hidden, the module binds them to its own
+/// copies, as it always has. PIC code linked into an executable is
+/// therefore not exported unless it declares default visibility.
+pub fn default_visibility_flags(parsed: &ParsedArgs) -> Vec<String> {
+    let position_independent =
+        parsed.pic || parsed.shared || parsed.forwarded_args.iter().any(|arg| arg == "-fpic");
+    if position_independent {
+        Vec::new()
+    } else {
+        vec!["-fvisibility=default".to_string()]
+    }
+}
+
 pub fn shared_link_flags() -> Vec<String> {
     [
         // Side modules keep --allow-undefined: their undefined symbols are
@@ -478,6 +598,7 @@ pub fn shared_link_flags() -> Vec<String> {
         "-Wl,--experimental-pic",
         "-Wl,--shared",
         "-Wl,--shared-memory",
+        "-Wl,--kandelo-side-dynsym",
         "-Wl,--export-all",
         "-Wl,--allow-undefined",
     ]
@@ -502,7 +623,6 @@ const IGNORED_EXACT: &[&str] = &[
     // regardless of command-line order. Meson emits them.
     "-Wl,--start-group",
     "-Wl,--end-group",
-    "-rdynamic",
     "-Wl,-Bsymbolic",
     "-Wl,-z,noexecstack",
     "-Wl,-z,text",
@@ -558,6 +678,14 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             i += 1;
             continue;
         }
+        // -rdynamic: export the executable's symbols to the modules it
+        // loads. wasm-ld spells that --export-dynamic; it exports
+        // default-visibility symbols, which compile_flags makes the default.
+        if arg == "-rdynamic" {
+            filtered.push("-Wl,--export-dynamic".into());
+            i += 1;
+            continue;
+        }
         if WARN_FLAGS.contains(&arg.as_str()) {
             warnings.push(format!(
                 "{prefix}-cc: warning: {arg} is not supported for Wasm targets (ignored)"
@@ -581,6 +709,8 @@ pub struct ParsedArgs {
     pub pic: bool,
     pub link_dl: bool,
     pub thread_slots: Option<i64>,
+    /// `--kandelo-fiction` selections, unvalidated (`crate::fictions`).
+    pub fictions: Vec<String>,
     pub output_file: Option<String>,
     pub source_files: Vec<String>,
     pub object_files: Vec<String>,
@@ -656,6 +786,17 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
                 Some(value),
                 "--wasm-posix-thread-slots",
             )?);
+        } else if arg == crate::fictions::FLAG {
+            i += 1;
+            match args.get(i) {
+                Some(value) => result.fictions.push(value.clone()),
+                None => return Err(format!("{arg} requires a fiction selection")),
+            }
+        } else if let Some(value) = arg
+            .strip_prefix(crate::fictions::FLAG)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            result.fictions.push(value.to_string());
         } else if arg == "-E" {
             result.preprocess_only = true;
         } else if arg == "-S" {
@@ -707,7 +848,9 @@ pub fn needs_linking(parsed: &ParsedArgs) -> bool {
     {
         return true;
     }
-    !parsed.source_files.is_empty() || !parsed.object_files.is_empty()
+    !parsed.source_files.is_empty()
+        || !parsed.object_files.is_empty()
+        || !parsed.archive_files.is_empty()
 }
 
 pub const THREAD_SLOT_USE_HOST_DEFAULT: i64 = -1;
@@ -919,6 +1062,16 @@ mod tests {
             strings(&["unterminated"])
         );
         assert_eq!(tokenize_gnu_response_file("x\\"), strings(&["x\\"]));
+    }
+
+    #[test]
+    fn tokenizer_preserves_empty_quoted_arguments() {
+        assert_eq!(
+            tokenize_gnu_response_file(r#"-I "" source.c '' 'a'"" ""b '' ''"#),
+            strings(&["-I", "", "source.c", "", "a", "b", "", ""])
+        );
+        assert_eq!(tokenize_gnu_response_file(r#""""#), strings(&[""]));
+        assert_eq!(tokenize_gnu_response_file("  \n\t"), Vec::<String>::new());
     }
 
     #[test]

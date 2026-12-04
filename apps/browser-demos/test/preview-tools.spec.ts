@@ -1,4 +1,5 @@
 import { expect, type Page } from "../playwright-test";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "./support/persistent-page";
 import { machineUrl } from "./support/kandelo-machine";
@@ -6,11 +7,20 @@ import { runTerminalCommand } from "./support/terminal-command";
 import { clickDockTool, setInternalsOpen } from "./support/dock";
 import { confirmKeepComputer, currentComputerMetadata, configureNewComputer, keepComputerDialog } from "./support/computer-library";
 
+// The guest wasm-opt must report the Binaryen version the package declares.
+const binaryenVersion = readFileSync(
+  new URL("../../../packages/registry/binaryen/package.toml", import.meta.url), "utf8",
+).match(/^version = "([^"]+)"/m)![1];
+
+async function waitForShell(page: Page): Promise<void> {
+  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
+}
+
 async function shell(page: Page): Promise<void> {
   await page.goto(await machineUrl(page, "shell"));
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
-  await expect(page.locator(".xterm-rows").first()).toBeVisible();
-  await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
+  await waitForShell(page);
 }
 
 async function server(page: Page): Promise<void> {
@@ -72,11 +82,11 @@ test("the normal shell lazily installs the guest preparer and SDK optimizer and 
   await shell(page);
   const command = "set -e; wasm-fork-instrument --help > /home/projects/preparer-help.txt; head -n 1 /home/projects/preparer-help.txt; wasm-opt --version";
   const first = await runTerminalCommand(page, command, "Instrument a wasm module", 180_000);
-  expect(first.output).toContain("wasm-opt version 126");
+  expect(first.output).toContain(`wasm-opt version ${binaryenVersion}`);
   await page.reload();
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await waitForShell(page);
   const reopened = await runTerminalCommand(page, command, "Instrument a wasm module", 180_000);
-  expect(reopened.output).toContain("wasm-opt version 126");
+  expect(reopened.output).toContain(`wasm-opt version ${binaryenVersion}`);
 });
 
 test("boot has its own syslog and running WordPress services own their shortcuts", async ({ page }, testInfo) => {
@@ -105,8 +115,7 @@ test("boot has its own syslog and running WordPress services own their shortcuts
   await actions.getByRole("button", { name: "Close shortcuts", exact: true }).click();
   await page.getByRole("button", { name: "More", exact: true }).click();
   const more = page.getByRole("dialog", { name: "More tools and help", exact: true });
-  await expect(more.getByRole("button").first()).toHaveText("Share setup…");
-  await expect(more.getByRole("button").nth(1)).toHaveText("Services");
+  await expect(more.getByRole("button", { name: "Share setup…", exact: true })).toBeVisible();
   await more.getByRole("button", { name: "Services", exact: true }).click();
   const services = page.getByRole("dialog", { name: "Services", exact: true });
   const wordpress = services.locator('[data-service-id="wordpress-mariadb"]');
@@ -216,9 +225,9 @@ test("Kandelo Dark defaults consistently and saved theme choices survive reload"
   await expect(root).toHaveAttribute("data-k-mode", "dark");
   await expect(root).toHaveAttribute("data-k-mode-preference", "dark");
   await expect(root).toHaveAttribute("data-test-initial-theme", "kandelo/dark/dark");
-  await clickDockTool(page, "About Kandelo");
-  const about = page.getByRole("dialog", { name: "About Kandelo", exact: true });
-  await expect(about.locator("p").first()).toHaveText(/^Kandelo runs real programs in your browser\. It is based on POSIX and aims to be POSIX-compatible\./);
+  await clickDockTool(page, "Help");
+  const about = page.getByRole("dialog", { name: "Welcome to Kandelo", exact: true });
+  await expect(about.locator("p").first()).toHaveText(/^Kandelo is an experimental computer that runs in your browser\./);
   if (testInfo.project.name === "chromium") await page.screenshot({ path: resolve(import.meta.dirname, "../../../.scratch/about-real-programs-dark.png"), animations: "disabled" });
   await about.getByRole("button", { name: "Close", exact: true }).click();
   await clickDockTool(page, "Appearance");
@@ -280,24 +289,24 @@ test("More exposes secondary tools and community links with keyboard dismissal",
   await clickDockTool(page, "Appearance");
   await page.getByRole("button", { name: "Dark", exact: true }).click();
   await clickDockTool(page, "Appearance");
-  await clickDockTool(page, "About Kandelo");
-  const about = page.getByRole("dialog", { name: "About Kandelo", exact: true });
+  await clickDockTool(page, "Help");
+  const about = page.getByRole("dialog", { name: "Welcome to Kandelo", exact: true });
   await expect(about).toBeVisible();
-  await expect(about.locator("p")).toHaveCount(2);
-  await expect(about.locator("p").first()).toHaveText(/^Kandelo runs real programs in your browser\. It is based on POSIX and aims to be POSIX-compatible\./);
+  await expect(about.getByRole("heading", { name: "Get files out", exact: true })).toBeVisible();
+  await expect(about.locator("p").first()).toHaveText(/^Kandelo is an experimental computer that runs in your browser\./);
   await expect(about).not.toContainText("Linux");
   await expect(about.getByRole("link", { name: "GitHub repository", exact: true })).toHaveAttribute("href", "https://github.com/Automattic/kandelo");
   await about.getByRole("button", { name: "Close", exact: true }).click();
   await expect(moreButton).toBeFocused();
   await clickDockTool(page, "Share setup…");
-  await expect(page.getByText("Shares the starting image, not this computer’s saved files. Use an image export to transfer your changes.")).toBeVisible();
+  await expect(page.getByText("Shares the starting image, not this computer’s saved files. Use More → Export files… to download your files.")).toBeVisible();
 });
 
 test("popin dialogs use icon close controls and dismiss only on outside clicks", async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   await shell(page);
-  await clickDockTool(page, "About Kandelo");
-  const about = page.getByRole("dialog", { name: "About Kandelo", exact: true });
+  await clickDockTool(page, "Help");
+  const about = page.getByRole("dialog", { name: "Welcome to Kandelo", exact: true });
   await expect(about.getByRole("button", { name: "Close", exact: true })).toHaveText("×");
   await about.click({ position: { x: 4, y: 4 } });
   await expect(about).toBeVisible();

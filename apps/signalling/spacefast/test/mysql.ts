@@ -9,7 +9,12 @@ const execute = promisify(execFile);
 export async function mysql() {
   const tools = process.env.KANDELO_SIGNALLING_TEST_TOOLS;
   if (!tools) throw new Error("Build test/tools.nix and set KANDELO_SIGNALLING_TEST_TOOLS; these tests require real MySQL/MariaDB.");
-  const root = await mkdtemp(join(tmpdir(), "ksql-")); const socket = join(root, "db.sock");
+  const root = await mkdtemp(join(tmpdir(), "ksql-"));
+  // Unix socket paths are limited to about 104 bytes. Playwright runs point
+  // TMPDIR deep inside the worktree, so the socket then gets its own short
+  // directory, removed with the server.
+  const socketRoot = join(root, "db.sock").length > 100 ? await mkdtemp("/tmp/ksql-") : root;
+  const socket = join(socketRoot, "db.sock");
   const binary = (name: string) => join(tools, "bin", name);
   await execute(binary("mariadb-install-db"), ["--no-defaults", `--datadir=${root}`, "--auth-root-authentication-method=normal"], { maxBuffer: 4 * 1024 * 1024 });
   const child = spawn(binary("mariadbd"), ["--no-defaults", `--datadir=${root}`, `--socket=${socket}`, "--skip-networking", "--innodb-buffer-pool-size=32M", "--max-allowed-packet=32M", `--log-error=${join(root, "error.log")}`], { stdio: "ignore" });
@@ -27,7 +32,9 @@ export async function mysql() {
   }
   if (!ready) throw new Error("MySQL did not become ready");
   await command("CREATE DATABASE signalling CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;");
-  const sqlValue = (v: string | number) => typeof v === "number" ? String(v) : `CONVERT(0x${Buffer.from(v).toString("hex")} USING utf8mb4)`;
+  // `0x` alone is not a literal, so an empty string needs its own form.
+  const sqlValue = (v: string | number) => typeof v === "number" ? String(v)
+    : v === "" ? "_utf8mb4''" : `CONVERT(0x${Buffer.from(v).toString("hex")} USING utf8mb4)`;
   async function query(sql: string, values: (string | number)[] = []): Promise<QueryResult> {
     let i = 0; const bound = sql.replace(/\?/g, () => sqlValue(values[i++]));
     if (i !== values.length) throw new Error("Wrong SQL parameter count");
@@ -39,5 +46,6 @@ export async function mysql() {
     return { success: true, meta: { changes: Math.max(0, changes) }, results: data.map(line => Object.fromEntries(line.split("\t").map((value, index) => [headers[index], value === "NULL" ? null : value]))) };
   }
   const db: Database = { prepare(sql) { return { all: () => query(sql), bind: (...values) => ({ all: () => query(sql, values) }) }; } };
-  return { db, query, tools, async close() { child.kill("SIGTERM"); await once(child, "exit"); await rm(root, { recursive: true, force: true }); } };
+  // The socket lets PHP mysqli clients use the same disposable server.
+  return { db, query, tools, socket, async close() { child.kill("SIGTERM"); await once(child, "exit"); await rm(root, { recursive: true, force: true }); if (socketRoot !== root) await rm(socketRoot, { recursive: true, force: true }); } };
 }

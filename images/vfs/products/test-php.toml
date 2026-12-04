@@ -1,7 +1,7 @@
 schema = 1
 id = "test-php"
 architecture = "wasm32"
-output = "php-test.vfs.zst"
+output = "php-test.kandelo-disk"
 builder = "images/vfs/scripts/build-php-test-vfs-image.sh"
 
 [[composition.product]]

@@ -13,10 +13,10 @@ test("computer URLs identify one local computer without retaining template or sc
 });
 
 test("template links never reopen or reveal the current local computer", () => {
-  const url = new URL(galleryItemUrl({ id: "wordpress-mariadb", vfsImageUrl: "https://example.com/lamp.vfs.zst" }, `https://example.com/?computer=${id}#k1=old`));
+  const url = new URL(galleryItemUrl({ id: "wordpress-mariadb", vfsImageUrl: "https://example.com/lamp.kandelo-disk" }, `https://example.com/?computer=${id}#k1=old`));
   assert.equal(url.searchParams.has("computer"), false);
   assert.equal(url.searchParams.get("profile"), "wordpress-mariadb");
-  assert.equal(url.searchParams.get("vfs"), "https://example.com/lamp.vfs.zst");
+  assert.equal(url.searchParams.get("vfs"), "https://example.com/lamp.kandelo-disk");
   assert.equal(url.hash, "");
 });
 

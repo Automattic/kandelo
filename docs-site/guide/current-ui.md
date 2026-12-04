@@ -10,7 +10,7 @@ The public Kandelo UI is available at:
 https://automattic.github.io/kandelo/
 ```
 
-It boots computers from filesystem images in the browser. Open **Library**
+It starts computers from disk images in the browser. Open **Library**
 to create or reopen a computer, then use **Activities** to start installed
 apps without rebooting it.
 
@@ -61,7 +61,7 @@ on reboot. Browser storage is not a backup.
 
 ::: warning Experimental persistence
 Saved computers from this release will not work in the next release.
-Export important files before updating Kandelo. Transactional software
+[Export important files](./moving-files.md) before updating Kandelo. Transactional software
 upgrades are not implemented yet.
 :::
 
@@ -83,15 +83,40 @@ deferred executable or archive on first use. Composer enables its required
 PHP extensions for its own invocation; ordinary `php` keeps its usual
 configuration, and these shell commands do not install PHP-FPM.
 
-## Direct VFS Links
+## Move files into and out of Kandelo
 
-The UI can boot a direct VFS image URL without a gallery manifest:
+Open **More → Help** for a short introduction to Kandelo, getting started,
+file transfers, and keeping your work. Help is also available from the
+initial setup screen if a computer cannot start.
 
-```text
-https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.vfs.zst
+Use **More → Export files…** on a running computer to download its filesystem
+files or a selected folder as a ZIP. Choose **Added and changed files** to
+compare with its reference image, or **All files** to include unchanged files.
+See [file transfers](./moving-files.md)
+for included files, browser save behavior, and export limits.
+
+Drop files or folders onto a running computer, or use **Send files**. The
+fallback handler saves them to `~/Downloads/` inside Kandelo.
+
+To copy a file back to your device, run this in the Kandelo terminal:
+
+```sh
+kandelo-publish ./report.pdf
 ```
 
-Accepted image URL schemes are `http` and `https`. The image should be a `.vfs` or `.vfs.zst` file produced by Kandelo's VFS tooling.
+Click **Save** on the output card that appears. See
+[Move files into and out of Kandelo](./moving-files.md) for directories,
+streaming exports, command options, and agent instructions.
+
+## Direct Disk Image Links {#direct-vfs-links}
+
+A direct disk image URL can start a computer from a hosted file.
+
+```text
+https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.kandelo-disk
+```
+
+Accepted image URL schemes are `http` and `https`. Kandelo opens `.kandelo-disk` files and legacy `.vfs` or `.vfs.zst` files.
 
 The host serving the image must allow the browser to fetch it from a cross-origin-isolated page. Use CORS or compatible cross-origin resource policy headers.
 
@@ -112,7 +137,7 @@ the fragment; it does not carry that script into the selected computer.
 
 The demo app exposes only repository-defined gallery entries. It does not
 request third-party software manifests. To launch an externally published
-image, use a [direct VFS link](#direct-vfs-links).
+image, use a [direct disk image link](#direct-vfs-links).
 
 ## Network Behavior
 
@@ -136,7 +161,7 @@ Doom, Quake and Freeciv offer game activities in the network panel. Doom's
 waiting room shows joined players; the host can press Space to start early
 or Esc to quit. Quake's own multiplayer menus can also discover session
 peers. Freeciv's launcher uses a direct TCP connection to the session host
-rather than depending on discovery. See [Freeciv multiplayer](https://github.com/Automattic/kandelo/blob/main/docs/freeciv.md#multiplayer).
+rather than depending on discovery. See [Freeciv multiplayer](https://github.com/Automattic/kandelo/blob/main/packages/registry/freeciv/README.md#multiplayer).
 These are LAN links, not arbitrary internet UDP access. The default connection setup
 uses STUN without a TURN relay, so some network layouts cannot connect.
 Current guest-session validation covers Chromium; Firefox/WebKit guest

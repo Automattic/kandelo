@@ -98,7 +98,7 @@ pub trait HostIO {
     ///
     /// Returns the number of bytes read (0 at EOF). Defaults to unsupported so
     /// mock hosts and hosts predating the overlay compile unchanged.
-    fn fetch_deferred(&mut self, _uri: &[u8], _buf: &mut [u8], _offset: u64) -> Result<usize, Errno> {
+    fn fetch_deferred(&mut self, _uri: &[u8], _buf: &mut [u8], _offset: u64, _size: u64) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
     /// Forget a deferred resource rejected by the kernel's integrity checks.
@@ -110,6 +110,59 @@ pub trait HostIO {
     /// sources, so a read is an I/O error rather than empty bytes.
     fn exchange_source_read(&mut self, _source: u64, _offset: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno::EIO)
+    }
+    /// Foreign WebAssembly memory is a host resource, while its identity,
+    /// extent choices, mappings and lifetime are kernel decisions. These
+    /// primitives carry no guest addresses, object ids or allocation policy.
+    fn group_memory_create(&mut self, _resource: u64, _initial: u32, _maximum: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_drop(&mut self, _resource: u64) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_pages(&self, _resource: u64) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_grow(&mut self, _resource: u64, _additional: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_read(&self, _resource: u64, _address: u32, _output: &mut [u8]) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_write(&mut self, _resource: u64, _address: u32, _input: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_fill(&mut self, _resource: u64, _address: u32, _length: u32, _byte: u8) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_copy(&mut self, _resource: u64, _destination: u32, _source: u32, _length: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_load(&self, _resource: u64, _address: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    /// Read-only sparse scan. High 32 bits encode the one-based relative word
+    /// index, low 32 bits its nonzero value; zero means the range was all zero.
+    /// The scalar implementation is the portable reference for native hosts.
+    fn group_memory_next_nonzero(&self, resource: u64, address: u32, words: u32) -> Result<u64, Errno> {
+        if address < 65536 || address % 4 != 0 || words > 65536
+            || u64::from(address) + u64::from(words) * 4 > u64::from(self.group_memory_pages(resource)?) * 65536 {
+            return Err(Errno::EINVAL);
+        }
+        for index in 0..words {
+            let value = self.group_memory_atomic_load(resource, address + index * 4)?;
+            if value != 0 { return Ok((u64::from(index + 1) << 32) | u64::from(value)); }
+        }
+        Ok(0)
+    }
+    fn group_memory_atomic_store(&mut self, _resource: u64, _address: u32, _value: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_compare_exchange(&mut self, _resource: u64, _address: u32, _expected: u32, _value: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_notify(&mut self, _resource: u64, _address: u32, _count: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
     }
     /// Read up to `buf.len()` bytes at `offset` from the raw bytes of the VFS
     /// image this kernel booted from. This is the seam that lets the kernel
@@ -471,6 +524,15 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
+    /// Bind native BO transport to the actual kernel-owned shared object.
+    /// The Wasm adapter lends its physical page descriptor synchronously;
+    /// the host never looks up logical object identity in a second registry.
+    #[allow(unused_variables)]
+    fn gbm_bo_bind_group(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize,
+        bo_offset: u64, object: &crate::memory::GroupSharedMapping) -> i32 {
+        -(Errno::ENOSYS as i32)
+    }
+
     /// Unbind a prior `gbm_bo_bind` — called from munmap /
     /// process-exit before the wasm pages are returned to the
     /// anonymous pool.
@@ -682,6 +744,23 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
+    /// Snapshot the current process into an owned, fully initialized buffer.
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut bytes = crate::IoBuffer::try_filled(len, 0)?;
+        if self.proc_read_bytes(pid as i32, addr, &mut bytes) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(bytes)
+    }
+
+    /// Check the current dispatching process's whole range for the requested
+    /// guest access without copying bytes or allocating payload storage. Does
+    /// not grant future access: transfers and resumed input must revalidate.
+    #[allow(unused_variables)]
+    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+        -(Errno::ENOSYS as i32)
+    }
+
     #[allow(unused_variables)]
     fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
         wasm_posix_shared::dri::WpkDrmModeModeinfo::default()
@@ -874,9 +953,21 @@ impl Deref for ThreadIdentity {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroupedThreadEntry {
+    pub function: u32,
+    pub argument: u32,
+    pub slot_start: u32,
+    pub slot_length: u32,
+}
+
 /// Mutable non-identity state for a retained thread.
 #[derive(Debug, Clone)]
 pub struct ThreadState {
+    /// The allocating caller and grouped replay recipe belong to this task.
+    pub(crate) creator_tid: u32,
+    pub(crate) grouped_entry: Option<GroupedThreadEntry>,
+    pub(crate) psync_head: Option<crate::psync::HeldHead>,
     pub ctid_ptr: usize, // CLONE_CHILD_CLEARTID address (futex wake on exit)
     pub stack_ptr: usize,
     pub tls_ptr: usize,
@@ -915,6 +1006,9 @@ impl ThreadInfo {
             identity: ThreadIdentity {
                 tid,
                 state: ThreadState {
+                    creator_tid: 0,
+                    grouped_entry: None,
+                    psync_head: None,
                     ctid_ptr,
                     stack_ptr,
                     tls_ptr,
@@ -976,6 +1070,10 @@ pub struct EventFdState {
 /// description rather than the number a later `open` may reuse.
 #[derive(Debug, Clone)]
 pub struct EpollInterest {
+    pub registration: u64,
+    pub ready_prev: Option<usize>,
+    pub ready_next: Option<usize>,
+    pub queued: bool,
     /// Descriptor number used at registration. Part of the key, not the
     /// identity: `EPOLL_CTL_ADD` of a `dup` at a different number is a
     /// second interest in the same description, exactly as on Linux.
@@ -1004,6 +1102,11 @@ pub struct EpollInterest {
 pub struct EpollInstance {
     pub interests: Vec<EpollInterest>,
     pub cursor: usize,
+    pub ready_head: Option<usize>,
+    pub ready_tail: Option<usize>,
+    pub ready_count: usize,
+    pub notification_epoch: u64,
+    pub sampled: Vec<usize>,
     pub waiters: u32,
 }
 
@@ -1012,6 +1115,11 @@ impl EpollInstance {
         EpollInstance {
             interests: Vec::new(),
             cursor: 0,
+            ready_head: None,
+            ready_tail: None,
+            ready_count: 0,
+            notification_epoch: 0,
+            sampled: Vec::new(),
             waiters: 0,
         }
     }
@@ -1186,10 +1294,18 @@ pub struct Process {
     /// it (`kernel_set_main_channel_addr`), at every registration of an
     /// address space, including the one after an exec.
     pub main_channel_addr: u64,
+    /// A forked pthread becomes a process leader but still replays its thread
+    /// entry on subsequent forks. Exec clears this old-image recipe.
+    pub(crate) grouped_main_entry: Option<GroupedThreadEntry>,
     /// Successful image replacements advance this generation exactly once.
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
     pub exec_generation: u64,
+    /// Admission of kandelo.psync.v1 for this exact executable image.
+    pub psync_admitted: bool,
+    pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
+    pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
+    pub entropy_reads: crate::entropy_read::EntropyReadLedger,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
     pub prepared_exec_targets: PreparedExecLedger,
     /// The open file description of the executable this image is running,
@@ -1321,6 +1437,12 @@ pub struct Process {
     /// Driver-owned exact resources belong to this image, not inherited fd
     /// numbers. Exec/exit explicitly consume these real OFD/BO references.
     pub(crate) owned_resources: crate::owned_resource::State,
+    /// One kernel-owned grouped mapping preparation for this image. Its token
+    /// never authorizes a replacement image or another task's completion.
+    pub(crate) pending_group_memory_change: Option<crate::IoBox<Option<crate::group_memory_change::Pending>>>,
+    /// Future grouped exec image custody. Keep this outside the outgoing MM
+    /// so failed/committed exec cannot erase its exact rollback obligation.
+    pub(crate) pending_grouped_exec: Option<crate::IoBox<Option<crate::grouped_exec::Pending>>>,
     /// Renderer leases created by this image, including descriptions now held
     /// only by another process. Weak references do not keep resources alive.
     pub(crate) gl_resource_owners: Vec<crate::ofd::WeakGlResources>,
@@ -1657,7 +1779,12 @@ impl Process {
             secure_exec: false,
             pointer_width: 4,
             main_channel_addr: 0,
+            grouped_main_entry: None,
             exec_generation: 0,
+            psync_admitted: false,
+            psync_main_head: None,
+            grouped_artifact: None,
+            entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
             exe: None,
             spawn_publication_pending: false,
@@ -1710,6 +1837,8 @@ impl Process {
             fb_binding: None,
             dri_bindings: crate::IoBuffer::new(),
             owned_resources: crate::owned_resource::State::default(),
+            pending_group_memory_change: None,
+            pending_grouped_exec: None,
             gl_resource_owners: Vec::new(),
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
@@ -1900,6 +2029,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
@@ -1921,6 +2051,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(
@@ -2026,14 +2157,16 @@ impl Process {
     }
 
     /// Consume a `ProcessTable`-allocated identity and attach its thread record.
-    pub fn add_allocated_thread(
+    pub(crate) fn add_allocated_thread(
         &mut self,
         task_id: crate::process_table::AllocatedTaskId,
         ctid_ptr: usize,
         stack_ptr: usize,
         tls_ptr: usize,
+        psync_head: Option<crate::psync::HeldHead>,
     ) -> &mut ThreadState {
-        let info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let mut info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        info.state_mut().psync_head = psync_head;
         self.identity.threads.push(info);
         self.identity
             .threads
@@ -2052,6 +2185,7 @@ impl Process {
     /// Remove a thread by TID.
     pub fn remove_thread(&mut self, tid: u32) -> Option<ThreadState> {
         crate::epoll::finish_wait(self, tid);
+        self.entropy_reads.cancel_task(tid);
         if let Some(idx) = self.identity.threads.iter().position(|t| t.tid == tid) {
             crate::owned_resource::cancel_thread_polls(self,tid);
             // The thread may have been the target of a pending
@@ -2133,6 +2267,48 @@ impl Process {
     /// Find a SysV shared-memory attachment by its process address.
     pub fn shm_mapping_at(&self, addr: usize) -> Option<ShmMapping> {
         self.shm_mappings.iter().copied().find(|m| m.addr == addr)
+    }
+
+    pub fn rebase_shm_mapping(&mut self, old: usize, new: usize) {
+        assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
+        self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
+            .expect("moved SysV mirror has an attachment record").addr = new;
+    }
+
+    /// Admit the image before any task can call a process-shared operation.
+    /// Held-list heads are available before a lock or handoff can acquire.
+    pub fn admit_psync(&mut self) -> Result<(), Errno> {
+        if self.psync_main_head.is_none() {
+            self.psync_main_head = Some(crate::psync::HeldHead::try_new()?);
+        }
+        self.psync_admitted = true;
+        Ok(())
+    }
+
+    pub(crate) fn psync_head(&self, tid: u32) -> Option<&crate::psync::HeldHead> {
+        if tid == self.pid {
+            self.psync_main_head.as_ref()
+        } else {
+            self.get_thread(tid)?.psync_head.as_ref()
+        }
+    }
+
+    pub(crate) fn psync_task_heads(&self) -> impl Iterator<Item = (u32, Option<&crate::psync::HeldHead>)> {
+        core::iter::once((self.pid, self.psync_main_head.as_ref()))
+            .chain(self.threads.iter().map(|thread| (thread.tid, thread.psync_head.as_ref())))
+    }
+
+    pub(crate) fn psync_key(
+        &self,
+        ipc: &crate::ipc::IpcTable,
+        mirrors: &crate::memory::SharedMappingTable,
+        address: usize,
+    ) -> Result<crate::memory::PsyncKey, Errno> {
+        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.pid, address as u64) {
+            let generation = ipc.shm_generation(shmid).ok_or(Errno::EINVAL)?;
+            return Ok(crate::memory::PsyncKey::Sysv { shmid, generation, offset });
+        }
+        Ok(self.memory.psync_mapping_key(address))
     }
 
     /// Remove and return a SysV shared-memory attachment by its process address.
@@ -3152,6 +3328,13 @@ pub mod test_host {
     pub struct GuestMemoryHost {
         pub base: u64,
         pub memory: alloc::vec::Vec<u8>,
+        pub write_denied: bool,
+        pub write_fault: Option<core::ops::Range<u64>>,
+        pub entropy_calls: usize,
+        pub entropy_failure_at: Option<usize>,
+        pub entropy_max_window: usize,
+        pub entropy_fill_calls: bool,
+        pub entropy_seeded: Option<crate::image_build_determinism::Determinism>,
     }
 
     impl GuestMemoryHost {
@@ -3159,6 +3342,13 @@ pub mod test_host {
             Self {
                 base,
                 memory: alloc::vec![0u8; len],
+                write_denied: false,
+                write_fault: None,
+                entropy_calls: 0,
+                entropy_failure_at: None,
+                entropy_max_window: 0,
+                entropy_fill_calls: false,
+                entropy_seeded: None,
             }
         }
 
@@ -3186,6 +3376,9 @@ pub mod test_host {
     }
 
     impl HostIO for GuestMemoryHost {
+        fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+            if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
+        }
         fn proc_read_bytes(&mut self, _pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
             match self.range(addr, dst.len()) {
                 Some(range) => {
@@ -3197,6 +3390,7 @@ pub mod test_host {
         }
 
         fn proc_write_bytes(&mut self, _pid: i32, addr: u64, src: &[u8]) -> i32 {
+            if !src.is_empty() && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(src.len() as u64))) { return -(Errno::EFAULT as i32); }
             match self.range(addr, src.len()) {
                 Some(range) => {
                     self.memory[range].copy_from_slice(src);
@@ -3246,7 +3440,15 @@ pub mod test_host {
             NoopHost.host_set_posix_timer(t, s, v, i)
         }
         fn host_getrandom(&mut self, b: &mut [u8]) -> Result<usize, Errno> {
-            NoopHost.host_getrandom(b)
+            self.entropy_calls += 1;
+            self.entropy_max_window = self.entropy_max_window.max(b.len());
+            if self.entropy_failure_at == Some(self.entropy_calls) { return Err(Errno::EIO); }
+            if let Some(seeded) = self.entropy_seeded.as_mut() {
+                seeded.fill_random(100, 100, b);
+                return Ok(b.len());
+            }
+            b.fill(if self.entropy_fill_calls { self.entropy_calls as u8 } else { 0 });
+            Ok(b.len())
         }
         fn host_net_connect(&mut self, h: i32, a: &[u8], p: u16) -> Result<(), Errno> {
             NoopHost.host_net_connect(h, a, p)

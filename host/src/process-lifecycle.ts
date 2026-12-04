@@ -51,13 +51,13 @@ import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
 import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
 import type { ProcessMemoryLayout, ProcessMemoryLease } from "./process-memory";
 import type { ExactProcessGenerationDetachLedger } from "./process-generation-detach";
-import { ThreadPageAllocator } from "./thread-allocator";
+import { ThreadPageAllocator, type ThreadTlsRequirements } from "./thread-allocator";
 import type {
   VforkExactCompletionReason,
   VforkLifetimeCoordinator,
 } from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
-import { PAGES_PER_THREAD, WASM_PAGE_SIZE } from "./constants";
+import { WASM_PAGE_SIZE } from "./constants";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -70,7 +70,6 @@ import {
 } from "./vfs/rootfs-lazy-archives";
 
 /** Bytes one pthread slot (TLS, stack and channel pages) occupies. */
-const THREAD_SLOT_BYTES = PAGES_PER_THREAD * WASM_PAGE_SIZE;
 
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
@@ -201,20 +200,6 @@ export function isMissingPathError(err: unknown): boolean {
     message.startsWith("ENOENT: no mount for path");
 }
 
-/**
- * Acknowledge a kernel-completed thread exit.
- *
- * The kernel has finished the exit syscall, but the process worker may not
- * have resumed from `Atomics.wait` yet. Slot reclamation is authorized by the
- * worker's `memory_quiescent` message, never by `Worker.terminate()`, so
- * there is nothing to do here beyond reporting success.
- */
-export function handleThreadExit(pid: number, channelOffset: number): boolean {
-  void pid;
-  void channelOffset;
-  return true;
-}
-
 // ── Host-parameterised lifecycle ────────────────────────────────────────────
 
 /**
@@ -311,14 +296,16 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     layout: ProcessMemoryLayout,
     ptrWidth: 4 | 8,
     pid: number,
+    tlsRequirements: ThreadTlsRequirements,
   ): ThreadPageAllocator {
     return new ThreadPageAllocator({
       firstSlotStartPage: layout.firstThreadSlotPage,
       maxPageExclusive: layout.threadArenaEndPage,
       ptrWidth,
       reservedSlots: layout.threadSlotCount,
-      reserveSlotStartPage: () =>
-        host.reserveThreadSlotStartPage(pid, THREAD_SLOT_BYTES) / WASM_PAGE_SIZE,
+      tlsRequirements,
+      reserveSlotStartPage: (byteLength) =>
+        host.reserveThreadSlotStartPage(pid, byteLength) / WASM_PAGE_SIZE,
     });
   }
 
@@ -391,10 +378,6 @@ export type ProcessLifecycle<Info extends ProcessLifecycleInfo> =
 export function configureRootfsOverlayFromImage(
   kernel: CentralizedKernelWorker,
   options: {
-    /** Read the image at a CONTAINER offset; `0` at or past the end. */
-    imageRead: (at: number, dest: Uint8Array) => number;
-    imageLength: number;
-    persistentImageBinding?: PersistentImageReadBinding;
     /** Report lazy transfer progress. The fetch is the host's, so its progress is too. */
     onLazyProgress?: DeferredProgress;
     foreignPrefixes: string[];
@@ -410,8 +393,14 @@ export function configureRootfsOverlayFromImage(
     /** Where the deployment serves package members; consulted after
      *  `lazyUrlMap`. See `lazyAssetDirectory` in `browser-kernel-protocol.ts`. */
     lazyAssetDirectory?: string;
-  },
-): () => Map<string, number> {
+  } & ({
+    /** Read the image at a CONTAINER offset; `0` at or past the end. */
+    imageRead: (at: number, dest: Uint8Array) => number;
+    imageLength: number;
+    persistentImageBinding?: PersistentImageReadBinding;
+  } | { standaloneVolume: true }),
+): (standalone?: boolean) => Map<string, number> {
+  let declaredSizes = "standaloneVolume" in options;
   let resourceLimits: Map<string, number> | undefined;
   const rejectedResources = new Set<string>();
   const metadataBudget = options.deferredByteSpool?.metadataBudget ?? kernel.rootfsTransportMetadataBudget();
@@ -434,11 +423,15 @@ export function configureRootfsOverlayFromImage(
     if (member !== null) return member;
     return lazyUrlBase ? resolveLazyUrl(lazyUrlBase, url) : url;
   };
+  kernel.setRootfsExportLazyResolver(uri => {
+    if (!uri) throw new Error("The lazy resource has no address");
+    return new URL(resolveAddress(uri), globalThis.location?.href);
+  });
   const fetchUrlBytes =
     installedLazyFetcher
-      ? async (url: string, onProgress?: DeferredByteProgress) => {
+      ? async (url: string, onProgress?: DeferredByteProgress, size?: number) => {
         const resolved = resolveAddress(url);
-        const limit = resourceLimits?.get(url);
+        const limit = declaredSizes ? size : resourceLimits?.get(url);
         if (limit === undefined) throw new Error(`No native lazy resource bound for ${url}`);
         const prepare: LazyPrepare | undefined = installedLazyPrepare === undefined
           ? undefined
@@ -475,6 +468,13 @@ export function configureRootfsOverlayFromImage(
     resourceLimits = undefined;
     rejectedResources.clear();
   };
+  const reject = (uri: string) => { rejectedResources.add(uri); discardDeferred(uri); };
+  if ("standaloneVolume" in options) {
+    kernel.configureRootfsTransport(deferredProvider, options.foreignPrefixes, options.nosuid,
+      whenFetchSettles, reject, close);
+    // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
+    return () => new Map<string, number>();
+  }
   kernel.configureRootfsOverlay(
     deferredProvider,
     options.foreignPrefixes,
@@ -482,14 +482,20 @@ export function configureRootfsOverlayFromImage(
     options.imageLength,
     options.imageRead,
     whenFetchSettles,
-    uri => { rejectedResources.add(uri); discardDeferred(uri); },
+    reject,
     close,
     options.persistentImageBinding,
   );
   // Populate only after native image validation, outside Wasm imports. These
   // are transfer bounds, never a second filesystem or content authority.
-  return () => {
+  return (standalone = false) => {
     if (disposed) throw new Error("Root filesystem deferred transport is disposed");
+    if (standalone) {
+      declaredSizes = true;
+      if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
+      resourceLimits = undefined;
+      return new Map<string, number>();
+    }
     const next = kernel.rootfsLazyResourceLimits(metadataBudget);
     if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
     resourceLimits = next;

@@ -1,4 +1,5 @@
 import { footFrame } from "./support/labwc-frame";
+import { cageShellTextColumns } from "./support/cage-shell-frame";
 import { typePhysicalText } from "./support/physical-typing";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
@@ -9,10 +10,24 @@ import { expectRunningMachineAudio } from "./support/machine-audio";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 
 async function launch(page: Page, title: string, profile: string): Promise<void> {
+  // Why: mouse-tested compositors retain pointer capture. Release it through
+  // the normal Escape path so dock clicks reach Library, keeping the guest
+  // alive for the next machine's teardown check.
+  if (await page.evaluate(() => document.pointerLockElement !== null)) {
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement === null)).toBe(true);
+  }
+  const previousId = new URL(page.url()).searchParams.get("computer");
   await configureNewComputer(page, profile);
   await page.getByLabel("Computer name", { exact: true }).fill(title);
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
-  await expect(page).toHaveURL(/computer=[0-9a-f-]{36}(?:&|$)/, { timeout: 240_000 });
+  // Observe this boot before accepting a URL or status from the old machine.
+  // Desktop profiles are normal shell computers with the same storage policy.
+  await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => {
+    const id = new URL(page.url()).searchParams.get("computer");
+    return id !== previousId && /^[0-9a-f-]{36}$/.test(id ?? "");
+  }, { timeout: 240_000 }).toBe(true);
   await expect.poll(async () => (await currentComputerMetadata(page)).profileId, { timeout: 240_000 }).toBe(profile);
   expect(new URL(page.url()).searchParams.get("memoryProfile")).toBe("constrained");
   await expect(page.locator(".kmprogress-card")).toHaveCount(0, { timeout: 240_000 });
@@ -58,8 +73,10 @@ async function leaveDetachedTmuxSession(page: Page, cycle: number): Promise<void
   // must release them through normal host teardown in this same page realm.
 }
 
-test("@slow games, Freeciv, LÖVE, cage, sway, labwc, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }) => {
-  test.setTimeout(1_200_000);
+test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }) => {
+  // Four complete cycles can exceed twenty minutes on slower runners. Each
+  // boot and activity still has its own deadline throughout the run.
+  test.setTimeout(1_500_000);
   const required = process.env.KANDELO_MEMORY_SWITCH_REQUIRED === "1";
   // This follows the same external-data boundary as the Quake demo spec.
   const archive = await fetch(QUAKE_ZIP_URL, { method: "HEAD" }).catch(() => null);
@@ -70,7 +87,9 @@ test("@slow games, Freeciv, LÖVE, cage, sway, labwc, DOS, tmux and WordPress su
   const runtimeFailures: string[] = [];
   page.on("pageerror", error => runtimeFailures.push(error.message));
   page.on("console", message => {
-    const failedRelease = /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating/;
+    // Why: containment can finish teardown while leaving shared audio unsafe.
+    // A later non-audio machine must not hide that missing retirement fence.
+    const failedRelease = /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating|terminated the kernel worker realm|kernel-worker realm termination failed/;
     if (message.type() === "error" || failedRelease.test(message.text())) {
       runtimeFailures.push(message.text());
     }
@@ -104,21 +123,31 @@ test("@slow games, Freeciv, LÖVE, cage, sway, labwc, DOS, tmux and WordPress su
       Number(text.match(/(\d+)\s*flips\s*·/i)?.[1] ?? -1));
     const initialFlips = await loveFlips();
     await expect.poll(loveFlips, { timeout: 60_000 }).toBeGreaterThan(initialFlips + 5);
-    await launch(page, "cage kiosk", "cage");
+    await launch(page, "Cage kiosk", "cage");
     const cageCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(cageCanvas).toBeVisible({ timeout: 180_000 });
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
       .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/webgl2-gl/);
-    await expect.poll(async () => (await cageCanvas.screenshot()).byteLength,
-      { timeout: 120_000 }).toBeGreaterThan(8_000);
+    // PNG size depends on the guest mode and encoder. The shell-pixel check
+    // below proves content even when a valid modest display compresses well.
+    const cageMode = (await page.locator(".kdemo-surface-controls").allTextContents())
+      .join(" ").match(/(\d+)×(\d+)/)!;
+    await expect.poll(async () => cageShellTextColumns(page, await cageCanvas.screenshot(),
+      { width: Number(cageMode[1]), height: Number(cageMode[2]) }),
+    { timeout: 120_000 }).toBeGreaterThan(24);
+    await expect(page.getByRole("complementary", { name: "Download status" }))
+      .toBeHidden({ timeout: 60_000 });
+    // Why: this step only types. Clicking captures the pointer and routes the
+    // following Library click back to Cage's canvas instead of the dock.
+    await cageCanvas.focus();
+    await expect(cageCanvas).toBeFocused();
     const beforeInput = await cageCanvas.screenshot();
-    await page.locator("body").click({ position: { x: 5, y: 5 } });
     await typePhysicalText(page, `printf 'CAGE_MEMORY_${cycle}\\n'\n`, { delay: 20 });
     await expect.poll(async () => (await cageCanvas.screenshot()).equals(beforeInput),
       { timeout: 60_000 }).toBe(false);
     // Leave the compositor and terminal alive. The next launch must retire
     // their pending flips, GL context, imported buffers and process memories.
-    await launch(page, "sway tiling desktop", "sway");
+    await launch(page, "Sway tiling desktop", "sway");
     const swayCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(swayCanvas).toBeVisible({ timeout: 180_000 });
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -147,7 +176,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, labwc, DOS, tmux and WordPress su
     }, { timeout: 180_000 }).toBe(true);
     // Leave sway, foot and the status-command/bar children alive too, so the
     // next switch must retire the whole session in the same browser realm.
-    await launch(page, "labwc stacking desktop", "labwc");
+    await launch(page, "Sway with SFWBar", "sway-sfwbar");
     await expect(page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first())
       .toBeVisible({ timeout: 180_000 });
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
@@ -164,12 +193,12 @@ test("@slow games, Freeciv, LÖVE, cage, sway, labwc, DOS, tmux and WordPress su
     );
     // Only execution in the real terminal paints the ANSI red background;
     // echoing the typed command or a blinking cursor cannot satisfy this.
-    await typePhysicalText(page, `printf '\\033[48;2;220;30;30mLABWC_MEMORY_${cycle}\\033[0m\\n'\n`, { delay: 20 });
+    await typePhysicalText(page, `printf '\\033[48;2;220;30;30mSFWBAR_MEMORY_${cycle}\\033[0m\\n'\n`, { delay: 20 });
     await expect.poll(async () => {
       const frame = await footFrame(page);
       return frame.ink > 200 && frame.red > 200;
     }, { timeout: 60_000 }).toBe(true);
-    // Retire the live stacking compositor and its real terminal as well.
+    // Retire the live compositor, GTK panel and real terminal as well.
     // Keep all cycles in this same page realm and the existing memory budget.
     await launch(page, "Bare shell", "shell");
     await leaveDetachedTmuxSession(page, cycle);

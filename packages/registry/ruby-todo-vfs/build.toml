@@ -1,5 +1,6 @@
 script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "host/src/native-artifact-identity.ts",
@@ -16,6 +17,7 @@ inputs = [
   # gains an import.
   "images/vfs/scripts",
   "images/vfs/lib/init/shell-binaries.ts",
+  "images/vfs/lib/init/dev-tools.ts",
   "images/vfs/ruby-todo-app",
   "images/rootfs/etc/services",
   "packages/registry/ruby/ruby-todo-demo.json",

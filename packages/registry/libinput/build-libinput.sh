@@ -110,10 +110,10 @@ meson install -C "$BUILD_DIR" --no-rebuild --tags devel
 # Device quirks: the data libinput reads at run time from
 # LIBINPUT_QUIRKS_DIR (/usr/share/libinput). A static library cannot carry
 # a data directory to its consumer's image, so it ships as one declared
-# file: a stored zip, sorted, with fixed timestamps and modes so its bytes
+# file: a Zstandard ZIP with fixed timestamps and modes so its bytes
 # follow the quirks alone. Image builders unpack it at LIBINPUT_QUIRKS_DIR.
 mkdir -p "$INSTALL_DIR/share"
-python3 - "$SRC_DIR/quirks" "$INSTALL_DIR/share/libinput-quirks.zip" <<'PY'
+python3.14 - "$SRC_DIR/quirks" "$INSTALL_DIR/share/libinput-quirks.zip" <<'PY'
 from pathlib import Path
 import stat
 import sys
@@ -123,11 +123,13 @@ root = Path(sys.argv[1])
 files = sorted(p for p in root.iterdir() if p.is_file() and p.name.endswith(".quirks"))
 if not files:
     sys.exit(f"no .quirks files under {root}")
-with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_STORED, strict_timestamps=True) as archive:
+with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_ZSTANDARD, strict_timestamps=True) as archive:
     for path in files:
         info = zipfile.ZipInfo(path.name, date_time=(1980, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
+        info.compress_type = zipfile.ZIP_ZSTANDARD
+        info.compress_level = 9
         archive.writestr(info, path.read_bytes())
 PY
 

@@ -4,6 +4,42 @@
 
 ## Overview
 
+**More → Help** opens a short README-style introduction to Kandelo, including
+getting started, file import/export, storage basics, and links to the user
+guide and community. The same dialog is available from initial setup and
+setup errors, without a running guest. Its copy lives in `HelpDialog.tsx`.
+
+**More → Export → Export files…** downloads the running computer's files as a ZIP,
+optionally limited to a selected folder. The browser UI uses
+`KernelHost.captureVfsReader()` for directory metadata and bounded range
+reads through the existing kernel-worker APIs. The reader is pinned to an
+attachment generation and fails if the computer is detached or replaced,
+including while a read is pending. Only copied bytes reach the UI, without
+guest `WebAssembly.Memory` objects or shared VFS buffers.
+ZIP generation writes sequentially with backpressure to a browser save
+picker, or buffers up to 256 MB for a normal download. Cancellation aborts
+the writer; read failures fail the archive. The live traversal does not freeze
+the guest or produce a bootable image. See the [user guide](../docs-site/guide/moving-files.md#download-files-as-a-zip)
+for exclusions, metadata, and ZIP limits. Node uses the same captured reader;
+the download controls are browser-only.
+
+New computers default to **Added and changed files**, which compares the live
+tree with a separately opened reference image through `KernelHost.referenceFiles`.
+The reference reader uses the normal `BrowserKernel` directory/range-read
+surface, including lazy resource resolution, without starting guest apps or
+attaching persistence. Its worker is retired before its staged source is
+removed. The comparison streams bytes rather than retaining entire files;
+unchanged directories are omitted unless needed to contain changed entries.
+**All files** does not open a reference reader. File contents, mode, uid/gid,
+entry types, and link targets are compared; timestamps are not.
+
+`StoredComputer.referenceImageIdentity` pins the initial source identity in
+`computer.json`: `vfs-sha256:` for decoded positioned sources or
+`download-sha256:` for byte-backed downloads. Restored computers retain that
+identity rather than adopting the current template. Legacy computers without
+it retain full export but disable comparison. These are optional app metadata
+and session-reader additions, with no filesystem format or guest ABI change.
+
 Kandelo uses SharedArrayBuffer, workers, `Atomics.waitAsync`, and WebAssembly
 features whose availability varies by browser engine and guest architecture.
 SharedArrayBuffer support alone does not establish support for a browser
@@ -59,6 +95,15 @@ Service Worker ──MessagePort──> Kernel Worker       │
 | Process Workers | Sub-workers of kernel worker | One per process, communicates via SharedArrayBuffer + Atomics |
 | Service Worker | `apps/browser-demos/public/service-worker.js` | Intercepts HTTP for nginx/WordPress demos |
 | Connection pump | `host/src/browser-kernel-worker-entry.ts` | Bridges HTTP requests to kernel TCP pipes |
+
+Worker bundles must keep their entry modules terminal: inline dynamic imports,
+remove unused generated entry exports, and reject a chunk that imports a
+stripped entry. Playwright WebKit 26.6 re-evaluates a module Worker entry when
+its dynamic dependency imports a helper back from that entry, replacing an
+initialized message handler with fresh state. A standalone reproduction and
+Chromium/Firefox controls are recorded in
+[WebKit terminal Worker entry workaround](../tests/runtime-workarounds/WEBKIT-WORKER-ENTRY-EXPORTS/entry.md).
+Native Safari has not been checked for this reproduction.
 
 ### Key Design Decisions
 
@@ -137,6 +182,10 @@ Service Worker ──MessagePort──> Kernel Worker       │
   materialization RPCs, and returns the image the kernel streams of its live
   `/` (`kernel_rootfs_export_container_read`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
+  `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an
+  empty OPFS file while processes stay alive. Kandelo names the download
+  `.kandelo-disk` through **More → Export → Export disk image** and WebMCP's
+  `kandelo_export_disk_image`.
 - **Transient programs** (`kernel.spawn(programBytes, argv)`): pages that fetch binaries at runtime (test runners, REPLs that load arbitrary user code, benchmark suites) transfer each program's bytes to the worker; the Rust `ProcessTable` allocates the PID and the worker returns it. Top-level creation, guest fork/spawn, and thread clone all draw from that one authoritative task-ID sequence; no browser or host-side allocator exists. There is no main-thread filesystem option: the former `memfs:` constructor option is gone, and every machine boots from an image.
 - **Exact module reflection**: each process worker binds a compiled module to
   the exact Wasm bytes that passed artifact admission. Import and export names,
@@ -339,7 +388,10 @@ pipe pair.
   gap -- POSIX declares `syslog(3)` to return `void`, so neither `logger` nor
   any other program can be told the message went nowhere. Use `logger -s` to
   see it locally regardless: that also writes it to standard error.
-- The Kandelo page creates temporary, resizable, OPFS-backed computers by default.
+- The Kandelo page creates temporary, resizable, OPFS-backed computers with
+  the KIFS v3 transaction journal by default. A new computer starts with at
+  least 1 GiB of logical capacity.
+  Existing computers reopen their saved filesystem format.
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
   The app shows this warning when you choose to save a computer: in the
@@ -356,6 +408,9 @@ pipe pair.
   reopens, renames, keeps, and deletes computers. Both retention modes use the
   same live journal and bounded caches, not manual snapshots. See
   [Computer library and retention](#computer-library-and-retention).
+  The OPFS adapter reports a quota error when Chromium returns its
+  unsigned no-space value from a positioned write.
+  [Runtime reproduction](../tests/runtime-workarounds/CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT/entry.md)
 - The explicit experimental persistence controls remain available for
   storage experiments. Their default mode is fixed-overwrite:
   `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
@@ -672,7 +727,7 @@ pipe pair.
 
 ### Terminal
 - PTY support with full line discipline
-- The wasm32 browser shell includes [tmux 3.8](tmux.md) as a lazy program.
+- The wasm32 browser shell includes [tmux 3.8](../packages/registry/tmux/README.md) as a lazy program.
   It uses the ordinary guest PTYs, process model, Unix sockets, libevent,
   and package-owned terminfo database; panes are rendered within xterm.
 - Interactive stdin via `appendStdinData` for incremental input
@@ -682,10 +737,15 @@ pipe pair.
   `PtyTerminal` for pages that drive a `BrowserKernel` directly.
 - Each visited terminal tab retains its xterm renderer and keeps parsing PTY
   output while hidden, including when the primary view shows syslog or another
-  demo surface. Revealing a tab fits and refreshes the retained screen;
-  it does not reconstruct a full-screen application from the bounded session
-  byte-history tail. Only the active tab receives focus or updates its PTY
-  dimensions. Removing a tab disposes its renderer and listeners.
+  demo surface. Revealing a tab refreshes its retained screen without
+  reconstructing a full-screen application from the bounded session byte-history
+  tail. It fits after visibility is observed and the following animation frame
+  lets xterm's suspended renderer resume. Fitting while hidden can leave its
+  scroll range sized for the old row count and conceal new output after a resize.
+  Only the active tab receives focus or updates its PTY
+  dimensions. User-selected scrollback remains selected. Removing a tab
+  disposes its renderer/listeners and cancels its visibility observer and
+  scheduled fit without touching another terminal's PTY.
 - Guest-created PTYs notify the shared Node/browser runtime when input,
   output, a terminal mode transition, or final endpoint closure changes
   readiness. Poll/select/epoll and blocked reads are rescheduled through the
@@ -700,6 +760,29 @@ pipe pair.
   leave the winsize alone, so a full-screen program they launch (`vim`,
   `nano`) fills the visible terminal. A PTY started before any terminal
   reports a size starts at 80×24 until the first sized attach.
+
+#### Terminal fonts
+
+The browser Shell loads a small Noto Sans Mono webfont before xterm measures
+the terminal grid. Additional scripts and symbols use self-hosted WOFF2
+subsets. The app builds its character coverage catalog from the fonts' actual
+glyph maps and loads it when output first goes beyond Latin-1. Terminals in the same
+page share in-flight requests and loaded faces. The fonts belong to the browser
+app and are available with any guest image.
+
+On a font miss, the Shell holds output briefly so xterm can measure the new
+face before displaying it. A slow load can hold at most 400 ms, 256 KiB, or
+512 chunks before output resumes with available fonts. A later successful load
+updates the renderer. The initial base font has a separate 1.2-second limit and
+uses the browser's monospace stack on failure. With a caller-supplied font
+family, the standalone `PtyTerminal` uses that family directly.
+
+The shipped glyphs cover the pinned `cool-ascii-faces` corpus. Glyph coverage
+does not establish cross-cell combining, bidirectional layout, or contextual
+shaping in xterm. The catalog gives Japanese CJK subsets priority for shared Han
+characters and uses the other regional subsets for additional glyphs. See
+[font notices](../apps/browser-demos/public/terminal-fonts-OFL.txt) and
+[supplemental font sources](../apps/browser-demos/assets/terminal-fonts/README.md).
 
 #### Clickable links
 
@@ -753,7 +836,7 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   follow-up work.
 
 ### Mouse input (`/dev/input/mice`)
-- Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
+- Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
 - Browser `deltaY` is positive-down; the demo inverts it before injection so the kernel queue holds canonical PS/2 (positive-up) deltas.
 - Browser `MouseEvent.button` (0=L, 1=M, 2=R) is mapped to PS/2 button bits (bit0=L, bit1=R, bit2=M). Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
@@ -766,6 +849,7 @@ pointer buttons; queued paste keys are discarded. A modifier-click reconciles
 the keyboard state before the display forwards its button press. The Modeset
 pane releases both PS/2 and evdev buttons on pointer cancellation, lost pointer
 capture, window blur, and input teardown, retaining the last absolute position.
+See [the pointer input measurements](measurements/2026-11-27-pointer-input-batch.md).
 
 ### Audio output (`/dev/dsp`)
 
@@ -808,9 +892,11 @@ speaker and microphone settings are never changed by the test policy.
   128-frame worklet render quantum adds about 2.7 ms at 48 kHz; the browser's
   `AudioContext.baseLatency` and `outputLatency` are device-specific and must
   be measured separately. Machine teardown first waits for the shared PCM ring
-  to drain. Driver close refuses new resume/suspend requests, bounds already
-  admitted transitions, and obtains worklet detach acknowledgement before
-  suspending the context. If the context is running, it then suspends it so Web
+  to drain. Driver close refuses new resume/suspend requests and allows up to
+  three seconds for a native transition already in progress. Starting an
+  idle output can take nearly two seconds even after trusted input. The
+  worklet keeps its separate detach acknowledgement deadline before the
+  driver suspends the context. If the context is running, it then suspends it so Web
   Audio hands already-rendered blocks to the output device and waits a bounded
   interval covering the reported base/output latency and final render quantum
   before disconnecting this machine's worklet. The processor clears both mirror
@@ -956,9 +1042,8 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects framebuffer-absolute coordinates via `sendPointerAbs`. |
 | modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through the host's WebGL2 bridge, swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane bridges the CRTC to an OffscreenCanvas and shows a live PAGE_FLIP counter chip. |
 | scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
-| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](freeciv.md). |
+| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
 | love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
-| wayland | wlcompositor + wlclock + wlpaint + wlterm | dinit | Full Wayland desktop — see [Wayland desktop demo](#wayland-desktop-demo) below. Not listed in the gallery (Omarchy is the desktop shown there); boot it with `?profile=wayland`, which its browser specs use. The four binaries come from the `wayland-demo` package as lazy files in the image, fetched when the desktop first starts them; the image declares one command, `/usr/bin/wldesktop`, which brings the compositor up (it takes DRM master and drives KMS) and then starts the three clients once its socket exists. The image also declares `kms-gl-scanout`, so the pump presents the CRTC through the WebGL2 scanout presenter until the compositor's own GL context claims the canvas. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
@@ -967,10 +1052,29 @@ The "Boot pattern" column reflects how the demo enters the kernel:
 - **dinit + spawn** — dinit boots the supervised services; the page spawns transient binaries (e.g. mysqltest) via `kernel.spawn()`.
 - **spawn** — the page calls `kernel.spawn(programBytes, argv)` for each binary on a booted machine, and the Rust kernel allocates the PID before the worker launches it.
 
-### Wayland desktop demo
+### Desktop demo selection
 
-The Wayland desktop machine (launched from the gallery, or directly with
-`?vfs=<shell image>&profile=wayland`) boots four programs:
+Cage and Sway shared-memory desktops support Chromium and Firefox within the opt-in preview contract. WebKit is experimental: repeated live desktop replacement can time out during Worker retirement, leaving the computer locked because storage quiescence is unconfirmed. This failure reproduced on both the scanner candidate and the preceding qualified runtime; its cause is unresolved. The [current receipt](measurements/2026-11-25-shared-memory-scanner.md) supersedes the support claim in the earlier [WebKit qualification](measurements/2026-11-25-shared-memory-webkit-qualification.md), retaining those successful runs as historical evidence. Native Safari and iOS remain untested. WebKit retains its 512 MiB group preallocation workaround; no memory saving is implied.
+
+The public desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The supported build includes labwc and the custom Wayland compositor as test fixtures for the Node host and browser suites. Omarchy and its exclusive dependencies, including Quickshell/Qt, are available for explicit builds. The `desktop-data` package supplies shared fonts, keymaps, and Foot and Sway configuration.
+
+The retained gallery profiles use `browser-main-shell`. Desktop Activities
+select the shared backend for their own process family in the same computer;
+ordinary shell programs keep ordinary execution and normal files retain the
+computer's storage policy. The shell supplies independently lazy SDK
+alternatives without replacing ordinary executable identities. Custom image
+metadata cannot grant the host capability. SFWBar links its application-menu
+implementation into its executable because grouped side modules remain
+unsupported. Installed Node is the exception: its Amaro and Undici libraries
+have translated variants and share the calling process's page table. That
+exception is not a general `dlopen` capability. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
+
+### Wayland desktop demo (retired from the default build)
+
+The desktop and GPU recovery browser tests boot a dedicated VFS image with the
+`wayland` profile and four programs from the `wayland-demo` package. The
+fixture enables `kms-gl-scanout` so the kernel can present CPU-drawn frames
+after the compositor unbinds its EGL context following a GPU reset.
 
 - **wlcompositor** — a floating-window Wayland server (`wl_shm`,
   `xdg_shell`, `wl_seat`, `wl_output`) built on the wasm32 libwayland
@@ -984,6 +1088,14 @@ The Wayland desktop machine (launched from the gallery, or directly with
   hands/ticks drawn with wpkdraw's anti-aliased primitives).
 - **wlpaint** — a pointer-driven painting canvas.
 - **wlterm** — a libkwl VT100 terminal running a forkpty'd `sh` (bash, as in every Kandelo image).
+
+wlterm's key translator keeps XKB function/modifier keysyms separate from
+text. Shift, Control, Alt and lock-key presses write no PTY bytes; supported
+navigation/control keys retain their explicit terminal sequences. This keeps
+physical Shift transitions from inserting invisible characters into shell
+commands. The VT100 core's native regression covers that distinction, and
+the Cage browser check requires a command containing uppercase letters and
+shifted punctuation to parse and exit successfully.
 
 The Modeset pane bridges card0 to an OffscreenCanvas.
 
@@ -1292,7 +1404,7 @@ and in the browser through the Omarchy machine
 (`apps/browser-demos/test/kandelo-omarchy.spec.ts`, including the
 eight-window launch storm that guards the kernel's SCM_RIGHTS fd delivery).
 
-### Omarchy desktop demo
+### Omarchy desktop demo (retired from the default build)
 
 The Omarchy-style desktop machine (`?vfs=<shell image>&profile=omarchy`)
 is the tiling desktop above plus the shell that makes it a desktop: a
@@ -1312,7 +1424,7 @@ file read downloads the archive; later reads reuse it. The image declares
 one command,
 `/usr/bin/omarchydesktop`, which starts a `dbus-daemon` session bus
 and the compositor, waits for both sockets and the compositor's Hyprland
-IPC socket, then starts **Quickshell 0.3.1** on the image's `shell.qml`.
+IPC socket, then starts **Quickshell 0.3.2** on the image's `shell.qml`.
 Nothing is staged by the page.
 
 The desktop comes up bare: wallpaper and bar, no windows. As in Omarchy,
@@ -1717,9 +1829,15 @@ select the fbDOOM demo, and click the framebuffer to satisfy the browser's
 audio-activation requirement. The title-screen music checks the software OPL
 path; starting a game and firing the pistol checks mixed sound effects. Quit
 through DOOM's menu to exercise the normal `/dev/dsp` drain-and-close path.
-This demo is a direct OSS consumer, not an SDL test; the `sdl-dsp-test` package
-and host audio integration suite exercise the unmodified SDL2 and SDL3 `dsp`
-backends. That suite also runs SDL_mixer 2.8.2's unmodified `playwave` example
+Replacing a managed DOOM activity sends `SIGTERM`. DOOM returns through its
+normal cleanup callbacks and resets its own OSS stream so a suspended sink
+cannot retain the device while the replacement program opens it.
+
+The SDL2 OSS backend checks for shutdown while waiting for device capacity.
+It gives queued samples time to play before resetting a stalled stream at
+close. The `sdl-dsp-test` package and host audio integration suite exercise
+the SDL2 and SDL3 `dsp` backends. The suite also runs SDL_mixer 2.8.2's
+unmodified `playwave` example
 against deterministic WAVs and compares the Node sink's consumed PCM exactly.
 Browser output remains a manual audible check because the production
 AudioWorklet intentionally exposes transport cursors, not rendered samples.
@@ -2794,23 +2912,18 @@ the target's origin, never its path or query, and the dev server logs the same
 line, so a guest's failed download says whether a name, a connection or a
 timeout failed.
 
-**Cancellation through the service worker.** Cancelling a proxied read
-reaches the relay once response headers have arrived: cancelling the body
-cancels the proxied transfer. Before headers it depends on the browser. The
-service worker copies the page request's abort signal onto the proxied
-request, but measured on 2026-09-26 in Playwright Chromium and WebKit, a page
-abort before headers never fired that signal (a plain pass-through
-`fetch(event.request)` behaved the same way). The upstream request then runs
-until it answers. This is a browser boundary, not relay behavior: a direct
-abort of a relay request cancels upstream in both engines.
+**Cancellation through the service worker.** Aborting a proxied range
+read after response bytes arrive closes the upstream transfer in Chromium,
+Firefox and WebKit. Firefox needs a worker-owned response stream to
+propagate the abort. Cancelling the response reader alone still leaves the
+connection open on the tested Firefox path. See the
+[Firefox range abort reproduction](../tests/runtime-workarounds/FIREFOX-SERVICE-WORKER-RANGE-ABORT/entry.md).
 
-The 2026-10-19 Playwright Firefox check did not close the upstream transfer
-within ten seconds after aborting a page read after its first body chunk.
-The same failure reproduced using current main's service worker and the
-unchanged development relay; Chromium and WebKit passed that check.
-Service-worker body cancellation propagation is therefore not guaranteed
-on the tested Firefox path either. This does not affect the proxy's
-ability to return range bytes, but an abandoned transfer can remain open.
+Before headers, cancellation depends on the browser. The service worker
+carries the page request's abort signal into the proxied fetch. In
+Playwright Chromium and WebKit on 2026-09-26, an abort before headers left
+that signal pending, including in a plain pass-through worker. A direct
+abort of a relay request cancels upstream in both engines.
 
 **Reading an answer.** A `200` answer to a ranged request is legal HTTP: any
 server or relay may ignore `Range`. Kandelo code that issues a ranged read
@@ -2998,6 +3111,14 @@ that header. A policy that does not govern scripts, such as WordPress admin's
 blob-iframe adapter is therefore unavailable in those documents; ordinary
 HTML, assets, requests and same-origin iframes still use the bridge.
 
+Firefox 155 sends same-origin `fetch()` requests with `keepalive: true` to
+its network endpoint even when a service worker controls the page. The
+WordPress site editor uses that option to save user preferences. On Firefox,
+the bridge helper issues these requests as ordinary fetches when their URLs
+address the current computer's app. The request then reaches the guest HTTP
+server while the document is alive. See the
+[standalone routing check](../tests/runtime-workarounds/FIREFOX-KEEPALIVE-SERVICE-WORKER/entry.md).
+
 ## VFS Images
 
 Kandelo-provided images follow the [FHS layout](filesystem-layout.md).
@@ -3011,11 +3132,12 @@ A worktree's [partial image](package-management.md#partial-images) is not a
 product and has no place in these registries. On the dev server only,
 `vite/dev-partial-image.ts` lists it as its own gallery machine, first,
 titled `Partial <image> + <packages>`, with its listing read from the
-image's own `demo.json`. It is served at one URL
-(`<base>@kandelo-partial/image.vfs.zst`) with `Cache-Control: no-store`, the
-service worker passes that route straight to the network and never into
-Cache Storage, and a rebuild reloads the page so it always describes the
-image on disk. A production build never carries it. The canonical shell is
+image's own `demo.json`. The server uses
+`<base>@kandelo-partial/image.kandelo-disk` and accepts the old
+`image.vfs.zst` URL as an alias. Both use `Cache-Control: no-store`. The
+service worker passes these requests straight to the network. A rebuild
+reloads the page so it always describes the image on disk.
+A production build never carries it. The canonical shell is
 optional on the dev server: when this worktree has not built it, its entry
 shows the ordinary not-built state, the page still loads, and activity
 invitations that need it as the guests' default computer say so instead of
@@ -3084,14 +3206,14 @@ Reopening a saved computer reports an OPFS restore rather than a download.
 1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
    (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
    it, and calls `saveImage()` (the `vfs-image-helpers.ts` wrapper) to
-   produce a zstd-compressed `.vfs.zst` file. `KandeloImageFs` is a thin
+   produce a zstd-compressed `.kandelo-disk` file. `KandeloImageFs` is a thin
    wrapper over `crates/kandelo-image-module`, a Wasm module with no imports
    (`local-binaries/kandelo_image_module32.wasm`, built by `./run.sh setup`)
    that runs the same Rust writer the kernel uses for export. The exported
    body is sized to the tree; the growth ceiling the machine may use at
    runtime is recorded as a number (`setImageCapacity`), so capacity never
    ships as download bytes.
-2. **Runtime**: The page fetches the `.vfs.zst` file and passes it to
+2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
    `BrowserKernel.boot()` / `initFromImage()` (or the ownership-taking
    `bootFromOwnedImage()` / `initFromOwnedImage()`). The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
@@ -3121,11 +3243,18 @@ resolves it under the lazy-asset directory the page passes
   (`apps/browser-demos/vite/dev-lazy-assets.ts`). The route passes the
   member path to the same binary resolver the Node host uses for lazy
   assets (the pinned SourceOnly store under `./run.sh browser`), and only
-  that exact answer is served. Outside SourceOnly the route streams the
+  that exact answer is served. Outside SourceOnly, the browser test server resolves the
+  projected package members before listening so the first guest download
+  can start without waiting for index validation. The route streams the
   resolver's file itself, byte for byte. It does not hand the file to
   Vite's `/@fs/` route, which runs a path with no extension (a shell
   script such as sfwbar's `kandelo-sfwbar`) or a JavaScript or CSS
   extension through Vite's module transform and changes its bytes.
+  Every answer on the route is `Cache-Control: no-store`, including the
+  pinned store's, which is immutable under the store's own
+  content-addressed path: the route's URL names a member, not its bytes,
+  and after a rebuild the same URL names new bytes. A cached old body
+  would fail the image's size and SHA-256 check as an I/O error.
 - An image that is not a product activation, such as a `?vfs=` URL image,
   resolves its lazy bodies under the deployment's own asset group, when
   there is one; the image's digests still decide whether bytes are
@@ -3143,6 +3272,15 @@ The image records each body's size and digest, and the kernel checks them
 on fetch, so where the deployment serves a body from is transport, not
 trust. Adding a package to an image needs only the image recipe and the
 package's entry in the supported set.
+
+The production service worker caches complete native responses under the
+deployment's `vfs-groups/` directory for later reuse. If storing a completed
+response fails, including CacheStorage quota exhaustion, it logs a warning
+and returns the original network response with its Content-Length intact.
+Network and body-read failures still reject; failed, truncated and partial
+responses do not become cached successes. The kernel still verifies the
+image-declared size and digest. A completed download does not promise that
+the browser retained a cache entry or that the asset will work offline.
 
 Binaries the browser app imports directly (`@binaries/...`) are the other
 consumer. The Node CLI's literal `optionalBinary` built-ins are consumers
@@ -3163,7 +3301,16 @@ Machine-booting Playwright specs treat a missing image the same way.
 declares, and any Vite error overlay fails the spec with its message. Only a
 product outside the supported set is skipped as optional content.
 
-The canonical package shell has a 512 MiB filesystem ceiling. Products that
+Kandelo opens saved OPFS computers in their activated filesystem format.
+Internals → Config shows the KIFS version reported by the mounted root.
+The upgraded development shell gets at least 1 GiB of sparse logical space.
+Custom volumes retain their declared capacity when an explicit host
+upgrade is requested. Subsequent boots inspect the checked-image header and the small
+activation records, then open the selected volume directly. Staging requires
+origin storage for the live data and metadata while the old generation
+is still present. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
+
+The legacy image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
 copy that shell and add their own application tree use a separate 768 MiB
 profile: the image writer accounts free data bytes and free inodes
 separately against the declared ceiling, so merely having free data space
@@ -3207,6 +3354,12 @@ machine identities: no id list, no per-id switch, no per-id spec table. `?vfs=`
 alone is therefore enough to boot a first-party machine or a stranger's image,
 and both travel one code path.
 
+**Library → New computer → Import disk image** accepts a local `.kandelo-disk`,
+`.vfs`, or `.vfs.zst` file by picker or drag and drop, or an HTTP(S) image URL.
+Kandelo keeps local source files in the new computer's browser storage and downloads
+URL sources through the same loader as `?vfs=`. Imported computers reopen
+through the Library or their `?computer=` URL on the same browser profile.
+
 An image may declare several profiles — the shell image carries `shell`,
 `node`, `doom`, `quake`, `freeciv`, `modeset`, `sdl2`, `scummvm`, `love`,
 `cage`, `sway`, `sway-sfwbar`, `labwc`, `wayland`, and `omarchy` — so one channel selects one:
@@ -3215,7 +3368,7 @@ An image may declare several profiles — the shell image carries `shell`,
 2. else the image's own `defaultProfile`.
 
 `&profile=` is the *only* channel a profile id travels on. A fragment on the
-`?vfs=` image URL itself (e.g. `?vfs=https://cdn/shell.vfs.zst%23doom`) is
+`?vfs=` image URL itself (e.g. `?vfs=https://cdn/shell.kandelo-disk%23doom`) is
 never read as a profile id, and the app never writes one: `galleryItemUrl`
 and every other link the app generates carry `&profile=` alone, with no
 fragment appended to the image URL. (URL-identity matching still ignores any
@@ -3242,7 +3395,7 @@ breaking: `galleryItemUrl` has always written `?vfs=` alongside it, so such a
 link still resolves its image and boots that image's declared default profile.
 
 A link shared before the fragment channel was removed may look like
-`?demo=doom&vfs=https://cdn/shell.vfs.zst%23doom`: the now-dead `?demo=` and
+`?demo=doom&vfs=https://cdn/shell.kandelo-disk%23doom`: the now-dead `?demo=` and
 the now-ignored image-URL fragment both named `doom`. Opening that link today
 still resolves the `?vfs=` image, but — since neither `?demo=` nor the
 fragment is read — boots the image's declared `defaultProfile` instead of the
@@ -3302,6 +3455,11 @@ and verifies the final sha256+byteLength before writing to the VFS. Inputs
 are all-or-nothing: if any input fails verification, no changes occur.
 Resolver-kind inputs fail materialization loudly when no resolver is
 registered (the production registry is empty; inline sources only today).
+The image composer stages the input directories and returns the verified
+file bytes separately. After kernel initialization mounts a fresh tmpfs at
+`/run`, the boot path writes those files and their manifest into the live
+filesystem before launching any guest process. Files placed only in the
+root image beneath `/run` would be hidden by that mount.
 
 Opening a script link boots the machine selected by the query parameters
 (the fragment cannot select an image the query parameters could not) and
@@ -3312,14 +3470,18 @@ materialized result: the manifest's own `version: 1`, the descriptor's
 `parameters`, and one entry per successfully materialized input (id,
 filename, guest `path`, byteLength, sha256) — not the raw descriptor
 `boot.inputs`/`boot.parameters` fields verbatim. When `boot.parameters.runScript`
-names the "script" input, that input is printed to the terminal with `cat`
-before execution, and then run from the initial interactive shell — `bash`
-when the image ships it, `sh` otherwise. The file is left writable so the
-visitor can experiment: edit it and re-run it after boot. The script's
-source, the invocation, and the script's output are all visible in the
-terminal, and the script takes the image's own `init.shellCommand`'s place
-in the launch sequence. Navigating to a different machine from the gallery drops
-the fragment.
+names the "script" input, Bash runs it before displaying the initial shell's
+first prompt, using the interpreter recorded in `runScriptShell` (default
+`bash`). After a blank line, `Running script:` introduces the source in the
+terminal's existing ANSI bright-blue palette color, which follows theme
+changes. A blank line separates the source from its output, which uses normal
+terminal colors. The filename and launch commands are not echoed. The execution
+command is added to Bash history, so Up Arrow recalls it for editing or
+rerunning. The startup hook clears itself before execution and runs only in
+the first terminal. The file remains available
+for editing after boot. The script takes the image's own `init.shellCommand`'s
+place in the launch sequence. Navigating to a different machine from the
+gallery drops the fragment.
 
 Links built before boot inputs were folded in could carry a top-level
 `script: { text }` field on the descriptor (superseded by `boot.inputs` +
@@ -3443,8 +3605,11 @@ machine a NES, SNES, Mega Drive, Master System or Game Gear ROM is kept in
 `~/roms` and played (see "Retro emulators" below); and the catch-all saves
 anything else to `~/Downloads`. Each batch gets a toast with its
 status and outcome; outputs the machine publishes appear in a tray with
-Save and Dismiss (Save streams through `showSaveFilePicker` where the
-browser has it, and otherwise buffers the output and downloads it). A
+Save and Dismiss. Run `kandelo-publish FILE` inside the guest to offer a file
+for saving; see the [file-transfer guide](../docs-site/guide/moving-files.md)
+for user and agent examples, directories, streams, and command options.
+Save streams through `showSaveFilePicker` where the
+browser has it, and otherwise buffers the output and downloads it. A
 machine with no agent shows "This machine doesn't accept files" and refuses
 the drop. A profile may add presentation hints:
 
@@ -3597,10 +3762,37 @@ can change their selected resolution through those options. A live UI
 scaling control needs application-supported relayout or a working display
 resize notification path before it can offer a reliable size change.
 
-Omitting `displayScale` preserves native device-pixel output and CSS-derived
-physical size, so Wayland compositors and DPI-aware applications retain
-ownership of their scaling. This setting belongs to image presentation
-metadata, not application font, theme, or coordinate patches.
+An image can declare `presentation.displayMaxSize`, for example
+`{ "width": 1280, "height": 720 }`, to prefer a modest virtual monitor.
+This uses the CSS-reference grid without HiDPI supersampling, then fits
+that grid within the declared maximum while preserving aspect ratio within
+the connector's bounds. Width must be a whole number from 640 through
+3840 and height from 480 through 2160. A smaller pane keeps its reference
+size unless the 640×480 connector minimum applies. If `displayScale` is
+also declared, that scale is applied before the maximum. The bounded
+monitor reports 96 reference DPI, and the chosen scanout, cursor and input
+coordinates all use the actual guest grid.
+
+The maximum constrains the preferred monitor size, rather than removing
+higher standard modes from the virtual connector. A guest can explicitly
+choose another supported mode. The browser fits that actual scanout; this
+setting does not force a live compositor to switch modes after a resize.
+Apply it before launching the graphical client.
+
+Cage's normal shell profile instead declares `displayScale: 1`: one guest
+pixel per CSS pixel, with no fixed 1280×720 cap and no HiDPI supersampling.
+This avoids allocating a Retina-sized monitor, but on a HiDPI screen the
+browser enlarges the guest pixels, so text can look softer than Sway's
+native device-pixel output. The connector still enforces its 640×480 through
+3840×2160 bounds.
+An application can choose a higher supported mode explicitly; the profile
+does not expose a live density control.
+
+Omitting both `displayScale` and `displayMaxSize` preserves native
+device-pixel output and CSS-derived physical size, so compositors and
+DPI-aware applications can retain ownership of their scaling. These
+settings belong to image presentation metadata, not application font,
+theme, or coordinate patches.
 
 Pointer input waits for the first published scanout size; the canvas's
 initial allocation is not an input coordinate space. Absolute positions
@@ -3761,13 +3953,13 @@ For local browser artifacts, force a rebuild with `./run.sh rebuild <target>`.
 
 | Demo | Image | Build command | What's inside |
 |------|-------|--------------|---------------|
-| Python (legacy opt-in) | `python-vfs.vfs.zst` | `bash packages/registry/python-vfs/build-python-vfs.sh` | ABI-bound CPython interpreter, complete stdlib, license, aliases, and demo metadata |
-| Erlang (legacy opt-in) | `erlang-vfs.vfs.zst` | `bash packages/registry/erlang-vfs/build-erlang-vfs.sh` | ABI-bound BEAM emulator, relocatable core OTP tree, executable helpers, and boot files |
-| Perl | `perl.vfs.zst` | `bash images/vfs/scripts/build-perl-vfs-image.sh` | Perl stdlib |
-| Shell | `shell.vfs.zst` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
-| WordPress | `wordpress.vfs.zst` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
-| LAMP | `lamp.vfs.zst` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
-| MariaDB test | `mariadb-test.vfs.zst` | `bash images/vfs/scripts/build-mariadb-test-vfs-image.sh` | MariaDB + test suite |
+| Python (legacy opt-in) | `python-vfs.kandelo-disk` | `bash packages/registry/python-vfs/build-python-vfs.sh` | ABI-bound CPython interpreter, complete stdlib, license, aliases, and demo metadata |
+| Erlang (legacy opt-in) | `erlang-vfs.kandelo-disk` | `bash packages/registry/erlang-vfs/build-erlang-vfs.sh` | ABI-bound BEAM emulator, relocatable core OTP tree, executable helpers, and boot files |
+| Perl | `perl.kandelo-disk` | `bash images/vfs/scripts/build-perl-vfs-image.sh` | Perl stdlib |
+| Shell | `shell.kandelo-disk` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
+| WordPress | `wordpress.kandelo-disk` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
+| LAMP | `lamp.kandelo-disk` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
+| MariaDB test | `mariadb-test.kandelo-disk` | `bash images/vfs/scripts/build-mariadb-test-vfs-image.sh` | MariaDB + test suite |
 
 The shell recipe registers Harper 3.0.0 as two lazy archive members:
 `/usr/bin/harper-cli` and `/usr/bin/harper-ls`. For example, use
@@ -3841,7 +4033,11 @@ The main shell target resolves the canonical `packages/registry/shell` package
 into `local-binaries`; it does not invoke another package's source tree or
 fbDOOM build directly. The package recipe restores the exact package-built
 platform rootfs, adds the package-owned shell demo data, and serializes one
-image. Bash and `login` are embedded boot inputs. `sudo-lite`, upstream `sudo`,
+image. The shell declares 512 MiB of logical space and 65,536 inode slots,
+and the build requires at least 32,768 slots free after composition. In a
+stored computer, `df -i /` reports the entry limit and `df -k /` reports the
+block limit. Browser storage quota and runtime memory can impose separate
+limits. Bash and `login` are embedded boot inputs. `sudo-lite`, upstream `sudo`,
 and the ordinary command set retain authenticated package-backed lazy outputs
 that resolve through the normal VFS path on first use.
 The command set includes jq 1.8.2 at `/usr/bin/jq` (also `/bin/jq`),
@@ -3899,7 +4095,7 @@ lazy formats do not gain compatibility shims.
    `writeTrackedDemoConfig(fs, "<that path>")` from
    `images/vfs/scripts/tracked-demo-config.ts`
 4. If the image is consumed by the Kandelo UI, expose it through a gallery
-   manifest, preset, or direct `vfs` URL so the UI can fetch the `.vfs.zst`
+   manifest, preset, or direct `vfs` URL so the UI can fetch the `.kandelo-disk`
    image and boot it; the UI reads presentation metadata from the image with
    the image writer module (`KandeloImageFs`) before booting it
 5. Add a build target in `run.sh`
@@ -3984,7 +4180,7 @@ served at `/a/`, and output built with `VITE_BASE=/candidate-b/` must be served
 at `/candidate-b/`. A completed build is not freely relocatable, and
 `base: "./"` is not a supported substitute for choosing its public path.
 
-`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]` performs every step
+`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]` performs every step
 below for one prefix (default `/`, output `apps/browser-demos/dist`) and
 fails if the output lacks `index.html`, `service-worker.js`, the VFS
 group, or `signalling/piplet.php`, or contains the private product map.
@@ -4001,6 +4197,19 @@ the combined bundle; `--publish` explicitly publishes it and `--dry-run`
 runs local CLI checks instead. The target has no saved default. See the
 [deployment guide](../apps/spacefast-cors-proxy/README.md#combined-kandelo-site).
 A normal build never publishes or signs in.
+
+`--usage-stats-url` turns on anonymous usage counting for that deployment;
+without it the bundle has no collector URL and sends nothing. The value must
+be a same-origin path. The build then also ships the portable PHP collector
+at `usage-stats/collect.php`, so a WP Cloud deployment uses
+`--usage-stats-url usage-stats/collect.php`; the Spacefast script's
+`--usage-stats` flag uses its `/usage-stats` Function instead. Only the flag
+enables counting: an exported `VITE_KANDELO_USAGE_STATS_URL` is ignored, so
+a stray environment cannot start collection. Counting keeps daily totals of
+catalogued events and no identifiers, and stays off for visitors who send
+Global Privacy Control or Do Not Track or who turn it off in the Help dialog.
+[`apps/usage-stats`](../apps/usage-stats/README.md) documents the events,
+privacy rules, storage and validation.
 
 The SourceOnly local DAG described in
 [Package Management](package-management.md#local-dag-build) is the canonical
@@ -4249,7 +4458,7 @@ its resources. KMS activities mount and measure a real scanout before launch;
 they become visible when the guest acquires the display device.
 
 Network sessions carry IPv4 multicast as well as unicast and broadcast, so
-[termchat](termchat.md) can discover other running instances and exchange
+[termchat](../packages/registry/termchat/README.md) can discover other running instances and exchange
 messages/files through ordinary guest sockets. Membership and filtering stay
 in the kernel. This does not expose raw physical LAN sockets to browser code.
 
@@ -4577,6 +4786,17 @@ coalesced ordinary-allocation pressure are diagnostic/reclamation aids only.
 
 ### JavaScriptCore garbage collection and blocked workers
 
+The opt-in shared-memory desktop also has a bounded owning-Worker mutex-release
+workaround recorded as
+[`JSC-GROUP-MUTEX-STORE-STALL`](../tests/runtime-workarounds/JSC-GROUP-MUTEX-STORE-STALL/entry.md).
+A standalone JS/Wasm test reproduces contended JavaScript store delays on
+Playwright WebKit, with Chromium and Firefox controls. That timing observation
+does not establish the cause of every desktop stall; sustained desktop and
+resource acceptance remain separate gates. The helper is bound before guest
+execution in admitted disposable process Workers as well as the owning kernel
+Worker. It imports their existing backing and allocates no linear memory; its
+additional per-realm module/instance cost still needs application measurement.
+
 This is a suspected JavaScriptCore behavior with a tagged workaround in
 the syscall glue, recorded in the runtime workaround registry as
 [`JSC-BLOCKED-WAIT-GC-STARVATION`](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md)
@@ -4706,6 +4926,19 @@ is recorded as [the runtime workaround entry](../tests/runtime-workarounds/CHROM
 The image-view path avoids copying a base image that the next command
 replaces. Stable Chrome and other backends have not been established as
 affected; the default Playwright headless shell did not reproduce it.
+
+### Chromium KMS presentation after a GPU restart
+
+On Playwright Chromium 153.0.8010.12 on macOS, the worker's bitmap renderer
+can accept a valid frame while continuing to display transparent pixels
+after a GPU process restart. Kandelo uses a software 2D context in the
+same display worker on that platform. Independently, a restored WebGL
+canvas can produce transparent snapshots even when its framebuffer is
+valid. After restoration, Kandelo reads the framebuffer into a reusable
+device image and flips the WebGL row order during bitmap capture. The same
+bounded handoff and display retirement apply to those bitmaps. See the
+[worker display reproduction](../tests/runtime-workarounds/CHROMIUM-OFFSCREEN-BITMAP-RECOVERY/entry.md)
+and the [WebGL snapshot reproduction](../tests/runtime-workarounds/CHROMIUM-WEBGL-SNAPSHOT-RECOVERY/entry.md).
 
 ### Chromium and WebKit WebGL finish() returns early
 
@@ -4848,16 +5081,65 @@ the shell reports an I/O error before Clang starts. The compiler browser
 test checks that exact boundary and tests fresh-session C++ separately;
 large-module sharing/reclamation remains follow-up work.
 
-That template-heavy case fails during compilation on the tested WebKit
-engine: Clang's recursive template instantiation exhausts the engine's
-native Wasm call stack. The worker reports `Maximum call stack size
-exceeded` inside `clang::Sema`; the compile job (`clang -cc1`) dies with
-SIGSEGV, and the clang driver reports it and exits 1.
-This is separate from the C stack stored in Wasm linear memory. Raising
-the compiled program's linker stack size does not enlarge the running
-compiler's engine stack. The compiler browser test checks this exact
-diagnostic and exit status as a known boundary; it does not treat the
-failed compilation as success. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
+WebKit runs have also reached a native Wasm call-stack limit during this
+case. The worker reports `Maximum call stack size exceeded` inside
+`clang::Sema`; the `clang -cc1` compile job dies with SIGSEGV and the driver
+exits 1. The compiled program's linker stack size applies to the program's
+linear-memory C stack. The compiler browser test verifies actual program
+output when compilation succeeds and records the specific stack diagnostic
+and exit status when this limit occurs. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
+
+### Engine stack depth
+
+Guest Wasm calls run on the browser engine's native stack, separately from
+the C stack the program keeps in Wasm linear memory. A deep enough recursion
+exhausts it: the worker reports the engine's stack overflow and the process
+dies with SIGSEGV (status 139). Large compilers hit this first, for example
+Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
+and the guest D compiler's semantic passes when `dub` builds a package. The
+linker's stack size and Kandelo's memory profiles do not change it.
+
+Playwright WebKit gives far less depth than Chromium, and how much depends
+on which tier runs the code. Depth reached by small recursive functions, one
+deep call per fresh worker and module (Playwright WebKit 26.6 and Chromium
+153 on macOS, 2026-11-24):
+
+| Function | WebKit first call | WebKit second call | WebKit after warm-up | Chromium first call | Chromium after warm-up |
+|---|---|---|---|---|---|
+| no locals | 906–2,510 | 556 | 41,669 | 7,933 | 53,049 |
+| 64 used `i64` locals | ~290 | 229 | 6,250 | 880 | 935 |
+| 64 unused `i64` locals | ~310 | 229 | 41,669 | 880 | 53,049 |
+| 64 parameters | 149 | 124 | 2,654 | 367 | 4,529 |
+
+Read from these numbers, not from WebKit's source: a function's first deep
+call runs in WebKit's interpreter, that call moves it to the baseline
+compiler, whose frames are the largest, and warmed-up code reaches the
+optimizing tier. In the baseline tier each frame costs a fixed amount of
+about 45 locals, plus one per declared local whether used or not, one per
+operand-stack value, and about 2.4 per parameter. Code size made no
+difference, and module and classic workers measured the same. On WebKit, a
+deep call after an overflow in the same worker also reaches less depth, so
+probes that search for the limit in one worker understate it.
+
+Kandelo keeps its own share of each frame small. Fork instrumentation adds
+locals only to functions that a fork can return or unwind through
+([fork-instrumentation.md](fork-instrumentation.md#engine-stack-depth)).
+An earlier guest D compiler, instrumented for fork through nearly all of its
+code, overflowed on its first WebKit compile in the in-guest DUB build; the
+same compile passed on Chromium and Node. The shipped guest compiler has no
+fork path and no fiber support, is compiled with Wasm tail calls, and is
+optimized without inlining. Its first in-guest DUB build passed three of
+three cold WebKit runs
+([sdk/d/README.md](../sdk/d/README.md#dub-and-ldc-inside-a-guest)). A first
+run of deeper recursion in a large program can still overflow on WebKit;
+that is the current boundary.
+
+Whether any of this is a WebKit defect rather than a design choice is not
+established. The WebAssembly specification sets no minimum depth, and no
+entry exists in `tests/runtime-workarounds/`. A way to remove the limit on
+every engine, by moving older activations into linear memory with the fork
+continuation machinery, is described as possible future work in
+[fork-instrumentation.md](fork-instrumentation.md#possible-future-work-spilling-activations-off-the-engine-stack).
 
 ### Text-mode web browsing (ELinks) in the browser
 
@@ -4947,3 +5229,64 @@ Translated indexed sampler lookups and guest array parameters use scalar
 sampler parameters to avoid that shape. Chromium and WebKit link both
 standalone forms. The reproduction is retained for checking released
 Firefox versions before removing the workaround.
+
+
+### Shared desktop display transport
+
+Cage, Sway and Sway/SFWBar run through the normal shell profiles and Activities.
+Use `./run.sh browser` for the canonical image, or `./run.sh browser --partial`
+with the [desktop package selection](shared-memory-groups.md#shell-desktops-and-partial-development-images).
+No additional preview build flag or derived desktop image is needed.
+
+Grouped byte launches on Node and browser publish completion only after exact
+execution-image retirement and the existing Rust-owned root reap. Rust checks
+that an exited record belongs to the host parent (`ppid=0`); a guest parent's
+child remains available to its normal wait calls. Destroy also awaits a root
+reap deferred by a busy kernel entry, even after its execution image leaves the
+live map. The live process list omits zombies; use the actual `/proc/PID/stat`
+record when verifying root reclamation.
+
+The shell configures `BrowserKernel.kmsAttachBitmapRelay` through its normal
+KMS attachment API. This device transport renders into detached canvases in
+the kernel worker and presents independent `ImageBitmap` objects in a
+disposable display worker. Guest memories, their backing buffers and views
+never enter the display worker or browser main. Embedders without this group
+configuration and the Node host retain their existing presentation paths.
+
+At most one bundle of up to two changed planes is captured or awaiting an exact
+sequence acknowledgement. Each plane is bounded by 3840×2160 pixels. Capture
+snapshots the producer canvas without consuming its retained pixels. A later
+swap or commit can present the same cached image without a redraw; consuming
+that image made subsequent presentations black. Native bitmap transport remains
+bounded, and the producer keeps its own surface until normal device retirement.
+This opt-in transport does not establish compatibility with mixed
+unprepared graphical clients. It creates an additional Worker and native device
+surfaces. A two-plane 3072×1728 bundle contains up to 40.5 MiB of pixel data;
+that is a payload bound, not a measurement of native graphics memory or total
+browser footprint. The retained producer surface adds a resource cost that
+must be remeasured after this correction. Earlier ordinary/grouped comparisons
+do not establish a net memory saving, and their results do not validate the new
+snapshot path's memory or performance. See the [current resource measurements](https://github.com/Automattic/kandelo/blob/fb798e1ea88a065b343fcb06a28b0def9c96bc66/docs/measurements/2026-11-20-shared-memory-desktop-current.md)
+for the workload, response endpoints, limitations and remaining acceptance.
+
+The shell's group has a 512 MiB backing ceiling without an additional small
+process/task quota. Embedders can supply explicit count quotas; kernel
+metadata, backing allocation and host workers remain finite resources.
+
+Shutdown stops frame admission synchronously, waits for any pending capture,
+and closes late images. It sends an ordered retirement request naming the last
+published sequence. The display consumes earlier frames, clears both visible
+surfaces, and acknowledges that exact sequence before the kernel destroy reply
+allows the parent to terminate the display realm. Repeated close calls share
+one completion. Replaced relays retain their retirement promises until observed.
+A fatal kernel error latches dispatch off synchronously, then starts relay
+retirement from the detached fatal-observer microtask after kernel entry
+authority has ended. Destroy awaits the same retirement ledger and preserves
+failed fences.
+A missing acknowledgement after three seconds rejects retirement and keeps
+containment visible in host diagnostics; terminating a Worker alone is not
+reported as a successful acknowledgement. See the
+[desktop integration evidence](https://github.com/Automattic/kandelo/blob/fb798e1ea88a065b343fcb06a28b0def9c96bc66/docs/measurements/2026-11-19-shared-memory-desktop-integration.md)
+for the bounded validation and remaining gates.
+
+The opt-in grouped bitmap display waits for its disposable Worker to acknowledge initialization before capturing frames. This avoids an unreduced Firefox startup deserialization failure; [the suspected runtime entry](../tests/runtime-workarounds/FIREFOX-BITMAP-PORT-STARTUP/entry.md) records the negative standalone controls and remaining attribution limit. Missing readiness remains a visible failure. The host first waits for the display module to report that its code has loaded, with a separate 30-second load deadline. It then transfers the bounded device canvases and attaches the kernel relay. The existing three-second initialization and retirement acknowledgement deadlines do not include module fetching. Stopping during module loading cancels the unpublished ports and terminates that device worker.

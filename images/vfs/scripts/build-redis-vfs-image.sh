@@ -23,7 +23,7 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
   VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
 fi
-VFS="$VFS_DIR/redis-vfs.vfs.zst"
+VFS="$VFS_DIR/redis-vfs.kandelo-disk"
 # Load TypeScript directly: the CLI's IPC socket would exceed macOS's Unix
 # socket path limit under a resolver-owned work directory.
 node --import tsx/esm "$SCRIPT_DIR/build-redis-vfs-image.ts" "$VFS"
@@ -39,4 +39,4 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary redis-vfs "$VFS_DIR/redis-vfs.vfs.zst"
+install_local_binary redis-vfs "$VFS_DIR/redis-vfs.kandelo-disk"

@@ -421,7 +421,7 @@ pub(crate) struct BootstrapStep {
 /// resolution models, so nothing rebuilds it as a side effect of building a
 /// package node; `sdk` itself only checks that `sysroot`'s toolchain wrappers
 /// resolve, so it must run after `sysroot`); `rootfs` must follow `engine`
-/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.vfs.zst` image
+/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.kandelo-disk` image
 /// from packages the engine step just built) and precede `host-dist` (the
 /// TypeScript host build should see a fresh rootfs image, even though it
 /// does not currently read it at build time); `host-dist` must follow
@@ -498,6 +498,10 @@ fn resolve_source_cache_root(
 /// `Err` on a non-zero exit or a failure to launch the script.
 fn run_repo_script(repo: &Path, rel: &str, args: &[&str]) -> Result<(), String> {
     run_repo_script_with_env(repo, rel, args, &[])
+}
+
+pub(crate) fn ensure_package_sdk_driver(repo: &Path) -> Result<(), String> {
+    run_repo_script(repo, "scripts/build-kandelo-cc.sh", &["--if-stale"])
 }
 
 /// Same as `run_repo_script`, plus extra environment variables set on the
@@ -1496,7 +1500,7 @@ pub(crate) fn expected_source_only_cache_key(
 /// directly or transitively — i.e. everything cleaning `node` invalidates.
 /// The returned set always includes `node` itself.
 ///
-/// This replaces the hand-written "also invalidated shell.vfs.zst" warnings
+/// This replaces the hand-written "also invalidated shell.kandelo-disk" warnings
 /// `run.sh`'s old `clean_target` hardcoded per package: the dependency graph
 /// already knows which products embed a given package (e.g. `nethack` is
 /// pulled in by `nethack-browser-bundle`, which `shell` depends on, which the
@@ -4039,6 +4043,8 @@ fn finalize_source_only_program_projection(
     // the published authority never references bytes that are not yet on disk.
     let coresident = coresident_side_module_projections(repo)?;
     with_source_only_program_projection_lock(output_root, |authority| {
+        let mut dependency_keys = BTreeMap::new();
+        let mut checked = Vec::with_capacity(expected_receipt_nodes.len());
         for node in expected_receipt_nodes {
             let PlanNodeV1::Package { name, target_arch } = node else {
                 return Err("internal receipt set contains a product node".to_string());
@@ -4069,8 +4075,15 @@ fn finalize_source_only_program_projection(
                 wasm_posix_shared::ABI_VERSION,
                 verify_cache,
                 receipt,
+                &mut dependency_keys,
             )?;
+            checked.push((manifest, arch, receipt));
         }
+        authority.recheck_package_keys(
+            registry,
+            wasm_posix_shared::ABI_VERSION,
+            checked.iter().map(|(manifest, arch, receipt)| (manifest, *arch, *receipt)),
+        )?;
 
         for (_module, projection) in &coresident {
             stage_coresident_side_module_members(repo, output_root, projection)?;
@@ -4232,6 +4245,8 @@ fn finalize_partial_source_only_program_projection(
     let bytes = source_only_program_projection_bytes(&authority)?;
 
     with_source_only_program_projection_lock(output_root, |authority| {
+        let mut dependency_keys = BTreeMap::new();
+        let mut checked = Vec::with_capacity(publishable.len());
         for node in &publishable {
             let PlanNodeV1::Package { name, target_arch } = node else {
                 continue;
@@ -4250,8 +4265,15 @@ fn finalize_partial_source_only_program_projection(
                 wasm_posix_shared::ABI_VERSION,
                 verify_cache,
                 receipt,
+                &mut dependency_keys,
             )?;
+            checked.push((manifest, arch, receipt));
         }
+        authority.recheck_package_keys(
+            registry,
+            wasm_posix_shared::ABI_VERSION,
+            checked.iter().map(|(manifest, arch, receipt)| (manifest, *arch, *receipt)),
+        )?;
         for (_module, projection) in &coresident {
             stage_coresident_side_module_members(repo, output_root, projection)?;
         }
@@ -7710,9 +7732,8 @@ mod tests {
     }
 
     /// Stage 4 gap enumeration: every `build_*_vfs` function `run.sh` defines
-    /// must be accounted for as either (a) folded into a declared
-    /// `[[products]]` id (or, for `mariadb-test`, a declared bare package —
-    /// see its comment below) that `xtask bootstrap <id>` can already select,
+    /// must be accounted for as either (a) folded into a declared product
+    /// or package target that `xtask bootstrap <id>` can already select,
     /// or (b) left as a bash builder because its underlying package/product
     /// is a documented, pre-existing exclusion/dormant entry that predates
     /// this fold and is out of scope to reactivate here. If a future edit
@@ -7746,7 +7767,10 @@ mod tests {
             /// (`[[products]]`) or bare package name already selectable by
             /// `select_graph_dependencies`.
             FoldedProduct(&'static str),
-            FoldedPackage(&'static str),
+            FoldedPackage {
+                name: &'static str,
+                target: &'static str,
+            },
             /// Left as bash: `<excluded_name>` is the registry package or
             /// product id a pre-existing `[[exclusions]]`/`[[dormant_products]]`
             /// entry in `local-supported.toml` already keeps out of the
@@ -7768,12 +7792,7 @@ mod tests {
                 "build_nginx_php_vfs",
                 Expectation::FoldedProduct("browser-nginx-php"),
             ),
-    // mariadb-test has no `[[products]]` entry (matching the
-            // sibling test-support manifests test-php.toml/test-sqlite.toml,
-            // which are also manifest-only with no active product) but its
-            // package is already declared and bootstraps the identical
-            // build-mariadb-test.sh the bash builder called directly.
-            ("build_mariadb_test_vfs", Expectation::FoldedPackage("mariadb-test")),
+            // MariaDB test images are packages without active browser products.
             // NOTE: keep this table's folded (fn, id) pairs and the
             // `run_sh_folded_dispatch_matches_this_table` loop below in sync
             // — the second loop reads run.sh itself and asserts that each
@@ -7781,8 +7800,27 @@ mod tests {
             // `bootstrap_target <id>` with the SAME id listed here, so a
             // routing typo/regression (wrong product, or a revert to inline
             // bash) fails even though local-supported.toml is untouched.
-            ("build_mariadb_vfs", Expectation::DormantOrExcluded("mariadb-vfs")),
-            ("build_mariadb64_vfs", Expectation::DormantOrExcluded("mariadb-vfs")),
+            (
+                "build_mariadb_test_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-test",
+                    target: "mariadb-test",
+                },
+            ),
+            (
+                "build_mariadb_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-vfs",
+                    target: "mariadb-vfs",
+                },
+            ),
+            (
+                "build_mariadb64_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-vfs",
+                    target: "mariadb-vfs64",
+                },
+            ),
             ("build_erlang_vfs", Expectation::DormantOrExcluded("erlang-vfs")),
             ("build_python_vfs", Expectation::DormantOrExcluded("python-vfs")),
             ("build_perl_vfs", Expectation::DormantOrExcluded("perl-vfs")),
@@ -7810,13 +7848,13 @@ mod tests {
                     // passing. Read run.sh itself to close that gap.
                     assert_run_sh_folded_dispatch(&run_sh_source, function, id);
                 }
-                Expectation::FoldedPackage(name) => {
+                Expectation::FoldedPackage { name, target } => {
                     assert!(
                         package_names.contains(name),
                         "{function} expects declared package {name:?}; \
                          packages = {package_names:?}",
                     );
-                    assert_run_sh_folded_dispatch(&run_sh_source, function, name);
+                    assert_run_sh_folded_dispatch(&run_sh_source, function, target);
                 }
                 Expectation::DormantOrExcluded(name) => assert!(
                     dormant_products.contains(name) || excluded.contains(name),
@@ -9708,6 +9746,7 @@ materialization = "lazy"
                         guest_path: None,
                         mode: None,
                     }],
+                    fictions: Vec::new(),
                 },
             )]),
         };

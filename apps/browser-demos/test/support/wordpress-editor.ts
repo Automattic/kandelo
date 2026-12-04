@@ -18,13 +18,28 @@ export async function publishWordPressPost(frame: FrameLocator, title: string): 
   const page = frame.owner().page();
   const welcome = frame.getByRole("dialog", { name: "Welcome to the editor" });
   await page.addLocatorHandler(welcome, async () => {
-    await welcome.getByRole("button", { name: "Close", exact: true }).click({ timeout: 30_000 });
-  });
+    try {
+      await welcome.press("Escape", { timeout: 5_000 });
+    } catch (error) {
+      // WordPress may replace the guide while editor preferences load.
+      if (await welcome.isVisible()) throw error;
+    }
+  }, { noWaitAfter: true });
   try {
     await expectWordPressEditor(frame);
-    await frame.frameLocator('iframe[name="editor-canvas"]')
-      .getByRole("textbox", { name: "Add title", exact: true }).fill(title, { timeout: 30_000 });
-    await frame.getByRole("button", { name: "Publish", exact: true }).click({ timeout: 30_000 });
+    const titleField = frame.frameLocator('iframe[name="editor-canvas"]')
+      .getByRole("textbox", { name: "Add title", exact: true });
+    const publish = frame.getByRole("button", { name: "Publish", exact: true });
+    // Gutenberg can show the welcome dialog again while initializing preferences.
+    // Its dismissal moves focus, so retry the entire edit if it interrupts typing.
+    await expect(async () => {
+      await titleField.click({ timeout: 5_000 });
+      await titleField.press("ControlOrMeta+a", { timeout: 5_000 });
+      await titleField.pressSequentially(title, { timeout: 5_000 });
+      await expect(titleField).toHaveText(title, { timeout: 2_000 });
+      await expect(publish).toBeEnabled({ timeout: 5_000 });
+    }).toPass({ timeout: 60_000 });
+    await publish.click({ timeout: 30_000 });
     const panel = frame.locator(".editor-post-publish-panel");
     await panel.getByRole("button", { name: "Publish", exact: true }).click({ timeout: 30_000 });
     await expect(panel).toContainText("is now live", { timeout: 120_000 });

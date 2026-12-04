@@ -1,3 +1,8 @@
+import { SCUMMVM_PLAY_CATALOG, scummvmPlayScript } from "./scummvm-play-script";
+
+export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
+
+import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
 /** Compose the canonical browser shell from resolver-owned package outputs. */
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -12,6 +17,7 @@ import {
   parseKandeloDemoConfig,
   resolveDemoDockActions,
   resolveDemoInit,
+  resolveDemoRuntime,
   validateKandeloDemoConfig,
   type DemoDockMenuEntryConfig,
   type KandeloDemoConfig,
@@ -23,6 +29,7 @@ import {
   type ExperimentalTerminalProgram,
   type ExperimentalTerminalSession,
 } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
+import { assertKandeloFilesystemLayout } from "./filesystem-layout";
 import {
   ensureDirRecursive,
   serializeImage,
@@ -33,6 +40,7 @@ import {
 import {
   SHELL_LAZY_BINARY_SPECS,
   shellLazySpecDependency,
+  shellLazySpecDisplaces,
 } from "../lib/init/shell-binaries";
 import {
   NETHACK_PLAYGROUND,
@@ -54,6 +62,10 @@ import {
   PACKAGE_ROOTFS_SHELL_COMPOSITION,
 } from "./source-rootfs-shell-overlay";
 import type { ProgramOriginalResolver } from "./program-originals";
+import {
+  MAIN_SHELL_VFS_INODE_CAPACITY,
+  MAIN_SHELL_VFS_MIN_FREE_INODES,
+} from "../../../web-libs/kandelo-session/src/vfs-capacity";
 import {
   CANONICAL_SHELL_SELECTION,
   filterDemoConfigForSelection,
@@ -95,21 +107,20 @@ export interface SourceRootfsShellInputs {
   rootfsPath: string;
   caBundlePath: string;
   bashPath: string;
-  /** The five wayland-demo outputs; required when wayland-demo is selected. */
-  wldesktopPath?: string;
-  omarchydesktopPath?: string;
+  /** Data-only desktop archives, required when desktop-data is selected. */
   desktopDataPath?: string;
   libinputQuirksPath?: string;
   xkeyboardConfigPath?: string;
   /** Required when espeak-ng is selected. */
   espeakNgDataPath?: string;
   demoConfigPath: string;
-  demoProfileOverlayPath: string;
+  demoProfileOverlayPath?: string;
   /** The checked-in eager-content budget (packages/registry/shell/eager-budget.json). */
   eagerBudgetPath: string;
   outFile: string;
   resolveArtifact: ShellLazyArchiveResolver;
   resolveOriginal?: ProgramOriginalResolver;
+  sharedMemoryOutputs?: readonly SharedMemoryOutput[];
   sourceDateEpoch?: string;
   /**
    * Which shell packages the image carries. Absent is the canonical shell
@@ -282,6 +293,21 @@ function loadDemoConfig(path: string, label: string): KandeloDemoConfig {
 }
 
 const SOURCE_ROOTFS_DEMO_COMMANDS = {
+  "cage": {
+    executable: "/usr/bin/cage",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
+    executionBackend: "memory-group",
+  },
+  "sway": {
+    executable: "/usr/bin/sway",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
+    executionBackend: "memory-group",
+  },
+  "sway-sfwbar": {
+    executable: "/usr/bin/sway",
+    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config",
+    executionBackend: "memory-group",
+  },
   "dos-games": {
     executable: "/usr/bin/dos-play",
     command: "/usr/bin/dos-play keen1",
@@ -512,10 +538,11 @@ const GAME_EXCHANGE_RULES: ReadonlyArray<{
  * which the engine does not ignore (SDL turns it into a normal quit), and
  * waits for it, so the shell prompt returns only once the display is free.
  */
-const SCUMMVM_LAUNCH_SCRIPT = `#!/bin/sh
+function scummvmLaunchScript(program: "scummvm" | "scummvm-static"): string {
+  return `#!/bin/sh
 set -e
 GAMES=/var/games/scummvm
-INI="\${HOME:-/home/maker}/scummvm.ini"
+INI="\${HOME:-/home/maker}/${program}.ini"
 if [ ! -f "$INI" ]; then
     printf '[scummvm]\\ngui_scale=100\\nbrowser_lastpath=%s\\n' "$GAMES" > "$INI"
 fi
@@ -527,11 +554,13 @@ fi
 set +e
 ${SUPERVISE_FUNCTION}
 start_engine() {
-    /usr/libexec/scummvm --config="$INI" "$@" <&3 3<&- &
+    /usr/libexec/${program} --config="$INI" "$@" <&3 3<&- &
     engine=$!
 }
-supervise /run/user/1000/scummvm-launch.pid "$@"
+supervise /run/user/1000/${program}-launch.pid "$@"
 `;
+}
+const SCUMMVM_LAUNCH_SCRIPT = scummvmLaunchScript("scummvm");
 
 /**
  * The freeware games the ScummVM machine can fetch: one tracked data file,
@@ -553,7 +582,6 @@ supervise /run/user/1000/scummvm-launch.pid "$@"
 const SCUMMVM_FREEWARE_CATALOG_SOURCE = fileURLToPath(
   new URL("../../../packages/registry/shell/scummvm-freeware-games.json", import.meta.url),
 );
-const SCUMMVM_PLAY_CATALOG = "/usr/share/scummvm-play/games.tsv";
 const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-play";
 /** The dock action whose menu lists the catalog. */
 const SCUMMVM_FREEWARE_MENU_ACTION = "freeware";
@@ -722,157 +750,6 @@ function scummvmPlayCatalogTsv(catalog: ScummvmFreewareCatalog): string {
  * Every step announces itself as a `scummvm-play: ` line and the download
  * as a `#### N%` line: the dock shows both while the display is dark.
  */
-export const SCUMMVM_PLAY_SCRIPT = `#!/bin/sh
-set -e
-CATALOG=${SCUMMVM_PLAY_CATALOG}
-GAMES=/var/games/scummvm
-TAB=$(printf '\\t')
-RANGE_LIMIT=$((100 * 1024 * 1024))
-RANGE_SIZE=$((32 * 1024 * 1024))
-FALLBACK_SIZE=$((16 * 1024 * 1024))
-MAX_ATTEMPTS=3
-say() { echo "scummvm-play: $*" >&2; }
-download() {
-    expected_status=$1
-    expected_bytes=$2
-    max_attempts=$3
-    shift 3
-    attempt=1
-    while [ "$attempt" -le "$max_attempts" ]; do
-        rm -f "$ZIP.part" "$ZIP.status"
-        curl -fsSL -o "$ZIP.part" -w '%{http_code}' "$@" "$URL" > "$ZIP.status" &
-        fetch=$!
-        trap 'kill "$fetch" 2>/dev/null; rm -f "$ZIP" "$ZIP.part" "$ZIP.status"; exit 130' INT TERM
-        while kill -0 "$fetch" 2>/dev/null; do
-            got=0
-            if [ -f "$ZIP" ]; then got=$(wc -c < "$ZIP"); fi
-            if [ -f "$ZIP.part" ]; then got=$((got + $(wc -c < "$ZIP.part"))); fi
-            percent=$((got * 100 / BYTES))
-            if [ "$percent" -gt 99 ]; then percent=99; fi
-            printf '#### %d%%\\r' "$percent" >&2
-            sleep 1
-        done
-        status=0
-        wait "$fetch" || status=$?
-        response=$(cat "$ZIP.status" 2>/dev/null || true)
-        received=0
-        if [ -f "$ZIP.part" ]; then received=$(wc -c < "$ZIP.part"); fi
-        if [ "$status" -eq 0 ] && [ "$response" = "$expected_status" ] &&
-           [ "$received" -eq "$expected_bytes" ]; then
-            if [ "$expected_status" = 206 ]; then
-                if ! cat "$ZIP.part" >> "$ZIP"; then return 1; fi
-            elif ! mv "$ZIP.part" "$ZIP"; then
-                return 1
-            fi
-            rm -f "$ZIP.part" "$ZIP.status"
-            trap - INT TERM
-            return 0
-        fi
-        rm -f "$ZIP.part" "$ZIP.status"
-        if [ "$expected_status" = 206 ] && [ "$response" = 200 ]; then
-            trap - INT TERM
-            return 2
-        fi
-        if [ "$attempt" -eq "$max_attempts" ]; then break; fi
-        attempt=$((attempt + 1))
-        say "Retrying download (attempt $attempt/$max_attempts)..."
-        sleep "$((attempt - 1))"
-    done
-    trap - INT TERM
-    return 1
-}
-download_ranges() {
-    chunk_size=$1
-    attempts=$2
-    : > "$ZIP"
-    offset=0
-    while [ "$offset" -lt "$BYTES" ]; do
-        end=$((offset + chunk_size - 1))
-        if [ "$end" -ge "$BYTES" ]; then end=$((BYTES - 1)); fi
-        if download 206 "$((end - offset + 1))" "$attempts" -r "$offset-$end"; then
-            offset=$((end + 1))
-        else
-            range_status=$?
-            if [ "$chunk_size" -eq "$FALLBACK_SIZE" ]; then return "$range_status"; fi
-            say "Retrying in 16 MiB ranges..."
-            chunk_size=$FALLBACK_SIZE
-            attempts=$MAX_ATTEMPTS
-        fi
-    done
-}
-if [ "\${1:-}" = "--list" ]; then
-    cut -f1,3,6 "$CATALOG"
-    exit 0
-fi
-case "\${1:-}" in
-    ""|*[!a-z0-9-]*)
-        echo "usage: scummvm-play GAME (scummvm-play --list shows the games)" >&2
-        exit 2
-        ;;
-esac
-LINE=$(grep "^$1$TAB" "$CATALOG" || true)
-if [ -z "$LINE" ]; then
-    say "No game called $1 (scummvm-play --list shows the games)"
-    exit 2
-fi
-IFS="$TAB" read -r ID BYTES SIZE SHA256 URL TITLE <<ROW
-$LINE
-ROW
-DIR="$GAMES/$ID"
-ZIP="$GAMES/$ID.zip"
-if [ ! -f "$DIR/.targets" ]; then
-    say "Downloading $TITLE ($SIZE) from downloads.scummvm.org..."
-    rm -f "$ZIP" "$ZIP.part" "$ZIP.status"
-    downloaded=0
-    if [ "$BYTES" -gt "$RANGE_LIMIT" ]; then
-        if download_ranges "$RANGE_SIZE" 1; then downloaded=1; fi
-    elif download 200 "$BYTES" 1; then
-        downloaded=1
-    else
-        say "Retrying in 16 MiB ranges..."
-        if download_ranges "$FALLBACK_SIZE" "$MAX_ATTEMPTS"; then
-            downloaded=1
-        elif [ "$?" -eq 2 ]; then
-            say "Range requests unavailable; retrying the full download..."
-            rm -f "$ZIP"
-            if download 200 "$BYTES" "$((MAX_ATTEMPTS - 1))"; then downloaded=1; fi
-        fi
-    fi
-    if [ "$downloaded" -eq 0 ]; then
-        rm -f "$ZIP" "$ZIP.part" "$ZIP.status"
-        say "Download failed"
-        exit 1
-    fi
-    rm -f "$ZIP.status"
-    printf '#### 100%%\\n' >&2
-    say "Verifying the download (SHA-256)..."
-    if ! echo "$SHA256  $ZIP" | sha256sum -c - >/dev/null 2>&1; then
-        rm -f "$ZIP"
-        say "Checksum mismatch; refusing to run the download"
-        exit 1
-    fi
-    say "Unpacking the game..."
-    rm -rf "$DIR"
-    mkdir -p "$DIR"
-    if ! unzip -o -q "$ZIP" -d "$DIR"; then
-        rm -rf "$ZIP" "$DIR"
-        say "Unpacking failed"
-        exit 1
-    fi
-    rm -f "$ZIP"
-    say "Adding it to ScummVM..."
-    /usr/bin/scummvm --add --recursive -p "$DIR" \\
-        | sed -n 's/^  Target: *//p' > "$DIR/.targets.partial"
-    mv "$DIR/.targets.partial" "$DIR/.targets"
-fi
-if [ "$(grep -c . "$DIR/.targets" || true)" = 1 ]; then
-    say "Starting $TITLE..."
-    exec /usr/bin/scummvm "$(cat "$DIR/.targets")"
-fi
-say "Opening the ScummVM launcher; $TITLE is in its game list"
-exec /usr/bin/scummvm
-`;
-
 export function composeSourceRootfsDemoConfig(
   basePath: string,
   profileOverlayPath: string,
@@ -915,6 +792,11 @@ export function composeSourceRootfsDemoConfig(
       "source-rootfs demo profile overlay must contain exactly the " +
         `image-owned profiles: ${expectedProfileIds.join(", ")}`,
     );
+  }
+  for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
+    if ("executionBackend" in expected && resolveDemoRuntime(overlay, id).executionBackend !== expected.executionBackend) {
+      throw new Error(`source-rootfs desktop profile ${id} must request the memory-group backend`);
+    }
   }
   const composedProfiles = { ...baseProfiles };
   for (const profileId of Object.keys(overlayProfiles)) {
@@ -1225,6 +1107,49 @@ function optionalLazyIdentity(
  * actually happened rather than silently accepting either an unrelated
  * change or no change at all.
  */
+/**
+ * The base-image placeholders the overlay displaces (a lazy-binary spec's
+ * `displaces`), with their rootfs lazy identities. Only placeholders whose
+ * replacing package the shell includes are displaced; the rest must survive
+ * unchanged like any other rootfs file.
+ */
+function displacedPlaceholderIdentities(
+  fs: KandeloImageFs,
+  includes: (dependency: string) => boolean,
+): { path: string; identity: LazyIdentity }[] {
+  const displaced: { path: string; identity: LazyIdentity }[] = [];
+  for (const spec of SHELL_LAZY_BINARY_SPECS) {
+    if (!includes(shellLazySpecDependency(spec))) continue;
+    for (const path of shellLazySpecDisplaces(spec)) {
+      const identity = optionalLazyIdentity(fs, path);
+      if (identity !== null) displaced.push({ path, identity });
+    }
+  }
+  return displaced;
+}
+
+/**
+ * Each displaced placeholder's path must now name the replacing program (its
+ * lazy file or an alias of it), not the placeholder: the overlay removed the
+ * placeholder so the replacement could claim the path.
+ */
+function requirePlaceholdersSuperseded(
+  fs: KandeloImageFs,
+  displaced: readonly { path: string; identity: LazyIdentity }[],
+): void {
+  for (const { path, identity } of displaced) {
+    let stat;
+    try {
+      stat = fs.lstat(path);
+    } catch {
+      throw new Error(`${path} lost its posix-utils-lite placeholder but nothing replaced it`);
+    }
+    if (sameLazyIdentity(stat, identity)) {
+      throw new Error(`${path} still resolves to the posix-utils-lite placeholder`);
+    }
+  }
+}
+
 function requireManSupersededByMandoc(
   fs: KandeloImageFs,
   priorIdentity: LazyIdentity | null,
@@ -1297,7 +1222,12 @@ function requireCompleteProductShellContract(
   // promises a program it does not carry.
   for (const spec of SHELL_LAZY_BINARY_SPECS) {
     if (!selectionIncludes(selection, shellLazySpecDependency(spec))) {
-      if (imagePathExists(fs, spec.vfsPath)) {
+      // A program that displaces a base placeholder at its own path (gettext's
+      // /usr/bin/gettext) leaves that placeholder in place when unselected.
+      if (
+        imagePathExists(fs, spec.vfsPath) &&
+        !shellLazySpecDisplaces(spec).includes(spec.vfsPath)
+      ) {
         throw new Error(
           `partial shell carries ${spec.vfsPath} from unselected ${shellLazySpecDependency(spec)}`,
         );
@@ -1405,7 +1335,7 @@ function dependencyEnvKey(name: string): string {
   return name.replaceAll("-", "_").toUpperCase();
 }
 
-function strictResolverFromDependencyEnvironment(
+export function strictResolverFromDependencyEnvironment(
   env: NodeJS.ProcessEnv,
   declaredDependencies = SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET,
 ): ShellLazyArchiveResolver {
@@ -1687,10 +1617,8 @@ export async function buildSourceRootfsShellImage(
   // The rootfs owns its own eager programs (login); only what this composer
   // adds is held to the lazy default.
   const sourceEagerPrograms = eagerWasmPrograms(fs);
-  const composedDemo = composeSourceRootfsDemoConfig(
-    inputs.demoConfigPath,
-    inputs.demoProfileOverlayPath,
-  );
+  const composedDemo = composeSourceRootfsDemoConfig(inputs.demoConfigPath,
+    requiredInput(inputs.demoProfileOverlayPath, 'demo profile overlay'));
   const demoSelection = selectDemoConfig(composedDemo, selection);
   const demo = demoSelection.bytes;
   const includedProfiles = new Set(demoSelection.included);
@@ -1715,24 +1643,20 @@ export async function buildSourceRootfsShellImage(
   const priorManIdentity = includes("mandoc-browser-bundle")
     ? optionalLazyIdentity(fs, "/usr/bin/man")
     : null;
+  // The same for the placeholders real programs displace (ar, nm, strip and
+  // strings, replaced by the LLVM binary tools).
+  const displacedPlaceholders = displacedPlaceholderIdentities(fs, includes);
   const omittedLazyIdentities = [
     sourceBash.identity,
     ...(priorManIdentity ? [priorManIdentity] : []),
+    ...displacedPlaceholders.map(({ identity }) => identity),
   ];
   const unrelatedLazyBefore = lazyRecords(fs, omittedLazyIdentities);
 
   const bash = readRegularInput(inputs.bashPath, "bash dependency");
   const caBundle = readRegularInput(inputs.caBundlePath, "rootfs CA bundle dependency");
-  const desktop = includes("wayland-demo")
+  const desktop = includes("desktop-data")
     ? {
-      wldesktop: readRegularInput(
-        requiredInput(inputs.wldesktopPath, "the wldesktop launcher"),
-        "wldesktop launcher dependency",
-      ),
-      omarchydesktop: readRegularInput(
-        requiredInput(inputs.omarchydesktopPath, "the omarchydesktop launcher"),
-        "omarchydesktop launcher dependency",
-      ),
       dataPath: requiredInput(inputs.desktopDataPath, "the desktop data archive"),
       xkeyboardConfigPath: requiredInput(inputs.xkeyboardConfigPath, "the xkeyboard-config archive"),
       libinputQuirks: readRegularInput(
@@ -1771,17 +1695,10 @@ export async function buildSourceRootfsShellImage(
     "production shell overlay",
   );
   requireManSupersededByMandoc(fs, priorManIdentity);
+  requirePlaceholdersSuperseded(fs, displacedPlaceholders);
   requireCompleteProductShellContract(fs, selection);
 
   ensureDirRecursive(fs, "/usr/bin");
-  // The desktops' launchers are small scripts, written eagerly. Every Wasm
-  // program they exec (wlcompositor, wlterm, foot, Quickshell, ...)
-  // is a lazy file registered by the overlay above, so a machine that never
-  // starts a desktop never fetches them.
-  if (desktop !== null) {
-    writeVfsBinary(fs, "/usr/bin/wldesktop", desktop.wldesktop, 0o755);
-    writeVfsBinary(fs, "/usr/bin/omarchydesktop", desktop.omarchydesktop, 0o755);
-  }
   // WHY: CA, speech, cursor, keymap and desktop data need not be fetched to boot a shell.
   // Register the exact package ZIPs at their compiled-in guest paths: normal
   // open/read triggers a verified first-use fetch on both Node and browser.
@@ -1820,17 +1737,18 @@ export async function buildSourceRootfsShellImage(
   // wrapper, scummvm-play and its catalog are eager. Game data is either the
   // user's own upload or a freeware game scummvm-play fetches; both land in
   // /var/games/scummvm; the image account owns that mutable game directory.
-  if (includes("scummvm")) {
+  for (const program of ["scummvm", "scummvm-static"] as const) {
+    if (!includes(program)) continue;
     writeVfsBinary(
       fs,
-      "/usr/bin/scummvm",
-      new TextEncoder().encode(SCUMMVM_LAUNCH_SCRIPT),
+      `/usr/bin/${program}`,
+      new TextEncoder().encode(scummvmLaunchScript(program)),
       0o755,
     );
     writeVfsBinary(
       fs,
-      SCUMMVM_PLAY_COMMAND,
-      new TextEncoder().encode(SCUMMVM_PLAY_SCRIPT),
+      `/usr/bin/${program}-play`,
+      new TextEncoder().encode(scummvmPlayScript(program)),
       0o755,
     );
     ensureDirRecursive(fs, "/usr/share/scummvm-play");
@@ -1908,7 +1826,7 @@ export async function buildSourceRootfsShellImage(
     ["/var/games/quake", "tyrquake"],
     ["/var/games/quake/id1", "tyrquake"],
     ["/var/games/doom", "fbdoom"],
-    ["/var/games/scummvm", "scummvm"],
+    ["/var/games/scummvm", includes("scummvm") ? "scummvm" : "scummvm-static"],
   ] as const) {
     if (!includes(owner)) continue;
     fs.chown(path, 1000, 1000);
@@ -1923,7 +1841,12 @@ export async function buildSourceRootfsShellImage(
   ensureDirRecursive(fs, "/etc/kandelo");
   writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);
 
+  // WHY: this composer serializes directly for its size gate; enforce the
+  // same layout contract as saveImage before publishing deferred archives.
+  assertKandeloFilesystemLayout(fs);
   // Checked before saving so a rejected composition writes no output.
+  // Normal package outputs provide variants without a consumer-specific list.
+  installSharedMemoryOutputs(fs, inputs.sharedMemoryOutputs ?? sharedMemoryOutputsFromEnvironment(process.env));
   requireLazyShellPrograms(sourceEagerPrograms, fs);
   requireLazyShellData(fs, selection);
   // WHY: every visitor downloads and decompresses the eager content before
@@ -1939,8 +1862,13 @@ export async function buildSourceRootfsShellImage(
 
   // Serialized here rather than through saveImage so the compressed-size
   // budget is checked before anything is written.
+  fs.setExportInodeCapacity(MAIN_SHELL_VFS_INODE_CAPACITY);
   const serialized = await serializeImage(fs, inputs.outFile, {
     expectedMaxByteLength: sourceCapacity.maxByteLength,
+    headroom: {
+      minimumFreeBytes: 0,
+      minimumFreeInodes: MAIN_SHELL_VFS_MIN_FREE_INODES,
+    },
     metadata: {
       ...sourceMetadata,
       version: 1,
@@ -2013,11 +1941,9 @@ const REQUIRED_FLAGS = [
 
 /** Inputs only a selection that includes their package needs. */
 const SELECTED_INPUT_FLAGS: ReadonlyArray<{ flag: string; pkg: string }> = [
-  { flag: "--wldesktop", pkg: "wayland-demo" },
-  { flag: "--omarchydesktop", pkg: "wayland-demo" },
-  { flag: "--desktop-data", pkg: "wayland-demo" },
-  { flag: "--libinput-quirks", pkg: "wayland-demo" },
-  { flag: "--xkeyboard-config", pkg: "wayland-demo" },
+  { flag: "--desktop-data", pkg: "desktop-data" },
+  { flag: "--libinput-quirks", pkg: "desktop-data" },
+  { flag: "--xkeyboard-config", pkg: "desktop-data" },
   { flag: "--espeak-ng-data", pkg: "espeak-ng" },
 ];
 
@@ -2058,9 +1984,7 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
     ) {
       throw new Error(
         "usage: build-source-rootfs-shell-image.ts " +
-          "--rootfs <rootfs.vfs.zst> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
-          "--wldesktop <wldesktop> " +
-          "--omarchydesktop <omarchydesktop> " +
+          "--rootfs <rootfs.kandelo-disk> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
           "--desktop-data <kandelo-desktop-data.zip> " +
           "--libinput-quirks <libinput-quirks.zip> " +
           "--xkeyboard-config <xkeyboard-config.zip> " +
@@ -2069,7 +1993,7 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
           "--eager-budget <eager-budget.json> " +
           "--dependency-contract <dependencies.json> " +
           "[--selection <selection.json>] " +
-          "--out <shell.vfs.zst>",
+          "--out <shell.kandelo-disk>",
       );
     }
     values.set(flag, value);
@@ -2102,8 +2026,6 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
     rootfsPath: values.get("--rootfs")!,
     caBundlePath: values.get("--ca-bundle")!,
     bashPath: values.get("--bash")!,
-    wldesktopPath: values.get("--wldesktop"),
-    omarchydesktopPath: values.get("--omarchydesktop"),
     desktopDataPath: values.get("--desktop-data"),
     libinputQuirksPath: values.get("--libinput-quirks"),
     xkeyboardConfigPath: values.get("--xkeyboard-config"),

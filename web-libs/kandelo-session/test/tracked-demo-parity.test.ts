@@ -12,7 +12,7 @@ import { TRACKED_DEMO_CONFIG_SOURCES } from "../../../images/vfs/scripts/tracked
 
 /**
  * The gallery listing is aggregated from the TRACKED demo-config sources, not
- * from built images — that is what lets a fresh worktree with zero `.vfs.zst`
+ * from built images — that is what lets a fresh worktree with zero `.kandelo-disk`
  * files still render the gallery. This file guards the property that
  * aggregation depends on, now that the app-side `PRESET_LIBRARY` those ids
  * used to be checked against is gone: every curated roster entry names a

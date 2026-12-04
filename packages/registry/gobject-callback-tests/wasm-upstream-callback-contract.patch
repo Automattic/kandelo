@@ -130,3 +130,66 @@ child closures retain their actual inner GValue representation.
 @@ -132 +149 @@
 -  test_source (source, G_CALLBACK (iochannel_quit_callback));
 +  test_source (source, G_CALLBACK (child_quit_callback));
+--- a/gobject/tests/signals.c
++++ b/gobject/tests/signals.c
+@@ -633,2 +633,4 @@
+-			 gint        v_int3)
+-{
++			 gint        v_int3,
++			 gpointer    user_data)
++{
++  (void) user_data;
+@@ -656,2 +658,3 @@
+-on_generic_marshaller_enum_return_signed_1 (Test *obj)
+-{
++on_generic_marshaller_enum_return_signed_1 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -662,2 +665,3 @@
+-on_generic_marshaller_enum_return_signed_2 (Test *obj)
+-{
++on_generic_marshaller_enum_return_signed_2 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -699,2 +703,3 @@
+-on_generic_marshaller_enum_return_unsigned_1 (Test *obj)
+-{
++on_generic_marshaller_enum_return_unsigned_1 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -705,2 +710,3 @@
+-on_generic_marshaller_enum_return_unsigned_2 (Test *obj)
+-{
++on_generic_marshaller_enum_return_unsigned_2 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -744,2 +750,3 @@
+-on_generic_marshaller_int_return_signed_1 (Test *obj)
+-{
++on_generic_marshaller_int_return_signed_1 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -750,2 +757,3 @@
+-on_generic_marshaller_int_return_signed_2 (Test *obj)
+-{
++on_generic_marshaller_int_return_signed_2 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -808,2 +816,3 @@
+-on_generic_marshaller_uint_return_1 (Test *obj)
+-{
++on_generic_marshaller_uint_return_1 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -814,2 +823,3 @@
+-on_generic_marshaller_uint_return_2 (Test *obj)
+-{
++on_generic_marshaller_uint_return_2 (Test *obj, gpointer user_data)
++{
++  (void) user_data;
+@@ -868,2 +878,3 @@
+-on_generic_marshaller_interface_return (Test *test)
+-{
++on_generic_marshaller_interface_return (Test *test, gpointer user_data)
++{
++  (void) user_data;

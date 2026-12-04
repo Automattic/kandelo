@@ -1,3 +1,5 @@
+import type { MouseInputPacket } from "./input/input-source.js";
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -17,6 +19,7 @@ export type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   EnumProcsRequestMessage,
@@ -62,6 +65,7 @@ import type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   EnumProcsRequestMessage,
@@ -172,7 +176,7 @@ export interface InitMessage {
   kernelWasmBytes: ArrayBuffer;
   /**
    * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a
-   * zstd-decoded `.vfs.zst`). The kernel worker hands them to the kernel,
+   * zstd-decoded `.kandelo-disk`). The kernel worker hands them to the kernel,
    * which parses the image and owns `/`; an imported image's seal is checked
    * by the verified image-mount resolver first. No VFS buffer is shared with
    * the main thread. Demos that need `/etc/{passwd,group,hosts,services}` bake
@@ -183,8 +187,11 @@ export interface InitMessage {
   opfsImage?: OpfsFileReference;
   opfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
+  experimentalKifsV3Identity?: string;
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -218,6 +225,7 @@ export interface InitMessage {
   workerEntryUrl: string;
   bridgePort?: MessagePort;
   config: {
+    experimentalMemoryGroup?: TrustedMemoryGroupOptions;
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
@@ -263,6 +271,8 @@ export interface OwnedJobMessage {
 }
 
 export interface SpawnMessage {
+  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
+  executionBackend?: "ordinary" | "memory-group";
   ownedJob?: { id: string; timeoutMs: number };
   type: "spawn";
   requestId: number;
@@ -330,19 +340,10 @@ export interface RegisterPtyOutputMessage {
   pid: number;
 }
 
-/**
- * Main-thread → kernel-worker mouse injection. The main thread captures
- * canvas mouse events and forwards them here; the worker calls
- * `CentralizedKernelWorker.injectMouseEvent` which appends a 3-byte PS/2
- * frame to the kernel queue and wakes any blocked reader of
- * `/dev/input/mice`.
- */
-export interface MouseInjectMessage {
-  type: "mouse_inject";
-  dx: number;
-  dy: number;
-  buttons: number;
-}
+/** Single packet or ordered motion packets for `/dev/input/mice`. */
+export type MouseInjectMessage = { type: "mouse_inject" } & (
+  MouseInputPacket | { packets: readonly MouseInputPacket[] }
+);
 
 /**
  * Main-thread → kernel-worker evdev injection. The main thread's
@@ -452,6 +453,7 @@ export interface ExportRootfsImageToFileMessage {
   requestId: number;
   file: OpfsFileReference;
   reportProgress?: boolean;
+  portable?: true;
 }
 
 export interface RootfsImageExportProgressMessage {
@@ -501,6 +503,7 @@ export type MainToKernelMessage =
   | RegisterPtyOutputMessage
   | GetForkCountRequestMessage
   | GetKernelMemoryPagesRequestMessage
+  | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
   | MouseInjectMessage
@@ -525,6 +528,8 @@ export type MainToKernelMessage =
 
 export interface ReadyMessage {
   type: "ready";
+  rootfsFormatVersion?: number;
+  rootfsJournalEnabled?: boolean;
   /** Forward directly to the AudioWorklet; never decode kernel memory here. */
   pcmPort?: MessagePort;
 }

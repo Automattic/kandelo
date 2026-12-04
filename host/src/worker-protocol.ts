@@ -1,10 +1,14 @@
+import type { StatLeaseBinding } from "./stat-lease";
+import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
+import type { ThreadTlsAllocation } from "./thread-allocator";
+import type { WasmIndirectCallTrap } from "./trap-signals";
 import type {
   ForkHostImportWorkerInit,
 } from "./fork-host-import-runtime";
 import type {
   ForkExternrefImportWake,
 } from "./fork-externref-import-mailbox";
-import type { ProcessForkMode } from "./generated/abi";
+import { MEMORY_GROUP_PROTOCOL, type ProcessForkMode } from "./generated/abi";
 
 export type ForkMemoryOwnership = "copied" | "borrowed";
 
@@ -18,9 +22,9 @@ export type ForkMemoryOwnership = "copied" | "borrowed";
  * consumes it must share one token. A duplicated literal would fail as a
  * silent timeout and lose the exact ownership fence for that old generation.
  */
-export const EXEC_RETIRE_SIGNAL_CODE = 0x4b455852; // "KEXR"
+export const EXEC_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec;
 /** Host-only unwind after Rust already committed exit; never issue SYS_EXIT. */
-export const EXIT_RETIRE_SIGNAL_CODE = 0x4b455854; // "KEXT"
+export const EXIT_RETIRE_SIGNAL_CODE = MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exit;
 
 export type HostToWorkerMessage =
   | CentralizedWorkerInitMessage
@@ -34,10 +38,13 @@ export type HostToWorkerMessage =
  * to communicate with the CentralizedKernelWorker.
  */
 export interface CentralizedWorkerInitMessage {
+  statLeaseBinding?: StatLeaseBinding;
   type: "centralized_init";
   pid: number;
   /** User program bytes (compiled with channel_syscall.c — no kernel imports) */
   programBytes: ArrayBuffer;
+  /** Template key for the original program from the owning kernel worker's cache. */
+  programTemplateId?: Uint8Array;
   /** Pre-compiled WebAssembly module (avoids recompilation in web workers) */
   programModule?: WebAssembly.Module;
   /** Shared Memory for this process (also shared with CentralizedKernelWorker) */
@@ -137,6 +144,8 @@ export interface CentralizedThreadInitMessage {
   pid: number;
   tid: number;
   programBytes: ArrayBuffer;
+  /** Template key for the original program before any thread-specific patch. */
+  programTemplateId?: Uint8Array;
   programModule?: WebAssembly.Module;
   memory: WebAssembly.Memory;
   /** Main process channel offset. The thread reads the process-wide dlopen
@@ -157,10 +166,8 @@ export interface CentralizedThreadInitMessage {
   stackPtr: number;
   tlsPtr: number;
   ctidPtr: number;
-  /** Pre-allocated address in shared memory for Wasm TLS initialization. */
-  tlsOffset: number;
-  /** @deprecated Use tlsOffset. */
-  tlsAllocAddr: number;
+  /** Pre-allocated executable TLS range in shared process memory. */
+  tls: ThreadTlsAllocation;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
   /** See [`CentralizedWorkerInitMessage#kernelAbiVersion`]. */
@@ -180,6 +187,7 @@ export type WorkerToHostMessage =
   | ForkReplayReadyMessage
   | WorkerExitMessage
   | ThreadExitMessage
+  | ThreadReadyMessage
   | WorkerMemoryQuiescentMessage
   | WorkerExecRetiredMessage
   | WorkerErrorMessage
@@ -204,6 +212,13 @@ export interface WorkerExitMessage {
   status: number;
 }
 
+/** Internal startup acknowledgement; never a memory-retirement fence. */
+export interface ThreadReadyMessage {
+  type: "thread_ready";
+  pid: number;
+  tid: number;
+}
+
 export interface ThreadExitMessage {
   type: "thread_exit";
   pid: number;
@@ -218,6 +233,8 @@ export interface WorkerMemoryQuiescentMessage {
   type: "memory_quiescent";
   pid: number;
   tid?: number;
+  /** Exact grouped admission; ordinary fences omit it. */
+  memoryGroup?: MemoryGroupTaskReceipt;
 }
 
 /** Internal acknowledgement that an exec-discarded process Worker unwound. */
@@ -231,6 +248,7 @@ export interface WorkerErrorMessage {
   type: "error";
   pid: number;
   message: string;
+  wasmIndirectCallTrap?: WasmIndirectCallTrap;
 }
 
 export interface ExecRequestMessage {

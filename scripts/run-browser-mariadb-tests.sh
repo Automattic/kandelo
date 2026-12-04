@@ -4,18 +4,14 @@ set -euo pipefail
 # Run MariaDB mysql-test suite in a headless browser via Playwright.
 #
 # Prerequisites:
-#   bash packages/registry/mariadb/build-mariadb.sh   # builds mariadbd + mysqltest
-#   bash build.sh                                  # builds kernel wasm
-#   bash images/vfs/scripts/build-mariadb-test-vfs-image.sh  # builds test VFS image
+#   ./run.sh build kernel mariadb-test
+#   npx playwright install chromium
 #
 # Usage:
 #   scripts/run-browser-mariadb-tests.sh              # run curated tests
 #   scripts/run-browser-mariadb-tests.sh test1 test2   # run specific tests
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-INSTALL_DIR="$REPO_ROOT/packages/registry/mariadb/mariadb-install"
-KERNEL_WASM="$("$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm)"
-VFS_IMAGE="$REPO_ROOT/apps/browser-demos/public/mariadb-test.vfs.zst"
 RUNNER="$REPO_ROOT/scripts/browser-mariadb-test-runner.ts"
 
 # ── Curated tests (from full browser triage of all 1183 tests) ──
@@ -104,18 +100,13 @@ is_expected_fail() {
 check_prereqs() {
     local missing=0
 
-    if [ ! -f "$INSTALL_DIR/bin/mariadbd.wasm" ]; then
-        echo "ERROR: mariadbd.wasm not found. Run: bash packages/registry/mariadb/build-mariadb.sh" >&2
+    if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
+        echo "ERROR: MariaDB test VFS image not found. Run: ./run.sh build mariadb-test" >&2
         missing=1
     fi
 
-    if [ ! -f "$INSTALL_DIR/bin/mysqltest.wasm" ]; then
-        echo "ERROR: mysqltest.wasm not found. Run: bash packages/registry/mariadb/build-mariadb.sh" >&2
-        missing=1
-    fi
-
-    if [ ! -f "$KERNEL_WASM" ]; then
-        echo "ERROR: kernel wasm not found. Run: bash build.sh" >&2
+    if ! "$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm >/dev/null; then
+        echo "ERROR: kernel wasm not found. Run: ./run.sh build kernel" >&2
         missing=1
     fi
 
@@ -153,12 +144,6 @@ while [ $# -gt 0 ]; do
 done
 
 check_prereqs
-
-# Build test VFS image if missing
-if [ ! -f "$VFS_IMAGE" ]; then
-    echo "Building test VFS image..."
-    bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-test-vfs-image.sh"
-fi
 
 # Use curated tests if none specified
 if [ ${#TEST_ARGS[@]} -eq 0 ]; then
@@ -275,7 +260,10 @@ for status_prefix in "FAIL " "XPASS"; do
     fi
 done
 
-# Exit with error if any unexpected failures
-if [ $FAIL -gt 0 ] || [ $XPASS -gt 0 ]; then
+if [ "$RUNNER_EXIT" -ne 0 ] || [ "$TOTAL" -ne "${#TEST_ARGS[@]}" ]; then
+    echo "ERROR: MariaDB runner exited $RUNNER_EXIT and reported $TOTAL of ${#TEST_ARGS[@]} cases" >&2
+    exit 1
+fi
+if [ "$FAIL" -gt 0 ] || [ "$XPASS" -gt 0 ]; then
     exit 1
 fi

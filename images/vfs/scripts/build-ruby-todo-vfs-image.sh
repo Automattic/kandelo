@@ -14,7 +14,7 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
   VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
 fi
-VFS="$VFS_DIR/ruby-todo-vfs.vfs.zst"
+VFS="$VFS_DIR/ruby-todo-vfs.kandelo-disk"
 
 work_tmpdir="$(mktemp -d /tmp/kandelo-ruby-todo-vfs.XXXXXX)"
 trap 'rm -rf "$work_tmpdir"' EXIT
@@ -31,7 +31,7 @@ else
 fi
 echo "==> Ruby runtime: $RUNTIME_ZIP"
 mkdir -p "$work_tmpdir/runtime"
-unzip -oq "$RUNTIME_ZIP" -d "$work_tmpdir/runtime"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$work_tmpdir/runtime"
 
 RUBY_RUNTIME_DIR="$work_tmpdir/runtime" TMPDIR="$work_tmpdir" \
   npx tsx "$SCRIPT_DIR/build-ruby-todo-vfs-image.ts" "$VFS"
@@ -46,4 +46,4 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary ruby-todo-vfs "$VFS_DIR/ruby-todo-vfs.vfs.zst"
+install_local_binary ruby-todo-vfs "$VFS_DIR/ruby-todo-vfs.kandelo-disk"

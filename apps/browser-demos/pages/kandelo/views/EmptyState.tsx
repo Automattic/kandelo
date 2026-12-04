@@ -14,17 +14,18 @@ import type {
   BootDescriptor, GalleryItem,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
-type Door = "preset" | "paste" | "upload" | null;
+type Door = "preset" | "paste" | null;
 
 export interface EmptyStateProps {
   onLaunchItem: (item: GalleryItem) => void;
   onBrowseAll: () => void;
   /** Called once the user pastes a Kandelo URL and confirms boot. */
   onApplyDescriptor: (desc: BootDescriptor) => void;
+  onImportImage?: () => void;
 }
 
 export const EmptyState: React.FC<EmptyStateProps> = ({
-  onLaunchItem, onBrowseAll, onApplyDescriptor,
+  onLaunchItem, onBrowseAll, onApplyDescriptor, onImportImage,
 }) => {
   const [door, setDoor] = React.useState<Door>(null);
   const [pasteUrl, setPasteUrl] = React.useState("");
@@ -60,7 +61,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         <div className="kempty-hero">
           <img className="kempty-logo" src={markUrl} alt="" />
           <h1 className="kempty-wordmark">Kandelo</h1>
-          <div className="kempty-tag">Boot a VFS image in your browser.</div>
+          <div className="kempty-tag">Start a computer in your browser.</div>
         </div>
 
         <div className="kempty-doors">
@@ -77,7 +78,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                 <rect x="10" y="11" width="6" height="6" rx="1" />
               </svg>
             </div>
-            <div className="kempty-door-title">Boot a preset VFS image</div>
+            <div className="kempty-door-title">Start from a preset</div>
             <div className="kempty-door-sub">
               Start a ready-made shell, server stack, or graphical demo.
             </div>
@@ -99,21 +100,20 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
             </div>
           </button>
 
-          <button
+          {onImportImage && <button
             className="kempty-door"
-            data-active={door === "upload" ? "true" : undefined}
-            onClick={() => setDoor((d) => (d === "upload" ? null : "upload"))}
+            onClick={onImportImage}
           >
             <div className="kempty-door-icon">
               <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5">
                 <path d="M9 3v8M6 6l3-3 3 3M3 14h12M3 14v2h12v-2" />
               </svg>
             </div>
-            <div className="kempty-door-title">Bring your own VFS image</div>
+            <div className="kempty-door-title">Import disk image</div>
             <div className="kempty-door-sub">
-              Drop a .vfs.zst or signed manifest. Kandelo boots it in a sandbox.
+              Open a disk image from this device or a URL.
             </div>
-          </button>
+          </button>}
         </div>
 
         {door === "paste" && (
@@ -136,23 +136,6 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                 {pasteError}
               </div>
             )}
-          </div>
-        )}
-
-        {door === "upload" && (
-          <div style={{
-            padding: "24px 20px",
-            border: "1px dashed var(--k-border-strong)",
-            borderRadius: "var(--k-radius)",
-            textAlign: "center",
-            background: "var(--k-surface-sunk)",
-          }}>
-            <div style={{ fontSize: 13, color: "var(--k-text)", fontWeight: 600 }}>
-              Drop a .vfs.zst file here
-            </div>
-            <div style={{ fontSize: 11.5, color: "var(--k-text-muted)", marginTop: 4 }}>
-              or click to choose · max 256 MiB · signature optional
-            </div>
           </div>
         )}
 

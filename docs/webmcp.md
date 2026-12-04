@@ -13,7 +13,7 @@ status before choosing execution, file or preview tools. These entry-point tool
 descriptions also carry this context so agents can discover the purpose and
 capabilities directly from the tool catalog.
 
-Kandelo exposes 17 tools on its application document when the browser implements
+Kandelo exposes 18 tools on its application document when the browser implements
 `document.modelContext.registerTool`. The tools use the same computer, terminal
 tabs and preview shown in the UI. Browsers without this API retain the normal UI.
 The app registers tools in its own document. Guest web previews share the
@@ -84,6 +84,7 @@ and ordinary boot services keep their existing output destinations on both hosts
 | `write_file` | absolute `path`, `content`, `encoding?`, explicit `overwrite` | `overwrite:true` creates or replaces; returns bytesWritten. `false` creates with the shell's noclobber option (O_EXCL) and returns `FILE_EXISTS` without altering an existing path or symlink. Parent must exist. The write is a guest process of the agent's account, so it needs that account's permissions and follows symlinks as `open` does; a refusal returns `PERMISSION_DENIED`. |
 | `navigate_preview` | guest URL `path` | Reveals and requests navigation within the existing guest bridge; returns requestedPath, preview and previewProgress. Poll status for HTTP/load/render observations. |
 | `read_logs` | `cursor?`, `limit?`, `level?` | Timestamped entries, nextCursor, truncated, hasMore. Levels: info, warn, err, ok, debug. |
+| `export_disk_image` | none | Prepares a bootable disk image of the running computer as a Kandelo disk (`.kandelo-disk`) and opens the **Export disk image** dialog. Returns `name`, `bytes`, `sha256`, and `downloadReady`. |
 | `create_launch_link` | `profileId?`, `startupScript?` | Encoded URL, sizeBytes, explanation of what it reproduces. Does not open, publish or execute it. |
 
 Supported terminal keys: `enter`, `ctrl_c`, `ctrl_d`, `ctrl_z`, `tab`, `escape`,
@@ -93,9 +94,14 @@ prompt is visible. Read output to determine the current interactive state. The
 page attaches to a dock terminal on the first terminal tool call, keeps the
 terminal's size, and so starts no shell while no agent uses the terminals.
 
+`export_disk_image` uses the same operation as **More → Export → Export disk image**.
+`downloadReady` means the verified image is staged in this browser and the
+user can choose **Save image** in Kandelo. The result carries the file's
+identity without transferring its bytes through the tool response.
+
 ## Image-declared tools
 
-The 17 tools above ship with the app. A booted image declares tools of its own,
+The 18 tools above ship with the app. A booted image declares tools of its own,
 so an image can say what an agent may do with it without anyone building a page
 per image.
 
@@ -200,9 +206,9 @@ Two rules separate the two sources.
 
 - **`kandelo_` is reserved.** An image that declares a tool under that prefix is
   refused and the refusal is logged; the other tools in the directory still
-  register. A VFS image arrives from a URL a share link names, so an image-
-  declared tool carrying the built-in prefix would let untrusted input
-  impersonate a platform tool.
+  register. Share links can load disk images from external URLs. Reserving the
+  prefix prevents a tool from an untrusted image from impersonating a platform
+  tool.
 - **No image-declared tool is annotated read-only.** The image decides both the
   description and the command, and neither the app nor the agent can tell a read
   from a write, so `readOnlyHint` is always `false` and
@@ -263,6 +269,24 @@ file is reported as `FILE_NOT_FOUND` because the existing regular-file read API
 returns null for both.
 
 ## Example agent workflows
+
+### Deliver a file to the user
+
+Use `kandelo_run_command` to publish a file from the guest computer:
+
+```json
+{ "script": "kandelo-publish /tmp/report.csv" }
+```
+
+Observe successful job completion, checking stderr on failure, then tell the
+user to click **Save** on the `report.csv` output card. The output ID printed
+on stdout identifies the publication; it is not proof of a download to the
+user's device. Archive directories before publishing. Streamed producers can
+wait for the user to start saving, so allow for that interaction in the job
+timeout. See the [file-transfer guide](../docs-site/guide/moving-files.md)
+for examples and the complete command syntax.
+
+### Other workflows
 
 1. Discover profiles, launch one, and poll status until the new computer runs.
 2. List terminals and read TTY1 output. Create TTY2, read its login/prompt state,

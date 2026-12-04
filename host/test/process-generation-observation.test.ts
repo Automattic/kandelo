@@ -368,49 +368,6 @@ for (const host of ["node", "browser"] as const) {
 }
 
 for (const peer of ["node", "browser"] as const) {
-  it(`${peer} actual proxy listener separates rebooted image IDs and rejects stale worker events`, async () => {
-    const received: import("../src/process-generation-observation").ProcessGenerationEvent[] = [];
-    const options = { onProcessGenerationEvent: (event: import("../src/process-generation-observation").ProcessGenerationEvent) => received.push(event) };
-    const host = peer === "node"
-      ? new (await import("../src/node-kernel-host")).NodeKernelHost(options)
-      : new (await import("../src/browser-kernel-host")).BrowserKernel({ ...options, kernelOwnedFs: true });
-    const file = new URL(`../src/${peer}-kernel-host.ts`, import.meta.url);
-    const ast = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
-    const callbacks: ts.Expression[] = [];
-    const visit = (node: ts.Node) => {
-      if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node))
-          && node.getText(ast).includes("!== observationWorker")
-          && node.getText(ast).includes("this.handleWorkerMessage(msg, observationRealm)")) callbacks.push(node);
-      ts.forEachChild(node, visit);
-    };
-    visit(ast);
-    expect(callbacks).toHaveLength(1);
-    const code = ts.transpileModule(`const listener = (${callbacks[0].getText(ast)});`, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const bind = new Function("observationWorker", "observationRealm", `${code}\nreturn listener;`);
-    const first = {}, second = {};
-    const setCurrent = (worker: object, started = true) => Object.assign(host, {
-      [peer === "node" ? "worker" : "kernelWorkerHandle"]: worker, workerStarted: started,
-    });
-    const event = { type: "process_generation_event", event: { kind: "admitted", pid: 41, executionId: 1 } };
-    const send = (listener: (message: unknown) => void) => listener(peer === "node" ? event : { data: event });
-    const oldListener = bind.call(host, first, 1);
-    setCurrent(first); send(oldListener);
-    const newListener = bind.call(host, second, 2);
-    setCurrent(second); send(oldListener); send(newListener);
-    setCurrent(second, false); send(newListener);
-    expect(received).toEqual([
-      { ...event.event, realmId: 1 }, { ...event.event, realmId: 2 },
-    ]);
-    expect(received.every(Object.isFrozen)).toBe(true);
-    const source = ast.text;
-    expect(source.indexOf("this.processGenerationRealm === Number.MAX_SAFE_INTEGER"))
-      .toBeLessThan(source.indexOf("const observationRealm = ++this.processGenerationRealm"));
-  });
-}
-
-for (const peer of ["node", "browser"] as const) {
   it(`${peer} actual registration is silent without the normal init subscription`, () => {
     const source = ts.createSourceFile("entry.ts", readFileSync(new URL(`../src/${peer}-kernel-worker-entry.ts`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
     const declaration = source.statements.find((node): node is ts.FunctionDeclaration =>

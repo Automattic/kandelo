@@ -104,6 +104,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let clipboard_header = render_clipboard_header();
     let ts_module = render_ts_module();
     let host_imports = render_host_imports_file();
+    let program_contract = render_program_contract_file(&snapshot)?;
 
     let out = out_path.unwrap_or_else(|| repo_root().join("abi/snapshot.json"));
     let header_out = repo_root().join("libc/glue/abi_constants.h");
@@ -124,6 +125,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         repo_root().join("libc/musl-overlay/include/kandelo/clipboard.h");
     let ts_out = repo_root().join("host/src/generated/abi.ts");
     let host_imports_out = repo_root().join("libc/glue/kandelo-host-imports.txt");
+    let program_contract_out = repo_root().join(PROGRAM_CONTRACT_FILE);
 
     if check {
         check_file(&out, &rendered, "ABI snapshot")?;
@@ -166,6 +168,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         )?;
         check_file(&ts_out, &ts_module, "host/src/generated/abi.ts")?;
         check_file(&host_imports_out, &host_imports, "libc/glue/kandelo-host-imports.txt")?;
+        check_file(&program_contract_out, &program_contract, PROGRAM_CONTRACT_FILE)?;
         println!("abi snapshot up-to-date: {}", out.display());
         println!("abi header up-to-date:  {}", header_out.display());
         println!(
@@ -201,7 +204,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             clipboard_header_out.display()
         );
         println!("abi TS bindings up-to-date: {}", ts_out.display());
+        println!(
+            "program ABI-contract digest up-to-date: {}",
+            program_contract_out.display()
+        );
         crate::program_extensions::run(vec!["--check".to_owned()])?;
+        crate::group_memory_scan::run(&["--check".to_owned()])?;
         return Ok(());
     }
 
@@ -229,7 +237,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     println!("wrote {}", ts_out.display());
     write_file(&host_imports_out, &host_imports)?;
     println!("wrote {}", host_imports_out.display());
+    write_file(&program_contract_out, &program_contract)?;
+    println!("wrote {}", program_contract_out.display());
     crate::program_extensions::run(Vec::new())?;
+    crate::group_memory_scan::run(&[])?;
     Ok(())
 }
 
@@ -2968,6 +2979,18 @@ fn render_ts_module() -> String {
         shared::select::FD_SET_BYTES
     ));
     out.push_str(&format!(
+        "export const SELECT_MAX_NFDS = {} as const;\n",
+        shared::select::MAX_NFDS
+    ));
+    out.push_str(&format!(
+        "export const SELECT_RETRY_BITMAP_BUDGET_BYTES = {} as const;\n",
+        shared::platform_limits::LIVE_IO_BUDGET_BYTES
+    ));
+    out.push_str(&format!(
+        "export const MAX_KERNEL_IO_BUDGET_BYTES = {} as const;\n",
+        shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES
+    ));
+    out.push_str(&format!(
         "export const PROCESS_IOVEC_WASM32_SIZE = {} as const;\n",
         shared::process_layout::iovec::WASM32_SIZE
     ));
@@ -3347,6 +3370,19 @@ fn render_ts_module() -> String {
     out.push_str(&format!(
         "export const HOST_ADAPTER_VERSION = {} as const;\n",
         shared::abi::HOST_ADAPTER_VERSION
+    ));
+    out.push_str("export const WASM_INDIRECT_CALL_TRAPS = ");
+    out.push_str(&wasm_indirect_call_traps().to_string());
+    out.push_str(" as const;\n");
+    out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
+        shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
+    out.push_str("export const MEMORY_GROUP_PROTOCOL = ");
+    out.push_str(&memory_group_contract().to_string());
+    out.push_str(" as const;");
+    out.push('\n');
+    out.push_str(&format!(
+        "export const ENTROPY_READ_PENDING = {} as const;\n",
+        shared::abi::ENTROPY_READ_PENDING
     ));
     out.push_str(&format!(
         "export const HOST_ADAPTER_MANIFEST_MAGIC = {} as const;\n",
@@ -3836,6 +3872,11 @@ fn render_ts_module() -> String {
         out.push_str(" },\n");
     }
     out.push_str("} as const;\n");
+    out.push_str("export const DIRECT_READINESS_ADDRESS_SLOTS: Readonly<Partial<Record<number, readonly number[]>>> = {\n");
+    for &(number, slots) in shared::host_abi::DIRECT_READINESS_ADDRESS_SLOTS {
+        out.push_str(&format!("  {number}: {slots:?},\n"));
+    }
+    out.push_str("} as const;\n");
     out.push_str(
         "export const CHANNEL_RESULT_CONTRACTS: Readonly<\n\
          \x20 Partial<Record<number, ChannelResultKind>>\n\
@@ -3963,6 +4004,26 @@ fixedSize: {}, maxCallerSize: {} }},\n",
          export const EXTENSION_REQUEST_KLOG_V1 = {} as const;\n\n",
         shared::extension_requests::KLOG_V1
     ));
+    out.push_str(&format!(
+        "export const RECORD_COMPLETION_EXIT = {} as const;\n",
+        shared::abi::RECORD_COMPLETION_EXIT
+    ));
+    out.push_str("export const KIFS_STAT_CERTIFICATE = {\n");
+    for (name, value) in shared::stat_cache_wire::FIELDS {
+        out.push_str(&format!("  {name}: {value},\n"));
+    }
+    out.push_str("} as const;\n\n");
+    out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
+        shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
+        shared::extension_requests::PSYNC_V1));
+    out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
+    out.push_str("  return ");
+    for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
+        if i != 0 { out.push_str(" || "); }
+        out.push_str(&format!("request === {number}"));
+    }
+    out.push_str(";\n}\n\n");
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
     for entry in shared::host_abi::SYSCALL_ARG_DESCRIPTORS
         .iter()
@@ -4356,15 +4417,23 @@ enum Surface {
     Program,
     /// Seen only by the kernel Wasm and the host runtime, which ship together.
     KernelHost,
+    /// Observable by programs of a frozen supported baseline that already
+    /// depend on it, but absent from that baseline's digest. Recording it in
+    /// a `Program` section would change the frozen digest and refuse every
+    /// existing program. It is checked like any section and classified like
+    /// `Program` (a change needs an `ABI_VERSION` bump), but never hashed.
+    /// See docs/abi-versioning.md, "Frozen baseline records".
+    FrozenBaselineRecord,
 }
 
-/// Snapshot key that records each section's [`Surface`].
-pub(crate) const SURFACES_KEY: &str = "abi_surfaces";
+/// Shared snapshot keys, also consumed by the standalone SDK build helper.
+pub(crate) use crate::local_abi_identity::{FROZEN_BASELINE_RECORD_KEY, SURFACES_KEY};
 
 struct Sections {
     root: JsonMap,
     program: Vec<&'static str>,
     kernel_host: Vec<&'static str>,
+    frozen_baseline_record: Vec<&'static str>,
 }
 
 impl Sections {
@@ -4376,22 +4445,28 @@ impl Sections {
         match surface {
             Surface::Program => self.program.push(name),
             Surface::KernelHost => self.kernel_host.push(name),
+            Surface::FrozenBaselineRecord => self.frozen_baseline_record.push(name),
         }
     }
 
     fn finish(mut self) -> JsonMap {
         self.program.sort_unstable();
         self.kernel_host.sort_unstable();
+        self.frozen_baseline_record.sort_unstable();
         self.root.insert(
             SURFACES_KEY.into(),
-            json!({ "program": self.program, "kernel_host": self.kernel_host }),
+            json!({
+                "program": self.program,
+                "kernel_host": self.kernel_host,
+                FROZEN_BASELINE_RECORD_KEY: self.frozen_baseline_record,
+            }),
         );
         self.root
     }
 }
 
 fn declared_snapshot_sections() -> Sections {
-    use Surface::{KernelHost, Program};
+    use Surface::{FrozenBaselineRecord, KernelHost, Program};
     let mut root: JsonMap = BTreeMap::new();
     // The ABI epoch is hashed into every digest separately; it is not a section.
     root.insert("abi_version".into(), json!(shared::ABI_VERSION));
@@ -4399,18 +4474,31 @@ fn declared_snapshot_sections() -> Sections {
         root,
         program: Vec::new(),
         kernel_host: Vec::new(),
+        frozen_baseline_record: Vec::new(),
     };
 
     s.add(Program, "platform_limits", platform_limits());
+    s.add(FrozenBaselineRecord, "program_legacy_requests", program_legacy_requests());
     // Argument kinds of the host's process-metadata export.
     s.add(KernelHost, "process_metadata_contract", process_metadata_contract());
+    s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
+    s.add(KernelHost, "entropy_read_wire", json!({
+        "pending_step_result": shared::abi::ENTROPY_READ_PENDING,
+        "pending_channel_errno": shared::abi::ENTROPY_READ_PENDING as u32,
+        "pending_channel_return": "positive process/task-bound token",
+    }));
     s.add(KernelHost, "kms_cursor_transport", kms_cursor_transport());
     s.add(KernelHost, "dri_cleanup_status", dri_cleanup_status());
     s.add(Program, "io_multiplexing", io_multiplexing());
+    s.add(KernelHost, "select_bitmap_channel", json!({
+        "max_nfds": shared::select::MAX_NFDS,
+        "slot_width": "max(128, ceil(nfds / 64) * 8)",
+        "slots": ["read", "write", "except", "pselect_sigmask"],
+    }));
     s.add(Program, "vfs_metadata", vfs_metadata());
     s.add(Program, "spawn_contract", spawn_contract());
     s.add(Program, "gl_inline_client_draw", gl_inline_client_draw());
@@ -4807,11 +4895,19 @@ fn declared_snapshot_sections() -> Sections {
     s.add(Program, "wait_contract", wait_contract());
     s.add(Program, "host_intercepted_syscalls", host_intercepted_syscalls());
     s.add(KernelHost, "host_adapter", host_adapter());
+    s.add(KernelHost, "direct_readiness_address_slots", json!(shared::host_abi::DIRECT_READINESS_ADDRESS_SLOTS));
     s.add(Program, "syscall_arg_descriptors", syscall_arg_descriptors());
     // Kernel requests the process worker issues to serve a program extension.
     // Kernel-host surface: no program marshals them, so they stay out of the
     // program digest (see `shared::extension_requests`).
     s.add(KernelHost, "extension_requests", extension_requests());
+    s.add(KernelHost, "record_completion_wire", json!({
+        "exit_signal_base": shared::abi::RECORD_COMPLETION_EXIT,
+    }));
+    s.add(KernelHost, "kifs_stat_certificate_wire", json!(
+        shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
+    ));
+    s.add(KernelHost, "kernel_final_retry_results", json!(shared::host_abi::KERNEL_FINAL_RETRY_RESULTS));
     s.add(Program, "ioctl_request_contracts", ioctl_request_contracts());
     s.add(Program, "ioctl_request_families", ioctl_request_families());
     s.add(Program, "channel_status_codes", channel_status_codes());
@@ -4834,6 +4930,27 @@ pub(crate) fn source_program_contract_digest() -> Result<[u8; 32], String> {
         &Value::Object(declared_snapshot_sections().finish().into_iter().collect()),
         shared::ABI_VERSION,
     )
+}
+
+/// The ABI-56 process-shared pthread requests (`shared::legacy_pshared`).
+fn program_legacy_requests() -> Value {
+    let requests: Vec<Value> = shared::legacy_pshared::REQUESTS
+        .iter()
+        .map(|request| {
+            json!({
+                "number": request.number,
+                "name": request.name,
+                "args": request.args,
+                "result": request.result,
+            })
+        })
+        .collect();
+    json!({
+        "baseline_abi_version": 56,
+        "issuer": "libc/musl-overlay/src/thread/wasm32posix (PTHREAD_PROCESS_SHARED mutex, condition and barrier)",
+        "transport": "ordinary syscall channel; arguments are 32-bit object ids or counts",
+        "requests": requests,
+    })
 }
 
 fn build_snapshot(kernel_wasm: &std::path::Path) -> Result<JsonMap, String> {
@@ -4908,10 +5025,11 @@ fn dri_cleanup_status() -> Value {
 
 fn gl_image_container_receipts() -> Value {
     use shared::gl;
-    // The unpublished epoch/op-table alone cannot distinguish older hosts that
-    // reject these opt-in sizes. Bind the reply agreement into the program digest.
+    // Bind the existing ABI-56 table and exact reply agreement, not the
+    // current maximum negotiated table. Additive GLIO_INIT versions must not
+    // invalidate these unchanged, already-built programs.
     json!({
-        "op_version": gl::OP_VERSION,
+        "op_version": gl::BASELINE_OP_VERSION,
         "byte_order": "little-endian",
         "word_type": "u32",
         "reply_magic": gl::QUERY_REPLY_MAGIC,
@@ -4945,11 +5063,11 @@ fn gl_image_container_receipts() -> Value {
 }
 
 fn gl_inline_client_draw() -> Value {
-    use shared::gl::{OP_DRAW_CLIENT_ARRAYS, OP_VERSION, inline_client_draw as wire};
+    use shared::gl::{BASELINE_OP_VERSION, OP_DRAW_CLIENT_ARRAYS, inline_client_draw as wire};
     // The payload is read by the host, but emitted by already-built programs.
     // An unchanged unpublished epoch must not admit a different record digest.
     json!({
-        "op_version": OP_VERSION,
+        "op_version": BASELINE_OP_VERSION,
         "opcode": OP_DRAW_CLIENT_ARRAYS,
         "byte_order": "little-endian",
         "header_bytes": wire::HEADER_BYTES,
@@ -6874,6 +6992,8 @@ fn extension_requests() -> Value {
         "KLOG_V1".into(),
         json!(shared::extension_requests::KLOG_V1),
     );
+    requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),
@@ -6941,6 +7061,137 @@ fn ioctl_request_families() -> Value {
     Value::Array(families)
 }
 
+fn memory_group_contract() -> Value {
+    use shared::memory_group as group;
+    let fields = |entries: &[(&str, usize)]| {
+        entries
+            .iter()
+            .map(|(name, offset)| ((*name).to_string(), json!(*offset)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    json!({
+        "version":group::PROTOCOL_VERSION,
+        "capability_admission":group::CAPABILITY_ADMISSION,
+        "exec_preparation": {
+            "version": shared::group_exec::VERSION,
+            "capability": shared::group_exec::CAPABILITY,
+            "bytes": shared::group_exec::PREPARATION_BYTES,
+            "fields": fields(shared::group_exec::PREPARATION_FIELDS),
+            "actions": shared::group_exec::ACTIONS.iter().map(|(name, action)|
+                ((*name).to_string(), json!(*action))).collect::<BTreeMap<_,_>>(),
+        },
+        "layout": {
+            "version": shared::group_memory_layout::VERSION,
+            "capability": shared::group_memory_layout::CAPABILITY,
+            "bytes": shared::group_memory_layout::BYTES,
+            "fields": fields(shared::group_memory_layout::FIELDS),
+            "modes": { "fresh": shared::group_memory_layout::FRESH, "inherited": shared::group_memory_layout::INHERITED },
+        },
+        "receipt_bytes":group::RECEIPT_BYTES,
+        "snapshot_bytes":group::SNAPSHOT_BYTES,
+        "receipt_fields":fields(group::RECEIPT_FIELDS),
+        "snapshot_fields":fields(group::SNAPSHOT_FIELDS),
+        "driver": {
+            "request_bytes": shared::group_operation::REQUEST_BYTES,
+            "reply_bytes": shared::group_operation::REPLY_BYTES,
+            "payload_bytes": shared::group_operation::PAYLOAD_BYTES,
+            "request_fields": fields(shared::group_operation::REQUEST_FIELDS),
+            "reply_fields": fields(shared::group_operation::REPLY_FIELDS),
+            "transport_gone": shared::group_operation::TRANSPORT_GONE,
+            "native_event_limit": shared::group_operation::NATIVE_EVENT_RECORD_LIMIT,
+            "thread_layout": fields(shared::group_operation::layout::THREAD_FIELDS),
+            "thread_receipt_offset": shared::group_operation::layout::THREAD_RECEIPT_OFFSET,
+            "fork_layout": fields(shared::group_operation::layout::FORK_FIELDS),
+            "fork_layout_offset": shared::group_operation::layout::FORK_OFFSET,
+            "fork_continuations": { "main": shared::group_operation::layout::MAIN, "thread": shared::group_operation::layout::THREAD },
+            "commands": shared::group_operation::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
+            "kinds": { "mapping": shared::group_operation::kind::MAPPING, "ownedMapping": shared::group_operation::kind::OWNED_MAPPING, "clone": shared::group_operation::kind::CLONE, "fork": shared::group_operation::kind::FORK },
+            "effects": shared::group_operation::DRIVER_EFFECTS.iter().chain(shared::group_operation::FORK_NATIVE_EFFECTS).copied().collect::<BTreeMap<_,_>>(),
+            "flags": { "deliver": shared::group_operation::flags::DELIVER, "ownedPacket": shared::group_operation::flags::OWNED_PACKET, "threadRetired": shared::group_operation::flags::THREAD_RETIRED, "threadExecution": shared::group_operation::flags::THREAD_EXECUTION, "nativeExecute": shared::group_operation::flags::NATIVE_EXECUTE, "nativePending": shared::group_operation::flags::NATIVE_PENDING },
+        },
+        "completion": {
+            "retirement_codes": { "exec": shared::group_completion::RETIRE_EXEC_CODE, "exit": shared::group_completion::RETIRE_EXIT_CODE },
+            "request_bytes": shared::group_completion::REQUEST_BYTES, "reply_bytes": shared::group_completion::REPLY_BYTES,
+            "request_fields": fields(shared::group_completion::REQUEST_FIELDS), "reply_fields": fields(shared::group_completion::REPLY_FIELDS),
+            "commands": shared::group_completion::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
+            "effects": shared::group_completion::EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
+            "flags": { "relisten":shared::group_completion::flags::RELISTEN,"terminal":shared::group_completion::flags::TERMINAL,"automatic":shared::group_completion::flags::AUTOMATIC,"invalid":shared::group_completion::flags::INVALID },
+        },
+        "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
+        "retirement_control": {
+            "worker_messages": shared::retirement_control::WORKER_MESSAGES.iter().copied().collect::<BTreeMap<_, _>>(),
+            "commands": { "beginImage": shared::retirement_control::command::BEGIN_IMAGE, "beginThread": shared::retirement_control::command::BEGIN_THREAD, "poll": shared::retirement_control::command::POLL, "platformDetached": shared::retirement_control::command::PLATFORM_DETACHED, "ack": shared::retirement_control::command::ACK, "noteWorkerAbsence": shared::retirement_control::command::NOTE_WORKER_ABSENCE, "prepareDeactivation": shared::retirement_control::command::PREPARE_DEACTIVATION, "beginStop": shared::retirement_control::command::BEGIN_STOP, "workersStopped": shared::retirement_control::command::WORKERS_STOPPED, "pollStop": shared::retirement_control::command::POLL_STOP, "ackStop": shared::retirement_control::command::ACK_STOP, "bindReferences": shared::retirement_control::command::BIND_REFERENCES, "beginReferences": shared::retirement_control::command::BEGIN_REFERENCES, "referencesDetached": shared::retirement_control::command::REFERENCES_DETACHED, "workerFence": shared::retirement_control::command::WORKER_FENCE, "nativeJoin": shared::retirement_control::command::NATIVE_JOIN, "sealedAbsence": shared::retirement_control::command::SEALED_ABSENCE, "workerContained": shared::retirement_control::command::WORKER_CONTAINED },
+            "detach_platform": shared::retirement_control::DETACH_PLATFORM,
+            "detach_references": shared::retirement_control::DETACH_REFERENCES,
+            "native_join_capability": shared::retirement_control::NATIVE_JOIN_CAPABILITY,
+            "stop_accepted": shared::retirement_control::STOP_ACCEPTED,
+            "cancel_exec_transport": shared::retirement_control::CANCEL_EXEC_TRANSPORT,
+            "wait_workers": shared::retirement_control::WAIT_WORKERS,
+            "publish_exit": shared::retirement_control::PUBLISH_EXIT,
+            "contain_worker": shared::retirement_control::CONTAIN_WORKER,
+            "wait_thread_retirement": shared::retirement_control::WAIT_THREAD_RETIREMENT,
+            "join_image_retirement": shared::retirement_control::JOIN_IMAGE_RETIREMENT,
+            "worker_joined": shared::retirement_control::WORKER_JOINED,
+        },
+        "root_control": {
+            "commands": {"begin": shared::root_control::command::BEGIN, "poll": shared::root_control::command::POLL, "cancel": shared::root_control::command::CANCEL, "ack": shared::root_control::command::ACK, "launch": shared::root_control::command::LAUNCH, "platformCompleted": shared::root_control::command::PLATFORM_COMPLETED, "platformFailed": shared::root_control::command::PLATFORM_FAILED, "enterNative": shared::root_control::command::ENTER_NATIVE},
+            "phases": {"preparing": shared::root_control::phase::PREPARING, "prepared": shared::root_control::phase::PREPARED, "cancelling": shared::root_control::phase::CANCELLING, "cancelled": shared::root_control::phase::CANCELLED, "launching": shared::root_control::phase::LAUNCHING, "waiting": shared::root_control::phase::WAITING, "finished": shared::root_control::phase::FINISHED, "contained": shared::root_control::phase::CONTAINED},
+            "effects": shared::root_control::EFFECTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
+        },
+        "exec_control": {
+            "commands": { "begin": shared::exec_control::command::BEGIN, "poll": shared::exec_control::command::POLL, "cancel": shared::exec_control::command::CANCEL, "validate": shared::exec_control::command::VALIDATE, "handoff": shared::exec_control::command::HANDOFF, "validateInstall": shared::exec_control::command::VALIDATE_INSTALL, "installed": shared::exec_control::command::INSTALLED, "ack": shared::exec_control::command::ACK, "status": shared::exec_control::command::STATUS, "platformCompleted": shared::exec_control::command::PLATFORM_COMPLETED, "platformFailed": shared::exec_control::command::PLATFORM_FAILED, "enterNative": shared::exec_control::command::ENTER_NATIVE },
+            "phases": { "preparing": shared::exec_control::phase::PREPARING, "prepared": shared::exec_control::phase::PREPARED, "committed": shared::exec_control::phase::COMMITTED, "handoff": shared::exec_control::phase::HANDOFF, "oldStopped": shared::exec_control::phase::OLD_STOPPED, "cancelling": shared::exec_control::phase::CANCELLING, "cancelled": shared::exec_control::phase::CANCELLED, "terminating": shared::exec_control::phase::TERMINATING, "terminatedFuture": shared::exec_control::phase::TERMINATED_FUTURE, "installed": shared::exec_control::phase::INSTALLED, "finished": shared::exec_control::phase::FINISHED, "contained": shared::exec_control::phase::CONTAINED, "retiringInstalled": shared::exec_control::phase::RETIRING_INSTALLED },
+            "effects": shared::exec_control::EFFECTS.iter().copied().collect::<std::collections::BTreeMap<_, _>>(),
+            "layout_fields": fields(shared::exec_control::LAYOUT_FIELDS),
+            "source": shared::exec_control::SOURCE, "parent": shared::exec_control::PARENT, "signal": shared::exec_control::SIGNAL, "exit_status": shared::exec_control::EXIT_STATUS,
+            "flags": {"exitHeld": shared::exec_control::flags::EXIT_HELD},
+        },
+        "storage": {
+            "snapshot_bytes": shared::group_storage::SNAPSHOT_BYTES,
+            "snapshot_fields": shared::group_storage::SNAPSHOT_FIELDS,
+            "mapping": {
+                "stage": shared::group_storage::mapping::STAGE,
+                "populate": shared::group_storage::mapping::POPULATE,
+                "commit": shared::group_storage::mapping::COMMIT,
+                "cancel": shared::group_storage::mapping::CANCEL,
+            },
+            "reply_bytes": shared::group_storage::REPLY_BYTES,
+            "reply_fields": fields(shared::group_storage::REPLY_FIELDS),
+            "actions": shared::group_storage::ACTIONS.iter().map(|(name, action)|
+                ((*name).to_string(), json!(*action as u32))).collect::<BTreeMap<_,_>>(),
+            "status": {
+                "prepared": shared::group_storage::status::PREPARED,
+                "stopped": shared::group_storage::status::STOPPED,
+                "imageStopped": shared::group_storage::status::IMAGE_STOPPED,
+                "paused": shared::group_storage::status::PAUSED,
+                "stopping": shared::group_storage::status::STOPPING,
+                "sourceLive": shared::group_storage::status::SOURCE_LIVE,
+                "imageUnexposed": shared::group_storage::status::IMAGE_UNEXPOSED,
+            },
+        },
+        "task_actions":group::TASK_ACTIONS.iter().map(|(name,action)|
+            ((*name).to_string(),json!(*action as u32))).collect::<BTreeMap<_,_>>(),
+        "mapping": {
+            "version": shared::group_memory_change::VERSION,
+            "capability": shared::group_memory_change::CAPABILITY,
+            "request_bytes": shared::group_memory_change::REQUEST_BYTES,
+            "description_bytes": shared::group_memory_change::DESCRIPTION_BYTES,
+            "request_fields": fields(shared::group_memory_change::REQUEST_FIELDS),
+            "description_fields": fields(shared::group_memory_change::DESCRIPTION_FIELDS),
+            "kinds": shared::group_memory_change::KINDS.iter().map(|(name,kind)|
+                ((*name).to_string(),json!(*kind))).collect::<BTreeMap<_,_>>(),
+        },
+    })
+}
+
+fn wasm_indirect_call_traps() -> Value {
+    use shared::abi::WasmIndirectCallTrap;
+    json!({
+        "signatureMismatch": WasmIndirectCallTrap::SignatureMismatch as u32,
+        "nullOrSignatureMismatch": WasmIndirectCallTrap::NullOrSignatureMismatch as u32,
+    })
+}
+
 fn host_adapter() -> Value {
     let manifest = shared::abi::HOST_ADAPTER_MANIFEST;
 
@@ -6998,6 +7249,8 @@ fn host_adapter() -> Value {
 
     let mut m: JsonMap = BTreeMap::new();
     m.insert("version".into(), json!(shared::abi::HOST_ADAPTER_VERSION));
+    m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
+    m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
     m.insert(
         "manifest".into(),
         Value::Object(manifest_json.into_iter().collect()),
@@ -7266,6 +7519,27 @@ fn host_env_imports() -> Value {
             })
             .collect(),
     )
+}
+
+/// Where the SDK finds the program ABI-contract digest it stamps on every
+/// executable it links (crates/kandelo-cc, `kandelo.abi.contract`).
+pub(crate) const PROGRAM_CONTRACT_FILE: &str = "libc/glue/kandelo-abi-contract.txt";
+
+/// The program ABI-contract digest as 64 lowercase hex digits and a newline.
+///
+/// WHY a generated file beside the glue: the SDK driver compiles this glue
+/// into every executable it links, and the glue is what binds a program to
+/// the program surface. The SDK inside Kandelo ships the glue directory but
+/// not the snapshot or the digest code, so the driver reads the digest from
+/// here on both the build machine and inside Kandelo.
+fn render_program_contract_file(snapshot: &JsonMap) -> Result<String, String> {
+    let digest = crate::local_abi_identity::program_contract_digest(
+        &Value::Object(snapshot.clone().into_iter().collect()),
+        shared::ABI_VERSION,
+    )?;
+    let mut out: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    out.push('\n');
+    Ok(out)
 }
 
 /// The link-time allowance: one symbol per line, sorted. Every executable link
@@ -8804,11 +9078,19 @@ fn classify_compat_change(old: &Value, new: &Value) -> Result<CompatReport, Stri
             // section between surfaces changes what programs bind to, so it is
             // a removal from one list and stays breaking.
             k if k == SURFACES_KEY => {
-                for surface in ["program", "kernel_host"] {
+                for surface in ["program", "kernel_host", FROZEN_BASELINE_RECORD_KEY] {
+                    // The record surface is newer than older snapshots; an
+                    // absent list is an empty one.
+                    let empty = json!([]);
+                    let absent = |value: &Value| {
+                        surface == FROZEN_BASELINE_RECORD_KEY && value[surface].is_null()
+                    };
+                    let old_list = if absent(old_value) { &empty } else { &old_value[surface] };
+                    let new_list = if absent(new_value) { &empty } else { &new_value[surface] };
                     classify_additive_array(
                         &format!("{SURFACES_KEY}.{surface}"),
-                        &old_value[surface],
-                        &new_value[surface],
+                        old_list,
+                        new_list,
                         &mut report,
                         |entry| {
                             entry.as_str().map(ToOwned::to_owned).ok_or_else(|| {
@@ -8852,6 +9134,9 @@ fn additive_top_level_section(section: &str) -> bool {
         // Its one-time metadata introduction is additive; established field
         // changes still use the ordinary exact-match breaking classifier.
         "dri_owned_resource"
+            // Its first appearance records requests ABI-56 programs already
+            // issue; it describes, rather than changes, their behavior.
+            | "program_legacy_requests"
             | "dri_owned_exact_mappings"
             | "gl_context_reset_scope"
             | "gl_shader_program_creation"
@@ -9208,7 +9493,7 @@ mod tests {
         let snapshot = |include| {
             let mut root = JsonMap::new();
             root.insert("abi_version".into(), json!(shared::ABI_VERSION));
-            let mut sections = Sections {root, program: Vec::new(), kernel_host: Vec::new()};
+            let mut sections = Sections {root, program: Vec::new(), kernel_host: Vec::new(), frozen_baseline_record: Vec::new()};
             sections.add(Surface::Program, "control", json!(1));
             if include { sections.add(Surface::KernelHost, "kms_cursor_transport", wire.clone()); }
             Value::Object(sections.finish().into_iter().collect())
@@ -9272,6 +9557,7 @@ mod tests {
                 root,
                 program: Vec::new(),
                 kernel_host: Vec::new(),
+                frozen_baseline_record: Vec::new(),
             };
             if include_receipt {
                 sections.add(
@@ -10771,6 +11057,36 @@ mod tests {
         moved[SURFACES_KEY] = json!({"program": [], "kernel_host": ["kernel_exports", "syscalls"]});
         let report = classify_compat_change(&old, &moved).unwrap();
         assert!(!report.breaking.is_empty(), "{report:?}");
+    }
+
+    /// The legacy request range stays available to earlier ABI-56 programs.
+    #[test]
+    fn legacy_pshared_request_numbers_remain_frozen() {
+        let numbers: Vec<u32> =
+            shared::legacy_pshared::REQUESTS.iter().map(|r| r.number).collect();
+        assert_eq!(numbers, (400..=414).collect::<Vec<u32>>());
+    }
+
+    /// Recording a frozen baseline record is additive; changing one later is
+    /// a program-surface break (it needs an ABI_VERSION bump), although the
+    /// program digest never covers it.
+    #[test]
+    fn frozen_baseline_records_add_compatibly_and_change_only_with_abi_version() {
+        let old = with_surfaces(base_snapshot());
+        let mut recorded = old.clone();
+        recorded["program_legacy_requests"] =
+            json!({"requests": [{"number": 400, "name": "SYS_PSHARED_MUTEX_INIT"}]});
+        recorded[SURFACES_KEY][FROZEN_BASELINE_RECORD_KEY] = json!(["program_legacy_requests"]);
+        let report = classify_compat_change(&old, &recorded).unwrap();
+        assert!(report.breaking.is_empty(), "{report:?}");
+        compat_verdict(&old, &recorded, &report).unwrap();
+
+        let mut changed = recorded.clone();
+        changed["program_legacy_requests"]["requests"][0]["number"] = json!(430);
+        bump_kernel_host_version(&mut changed);
+        let report = classify_compat_change(&recorded, &changed).unwrap();
+        let error = compat_verdict(&recorded, &changed, &report).unwrap_err();
+        assert!(error.contains("ABI_VERSION bump"), "{error}");
     }
 
     #[test]

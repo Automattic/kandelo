@@ -1,3 +1,5 @@
+import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
@@ -96,12 +98,16 @@ const DEFAULT_SSL_ENV = [
 ] as const;
 
 export interface NodeKernelHostOptions {
+  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
+  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
   experimentalFixedPersistencePath?: string;
   /** Opt-in resizable image-file persistence at this absolute journal path. */
   experimentalResizablePersistencePath?: string;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Maximum concurrent workers (default: 4) */
   maxWorkers?: number;
@@ -180,8 +186,8 @@ export interface NodeKernelHostOptions {
   /**
    * Opt in to mount-based VFS for this kernel boot.
    *
-   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.vfs.zst`, falling back
-   *     to the resolver-managed `programs/rootfs.vfs.zst` artifact, and apply
+   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.kandelo-disk`, falling back
+   *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
    *     `DEFAULT_MOUNT_SPEC` via `resolveForNode`. The kernel parses the
    *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
    *     the worker's `VirtualPlatformIO` holds only host-backed mounts
@@ -204,6 +210,8 @@ export interface NodeKernelHostOptions {
   exchange?: { activation?: "on-demand" | "off" };
   /** Absolute path to a decoded, quiescent VFSI image read in bounded pages. */
   rootfsImageFile?: string;
+  /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
+  experimentalKifsV3Identity?: string;
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: PersistentImageReadBinding;
@@ -254,6 +262,8 @@ export interface NodeKernelHostOptions {
 }
 
 export interface SpawnOptions {
+  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
+  executionBackend?: "ordinary" | "memory-group";
   /** Own this process and its descendants as one cancellable command family. */
   ownedJob?: { id: string; timeoutMs: number };
   env?: string[];
@@ -538,6 +548,7 @@ export class NodeKernelHost {
           remoteNetwork: this.options.remoteNetwork,
           kernelWasmBytes: wasmBytes,
           config: {
+            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
@@ -558,6 +569,7 @@ export class NodeKernelHost {
           },
           rootfsImage: rootfsImage ?? undefined,
           rootfsImageFile: this.options.rootfsImageFile,
+          experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsPersistentImageBinding: persistentImageBinding,
           rootfsMountSpec: this.options.rootfsMountSpec === undefined
@@ -565,6 +577,8 @@ export class NodeKernelHost {
             : this.options.rootfsMountSpec.map((mount) => ({ ...mount })),
           experimentalFixedPersistencePath: this.options.experimentalFixedPersistencePath,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
+          kifsUpgradeProfile: this.options.kifsUpgradeProfile,
+          journalEnabled: this.options.journalEnabled,
           requireExistingRootfsPersistence: this.options.requireExistingRootfsPersistence,
           rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
@@ -635,6 +649,7 @@ export class NodeKernelHost {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
+      executionBackend: options?.executionBackend,
       requestId,
       ...program,
       // Avoid forwarding externally compiled WebAssembly.Module objects through
@@ -966,6 +981,17 @@ export class NodeKernelHost {
       throw new Error(`kernel worker returned an invalid memory-page count: ${String(result)}`);
     }
     return result;
+  }
+
+  /** Read independent admission/backing counters for this machine's opted-in
+   * group. Null means no group has been created; this never reserves memory.
+   * Physical extent is capacity, not resident memory or per-process usage.
+   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
+  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+    const requestId = this._nextRequestId++;
+    return validateMemoryGroupUsage(await this.request(requestId, {
+      type: "get_memory_group_usage", requestId,
+    }));
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1339,6 +1365,15 @@ export class NodeKernelHost {
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
   async exportRootfsImageToFile(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path);
+  }
+
+  /** Save a portable VFS image of the live root filesystem to a new path. */
+  async exportBootableImage(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path, true);
+  }
+
+  async #exportRootfsFile(path: string, portable?: true): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -1347,6 +1382,7 @@ export class NodeKernelHost {
       type: "export_rootfs_image_to_file",
       requestId,
       path,
+      ...(portable ? { portable } : {}),
     });
     if (!isStagedRootfsImageIntegrity(result)) {
       throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -1688,7 +1724,7 @@ function resolveRootfsImage(
   override: "default" | ArrayBuffer | Uint8Array | undefined,
 ): ArrayBuffer | null {
   if (override === undefined) return null;
-  // Shipped images are zstd-compressed (`rootfs.vfs.zst`, `*.vfs.zst`), and
+  // Shipped images are zstd-compressed (`rootfs.kandelo-disk`, `*.kandelo-disk`), and
   // the kernel's image reader takes decoded bytes: zstd is a host-side
   // transport codec. Decode here, once, for every way a caller can hand an
   // image over, so no caller has to know which encoding it read.
@@ -1707,11 +1743,11 @@ function resolveRootfsImage(
 }
 
 export interface ResolvedRootfsArtifact {
-  resolverRequest: "rootfs.vfs.zst" | "programs/rootfs.vfs.zst";
+  resolverRequest: "rootfs.kandelo-disk" | "programs/rootfs.kandelo-disk";
   selectedPath: string;
 }
 
-export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.vfs.zst", "rootfs.vfs.zst"] as const;
+export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.kandelo-disk", "rootfs.kandelo-disk"] as const;
 
 export function resolveRootfsArtifact(
   resolver: (request: string) => string = resolveBinary,

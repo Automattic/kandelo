@@ -205,8 +205,28 @@ int main(int argc, char **argv) {
             if (ftruncate(filler, 0) != 0) return 235;
             result = index == 0 ? msync(mapped, 4096, MS_SYNC)
                 : index == 1 ? fsync(mapped_fd) : fdatasync(mapped_fd);
-            if (result != 0) return 236;
-            if (munmap(mapped, 4096) != 0 || close(mapped_fd) != 0) return 237;
+            if (index != 0) {
+                // The failed writeback is also reported once as historical
+                // EIO to the file description and its active mapping.
+                if (result != -1 || errno != EIO) return 236;
+                result = index == 1 ? fsync(mapped_fd) : fdatasync(mapped_fd);
+                if (result != 0 || msync(mapped, 4096, MS_SYNC) != -1 || errno != EIO) return 236;
+            } else if (result != 0) {
+                return 236;
+            }
+            if (munmap(mapped, 4096) != 0) {
+                fprintf(stderr, "mapped capacity munmap %d: errno=%d\n", index, errno);
+                return 237;
+            }
+            // msync reported the failure to the mapping. The open file
+            // description observes the same failed writeback once on close.
+            // fsync/fdatasync already reported it to the description.
+            result = close(mapped_fd);
+            if (index == 0 ? (result != -1 || errno != EIO) : result != 0) {
+                fprintf(stderr, "mapped capacity close %d: result=%d errno=%d\n", index, result, errno);
+                return 237;
+            }
+            if (fcntl(mapped_fd, F_GETFD) != -1 || errno != EBADF) return 237;
         }
         if (close(filler) != 0 || unlink("/mapped-capacity-filler") != 0) return 238;
         puts("MAPPED_CAPACITY_RECOVERED");

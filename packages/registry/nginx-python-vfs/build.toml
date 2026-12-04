@@ -1,5 +1,6 @@
 script_path = "images/vfs/scripts/build-nginx-python-vfs-image.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
@@ -21,10 +22,12 @@ inputs = [
   "images/vfs/scripts/source-rootfs-shell-overlay.ts",
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
+  "images/vfs/scripts/read-build-inputs.ts",
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
   "images/vfs/lib/init/shell-binaries.ts",
+  "images/vfs/lib/init/dev-tools.ts",
   "images/rootfs/etc/services",
   "packages/registry/nginx-python-vfs/app",
   # images/vfs/scripts/python-bytecode-prewarm.ts boots a NodeKernelHost to
@@ -48,4 +51,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 11
+revision = 12

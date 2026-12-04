@@ -1,5 +1,5 @@
 /**
- * Content-addressed cache of compiled WebAssembly modules, owned by the
+ * Cache of compiled WebAssembly modules, owned by the
  * kernel worker on both hosts.
  *
  * Every engine Kandelo runs on shares one `WebAssembly.Module`'s compiled
@@ -7,15 +7,12 @@
  * compilation of the same bytes produces another full copy of machine code.
  * Compiled code is the dominant browser cost for large guests (SpiderMonkey
  * caps all of it at 2 GiB per content process), so the kernel worker
- * compiles a given program once and posts that one module to every process
- * and thread worker that runs the same bytes.
+ * shares one compiled module across launches with the same executable identity.
  *
- * Identity is the exact bytes: a SHA-256 digest plus the byte length, never a
- * path. A file rewritten in place hashes differently at its next exec, so it
- * can never run a module compiled from older contents. The cache only
- * replaces the compile step; callers keep running every admission check
- * (ABI marker, artifact policy, exec permission, fork-instrumentation
- * validation) on the bytes of each launch, hit or miss.
+ * A verified archive extent identifies its decoded bytes directly. An ordinary
+ * VFS file uses its kernel-scoped file version, shared by hard links and retired
+ * on write. Inputs without kernel provenance use the exact admitted buffer.
+ * Callers run ABI, artifact, permission, and fork validation on each launch.
  *
  * Lifetime. The cache holds no module alive by itself beyond the bounded
  * retention window below. Each entry is a `WeakRef`: the strong references
@@ -75,11 +72,11 @@ export interface WasmModuleCacheStats {
   readonly threadHits: number;
   /** Thread-module requests that joined a thread compilation in flight. */
   readonly threadJoins: number;
-  /** SHA-256 digests computed. */
+  /** Legacy diagnostic. Executable cache keys require zero full Wasm digests. */
   readonly digests: number;
-  /** Summed wall time of those digests. */
+  /** Legacy diagnostic in milliseconds. */
   readonly digestMs: number;
-  /** Summed byte length hashed. */
+  /** Legacy diagnostic in bytes. */
   readonly digestedBytes: number;
   /** Keys whose module is still reachable. */
   readonly liveEntries: number;
@@ -91,16 +88,27 @@ export interface WasmModuleCacheStats {
 
 export interface WasmModuleCacheOptions {
   readonly compile?: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
-  readonly digest?: (bytes: ArrayBuffer) => Promise<ArrayBuffer>;
   readonly retention?: WasmModuleRetentionPolicy;
   readonly now?: () => number;
 }
 
 interface ContentIdentity {
-  /** `<byte length>:<sha-256 hex>` of the exact bytes. */
   readonly id: string;
   readonly byteLength: number;
+  readonly templateId: ArrayBuffer;
 }
+
+interface KernelFileVersion {
+  readonly kernel: WebAssembly.Instance;
+  readonly version: bigint;
+}
+
+/** A proof issued by the kernel for the complete prepared executable read. */
+export type KernelExecContentIdentity =
+  | KernelFileVersion
+  | { readonly archiveKey: Uint8Array };
+
+const LOCAL_TEMPLATE_DOMAIN = new TextEncoder().encode("kandelo:");
 
 interface WeakEntry {
   readonly ref: WeakRef<WebAssembly.Module>;
@@ -122,9 +130,6 @@ interface MutableStats {
   threadCompiles: number;
   threadHits: number;
   threadJoins: number;
-  digests: number;
-  digestMs: number;
-  digestedBytes: number;
 }
 
 function toHex(digest: ArrayBuffer): string {
@@ -135,30 +140,19 @@ function toHex(digest: ArrayBuffer): string {
   return hex;
 }
 
-function defaultDigest(bytes: ArrayBuffer): Promise<ArrayBuffer> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error(
-      "SHA-256 is unavailable; the compiled-module cache requires WebCrypto",
-    );
-  }
-  return subtle.digest("SHA-256", bytes);
-}
-
 export class WasmModuleCache {
   readonly #compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
-  readonly #digest: (bytes: ArrayBuffer) => Promise<ArrayBuffer>;
   readonly #retention: WasmModuleRetentionPolicy;
   readonly #now: () => number;
   readonly #entries = new Map<string, WeakEntry>();
   readonly #inflight = new Map<string, Promise<WebAssembly.Module>>();
   /**
-   * Digests of byte buffers this cache already hashed, by buffer identity.
-   * A process record keeps the exact `ArrayBuffer` its module was looked up
-   * with, and admitted program bytes are never written afterwards, so a
-   * later thread-variant lookup for that process need not hash them again.
+   * The process record retains the admitted buffer and its identity, so fork
+   * and thread creation can use the running image after its file is unlinked.
    */
   readonly #identities = new WeakMap<ArrayBuffer, ContentIdentity>();
+  readonly #kernelScopes = new WeakMap<WebAssembly.Instance, bigint>();
+  #nextScope = 0n;
   readonly #retained = new Map<string, RetainedEntry>();
   #retainedBytes = 0;
   #sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -177,14 +171,10 @@ export class WasmModuleCache {
     threadCompiles: 0,
     threadHits: 0,
     threadJoins: 0,
-    digests: 0,
-    digestMs: 0,
-    digestedBytes: 0,
   };
 
   constructor(options: WasmModuleCacheOptions = {}) {
     this.#compile = options.compile ?? ((bytes) => WebAssembly.compile(bytes));
-    this.#digest = options.digest ?? defaultDigest;
     this.#retention = options.retention ?? DEFAULT_WASM_MODULE_RETENTION;
     this.#now = options.now ?? (() => performance.now());
   }
@@ -195,13 +185,30 @@ export class WasmModuleCache {
    * `WebAssembly.CompileError`) when the bytes do not compile; failures are
    * never cached.
    */
-  async programModule(bytes: ArrayBuffer): Promise<WebAssembly.Module> {
-    const identity = await this.#identify(bytes);
+  async programModule(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
+    const identity = this.#identify(bytes, proof);
     return this.#getOrCompile(
       "program",
       identity,
       () => this.#compileBytes(bytes),
     );
+  }
+
+  /** A launch may transport the module only when this cache already bound
+   * its exact, kernel-owned immutable byte buffer to that program variant.
+   * A new buffer, a cleared cache, or an expired module uses byte compilation. */
+  cachedProgramForOwnedBytes(bytes: ArrayBuffer): WebAssembly.Module | undefined {
+    const identity = this.#identities.get(bytes);
+    if (!identity || identity.byteLength !== bytes.byteLength) return undefined;
+    return this.#entries.get(`program:${identity.id}`)?.ref.deref();
+  }
+
+  /** Copy the fork template ID for this exact, already identified program buffer. */
+  programTemplateId(bytes: ArrayBuffer): Uint8Array | undefined {
+    const identity = this.#identities.get(bytes);
+    if (identity?.byteLength !== bytes.byteLength) return undefined;
+    // The init message gets its own copy of the cached template ID.
+    return new Uint8Array(identity.templateId.slice(0));
   }
 
   /**
@@ -213,7 +220,7 @@ export class WasmModuleCache {
     programBytes: ArrayBuffer,
     patchForThread: (bytes: ArrayBuffer) => ArrayBuffer,
   ): Promise<WebAssembly.Module> {
-    const identity = await this.#identify(programBytes);
+    const identity = this.#identify(programBytes);
     return this.#getOrCompile("thread", identity, () => {
       const patched = patchForThread(programBytes);
       if (patched !== programBytes) {
@@ -236,6 +243,9 @@ export class WasmModuleCache {
     }
     return {
       ...this.#stats,
+      digests: 0,
+      digestMs: 0,
+      digestedBytes: 0,
       liveEntries,
       retainedEntries: this.#retained.size,
       retainedBytes: this.#retainedBytes,
@@ -251,21 +261,39 @@ export class WasmModuleCache {
     this.#cancelSweep();
   }
 
-  async #identify(bytes: ArrayBuffer): Promise<ContentIdentity> {
+  #identify(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): ContentIdentity {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
     const byteLength = bytes.byteLength;
-    const start = this.#now();
-    const digest = await this.#digest(bytes);
-    this.#stats.digests += 1;
-    this.#stats.digestMs += this.#now() - start;
-    this.#stats.digestedBytes += byteLength;
-    const identity: ContentIdentity = {
-      id: `${byteLength}:${toHex(digest)}`,
-      byteLength,
-    };
+    let identity: ContentIdentity;
+    if (proof && "archiveKey" in proof) {
+      const templateId = proof.archiveKey.slice().buffer;
+      identity = { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
+    } else {
+      identity = this.#localIdentity(byteLength, proof);
+    }
     this.#identities.set(bytes, identity);
     return identity;
+  }
+
+  #localIdentity(byteLength: number, file?: KernelFileVersion): ContentIdentity {
+    let scope = file && this.#kernelScopes.get(file.kernel);
+    if (scope === undefined) {
+      scope = ++this.#nextScope;
+      if (file) this.#kernelScopes.set(file.kernel, scope);
+    }
+    const version = file?.version ?? 0n;
+    const templateId = new ArrayBuffer(32);
+    new Uint8Array(templateId).set(LOCAL_TEMPLATE_DOMAIN);
+    const fields = new DataView(templateId);
+    fields.setBigUint64(8, scope, true);
+    fields.setBigUint64(16, version, true);
+    fields.setBigUint64(24, BigInt(byteLength), true);
+    return {
+      id: `local:${scope}:${version}:${byteLength}`,
+      byteLength,
+      templateId,
+    };
   }
 
   #getOrCompile(

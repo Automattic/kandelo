@@ -1,8 +1,9 @@
 script_path = "packages/registry/man-index/build-man-index.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "packages/registry/man-index/build-man-index.sh",
   "scripts/package-build-roots.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 1
+revision = 2
