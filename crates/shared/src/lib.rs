@@ -123,6 +123,13 @@ pub mod extension_requests {
     /// argument.
     pub const MEMGROUP_V1: u32 = 607;
 
+    /// Grouped SDK copy-on-write break, handled by the actual completion
+    /// owner like `MEMORY_GROUP_GROW_V1`. One virtual address in the caller's
+    /// own image; the kernel gives that page a frame only this image names.
+    /// The Wasm result is the physical address, or -1 with `ENOMEM` (no frame)
+    /// or `EFAULT` (no read rights) in the errno word.
+    pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 608;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2578,7 +2585,9 @@ pub mod abi {
     ///     exports with which a host made and ended a group itself:
     ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
     ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
-    pub const HOST_ADAPTER_VERSION: u32 = 58;
+    /// 59: break grouped copy-on-write pages through extension request
+    ///     `MEMORY_GROUP_BREAK_COW_V1` (608).
+    pub const HOST_ADAPTER_VERSION: u32 = 59;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

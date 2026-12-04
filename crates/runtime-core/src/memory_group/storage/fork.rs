@@ -55,6 +55,27 @@ impl Storage {
         memory.atomic_compare_exchange(physical, expected, value)
     }
 
+    /// A guest store's break, served for the `kandelo.memory-group-cow.v1`
+    /// request. It is gated like private growth: a stopping or unexposed
+    /// image is gone, and a paused image retries. A paused image is being
+    /// forked or remapped; its table must not change under that operation,
+    /// and the requesting task is parked in its channel wait meanwhile.
+    pub(crate) fn break_copy_on_write_for_guest(&mut self, memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission, address: u32,
+    ) -> Result<u32, Errno> {
+        let replica = self.owned(admission)?;
+        let image = self.images.get(&replica.image).ok_or(Errno::ESRCH)?;
+        if self.poisoned || image.stopping || !image.source_live
+            || replica.exposure != Exposure::Exposed
+        {
+            return Err(Errno::ESRCH);
+        }
+        if image.pause.is_some() {
+            return Err(Errno::EAGAIN);
+        }
+        self.break_copy_on_write(memory, admission, address)
+    }
+
     /// Give `address` a frame only this image names, and return its physical
     /// address. The page must be readable; write rights are the caller's to
     /// check, and the copy keeps every entry's own rights. Without the

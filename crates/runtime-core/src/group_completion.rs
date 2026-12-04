@@ -863,6 +863,34 @@ impl ProcessTable {
             self.complete_group_channel_request(receipt, token, value, 0)?;
             return self.poll_group_channel_completion(receipt, token, host);
         }
+        if call.syscall == wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1 {
+            use wasm_posix_shared::channel as CH;
+            let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+            let resource = store.resource();
+            let mut memory = HostMemory { resource, host };
+            let address = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32)?;
+            let high = store.completion_word(&memory, admission, binding.channel + CH::ARGS_OFFSET as u32 + 4)?;
+            let broken = if high != 0 { Err(Errno::EINVAL) } else {
+                store.break_copy_on_write_for_guest(&mut memory, admission, address)
+            };
+            // A refusal is -1 with its errno, and nothing changed. ENOMEM: no
+            // frame for a copy. EFAULT: the page lost its read rights while
+            // the request was in flight. The helper traps on either. EINVAL:
+            // a malformed request, which the host reports as a transport fault.
+            let (value, errno) = match broken {
+                Ok(physical) => (i64::from(physical), 0),
+                Err(error @ (Errno::ENOMEM | Errno::EFAULT | Errno::EINVAL)) => (-1, error as u32),
+                Err(Errno::EAGAIN) => return Ok(Effect::Retry { delay: 1 }),
+                Err(Errno::EIO) => return self.fail_group_completion_image(receipt, host),
+                Err(error) => return Err(error),
+            };
+            // Like growth, an intrinsic with no libc signal-return shim.
+            binding.call.as_mut().unwrap().flags |= C::REQUEST_FLAG_DEFER_SIGNAL_DELIVERY;
+            binding.call.as_mut().unwrap().dispatched = true;
+            self.set_completion_binding(binding);
+            self.complete_group_channel_request(receipt, token, value, errno)?;
+            return self.poll_group_channel_completion(receipt, token, host);
+        }
         binding.call.as_mut().unwrap().dispatched = true;
         self.set_completion_binding(binding);
         Ok(Effect::Dispatch)

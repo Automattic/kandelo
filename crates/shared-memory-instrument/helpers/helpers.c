@@ -56,22 +56,65 @@ AI uint32_t effective(uint32_t p, uint64_t offset, uint32_t n, uint32_t root) {
     if (q > limit || n > limit - q) fail();
     return (uint32_t)q;
 }
+// PTE bit 2: fork() left this private frame shared with another image.
+#define COPY_ON_WRITE 4u
+// The import is bound to this exact task's kernel channel. The kernel gives
+// the page a frame only this image names, copying it if another image still
+// shares it, and returns the physical address, or -1 when it refuses.
+__attribute__((import_module(KANDELO_MG_COW_MODULE), import_name(KANDELO_MG_COW_IMPORT)))
+extern uint32_t kernel_break_cow(uint32_t address);
+// `rights` bits 0-1 are the rights the entry must grant. A write (bit 1), or
+// bit 2 for atomic wait and notify, must also land on a private frame. One
+// test covers every refusal, so a load costs no branch beyond its rights
+// check and a store only a few ALU operations.
+AI uint32_t refused(uint32_t e, uint32_t rights) {
+    return ((e & rights & 3) ^ (rights & 3)) | !(e & -PAGE)
+        | (e & (rights | rights << 1) & COPY_ON_WRITE);
+}
+// The slow path of a translation: a refused access traps, and a write-class
+// access to a copy-on-write page asks the kernel to break it. The kernel's
+// answer is used only while this table still names that frame privately:
+// while this task waited, a sibling's fork may have aliased it again.
+__attribute__((noinline))
+static uint32_t vm_break(uint32_t p, uint32_t rights, uint32_t root) {
+    uint32_t *entry = words(root + HEADER) + (p >> 16);
+    for (;;) {
+        uint32_t e = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+        if (((e & rights & 3) ^ (rights & 3)) | !(e & -PAGE)) fail();
+        if (!refused(e, rights)) return (e & -PAGE) | (p & (PAGE - 1));
+        uint32_t a = kernel_break_cow(p);
+        if (a == UINT32_MAX || ((a ^ p) & (PAGE - 1))) fail();
+        e = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+        if (!refused(e, rights) && (e & -PAGE) == (a & -PAGE)) return a;
+    }
+}
 AI uint32_t page(uint32_t p, uint32_t rights, uint32_t root) {
     uint32_t e = words(root + HEADER)[p >> 16];
-    if ((e & rights) != rights || !(e & -PAGE)) fail();
+    if (refused(e, rights)) return vm_break(p, rights, root);
     return (e & -PAGE) | (p & (PAGE - 1));
 }
-// The span of an already checked effective range [p, p + n).
+// The span of an already checked effective range [p, p + n). A break waits
+// for the kernel, and a sibling may fork meanwhile, aliasing a page this span
+// already translated. When a later page needs the slow path, translate the
+// whole span again, so no translation survives a break.
 AI uint32_t span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
     if (!n) return 0;
-    uint32_t first = page(p, rights, root), contiguous = 1;
     uint64_t end = (uint64_t)p + n;
+restart:;
+    uint32_t first = page(p, rights, root), contiguous = 1;
     for (uint64_t q = ((uint64_t)p & -(uint64_t)PAGE) + PAGE; q < end; q += PAGE) {
-        if (page((uint32_t)q, rights, root) != (uint64_t)first + q - p)
+        uint32_t e = words(root + HEADER)[q >> 16];
+        if (refused(e, rights)) {
+            (void)vm_break((uint32_t)q, rights, root);
+            goto restart;
+        }
+        if ((e & -PAGE) != (uint64_t)first + q - p)
             contiguous = 0;
     }
     return contiguous ? first : 0;
 }
+// Inlined at each fixed-rights caller, so a load folds the copy-on-write test
+// away and a store's is a constant mask.
 EXPORT("vm_span")
 uint32_t vm_span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
     return span(effective(p, 0, n, root), n, rights, root);
@@ -129,7 +172,9 @@ void vm_bulk_poll(uint32_t root, uint32_t replica) { vm_copy_poll(root, replica)
 #include "copy-graph.h"
 EXPORT("vm_copy")
 void vm_copy(uint32_t dst, uint32_t src, uint32_t n, uint32_t root, uint32_t scratch, uint32_t replica) {
-    uint32_t s = vm_span(src, n, 1, root), d = vm_span(dst, n, 2, root);
+    // Break every destination page before translating any source page: a
+    // source translated first could name the frame a break then replaces.
+    uint32_t d = span(dst, n, 2, root), s = span(src, n, 1, root);
     struct vm_copy_graph_context context = {
         .dst = dst, .src = src, .n = n, .root = root, .replica = replica,
         .scratch = scratch, .capacity = words(root)[2],
@@ -138,7 +183,7 @@ void vm_copy(uint32_t dst, uint32_t src, uint32_t n, uint32_t root, uint32_t scr
 }
 EXPORT("vm_fill")
 void vm_fill(uint32_t dst, uint32_t value, uint32_t n, uint32_t root) {
-    uint32_t d = vm_span(dst, n, 2, root);
+    uint32_t d = span(dst, n, 2, root);
     if (!n) return;
     if (d) { __builtin_memset((void *)(uintptr_t)d, value, n); return; }
     for (uint32_t i = 0; i < n; i++) *(uint8_t *)(uintptr_t)page(dst + i, 2, root) = value;

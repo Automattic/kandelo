@@ -80,10 +80,12 @@ uint32_t vm_wait64(uint32_t p,int64_t expected,int64_t timeout,uint32_t root,uin
 }
 // Worker-generated IPC must use the same replica-owned queue as source Wasm.
 // Accept a virtual word so no JS caller retains a translated physical pointer.
+// Like a source wait, it breaks copy-on-write first (rights 1|4): a waker in
+// this image stores to its private frame, so the waiter must sleep there.
 EXPORT("vm_worker_wait32")
 uint32_t vm_worker_wait32(uint32_t p,int32_t expected,int64_t timeout,uint32_t root,uint32_t replica) {
     vm_checkpoint(root,replica);
-    return vm_wait32(vm_atomic_address(p,0,4,1,root),expected,timeout,root,replica);
+    return vm_wait32(vm_atomic_address(p,0,4,5,root),expected,timeout,root,replica);
 }
 EXPORT("vm_notify")
 uint32_t vm_notify(uint32_t p,uint32_t count) {

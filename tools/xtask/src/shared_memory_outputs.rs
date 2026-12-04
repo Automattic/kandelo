@@ -8,7 +8,11 @@ const MAX_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
 pub(super) fn grouped_program_extensions() -> Vec<&'static str> {
     let mut extensions = wasm_artifact::program_extensions::IMPLEMENTED.to_vec();
     extensions.push(wasm_posix_shared::program_extensions::memory_group_v3::MODULE);
-    extensions.push(wasm_posix_shared::program_extensions::memory_group_growth_v1::MODULE);
+    extensions.extend(
+        wasm_posix_shared::program_extensions::GROUPED_KERNEL_IMPORTS
+            .iter()
+            .map(|(module, _)| *module),
+    );
     extensions
 }
 

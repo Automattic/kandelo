@@ -1,4 +1,4 @@
-import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 } from './generated/abi';
+import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1, EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1, ERRNO } from './generated/abi';
 import { GroupProcessAddressSpace } from './process-address-space';
 import { processDataView, type ProcessDataView, type ProcessMemorySource } from './process-memory-views';
 import { waitForChannelCompletion, waitForGroupedChannelCompletion } from './channel-completion-wait';
@@ -52,6 +52,34 @@ export class WorkerChannelIPC {
     if (errno) throw Error(`Kernel refused SDK private growth transport: errno ${errno}`);
     if (result < -1n || result > 65536n) throw Error('Invalid kernel SDK growth result');
     return Number(result) >>> 0;
+  }
+
+  /** Grouped-only SDK transport for a copy-on-write break. The kernel picks
+   * the frame and rewrites this image's entries; the result is the physical
+   * address for the virtual one, or -1 when Rust refused (`ENOMEM`: no free
+   * frame; `EFAULT`: the page lost its read rights). The guest helper traps
+   * on -1. Any other errno is a transport failure and throws. */
+  breakCopyOnWrite(address: number): number {
+    if (!(this.source instanceof GroupProcessAddressSpace)) throw Error('Copy-on-write breaks require their admitted channel');
+    // The helper asks only from guest code, never while this channel already
+    // carries a request: a nested request would overwrite that one's words.
+    if (this.source.atomicLoadI32(this.offset + CH_STATUS) !== CHANNEL_STATUS_IDLE) {
+      throw Error('Copy-on-write break requested while its channel is busy');
+    }
+    let view = this.view();
+    view.setUint32(this.offset + CH_SYSCALL, EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1, true);
+    for (let arg = 0; arg < 6; arg++) view.setBigUint64(this.offset + CH_ARGS + arg * CH_ARG_SIZE,
+      arg === 0 ? BigInt(address >>> 0) : 0n, true);
+    view.setUint32(this.offset + CH_REQUEST_FLAGS, 0, true);
+    this.publishAndWait();
+    view = this.view();
+    const result = view.getBigInt64(this.offset + CH_RETURN, true), errno = view.getUint32(this.offset + CH_ERRNO, true);
+    view.setUint32(this.offset + CH_REQUEST_FLAGS, 0, true);
+    this.resetStatus();
+    if (result === -1n && (errno === ERRNO.ENOMEM || errno === ERRNO.EFAULT)) return -1;
+    if (errno) throw Error(`Kernel refused copy-on-write break transport: errno ${errno}`);
+    if (result < 0n || result > 0xffffffffn) throw Error('Invalid kernel copy-on-write result');
+    return Number(result) | 0;
   }
 
   resetStatus(): void {

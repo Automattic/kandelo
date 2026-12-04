@@ -10,7 +10,8 @@ use wasmparser::{self as p, Operator as O, Parser, Payload};
 use sha2::{Digest, Sha256};
 
 use wasm_posix_program_abi::program_extensions::{
-    memory_group_growth_v1 as growth, memory_group_v3 as layout,
+    GROUPED_KERNEL_IMPORTS, memory_group_cow_v1 as cow, memory_group_growth_v1 as growth,
+    memory_group_v3 as layout,
 };
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
@@ -269,10 +270,15 @@ fn classify(name: &'static str, memarg: p::MemArg) -> Result<Access> {
         } else {
             Some(value_type)
         },
+        // Bits 0-1 are the PTE rights the page must grant. A write, or bit 2,
+        // also breaks copy-on-write: atomic wait and notify read, but must
+        // meet their wakers and waiters on the frame this image will write.
         rights: if name.contains("Rmw") {
             3
         } else if write {
             2
+        } else if name.starts_with("MemoryAtomic") {
+            5
         } else {
             1
         },
@@ -355,7 +361,10 @@ struct Helper<'a> {
     shape: Shape,
     type_base: u32,
     function_base: u32,
-    growth_index: u32,
+    /// Output function index of each helper import, in helper import order.
+    /// The output imports `GROUPED_KERNEL_IMPORTS` in that order, after the
+    /// source's own imports, whatever order the compiler chose.
+    kernel_imports: Vec<u32>,
 }
 impl Reencode for Helper<'_> {
     type Error = anyhow::Error;
@@ -363,10 +372,9 @@ impl Reencode for Helper<'_> {
         Ok(self.type_base + t)
     }
     fn function_index(&mut self, f: u32) -> R<u32> {
-        Ok(if f == 0 {
-            self.growth_index
-        } else {
-            self.function_base + f
+        Ok(match self.kernel_imports.get(f as usize) {
+            Some(&index) => index,
+            None => self.function_base + f,
         })
     }
     fn global_index(&mut self, _: u32) -> R<u32> {
@@ -401,7 +409,7 @@ impl Rewrite<'_> {
         if index < self.source.imported_functions {
             index
         } else {
-            index + 1
+            index + GROUPED_KERNEL_IMPORTS.len() as u32
         }
     }
     fn root(&self) -> u32 {
@@ -989,11 +997,22 @@ impl Reencode for Rewrite<'_> {
         reader: p::ImportSectionReader<'_>,
     ) -> R<()> {
         reencode::utils::parse_import_section(self, section, reader)?;
-        section.import(
-            growth::MODULE,
-            growth::IMPORT,
-            enc::EntityType::Function(self.helper.type_base + self.helper.shape.functions[0]),
-        );
+        for (module, name) in GROUPED_KERNEL_IMPORTS {
+            let helper = self
+                .helper
+                .shape
+                .function_imports
+                .iter()
+                .position(|(m, n)| m == module && n == name)
+                .ok_or_else(|| error("helper lacks a grouped kernel import"))?;
+            section.import(
+                module,
+                name,
+                enc::EntityType::Function(
+                    self.helper.type_base + self.helper.shape.functions[helper],
+                ),
+            );
+        }
         Ok(())
     }
     fn memory_type(&mut self, _: p::MemoryType) -> R<enc::MemoryType> {
@@ -1273,21 +1292,29 @@ fn translate_kind(
     p::Validator::new_with_features(p::WasmFeatures::all()).validate_all(helpers)?;
     let shape = scan(source)?;
     let helper_shape = scan(helpers)?;
+    // The helpers' only imports are the kernel requests, each exactly once.
+    let mut requested = helper_shape.function_imports.clone();
+    requested.sort();
+    let mut expected: Vec<_> = GROUPED_KERNEL_IMPORTS
+        .iter()
+        .map(|(module, name)| ((*module).to_owned(), (*name).to_owned()))
+        .collect();
+    expected.sort();
     ensure!(
-        helper_shape.imported_functions == 1
-            && helper_shape.function_imports.as_slice()
-                == [(growth::MODULE.to_owned(), growth::IMPORT.to_owned())]
+        helper_shape.imported_functions as usize == GROUPED_KERNEL_IMPORTS.len()
+            && requested == expected
             && helper_shape.data == 0
             && helper_shape.globals == 0
             && helper_shape.start.is_none(),
-        "helpers must request only the exact versioned kernel growth import and have no static data, globals or startup"
+        "helpers must request only the exact versioned kernel growth and copy-on-write imports and have no static data, globals or startup"
     );
-    let growth_signature = &helper_shape.types[helper_shape.functions[0] as usize];
-    ensure!(
-        growth_signature.params() == [p::ValType::I32]
-            && growth_signature.results() == [p::ValType::I32],
-        "kernel growth helper import signature is incompatible"
-    );
+    for index in 0..helper_shape.imported_functions as usize {
+        let signature = &helper_shape.types[helper_shape.functions[index] as usize];
+        ensure!(
+            signature.params() == [p::ValType::I32] && signature.results() == [p::ValType::I32],
+            "kernel helper import signature is incompatible"
+        );
+    }
     ensure!(
         helper_shape.exports.keys().all(|name| name == "memory"
             || REQUIRED_HELPERS.iter().any(|(helper, _, _)| name == helper)
@@ -1332,11 +1359,25 @@ fn translate_kind(
             });
         }
     }
+    // A helper's defined function f lands at function_base + f: the helper's
+    // imports occupy its first indices, and the same number of kernel imports
+    // follows the source's own, shifting every source definition by that much.
+    let kernel_imports = helper_shape
+        .function_imports
+        .iter()
+        .map(|import| {
+            let at = GROUPED_KERNEL_IMPORTS
+                .iter()
+                .position(|(module, name)| import.0 == *module && import.1 == *name)
+                .expect("helper imports were checked against the kernel imports");
+            shape.imported_functions + at as u32
+        })
+        .collect();
     let helper = Helper {
         bytes: helpers,
         type_base: shape.types.len() as u32,
         function_base: shape.functions.len() as u32,
-        growth_index: shape.imported_functions,
+        kernel_imports,
         shape: helper_shape,
     };
     let mut rewrite = Rewrite {
@@ -1357,7 +1398,7 @@ fn translate_kind(
     rewrite
         .parse_core_module(&mut module, Parser::new(0), &stripped.finish())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,
+    let report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,"kernelCopyOnWrite":cow::VERSION,
         "initialPages":initial,"maximumPages":maximum,"accessProfile":"outlined","accessWrappers":rewrite.wrappers.len(),
         "rewritten":rewrite.counts,"stopPolls":rewrite.stop_polls,
         "sourceSha256":format!("{:x}",Sha256::digest(source)),"helpersSha256":format!("{:x}",Sha256::digest(helpers))});
