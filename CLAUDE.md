@@ -328,14 +328,13 @@ version in a trailing comment. Same-repo `./.github/...` references are the
 only exception. Never restore mutable tag or branch refs.
 
 Use short `Area: Purpose` commit and PR titles that name the outcome.
-Give the opening of a PR description a heading that names the behavior or
-guarantee at stake. Explain what people or programs should be able to rely on
-and how the change delivers it. Under `## Validation`, state what ran and
-what did not. Keep prose plain and descriptions short. Do not hard-wrap PR
-prose. Wrap commit bodies at 72 columns except tables, code, generated text
-and URLs. Preserve human contributor authorship when rewriting history and
-verify it before force-pushing. Never credit AI tools in commits or PR
-descriptions.
+Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
+Explain what people or programs should be able to rely on, how the change
+delivers it, and what checks ran or were skipped. Keep prose plain and
+descriptions short. Do not hard-wrap PR prose. Wrap commit bodies at 72
+columns except tables, code, generated text and URLs. Preserve human
+contributor authorship when rewriting history and verify it before
+force-pushing. Never credit AI tools in commits or PR descriptions.
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies

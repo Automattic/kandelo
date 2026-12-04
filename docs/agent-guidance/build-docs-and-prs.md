@@ -193,32 +193,35 @@ harder to review.
 the PR delivers. A reader scanning the history should understand what became
 possible, correct, or more reliable.
 
-**Description.** Start with a short `##` heading that names the behavior,
-capability, or guarantee at stake. Under it, explain what a user, program, or
-maintainer should be able to do or rely on, what gets in the way or is missing,
-and how the change addresses it. If the PR advances a larger goal, state the
-part it delivers. Include implementation details that help a reviewer judge
-whether the approach delivers the outcome. Name files when they help the
-reviewer find the relevant code. One paragraph is often enough. Add headings
-that help the reviewer find specific decisions, compatibility impacts, or
-known gaps.
+**Description.** Use these headings in order.
 
-**Validation.** Use `## Validation` for the checks you ran, their results, and
-the relevant checks you did not run. Keep the outcome in the opening and put
-the evidence for it here.
+- `## Purpose`. State what a user, program, or maintainer should be able to
+  do or rely on and why it matters. Describe where current behavior falls
+  short or what new need the PR serves. If the PR advances a larger goal,
+  state the part it delivers.
+- `## Approach`. Explain what the patch does and how it delivers the
+  intended outcome. Include the implementation decisions, tradeoffs, or
+  compatibility limits a reviewer needs to judge the approach. Name files
+  when they help the reviewer find the relevant code.
+- `## Validation`. State which checks ran, what they showed, and which
+  relevant checks did not run.
 
-Before posting, read the title and opening on their own. A reviewer should be
-able to tell what the system owes its users or callers, how the PR helps
-fulfill that obligation, and what to look for in the diff.
+A sentence or two per section can be enough. Add headings for details that
+reviewers need to find quickly. Before posting, check that a reviewer can
+connect the purpose to the approach and tell what to look for in the diff.
 
 For example, a PR that declares missing image build inputs could read as
 follows.
 
 > **Images: Rebuild when image sources change**
 >
-> ## A rebuild should reflect source edits
+> ## Purpose
 >
-> Developers who edited an image build helper could run a rebuild and still get a stale image. Fifteen image packages left some imported helpers out of their declared build inputs, so changes to those helpers left the cache key unchanged. Declaring the helpers as inputs makes the affected images rebuild when those files change.
+> Developers need to be able to rebuild an image and test the code they just edited. Fifteen image packages could reuse a stale image after an edit to an imported build helper.
+>
+> ## Approach
+>
+> Declare the imported helpers as build inputs so they contribute to the cache key. Editing a helper then causes the affected images to rebuild.
 >
 > ## Validation
 >
