@@ -1,0 +1,27 @@
+kind = "program"
+name = "proc-docs"
+version = "0.1.0"
+kernel_abi = 56
+depends_on = []
+
+# proc-docs ships an authored man(5) page for the kernel's /proc files.
+# There is no upstream page to vendor. The man source is authored in this
+# package directory, so the source URL names the project repo and the
+# all-zero SHA-256 is the in-repository-source sentinel.
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/proc-docs/build-proc-docs.sh"
+
+[[outputs]]
+name = "proc-docs"
+wasm = "proc-docs.zip"
+fork_instrumentation = "disabled"

@@ -35,7 +35,7 @@ test("isolates Rust metadata allocation failure and recovers offline", async ({ 
   });
   const initial = await run(source);
   expect(initial.active).toEqual({ jobs: 0, workspace: 0 });
-  expect(initial.record).toHaveLength(160);
+  expect(initial.record, JSON.stringify({ initial, diagnostics })).toHaveLength(160);
   expect(Buffer.from(initial.record!.slice(24, 56)).toString("hex"))
     .toBe(createHash("sha256").update(Uint8Array.from(source)).digest("hex"));
   await context.setOffline(true);

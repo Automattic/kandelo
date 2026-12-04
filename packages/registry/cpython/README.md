@@ -31,7 +31,7 @@ from the `python-browser-bundle` archive on the Node host:
 | `mmap` | Maps a file, writes through the mapping and reads the file back; an anonymous `MAP_SHARED` page written by a forked child |
 | `resource` | `RLIMIT_NOFILE` defaults, lowering it and hitting `EMFILE`, a soft limit above the hard one refused, a finite `RLIMIT_AS`, `getrusage` |
 | `syslog` | `openlog`/`syslog` reach a datagram socket bound at `/dev/log` with the right priority, tag and pid |
-| `_multiprocessing` | `multiprocessing` with the fork start method: three `Process` children answering over `Pipe`s |
+| `_multiprocessing` | `multiprocessing` with the fork start method: three children synchronize with Lock and Semaphore, exchange results through Queue, and run tasks in a three-worker Pool |
 | `_posixshmem` | `multiprocessing.shared_memory`: a block under `/dev/shm` written by the parent, read and rewritten by a forked child, then unlinked |
 | `_curses`, `_curses_panel` | `curses.wrapper` on a 24x80 PTY with `TERM=xterm-256color`: draws text and a panel and leaves the alternate screen |
 
@@ -44,21 +44,6 @@ database in the image.
 Limits that remain, each a platform boundary rather than a package
 choice:
 
-- **Process-shared semaphores.** `multiprocessing.Lock`, `Semaphore`,
-  `Event`, `Queue`, `Pool` and the rest of `multiprocessing.synchronize`
-  raise CPython's `ImportError` ("This platform lacks a functioning
-  sem_open implementation"). `sem_open()` works, but Kandelo has no
-  process-shared futexes: a wait or wake reaches only the calling process,
-  and a store in a shared mapping reaches a peer only at a syscall
-  boundary (`docs/posix-status.md`, "No immediate cross-process
-  shared-memory or futex semantics"). Measured with SemLock built in, a
-  child's `release()` did not wake the parent's `acquire()` (a 10-second
-  timed acquire returned `False`; an untimed one blocked until `SIGALRM`),
-  and three children sharing a `Lock` were still blocked after 60 seconds.
-  `config.site-wasm32-posix` therefore answers CPython's
-  `ac_cv_posix_semaphores_enabled` probe `no`, CPython's own mode for
-  this: `_multiprocessing` is built without `SemLock`. Change that answer
-  when the kernel implements process-shared futexes.
 - **Shared-memory coherence.** `mmap` `MAP_SHARED` mappings and
   `shared_memory` blocks converge between processes at syscall
   boundaries, not on each store (the same `docs/posix-status.md` entry).
@@ -66,8 +51,11 @@ choice:
   `MADV_DONTNEED` zero-fills private anonymous pages, and advice Kandelo
   cannot carry out raises `OSError` (`docs/posix-status.md`,
   `posix_madvise()` / `madvise()`). `resize()` uses `mremap()`.
-- **`resource.getrusage()`** returns zeros: Wasm hosts expose no process
-  accounting (`docs/posix-status.md`, `getrusage()`).
+- **`resource.getrusage()`** raises `OSError(ENOSYS)` until Kandelo provides
+  process accounting (`docs/posix-status.md`, `getrusage()`).
+
+`SemLock` uses named POSIX semaphores and requires a host that supports
+`kandelo.psync.v1`. The multiprocessing coverage uses the fork start method.
 
 ## Installed layout
 

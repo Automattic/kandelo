@@ -735,6 +735,10 @@ impl ProcessTable {
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
+
+    pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+        &self.memory_groups
+    }
     /// Seal admission and stop one current member selected by the actual
     /// group/image ledger. The returned PID requests native notification only;
     /// execution fences, reference retirement and physical reuse stay with
@@ -1238,6 +1242,7 @@ impl ProcessTable {
         let mut removed = self.processes.remove_entry(&pid)?;
         let mut proc = removed.value_mut();
         crate::wait_park::retire_process(pid);
+        crate::psync::retire_process(proc, i64::MIN);
         // A waiter on this child may now have no matching child (ECHILD).
         crate::wait_park::note_children_changed();
         // Whole-process teardown consumes the OFD table itself, but retry
@@ -2020,7 +2025,7 @@ impl ProcessTable {
         )?;
         // Fork state carries the address layout only; each mapping's backing
         // object (what /proc/<pid>/maps names) is shared with the parent.
-        child.memory.inherit_mapping_files(
+        child.memory.inherit_mapping_backings(
             self.processes
                 .get(&parent_pid)
                 .ok_or(Errno::ESRCH)?
@@ -2040,6 +2045,18 @@ impl ProcessTable {
         // leader's mask.
         child.signals.blocked = caller_blocked;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
+            child.admit_psync()?;
+        }
+        if child.vfork_child {
+            let parent = self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?;
+            if parent.psync_admitted {
+                // The child can create the first private-key object while
+                // borrowing the parent's address space.
+                parent.memory.retain_psync_address_space()?;
+            }
+            child.memory.inherit_address_space_identity(&parent.memory);
+        }
 
         // Prepare exact B1 resources before fallible publication. Keep both
         // guards armed until the admitted process entry owns every reference.
@@ -2376,7 +2393,7 @@ impl ProcessTable {
         tls_ptr: usize,
         ctid_ptr: usize,
     ) -> Result<u32, Errno> {
-        let (inherited_blocked, group_parent) = {
+        let (inherited_blocked, group_parent, psync_head) = {
             let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
             if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
                 return Err(Errno::ESRCH);
@@ -2399,7 +2416,8 @@ impl ProcessTable {
             } else {
                 None
             };
-            (process.blocked_for(caller_tid), group_parent)
+            let psync_head = process.psync_admitted.then(crate::psync::HeldHead::try_new).transpose()?;
+            (process.blocked_for(caller_tid), group_parent, psync_head)
         };
         self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?.prepare_thread()?;
         let task_id = self.allocate_task_id()?;
@@ -2409,7 +2427,7 @@ impl ProcessTable {
         }
         crate::image_build_determinism::thread_created(pid, tid);
         let process = self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?;
-        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
         thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
         Ok(tid)
@@ -3511,6 +3529,30 @@ mod wait_tests {
         assert_eq!(table.get(parent_pid).unwrap().pointer_width, 4);
         let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
         assert_eq!(table.get(child_pid).unwrap().pointer_width, 4);
+    }
+
+    #[test]
+    fn psync_fork_inherits_shared_keys_and_only_vfork_borrows_private_keys() {
+        use wasm_posix_shared::{fork_contract::Mode, mmap::*};
+
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        table.get_mut(pid).unwrap().psync_admitted = true;
+        let memory = &mut table.get_mut(pid).unwrap().memory;
+        let shared = memory.mmap_anonymous(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+        let private = memory.mmap_anonymous(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let shared_key = memory.psync_mapping_key(shared + 0x10008);
+        let private_key = memory.psync_mapping_key(private);
+
+        for mode in [Mode::Fork, Mode::Vfork] {
+            let child = table.fork_process_for_caller_with_mode(pid, pid, mode).unwrap();
+            assert!(table.get(child).unwrap().psync_admitted);
+            let memory = &table.get(child).unwrap().memory;
+            assert_eq!(memory.psync_mapping_key(shared + 0x10008), shared_key);
+            assert_eq!(memory.psync_mapping_key(private) == private_key, mode == Mode::Vfork);
+        }
+        table.remove_process(pid).unwrap();
+        assert!(table.processes.values().any(|proc| proc.memory.psync_mapping_key(shared + 0x10008) == shared_key));
     }
 
     #[test]

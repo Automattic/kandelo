@@ -347,6 +347,11 @@
       "role": "lazy-archive"
     },
     {
+      "name": "proc-docs",
+      "version": "0.1.0",
+      "role": "lazy-archive"
+    },
+    {
       "name": "curl-docs",
       "version": "8.11.1",
       "role": "lazy-archive"

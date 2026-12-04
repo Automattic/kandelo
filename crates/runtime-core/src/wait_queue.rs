@@ -137,6 +137,8 @@ pub enum WakeSource {
     /// a mutex was released, a condition signaled, a barrier round
     /// completed. `id` is the object's table ID.
     PShared { id: u32 },
+    /// An object in the address-independent process-shared table.
+    PSync { token: u64 },
 }
 
 impl WakeSource {
@@ -177,6 +179,7 @@ pub enum WaitKind {
     ChildWait { options: u32 },
     /// `FUTEX_WAIT` / `FUTEX_WAIT_BITSET`.
     Futex,
+    PSync,
     /// `fcntl(F_SETLKW)` / blocking `flock`.
     AdvisoryLock,
     /// A completed result withheld from a stopped process until `SIGCONT`.
@@ -543,6 +546,15 @@ impl WaitQueue {
             }
         }
         moved
+    }
+
+    /// Transfer a condition park to its mutex without publishing a channel
+    /// result. The original deadline no longer applies during reacquisition.
+    pub(crate) fn retarget_psync(&mut self, id: WaiterId, token: u64) {
+        let sleeper = self.sleepers.get_mut(&id).expect("live condition park");
+        debug_assert!(matches!(sleeper.sources.as_slice(), [WakeSource::PSync { .. }]));
+        sleeper.sources[0] = WakeSource::PSync { token };
+        sleeper.deadline = None;
     }
 
     /// Take one sleeper off the queue with an explicit reason, without

@@ -79,6 +79,7 @@ test('installed npm preserves offline and controlled-registry behavior', async (
                     onProcessStdout: options.onStdout, onProcessStderr: options.onStderr,
                     onHostDiagnostic: options.onHostDiagnostic, onProcessEvent: options.onProcessEvent,
                     onProcessGenerationEvent: options.onProcessGenerationEvent,
+                    onLazyDownload: options.onLazyDownload,
                 });
                 return {
                     init: (kernelWasm: ArrayBuffer) => browser.initFromImage({

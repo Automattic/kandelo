@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { HOST_RAW_SYSCALLS, RECORD_MAGIC } from "../src/generated/abi";
-import { GENERIC_BLOCKING_SNAPSHOT_SYSCALLS } from "../src/kernel-worker";
+import {
+  GENERIC_BLOCKING_SNAPSHOT_SYSCALLS,
+  RECORD_COMPACTION_SYSCALLS,
+} from "../src/kernel-worker";
 
 /**
  * Phase 2 (Option A) safety net. The opaque-record fast-path in
  * `#handleSyscallInner` blind-transports any syscall whose request header
  * carries `REQUEST_FLAG_OPAQUE_RECORD`, bypassing the Tier-A intercept ladder
- * and the whole descriptor/blocking-retry machinery. A syscall that must NOT
- * take that path — every host-blocking-managed syscall — has to be in the RAW
- * set so the guest never marshals a record for it, and so the host answers a
- * RAW syscall that arrives with the flag anyway with EINVAL.
+ * and the descriptor machinery. Host-managed blocking syscalls either stay
+ * RAW or have an explicit record replay for journal compaction. The host
+ * answers a RAW syscall that arrives with the record flag with EINVAL.
  *
  * A missing blocking entry deadlocks the host EAGAIN park/retry protocol, so
  * this cross-check pins the generated RAW set (single source of truth:
@@ -18,13 +20,13 @@ import { GENERIC_BLOCKING_SNAPSHOT_SYSCALLS } from "../src/kernel-worker";
  * blocking-snapshot set.
  */
 describe("Phase 2 RAW syscall guard", () => {
-  it("covers every generic blocking-snapshot syscall", () => {
+  it("requires RAW transport or record replay for every generic blocking-snapshot syscall", () => {
     const missing = [...GENERIC_BLOCKING_SNAPSHOT_SYSCALLS].filter(
-      (nr) => !HOST_RAW_SYSCALLS.has(nr),
+      (nr) => !HOST_RAW_SYSCALLS.has(nr) && !RECORD_COMPACTION_SYSCALLS.has(nr),
     );
     expect(
       missing,
-      `blocking snapshot syscalls missing from HOST_RAW_SYSCALLS: ${missing.join(", ")}`,
+      `blocking snapshot syscalls without a replay path: ${missing.join(", ")}`,
     ).toEqual([]);
   });
 

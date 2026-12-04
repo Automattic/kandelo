@@ -74,7 +74,9 @@ async function leaveDetachedTmuxSession(page: Page, cycle: number): Promise<void
 }
 
 test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }) => {
-  test.setTimeout(1_200_000);
+  // Four complete cycles can exceed twenty minutes on slower runners. Each
+  // boot and activity still has its own deadline throughout the run.
+  test.setTimeout(1_500_000);
   const required = process.env.KANDELO_MEMORY_SWITCH_REQUIRED === "1";
   // This follows the same external-data boundary as the Quake demo spec.
   const archive = await fetch(QUAKE_ZIP_URL, { method: "HEAD" }).catch(() => null);

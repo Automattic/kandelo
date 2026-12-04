@@ -80,6 +80,8 @@ import {
 } from "../../../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import {
+  SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
+  SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
   assertVfsImageCapacityMetadata,
   assertVfsImageFitsProfile,
   declaredVfsMaxByteLength,
@@ -286,6 +288,10 @@ export async function composeKandeloImage(
       }
       buildFs.loadImage(sourceImage);
       sourceLength = sourceImage.byteLength;
+    }
+    // Use the same transient writer budget as the shell-derived builders.
+    if (job.maxVfsByteLength === SHELL_DERIVED_VFS_PROFILE_MAX_BYTES) {
+      buildFs.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
     }
     vfsMetadata = buildFs.getImageMetadata();
   } catch (error) {

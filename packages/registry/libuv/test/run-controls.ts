@@ -19,9 +19,9 @@ const expectedCases = [
   "prepare-check-phases", "thread-to-loop-async-wakeup",
   "threadpool-work-and-main-callback", "pipe-readiness-and-poll-close",
   "real-file-async-write-read-and-errors", "process-title-explicit-unsupported",
-  "physical-memory-explicitly-unknown-and-rss-unsupported",
+  "physical-memory-unknown-and-rss-follows-proc-status",
   "memory-constraints-follow-real-guest-resource-limits",
-  "filesystem-watch-explicit-unsupported",
+  "filesystem-watch-provider-contract",
 ];
 function identity(path: string) {
   const bytes = readFileSync(path);

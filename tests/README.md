@@ -9,7 +9,8 @@ External and generated conformance test trees live here.
   outputs.
 - `package-system/` contains tests for package registry and binary-fetching
   automation.
-- `posix/` contains the Open POSIX test suite.
+- `posix/` contains the Open POSIX test suite. The `sem_*` interface
+  directories come from the [Linux Test Project's 20260930 release](https://github.com/linux-test-project/ltp/tree/a6bade7fde883afac61429197a28a643de239f6b/testcases/open_posix_testsuite/conformance/interfaces).
 - `sortix/` contains the Sortix os-test submodule and build outputs.
 - `test-artifacts/` contains explicit ownership manifests for shared
   host/kernel test artifacts that are not packages.

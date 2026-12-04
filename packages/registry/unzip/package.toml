@@ -2,7 +2,7 @@ kind = "program"
 name = "unzip"
 version = "6.0"
 kernel_abi = 56
-depends_on = []
+depends_on = ["libzstd@1.5.6"]
 
 [source]
 url = "http://downloads.sourceforge.net/infozip/unzip60.tar.gz"

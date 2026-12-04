@@ -112,6 +112,9 @@ pub struct Repro {
     pub timeout_seconds: u32,
     #[serde(default)]
     pub crash_is_reproduced: bool,
+    /// Admit Chromium's real GPU restart test hook for this local page.
+    #[serde(default)]
+    pub chromium_gpu_restart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

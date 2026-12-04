@@ -924,6 +924,10 @@ name = "posix-utils-lite"
 class = "user-software"
 
 [[packages]]
+name = "proc-docs"
+class = "browser-product"
+
+[[packages]]
 name = "quickjs-ng"
 class = "platform"
 
@@ -1417,6 +1421,30 @@ reason = "optional guest Rust native-dependency acceptance inputs"
 name = "desktop-data"
 class = "browser-product"
 
+# The retired gallery profile stays out of the shell. Browser and Node
+# compositor fixtures still use these guests, including wlterm on Cage/Sway.
+[[packages]]
+name = "wayland-demo"
+class = "test-support"
+
+[[packages]]
+name = "hyprland-protocols"
+class = "test-support"
+
+[[packages]]
+name = "wlr-protocols"
+class = "test-support"
+
+# The host suite exercises a real decorated labwc session.
+[[packages]]
+name = "labwc"
+class = "test-support"
+
+# Labwc links this renderer for its SVG icon handling.
+[[packages]]
+name = "librsvg"
+class = "test-support"
+
 # Retired desktop recipes remain available for explicitly selected builds.
 
 [[exclusions]]
@@ -1432,23 +1460,11 @@ name = "dbus-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
-name = "hyprland-protocols"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "labwc"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
 name = "labwc-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
 name = "libdbus"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "librsvg"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
@@ -1480,13 +1496,5 @@ name = "quickshell-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
 
 [[exclusions]]
-name = "wayland-demo"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
 name = "wayland-demo-docs"
-reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
-
-[[exclusions]]
-name = "wlr-protocols"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"

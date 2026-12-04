@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define P 65536
@@ -53,10 +54,10 @@ int main(void) {
   atomic_store_explicit(control+1,1,memory_order_release);
   CHECK(spin(control+2,1)==0);
   CHECK(data[0]==55&&tail[0]==66&&private[0]==44);
-  CHECK(mprotect((void*)(tail),P,PROT_READ)==0);
+  CHECK(syscall(SYS_mprotect, (void*)(tail),P,PROT_READ)==0);
   atomic_store_explicit(control+3,1,memory_order_release);
   CHECK(spin(control+4,1)==0);CHECK(tail[0]==77);
-  CHECK(mprotect((void*)(tail),P,PROT_READ|PROT_WRITE)==0);
+  CHECK(syscall(SYS_mprotect, (void*)(tail),P,PROT_READ|PROT_WRITE)==0);
   CHECK(phase(3)==0);
   CHECK(munmap((void*)data,P)==0);CHECK(munmap((void*)tail,2*P)==0);
   unsigned char *reuse=mmap(0,4*P,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);CHECK(reuse!=MAP_FAILED);

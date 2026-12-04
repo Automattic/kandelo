@@ -37,7 +37,7 @@ for zip in \
     "${WASM_POSIX_DEP_AUTOCONF_DIR:?}/autoconf.zip" \
     "${WASM_POSIX_DEP_AUTOMAKE_DIR:?}/automake.zip" \
     "${WASM_POSIX_DEP_PERL_BROWSER_BUNDLE_DIR:?}/perl.zip"; do
-    unzip -q -n "$zip" -d "$TREE"
+    python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" --keep-existing "$zip" "$TREE"
 done
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<JSON

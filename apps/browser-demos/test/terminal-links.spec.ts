@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../web-libs/kandelo-session/src/kernel-host";
@@ -275,7 +276,7 @@ test.describe("terminal links", () => {
     await external.close();
   });
 
-  test("a URL printed by a real process in a booted machine is clickable @slow", async ({
+  persistentTest("a URL printed by a real process in a booted machine is clickable @slow", async ({
     context,
     page,
   }) => {

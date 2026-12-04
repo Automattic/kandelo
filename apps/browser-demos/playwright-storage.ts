@@ -1,3 +1,4 @@
+import type { LaunchOptions } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -19,6 +20,21 @@ export function browserStorageHome(browser: "firefox" | "webkit"): string {
   const home = join(root, browser);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   return home;
+}
+
+export function browserProfileLaunchOptions(
+  browser: "chromium" | "firefox" | "webkit",
+  directory: string,
+  options: LaunchOptions = {},
+): LaunchOptions {
+  if (browser !== "webkit" || process.platform !== "darwin") return options;
+  // A persistent context's user data directory does not select WebKit's
+  // macOS WebSiteData home. Use the profile for both so cases stay isolated
+  // and reopening that same profile still opens its previous OPFS bytes.
+  return {
+    ...options,
+    env: { ...(options.env ?? process.env), CFFIXED_USER_HOME: directory },
+  };
 }
 
 function validateStorageRoot(root: string): void {

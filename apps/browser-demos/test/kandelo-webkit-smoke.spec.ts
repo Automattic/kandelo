@@ -2,6 +2,7 @@ import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { configureNewComputer } from "./support/computer-library";
+import { runTerminalCommand } from "./support/terminal-command";
 
 async function terminalText(page: Page): Promise<string> {
   return page.locator(".xterm-rows").first().evaluate((node) => node.textContent ?? "");
@@ -81,10 +82,18 @@ test("Kandelo WebKit tears down Node before launching another demo", async ({
 
   await gotoMachineOrSkip(page, "node");
   await waitForReady(page, 240_000);
-  await runTerminalLine(page, `node -e "const {Worker}=require('worker_threads'); const sab=new SharedArrayBuffer(8); const view=new Int32Array(sab); new Worker('const view=new Int32Array(workerData); Atomics.store(view,0,7); Atomics.store(view,1,1); Atomics.notify(view,1);',{eval:true,workerData:sab}); if(Atomics.load(view,1)===0) Atomics.wait(view,1,0,5000); if(Atomics.load(view,1)!==1) throw new Error('worker did not finish'); console.log('worker',Atomics.load(view,0));"`);
-  await expect
-    .poll(() => terminalText(page), { timeout: 120_000 })
-    .toContain("worker 7");
+  await runTerminalCommand(page, `node <<'NODE'
+const { Worker } = require('node:worker_threads');
+const shared = new Int32Array(new SharedArrayBuffer(4));
+const worker = new Worker(
+  "Atomics.store(new Int32Array(require('node:worker_threads').workerData), 0, 7)",
+  { eval: true, workerData: shared.buffer },
+);
+worker.once('exit', code => {
+  if (code !== 0) throw new Error('worker failed: ' + code);
+  console.log('worker', Atomics.load(shared, 0));
+});
+NODE`, "worker 7", 120_000);
   await runTerminalLine(page, `rm -rf node_modules package-lock.json /tmp/.npm-cache && printf '%s\\n' '{"name":"demo","version":"0.0.1"}' > package.json && npm install cowsay && ./node_modules/.bin/cowsay Kandelo`);
   await expect
     .poll(() => terminalText(page), { timeout: 300_000 })

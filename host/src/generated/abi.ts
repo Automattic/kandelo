@@ -58,6 +58,8 @@ export const HOST_RAW_SYSCALLS: ReadonlySet<number> = new Set<number>([
   81,
   82,
   85,
+  87,
+  88,
   90,
   92,
   103,
@@ -811,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 41 as const;
+export const HOST_ADAPTER_VERSION = 45 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -920,10 +922,12 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_reap_exited_child",
   "kernel_remove_process",
   "kernel_reset_tcp_connection",
+  "kernel_rootfs_deferred_transfer_size_address",
   "kernel_rootfs_take_compaction_request",
   "kernel_set_current_tid",
   "kernel_set_cwd",
   "kernel_set_main_channel_addr",
+  "kernel_psync_admit_image",
   "kernel_spawn_exec_commit",
   "kernel_spawn_exec_target_prepare",
   "kernel_spawn_exec_target_prepare_handle",
@@ -948,6 +952,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_clipboard_guest_read",
   "kernel_clipboard_offer",
   "kernel_clipboard_stage",
+  "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
   "kernel_group_exec_target_bind_image",
@@ -967,7 +972,9 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_owned_mapping_validate",
   "kernel_group_retirement_control",
   "kernel_group_root_control",
+  "kernel_handle_channel_record_complete",
   "kernel_initial_group_exec_target_admit",
+  "kernel_rootfs_stat_lease",
   "kernel_memory_group_capabilities",
   "kernel_memory_group_configure",
   "kernel_memory_group_create",
@@ -991,6 +998,15 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_owned_mapping_finish",
   "kernel_reserve_host_region",
   "kernel_reserve_host_region_at",
+  "kernel_rootfs_activate_kifs_handoff",
+  "kernel_rootfs_cancel_kifs_handoff",
+  "kernel_rootfs_compact_kifs_v3",
+  "kernel_rootfs_format_version",
+  "kernel_rootfs_kifs_compaction_needed",
+  "kernel_rootfs_mount_kifs_v3",
+  "kernel_rootfs_prepare_kifs_handoff",
+  "kernel_rootfs_stage_saved_kifs_v3",
+  "kernel_rootfs_supports_stat_lease",
   "kernel_rootfs_rename_file",
   "kernel_set_max_addr",
   "kernel_set_mmap_base",
@@ -1845,6 +1861,8 @@ export const ERRNO = {
   EHOSTUNREACH: 113,
   EALREADY: 114,
   EINPROGRESS: 115,
+  EOWNERDEAD: 130,
+  ENOTRECOVERABLE: 131,
 } as const;
 
 export const ABI_SYSCALL_NAMES: Record<number, string> = {
@@ -2313,7 +2331,37 @@ export const IOCTL_REQUEST_FAMILIES: IoctlRequestFamily[] = [
 * (kernel-host surface; see shared::extension_requests). */
 export const EXTENSION_REQUEST_KLOG_V1 = 600 as const;
 
+export const RECORD_COMPLETION_EXIT = 256 as const;
+export const KIFS_STAT_CERTIFICATE = {
+  MAGIC: 827542603,
+  MAGIC_OFFSET: 0,
+  LENGTH_OFFSET: 4,
+  PID_OFFSET: 8,
+  TID_OFFSET: 12,
+  SCOPE_OFFSET: 16,
+  ROUTE_OFFSET: 24,
+  PATHNAME_GENERATION_OFFSET: 32,
+  INODE_GENERATION_OFFSET: 40,
+  BUCKET_OFFSET: 48,
+  SYSCALL_OFFSET: 52,
+  FLAGS_OFFSET: 56,
+  PATH_LENGTH_OFFSET: 60,
+  PATH_OFFSET: 64,
+  PATH_BYTES: 96,
+  STAT_OFFSET: 160,
+  STAT_BYTES: 112,
+  GENERATIONS_OFFSET: 272,
+  INODE_BUCKETS: 256,
+  BYTES: 2320,
+} as const;
+
 export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = 601 as const;
+
+export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
+
+export function kernelRetryResultIsFinal(request: number): boolean {
+  return request === 200 || request === 207 || request === 121 || request === 10 || request === 602;
+}
 
 export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   1: [
@@ -2813,5 +2861,9 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   ],
   600: [
     { argIndex: 1, direction: "out", size: { type: "arg", argIndex: 2 }, nullable: true, copyOutLength: { type: "return-value", multiplier: 1, maxValue: 131072 } },
+  ],
+  602: [
+    { argIndex: 1, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
+    { argIndex: 4, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
   ],
 };

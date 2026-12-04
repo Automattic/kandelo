@@ -87,7 +87,7 @@ describe("installGuestToolchain", () => {
 
   it("refuses a base image that still defers files", () => {
     const fs = eagerRootfs();
-    fs.registerLazyFile("/bin/sed", "binaries/programs/wasm32/sed.wasm", 10, 0o755);
+    fs.registerLazyFile("/bin/sed", "binaries/programs/wasm32/sed/sed.wasm", 10, 0o755);
     expect(() => installGuestToolchain(fs, sdkZip())).toThrow(/\/bin\/sed/);
   });
 

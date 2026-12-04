@@ -10,7 +10,7 @@ kernel_abi = 7
 #     on demand.
 #   - calls `resolveBinary("programs/dash.wasm")` (strict — throws if missing)
 #     to bake `/bin/dash` + `/bin/sh` symlink
-#   - calls `resolveBinary("programs/coreutils.wasm")` (strict — throws if
+#   - calls `resolveBinary("programs/coreutils/coreutils.wasm")` (strict — throws if
 #     missing) so the reviewed utility set cannot depend on ambient binaries
 #   - calls `addDinitInit(...)` which calls `resolveDinitBinaries()` (strict —
 #     throws if neither tryResolveBinary nor the source-tree path resolves)

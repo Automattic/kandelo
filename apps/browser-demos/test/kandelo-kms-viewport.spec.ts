@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '../playwright-test';
+import { test as persistentTest } from './support/persistent-page';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gotoMachine } from './support/kandelo-machine';
@@ -58,7 +59,7 @@ for (const density of [1, 2])
                 writeFileSync(testInfo.outputPath('viewport-authority.json'), JSON.stringify({ density, scale, ...evidence }, null, 2));
                 await page.evaluate(() => (globalThis as any).__viewportAuthority.close());
             });
-        test('normal Freeciv first presentation, cursor fit and menu clicks survive viewport resize', async ({ page, browser }, testInfo) => {
+        persistentTest('normal Freeciv first presentation, cursor fit and menu clicks survive viewport resize', async ({ page, browser }, testInfo) => {
             test.setTimeout(360000);
             const errors: string[] = [];
             page.on('pageerror', e => errors.push(e.message));

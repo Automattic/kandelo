@@ -279,10 +279,33 @@ patch that compensates for that, consider building the package inside Kandelo
 with `scripts/guest-build.sh`. See "Building inside Kandelo" in
 `docs/package-management.md` for the recipe contract.
 
-Fork-using packages must be instrumented with
-`scripts/run-wasm-fork-instrument.sh` after linking and after optimization.
+Fork-using packages must run `scripts/run-wasm-fork-instrument.sh` on
+linked Wasm. Preserve linked code, names and call-type sections when the
+recipe relies on compiler facts. A recipe that checks for usable facts
+should check both the `source facts` line and a positive `bound` count in
+`--sink-report`. By default, the instrumenter optimizes the whole module
+after instrumentation. If a recipe also optimizes before instrumentation,
+document the package-specific reason and validate the resulting fork behavior.
+See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
+
+When investigating or changing fork optimization order, use
+`xtask audit-fork-optimization` to compare the current recipe and candidate
+orders from the same linked Wasm and toolchain. Compare whether compiler
+facts were used, how many functions received fork support, final Wasm size,
+and runtime on a representative workload. Treat function counts as a
+diagnostic and use workload timings to judge runtime. Choose settings per
+executable and record the reason for any change. See the
+[audit instructions](../fork-instrumentation.md#optimization-around-instrumentation)
+and [manifest settings](../package-management.md#fork-optimization-profiles).
+
+When you have a reusable workload, consider declaring it in
+`benchmarks.toml` so the audit can run it. Use `xtask perf-program` for a
+one-off guest command or to run a declared workload on its own. Use the
+same fixture image and workload for each candidate, check the guest result,
+and report which hosts and browser runtimes ran or were skipped. See
+[program workloads](../profiling.md#program-workloads).
 
 Package revisions are cache invalidation, not progress markers. Bump
 `build.toml.revision` only when output bytes legitimately change: source,

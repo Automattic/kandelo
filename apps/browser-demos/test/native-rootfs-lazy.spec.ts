@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { zstdCompressSync } from "node:zlib";
 import { expect, test, type Page } from "../playwright-test";
 import { zipSync } from "fflate";
 import { resolveBinary } from "../../../host/src/binary-resolver";
@@ -55,33 +56,40 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl, path, executable, lazyUrlMap });
 }
 
-test("native lazy ZIP resolves progress URLs, retries HTTP 502 and caches verified bytes on each browser engine", async ({ page, baseURL }) => {
-  test.setTimeout(120_000);
-  const url = new URL("/__native_lazy_data.zip", baseURL).href;
-  const uri = "fixture-native-retry.zip";
-  const archive = zipSync({ "etc/data": new TextEncoder().encode("native archive bytes") });
-  const fs = KandeloImageFs.create();
-  fs.registerLazyArchive({ url: uri, entries: parseZipCentralDirectory(archive), mountPrefix: "/",
-    integrity: { sha256: digest(archive), bytes: archive.byteLength } });
-  let fetches = 0;
-  await page.route(url, route => {
-    fetches++;
-    return route.fulfill(fetches === 1
-      ? { status: 502, body: "temporarily unavailable", headers: { "retry-after": "0" } }
-      : { body: Buffer.from(archive) });
+for (const format of ["zip", "zst"]) {
+  test(`native lazy ${format} resolves progress URLs, retries HTTP 502 and caches verified bytes`, async ({ page, baseURL }) => {
+    test.setTimeout(120_000);
+    const url = new URL(`/__native_lazy_data.${format}`, baseURL).href;
+    const uri = `fixture-native-retry.${format}`;
+    const data = new TextEncoder().encode("native archive bytes");
+    const archive = format === "zip" ? zipSync({ "etc/data": data }) : zstdCompressSync(data);
+    const integrity = { sha256: digest(archive), bytes: archive.byteLength };
+    const fs = KandeloImageFs.create();
+    if (format === "zip") {
+      fs.registerLazyArchive({ url: uri, entries: parseZipCentralDirectory(archive), mountPrefix: "/", integrity });
+    } else {
+      fs.registerLazyZstdFile({ path: "/etc/data", url: uri, size: data.byteLength, mode: 0o644, integrity });
+    }
+    let fetches = 0;
+    await page.route(url, route => {
+      fetches++;
+      return route.fulfill(fetches === 1
+        ? { status: 502, body: "temporarily unavailable", headers: { "retry-after": "0" } }
+        : { body: Buffer.from(archive) });
+    });
+    const result = await readNativeImage(page, baseURL!, await fs.saveImage(), "/etc/data", undefined, { [uri]: url });
+    expect(result.reads).toEqual([{ text: "native archive bytes" }, { text: "native archive bytes" }]);
+    expect(fetches).toBe(2);
+    expect(result.before).toEqual(result.after);
+    expect(result.downloads.filter(event => event.status === "started")).toEqual([
+      { id: uri, url, status: "started" },
+    ]);
+    expect(result.downloads.filter(event => event.status === "complete")).toEqual([
+      { id: uri, url, status: "complete" },
+    ]);
+    expect(result.downloads.every(event => event.url === url)).toBe(true);
   });
-  const result = await readNativeImage(page, baseURL!, await fs.saveImage(), "/etc/data", undefined, { [uri]: url });
-  expect(result.reads).toEqual([{ text: "native archive bytes" }, { text: "native archive bytes" }]);
-  expect(fetches).toBe(2);
-  expect(result.before).toEqual(result.after);
-  expect(result.downloads.filter(event => event.status === "started")).toEqual([
-    { id: uri, url, status: "started" },
-  ]);
-  expect(result.downloads.filter(event => event.status === "complete")).toEqual([
-    { id: uri, url, status: "complete" },
-  ]);
-  expect(result.downloads.every(event => event.url === url)).toBe(true);
-});
+}
 
 test("native lazy file rejects an oversized response without retrying or changing file metadata", async ({ page, baseURL }) => {
   test.setTimeout(120_000);

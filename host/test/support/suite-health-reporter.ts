@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { cpus, homedir, loadavg } from "node:os";
 import { join } from "node:path";
-import type { Reporter, SerializedError, TestModule, TestRunEndReason, TestSpecification } from "vitest/node";
+import type { Reporter, SerializedError, TestModule, TestRunEndReason, TestSpecification, Vitest } from "vitest/node";
 
 // A load error "dominates" when it explains at least half of the failing
 // files, and at least 3 of them. Below that, the per-cause list already says
@@ -116,16 +116,25 @@ function causeOf(error: SerializedError, root: string): string {
 export default class SuiteHealthReporter implements Reporter {
   private root = process.cwd();
   private startLoad = loadavg()[0];
+  private vitest?: Vitest;
   private selected = new Map<string, string>();
 
-  onInit(vitest: { config: { root: string } }): void {
+  onInit(vitest: Vitest): void {
     // Strip the repo root (one level above host/) from error text, because
     // absolute paths differ between worktrees and would split one cause in two.
     this.root = vitest.config.root.replace(/\/host\/?$/, "/");
     this.startLoad = loadavg()[0];
+    this.vitest = vitest;
   }
 
-  onTestRunStart(specifications: ReadonlyArray<TestSpecification>): void {
+  async onTestRunStart(specifications: ReadonlyArray<TestSpecification>): Promise<void> {
+    // Vitest supplies the whole inventory here and shards later in the pool.
+    // Use the same sequencer to identify the files this process must report.
+    const vitest = this.vitest;
+    if (vitest?.config.shard) {
+      const Sequencer = vitest.config.sequence.sequencer;
+      specifications = await new Sequencer(vitest).shard([...specifications]);
+    }
     // WHY: a lost worker need not return a TestModule. Snapshot selection by
     // task ID (which includes project identity), rather than mistaking the
     // surviving files for the complete run. Replace it for every watch rerun.

@@ -14,7 +14,13 @@ source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 OWNER="${WASM_POSIX_DEP_FREECIV_BROWSER_BUNDLE_DIR:?freeciv-browser-bundle dependency dir required}"
 # The bundle installs freeciv-play inside its freeciv.zip archive.
 SCRIPT="$KANDELO_PACKAGE_WORK_DIR/freeciv-play"
-unzip -p "$OWNER/freeciv.zip" bin/freeciv-play > "$SCRIPT"
+python3.14 - "$OWNER/freeciv.zip" > "$SCRIPT" <<'PYTHON'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    sys.stdout.buffer.write(archive.read("bin/freeciv-play"))
+PYTHON
 
 kandelo_man_pages_own_commands freeciv-play-docs freeciv-browser-bundle 3.2.6 \
     freeciv-play.1="$SCRIPT"

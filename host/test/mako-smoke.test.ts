@@ -22,8 +22,9 @@
  * The orchestrating dash script execs each program by its absolute host
  * path: exec reads its target from the kernel VFS, which the Node host's
  * VFS maps onto the host filesystem, so the resolver's cached wasm is
- * reachable there directly. Missing prerequisites fail loudly. Run the
- * normal setup and program build before this smoke.
+ * reachable there directly. The legacy compositor and session bus are
+ * excluded from the default package set. Set KANDELO_REQUIRE_MAKO_SMOKE=1
+ * after building wayland-demo and dbus explicitly to require this test.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -35,7 +36,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { localBinariesDir, resolveBinary } from "../src/binary-resolver";
+import { localBinariesDir, resolveBinary, tryResolveBinary } from "../src/binary-resolver";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -45,11 +46,11 @@ const INCONSOLATA = join(
   "third_party/Inconsolata-Regular.ttf",
 );
 
-const compositorBin = resolveBinary("programs/wayland-demo/wlcompositor.wasm");
-const dashBin = resolveBinary("programs/dash.wasm");
-const daemonBin = resolveBinary("programs/dbus/dbus-daemon.wasm");
-const makoBin = resolveBinary("programs/mako/mako.wasm");
-const makoctlBin = resolveBinary("programs/mako/makoctl.wasm");
+const compositorBin = tryResolveBinary("programs/wayland-demo/wlcompositor.wasm");
+const daemonBin = tryResolveBinary("programs/dbus/dbus-daemon.wasm");
+if ((!compositorBin || !daemonBin) && process.env.KANDELO_REQUIRE_MAKO_SMOKE === "1") {
+  throw new Error("Build wayland-demo and dbus explicitly before running the mako smoke");
+}
 // This is a normal SDK-built program fixture, not a package output in the
 // SourceOnly projection. NodeKernelHost still checks its program ABI.
 const notifyBin = join(localBinariesDir(), "programs/wasm32/glib_gdbus_smoke.wasm");
@@ -92,11 +93,14 @@ async function waitFor(
   throw new Error(`timed out waiting for "${needle}".\n${context()}`);
 }
 
-describe("mako — upstream notification daemon on wlcompositor + dbus", () => {
+describe.skipIf(!compositorBin || !daemonBin)("mako — upstream notification daemon on wlcompositor + dbus", () => {
   it(
     "owns org.freedesktop.Notifications, maps a layer-shell notification, answers makoctl",
     async () => {
-      const compositorBytes = loadBytes(compositorBin);
+      const compositorBytes = loadBytes(compositorBin!);
+      const dashBin = resolveBinary("programs/dash.wasm");
+      const makoBin = resolveBinary("programs/mako/mako.wasm");
+      const makoctlBin = resolveBinary("programs/mako/makoctl.wasm");
       const dashBytes = loadBytes(dashBin);
 
       const root = makeHostScratchTempRoot("kandelo-mako-");

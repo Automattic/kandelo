@@ -86,7 +86,7 @@ cp -R "$XKB_TREE" "$INSTALL_DIR/share/X11/xkb"
 # tree also ships as one declared file: sorted entries, fixed timestamps and
 # modes, so its bytes follow the tree alone. Image builders unpack it at
 # /usr/share/X11/xkb.
-python3 - "$INSTALL_DIR/share/X11/xkb" "$INSTALL_DIR/share/xkeyboard-config.zip" <<'PY'
+python3.14 - "$INSTALL_DIR/share/X11/xkb" "$INSTALL_DIR/share/xkeyboard-config.zip" <<'PY'
 from pathlib import Path
 import stat
 import sys
@@ -94,12 +94,13 @@ import zipfile
 
 root = Path(sys.argv[1])
 files = sorted(p for p in root.rglob("*") if p.is_file())
-with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=True) as archive:
+with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_ZSTANDARD, strict_timestamps=True) as archive:
     for path in files:
         info = zipfile.ZipInfo(path.relative_to(root).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
-        info.compress_type = zipfile.ZIP_DEFLATED
+        info.compress_type = zipfile.ZIP_ZSTANDARD
+        info.compress_level = 9
         archive.writestr(info, path.read_bytes())
 PY
 

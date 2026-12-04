@@ -1,0 +1,52 @@
+# Finish TyrQuake's OSS playback before closing its final descriptor.
+# Kandelo's explicit OSS close drains queued audio. A suspended browser
+# clock can keep the game's exit blocked even with a nonblocking writer.
+# Give the remaining samples time to play and cancel a stalled queue when
+# the player has asked to quit. Preserve the normal nonblocking mixer.
+
+--- a/common/snd_kandelo.c
++++ b/common/snd_kandelo.c
+@@ -31,6 +31,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <string.h>
++#include <time.h>
+ #include <sys/ioctl.h>
+ #include <sys/soundcard.h>
+ 
+@@ -165,11 +166,35 @@
+     }
+ }
+ 
++static void
++SNDDMA_FinishPlayback(void)
++{
++    const struct timespec delay = { 0, 5000000 };
++    const int rate = shm->speed * shm->channels * (shm->samplebits / 8);
++    int queued;
++
++    if (ioctl(audio_fd, SNDCTL_DSP_GETODELAY, &queued) == 0) {
++        /* Check every 5 ms for the pending audio duration plus 10 ms. */
++        const long long polls = (200LL * queued + rate - 1) / rate + 2;
++        for (long long i = 0; queued > 0 && i < polls; ++i) {
++            nanosleep(&delay, NULL);
++            if (ioctl(audio_fd, SNDCTL_DSP_GETODELAY, &queued) != 0)
++                break;
++        }
++        if (queued == 0)
++            return;
++    }
++
++    /* An interrupted browser sink can leave its final period queued. */
++    (void)ioctl(audio_fd, SNDCTL_DSP_RESET, 0);
++}
++
+ void
+ SNDDMA_Shutdown(void)
+ {
+     if (snd_inited) {
+ 	if (audio_fd >= 0) {
++	    SNDDMA_FinishPlayback();
+ 	    close(audio_fd);
+ 	    audio_fd = -1;
+ 	}
