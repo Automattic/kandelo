@@ -2083,6 +2083,14 @@ that recurses in registers, or whose wasm call frames exhaust the JavaScript
 engine's own stack before the shadow stack moves, still dies as an uncatchable
 engine trap. Do not catch that trap to imitate `SIGSEGV`.
 
+The engine stack is smaller in a browser worker than in Node. A recursion
+whose frames hold a few dozen bytes of linear-memory stack runs out of
+Chromium's engine stack long before it crosses an 8 MiB shadow stack, so it
+dies with the engine's `RangeError` (reported as `SIGSEGV` by the trap
+classifier, without running a handler). The same program on Node reaches the
+shadow-stack limit and gets a catchable `SIGSEGV`. Frames of hundreds of
+kilobytes reach the shadow-stack limit on both hosts.
+
 History, for the capacity default that remains: upstream `wasm-ld` reserves a
 default 64 KiB shadow stack (the linear-memory region the compiler uses for
 spilled locals, `alloca`, and address-taken locals). Kandelo's SDK applies an

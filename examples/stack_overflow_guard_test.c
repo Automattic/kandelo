@@ -26,6 +26,10 @@ static volatile sig_atomic_t on_alt_stack;
 static void __attribute__((noinline)) descend(void)
 {
 	volatile unsigned char frame[FRAME];
+	/* Publish the whole array's address. Otherwise an optimizer keeps only
+	 * the two bytes used below and the frame shrinks to a few bytes, so a
+	 * browser's smaller engine stack runs out before the shadow stack. */
+	__asm__ volatile("" : : "r"(frame) : "memory");
 	/* The store after the call keeps the frame live, so this cannot
 	 * become a loop that never moves the shadow stack. */
 	frame[0] = 1;
