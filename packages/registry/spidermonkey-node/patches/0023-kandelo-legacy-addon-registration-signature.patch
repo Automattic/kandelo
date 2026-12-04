@@ -1,0 +1,102 @@
+# Kandelo port: type ordinary legacy addon initializers.
+# NODE_MODULE permits initializers taking only part of the registration
+# argument list. The C++ cast used by the native macro leaves an incompatible
+# function pointer on Wasm. Register a thunk with the loader's expected type
+# and call the initializer with its declared arguments. Keep the original
+# node_module layout and ordinary native macro. Drop when upstream supplies
+# typed legacy registration for Wasm.
+
+--- a/src/node.h
++++ b/src/node.h
+@@ -82,6 +82,9 @@
+ #include <memory>
+ #include <optional>
+ #include <ostream>
++#if defined(V8_PLATFORM_KANDELO) && defined(__wasm__)
++#include <type_traits>
++#endif
+ 
+ // We cannot use __POSIX__ in this header because that's only defined when
+ // building Node.js.
+@@ -1364,21 +1367,80 @@
+   NODE_CTOR_PREFIX void fn(void)
+ #endif
+ 
++#if defined(V8_PLATFORM_KANDELO) && defined(__wasm__)
++namespace addon_registration {
++// A Wasm indirect call must use the initializer's real parameter list.
++template <typename Initializer>
++void CallLegacyInitializer(Initializer initialize,
++                           v8::Local<v8::Object> exports,
++                           v8::Local<v8::Value> module,
++                           void* priv) {
++  using Exports = v8::Local<v8::Object>;
++  using ValueModule = v8::Local<v8::Value>;
++  using ObjectModule = v8::Local<v8::Object>;
++  if constexpr (std::is_null_pointer_v<Initializer>) {
++    return;
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule, void*>) {
++    initialize(exports, module, priv);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule, void*>) {
++    initialize(exports, module.As<v8::Object>(), priv);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ValueModule>) {
++    initialize(exports, module);
++  } else if constexpr (std::is_invocable_v<Initializer, Exports, ObjectModule>) {
++    initialize(exports, module.As<v8::Object>());
++  } else if constexpr (std::is_invocable_v<Initializer, Exports>) {
++    initialize(exports);
++  } else {
++    initialize();
++  }
++}
++
++template <typename Initializer>
++addon_register_func LegacyEntry(Initializer initialize,
++                                addon_register_func adapter) {
++  if constexpr (std::is_convertible_v<Initializer, addon_register_func>) {
++    return initialize;
++  } else {
++    return initialize ? adapter : nullptr;
++  }
++}
++}  // namespace addon_registration
++
++#define NODE_LEGACY_ADDON_ADAPTER(regfunc)                              \
++  static auto _node_legacy_initializer = (regfunc);                     \
++  static void _node_legacy_entry(v8::Local<v8::Object> exports,          \
++                                 v8::Local<v8::Value> module,           \
++                                 void* priv) {                         \
++    node::addon_registration::CallLegacyInitializer(                   \
++        _node_legacy_initializer, exports, module, priv);              \
++  }
++#define NODE_LEGACY_ADDON_ENTRY(regfunc) nullptr
++#define NODE_LEGACY_ADDON_SETUP()                                     \
++  _module.nm_register_func = node::addon_registration::LegacyEntry(   \
++      _node_legacy_initializer, _node_legacy_entry);
++#else
++#define NODE_LEGACY_ADDON_ADAPTER(regfunc)
++#define NODE_LEGACY_ADDON_ENTRY(regfunc) (node::addon_register_func) (regfunc)
++#define NODE_LEGACY_ADDON_SETUP()
++#endif
++
+ #define NODE_MODULE_X(modname, regfunc, priv, flags)                  \
+   extern "C" {                                                        \
++    NODE_LEGACY_ADDON_ADAPTER(regfunc)                                 \
+     static node::node_module _module =                                \
+     {                                                                 \
+       NODE_MODULE_VERSION,                                            \
+       flags,                                                          \
+       NULL,  /* NOLINT (readability/null_usage) */                    \
+       __FILE__,                                                       \
+-      (node::addon_register_func) (regfunc),                          \
++      NODE_LEGACY_ADDON_ENTRY(regfunc),                                \
+       NULL,  /* NOLINT (readability/null_usage) */                    \
+       NODE_STRINGIFY(modname),                                        \
+       priv,                                                           \
+       NULL   /* NOLINT (readability/null_usage) */                    \
+     };                                                                \
+     NODE_C_CTOR(_register_ ## modname) {                              \
++      NODE_LEGACY_ADDON_SETUP()                                       \
+       node_module_register(&_module);                                 \
+     }                                                                 \
+   }

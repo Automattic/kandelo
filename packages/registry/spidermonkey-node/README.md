@@ -97,6 +97,8 @@ them would require host callbacks that Node's native parser does not use.
 using the same pinned private `DateObject` interface as serialization; it never
 calls an overridable JavaScript method. Check that interface on engine upgrades.
 
+On Kandelo WebAssembly, the public `NODE_MODULE` macro registers a callback with the loader's declared signature and forwards arguments according to the addon initializer's type. This supports the documented one-argument legacy initializer while preserving direct registration for an exact-signature callback. Build the addon with the matching Kandelo SDK and this package's Node header.
+
 Private field reads keep SpiderMonkey's receiver checks. The Node realm error
 reporter uses the declared field name to format invalid receiver errors.
 
