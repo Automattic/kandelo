@@ -3,6 +3,7 @@ import { modeBox } from "./support/kms-geometry";
 import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -234,8 +235,9 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
 // ffmpeg-video computer is a kgpu display machine; ffplay decodes the MP4,
 // draws each frame with SDL's GLES2 renderer on kandelo-gl and plays its
 // sound through /dev/dsp. For 60 s (6b-8 review I6): every 2 s window shows
-// at least 40 new frames (the clip is 24 fps, 48 per window), no two shown
+// at least 40 new frames (the clip is 24 fps, 48 per window), no two new
 // frames are more than 250 ms apart, and every 2 s window carries sound.
+// A new frame is a shown frame whose picture differs from the one before.
 // A frame is timed when the display pane shows it: the pane rewrites
 // `data-kms-geometry` in the task that shows each frame (onFrameShown), and
 // a MutationObserver stamps each write. The sound is an analyser on the
@@ -249,11 +251,28 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
 test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a stall @slow", async ({ page }) => {
   test.setTimeout(600_000);
   await page.addInitScript(() => {
-    const probe = { frames: [] as number[], sound: [] as number[] };
+    const probe = { frames: [] as number[], shows: [] as number[], sound: [] as number[] };
     (window as Window & { bbb?: typeof probe }).bbb = probe;
+    // A frame counts only when its picture differs from the previous one
+    // (9c review M1): the pane also rewrites the attribute for a settled
+    // display answer, and the presenter re-presents an unchanged frame for
+    // a visible cursor. The picture is hashed from a 64x36 reduction of the
+    // canvas, read in the task that showed the frame.
+    const reduced = new OffscreenCanvas(64, 36).getContext("2d", { willReadFrequently: true })!;
+    let lastPicture = -1;
     new MutationObserver((records) => {
       for (const record of records) {
-        if (record.attributeName === "data-kms-geometry") probe.frames.push(performance.now());
+        if (record.attributeName !== "data-kms-geometry") continue;
+        const at = performance.now();
+        probe.shows.push(at);
+        const canvas = (record.target as Element).querySelector("canvas.kmodeset-canvas") as HTMLCanvasElement | null;
+        if (!canvas || canvas.width === 0 || canvas.height === 0) continue;
+        reduced.drawImage(canvas, 0, 0, 64, 36);
+        const pixels = reduced.getImageData(0, 0, 64, 36).data;
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < pixels.length; i++) hash = Math.imul(hash ^ pixels[i]!, 0x01000193) >>> 0;
+        if (hash !== lastPicture) probe.frames.push(at);
+        lastPicture = hash;
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-kms-geometry"] });
     const connect = AudioWorkletNode.prototype.connect;
@@ -286,8 +305,8 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
   await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
     { timeout: 60_000 });
   const probe = () => page.evaluate(() => {
-    const { frames, sound } = (window as Window & { bbb?: { frames: number[]; sound: number[] } }).bbb!;
-    return { now: performance.now(), frames: [...frames], sound: [...sound] };
+    const { frames, shows, sound } = (window as Window & { bbb?: { frames: number[]; shows: number[]; sound: number[] } }).bbb!;
+    return { now: performance.now(), frames: [...frames], shows: [...shows], sound: [...sound] };
   });
   await expect.poll(async () => (await probe()).sound.length, { timeout: 60_000 }).toBeGreaterThan(0);
 
@@ -311,21 +330,28 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
     await expect(canvas).toBeVisible();
   }
   const start = (await probe()).now;
+  const loadBefore = loadavg().map(value => Math.round(value * 100) / 100);
   await page.waitForTimeout(Math.max(0, start + 60_000 - (await probe()).now));
-  const { frames, sound } = await probe();
+  const { frames, shows, sound } = await probe();
   const shown = frames.filter(at => at >= start && at < start + 60_000);
+  const inWindow = (list: number[], from: number, to: number) => list.filter(at => at >= from && at < to).length;
   const windows = Array.from({ length: 30 }, (_, index) => {
     const from = start + index * 2_000, to = from + 2_000;
     return {
       second: (index + 1) * 2,
-      frames: shown.filter(at => at >= from && at < to).length,
+      // New pictures, and every shown frame (the latter for diagnosis).
+      frames: inWindow(shown, from, to),
+      shows: inWindow(shows, from, to),
       sound: sound.some(at => at >= from && at < to),
     };
   });
   const gaps = shown.slice(1).map((at, index) => at - shown[index]!);
   const largestGap = Math.max(0, ...gaps);
+  // The machine's load at both ends, so a red run can be told apart from a
+  // defect without a rerun (9c review M8): another agent may be building.
   const record = { windows, largestGap: Math.round(largestGap),
-    gapsOver100: gaps.filter(gap => gap > 100).map(Math.round) };
+    gapsOver100: gaps.filter(gap => gap > 100).map(Math.round),
+    loadavg: { before: loadBefore, after: loadavg().map(value => Math.round(value * 100) / 100) } };
   console.log(`Big Buck Bunny 60 s: ${JSON.stringify(record)}`);
   writeFileSync(test.info().outputPath("big-buck-bunny.json"), JSON.stringify({ record, frames: shown.map(at => Math.round(at - start)) }));
   const stalls = windows.filter((row) => row.frames < 40 || !row.sound);
