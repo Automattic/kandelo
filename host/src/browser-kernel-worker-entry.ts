@@ -193,6 +193,7 @@ import {
   readNamespaceFileRangeWithRetry,
   retireSupersededExecGeneration,
   signalFromExitStatus,
+  prepareProcessPty,
   type ProcessGenerationOwnership,
   type VforkWorkspaceOwnership,
 } from "./process-lifecycle";
@@ -1341,7 +1342,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // The ceiling stays unchanged; allocated payload pages remain budgeted.
   groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
     kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, false,
-    (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
+    (pid, status, generation) => {
+      ptyByPid.delete(pid);
+      post({ type: "exit", pid, status, generation });
+      ownedJobs.detached(pid);
+    },
     (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }),
     isJavaScriptCoreUserAgent(navigator.userAgent) ? msg.config.experimentalMemoryGroup.maximumPages : 1);
   if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
@@ -1617,8 +1622,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       if (groupedSession?.accepts(programModule)) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
         if (msg.pty) {
-          const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid)); ptyByPid.set(pid, ptyIdx);
-          if (msg.ptyCols != null && msg.ptyRows != null) kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
+          ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
         } else {
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
@@ -1673,15 +1677,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       }
 
       if (msg.pty) {
-        const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid));
-        ptyByPid.set(pid, ptyIdx);
-        // Apply initial winsize before the wasm program starts. Without this,
-        // the program's first TIOCGWINSZ returns the kernel default (80x24)
-        // and TUI renderers (ink, blessed) cache the wrong width before the
-        // post-spawn pty_resize lands, causing redraw corruption.
-        if (msg.ptyCols != null && msg.ptyRows != null) {
-          kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
-        }
+        ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
       } else {
         // fd 0 becomes a kernel pipe the host writes into, so children that
         // inherit it share the stream (and read offset) as POSIX requires.
@@ -4848,14 +4844,6 @@ function handleAudioDrain(msg: Extract<MainToKernelMessage, { type: "audio_drain
   );
 }
 
-function handleRegisterPtyOutput(msg: Extract<MainToKernelMessage, { type: "register_pty_output" }>) {
-  const ptyIdx = ptyByPid.get(msg.pid);
-  if (ptyIdx === undefined) return;
-  kernelWorker.onPtyOutput(ptyIdx, (data: Uint8Array) => {
-    post({ type: "pty_output", pid: msg.pid, data });
-  });
-}
-
 // ── HTTP request bridge (runs inside kernel worker) ──
 //
 // Two callers:
@@ -5065,7 +5053,6 @@ sw.onmessage = (e: MessageEvent) => {
     case "set_stdin_data": kernelWorker.setStdinData(msg.pid, msg.data); break;
     case "pty_write": handlePtyWrite(msg); break;
     case "pty_resize": handlePtyResize(msg); break;
-    case "register_pty_output": handleRegisterPtyOutput(msg); break;
     case "inject_connection": handleInjectConnection(msg); break;
     case "pipe_read": handlePipeRead(msg); break;
     case "pipe_write": handlePipeWrite(msg); break;

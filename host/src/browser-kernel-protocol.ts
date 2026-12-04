@@ -335,11 +335,6 @@ export interface IsStdinConsumedMessage {
   pid: number;
 }
 
-export interface RegisterPtyOutputMessage {
-  type: "register_pty_output";
-  pid: number;
-}
-
 /** Single packet or ordered motion packets for `/dev/input/mice`. */
 export type MouseInjectMessage = { type: "mouse_inject" } & (
   MouseInputPacket | { packets: readonly MouseInputPacket[] }
@@ -500,7 +495,6 @@ export type MainToKernelMessage =
   | SignalProcessMessage
   | PickListenerTargetMessage
   | DestroyMessage
-  | RegisterPtyOutputMessage
   | GetForkCountRequestMessage
   | GetKernelMemoryPagesRequestMessage
   | GetMemoryGroupUsageRequestMessage
