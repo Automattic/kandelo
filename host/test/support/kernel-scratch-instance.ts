@@ -40,6 +40,7 @@ function signatures(
     kernel_memory_group_storage_mapping: { parameters: [pointer, i32, i32, i64, i32, i64, i32], result: i32 },
     kernel_memory_group_storage_snapshot: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_sweep: { parameters: [i32], result: i32 },
+    kernel_memory_group_break_cow: { parameters: [i32, i32], result: i64 },
     kernel_alloc_scratch: {
       parameters: [i32],
       result: pointer,

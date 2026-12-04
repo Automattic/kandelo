@@ -118,6 +118,7 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     const transport = new GroupMemoryTransport(group, {
       memory: token => access.groupMemory(token),
       settleNative: () => { throw Error('Completion observation must settle through its Rust call owner'); },
+      breakCopyOnWrite: () => { throw Error('This fixture never forks'); },
     }, scratch, instance);
     const completion = (command: number, request: GroupCompletionRequest = {}, identity = receipt) => {
       // Expected Rust refusals are result values at the ingress boundary.

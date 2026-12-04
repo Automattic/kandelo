@@ -203,6 +203,13 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
     if (this.breaker) throw new ProcessAddressFault('metadata');
     this.breaker = breaker;
   }
+  /** Use `breaker` for the writes `operation` makes, then restore the bound
+   * transport. The kernel Worker binds the entry that makes the write. */
+  withCopyOnWriteBreak<T>(breaker: MemoryGroupCopyOnWriteBreak, operation: () => T): T {
+    const outer = this.breaker;
+    this.breaker = breaker;
+    try { return operation(); } finally { if (this.binding) this.breaker = outer; }
+  }
   private readonly breakPage: MemoryGroupCopyOnWriteBreak = address => {
     // Without a transport this source has no break authority: the write
     // faults as it did before copy-on-write. A break that reaches another

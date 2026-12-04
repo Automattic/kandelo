@@ -1,7 +1,7 @@
 import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-resources";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
-import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
+import { GroupProcessAddressSpace, ProcessAddressFault, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 /**
  * WasmPosixKernel — Loads the kernel Wasm module and provides host
@@ -2571,7 +2571,9 @@ export class WasmPosixKernel {
               addressSpace.writeBytes(pointer, source);
               return 0;
             }
-          } catch {
+          } catch (caught) {
+            // A refused copy-on-write break means no frame was free.
+            if (caught instanceof ProcessAddressFault && caught.reason === 'nomem') return -12;
             return -14;
           }
           // A host write into process memory is a mutation-epoch event, so a
