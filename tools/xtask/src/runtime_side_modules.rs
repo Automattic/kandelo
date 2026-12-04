@@ -24,7 +24,7 @@
 //! loader. A partial image's closure holds only its selected programs, so it
 //! installs only what they load.
 use super::*;
-use crate::pkg_manifest::library_side_module_variant_path;
+use crate::pkg_manifest::{library_side_module_variant_path, side_module_imports_path};
 use std::io::Write;
 
 const MAX_SIDE_MODULE_BYTES: u64 = 512 * 1024 * 1024;
@@ -74,11 +74,88 @@ pub(super) fn closure_runtime_libraries(
     Ok(libraries.into_iter().map(|((_, arch), manifest)| (manifest, arch)).collect())
 }
 
+/// Refuse a library whose installed import list
+/// (`pkg_manifest::side_module_imports_path`) differs from what its side
+/// module needs (side_module_imports.rs): consumers link from the list, so a
+/// stale or hand-edited one would let a program build that cannot load the
+/// module. Runs on fresh outputs, cache admission and receipt validation.
+pub(super) fn validate_library(library: &DepsManifest, root: &Path) -> Result<(), String> {
+    for side_module in &library.side_modules {
+        let listed = imports(library, root, &side_module.artifact)?;
+        let bytes = read_regular(library, root, &side_module.artifact)?;
+        let derived = crate::side_module_imports::program_symbols(&bytes)
+            .map_err(|error| format!("{}: {}: {error}", library.name, side_module.artifact))?;
+        if listed != derived {
+            return Err(format!(
+                "{}: {} does not list what {} imports; derive it with `cargo xtask side-module-imports`",
+                library.name,
+                side_module_imports_path(&side_module.artifact),
+                side_module.artifact
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_regular(library: &DepsManifest, root: &Path, artifact: &str) -> Result<Vec<u8>, String> {
+    let path = root.join(artifact);
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| format!("{}: {artifact}: {error}", library.name))?;
+    if !metadata.is_file() || metadata.len() > MAX_SIDE_MODULE_BYTES {
+        return Err(format!("{}: {artifact} must be a regular file", library.name));
+    }
+    std::fs::read(&path).map_err(|error| format!("{}: {artifact}: {error}", library.name))
+}
+
+/// The installed import list of one side module of `library`.
+fn imports(library: &DepsManifest, root: &Path, artifact: &str) -> Result<Vec<String>, String> {
+    let list = side_module_imports_path(artifact);
+    let text = String::from_utf8(read_regular(library, root, &list)?)
+        .map_err(|_| format!("{}: {list} is not UTF-8", library.name))?;
+    crate::side_module_imports::parse(&text).map_err(|error| format!("{}: {list}: {error}", library.name))
+}
+
+/// Each library `target`'s closure loads at run time, with its validated
+/// cache entry.
+fn closure_library_roots(
+    target: &DepsManifest,
+    registry: &Registry,
+    cache: &Path,
+    arch: TargetArch,
+    abi: u32,
+    policy: ResolvePolicy,
+) -> Result<Vec<(DepsManifest, PathBuf)>, String> {
+    let mut roots = Vec::new();
+    for (library, library_arch) in closure_runtime_libraries(target, registry, arch)? {
+        let key = manifest_cache_key_sha_for_policy(&library, registry, library_arch, abi, policy)?;
+        let root = canonical_path(cache, &library, library_arch, abi, &hex_to_32(&key)?);
+        validate_cache_entry(&library, &root, library_arch, abi, &key)?;
+        validate_library(&library, &root)?;
+        roots.push((library, root));
+    }
+    Ok(roots)
+}
+
+/// Every symbol a program built from `target` must export to load the
+/// libraries its closure loads at run time, with the libraries named.
+fn closure_imports(roots: &[(DepsManifest, PathBuf)]) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let mut symbols = BTreeSet::new();
+    let mut libraries = Vec::new();
+    for (library, root) in roots {
+        for side_module in &library.side_modules {
+            symbols.extend(imports(library, root, &side_module.artifact)?);
+            libraries.push(format!("{} ({})", library.name, side_module.guest_path));
+        }
+    }
+    Ok((symbols, libraries))
+}
+
 /// One handoff record per `[[side_modules]]` entry of `library`, read from
 /// its cache entry at `root`. The variant must name the library's digest
 /// (`shared_memory_side_modules::validate_library`).
 pub(super) fn records(library: &DepsManifest, root: &Path) -> Result<Vec<serde_json::Value>, String> {
     shared_memory_side_modules::validate_library(library, root)?;
+    validate_library(library, root)?;
     let mut records = Vec::new();
     for side_module in &library.side_modules {
         let file = |artifact: &str| -> Result<serde_json::Value, String> {
@@ -102,7 +179,34 @@ pub(super) fn records(library: &DepsManifest, root: &Path) -> Result<Vec<serde_j
     Ok(records)
 }
 
-/// Write the handoff for `target`, or `None` when its closure loads no
+/// What the resolver hands a build whose closure loads libraries at run time.
+pub(super) struct DependencyInputs {
+    /// `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`: the side modules an image
+    /// installs, one JSON record each.
+    pub side_modules: PathBuf,
+    /// `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`: the union of their import
+    /// lists, one symbol per line, for programs that link without a
+    /// pkg-config file that carries the export flags.
+    pub imports: PathBuf,
+}
+
+fn write_readonly(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o444))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Write the handoffs for `target`, or `None` when its closure loads no
 /// library at run time.
 pub(super) fn dependency_inputs(
     target: &DepsManifest,
@@ -112,13 +216,11 @@ pub(super) fn dependency_inputs(
     abi: u32,
     policy: ResolvePolicy,
     work: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<DependencyInputs>, String> {
+    let roots = closure_library_roots(target, registry, cache, arch, abi, policy)?;
     let mut modules = Vec::new();
-    for (library, library_arch) in closure_runtime_libraries(target, registry, arch)? {
-        let key = manifest_cache_key_sha_for_policy(&library, registry, library_arch, abi, policy)?;
-        let root = canonical_path(cache, &library, library_arch, abi, &hex_to_32(&key)?);
-        validate_cache_entry(&library, &root, library_arch, abi, &key)?;
-        modules.extend(records(&library, &root)?);
+    for (library, root) in &roots {
+        modules.extend(records(library, root)?);
     }
     if modules.is_empty() {
         return Ok(None);
@@ -128,20 +230,73 @@ pub(super) fn dependency_inputs(
         "consumerPackage": target.name, "modules": modules,
     }))
     .map_err(|error| error.to_string())?;
-    let path = work.join("dependency-runtime-side-modules.json");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| error.to_string())?;
-    file.write_all(&bytes).map_err(|error| error.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o444))
-            .map_err(|error| error.to_string())?;
+    let side_modules = work.join("dependency-runtime-side-modules.json");
+    write_readonly(&side_modules, &bytes)?;
+    let (symbols, _) = closure_imports(&roots)?;
+    let imports = work.join("dependency-runtime-library-imports.txt");
+    write_readonly(
+        &imports,
+        crate::side_module_imports::render(&symbols.into_iter().collect::<Vec<_>>()).as_bytes(),
+    )?;
+    Ok(Some(DependencyInputs { side_modules, imports }))
+}
+
+/// Fail a build whose program can `dlopen` (it imports the SDK's loader) and
+/// whose closure loads a library at run time, but which does not export
+/// every symbol that library imports: the program would build and then fail
+/// at `dlopen` with "function import requires a callable". Programs that
+/// cannot load modules (ffmpeg's CLI beside ffplay) are not checked.
+///
+/// WHY here and in this shape: it takes the needed symbols as a set, so a
+/// package's own plugins (ScummVM's engine check in build-scummvm.sh) can
+/// be checked by the same function later.
+pub(super) fn check_program_exports(
+    target: &DepsManifest,
+    registry: &Registry,
+    cache: &Path,
+    arch: TargetArch,
+    abi: u32,
+    policy: ResolvePolicy,
+    root: &Path,
+) -> Result<(), String> {
+    if target.kind != ManifestKind::Program {
+        return Ok(());
     }
-    Ok(Some(path))
+    let roots = closure_library_roots(target, registry, cache, arch, abi, policy)?;
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let (needed, libraries) = closure_imports(&roots)?;
+    let mut failures = Vec::new();
+    for output in &target.program_outputs {
+        if !output.wasm.ends_with(".wasm") {
+            continue;
+        }
+        let bytes = std::fs::read(root.join(&output.wasm))
+            .map_err(|error| format!("{}: read {}: {error}", target.spec(), output.wasm))?;
+        if !crate::side_module_imports::loads_side_modules(&bytes)
+            .map_err(|error| format!("{}: {}: {error}", target.spec(), output.wasm))?
+        {
+            continue;
+        }
+        let missing = crate::side_module_imports::missing_exports(&bytes, &needed)
+            .map_err(|error| format!("{}: {}: {error}", target.spec(), output.wasm))?;
+        if !missing.is_empty() {
+            failures.push(format!("{} does not export {}", output.wasm, missing.join(", ")));
+        }
+    }
+    if failures.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: a program that loads {} at run time must export every symbol it imports \
+         (link with -Wl,-u,<symbol> -Wl,--export=<symbol> for each line of \
+         $WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS, or through the pkg-config file of the \
+         package that loads it): {}",
+        target.spec(),
+        libraries.join(", "),
+        failures.join("; ")
+    ))
 }
 
 /// The run-time declarations key the declaring package: an image's bytes
@@ -182,7 +337,7 @@ mod tests {
             quoted(depends), quoted(runtime), "0".repeat(64))
     }
 
-    const UDEV_OUTPUTS: &str = "[outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\n\n\
+    const UDEV_OUTPUTS: &str = "[outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\nfiles = [\"lib/libudev-imports.txt\"]\n\n\
         [[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.1\"\n";
     const PROGRAM_OUTPUTS: &str = "[[outputs]]\nname = \"ffplay\"\nwasm = \"ffplay.wasm\"\n";
 
@@ -221,13 +376,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("lib")).unwrap();
-        let module = wat::parse_str("(module)").unwrap();
+        let module = wat::parse_str(
+            r#"(module (@custom "dylink.0" "") (import "env" "calloc" (func)) (import "env" "free" (func)))"#,
+        ).unwrap();
         std::fs::write(root.join("lib/libudev.so"), &module).unwrap();
+        std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\nfree\n").unwrap();
         // No variant: refused, never installed without one.
         assert!(records(&library, root).is_err());
         let source_sha: String = Sha256::digest(&module).iter().map(|byte| format!("{byte:02x}")).collect();
         std::fs::write(root.join("lib/libudev-shared.wasm"),
             shared_memory_side_modules::tests::variant_naming(&module)).unwrap();
+        // An import list that differs from the module is refused: consumers
+        // link from it.
+        std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\n").unwrap();
+        assert!(records(&library, root).unwrap_err().contains("does not list what"));
+        std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\nfree\n").unwrap();
         let records = records(&library, root).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["guestPath"], "/usr/lib/libudev.so.1");

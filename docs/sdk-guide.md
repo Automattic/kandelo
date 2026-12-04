@@ -405,8 +405,20 @@ How the SDK makes that work:
 What `-rdynamic` exports is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
-with `-Wl,--export=<symbol>`. Calling `fork` from a plugin likewise needs a
-program that links `fork` and is fork-instrumented.
+with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
+likewise needs a program that links `fork` and is fork-instrumented.
+
+A library that programs open by name at run time, rather than a program's
+own plugins, comes with its list. libudev-zero ships `libudev.so`, which SDL
+opens as `libudev.so.1` to find input devices, and installs
+`lib/libudev-imports.txt`: the 32 libc functions it imports, derived from the
+built module with `cargo xtask side-module-imports`. sdl2's pkg-config file
+carries `-Wl,-u,<f> -Wl,--export=<f>` for each, so a program that links SDL
+through `pkg-config --libs sdl2` exports them; a program that links
+`libSDL2.a` by hand takes the same flags from the list. The package resolver
+fails a program build that can `dlopen` but misses one, naming the symbols.
+See [package management](package-management.md) ("Run-time side modules")
+for the manifest declarations and the resolver's handoff.
 
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and

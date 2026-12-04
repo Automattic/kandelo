@@ -969,6 +969,7 @@ it (`tools/xtask/src/runtime_side_modules.rs`):
 # libudev-zero/package.toml: where an image installs the side module.
 [outputs]
 libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]   # what a loading program exports
 
 [[side_modules]]
 artifact = "lib/libudev.so"          # a .so of [outputs].libs
@@ -997,6 +998,40 @@ only what they load. Both declarations enter the declaring package's cache
 key. The installed files are eager: library outputs are not in the
 package-mirror projection that serves `kandelo-lazy:` members, so there is no
 lazy URL for them yet.
+
+A side module takes its libc, and anything else it does not define, from the
+program that loads it: each function it imports from `env` and each symbol it
+imports through `GOT.func` or `GOT.mem` must be an export of the program, or
+`dlopen` fails ("function import requires a callable"). A static program links
+only the libc members it calls, so it must be linked with
+`-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
+(`tools/xtask/src/side_module_imports.rs`):
+
+- **The list.** A library with `[[side_modules]]` installs, beside each side
+  module, the symbols a program must export for it: `lib/libfoo.so` ->
+  `lib/libfoo-imports.txt`, one symbol per line in byte order, listed in
+  `[outputs].files` (the manifest loader refuses a `[[side_modules]]` entry
+  without it). The recipe derives it from the installed module with
+  `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
+  The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
+  activation provides, the loader's own globals, tables and memory, and the
+  module's own exports are left out. Fresh outputs, cache admission and receipt
+  validation refuse a list that differs from the module.
+- **The flags.** The resolver hands every package whose dependency closure
+  lists a library in `runtime_libraries` the union of those lists in
+  `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
+  directory, beside `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`). The package that
+  loads the library puts the flags where its consumers link from: sdl2 appends
+  them to `sdl2.pc`'s `Libs`, so FFmpeg, Freeciv and the SDL_mixer, SDL_image
+  and SDL_ttf consumers get them through pkg-config. A recipe that links the
+  library without its pkg-config file (LÖVE, the SDL2 playground, ScummVM's
+  `sdl2-config` shim) turns the resolver's list into the same flags.
+- **The check.** After a program package builds, the resolver fails it when one
+  of its programs imports the SDK's dynamic loader (`env.__wasm_dlopen`) and
+  does not export every symbol of every list in its closure, naming the program
+  and the missing symbols. A program that cannot `dlopen` (ffmpeg and ffprobe
+  beside ffplay) is not checked. ScummVM checks its own engine plugins the same
+  way in its recipe (`build-scummvm.sh`, "Exporting plugin imports").
 
 The resolver stamps each side module's ABI contract first (idempotently), so
 the installed bytes are the ones the variant names, then runs

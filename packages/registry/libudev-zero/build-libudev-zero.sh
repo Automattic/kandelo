@@ -114,8 +114,14 @@ bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
     "$PIC_BUILD_DIR/libudev.raw.so" -o "$PIC_BUILD_DIR/libudev.so"
 (cd "$REPO_ROOT" && cargo xtask stamp-abi-contract "$PIC_BUILD_DIR/libudev.so")
 install -m644 "$PIC_BUILD_DIR/libudev.so" "$INSTALL_DIR/lib/libudev.so"
+# The side module's libc comes from the program that loads it, so a
+# program must export every function it imports. The list is derived from
+# the installed module (docs/package-management.md, "Run-time side
+# modules"); SDL's pkg-config file turns it into link flags.
+(cd "$REPO_ROOT" && cargo xtask side-module-imports \
+    "$INSTALL_DIR/lib/libudev.so" -o "$INSTALL_DIR/lib/libudev-imports.txt")
 
-for output in lib/libudev.a lib/libudev.so include/libudev.h lib/pkgconfig/libudev.pc; do
+for output in lib/libudev.a lib/libudev.so lib/libudev-imports.txt include/libudev.h lib/pkgconfig/libudev.pc; do
     if [ ! -f "$INSTALL_DIR/$output" ]; then
         echo "ERROR: Build failed — output not found at $INSTALL_DIR/$output" >&2
         exit 1

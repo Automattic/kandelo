@@ -111,6 +111,7 @@ mod root_js_deps;
 mod runtime_workarounds;
 mod source_archive_cache;
 mod source_extract;
+mod side_module_imports;
 mod stamp_abi_contract;
 mod supported_program_baseline;
 mod test_failures;
@@ -174,6 +175,7 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "cache-gc" => cache_gc::run(rest),
         "stamp-abi-contract" => stamp_abi_contract::run(&rest),
+        "side-module-imports" => side_module_imports::run(&rest),
         "abi-program-digest" => stamp_abi_contract::run_print(&rest),
         "check-program-baseline" => supported_program_baseline::run(&rest),
         "runtime-workarounds" => runtime_workarounds::run(rest),

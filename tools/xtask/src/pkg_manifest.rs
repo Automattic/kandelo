@@ -527,6 +527,16 @@ pub fn library_side_module_variant_path(artifact: &str) -> String {
     format!("{stem}-shared.wasm")
 }
 
+/// The declared output listing what a program must export to load a library
+/// side module (`[[side_modules]]`): `lib/libfoo.so` ->
+/// `lib/libfoo-imports.txt`, one symbol per line, derived from the built
+/// module (side_module_imports.rs). Consumers link with
+/// `-Wl,-u,<symbol> -Wl,--export=<symbol>` for each.
+pub fn side_module_imports_path(artifact: &str) -> String {
+    let stem = artifact.strip_suffix(".so").unwrap_or(artifact);
+    format!("{stem}-imports.txt")
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSource {
@@ -2152,6 +2162,17 @@ impl DepsManifest {
                 ));
             }
             validate_runtime_guest_path(&side_module.guest_path, &format!("[[side_modules]][{index}].guest_path"))?;
+            // The symbols a program must export to load it, derived from the
+            // built module by the recipe and checked against it by the
+            // resolver (side_module_imports.rs).
+            let imports = side_module_imports_path(&side_module.artifact);
+            if !outputs.files.contains(&imports) {
+                return Err(format!(
+                    "[[side_modules]][{index}]: [outputs].files must list {imports:?}, the symbols a program \
+                     must export to load {:?} (write it with `cargo xtask side-module-imports`)",
+                    side_module.artifact
+                ));
+            }
             for earlier in &side_modules[..index] {
                 if earlier.artifact == side_module.artifact || file_paths_conflict(&earlier.guest_path, &side_module.guest_path) {
                     return Err(format!(
@@ -3866,12 +3887,18 @@ spdx = "ISC"
 
 [outputs]
 libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]
 
 [[side_modules]]
 artifact = "lib/libudev.so"
 guest_path = "/usr/lib/libudev.so.1"
 "#;
         let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(side_module_imports_path("lib/libudev.so"), "lib/libudev-imports.txt");
+        // A side module a program loads by name ships the list of what the
+        // program must export for it.
+        let unlisted = text.replace("files = [\"lib/libudev-imports.txt\"]\n", "");
+        assert!(DepsManifest::parse(&unlisted, PathBuf::from("/x")).unwrap_err().contains("must list \"lib/libudev-imports.txt\""));
         assert_eq!(manifest.side_modules, [SideModuleInstall {
             artifact: "lib/libudev.so".into(), guest_path: "/usr/lib/libudev.so.1".into() }]);
         for (bad, expected) in [

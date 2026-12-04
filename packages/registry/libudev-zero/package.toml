@@ -13,7 +13,8 @@ kind = "library"
 # the side module libudev.so for programs that load it at run time (SDL).
 # An image installs the side module as /usr/lib/libudev.so.1, its
 # upstream soname, beside its grouped variant, when a program in the
-# image declares libudev-zero in `runtime_libraries`.
+# image declares libudev-zero in `runtime_libraries`. A program that loads
+# it exports the libc functions lib/libudev-imports.txt lists.
 name = "libudev-zero"
 version = "1.0.5"
 kernel_abi = 48
@@ -44,6 +45,9 @@ script_path = "packages/registry/libudev-zero/build-libudev-zero.sh"
 libs = ["lib/libudev.a", "lib/libudev.so"]
 headers = ["include/libudev.h"]
 pkgconfig = ["lib/pkgconfig/libudev.pc"]
+# What a program must export to load libudev.so: its libc imports,
+# derived from the built module (`cargo xtask side-module-imports`).
+files = ["lib/libudev-imports.txt"]
 
 # SDL opens libudev by its upstream soname.
 [[side_modules]]

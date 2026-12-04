@@ -13451,6 +13451,7 @@ fn validate_source_only_cache_artifacts_from_receipt(
                 require_source_only_receipt_entry(target, receipt, &variant, SIDE_MODULE_VARIANT_LABEL, true)?;
             }
             shared_memory_side_modules::validate_library(target, &root.path)?;
+            runtime_side_modules::validate_library(target, &root.path)?;
         }
         ManifestKind::Program => {
             for output in &target.program_outputs {
@@ -14968,7 +14969,11 @@ fn build_into_cache(
         cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
         if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
         cmd.env_remove("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
-        if let Some(path) = &dependency_runtime_side_modules { cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", path); }
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS");
+        if let Some(inputs) = &dependency_runtime_side_modules {
+            cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", &inputs.side_modules);
+            cmd.env("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS", &inputs.imports);
+        }
         // A package's declared fictions reach every SDK link of its build;
         // a package without one must not inherit a caller's selection.
         match fiction_selections(target, repo_root)? {
@@ -15140,6 +15145,7 @@ fn build_into_cache(
     }
     shared_memory_outputs::finalize(target, &tmp, arch, false)?;
     shared_memory_side_modules::finalize(target, &tmp, arch, false)?;
+    runtime_side_modules::check_program_exports(target, registry, &selected_cache_root, arch, abi_version, policy, &tmp)?;
 
     // Kind-aware validation. Library and program manifests carry a
     // declared outputs list (libs/headers/pkgconfig/files or program wasms)
@@ -17520,6 +17526,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                 )?;
             }
             shared_memory_side_modules::validate_library(target, dir)?;
+            runtime_side_modules::validate_library(target, dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17666,6 +17673,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                 )?;
             }
             shared_memory_side_modules::validate_library(target, out_dir)?;
+            runtime_side_modules::validate_library(target, out_dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
