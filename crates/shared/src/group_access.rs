@@ -184,15 +184,12 @@ pub fn private(
                         };
                     }
                     // The kernel rewrote this image's entries before it
-                    // answered. The entry now names the answered frame,
-                    // without the bit unless a fork aliased it again.
-                    let pte = memory.load(
-                        root + L::ROOT_HEADER_BYTES + (page / u64::from(L::PAGE_BYTES)) as u32 * 4,
-                    );
-                    if physical > i64::from(u32::MAX)
-                        || physical % i64::from(L::PAGE_BYTES) != 0
-                        || i64::from(pte & 0xffff0000) != physical
-                    {
+                    // answered. A sibling's fork, munmap or remap may have
+                    // changed the entry again since, so the next pass
+                    // translates it afresh rather than trusting the answer:
+                    // an unmapped page then faults, an aliased one breaks
+                    // again. Only a malformed answer is corruption.
+                    if physical > i64::from(u32::MAX) || physical % i64::from(L::PAGE_BYTES) != 0 {
                         return METADATA;
                     }
                     continue 'pass;
@@ -643,11 +640,35 @@ mod tests {
             assert_eq!(private(&mut memory, root, 1, 0, 4, 2), code);
             assert_eq!(memory.load(root + L::ROOT_HEADER_BYTES), 4 * L::PAGE_BYTES | 4 | 3);
         }
-        // An answer that disagrees with the table is corruption, not a loop.
+        // A malformed answer is corruption.
         let (mut memory, root) = aliased(1);
-        memory.realias.push(Some((root + L::ROOT_HEADER_BYTES, 4 * L::PAGE_BYTES | 4 | 3)));
+        memory.kernel = None;
+        memory.refusal = Some(i64::from(10 * L::PAGE_BYTES + 4));
         assert_eq!(private(&mut memory, root, 1, 0, 4, 2), METADATA);
         assert_eq!(memory.breaks, [0]);
+    }
+
+    #[test]
+    fn a_mapping_change_while_a_break_waits_retranslates_instead_of_failing() {
+        // A sibling's munmap lands after the kernel answered: the page is
+        // gone, so the store faults as it would have without the break.
+        let (mut memory, root) = aliased(1);
+        let slot = root + L::ROOT_HEADER_BYTES;
+        memory.realias.push(Some((slot, 0)));
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), PROTECTION);
+        assert_eq!(memory.breaks, [0]);
+        // A sibling's remap names another aliased frame: break that one.
+        let (mut memory, root) = aliased(1);
+        memory.realias.push(Some((slot, 6 * L::PAGE_BYTES | 4 | 3)));
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), 0);
+        assert_eq!(memory.breaks, [0, 0]);
+        assert_eq!(memory.load(slot), 11 * L::PAGE_BYTES | 3);
+        // A sibling's remap names a private frame: use it, no second break.
+        let (mut memory, root) = aliased(1);
+        memory.realias.push(Some((slot, 6 * L::PAGE_BYTES | 3)));
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), 0);
+        assert_eq!(memory.breaks, [0]);
+        assert_eq!(span(&memory, root, 1, 0, 4, 2), (4u64 << 32) | u64::from(6 * L::PAGE_BYTES));
     }
 
     #[test]
