@@ -687,7 +687,7 @@ jobs:
     needs: [synthesize-merge, change-scope, gate]
     # The historical staging-shell artifact format is retired. Keep its
     # verifier dormant until a package-owned handoff replaces that format.
-    if: ${{ false }}
+    if: ${{ needs.gate.result == 'success' && false }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -2564,7 +2564,6 @@ jobs:
           bash scripts/dev-shell.sh bash scripts/fetch-binaries.sh \
             --fetch-only \
             --expected-ledger "$EXPECTED"
-          state_receipt=""
           if jq -e 'any(.entries[]; .package == "shell")' \
               "$BLOCKED" >/dev/null; then
             if [ "$use_staging_shell_handoff" = true ]; then
@@ -2572,7 +2571,6 @@ jobs:
                 bash scripts/resolve-binary.sh programs/shell.kandelo-disk
               )"
               SHELL_IMAGE="$(realpath "$selected_shell")"
-              state_receipt="$RUNNER_TEMP/trusted-staging-shell/receipt.json"
             else
               SHELL_IMAGE="-"
             fi
@@ -2605,7 +2603,7 @@ jobs:
               local-binaries/kernel.wasm
             bash scripts/build-programs.sh
             # Every built program imports from env only what the host
-            # provides (HOST_ENV_IMPORTS + the fork runtime's imports).
+            # provides (HOST_ENV_IMPORTS plus fork runtime imports).
             bash scripts/check-program-env-imports.sh
             bash scripts/build-rootfs.sh
           '
