@@ -11,6 +11,9 @@ Applications that exercise Kandelo as a product surface live here.
 - `signalling/` carries WebRTC invite and answer codes for named sessions
   and rooms. The portable PHP piplet stores its own state; `spacefast/`
   implements the same HTTP protocol with atomic MySQL updates.
+- `usage-stats/` holds the optional anonymous usage-counting catalog and
+  its PHP collector, which runs on WP Cloud through mysqli and on Spacefast
+  as a native PHP Function. Deployments opt in at build time.
 
 Reusable session contracts and browser-independent integration code belong in
 `web-libs/`, not inside an app directory.

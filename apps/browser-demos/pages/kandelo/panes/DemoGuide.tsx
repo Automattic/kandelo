@@ -1,6 +1,7 @@
 import * as React from "react";
 import type { DemoActionConfig, DemoGuideConfig } from "../../../../../web-libs/kandelo-session/src/demo-config";
 import { useKernelHost, useStatus, useWebPreview } from "../kernel-host/react";
+import { countUsage } from "../app/usage-events";
 
 export interface DemoGuideProps {
   guide: DemoGuideConfig;
@@ -53,7 +54,9 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({ guide, busy = false, onClo
         const result = await onRunWebAction(action);
         setMessage(result ?? `Ran ${action.label}`);
       }
+      countUsage("demo_action.run", { kind: action.kind, result: "ok" });
     } catch (err) {
+      countUsage("demo_action.run", { kind: action.kind, result: "error" });
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
       runningIdRef.current = null;

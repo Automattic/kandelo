@@ -882,6 +882,7 @@ impl RootfsGlobal {
 unsafe impl Sync for RootfsGlobal {}
 
 static ROOTFS: RootfsGlobal = RootfsGlobal::new();
+static KIFS_JOURNAL_COMPACTION_REQUEST: AtomicBool = AtomicBool::new(false);
 
 type PersistentJournal = OverlayJournal<Box<dyn OverlayStorage + Send>>;
 const PERSISTENT_REGULAR_RECORD_BYTES: usize = 52;
@@ -1945,7 +1946,9 @@ pub fn fixed_persistence_enabled() -> bool {
 }
 
 pub fn take_compaction_request() -> bool {
-    PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
+    (KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
+        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed))
+        || PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
 }
 
 fn resizable_persistence_enabled() -> bool {
@@ -2611,6 +2614,7 @@ fn iter_to_dir_handle(idx: u32) -> i64 {
 /// repopulating from a fresh image or manifest and by tests for isolation.
 pub fn reset() {
     STAT_CERTIFICATION_SUPPORTED.store(false, Ordering::Release);
+    KIFS_JOURNAL_COMPACTION_REQUEST.store(false, Ordering::Relaxed);
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
     PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
@@ -3550,7 +3554,10 @@ fn seed_runtime_directory_layout() -> Result<(), Errno> {
     let mut pending = alloc::vec![b"/run".to_vec()];
     let mut directories = Vec::new();
     while let Some(directory) = pending.pop() {
-        let handle = opendir(&directory)?;
+        let handle = match opendir(&directory) {
+            Err(Errno::ENOENT) if directory == b"/run" => return Ok(()),
+            result => result?,
+        };
         let result = (|| {
             let mut name = [0u8; 256];
             while let Some((_, _, length)) = readdir(handle, &mut name)? {
@@ -3872,29 +3879,60 @@ pub fn stage_saved_kifs_v3(
     Ok(())
 }
 
+/// Initialize the log from an inert, verified saved checkpoint.
+pub fn initialize_saved_kifs_journal(
+    checkpoint: impl crate::positioned_storage::PositionedStorage,
+    journal: impl crate::positioned_storage::PositionedStorage,
+    identity: [u8; 32],
+) -> Result<(), Errno> {
+    use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
+    let checkpoint = KifsVolume::open(checkpoint, identity)?;
+    RedoJournal::create_with_checksum(journal, checkpoint_identity(&checkpoint), checkpoint.checksum())?;
+    Ok(())
+}
+
 /// Copy and verify the reachable records while holding the mounted root stable.
 pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.compact_into(target))
+    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
-    ROOTFS.with(|state| state.kifs.as_ref().ok_or(Errno::ENODEV)?.namespace.needs_compaction())
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_ref().ok_or(Errno::ENODEV)?;
+        mount.needs_compaction()
+    })
 }
 
 pub fn prepare_kifs_handoff(
     target: Box<dyn crate::positioned_storage::PositionedStorage + Send>, identity: [u8; 32],
 ) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.prepare_handoff(target, identity))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.prepare_handoff(target, identity)
+    })
 }
 
 pub fn activate_kifs_handoff(active: Box<dyn crate::positioned_storage::PositionedStorage + Send>) -> Result<(), Errno> {
     revoke_stat_routes();
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.activate_handoff(active))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.activate_handoff(active)
+    })
 }
 
 pub fn cancel_kifs_handoff() -> Result<(), Errno> {
     ROOTFS.with(|state| {
-        state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.cancel_handoff();
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.cancel_handoff();
         Ok(())
     })
 }
@@ -3903,8 +3941,95 @@ pub fn cancel_kifs_handoff() -> Result<(), Errno> {
 pub fn mount_kifs_v3(
     storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open(storage, identity)?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount)?;
+    Ok(crc32c)
+}
+
+/// Mount a disposable KIFS checkpoint and its separately owned journal.
+/// The caller holds the exclusive lease to both handles. Initialization is
+/// explicit so a missing journal is an error on reopen.
+pub fn mount_kifs_v3_journaled(
+    storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    initialize: bool,
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open_journaled(
+        storage, journal, identity, initialize,
+    )?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount)?;
+    Ok(crc32c)
+}
+
+/// Build a verified successor pair on distinct empty storage handles.
+/// `publish` must synchronously publish the checkpoint binding as the new
+/// durable authority. Its error fences mutations until reopen. The caller
+/// owns retirement of the prior pair after successful publication.
+pub fn rotate_kifs_v3_journal(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    publish: impl FnOnce([u8; 32]) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let mounted = kifs_mount::MountedKifs::open(storage, identity)?;
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.rotate_journal(checkpoint, journal, identity, &state.inodes, publish)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+/// Stage the checkpoint before reusing the spare transport for the log.
+/// The owner serializes checkpoint staging, log staging, publication and
+/// activation in one turn so guest operations cannot interleave.
+pub fn prepare_kifs_journal_checkpoint(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.prepare_journal_checkpoint(checkpoint, identity, Some(active), &state.inodes).map(|_| ())
+    })
+}
+
+/// Initialize the successor log while the old pair remains authoritative.
+pub fn prepare_kifs_journal_log(
+    log: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.prepare_journal_log(log, Some(active))
+    })
+}
+
+/// Abandon staging before the owner attempts to publish the successor.
+pub fn cancel_kifs_journal_handoff() -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.cancel_journal_handoff();
+        Ok(())
+    })
+}
+
+/// Switch to a staged pair only after durable authority publication. On
+/// success, both positioned handles must already route to the staged files.
+/// On publication error, the owner must retain both pairs and reopen.
+pub fn finish_kifs_journal_handoff(
+    publication: Result<(), Errno>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.finish_journal_handoff(publication)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     reset();
     ROOTFS.with(|state| {
         state.kifs = Some(mounted);
@@ -3913,7 +4038,12 @@ pub fn mount_kifs_v3(
             Ordering::Release,
         );
     });
-    Ok(())
+    // 2026-12-03: A saved generation can bypass the checked image loader on
+    // reopen. Restore the authored /run directory permissions into the fresh
+    // tmpfs before starting guest processes.
+    let result = seed_runtime_directory_layout();
+    if result.is_err() { reset(); }
+    result
 }
 
 /// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
@@ -8933,7 +9063,7 @@ mod tests {
         fn truncate(&mut self, len: u64) -> Result<(), Errno> {
             self.0
                 .lock()
-                .truncate(usize::try_from(len).map_err(|_| Errno::EIO)?);
+                .resize(usize::try_from(len).map_err(|_| Errno::EIO)?, 0);
             Ok(())
         }
     }
@@ -11630,6 +11760,49 @@ mod tests {
     }
 
     #[test]
+    fn reopened_kifs_seeds_runtime_directory_permissions() {
+        let _guard = TestGuard::acquire();
+        struct RestoreTmpfs(bool);
+        impl Drop for RestoreTmpfs {
+            fn drop(&mut self) { crate::tmpfs::set_enabled(self.0); }
+        }
+
+        let image = image_with_root_entries(&[]);
+        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        mkdir(b"/run", 0o755, 0, 0).unwrap();
+        let directory = b"/run/kifs-runtime-layout";
+        let file = b"/run/kifs-runtime-layout/stale.pid";
+        mkdir(directory, 0o710, 1234, 5678).unwrap();
+        write_file_at(file, 0, b"123", 0o600, true, &mut no_bytes()).unwrap();
+        let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [21; 32];
+        stage_kifs_v3(
+            volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes(),
+        ).unwrap();
+        let checkpoint = volume.0.lock().clone();
+
+        let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
+        for journaled in [false, true] {
+            reset();
+            let volume = SharedJournalStorage(Arc::new(Mutex::new(checkpoint.clone())));
+            if journaled {
+                let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
+                mount_kifs_v3_journaled(
+                    Box::new(volume), Box::new(redo), identity, false,
+                ).unwrap();
+            } else {
+                mount_kifs_v3(Box::new(volume), identity).unwrap();
+            }
+            let stat = crate::tmpfs::lstat(directory).unwrap();
+            assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (1234, 5678, 0o710));
+            assert_eq!(crate::tmpfs::lstat(file).unwrap_err(), Errno::ENOENT);
+            assert_eq!(lstat(file).unwrap().st_size, 3);
+            crate::tmpfs::remove_tree(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn setid_is_demoted_on_deferred_bytes_nothing_can_verify() {
         let _guard = TestGuard::acquire();
         // The rule: "the setuid bit is not honoured on unverified bytes". A
@@ -12422,23 +12595,39 @@ mod tests {
     #[test]
     fn kifs_exec_content_identity_survives_reopen_and_changes_on_rewrite() {
         let _guard = TestGuard::acquire();
-        mount_namespace_test_root(true);
-        let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
-        let first = exec_content_id(handle).unwrap();
-        link(b"/program", b"/alias").unwrap();
-        assert!(release_handle(handle));
+        for journaled in [false, true] {
+            reset();
+            if journaled {
+                let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                let identity = [1; 32];
+                crate::kifs_v3::KifsNamespace::format(
+                    volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS,
+                    identity, kifs_mount::now_timestamp(),
+                ).unwrap();
+                mount_kifs_v3_journaled(Box::new(volume), Box::new(redo), identity, true).unwrap();
+                set_enabled(true);
+            } else {
+                mount_namespace_test_root(true);
+            }
+            let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
+            assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
+            let first = exec_content_id(handle).unwrap();
+            link(b"/program", b"/alias").unwrap();
+            assert!(release_handle(handle));
 
-        let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(exec_content_id(handle), Some(first));
-        assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
-        let rewritten = exec_content_id(handle).unwrap();
-        assert_ne!(rewritten, first);
-        assert!(release_handle(handle));
+            let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
+            assert_eq!(write(handle, 0, b"", no_bytes()), Ok(0));
+            assert_eq!(exec_content_id(handle), Some(first));
+            assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
+            let rewritten = exec_content_id(handle).unwrap();
+            assert_ne!(rewritten, first);
+            assert!(release_handle(handle));
 
-        let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
-        assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
-        assert!(release_handle(truncated));
+            let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
+            assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
+            assert!(release_handle(truncated));
+        }
     }
 
     #[test]
@@ -13230,7 +13419,7 @@ mod tests {
         let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         stage_saved_kifs_v3(target.clone(), true, [8; 32], &mut source).unwrap();
         assert!(target.0.lock().len() < 1024 * 1024);
-        mount_kifs_v3(Box::new(target), [8; 32]).unwrap();
+        assert!(mount_kifs_v3(Box::new(target), [8; 32]).unwrap());
         assert_eq!(lstat(b"/sparse").unwrap().st_ino, sparse_inode);
         bytes.fill(1);
         assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, no_bytes()), Ok(8));

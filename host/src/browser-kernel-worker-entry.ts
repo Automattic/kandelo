@@ -186,7 +186,6 @@ import { parseGlAuditMode } from "./webgl/native-audit";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -1259,7 +1258,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, tid, channelOffset) => groupedSession?.threadExit(pid, tid) || handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: (pid, exitStatus) => handleExit(pid, exitStatus),
     },
   );
@@ -1481,13 +1480,15 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       (message, source) => post({
         type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
       }),
-      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(),
+      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled,
     );
     if ("volume" in boot) {
       persistentOverlay = boot.volume;
+      persistentOverlayIndex = boot.redo ?? null;
       finalizeRootfsTransport?.(true);
-      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
         persistentOverlay = volume;
+        persistentOverlayIndex = redo ?? null;
       }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
         message: `KIFS compaction failed: ${error}` }));
     } else {
@@ -1532,7 +1533,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   pcmConnection.onmessage = event => {
     if (event.data?.type === "attach") pcmConnection?.postMessage(pcmMirror?.transport);
   };
-  post({ type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion() }, [connection.port2]);
+  post({
+    type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
+    rootfsJournalEnabled: kernelWorker.getRootfsJournalEnabled(),
+  }, [connection.port2]);
 }
 
 // ── Spawn ──
@@ -4809,7 +4813,8 @@ function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" 
 }
 
 function handleMouseInject(msg: Extract<MainToKernelMessage, { type: "mouse_inject" }>) {
-  kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
+  if ("packets" in msg) kernelWorker.injectMouseEventBatch(msg.packets);
+  else kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
 }
 
 /**

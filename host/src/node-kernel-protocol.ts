@@ -178,6 +178,7 @@ export interface InitMessage {
   experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];

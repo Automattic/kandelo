@@ -175,7 +175,8 @@ fn drive(repo: &Path, job: &Job) -> Result<LastRunRecord, String> {
         ReproKind::BrowserPage => "browser-page",
         ReproKind::Script => "script",
     };
-    let output = Command::new("node")
+    let mut command = Command::new("node");
+    command
         .arg(driver_path(repo))
         .arg("--dir")
         .arg(registry(repo).join(job.dir).join("repro"))
@@ -191,7 +192,11 @@ fn drive(repo: &Path, job: &Job) -> Result<LastRunRecord, String> {
         .args([
             "--chromium-gpu-restart",
             if repro.chromium_gpu_restart { "1" } else { "0" },
-        ])
+        ]);
+    if let Some(quota) = repro.origin_quota_bytes {
+        command.args(["--origin-quota-bytes", &quota.to_string()]);
+    }
+    let output = command
         .current_dir(repo)
         .output()
         .map_err(|e| format!("could not start node: {e}"))?;

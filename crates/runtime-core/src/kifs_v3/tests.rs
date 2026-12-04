@@ -178,7 +178,7 @@ fn a_large_volume_opens_without_loading_its_namespace() {
     }
     let volume = builder.finish(FILES + 2).unwrap();
     let mut storage = volume.into_storage().crash();
-    assert_eq!(&storage.live[..8], b"KIFS\x03\0\0\0");
+    assert_eq!(&storage.live[..8], b"KIFS\x04\0\0\0");
     assert!(storage.len().unwrap() < 12 * 1024 * 1024);
     assert!(matches!(
         KifsVolume::open(storage.clone(), [0; 32]),
@@ -1315,9 +1315,10 @@ fn same_format_coalescing_quota_retry_and_crash() {
         );
     }
 
-    // Quota while staging a new syscall must leave earlier writes retryable.
+    // 2026-12-02: A partial overwrite can reuse an unpublished block.
+    // Force growth so quota fails while staging the syscall, before retry.
     ns.volume.storage.byte_quota = Some(end + 3);
-    assert_eq!(ns.write_file(saved, 0, b"failed", time), Err(Errno::ENOSPC));
+    assert_eq!(ns.write_file(saved, BLOCK_BYTES as u64, b"failed", time), Err(Errno::ENOSPC));
     view(&mut ns, saved, Some(fresh), b"latest");
     ns.volume.storage.byte_quota = None;
     ns.sync().unwrap();

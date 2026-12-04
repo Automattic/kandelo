@@ -2450,6 +2450,7 @@ struct HostOverlayStorage;
 
 /// Open an explicitly selected standalone KIFS v3 root using the active
 /// positioned-storage imports. No legacy loader is consulted.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_mount_kifs_v3(
     identity0: u32,
@@ -2463,7 +2464,28 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3(
 ) -> i32 {
     let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
     match crate::rootfs::mount_kifs_v3(Box::new(HostOverlayStorage), identity) {
-        Ok(()) => 0,
+        Ok(crc32c) => i32::from(crc32c),
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Open an explicitly selected disposable checkpoint with a journal in slot 2.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
+    initialize: u32,
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    if initialize > 1 { return -(Errno::EINVAL as i32); }
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::mount_kifs_v3_journaled(
+        Box::new(HostOverlayStorage),
+        Box::new(HostOverlayCompactionStorage),
+        identity,
+        initialize == 1,
+    ) {
+        Ok(crc32c) => i32::from(crc32c),
         Err(error) => -(error as i32),
     }
 }
@@ -2498,6 +2520,21 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
+/// Flush the initial log without replacing the mounted legacy source.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::initialize_saved_kifs_journal(
+        HostOverlayStorage, HostOverlayCompactionStorage, identity,
+    ) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_kifs_compaction_needed() -> i32 {
     match crate::rootfs::kifs_compaction_needed() {
@@ -2526,6 +2563,41 @@ pub extern "C" fn kernel_rootfs_activate_kifs_handoff() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_cancel_kifs_handoff() -> i32 {
     match crate::rootfs::cancel_kifs_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+/// Prepare a journal checkpoint in the existing spare overlay slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
+    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    let result = fence_all_mapped_files().and_then(|()| {
+        crate::rootfs::prepare_kifs_journal_checkpoint(
+            Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
+        )
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_log() -> i32 {
+    match crate::rootfs::prepare_kifs_journal_log(
+        Box::new(HostOverlayTargetStorage), Box::new(HostOverlayCompactionStorage),
+    ) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_cancel_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::cancel_kifs_journal_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_activate_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::finish_kifs_journal_handoff(Ok(())) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
 }
 
 /// Copy the quiescent mounted KIFS v3 namespace to an empty, positioned target.

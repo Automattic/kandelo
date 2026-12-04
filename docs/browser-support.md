@@ -388,8 +388,9 @@ pipe pair.
   gap -- POSIX declares `syslog(3)` to return `void`, so neither `logger` nor
   any other program can be told the message went nowhere. Use `logger -s` to
   see it locally regardless: that also writes it to standard error.
-- The Kandelo page creates temporary, resizable, OPFS-backed KIFS v3 computers
-  by default. A new computer starts with at least 1 GiB of logical capacity.
+- The Kandelo page creates temporary, resizable, OPFS-backed computers with
+  the KIFS v3 transaction journal by default. A new computer starts with at
+  least 1 GiB of logical capacity.
   Existing computers reopen their saved filesystem format.
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
@@ -407,6 +408,9 @@ pipe pair.
   reopens, renames, keeps, and deletes computers. Both retention modes use the
   same live journal and bounded caches, not manual snapshots. See
   [Computer library and retention](#computer-library-and-retention).
+  The OPFS adapter reports a quota error when Chromium returns its
+  unsigned no-space value from a positioned write.
+  [Runtime reproduction](../tests/runtime-workarounds/CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT/entry.md)
 - The explicit experimental persistence controls remain available for
   storage experiments. Their default mode is fixed-overwrite:
   `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or
@@ -832,7 +836,7 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   follow-up work.
 
 ### Mouse input (`/dev/input/mice`)
-- Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
+- Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
 - Browser `deltaY` is positive-down; the demo inverts it before injection so the kernel queue holds canonical PS/2 (positive-up) deltas.
 - Browser `MouseEvent.button` (0=L, 1=M, 2=R) is mapped to PS/2 button bits (bit0=L, bit1=R, bit2=M). Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
@@ -845,6 +849,7 @@ pointer buttons; queued paste keys are discarded. A modifier-click reconciles
 the keyboard state before the display forwards its button press. The Modeset
 pane releases both PS/2 and evdev buttons on pointer cancellation, lost pointer
 capture, window blur, and input teardown, retaining the last absolute position.
+See [the pointer input measurements](measurements/2026-11-27-pointer-input-batch.md).
 
 ### Audio output (`/dev/dsp`)
 
@@ -4175,7 +4180,7 @@ served at `/a/`, and output built with `VITE_BASE=/candidate-b/` must be served
 at `/candidate-b/`. A completed build is not freely relocatable, and
 `base: "./"` is not a supported substitute for choosing its public path.
 
-`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]` performs every step
+`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]` performs every step
 below for one prefix (default `/`, output `apps/browser-demos/dist`) and
 fails if the output lacks `index.html`, `service-worker.js`, the VFS
 group, or `signalling/piplet.php`, or contains the private product map.
@@ -4192,6 +4197,19 @@ the combined bundle; `--publish` explicitly publishes it and `--dry-run`
 runs local CLI checks instead. The target has no saved default. See the
 [deployment guide](../apps/spacefast-cors-proxy/README.md#combined-kandelo-site).
 A normal build never publishes or signs in.
+
+`--usage-stats-url` turns on anonymous usage counting for that deployment;
+without it the bundle has no collector URL and sends nothing. The value must
+be a same-origin path. The build then also ships the portable PHP collector
+at `usage-stats/collect.php`, so a WP Cloud deployment uses
+`--usage-stats-url usage-stats/collect.php`; the Spacefast script's
+`--usage-stats` flag uses its `/usage-stats` Function instead. Only the flag
+enables counting: an exported `VITE_KANDELO_USAGE_STATS_URL` is ignored, so
+a stray environment cannot start collection. Counting keeps daily totals of
+catalogued events and no identifiers, and stays off for visitors who send
+Global Privacy Control or Do Not Track or who turn it off in the Help dialog.
+[`apps/usage-stats`](../apps/usage-stats/README.md) documents the events,
+privacy rules, storage and validation.
 
 The SourceOnly local DAG described in
 [Package Management](package-management.md#local-dag-build) is the canonical

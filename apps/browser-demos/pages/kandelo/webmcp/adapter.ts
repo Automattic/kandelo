@@ -4,6 +4,8 @@ import type { ShellTerminal } from '../panes/Shell';
 import { galleryItemUrl } from '../url-state';
 import { contracts, guestPath, ToolError, type Schema } from './contract';
 import { buildLaunchLink } from './launch-link';
+import { bucket } from '../../../lib/usage-stats';
+import { countUsage, countUsageOnce } from '../app/usage-events';
 import { modelContextOf } from './model-context';
 import { builtInTool, objectSchema, registerTool } from './registry';
 import { announceGuestScript, getWebMcpRuntimeCapabilities, jobStreams, listGuestDirectory, startGuestJob, readGuestJob, readGuestFile, writeGuestFile } from './runtime';
@@ -337,6 +339,7 @@ export function registerWebMcp(get: () => AppBindings): (() => void) & { sync?: 
       case 'create_launch_link': {
         const item = args.profileId === undefined ? undefined : await resolvedProfile(args.profileId as string);
         const link = await buildLaunchLink(host.getBootDescriptor(), item, item ? galleryItemUrl(item) : location.href, args.startupScript as string | undefined);
+        countUsage("launch_link.created", { script: args.startupScript ? "yes" : "no" });
         checkSignal(signal); sameGeneration(current);
         return link;
       }
@@ -370,6 +373,7 @@ export function registerWebMcp(get: () => AppBindings): (() => void) & { sync?: 
       const tool = builtInTool(name, description, readOnlyHint, schema, (args, signal) => invoke(name, args, signal));
       await registerTool(context, tool, controller.signal);
     }
+    if (!controller.signal.aborted) countUsageOnce("webmcp.built_in_tools", "webmcp.tools_registered", { built_in: bucket("count", contracts.length) });
   }).catch(error => { if (!controller.signal.aborted) console.warn('WebMCP registration failed', error); });
   sync();
   const dispose = () => { disposed = true; controller.abort(); offStatus(); offLogs(); invalidate(); };

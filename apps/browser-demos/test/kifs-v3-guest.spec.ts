@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestSuccess } from "../../../host/test/fixtures/kifs-v3-guest";
-import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell, writeCheckedPartialShell } from "../../../host/test/fixtures/kifs-v3-shell";
+import { readSavedShellPrograms, savedLibraryKifsFormat, shellMeasurementFormat, shellWatchComparison,
+  shellWorkloadCount, shellWorkloadFocus, stagePartialShell, writeCheckedPartialShell } from "../../../host/test/fixtures/kifs-v3-shell";
 import { requireSavedShellSpeedTarget } from "../../../host/test/fixtures/kifs-saved-shell-workload";
 import { DEV_LAZY_ASSET_ROUTE } from "../lib/init/dev-lazy-asset-route";
 import { expect } from "../playwright-test";
@@ -218,8 +219,16 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
   test.skip(process.env.KANDELO_KIFS_COMPARE !== "1", "opt-in package I/O comparison");
   const warmStat = process.env.KANDELO_KIFS_WARM_STAT === "1";
   const requireSpeed = process.env.KANDELO_KIFS_REQUIRE_SPEED_TARGET === "1";
+  const measureWatchers = shellWatchComparison();
+  const measureOnly = shellMeasurementFormat();
+  const library = savedLibraryKifsFormat();
+  if (library && measureOnly !== "v3") throw new Error("Library timing uses one saved v3 volume");
+  const focus = shellWorkloadFocus();
   if (warmStat && requireSpeed) throw new Error("Warm stat diagnostic cannot qualify the saved-shell speed target");
   const entries = shellWorkloadCount();
+  if (measureOnly && (warmStat || requireSpeed || entries !== undefined)) {
+    throw new Error("Single-format timing uses the ordinary saved-shell workloads");
+  }
   test.setTimeout(entries === undefined ? 900_000 : 3_600_000);
   const directory = mkdtempSync(join(tmpdir(), "kifs-saved-shell-"));
   try {
@@ -229,8 +238,11 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
     await page.route(url("/checked-shell.img"), route => route.fulfill({ body: readFileSync(checked.path) }));
     await page.route(url("/capacity.wasm"), route => route.fulfill({ body: inputs.guest }));
     await page.route(url("/capacity-kernel.wasm"), route => route.fulfill({ body: inputs.kernel }));
+    page.on("console", message => {
+      if (message.text().startsWith("KIFS host diagnostic: ")) console.info(message.text());
+    });
     await page.goto(url("/trap-signal-test.html"));
-    const result = await page.evaluate(async ({ identity, hostUrl, lazyAssetDirectory, workloadUrl, warmStatUrl, entries, observerUrl, measureTmpfs, profileReads, reverseOrder, measureWatchers }) => {
+    const result = await page.evaluate(async ({ identity, library, hostUrl, lazyAssetDirectory, workloadUrl, warmStatUrl, entries, observerUrl, measureTmpfs, profileReads, reverseOrder, measureWatchers, measureOnly, focus }) => {
       const { BrowserKernel } = await import(hostUrl);
       const { compareSavedShell, savedShellComputer } = await import(workloadUrl) as typeof import("../../../host/test/fixtures/kifs-saved-shell-workload");
       const root = await navigator.storage.getDirectory();
@@ -255,12 +267,20 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
         const boot = async (phase: import("../../../host/test/fixtures/kifs-saved-shell-workload").ShellBootPhase, write: (bytes: Uint8Array) => void) => {
           const computerName = stateName(phase);
           const seeding = phase === "seed" || phase === "seed-control";
-          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained", onStdout: write, onStderr: write });
+          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained", onStdout: write, onStderr: write,
+            onHostDiagnostic(diagnostic) {
+              if (diagnostic.source === "Persistent rootfs") console.info(`KIFS host diagnostic: ${diagnostic.message}`);
+            } });
           try {
-            await host.initFromOpfsImage({ kernelWasm, lazyAssetDirectory, vfsImageFile: computerName === controlName ? controlFile : file, experimentalResizablePersistenceName: computerName,
+            await host.initFromOpfsImage({ kernelWasm, lazyAssetDirectory,
+              vfsImageFile: computerName === controlName ? controlFile : file, experimentalResizablePersistenceName: computerName,
               persistentComputerName: computerName, requireExistingRootfsPersistence: !seeding,
-              kifsUpgradeProfile: phase === "upgrade" ? "development" : seeding || phase === "legacy" ? "legacy" : undefined,
-              persistentImageBinding: { identitySha256: identity, dataCachePages: 1, indexCachePages: 1 } });
+              kifsUpgradeProfile: phase === "upgrade" || library && seeding
+                ? "development" : seeding || phase === "legacy" ? "legacy" : undefined,
+              journalEnabled: library === "journaled" && seeding,
+              persistentImageBinding: { identitySha256: identity, dataCachePages: 1, indexCachePages: 1 },
+            });
+            if (library === "journaled" && !host.getRootfsJournalEnabled()) throw new Error("Library journal is absent");
             return host;
           } catch (error) { await host.destroy(); throw error; }
         };
@@ -270,11 +290,19 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
         }
         const rounds = await compareSavedShell(program, boot, async phase => {
           let total = 0;
+          let checkpoint = 0;
+          let journal = 0;
           for await (const filename of overlay.keys()) {
-            if (filename.startsWith(stateName(phase) + ".")) total += (await (await overlay.getFileHandle(filename)).getFile()).size;
+            if (!filename.startsWith(stateName(phase) + ".")) continue;
+            const size = (await (await overlay.getFileHandle(filename)).getFile()).size;
+            total += size;
+            if (filename.endsWith(".volume")) checkpoint += size;
+            if (filename.endsWith(".volume-redo")) journal += size;
           }
-          return total;
-        }, entries, undefined, observerUrl ? stateName : undefined, measureTmpfs, profileReads, reverseOrder, measureWatchers);
+          if (library && (journal > 0) !== (library === "journaled")) throw new Error("Unexpected saved format");
+          return library ? { total, checkpoint, journal } : total;
+        }, entries, undefined, observerUrl ? stateName : undefined, measureTmpfs, profileReads, reverseOrder,
+        measureWatchers, false, false, Boolean(library), measureOnly, focus);
         return { rounds };
       } finally {
         window.Worker = NativeWorker;
@@ -284,8 +312,8 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
         await root.removeEntry(name);
         if (warmStatUrl) await root.removeEntry(controlName);
       }
-    }, { identity: checked.identity, entries, reverseOrder: process.env.KANDELO_KIFS_V3_FIRST === "1", profileReads: process.env.KANDELO_KIFS_PROFILE_READS === "1", measureTmpfs: process.env.KANDELO_KIFS_TMPFS_CONTROL === "1",
-      measureWatchers: process.env.KANDELO_KIFS_COMPARE_WATCHES === "1",
+    }, { identity: checked.identity, library, entries, reverseOrder: process.env.KANDELO_KIFS_V3_FIRST === "1", profileReads: process.env.KANDELO_KIFS_PROFILE_READS === "1", measureTmpfs: process.env.KANDELO_KIFS_TMPFS_CONTROL === "1",
+      measureWatchers, measureOnly, focus,
       observerUrl: process.env.KANDELO_KIFS_IO_PROFILE === "1" ? url("/@fs/" + resolve(import.meta.dirname, "fixtures/kifs-io-profile-worker.ts") + "?worker_file&type=module") : undefined,
       hostUrl: url("/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")),
       lazyAssetDirectory: url(DEV_LAZY_ASSET_ROUTE),
@@ -300,8 +328,10 @@ test("compares a saved package shell before and after shared KIFS upgrade", asyn
       return;
     }
     const rounds = result.rounds;
-    console.info("KIFS saved shell IO " + JSON.stringify({ source: checked.source, ...inputs.digests, rounds }));
-    await testInfo.attach("KIFS saved shell IO", { body: JSON.stringify({ source: checked.source, ...inputs.digests, rounds }), contentType: "application/json" });
-    if (requireSpeed) requireSavedShellSpeedTarget(rounds);
+    const evidence = { source: checked.source, ...inputs.digests, rounds, ...(measureOnly ? { measureOnly } : {}), ...(focus ? { focus } : {}),
+      ...(library ? { format: library, authority: "library" } : {}) };
+    console.info("KIFS saved shell IO " + JSON.stringify(evidence));
+    await testInfo.attach("KIFS saved shell IO", { body: JSON.stringify(evidence), contentType: "application/json" });
+    if (requireSpeed) requireSavedShellSpeedTarget(rounds, measureWatchers === "all");
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

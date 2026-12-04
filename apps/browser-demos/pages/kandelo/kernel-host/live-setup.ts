@@ -142,6 +142,19 @@ import {
 } from "../../../../../web-libs/kandelo-session/src/deployment-scope";
 import { createCoiReloadSessionState } from "./coi-reload-session-state";
 import { DinitBootStatusTracker } from "./dinit-boot-status";
+import {
+  countUsage,
+  discardBeforeIsolationReload,
+  noteBootImage,
+  noteBootStage,
+  noteComputerCreated,
+  noteComputerOpened,
+  recordComputerDeleted,
+  recordComputerKept,
+  recordIsolationReload,
+  recordLibraryLoaded,
+  trackBoots,
+} from "../app/usage-events";
 
 import kernelWasmUrl from "@kernel-wasm?url";
 // @ts-expect-error Vite owns this virtual module (vite/dev-partial-image.ts).
@@ -739,6 +752,7 @@ async function createLiveHostWithLease(
   if (opts.computerId && computerStore === null) throw new Error("Computer library is unavailable for this boot");
   if (computerStore !== null) await computerStore.cleanup(Date.now(), opts.computerId);
   let currentComputer = opts.computerId ? await computerStore!.read(opts.computerId) : null;
+  if (currentComputer !== null) noteComputerOpened(currentComputer);
   let librarySnapshot: ComputerLibrarySnapshot = { current: currentComputer, computers: [], issues: [], storageProtected: false };
   const libraryListeners = new Set<() => void>();
   let storageProtectionRequest: Promise<void> | null = null;
@@ -768,6 +782,7 @@ async function createLiveHostWithLease(
   if (computerStore !== null && currentComputer === null && !initialDescriptor.boot.inputs?.length
     && initialDescriptor.boot.parameters?.runScript === undefined) {
     currentComputer = await computerStore.create(initialDescriptor, DEFAULT_COMPUTER_RETENTION, opts.profile ?? null);
+    noteComputerCreated("page_load", currentComputer);
   }
   if (currentComputer !== null) window.history.replaceState(null, "", computerUrl(currentComputer.id));
   let host: LiveKernelHost;
@@ -806,6 +821,8 @@ async function createLiveHostWithLease(
       await startBoot(h, profileForDescriptor(desc, "none", null), desc, false, false, null);
     },
   });
+  // Before the first boot starts, so its status and progress are all observed.
+  trackBoots(host);
 
   async function refreshLibrary(): Promise<void> {
     if (computerStore === null) return;
@@ -852,6 +869,7 @@ async function createLiveHostWithLease(
   async function createComputer(descriptor: BootDescriptor, retention: ComputerRetention = DEFAULT_COMPUTER_RETENTION, title?: string): Promise<void> {
     if (computerStore === null) throw new Error("Computer library is unavailable");
     const computer = await computerStore.create(descriptor, retention, descriptor.id, title);
+    noteComputerCreated("library", computer);
     if (retention === "saved") requestStorageProtection();
     await activateComputer(computer, undefined, false);
   }
@@ -888,9 +906,14 @@ async function createLiveHostWithLease(
         }
         const title = descriptor.title.slice(0, 120).trim() || "Disk image";
         const computer = await computerStore.create({ ...descriptor, title }, DEFAULT_COMPUTER_RETENTION, null, title, file);
+        noteComputerCreated("import", computer);
         await activateComputer(computer, undefined, false);
       },
-      open: async (id, profileId) => { await activateComputer(await computerStore.read(id), profileId); },
+      open: async (id, profileId) => {
+        const computer = await computerStore.read(id);
+        noteComputerOpened(computer);
+        await activateComputer(computer, profileId);
+      },
       bootProfiles: async id => {
         const name = browserComputerStorageName(id);
         const lease = currentPersistenceLease?.computerName === name ? null : await acquireFixedPersistenceRuntimeLease(name);
@@ -913,18 +936,23 @@ async function createLiveHostWithLease(
         } finally { await lease?.(); }
       },
       keep: async id => {
+        const computer = await computerStore.read(id);
         await computerStore.update(id, { retention: "saved" });
+        recordComputerKept(computer, currentComputer);
         await refreshLibrary();
         requestStorageProtection();
       },
       rename: async (id, title) => { await computerStore.update(id, { title }); await refreshLibrary(); },
       remove: async id => {
         if (id === currentComputer?.id) throw new Error("Open another computer before deleting this one");
+        const computer = await computerStore.read(id);
         await computerStore.remove(id);
+        recordComputerDeleted(computer);
         await refreshLibrary();
       },
     };
     await refreshLibrary();
+    recordLibraryLoaded(librarySnapshot);
   }
 
   function requireServiceWorker(
@@ -935,11 +963,13 @@ async function createLiveHostWithLease(
       serviceWorkerReady = ensureServiceWorkerReady(SW_URL, SW_SCOPE)
         .then(async (controller): Promise<ServiceWorker> => {
           if (window.crossOriginIsolated) {
+            if (COI_RELOAD_SESSION_STATE.wasAttempted()) recordIsolationReload("recovered");
             COI_RELOAD_SESSION_STATE.clear();
             return controller;
           }
 
           if (COI_RELOAD_SESSION_STATE.wasAttempted()) {
+            recordIsolationReload("failed");
             COI_RELOAD_SESSION_STATE.clear();
             throw new Error(
               "Kandelo could not enable cross-origin isolation after the service worker became active. " +
@@ -948,6 +978,7 @@ async function createLiveHostWithLease(
           }
 
           COI_RELOAD_SESSION_STATE.markAttempted();
+          discardBeforeIsolationReload();
           tick?.(
             "service worker active; reloading to enable cross-origin isolation...",
           );
@@ -1542,7 +1573,9 @@ function reportInitError(
   webPaneLabel: string | null,
   message: string,
   tick: (msg: string) => void,
+  stage: "init" | "startup_script" = "init",
 ): void {
+  noteBootStage(stage);
   tick(message);
   if (webPaneLabel !== null) {
     host.setWebPreview({
@@ -1752,6 +1785,7 @@ async function bootProfile(
   // and the host's capacity policy depends on the same answer.
   profile = await bindVfsProduct(profile);
   assertCurrent();
+  noteBootImage(profile.productId, profile.vfsUrl);
 
   // The embedder enables a backend, independently of image/product names.
   // Allocation remains lazy; ordinary launches keep ordinary execution.
@@ -2068,7 +2102,7 @@ async function bootProfile(
             persistentComputerName: experimentalPersistenceName,
             persistenceComputerLease: experimentalPersistenceLease,
             requireExistingRootfsPersistence: opfsImage.journalInitialized,
-            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development" } : {}),
+            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development", journalEnabled: true } : {}),
           });
         } catch (error) {
           if (isNoValidOverlayGenerationError(error) &&
@@ -2080,9 +2114,9 @@ async function bootProfile(
           }
           throw error;
         }
-        if (initializeKifsV3 && kernel.getRootfsFormatVersion() !== 3) {
+        if (initializeKifsV3 && (kernel.getRootfsFormatVersion() !== 3 || !kernel.getRootfsJournalEnabled())) {
           const reason = filesystemUpgradeMessage === undefined ? "" : ` ${filesystemUpgradeMessage}`;
-          throw new Error(`Could not initialize the new computer as KIFS v3.${reason}`);
+          throw new Error(`Could not initialize the new computer as journaled KIFS v3.${reason}`);
         }
         await assertPersistentImageBootMetadata(kernel, opfsImage.composition);
         if (profileId !== opfsImage.composition.profileId) {
@@ -2477,6 +2511,7 @@ async function bootProfile(
             `boot-link script failed: boot.parameters.runScript names an ` +
               `unmaterialized input: ${JSON.stringify(runScriptId)}`,
             tick,
+            "startup_script",
           );
         }
       } else {
@@ -2630,6 +2665,7 @@ function attachDeclaredInputSource(
             // The log names lengths and outcomes, never the pasted text.
             offer: async (text: string) => {
               const result = await kernel.offerClipboardText(text);
+              countUsage("clipboard.paste", { result: result.ok ? "ok" : result.reason });
               tick(
                 `clipboard: paste of ${text.length} characters `
                   + (result.ok
@@ -2650,7 +2686,10 @@ function attachDeclaredInputSource(
             onCopyGesture: () => {
               const copied = startHostClipboardCopyOut(() => kernel.waitForGuestClipboardText());
               copied.then(
-                (text) => tick(`clipboard: copied ${text.length} characters to the host`),
+                (text) => {
+                  countUsage("clipboard.copy");
+                  tick(`clipboard: copied ${text.length} characters to the host`);
+                },
                 (error: unknown) => tick(
                   `clipboard: copy chord copied nothing to the host (${
                     error instanceof CopyOutFailure ? error.reason : String(error)})`,

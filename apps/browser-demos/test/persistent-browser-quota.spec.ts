@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect } from "../playwright-test";
+import { expect, test as browserTest } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { persistentBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
@@ -158,3 +158,64 @@ for (const policy of ["crc32c", "sha256"] as const) {
     }
   });
 }
+
+// Chromium's unsigned count was reproduced in an isolated browser context.
+browserTest("Chromium quota refusal becomes ENOSPC through the positioned OPFS adapter", async ({ page, browserName, baseURL }) => {
+  browserTest.skip(browserName !== "chromium", "Browser-managed quota override requires Chromium's DevTools protocol");
+  const origin = new URL(baseURL!).origin;
+  const session = await page.context().newCDPSession(page);
+  const adapter = new URL("/@fs/" + resolve(repository, "host/src/vfs/overlay-storage.ts"), baseURL).href;
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  try {
+    await page.exposeFunction("limitPositionedWriteQuota", async () => {
+      const before = await session.send("Storage.getUsageAndQuota", { origin });
+      const quotaSize = before.usage + 24 * 1024;
+      await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize });
+      const quota = await session.send("Storage.getUsageAndQuota", { origin });
+      expect(quota).toMatchObject({ quota: quotaSize, overrideActive: true });
+    });
+    const result = await page.evaluate(async adapter => {
+      const source = `import { OpfsOverlayStorageFile } from ${JSON.stringify(adapter)};
+        async function probe() {
+          const size = 16 * 1024;
+          const root = await navigator.storage.getDirectory();
+          const name = 'quota-adapter-' + crypto.randomUUID();
+          try {
+            const file = await root.getFileHandle(name, { create: true });
+            const initial = await OpfsOverlayStorageFile.openHandle(file);
+            try { initial.truncate(size); initial.flush(); } finally { initial.close(); }
+            postMessage({ ready: true });
+            await new Promise(resolve => { onmessage = resolve; });
+            const storage = await OpfsOverlayStorageFile.openHandle(file);
+            try {
+              storage.writeAllAt(size - 1, Uint8Array.of(57));
+              storage.flush();
+              let code;
+              try { storage.writeAllAt(64 * 1024, Uint8Array.of(58)); }
+              catch (error) { code = error.code; }
+              const byte = new Uint8Array(1);
+              storage.readExactAt(size - 1, byte);
+              return { code, length: storage.len(), byte: byte[0] };
+            } finally { storage.close(); }
+          } finally { await root.removeEntry(name); }
+        }
+        probe().then(result => postMessage(result), error => postMessage({ failure: String(error) }));`;
+      const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+      const worker = new Worker(url, { type: "module" });
+      try {
+        return await new Promise((resolve, reject) => {
+          const limitQuota = (window as unknown as { limitPositionedWriteQuota: () => Promise<void> }).limitPositionedWriteQuota;
+          worker.onmessage = ({ data }) => {
+            if (data.ready) void limitQuota().then(() => worker.postMessage(null), reject);
+            else resolve(data);
+          };
+          worker.onerror = ({ message }) => reject(new Error(message));
+        });
+      } finally { worker.terminate(); URL.revokeObjectURL(url); }
+    }, adapter);
+    expect(result).toEqual({ code: "ENOSPC", length: 16 * 1024, byte: 57 });
+  } finally {
+    await session.send("Storage.overrideQuotaForOrigin", { origin });
+    await session.detach();
+  }
+});

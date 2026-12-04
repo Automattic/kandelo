@@ -34,13 +34,30 @@ function readPartialShell() {
   return { raw, digest };
 }
 
+export function savedLibraryKifsFormat(): "classic" | "journaled" | undefined {
+  const requested = process.env.KANDELO_KIFS_BENCH_LIBRARY_FORMAT;
+  if (requested !== undefined && requested !== "classic" && requested !== "journaled") {
+    throw new Error("Unexpected saved Library KIFS format " + requested);
+  }
+  return requested;
+}
+
+export function shellWorkloadFocus(): string | undefined {
+  const focus = process.env.KANDELO_KIFS_WORKLOAD;
+  if (focus !== undefined && !/^(?:(?:overwrite|append|burst|spread)(?:-watched)?|companion|directory-watch|stream(?:-single)?-profile)$/.test(focus)) {
+    throw new Error("Unexpected KIFS workload " + focus);
+  }
+  return focus;
+}
+
 /** Stage the exact local package artifact into an empty disposable volume. */
 export function stagePartialShell(directory: string) {
   const { raw, digest } = readPartialShell();
+  const moduleBytes = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
   const image = KandeloImageFs.createFromPositionedImage(
-    Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))),
-    raw.length, imageReadFromContainer(raw),
+    Uint8Array.from(moduleBytes), raw.length, imageReadFromContainer(raw),
   );
+  const path = join(directory, "shell.kifs");
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/shell.kifs");
   try {
     image.stageKifsV3To(target, 1024 ** 3 / 4096, digest);
@@ -48,7 +65,7 @@ export function stagePartialShell(directory: string) {
     target.close();
     image.reset();
   }
-  return { path: join(directory, "shell.kifs"), identity: digest.toString("hex") };
+  return { path, identity: digest.toString("hex"), source: digest.toString("hex") };
 }
 
 /** Use the same checked-base container as a saved product computer. */
@@ -68,4 +85,17 @@ export function shellWorkloadCount(): number | undefined {
   const count = Number(value);
   if (!Number.isSafeInteger(count) || count < 1 || count > 1000000) throw new Error("Invalid shell workload count");
   return count;
+}
+
+export function shellWatchComparison(): boolean | "all" {
+  const mode = process.env.KANDELO_KIFS_COMPARE_WATCHES;
+  return mode === "all" ? mode : mode === "1";
+}
+
+export function shellMeasurementFormat(): "legacy" | "v3" | undefined {
+  const requested = process.env.KANDELO_KIFS_COMPARE_ONLY;
+  if (requested !== undefined && requested !== "legacy" && requested !== "v3") {
+    throw new Error("KANDELO_KIFS_COMPARE_ONLY must be legacy or v3");
+  }
+  return requested;
 }

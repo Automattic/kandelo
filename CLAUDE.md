@@ -327,13 +327,15 @@ Pin every third-party `.github/` action to a full 40-character SHA with its
 version in a trailing comment. Same-repo `./.github/...` references are the
 only exception. Never restore mutable tag or branch refs.
 
-Use short `Area: Purpose` commit/PR titles. PR descriptions have `## Why`,
-`## What changed` and `## Validation`. What changed opens by saying how the
-Why is resolved: what is true now and how. State what ran and what did not.
-Keep prose plain and descriptions short. Do not hard-wrap PR prose; wrap commit
-bodies at 72 columns except tables, code, generated text and URLs. Preserve
-human contributor authorship when rewriting history and verify it before
-force-pushing. Never credit AI tools in commits or PR descriptions.
+Use short `Area: Purpose` commit and PR titles that name the outcome.
+Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
+Explain what is changing in Kandelo and why it matters to users or
+maintainers. State the outcome this PR delivers, how the patch achieves
+it, and what checks ran or were skipped.
+Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
+commit bodies at 72 columns except tables, code, generated text and URLs.
+Preserve human contributor authorship when rewriting history and verify it
+before force-pushing. Never credit AI tools in commits or PR descriptions.
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies

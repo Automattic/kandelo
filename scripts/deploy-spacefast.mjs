@@ -16,6 +16,8 @@ existing Space. Requires Node 24 and Kandelo's normal build prerequisites.
   --allow-referer ORIGIN  Also approve this HTTP(S) app origin (repeatable)
   --publish               Build, package and update the selected Space live
   --dry-run               Build, package and inspect the CLI plan; no upload
+  --usage-stats           Count anonymous usage events in the Space's database
+                          (see apps/usage-stats/README.md); off by default
   --help                  Show this help
 
 Without --publish or --dry-run, only prepare the bundle and print its path
@@ -38,6 +40,7 @@ function origin(value, flag) {
 function options(args) {
   let space;
   let mode = "prepare";
+  let usageStats = false;
   const approved = [];
   for (let i = 0; i < args.length; i++) {
     const argument = args[i];
@@ -50,13 +53,15 @@ function options(args) {
         if (space) throw new Error("Specify --space exactly once");
         space = validated;
       } else approved.push(validated);
+    } else if (argument === "--usage-stats") {
+      usageStats = true;
     } else if (argument === "--publish" || argument === "--dry-run") {
       if (mode !== "prepare") throw new Error("Choose only one of --publish and --dry-run");
       mode = argument.slice(2);
     } else throw new Error("Unknown deployment option; use --help");
   }
   if (!space) throw new Error("--space is required; saved Space selections are not used");
-  return { space, mode, approved: [...new Set([space, ...approved])] };
+  return { space, mode, usageStats, approved: [...new Set([space, ...approved])] };
 }
 
 function run(command, args, { capture = false } = {}) {
@@ -76,7 +81,7 @@ function quote(value) { return "'" + value.replaceAll("'", "'\\''") + "'"; }
 
 async function main(args) {
   if (args.includes("--help")) { process.stdout.write(help); return; }
-  const { space, mode, approved } = options(args);
+  const { space, mode, usageStats, approved } = options(args);
   // Check the external publishing tool before an expensive build. Keep it
   // outside the pure build shell so its existing host authentication works.
   if (mode !== "prepare") await run("sf", ["--version"]);
@@ -85,7 +90,9 @@ async function main(args) {
   const work = await mkdtemp(join(scratch, "spacefast-deploy-"));
   const site = join(work, "static");
   await run("bash", [join(root, "run.sh"), "build-browser", "--base", "/", "--out", site,
-    "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling"]);
+    "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling",
+    // The packager replaces the portable collector with the /usage-stats Function.
+    ...(usageStats ? ["--usage-stats-url", "/usage-stats"] : [])]);
   const output = await run("bash", [join(root, "scripts/dev-shell.sh"), "node",
     join(root, "apps/spacefast-cors-proxy/build-site.mjs"), site,
     ...approved.flatMap(value => ["--allow-referer", value])], { capture: true });

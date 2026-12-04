@@ -119,6 +119,15 @@ test("preparation uses a unique normal build, approves its target, and never inv
   assert.notEqual(trace[2].args[trace[2].args.indexOf("--out") + 1], site);
 });
 
+test("--usage-stats builds with the Spacefast collector route", async t => {
+  const f = await fixture(t);
+  await f.run(["--space", "https://app.example", "--usage-stats"]);
+  const [build] = await f.trace();
+  const site = build.args[build.args.indexOf("--out") + 1];
+  assert.deepEqual(build.args, ["build-browser", "--base", "/", "--out", site,
+    "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling", "--usage-stats-url", "/usage-stats"]);
+});
+
 for (const mode of ["--dry-run", "--publish"]) {
   test(`${mode} sends the exact generated bundle and explicit target to the CLI`, async t => {
     const f = await fixture(t);
