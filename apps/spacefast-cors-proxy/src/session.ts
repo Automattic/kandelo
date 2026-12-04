@@ -29,7 +29,7 @@ const LIFETIME_SECONDS = 30 * 86400;
 export interface SessionEnvironment { DB?: ProxyDatabase }
 interface QueryResult { success?: boolean; results?: Record<string, unknown>[]; meta?: { changes?: number } }
 
-/** Matches session.php's proxy_origin(): no credentials or fragment, default ports elided. */
+/** The origin of an HTTP(S) Referer, or null when it has another scheme, credentials or a fragment. */
 export function refererOrigin(value: string | null): string | null {
   if (value === null) return null;
   let url: URL;
