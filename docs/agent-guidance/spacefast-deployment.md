@@ -64,10 +64,13 @@ setup are separate operator decisions, not script fallbacks.
 
 ## Platform contracts
 
-Spacefast supplies `env.DB` and the native PHP database. Tables initialize
-on first use. The PHP session Function verifies platform identity and signs
-a quota credential; the worker checks it before fetching upstream. Publish
-the updated frontend, worker and PHP bridge together. Private Spaces require
+Spacefast supplies `env.DB`. Tables initialize on first use. Spacefast no
+longer runs PHP Functions, so every Spacefast endpoint is a JavaScript
+Function. The `/cors-proxy-session` Function signs a quota credential, keyed
+to the visitor's network when Spacefast supplies a trusted
+`cf-connecting-ip` and per browser until it does; the worker checks the
+credential before fetching upstream. Publish the updated frontend, worker and
+session route together. Private Spaces require
 both clients to have access. Do not clear data, widen access or disable
 limiting to make a failed check appear successful.
 
