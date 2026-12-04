@@ -79,6 +79,7 @@ import {
   createKernelEntryGatedInstance,
   createKernelEntryScopedInstance,
   KernelEntryGate,
+  KernelReentrantEntryError,
 } from "./kernel-entry-gate";
 
 export type KernelPointer = number | bigint;
@@ -2534,6 +2535,12 @@ export class WasmPosixKernel {
           } catch (caught) {
             // A refused copy-on-write break means no frame was free.
             if (caught instanceof ProcessAddressFault && caught.reason === 'nomem') return -12;
+            // Rust breaks copy-on-write before every copy-out it makes inside
+            // a kernel entry (runtime_core::copy_out). Reaching an unbroken
+            // alias here means a kernel copy-out site skipped that, and the
+            // host may not re-enter the kernel to break it. Name the defect
+            // instead of letting it pass as the guest's EFAULT.
+            if (caught instanceof KernelReentrantEntryError) this.#reportUnroutedCopyOut(pid, addr, len);
             return -14;
           }
           // A host write into process memory is a mutation-epoch event, so a
@@ -2759,6 +2766,17 @@ export class WasmPosixKernel {
 
   /** Resolve once per import: a missing or retired explicit image must never
    * expose another source returned by the graphics/native callback. */
+  /** A kernel copy-out reached a copy-on-write page Rust did not break. */
+  #reportUnroutedCopyOut(pid: number, addr: bigint, len: number): void {
+    const message = `Kernel copy-out of ${len} bytes to pid ${pid} at 0x${addr.toString(16)} ` +
+      "reached a copy-on-write page the kernel did not break first; the syscall fails with EFAULT. " +
+      "Route that copy-out through runtime_core::copy_out.";
+    try {
+      if (this.callbacks.onHostDiagnostic) this.callbacks.onHostDiagnostic({ pid, source: "copy-on-write", message });
+      else console.error(message);
+    } catch { /* Keep the guest's EFAULT if a diagnostic sink fails. */ }
+  }
+
   #resolveProcessAddressSpace(pid: number): ProcessAddressSpace | WebAssembly.Memory | undefined {
     const explicit = this.callbacks.getProcessAddressSpace;
     return explicit

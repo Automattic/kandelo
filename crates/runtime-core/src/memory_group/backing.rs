@@ -258,6 +258,22 @@ impl MemoryGroups {
         store.break_copy_on_write_range(&mut HostMemory { resource, host }, admission, address, length)
     }
 
+    /// Break copy-on-write over a range a kernel entry is about to copy out
+    /// to `pid`, answering as a copy-out does. A task that no longer
+    /// resolves leaves the write to fault. A staged mapping owns the table
+    /// until it commits, and a copy-out racing a mapping change has always
+    /// failed with `EFAULT` (the host finds the page unmapped), so its
+    /// `EAGAIN` answers `EFAULT`. A refused break answers `ENOMEM`.
+    pub(crate) fn break_kernel_copy_out(&mut self, pid: u32, exec_generation: u64,
+        address: u64, length: u64, host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        match self.break_copy_on_write_range(pid, exec_generation, address, length, host) {
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            Err(Errno::EAGAIN) => Err(Errno::EFAULT),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The kernel Worker's break for one page it is about to write between
     /// kernel entries. Returns the physical address for `address`.
     pub(crate) fn break_copy_on_write_page(&mut self, pid: u32, exec_generation: u64,
