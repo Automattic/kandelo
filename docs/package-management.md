@@ -972,6 +972,11 @@ side_module_variants = false
 reason = "…"
 ```
 
+The opt-out covers every side module of the package. `cargo xtask build-deps
+show <pkg>` prints its reason, and the package README must state the same
+reason: an opt-out is a recorded boundary for review, never a way around a
+translator failure, which is a platform defect to fix.
+
 The translator, its helpers and this derivation enter the cache key of the
 packages that derive variants, with the derived list itself.
 

@@ -18390,6 +18390,12 @@ fn cmd_parse(m: &DepsManifest) -> Result<(), String> {
     if !m.runtime_files.is_empty() {
         println!("runtime_files    = {:?}", m.runtime_files);
     }
+    if !m.shared_memory_side_modules.is_empty() {
+        println!("side modules     = {:?} (grouped variants derived)", m.shared_memory_side_modules);
+    }
+    if let Some(reason) = &m.shared_memory_opt_out_reason {
+        println!("side-module variants opted out: {reason}");
+    }
     Ok(())
 }
 

@@ -481,6 +481,11 @@ pub struct DepsManifest {
     /// `library_side_module_variant_path`.
     pub shared_memory_side_modules: Vec<String>,
 
+    /// The `[shared_memory]` opt-out's reason, when the package opts out of
+    /// side-module variants. Kept so `build-deps show` and the registry
+    /// review test can surface it: an opt-out is a recorded boundary, not a
+    /// silent default.
+    pub shared_memory_opt_out_reason: Option<String>,
 }
 
 /// The declared output path of a library side module's grouped variant:
@@ -2091,13 +2096,16 @@ impl DepsManifest {
         // content address. `[shared_memory] side_module_variants = false`
         // opts out, with a reason.
         let mut program_outputs = program_outputs;
-        let opted_out = match &raw.shared_memory {
-            None => false,
-            Some(policy) if !policy.side_module_variants && !policy.reason.trim().is_empty() => true,
+        let shared_memory_opt_out_reason = match &raw.shared_memory {
+            None => None,
+            Some(policy) if !policy.side_module_variants && !policy.reason.trim().is_empty() => {
+                Some(policy.reason.trim().to_string())
+            }
             Some(_) => {
                 return Err("[shared_memory] accepts only side_module_variants = false with a non-empty reason".into())
             }
         };
+        let opted_out = shared_memory_opt_out_reason.is_some();
         let shared_memory_side_modules: Vec<String> = if opted_out {
             Vec::new()
         } else {
@@ -2267,6 +2275,7 @@ impl DepsManifest {
             dir,
             kernel_abi: raw.kernel_abi,
             shared_memory_side_modules,
+            shared_memory_opt_out_reason,
         })
     }
 
@@ -3739,6 +3748,7 @@ libs = ["lib/libplugin.so", "lib/libplugin.a"]
         assert_eq!(manifest.shared_memory_side_modules, ["lib/libplugin.so"]);
         assert!(manifest.program_outputs.is_empty());
         assert_eq!(library_side_module_variant_path("lib/libplugin.so"), "lib/libplugin-shared.wasm");
+        assert_eq!(manifest.shared_memory_opt_out_reason, None);
         // A derived variant never shadows a declared output, a file or a
         // directory of headers.
         for clash in [
@@ -3748,6 +3758,40 @@ libs = ["lib/libplugin.so", "lib/libplugin.a"]
             let text = text.replace("libs = [\"lib/libplugin.so\", \"lib/libplugin.a\"]", clash);
             assert!(DepsManifest::parse(&text, PathBuf::from("/x")).unwrap_err().contains("collides with a declared output"), "{clash}");
         }
+        // The opt-out's reason is kept for review.
+        let opted_out = format!("{text}\n[shared_memory]\nside_module_variants = false\nreason = \" loaded only by ordinary programs \"\n");
+        let manifest = DepsManifest::parse(&opted_out, PathBuf::from("/x")).unwrap();
+        assert!(manifest.shared_memory_side_modules.is_empty());
+        assert_eq!(manifest.shared_memory_opt_out_reason.as_deref(), Some("loaded only by ordinary programs"));
+    }
+
+    /// Every `[shared_memory]` opt-out in the registry is recorded for
+    /// review: its package README states the manifest's reason, so an
+    /// opt-out cannot quietly stand in for a translator defect.
+    #[test]
+    fn registry_side_module_opt_outs_are_explained_in_their_readmes() {
+        let registry = crate::repo_root().join("packages/registry");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&registry).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else {
+                continue;
+            };
+            let manifest = DepsManifest::parse(&text, dir.clone())
+                .unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+            checked += 1;
+            let Some(reason) = &manifest.shared_memory_opt_out_reason else {
+                continue;
+            };
+            let readme = std::fs::read_to_string(dir.join("README.md")).unwrap_or_default();
+            let normalized = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains(&reason.split_whitespace().collect::<Vec<_>>().join(" ")),
+                "{}: README.md must state the [shared_memory] opt-out reason {reason:?}",
+                dir.display()
+            );
+        }
+        assert!(checked > 100, "walked only {checked} registry manifests");
     }
 
     fn program_manifest(name: &str, outputs_section: &str) -> DepsManifest {
