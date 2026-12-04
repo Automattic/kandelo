@@ -35,10 +35,18 @@ use crate::memory_group::MemoryGroups;
 use crate::process::{HostAppendOutcome, HostIO, Process};
 
 /// The errno for a failed `proc_write_bytes`: `ENOMEM` when a copy-on-write
-/// break found no free frame, otherwise `EFAULT`, as every copy-out has
-/// always answered.
+/// break found no free frame, `EIO` when it found the group's custody
+/// corrupt (the break has already contained the image), otherwise `EFAULT`,
+/// as every copy-out has always answered. The host answers only `EFAULT`
+/// or `ENOMEM` itself.
 pub fn copy_out_error(result: i32) -> Errno {
-    if result == -(Errno::ENOMEM as i32) { Errno::ENOMEM } else { Errno::EFAULT }
+    if result == -(Errno::ENOMEM as i32) {
+        Errno::ENOMEM
+    } else if result == -(Errno::EIO as i32) {
+        Errno::EIO
+    } else {
+        Errno::EFAULT
+    }
 }
 
 /// The memory groups, lent by a `ProcessTable` split borrow to a frame that
@@ -197,6 +205,16 @@ impl HostIO for CopyOutHost<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_out_errors_name_no_memory_and_corruption_and_otherwise_a_fault() {
+        use super::copy_out_error;
+        use wasm_posix_shared::Errno;
+        assert_eq!(copy_out_error(-(Errno::ENOMEM as i32)), Errno::ENOMEM);
+        assert_eq!(copy_out_error(-(Errno::EIO as i32)), Errno::EIO);
+        assert_eq!(copy_out_error(-(Errno::EFAULT as i32)), Errno::EFAULT);
+        assert_eq!(copy_out_error(-1), Errno::EFAULT);
+    }
+
     /// The names of the methods a trait or impl block declares, from the
     /// block that starts with `header` in `source`.
     fn methods(source: &str, header: &str) -> alloc::vec::Vec<alloc::string::String> {
