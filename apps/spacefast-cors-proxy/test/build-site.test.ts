@@ -78,6 +78,32 @@ test("Spacefast packaging substitutes its signalling Function and preserves the 
   assert.equal((await signalling(new Request("https://site.example/signalling", { method: "OPTIONS" }), { env: {} })).status, 204);
 });
 
+test("Spacefast packaging replaces the portable usage collector with its JavaScript Function", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "usage-stats"));
+  await writeFile(join(root, "usage-stats/collect.php"), "<?php /* portable collector */");
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  assert.ok(!(await readdir(output)).includes("usage-stats"), "the portable copy is not published");
+  const functions = await readdir(join(output, "functions"));
+  assert.ok(!functions.some(name => name.endsWith(".php") && name.startsWith("usage")), "Spacefast no longer routes PHP files");
+  // A literal default export keeps the router entry detectable; the bundle is an underscore helper.
+  assert.equal(await readFile(join(output, "functions/usage-stats.mjs"), "utf8"), 'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
+  const { default: collect } = await import(pathToFileURL(join(output, "functions/_usage-stats.mjs")).href);
+  const request = (init: RequestInit) => new Request("https://site.example/usage-stats", init);
+  assert.equal((await collect(request({ method: "GET" }), { env: {} })).status, 405);
+  assert.equal((await collect(request({ method: "POST", headers: { origin: "https://site.example" }, body: JSON.stringify({ schema: "kandelo-usage/1", events: [] }) }), { env: {} })).status, 503, "the bundled catalog is valid and the missing database is reported");
+  assert.equal(await readFile(join(root, "usage-stats/collect.php"), "utf8"), "<?php /* portable collector */");
+});
+
+test("a build without usage stats publishes no collector", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  const functions = await readdir(join(output, "functions"));
+  assert.deepEqual(functions.filter(name => name.includes("usage")), []);
+});
+
 test("isolation headers cover documents and workers without claiming large binary downloads", async t => {
   const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "pages", "demo"), { recursive: true });

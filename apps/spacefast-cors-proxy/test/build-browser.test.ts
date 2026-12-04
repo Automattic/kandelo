@@ -25,15 +25,24 @@ async function build(t: { after: (fn: () => Promise<unknown>) => void },
   // Match the production shell boundary: deployment variables must be
   // explicitly forwarded as command arguments, not inherited accidentally.
   await writeFile(join(root, "scripts/dev-shell.sh"),
-    'unset VITE_CORS_PROXY_URL VITE_KANDELO_SIGNALLING_URL\nexec "$@"\n');
-  await writeFile(join(root, "bin/node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    'unset VITE_CORS_PROXY_URL VITE_KANDELO_SIGNALLING_URL VITE_KANDELO_USAGE_STATS_URL VITE_KANDELO_BUILD_ID\nexec "$@"\n');
+  // The collector builder is the only node script that writes output here.
+  await writeFile(join(root, "bin/node"), `#!/bin/sh
+if [ "$1" = apps/usage-stats/build.mjs ]; then mkdir -p "$(dirname "$2")" && echo built > "$2"; fi
+exit 0
+`, { mode: 0o755 });
   await writeFile(join(root, "bin/npm"), `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 const out = args[args.indexOf('--outDir') + 1];
+const root = path.dirname(out);
 fs.mkdirSync(path.join(out, 'vfs-groups'), { recursive: true });
 for (const name of ['index.html', 'service-worker.js']) fs.writeFileSync(path.join(out, name), 'built');
+fs.writeFileSync(path.join(root, 'usage.json'), JSON.stringify({
+  url: process.env.VITE_KANDELO_USAGE_STATS_URL ?? null,
+  build: process.env.VITE_KANDELO_BUILD_ID ?? null,
+}));
 fs.writeFileSync(path.join(out, 'deployment.json'), JSON.stringify({
   proxy: process.env.VITE_CORS_PROXY_URL ?? null,
   signalling: process.env.VITE_KANDELO_SIGNALLING_URL ?? null,
@@ -54,7 +63,10 @@ ${command}
 cmd_build_browser --base /candidate/ --out "$REPO_ROOT/output" "$@"
 `, "build-browser-test", root, ...args], { env });
   assert.deepEqual(await readFile(join(root, "output/signalling/piplet.php")), piplet);
-  return JSON.parse(await readFile(join(root, "output/deployment.json"), "utf8"));
+  const deployment = JSON.parse(await readFile(join(root, "output/deployment.json"), "utf8"));
+  Object.defineProperty(deployment, "usage", { enumerable: false,
+    value: { ...JSON.parse(await readFile(join(root, "usage.json"), "utf8")), output: join(root, "output") } });
+  return deployment;
 }
 
 test("default static build ships PHP signalling and leaves Vite endpoint defaults unset", async t => {
@@ -91,5 +103,20 @@ test("explicitly empty exported endpoints retain their Vite override semantics",
 test("empty deployment flags fail instead of selecting a different service", async t => {
   for (const args of [["--cors-proxy="], ["--cors-proxy"], ["--signalling-url="], ["--signalling-url"]]) {
     await assert.rejects(build(t, {}, args), /requires a URL/);
+  }
+});
+
+test("usage stats are off unless the flag names a same-origin collector", async t => {
+  const off = await build(t, { VITE_KANDELO_USAGE_STATS_URL: "/from-environment" });
+  assert.deepEqual(off.usage.url, "", "a caller's environment cannot enable counting");
+  assert.equal(off.usage.build, "");
+  await assert.rejects(readFile(join(off.usage.output, "usage-stats/collect.php")), { code: "ENOENT" });
+
+  const on = await build(t, {}, ["--usage-stats-url", "usage-stats/collect.php"]);
+  assert.equal(on.usage.url, "usage-stats/collect.php");
+  assert.equal(await readFile(join(on.usage.output, "usage-stats/collect.php"), "utf8"), "built\n");
+
+  for (const args of [["--usage-stats-url="], ["--usage-stats-url"], ["--usage-stats-url", "https://stats.example/collect"], ["--usage-stats-url=//stats.example/c"]]) {
+    await assert.rejects(build(t, {}, args), /--usage-stats-url/);
   }
 });

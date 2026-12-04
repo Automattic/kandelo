@@ -2,6 +2,7 @@ import * as React from "react";
 import type { KernelHost, MachineStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { ComputerServiceAction, ComputerServiceStatus } from "../../../../../web-libs/kandelo-session/src/computer-services";
 import { ServiceSupervisorStartingError } from "../../../../../web-libs/kandelo-session/src/computer-services";
+import { builtInIdOrCustom, countUsage } from "./usage-events";
 
 export function useServiceControls(host: KernelHost, status: MachineStatus) {
   const [entries, setEntries] = React.useState<ComputerServiceStatus[]>([]);
@@ -53,7 +54,9 @@ export function useServiceControls(host: KernelHost, status: MachineStatus) {
     const current = generation.current;
     changing.current = true; setBusy(true); setError(null);
     try {
-      await controller.change(action, id);
+      try { await controller.change(action, id); }
+      catch (failure) { countUsage("service.changed", { action, service: builtInIdOrCustom(id), result: "error" }); throw failure; }
+      countUsage("service.changed", { action, service: builtInIdOrCustom(id), result: "ok" });
       if (current !== generation.current) return false;
       await refresh();
       return current === generation.current;

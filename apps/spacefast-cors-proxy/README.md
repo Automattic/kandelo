@@ -403,7 +403,9 @@ The packaging command prints a unique `.scratch/spacefast-kandelo-build-*`
 directory. It contains the static app, a bundled
 `functions/cors-proxy/[...rest].mjs`,
 `functions/cors-proxy-session.php`, `functions/signalling.mjs`, `sf.jsonc`
-and underscore-prefixed bundled helpers. The public route modules retain
+and underscore-prefixed bundled helpers. A build made with usage counting
+also gets the JavaScript collector at `functions/usage-stats.mjs` in place of
+the portable `usage-stats/collect.php`; see [`apps/usage-stats`](../usage-stats/README.md). The public route modules retain
 literal `export default` entry points so CLI 0.5.0 discovers them; helper
 names start with `_` so they never claim extra routes. It also contains
 the COOP/COEP/CORP response headers for documents and worker

@@ -5,6 +5,7 @@
 
 import * as React from "react";
 import { encodeLinuxMediumRawKeyCode } from "../../../../../host/src/framebuffer/browser-controls";
+import { countUsageOnce } from "../app/usage-events";
 
 // Hold a press at least ~2 fbDOOM tics before its release; clients that latch
 // key state once per tic would otherwise drain the press and release together
@@ -112,6 +113,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ sender }) => {
       onPointerDown={(e) => {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
+        countUsageOnce("touch_controls.used", "touch_controls.used");
         sender.press(keyCode);
       }}
       onPointerUp={() => sender.release(keyCode)}

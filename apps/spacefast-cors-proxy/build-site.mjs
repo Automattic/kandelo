@@ -38,12 +38,26 @@ const app = fileURLToPath(new URL("./", import.meta.url));
 const scratch = fileURLToPath(new URL("../../.scratch/", import.meta.url));
 await mkdir(scratch, { recursive: true });
 const output = await mkdtemp(join(scratch, "spacefast-kandelo-build-"));
+// A build made with --usage-stats-url carries the portable collector.
+const usageStats = await stat(join(source, "usage-stats", "collect.php")).then(() => true, () => false);
 await cp(source, output, {
   recursive: true,
   // The portable piplet mutates its PHP file on WP Cloud. Spacefast instead
   // owns signalling at /signalling through the database-backed Function below.
-  filter: path => path !== join(source, "signalling", "piplet.php"),
+  // The portable collector likewise becomes the /usage-stats Function.
+  filter: path => path !== join(source, "signalling", "piplet.php") && path !== join(source, "usage-stats"),
 });
+// Spacefast retired PHP Functions, so the collector there is the JavaScript
+// port in apps/usage-stats/spacefast.ts, writing the same tables.
+if (usageStats) {
+  await build({
+    entryPoints: [join(app, "../usage-stats/spacefast.ts")],
+    outfile: join(output, "functions", "_usage-stats.mjs"),
+    bundle: true, format: "esm", platform: "browser", target: "es2022",
+  });
+  await writeFile(join(output, "functions", "usage-stats.mjs"),
+    'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
+}
 if (!options.withoutProxy) {
   await buildSessionRoute(output, options.approved);
   await mkdir(join(output, "functions", "cors-proxy"), { recursive: true });

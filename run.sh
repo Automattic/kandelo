@@ -21,6 +21,7 @@
 #   ./run.sh run <example> [args] Run a Node.js example
 #   ./run.sh prepare-browser      Build local SourceOnly browser assets
 #   ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]
+#                          [--usage-stats-url URL]
 #                                 Build the deployable static browser app
 #   ./run.sh browser [args]       Start the Vite browser dev server
 #   ./run.sh browser --partial    ...serving only what is built, starting from
@@ -2839,6 +2840,9 @@ cmd_build_browser() {
     local signalling_url="${VITE_KANDELO_SIGNALLING_URL-}"
     local cors_proxy_set="${VITE_CORS_PROXY_URL+1}"
     local signalling_url_set="${VITE_KANDELO_SIGNALLING_URL+1}"
+    # Anonymous usage counting is off unless a deployment names its collector.
+    # Only the explicit flag enables it; a caller's environment never does.
+    local usage_stats_url=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --base) [ $# -ge 2 ] || { err "--base requires a value"; exit 2; }
@@ -2857,8 +2861,12 @@ cmd_build_browser() {
             --signalling-url=*) signalling_url="${1#--signalling-url=}"; shift
                                [ -n "$signalling_url" ] || { err "--signalling-url requires a URL"; exit 2; }
                                signalling_url_set=1 ;;
+            --usage-stats-url) [ $# -ge 2 ] && [ -n "$2" ] || { err "--usage-stats-url requires a URL"; exit 2; }
+                               usage_stats_url="$2"; shift 2 ;;
+            --usage-stats-url=*) usage_stats_url="${1#--usage-stats-url=}"; shift
+                                [ -n "$usage_stats_url" ] || { err "--usage-stats-url requires a URL"; exit 2; } ;;
             *)
-                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]"
+                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]"
                 exit 2
                 ;;
         esac
@@ -2866,6 +2874,14 @@ cmd_build_browser() {
     case "$base" in
         /*/|/) ;;
         *) err "--base must be an absolute URL path that starts and ends with '/', got '$base'"; exit 2 ;;
+    esac
+    # The collector accepts only same-origin posts, so the URL is a path.
+    case "$usage_stats_url" in
+        ""|/*|[A-Za-z0-9._-]*) ;;
+        *) err "--usage-stats-url must be a same-origin path, got '$usage_stats_url'"; exit 2 ;;
+    esac
+    case "$usage_stats_url" in
+        *://*|//*) err "--usage-stats-url must be a same-origin path, got '$usage_stats_url'"; exit 2 ;;
     esac
     case "$out" in
         /*) ;;
@@ -2887,6 +2903,14 @@ cmd_build_browser() {
     if [ -n "$signalling_url_set" ]; then
         deployment_env+=("VITE_KANDELO_SIGNALLING_URL=$signalling_url")
     fi
+    # Always pass the value, even empty, so a stray .env cannot enable it.
+    deployment_env+=("VITE_KANDELO_USAGE_STATS_URL=$usage_stats_url")
+    # Counters name the build they came from, so a regression can be dated.
+    local build_id=""
+    if [ -n "$usage_stats_url" ]; then
+        build_id="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    fi
+    deployment_env+=("VITE_KANDELO_BUILD_ID=$build_id")
     # dev-shell.sh does not forward arbitrary caller environment, so the
     # inner script takes the repo root, base, and output as arguments.
     bash "$REPO_ROOT/scripts/dev-shell.sh" "${deployment_env[@]}" bash -c '
@@ -2908,7 +2932,12 @@ cmd_build_browser() {
         # Copy after Vite empties the output so the default endpoint ships.
         mkdir -p "$3/signalling"
         cp apps/signalling/piplet.php "$3/signalling/piplet.php"
-    ' build-browser "$REPO_ROOT" "$base" "$out"
+        # The portable collector ships only with counting enabled. It embeds
+        # the same catalog the bundle validates against.
+        if [ -n "$4" ]; then
+            node apps/usage-stats/build.mjs "$3/usage-stats/collect.php"
+        fi
+    ' build-browser "$REPO_ROOT" "$base" "$out" "$usage_stats_url"
 
     # Fail loudly on an incomplete site rather than letting it be uploaded.
     local missing=0 required
@@ -2918,6 +2947,14 @@ cmd_build_browser() {
             missing=1
         fi
     done
+    if [ -n "$usage_stats_url" ] && [ ! -e "$out/usage-stats/collect.php" ]; then
+        err "build-browser: $out/usage-stats/collect.php is missing"
+        missing=1
+    fi
+    if [ -z "$usage_stats_url" ] && [ -e "$out/usage-stats" ]; then
+        err "build-browser: usage stats are off but $out/usage-stats exists"
+        missing=1
+    fi
     if [ -e "$out/pages-vfs-products.private.json" ]; then
         err "build-browser: the private product map leaked into $out"
         missing=1
@@ -3245,7 +3282,7 @@ cmd_list() {
     echo "${BOLD}Browser:${RESET}"
     echo "  ./run.sh prepare-browser             Build local SourceOnly browser assets"
     echo "  ./run.sh browser                     Build locally and start the Vite dev server"
-    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]"
+    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]"
     echo "                                       Build the deployable app (default: / into apps/browser-demos/dist)"
     echo ""
     echo "${BOLD}Test suites:${RESET}"

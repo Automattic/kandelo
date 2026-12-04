@@ -27,6 +27,14 @@ why the composer runs in a worker). A GC nudge
 used by the benchmark page's main-thread build path) is best-effort with a
 deadline and does not count as reclamation.
 
+Anonymous usage counting is optional and catalogued. Report only events
+declared in `apps/usage-stats/catalog.json`, from the place where the action
+happens or its result is known, through `apps/browser-demos/pages/kandelo/app/usage-events.ts`.
+Never report guest content, addresses, names or identifiers; report
+`custom` for anything a visitor supplied. If no honest source exists for a
+count, leave it out and list it under "Not counted today" in
+[the usage-stats README](../../apps/usage-stats/README.md).
+
 `KernelHost` is a compatibility surface. UI surfaces should consume machine
 state through that contract: status, boot descriptor, dmesg, process events,
 PTY, VFS reads, proc/memory inspection, syscall trace, framebuffer, web
