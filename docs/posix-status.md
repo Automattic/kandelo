@@ -663,6 +663,7 @@ Systematic audit of all subsystems against POSIX specifications. Gaps are catego
 | Gap | Subsystem | Description |
 |-----|-----------|-------------|
 | ~~**fork, posix_spawn, and SCM_RIGHTS recipients have independent ordinary-file OFD metadata**~~ | fork / spawn / fd / sockets | **Resolved.** Per-process descriptor tables retain exact shared OFD state for offset, status flags, and async owner across fork, vfork, non-forking spawn, and supported `SCM_RIGHTS`. The ancillary queue retains the state even after sender close and observes mutations made after send. Directory host iterators remain process-local, but a shared position generation forces stale iterators to reopen and replay at the one authoritative cookie. `OfdId`, `FileId`, backing, and OFD/`flock()` lifetime remain exact until the final reference. Socket transfer remains unsupported as a separate platform gap. |
+| **A side module's `thread_local` is shared by every thread** | dlopen / pthreads | The loader keeps one TLS block per loaded side module per process: each pthread Worker's instance of the module replays the parent's `__tls_base`, and no thread runs `__wasm_init_tls` for a block of its own. C++ `thread_local` and C `_Thread_local` objects a side module defines are therefore one object for the whole process, in ordinary and grouped processes alike, where POSIX and C++ require one per thread. A loader gap, not a Wasm limit: `host/test/grouped-side-modules.test.ts` (`side_module_thread_local_is_per_thread`) records it as an expected failure until the loader allocates a block per thread. |
 
 ### High — Missing features that affect common programs
 
@@ -1092,15 +1093,6 @@ These require features fundamentally unavailable in the Wasm architecture:
   native-style per-thread dynamic TLS-vector growth. Kandelo can replay the
   fixed TLS reservation of a Wasm side module across process `fork`, but that
   does not implement musl's general pthread DTV contract.
-- **A side module's `thread_local` is shared by every thread:** the loader
-  keeps one TLS block per loaded side module per process. Each pthread
-  Worker's instance of the module replays the parent's `__tls_base`, and no
-  thread runs `__wasm_init_tls` for a block of its own, so C++ `thread_local`
-  and C `_Thread_local` objects a side module defines are one object for the
-  whole process, in ordinary and grouped processes alike. POSIX and C++
-  require one per thread. `host/test/grouped-side-modules.test.ts`
-  (`side_module_thread_local_is_per_thread`) records it as an expected
-  failure until the loader allocates a block per thread.
 
 ### Linker Requirements for Signal Handlers
 
