@@ -7,13 +7,11 @@
  * user agent or timestamp finer than a UTC day is stored. See
  * apps/usage-stats/README.md for the privacy rules and the event catalog.
  *
- * One file serves both supported hosts:
- *
- * - WP Cloud (and any PHP host): MySQL through mysqli, configured by the
- *   site's DB_HOST, DB_USER, DB_PASSWORD and DB_NAME (environment, server
- *   variables or constants). Rate limiting keys on REMOTE_ADDR.
- * - Spacefast: the native PHP Function runtime's sf_db(). Rate limiting keys
- *   on the platform-verified sf_auth() identity, as the CORS proxy does.
+ * It serves WP Cloud and any other PHP host: MySQL through mysqli,
+ * configured by the site's DB_HOST, DB_USER, DB_PASSWORD and DB_NAME
+ * (environment, server variables or constants). Rate limiting keys on
+ * REMOTE_ADDR. Spacefast retired PHP Functions, so Spacefast deployments use
+ * the JavaScript port in spacefast.ts, which writes the same tables.
  *
  * The catalog is embedded at build time by apps/usage-stats/build.mjs, so
  * the deployed file never reads a sibling file and cannot drift from the
@@ -198,21 +196,12 @@ function kandelo_usage_ensure_tables(KandeloUsageDb $db): void {
 }
 
 /**
- * A fixed-size HMAC of the visitor's network or platform identity, keyed by
- * a random per-deployment secret. It exists only to bound request rates and
- * is deleted a day after its last use; counters never reference it.
+ * A fixed-size HMAC of the visitor's network address, keyed by a random
+ * per-deployment secret. It exists only to bound request rates and is
+ * deleted a day after its last use; counters never reference it.
  */
 function kandelo_usage_rate_key(KandeloUsageDb $db): string {
-    if (function_exists('sf_auth')) {
-        $auth = sf_auth();
-        $source = $auth['userId'] ?? null;
-        if (!is_string($source) || $source === '' || strlen($source) > 256) {
-            throw new RuntimeException('Verified identity unavailable');
-        }
-        $source = 'identity:' . $source;
-    } else {
-        $source = kandelo_usage_network_source((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
-    }
+    $source = kandelo_usage_network_source((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
     $db->execute('INSERT IGNORE INTO kandelo_usage_secret (id, secret) VALUES (1, ?)', [bin2hex(random_bytes(32))]);
     $secret = $db->query('SELECT secret FROM kandelo_usage_secret WHERE id = 1')[0]['secret'] ?? null;
     if (!is_string($secret) || preg_match('/^[a-f0-9]{64}$/D', $secret) !== 1) {
@@ -269,19 +258,7 @@ interface KandeloUsageDb {
 }
 
 function kandelo_usage_db(): KandeloUsageDb {
-    if (function_exists('sf_db')) return new KandeloUsageSpacefastDb(sf_db());
     return KandeloUsageMysqliDb::connect();
-}
-
-/** Spacefast's native PHP database handle already binds `?` parameters. */
-final class KandeloUsageSpacefastDb implements KandeloUsageDb {
-    private $db;
-    public function __construct($db) { $this->db = $db; }
-    public function execute(string $sql, array $values = []): void { $this->db->execute($sql, $values); }
-    public function query(string $sql, array $values = []): array {
-        $rows = $this->db->query($sql, $values);
-        return is_array($rows) ? $rows : [];
-    }
 }
 
 final class KandeloUsageMysqliDb implements KandeloUsageDb {

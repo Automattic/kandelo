@@ -3,7 +3,6 @@ import { cp, mkdir, mkdtemp, readdir, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { buildOptions, proxyEntry, buildSessionRoute } from "./build-options.mjs";
-import { buildCollector } from "../usage-stats/build.mjs";
 
 // Only consume the generated site. Never publish the repository or its tests.
 const options = buildOptions(process.argv.slice(2), { site: true });
@@ -48,9 +47,17 @@ await cp(source, output, {
   // The portable collector likewise becomes the /usage-stats Function.
   filter: path => path !== join(source, "signalling", "piplet.php") && path !== join(source, "usage-stats"),
 });
-// The same collector runs as a native PHP Function: sf_db() replaces mysqli
-// and the verified sf_auth() identity replaces the address for rate limits.
-if (usageStats) await buildCollector(join(output, "functions", "usage-stats.php"));
+// Spacefast retired PHP Functions, so the collector there is the JavaScript
+// port in apps/usage-stats/spacefast.ts, writing the same tables.
+if (usageStats) {
+  await build({
+    entryPoints: [join(app, "../usage-stats/spacefast.ts")],
+    outfile: join(output, "functions", "_usage-stats.mjs"),
+    bundle: true, format: "esm", platform: "browser", target: "es2022",
+  });
+  await writeFile(join(output, "functions", "usage-stats.mjs"),
+    'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
+}
 if (!options.withoutProxy) {
   await buildSessionRoute(output, options.approved);
   await mkdir(join(output, "functions", "cors-proxy"), { recursive: true });

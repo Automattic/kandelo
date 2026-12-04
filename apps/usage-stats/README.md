@@ -11,8 +11,9 @@ holds everything the feature consists of:
 | File | Role |
 |---|---|
 | `catalog.json` | The events, their properties and every allowed value. The browser and the collector both validate against it. |
-| `collect.php` | The collector. It turns each accepted event into daily counter increments in MySQL. |
-| `build.mjs` | Embeds the catalog into a deployable copy of the collector. |
+| `collect.php` | The collector for WP Cloud and other PHP hosts. It turns each accepted event into daily counter increments in MySQL. |
+| `spacefast.ts` | The same collector as a Spacefast JavaScript Function, writing the same tables. Spacefast no longer runs PHP. |
+| `build.mjs` | Embeds the catalog into a deployable copy of the PHP collector. |
 | `../browser-demos/lib/usage-stats.ts` | Browser queue, batching, opt-out and catalog checks. |
 | `../browser-demos/pages/kandelo/app/usage-events.ts` | Where the app reports each event. |
 
@@ -72,13 +73,16 @@ meet them does not belong in the catalog.
   anything it does not allow, so a modified client cannot write arbitrary
   values.
 - **Visitor choice.** Counting stays off for browsers that send Global
-  Privacy Control or Do Not Track, and the About dialog lets anyone turn it
+  Privacy Control or Do Not Track, and the Help dialog lets anyone turn it
   off for their browser.
 
-Rate limiting needs a short-lived key. The collector stores an HMAC of the
-visitor's address (IPv6 reduced to its /64), or of the verified Spacefast
-identity, keyed by a random per-deployment secret. The key is deleted one
-day after its last request and is never linked to counters. Hosting
+Rate limiting differs by host. The PHP collector stores a short-lived key:
+an HMAC of the visitor's address (IPv6 reduced to its /64), keyed by a
+random per-deployment secret, deleted one day after its last request and
+never linked to counters. A Spacefast Function sees no visitor address or
+identity, so the Spacefast collector keeps one bucket for the whole Space
+and stores nothing about visitors at all. A flood there can pause counting
+for everyone until the bucket refills; it cannot affect the app. Hosting
 platforms may keep their own access logs; those are outside this feature.
 
 ## Deployment
@@ -105,9 +109,11 @@ precedence). `DB_HOST` follows WordPress: `host`, `host:port` or
 node scripts/deploy-spacefast.mjs --space "$KANDELO_SPACE_URL" --usage-stats --publish
 ```
 
-The packager replaces the portable file with a native PHP Function at
-`/usage-stats`. The same code uses `sf_db()` instead of mysqli and the
-verified `sf_auth()` identity for rate limiting.
+Spacefast retired PHP Functions in November 2026, so the packager replaces
+the portable PHP file with `spacefast.ts`, bundled as a JavaScript Function
+at `/usage-stats`. It validates against the same catalog, counts exactly as
+`collect.php` does and writes the same tables through the Space's `env.DB`
+database. Its rate limit is the Space-wide bucket described above.
 
 The collector accepts only same-origin `POST` requests whose `Origin` or
 `Referer` names the serving host. It creates its tables on first use.
@@ -279,8 +285,10 @@ guessed from text or UI:
 # Catalog and README agreement.
 scripts/dev-shell.sh npm --prefix apps/usage-stats test
 
-# The collector against real MariaDB through mysqli and a Spacefast sf_db()
-# double, including every query in this README.
+# Both collectors against real MariaDB: the PHP collector through mysqli,
+# including every query in this README, and the Spacefast JavaScript
+# collector through a D1-shaped database, checked against the PHP one on the
+# same input.
 tools="$(nix build --impure --no-link --print-out-paths -f apps/signalling/spacefast/test/tools.nix)"
 scripts/dev-shell.sh env KANDELO_SIGNALLING_TEST_TOOLS="$tools" npm --prefix apps/usage-stats run test:database
 

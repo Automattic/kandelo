@@ -44,8 +44,9 @@ and runs the CLI's local publish checks. `--publish` prepares and updates the
 selected live Space. No flag installs tools, signs in or changes access.
 
 `--usage-stats` additionally enables anonymous usage counting through a
-`/usage-stats` PHP Function backed by the Space's database; it is off by
-default. See [`apps/usage-stats`](../../apps/usage-stats/README.md).
+`/usage-stats` JavaScript Function backed by the Space's database; it is
+off by default. Spacefast no longer runs PHP Functions, so new Spacefast
+endpoints must be JavaScript Functions. See [`apps/usage-stats`](../../apps/usage-stats/README.md).
 
 The script builds at `/` with `/cors-proxy?url=` and `/signalling`, packages
 only the generated static directory, and automatically approves the selected
