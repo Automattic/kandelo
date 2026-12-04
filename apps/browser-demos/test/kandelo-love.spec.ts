@@ -355,8 +355,12 @@ function love.run()
 end
 LUA
 # LÖVE runs grouped on its kgpu display machine (slice 7 ruling J6);
-# an ordinary exec has no GPU there (ruling H2).
-exec kandelo-page-terminal --display=kms "/usr/bin/love /tmp/snkrx-cursor-check"
+# an ordinary exec has no GPU there (ruling H2). It runs in a terminal of
+# its own, which stays open after it, so this script starts it in the
+# background and shows its output from a file.
+kandelo-page-terminal --display=kms "/usr/bin/love /tmp/snkrx-cursor-check > /tmp/snkrx-cursor-check.log 2>&1" &
+for i in $(seq 1 90); do grep -q 'hover check' /tmp/snkrx-cursor-check.log 2>/dev/null && break; sleep 1; done
+cat /tmp/snkrx-cursor-check.log
 `;
   await gotoMachine(page, "love", { hash: await scriptFragment(script, "snkrx-cursor-check") });
   await page.bringToFront();
