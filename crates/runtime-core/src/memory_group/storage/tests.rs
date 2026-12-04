@@ -50,6 +50,77 @@ pub(super) fn custody(
     (table, payload, storage.cow_shares.as_slice().to_vec())
 }
 
+pub(super) fn allocated(storage: &mut Storage, memory: &mut Memory) -> u32 {
+    storage.pool().unwrap().snapshot(memory).unwrap().allocated_pages
+}
+
+/// The entry naming `page` in this image's table.
+pub(super) fn entry(storage: &Storage, memory: &Memory, admission: GroupAdmission, page: u32) -> u32 {
+    let root = storage.descriptor(admission).unwrap().root;
+    memory.atomic_load(root + layout::ROOT_HEADER_BYTES + page * 4).unwrap()
+}
+
+pub(super) fn acknowledged_pause(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission) -> u32 {
+    let epoch = storage.begin_image_pause(memory, admission).unwrap();
+    let replica = storage.descriptor(admission).unwrap().replica;
+    memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+    epoch
+}
+
+/// Fork `parent` into a published child `pid` and resume the parent. The
+/// only channel is at 16, so pages 0-1 are observed copies and every later
+/// private page is aliased copy-on-write.
+pub(super) fn fork_published(
+    groups: &mut MemoryGroups,
+    storage: &mut Storage,
+    memory: &mut Memory,
+    parent: GroupAdmission,
+    pid: u32,
+) -> GroupAdmission {
+    let epoch = acknowledged_pause(storage, memory, parent);
+    let child = groups.prepare_image(parent.group(), pid, 1).unwrap();
+    storage
+        .prepare_private_fork(memory, parent, epoch, child, &[(parent.record(), 16)])
+        .unwrap();
+    groups.start(child).unwrap();
+    storage.publish(child).unwrap();
+    storage.resume_image(memory, parent, epoch).unwrap();
+    child
+}
+
+/// Stop a single-task image and retire it, as exit and the exec of a new
+/// generation both do.
+pub(super) fn retire(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission) -> Result<u32, Errno> {
+    storage.note_quiescent(memory, admission).unwrap();
+    storage.revoke_source(memory, admission).unwrap();
+    storage.release_stopped_image(memory, admission)
+}
+
+/// Publish one mapping change on a running image under a fresh pause.
+pub(super) fn change_mapping(
+    storage: &mut Storage,
+    memory: &mut Memory,
+    admission: GroupAdmission,
+    token: u64,
+    effect: crate::group_memory_change::Effect,
+) {
+    let epoch = acknowledged_pause(storage, memory, admission);
+    let change = crate::group_memory_change::Description {
+        token,
+        receipt: admission.record(),
+        effect,
+        population_address: 0,
+        population_length: 0,
+        shared_object: 0,
+        shared_length: 0,
+        shared_offset: 0,
+    };
+    storage.stage_mapping(memory, admission, epoch, change, None).unwrap();
+    storage.publish_mapping(memory, admission, token).unwrap();
+    storage.finish_mapping(memory, admission, token).unwrap();
+    storage.resume_image(memory, admission, epoch).unwrap();
+}
+
 #[test]
 fn terminal_fence_does_not_authorize_worker_reference_disposal() {
     let (_groups, mut storage, mut memory, admission) = running();
