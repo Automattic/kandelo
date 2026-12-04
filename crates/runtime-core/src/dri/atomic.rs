@@ -601,8 +601,9 @@ impl Commit {
                         // here and the slot reads -1 if the commit fails.
                         if value != 0 {
                             let minus_one = (-1i32).to_le_bytes();
-                            if ctx.host.proc_write_bytes(ctx.pid, value, &minus_one) < 0 {
-                                return Err(Errno::EFAULT);
+                            let written = ctx.host.proc_write_bytes(ctx.pid, value, &minus_one);
+                            if written < 0 {
+                                return Err(crate::copy_out::copy_out_error(written));
                             }
                         }
                         self.out_fence_ptr = value;
@@ -1290,10 +1291,11 @@ pub fn atomic_ioctl(
             .create(crate::syscalls::DRM_DRIVER_NAME_STR);
         let fd = crate::dri::sync_file::install_fd(proc,
             crate::dri::sync_file::SyncFile::new(fence.clone()), true)?;
-        if ctx.host.proc_write_bytes(ctx.pid, commit.out_fence_ptr, &fd.to_le_bytes()) < 0 {
+        let written = ctx.host.proc_write_bytes(ctx.pid, commit.out_fence_ptr, &fd.to_le_bytes());
+        if written < 0 {
             crate::syscalls::sys_close(proc, ctx.host, fd).expect("fresh out-fence descriptor");
             let _ = ctx.host.proc_write_bytes(ctx.pid, commit.out_fence_ptr, &(-1i32).to_le_bytes());
-            return Err(Errno::EFAULT);
+            return Err(crate::copy_out::copy_out_error(written));
         }
         commit.out_fence = Some(fence);
     }
