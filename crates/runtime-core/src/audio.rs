@@ -364,13 +364,13 @@ fn run_mixer(mixer: &mut Mixer, floor: u64) {
 /// audio clock is stopped.
 fn release_finished_orphans(mixer: &mut Mixer) {
     let fatal = fatal();
-    let finished: alloc::vec::Vec<usize> = mixer
-        .voices()
-        .filter(|(_, v)| v.owner.is_none() && (fatal || v.state == VoiceState::Stopped || v.fully_mixed()))
-        .map(|(i, _)| i)
-        .collect();
-    for idx in finished {
-        mixer.retire_orphan(idx);
+    for idx in 0..mixer::MAX_VOICES {
+        let finished = mixer.voice(idx).is_some_and(|v| {
+            v.owner.is_none() && (fatal || v.state == VoiceState::Stopped || v.fully_mixed())
+        });
+        if finished {
+            mixer.retire_orphan(idx);
+        }
     }
 }
 
