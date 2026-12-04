@@ -10,7 +10,7 @@ function fixture() {
   words[root / 4] = 3;
   words[pte] = 4 * PAGE | 3;
   words[pte + 1] = 6 * PAGE | 3;
-  words[pte + 2] = 4 * PAGE | 7;
+  words[pte + 2] = 4 * PAGE | 3;
   let live = true;
   const access = new GroupProcessAddressSpace({ memory, root, maximumPages: 32,
     assertLive: () => { if (!live) throw new ProcessAddressFault('retired'); } });
@@ -263,4 +263,84 @@ it('validates a later corrupt waiter before publishing to an earlier matching wa
   expect(access.readBytes(30, 4)).toEqual(new Uint8Array(4).fill(0xa5));
   expect(access.atomicLoadI32(20)).toBe(0); expect(words[first / 4]).toBe(G.MEMORY_GROUP_WAIT_WAITING);
   expect(words[q]).toBe(0);
+});
+
+describe('grouped copy-on-write breaks', () => {
+  /** Page 0 maps private frame 4; page 1 is a copy-on-write alias of frame
+   * 6. The breaker plays the kernel: copy into frame 9 and drop the bit. */
+  function aliased(options: { breaker?: boolean; refuse?: number } = {}) {
+    const memory = new WebAssembly.Memory({ initial: 16, maximum: 32, shared: true });
+    const root = PAGE, words = new Uint32Array(memory.buffer), bytes = new Uint8Array(memory.buffer);
+    const pte = root / 4 + G.MEMORY_GROUP_ROOT_HEADER_BYTES / 4;
+    words[root / 4] = 2;
+    words[pte] = 4 * PAGE | 3;
+    words[pte + 1] = 6 * PAGE | 4 | 3;
+    bytes.set([1, 2, 3, 4], 6 * PAGE + 8);
+    const breaks: number[] = [];
+    const breakCopyOnWrite = (address: number): number => {
+      breaks.push(address);
+      if (options.refuse !== undefined) return options.refuse;
+      const page = address / PAGE;
+      expect(words[pte + page]! & 4).toBe(4);
+      bytes.copyWithin(9 * PAGE, (words[pte + page]! & 0xffff0000) >>> 0, ((words[pte + page]! & 0xffff0000) >>> 0) + PAGE);
+      words[pte + page] = 9 * PAGE | (words[pte + page]! & 3);
+      return 9 * PAGE;
+    };
+    const access = new GroupProcessAddressSpace({ memory, root, maximumPages: 32, assertLive: () => {},
+      ...(options.breaker === false ? {} : { breakCopyOnWrite }) });
+    return { access, words, bytes, pte, breaks };
+  }
+  it('reads an alias in place and breaks once before the first write', () => {
+    const { access, bytes, words, pte, breaks } = aliased();
+    expect([...access.readBytes(PAGE + 8, 4)]).toEqual([1, 2, 3, 4]);
+    expect(access.atomicLoadI32(PAGE + 8)).toBe(0x04030201);
+    access.checkWritableRange(PAGE, 16);
+    expect(breaks).toEqual([]);
+    access.writeBytes(PAGE + 9, new Uint8Array([7]));
+    expect(breaks).toEqual([PAGE]);
+    expect(words[pte + 1]).toBe(9 * PAGE | 3);
+    expect([...bytes.subarray(9 * PAGE + 8, 9 * PAGE + 12)]).toEqual([1, 7, 3, 4]);
+    expect([...bytes.subarray(6 * PAGE + 8, 6 * PAGE + 12)]).toEqual([1, 2, 3, 4]);
+    access.fillBytes(PAGE + 8, 1, 5);
+    expect(breaks).toEqual([PAGE]);
+    expect(access.readBytes(PAGE + 8, 2)).toEqual(new Uint8Array([5, 7]));
+  });
+  it('breaks a split write, fill, atomic store and notify on the aliased page', () => {
+    for (const operation of [
+      (access: GroupProcessAddressSpace) => access.writeBytes(PAGE - 2, new Uint8Array([9, 9, 9, 9])),
+      (access: GroupProcessAddressSpace) => access.fillBytes(PAGE - 1, 2, 9),
+      (access: GroupProcessAddressSpace) => access.atomicStoreI32(PAGE + 8, 9),
+      (access: GroupProcessAddressSpace) => access.atomicCompareExchangeI32(PAGE + 8, 0x04030201, 9),
+      (access: GroupProcessAddressSpace) => access.notifyI32(PAGE + 8, 1),
+    ]) {
+      const { access, bytes, breaks } = aliased();
+      operation(access);
+      expect(breaks).toEqual([PAGE]);
+      expect([...bytes.subarray(6 * PAGE + 8, 6 * PAGE + 12)]).toEqual([1, 2, 3, 4]);
+    }
+  });
+  it('faults without a transport or on refusal, and writes nothing', () => {
+    const unbound = aliased({ breaker: false });
+    expect(() => unbound.access.writeBytes(PAGE + 8, new Uint8Array([9]))).toThrow('protection');
+    expect(unbound.bytes[6 * PAGE + 8]).toBe(1);
+    const refused = aliased({ refuse: G.MEMORY_GROUP_HOST_ACCESS_NO_MEMORY });
+    expect(() => refused.access.writeBytes(PAGE - 1, new Uint8Array([9, 9]))).toThrow(
+      expect.objectContaining({ reason: 'nomem' }));
+    expect(refused.breaks).toEqual([PAGE]);
+    expect([refused.bytes[5 * PAGE - 1], refused.bytes[6 * PAGE]]).toEqual([0, 0]);
+    expect(refused.words[refused.pte + 1]).toBe(6 * PAGE | 4 | 3);
+  });
+  it('rethrows a failed transport and binds a process Worker transport once', () => {
+    const failing = aliased({ breaker: false });
+    failing.access.bindCopyOnWriteBreak(() => { throw new Error('channel is busy'); });
+    expect(() => failing.access.writeBytes(PAGE + 8, new Uint8Array([9]))).toThrow('channel is busy');
+    expect(() => failing.access.bindCopyOnWriteBreak(() => 0)).toThrow(ProcessAddressFault);
+    // A break that writes its own source again must not break recursively.
+    const nested = aliased({ breaker: false });
+    nested.access.bindCopyOnWriteBreak(address => {
+      nested.access.writeBytes(address + 16, new Uint8Array([1]));
+      return 0;
+    });
+    expect(() => nested.access.writeBytes(PAGE + 8, new Uint8Array([9]))).toThrow('metadata');
+  });
 });

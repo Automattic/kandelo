@@ -1,11 +1,20 @@
 //! SDK foreign-memory execution contract. No allocation or lifecycle authority.
-pub const MODULE: &str = "kandelo.host-memory.v2";
-pub const VERSION: u32 = 2;
+pub const MODULE: &str = "kandelo.host-memory.v3";
+pub const VERSION: u32 = 3;
 pub const BOUNDS: i32 = -1;
 pub const PROTECTION: i32 = -2;
 pub const METADATA: i32 = -3;
 pub const BUSY: i32 = -4;
 pub const PUBLICATION_FAILED: i32 = -5;
+/// The kernel had no free frame for a copy-on-write break.
+pub const NO_MEMORY: i32 = -6;
+/// Rights bit beside read (1) and write (2): the access needs a frame only
+/// this image names, so a copy-on-write page breaks first. Atomic wait and
+/// notify use it with read rights. Write rights imply it.
+pub const PRIVATE: u32 = 4;
+// Internal `entry` result: the page is a copy-on-write alias and this access
+// must break it. Never returned to a caller.
+const ALIASED: i32 = i32::MIN;
 
 use crate::program_extensions::memory_group_v3 as L;
 
@@ -18,6 +27,12 @@ pub trait Memory {
     fn compare_exchange(&mut self, address: u32, expected: u32, value: u32) -> u32;
     fn wait_value(&mut self, address: u32, expected: u32);
     fn wake(&mut self, address: u32, count: u32);
+    /// Ask the kernel to break copy-on-write at the page holding virtual
+    /// `address`, under the target image's own admission. The kernel picks
+    /// the frame and rewrites the image's entries before this returns. The
+    /// result is the physical address for `address`, or a negative result
+    /// code (`PROTECTION`, `NO_MEMORY`, `BUSY` or `METADATA`).
+    fn break_copy_on_write(&mut self, address: u32) -> i64;
 }
 
 /// Wait on the exact task's kernel-owned fork gate. No allocation, commit or
@@ -80,15 +95,17 @@ fn entry(memory: &impl Memory, root: u32, address: u64, rights: u32) -> Result<u
     if pte & 0xfff8 != 0 {
         return Err(METADATA);
     }
-    if pte & rights != rights || frame == 0 {
-        return Err(PROTECTION);
-    }
-    // A store into an aliased frame must first break the alias (not yet wired).
-    if pte & 4 != 0 && rights & 2 != 0 {
+    let required = rights & 3;
+    if pte & required != required || frame == 0 {
         return Err(PROTECTION);
     }
     if u64::from(frame) + u64::from(L::PAGE_BYTES) > memory.bytes() {
         return Err(METADATA);
+    }
+    // A store, wait or notify on an aliased frame must first break the
+    // alias, so it lands in (or sleeps on) a frame only this image names.
+    if pte & 4 != 0 && rights & (2 | PRIVATE) != 0 {
+        return Err(ALIASED);
     }
     Ok(frame + (address % u64::from(L::PAGE_BYTES)) as u32)
 }
@@ -108,11 +125,12 @@ pub fn check(
     if address > limit as u64 || bytes > limit as u64 - address {
         return BOUNDS;
     }
-    if rights == 0 || rights > 3 {
+    if !valid_rights(rights) {
         return METADATA;
     }
     while bytes != 0 {
-        if let Err(error) = entry(memory, root, address, rights) {
+        // An aliased page grants the rights; the access itself breaks it.
+        if let Err(error @ (BOUNDS | PROTECTION | METADATA)) = entry(memory, root, address, rights) {
             return error;
         }
         let count = bytes.min(u64::from(L::PAGE_BYTES) - address % u64::from(L::PAGE_BYTES));
@@ -122,8 +140,77 @@ pub fn check(
     0
 }
 
+fn valid_rights(rights: u32) -> bool {
+    rights & 3 != 0 && rights <= (3 | PRIVATE)
+}
+
+/// Give every page of the range a frame only this image names, before a
+/// write, atomic read-modify-write, wait or notify. Each copy-on-write page
+/// the rights must break is broken through `Memory::break_copy_on_write`,
+/// and then the whole range is translated again: a break may wait, and a
+/// fork meanwhile may alias a page this pass already passed. Returns 0 once
+/// a full pass needs no break. Then `span` translates the range, as long as
+/// the caller does not wait first. Reads never need this.
+pub fn private(
+    memory: &mut impl Memory,
+    root: u32,
+    maximum: u32,
+    address: u64,
+    bytes: u64,
+    rights: u32,
+) -> i32 {
+    'pass: loop {
+        let limit = length(memory, root, maximum);
+        if limit < 0 {
+            return limit as i32;
+        }
+        if address > limit as u64 || bytes > limit as u64 - address {
+            return BOUNDS;
+        }
+        if !valid_rights(rights) {
+            return METADATA;
+        }
+        let (mut at, mut remaining) = (address, bytes);
+        while remaining != 0 {
+            match entry(memory, root, at, rights) {
+                Ok(_) => {}
+                Err(ALIASED) => {
+                    let page = at - at % u64::from(L::PAGE_BYTES);
+                    let physical = memory.break_copy_on_write(page as u32);
+                    if physical < 0 {
+                        return match physical as i32 {
+                            code @ (PROTECTION | NO_MEMORY | BUSY) if i64::from(code) == physical => code,
+                            _ => METADATA,
+                        };
+                    }
+                    // The kernel rewrote this image's entries before it
+                    // answered. The entry now names the answered frame,
+                    // without the bit unless a fork aliased it again.
+                    let pte = memory.load(
+                        root + L::ROOT_HEADER_BYTES + (page / u64::from(L::PAGE_BYTES)) as u32 * 4,
+                    );
+                    if physical > i64::from(u32::MAX)
+                        || physical % i64::from(L::PAGE_BYTES) != 0
+                        || i64::from(pte & 0xffff0000) != physical
+                    {
+                        return METADATA;
+                    }
+                    continue 'pass;
+                }
+                Err(error) => return error,
+            }
+            let count = remaining.min(u64::from(L::PAGE_BYTES) - at % u64::from(L::PAGE_BYTES));
+            at += count;
+            remaining -= count;
+        }
+        return 0;
+    }
+}
+
 /// The caller preflights the full transfer. Recheck each selected span; zero
 /// asks it to revalidate instead of using a stale or incomplete translation.
+/// An aliased page that the rights would break also answers zero: write,
+/// wait and notify call `private` first.
 pub fn span(
     memory: &impl Memory,
     root: u32,
@@ -137,8 +224,7 @@ pub fn span(
         || address > limit as u64
         || bytes > limit as u64 - address
         || bytes == 0
-        || rights == 0
-        || rights > 3
+        || !valid_rights(rights)
     {
         return 0;
     }
@@ -270,6 +356,13 @@ mod tests {
         words: Vec<u32>,
         wakes: Vec<(u32, u32)>,
         wait_actions: Vec<(u32, u32, Vec<(u32, u32)>)>,
+        /// Plays the kernel's break: (root, next free frame), or a refusal.
+        kernel: Option<(u32, u32)>,
+        refusal: Option<i64>,
+        /// Every page a break was asked for, and an entry to store after
+        /// each answer (a fork aliasing the new frame again meanwhile).
+        breaks: Vec<u32>,
+        realias: Vec<Option<(u32, u32)>>,
     }
     impl Bytes {
         fn new(pages: u32) -> Self {
@@ -277,6 +370,10 @@ mod tests {
                 words: vec![0; pages as usize * L::PAGE_BYTES as usize / 4],
                 wakes: Vec::new(),
                 wait_actions: Vec::new(),
+                kernel: None,
+                refusal: None,
+                breaks: Vec::new(),
+                realias: Vec::new(),
             }
         }
         fn node(&mut self, at: u32, next: u32, address: u32) {
@@ -316,6 +413,29 @@ mod tests {
         }
         fn wake(&mut self, at: u32, count: u32) {
             self.wakes.push((at, count));
+        }
+        fn break_copy_on_write(&mut self, address: u32) -> i64 {
+            self.breaks.push(address);
+            if let Some(refusal) = self.refusal {
+                return refusal;
+            }
+            let (root, frame) = self.kernel.expect("unit fixture must not break without a kernel");
+            let slot = root + L::ROOT_HEADER_BYTES + address / L::PAGE_BYTES * 4;
+            let pte = self.load(slot);
+            assert_eq!(pte & 4, 4, "the access asked to break a private page");
+            let (old, new) = (pte & 0xffff0000, frame * L::PAGE_BYTES);
+            for word in 0..L::PAGE_BYTES / 4 {
+                let value = self.load(old + word * 4);
+                self.store(new + word * 4, value);
+            }
+            self.store(slot, new | pte & 3);
+            self.kernel = Some((root, frame + 1));
+            if !self.realias.is_empty() {
+                if let Some((at, entry)) = self.realias.remove(0) {
+                    self.store(at, entry);
+                }
+            }
+            i64::from(new)
         }
     }
 
@@ -416,22 +536,104 @@ mod tests {
     }
 
     #[test]
-    fn copy_on_write_entries_read_but_refuse_stores_and_reserved_bits_fault() {
+    fn copy_on_write_entries_grant_rights_but_translate_writes_only_after_a_break() {
         let mut memory = Bytes::new(8);
         let root = L::PAGE_BYTES;
         memory.store(root, 1);
         let slot = root + L::ROOT_HEADER_BYTES;
         let frame = 6 * L::PAGE_BYTES;
         memory.store(slot, frame | 4 | 3);
-        assert_eq!(check(&memory, root, 1, 0, 8, 1), 0);
-        assert_eq!(check(&memory, root, 1, 0, 8, 2), PROTECTION);
-        assert_eq!(check(&memory, root, 1, 0, 8, 3), PROTECTION);
+        // The page grants every right; a write preflight is not a write.
+        for rights in [1, 2, 3, 1 | PRIVATE] {
+            assert_eq!(check(&memory, root, 1, 0, 8, rights), 0);
+        }
         assert_eq!(
             span(&memory, root, 1, 0, 8, 1),
             (8u64 << 32) | u64::from(frame)
         );
+        // A write, wait or notify must not translate to the shared frame.
+        for rights in [2, 3, 1 | PRIVATE] {
+            assert_eq!(span(&memory, root, 1, 0, 8, rights), 0);
+        }
+        assert_eq!(check(&memory, root, 1, 0, 8, PRIVATE), METADATA);
+        assert_eq!(check(&memory, root, 1, 0, 8, 8 | 1), METADATA);
         memory.store(slot, frame | 8 | 3);
         assert_eq!(check(&memory, root, 1, 0, 8, 1), METADATA);
+    }
+
+    fn aliased(pages: u32) -> (Bytes, u32) {
+        let mut memory = Bytes::new(16);
+        let root = L::PAGE_BYTES;
+        memory.store(root, pages);
+        for page in 0..pages {
+            memory.store(root + L::ROOT_HEADER_BYTES + page * 4, (4 + page) * L::PAGE_BYTES | 4 | 3);
+        }
+        memory.kernel = Some((root, 10));
+        (memory, root)
+    }
+
+    #[test]
+    fn a_write_breaks_then_translates_to_the_returned_frame_and_reads_never_break() {
+        let (mut memory, root) = aliased(1);
+        let old = 4 * L::PAGE_BYTES;
+        memory.store(old + 8, 0x1234);
+        // Reads translate to the shared frame and ask nothing.
+        assert_eq!(private(&mut memory, root, 1, 8, 4, 1), 0);
+        assert_eq!(span(&memory, root, 1, 8, 4, 1), (4u64 << 32) | u64::from(old + 8));
+        assert!(memory.breaks.is_empty());
+        // A write breaks once, then translates into the kernel's new frame.
+        assert_eq!(private(&mut memory, root, 1, 8, 4, 2), 0);
+        assert_eq!(memory.breaks, [0]);
+        let new = 10 * L::PAGE_BYTES;
+        assert_eq!(memory.load(root + L::ROOT_HEADER_BYTES), new | 3);
+        assert_eq!(span(&memory, root, 1, 8, 4, 2), (4u64 << 32) | u64::from(new + 8));
+        assert_eq!(memory.load(new + 8), 0x1234);
+        // The page is private now: a second write asks nothing.
+        assert_eq!(private(&mut memory, root, 1, 8, 4, 3), 0);
+        assert_eq!(memory.breaks, [0]);
+    }
+
+    #[test]
+    fn wait_and_notify_break_read_only_aliases_but_stores_still_need_write_rights() {
+        let (mut memory, root) = aliased(1);
+        let slot = root + L::ROOT_HEADER_BYTES;
+        memory.store(slot, 4 * L::PAGE_BYTES | 4 | 1);
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), PROTECTION);
+        assert!(memory.breaks.is_empty());
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 1 | PRIVATE), 0);
+        assert_eq!(memory.breaks, [0]);
+        assert_eq!(memory.load(slot), 10 * L::PAGE_BYTES | 1);
+    }
+
+    #[test]
+    fn a_split_write_breaks_each_page_and_retranslates_after_a_fork_realiases() {
+        let (mut memory, root) = aliased(2);
+        let first = root + L::ROOT_HEADER_BYTES;
+        // While the second page's break waits, a fork aliases the first
+        // page's new frame again; the pass must start over and break it.
+        memory.realias = vec![None, Some((first, 10 * L::PAGE_BYTES | 4 | 3))];
+        let address = u64::from(L::PAGE_BYTES) - 2;
+        assert_eq!(private(&mut memory, root, 2, address, 4, 2), 0);
+        assert_eq!(memory.breaks, [0, L::PAGE_BYTES, 0]);
+        assert_eq!(memory.load(first), 12 * L::PAGE_BYTES | 3);
+        assert_eq!(memory.load(first + 4), 11 * L::PAGE_BYTES | 3);
+        assert_ne!(span(&memory, root, 2, address, 4, 2), 0);
+    }
+
+    #[test]
+    fn a_refused_break_reports_its_code_and_writes_nothing() {
+        for (refusal, code) in [(i64::from(NO_MEMORY), NO_MEMORY), (i64::from(PROTECTION), PROTECTION),
+            (i64::from(BUSY), BUSY), (-99, METADATA), (i64::from(u32::MAX) * -4, METADATA)] {
+            let (mut memory, root) = aliased(1);
+            memory.refusal = Some(refusal);
+            assert_eq!(private(&mut memory, root, 1, 0, 4, 2), code);
+            assert_eq!(memory.load(root + L::ROOT_HEADER_BYTES), 4 * L::PAGE_BYTES | 4 | 3);
+        }
+        // An answer that disagrees with the table is corruption, not a loop.
+        let (mut memory, root) = aliased(1);
+        memory.realias.push(Some((root + L::ROOT_HEADER_BYTES, 4 * L::PAGE_BYTES | 4 | 3)));
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), METADATA);
+        assert_eq!(memory.breaks, [0]);
     }
 
     #[test]

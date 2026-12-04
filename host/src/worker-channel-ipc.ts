@@ -1,5 +1,6 @@
 import { CH_STATUS, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_IDLE, CH_SYSCALL, CH_ARGS, CH_ARG_SIZE, CH_RETURN, CH_ERRNO, CH_REQUEST_FLAGS, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1, EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1, ERRNO } from './generated/abi';
 import { GroupProcessAddressSpace } from './process-address-space';
+import { MEMORY_GROUP_HOST_ACCESS_NO_MEMORY, MEMORY_GROUP_HOST_ACCESS_PROTECTION } from './generated/program-extensions';
 import { processDataView, type ProcessDataView, type ProcessMemorySource } from './process-memory-views';
 import { waitForChannelCompletion, waitForGroupedChannelCompletion } from './channel-completion-wait';
 
@@ -73,9 +74,31 @@ export class WorkerChannelIPC {
    *   never aliases, are stored there.
    * A host caller with this channel PENDING or COMPLETE is refused below. */
   breakCopyOnWrite(address: number): number {
+    const { result, errno } = this.requestCopyOnWriteBreak(address);
+    if (result === -1n && (errno === ERRNO.ENOMEM || errno === ERRNO.EFAULT)) return -1;
+    return this.brokenAddress(result, errno);
+  }
+
+  /** The same request for host code in this Worker that writes, waits or
+   * notifies through its grouped address space. It answers the physical
+   * address, or a negative host-memory access code for a refusal, so the
+   * write faults with the kernel's reason (`ENOMEM` or `EFAULT`). */
+  breakCopyOnWriteForHost(address: number): number {
+    const { result, errno } = this.requestCopyOnWriteBreak(address);
+    if (result === -1n && errno === ERRNO.ENOMEM) return MEMORY_GROUP_HOST_ACCESS_NO_MEMORY;
+    if (result === -1n && errno === ERRNO.EFAULT) return MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    return this.brokenAddress(result, errno);
+  }
+
+  private brokenAddress(result: bigint, errno: number): number {
+    if (errno) throw Error(`Kernel refused copy-on-write break transport: errno ${errno}`);
+    if (result < 0n || result > 0xffffffffn) throw Error('Invalid kernel copy-on-write result');
+    return Number(result);
+  }
+
+  private requestCopyOnWriteBreak(address: number): { result: bigint; errno: number } {
     if (!(this.source instanceof GroupProcessAddressSpace)) throw Error('Copy-on-write breaks require their admitted channel');
-    // The helper asks only from guest code, never while this channel already
-    // carries a request: a nested request would overwrite that one's words.
+    // A nested request would overwrite one this channel already carries.
     if (this.source.atomicLoadI32(this.offset + CH_STATUS) !== CHANNEL_STATUS_IDLE) {
       throw Error('Copy-on-write break requested while its channel is busy');
     }
@@ -89,10 +112,7 @@ export class WorkerChannelIPC {
     const result = view.getBigInt64(this.offset + CH_RETURN, true), errno = view.getUint32(this.offset + CH_ERRNO, true);
     view.setUint32(this.offset + CH_REQUEST_FLAGS, 0, true);
     this.resetStatus();
-    if (result === -1n && (errno === ERRNO.ENOMEM || errno === ERRNO.EFAULT)) return -1;
-    if (errno) throw Error(`Kernel refused copy-on-write break transport: errno ${errno}`);
-    if (result < 0n || result > 0xffffffffn) throw Error('Invalid kernel copy-on-write result');
-    return Number(result) | 0;
+    return { result, errno };
   }
 
   resetStatus(): void {
