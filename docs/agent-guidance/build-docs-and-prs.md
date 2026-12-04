@@ -193,13 +193,15 @@ harder to review.
 the PR delivers. A reader scanning the history should understand what became
 possible, correct, or more reliable.
 
-**Description.** Open with what a user, program, or maintainer should be able
-to do or rely on. Describe the gap or new need in concrete terms, then explain
-how the change addresses it. If the PR advances a larger goal, state the part
-it delivers. Include implementation details that help a reviewer judge whether
-the approach delivers the outcome. Name files when they help the reviewer
-find the relevant code. One paragraph is often enough. Add headings when they
-help a reviewer navigate tradeoffs, ABI changes, or known gaps.
+**Description.** Start with a short `##` heading that names the behavior,
+capability, or guarantee at stake. Under it, explain what a user, program, or
+maintainer should be able to do or rely on, what gets in the way or is missing,
+and how the change addresses it. If the PR advances a larger goal, state the
+part it delivers. Include implementation details that help a reviewer judge
+whether the approach delivers the outcome. Name files when they help the
+reviewer find the relevant code. One paragraph is often enough. Add headings
+that help the reviewer find specific decisions, compatibility impacts, or
+known gaps.
 
 **Validation.** Use `## Validation` for the checks you ran, their results, and
 the relevant checks you did not run. Keep the outcome in the opening and put
@@ -214,7 +216,9 @@ follows.
 
 > **Images: Rebuild when image sources change**
 >
-> Developers should be able to rebuild a Kandelo image and get an artifact that reflects their source edits. Fifteen image packages could reuse stale images after edits to helpers their builders imported. This PR declares those helpers as build inputs so editing them invalidates the affected cached images.
+> ## A rebuild should reflect source edits
+>
+> Developers who edited an image build helper could run a rebuild and still get a stale image. Fifteen image packages left some imported helpers out of their declared build inputs, so changes to those helpers left the cache key unchanged. Declaring the helpers as inputs makes the affected images rebuild when those files change.
 >
 > ## Validation
 >

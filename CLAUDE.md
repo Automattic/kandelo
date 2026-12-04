@@ -328,7 +328,8 @@ version in a trailing comment. Same-repo `./.github/...` references are the
 only exception. Never restore mutable tag or branch refs.
 
 Use short `Area: Purpose` commit and PR titles that name the outcome.
-Open PR descriptions with what people or programs should be able to rely on
+Give the opening of a PR description a heading that names the behavior or
+guarantee at stake. Explain what people or programs should be able to rely on
 and how the change delivers it. Under `## Validation`, state what ran and
 what did not. Keep prose plain and descriptions short. Do not hard-wrap PR
 prose. Wrap commit bodies at 72 columns except tables, code, generated text
