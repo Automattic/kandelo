@@ -5131,7 +5131,7 @@ walk from.
 
 `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/nsswitch.conf`,
 `/etc/resolv.conf`, and static OpenSSL policy/trust files under `/etc/ssl` are
-real files inside `host/wasm/rootfs.vfs.zst`, served through `/`. Any program
+real files inside `host/wasm/rootfs.kandelo-disk`, served through `/`. Any program
 that calls `getpwnam`, `gethostbyname`, `getservbyname`, or OpenSSL's default
 configuration/trust lookup reads the same image bytes that `cat` would. The
 kernel synthesizes `/etc/mtab` because it reports live mount state; it does
@@ -5186,10 +5186,10 @@ images may omit the field.
 `NodeKernelHost` accepts
 `rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
 `"default"` (the path used by the vitest suite), the host first resolves
-`programs/rootfs.vfs.zst` through the binary resolver's selected architecture
+`programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
-to the standalone `rootfs.vfs.zst` alias, which can resolve to
-`host/wasm/rootfs.vfs.zst`. A present artifact rejected by policy, or an I/O
+to the standalone `rootfs.kandelo-disk` alias, which can resolve to
+`host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
 failure, is not permission to boot a stale alias. Whatever the caller supplies,
 the host zstd-decodes
 it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
@@ -5241,7 +5241,7 @@ their separate result categories.
 ### Browser host
 
 `BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
-(per-demo `.vfs.zst`, typically built on top of the canonical rootfs as a base
+(per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
@@ -5290,7 +5290,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.vfs.zst`
+a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -5329,6 +5329,19 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
+`NodeKernelHost.exportBootableImage(path)` and
+`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
+published root filesystem. The existing serialized kernel entry keeps guest
+syscalls pending while the exporter writes its plan and file contents to local
+staging storage. Writable shared mappings contribute the changes already
+published to the filesystem. Read-back verification yields to the worker
+event loop after staging so guest syscalls can resume. The same portable writer
+reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+deferred file and archive URLs through the source machine's transport mapping
+without fetching their bodies, and writes those absolute addresses with their
+original integrity metadata. An export fails if a remaining lazy reference
+has no portable HTTP or HTTPS address.
+
 The file-export methods use a separately named synchronous borrowed-chunk
 path on both hosts. One ordinary host destination is allocated after entry
 admission and reused for the stream. Only `kernel-scratch.ts` can create its
@@ -5366,17 +5379,17 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.vfs.zst` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.vfs.zst` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.vfs.zst` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.vfs.zst` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.vfs.zst` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.vfs.zst` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.vfs.zst` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
-| WordPress | `wordpress.vfs.zst` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
-| LAMP | `lamp.vfs.zst` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.vfs.zst` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.vfs.zst` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
+| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
+| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
+| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
+| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
+| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
+| LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
+| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives and publication checks,
@@ -5386,9 +5399,9 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.vfs.zst` file is one zstd frame around a VFSI
-container (`crates/runtime-core/src/vfsi_container.rs`). Raw `.vfs` files
-carry the same container without compression. Decompressed:
+**Binary format.** A `.kandelo-disk` file carries a VFSI container
+(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
+Readers detect compression from the file header. The decoded layout is:
 
 ```
 Offset   Size   Field
@@ -9442,7 +9455,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.vfs.zst`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -9456,7 +9469,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.vfs.zst`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical

@@ -90,7 +90,7 @@ describe("image-owned grouped runtime URLs", () => {
     const entry = {
       id: "browser-main-shell",
       load: "lazy" as const,
-      path: `/a/products/browser-main-shell/sha256-${sha}/browser-main-shell-1.vfs.zst`,
+      path: `/a/products/browser-main-shell/sha256-${sha}/browser-main-shell-1.kandelo-disk`,
       bytes: 1,
       sha256: sha,
     };

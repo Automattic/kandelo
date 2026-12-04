@@ -509,6 +509,7 @@ where
     ROOTFS.with(|state| {
         let inode = state.get(node.index).ok_or(Errno::EIO)?;
         match *content {
+            ImageContent::Positioned(_) => return Err(Errno::EINVAL),
             ImageContent::Persistent { base_size, .. } => {
                 let mount = persistent.as_mut().ok_or(Errno::EIO)?;
                 visit_composed_inode_allocations(

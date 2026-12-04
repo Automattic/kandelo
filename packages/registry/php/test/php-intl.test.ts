@@ -29,8 +29,8 @@ const phpBinaryPath =
 const intlSoPath = icuRuntime?.closureHostPaths.get("php/intl.so");
 // The default rootfs ships compressed; `loadImage` below decodes either form.
 const rootfsPath =
-  tryResolveBinary("rootfs.vfs.zst") ??
-  tryResolveBinary("programs/rootfs.vfs.zst");
+  tryResolveBinary("rootfs.kandelo-disk") ??
+  tryResolveBinary("programs/rootfs.kandelo-disk");
 const INTL_GUEST_PATH = "/usr/lib/php/extensions/intl.so";
 const PHP_INTL_VFS_MAX_BYTES = 256 * 1024 * 1024;
 

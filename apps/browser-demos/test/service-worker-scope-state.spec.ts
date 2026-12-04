@@ -1120,7 +1120,7 @@ test("the lazy VFS cache excludes bridge, static, query, navigation, sibling, an
   // Excluded: a canonical Pages VFS object.
   await fetchText(
     page,
-    "/a/products/demo/sha256-" + "a".repeat(64) + "/demo-1.vfs.zst",
+    "/a/products/demo/sha256-" + "a".repeat(64) + "/demo-1.kandelo-disk",
   );
   // Excluded: a navigation request under vfs-groups.
   await page.goto(`${FIXTURE_ORIGIN}/a/vfs-groups/release-1/navigation.html`);

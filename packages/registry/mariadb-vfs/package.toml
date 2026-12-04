@@ -54,4 +54,4 @@ script_path = "packages/registry/mariadb-vfs/build-mariadb-vfs.sh"
 
 [[outputs]]
 name = "mariadb-vfs"
-wasm = "mariadb-vfs.vfs.zst"
+wasm = "mariadb-vfs.kandelo-disk"

@@ -1,12 +1,12 @@
 # Move files into and out of Kandelo
 
-Kandelo's files live inside its computer. Use **More → Export files…** to
+Kandelo's files live inside its computer. Use **More → Export → Export files…** to
 download a ZIP, or run `kandelo-publish` in the Kandelo terminal and click
 **Save** on its output card to download a single file.
 
 ## Download files as a ZIP
 
-With a computer running, open **More → Export files…**. The initial selection
+With a computer running, open **More → Export → Export files…**. The initial selection
 is `/`. Choose **Added and changed files** (the default for new computers) or
 **All files**. Click folders to select a smaller tree, then click
 **Download ZIP**. Paths in the ZIP are

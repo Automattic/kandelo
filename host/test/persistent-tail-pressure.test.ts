@@ -12,7 +12,7 @@ it("waits for compaction when uid 1000 copies three random files past the persis
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
   const options = {
-    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.vfs.zst"))),
+    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",

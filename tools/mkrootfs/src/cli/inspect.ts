@@ -15,7 +15,7 @@ import { describeImageLoadFailure } from "./image-load-failure.ts";
 const SUBCOMMAND_USAGE = `Usage: mkrootfs inspect <image> [options]
 
 Required:
-  <image>                path to a .vfs image
+  <image>                path to a Kandelo disk image
 
 Options:
   --format <table|json>  output format (default: table)

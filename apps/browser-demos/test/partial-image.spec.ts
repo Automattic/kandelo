@@ -17,7 +17,7 @@ const manifest: { image: string; sha256: string; packages: string[]; activities:
 test.skip(manifest === null, "no partial image is built in this worktree");
 test.use({ actionTimeout: 30_000 });
 
-const PARTIAL_URL = "/@kandelo-partial/image.vfs.zst";
+const PARTIAL_URL = "/@kandelo-partial/image.kandelo-disk";
 
 async function expectFilesystemVersion(page: Page, version: RegExp | string) {
   await setInternalsOpen(page, true);
@@ -45,11 +45,16 @@ async function cachedUrls(page: Page): Promise<string[]> {
   });
 }
 
-test("the partial image is served uncached at one URL", async ({ page }) => {
+test("the new and legacy partial image URLs serve the same uncached disk", async ({ page }) => {
   const response = await page.request.get(PARTIAL_URL);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["cache-control"]).toBe("no-store");
-  expect(response.headers()["x-kandelo-partial-image-sha256"]).toBe(manifest!.sha256);
+  const legacy = await page.request.get("/@kandelo-partial/image.vfs.zst");
+  for (const image of [response, legacy]) {
+    expect(image.status()).toBe(200);
+    expect(image.headers()["content-type"]).toBe("application/octet-stream");
+    expect(image.headers()["cache-control"]).toBe("no-store");
+    expect(image.headers()["x-kandelo-partial-image-sha256"]).toBe(manifest!.sha256);
+  }
+  expect(await legacy.body()).toEqual(await response.body());
 });
 
 test("the partial image boots as its own machine with only its activities", async ({ page }) => {

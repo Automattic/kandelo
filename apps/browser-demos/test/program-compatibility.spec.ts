@@ -50,7 +50,7 @@ for (const persistence of [false, true]) test(`frozen supported programs and ret
     const expected = readFileSync(join(work, "output.wasm"));
     await page.goto(new URL("/pages/program-compatibility-test/", baseURL).href);
     await page.waitForFunction(() => "__programCompatibility" in window);
-    const imageUrl = process.env.KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL ?? new URL("/program-compatibility.vfs", baseURL).href;
+    const imageUrl = process.env.KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL ?? new URL("/program-compatibility.kandelo-disk", baseURL).href;
     page.on("request", request => { if (request.url() === imageUrl) sourceRequests += 1; });
     await page.evaluate(async args => {
       await (window as Window & { __programCompatibility: ProgramCompatibilityFixture }).__programCompatibility.initialize(args.imageUrl, args.name);

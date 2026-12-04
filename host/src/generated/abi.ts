@@ -813,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 45 as const;
+export const HOST_ADAPTER_VERSION = 46 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -917,6 +917,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
   "kernel_process_secure_exec",
+  "kernel_psync_admit_image",
   "kernel_publish_process_exit",
   "kernel_publish_spawn_child",
   "kernel_reap_exited_child",
@@ -927,7 +928,6 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_set_current_tid",
   "kernel_set_cwd",
   "kernel_set_main_channel_addr",
-  "kernel_psync_admit_image",
   "kernel_spawn_exec_commit",
   "kernel_spawn_exec_target_prepare",
   "kernel_spawn_exec_target_prepare_handle",
@@ -974,7 +974,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_root_control",
   "kernel_handle_channel_record_complete",
   "kernel_initial_group_exec_target_admit",
-  "kernel_rootfs_stat_lease",
   "kernel_memory_group_capabilities",
   "kernel_memory_group_configure",
   "kernel_memory_group_create",
@@ -1001,13 +1000,15 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_rootfs_activate_kifs_handoff",
   "kernel_rootfs_cancel_kifs_handoff",
   "kernel_rootfs_compact_kifs_v3",
+  "kernel_rootfs_export_portable_read",
   "kernel_rootfs_format_version",
   "kernel_rootfs_kifs_compaction_needed",
   "kernel_rootfs_mount_kifs_v3",
   "kernel_rootfs_prepare_kifs_handoff",
-  "kernel_rootfs_stage_saved_kifs_v3",
-  "kernel_rootfs_supports_stat_lease",
   "kernel_rootfs_rename_file",
+  "kernel_rootfs_stage_saved_kifs_v3",
+  "kernel_rootfs_stat_lease",
+  "kernel_rootfs_supports_stat_lease",
   "kernel_set_max_addr",
   "kernel_set_mmap_base",
   "kernel_wait_park_followup",

@@ -22,7 +22,7 @@ import { installImageSessions } from "./image-session-files";
  *
  * Not Rails — see docs/superpowers/specs/2026-09-21-browser-ruby-todo-design.md.
  *
- * Produces: apps/browser-demos/public/ruby-todo-vfs.vfs.zst
+ * Produces: apps/browser-demos/public/ruby-todo-vfs.kandelo-disk
  */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -60,7 +60,7 @@ const EXPERIMENTAL_TERMINAL_SESSION = JSON.stringify({
 
 const REPO_ROOT = findRepoRoot();
 const OUT_FILE = join(
-  REPO_ROOT, "apps", "browser-demos", "public", "ruby-todo-vfs.vfs.zst",
+  REPO_ROOT, "apps", "browser-demos", "public", "ruby-todo-vfs.kandelo-disk",
 );
 const APP_SRC = join(REPO_ROOT, "images", "vfs", "ruby-todo-app");
 const RUBY_VFS_PATH = "/usr/bin/ruby";

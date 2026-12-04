@@ -6,7 +6,7 @@ The package-source workflow, gallery manifest shape, and release index contract 
 
 There are two useful ways to publish browser-bootable Kandelo software:
 
-1. host a direct `.vfs` or `.vfs.zst` image and share a `?vfs=` URL;
+1. host a direct `.vfs` or `.kandelo-disk` image and share a `?vfs=` URL;
 2. publish a package-source repository with `gallery.json`, `index.toml`, and release archives.
 
 Use direct VFS links to launch images in the demo app. Use package sources when
@@ -18,13 +18,13 @@ related packages.
 Host an image somewhere the Kandelo UI can fetch:
 
 ```text
-https://example.com/images/site.vfs.zst
+https://example.com/images/site.kandelo-disk
 ```
 
 Then share:
 
 ```text
-https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.vfs.zst
+https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.kandelo-disk
 ```
 
 The image host should serve CORS or compatible cross-origin resource policy headers because Kandelo runs in a cross-origin-isolated page.

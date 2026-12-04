@@ -325,7 +325,7 @@ async function main(): Promise<void> {
       { hostPath: join(sdkLicenseRoot, "LLVM-LICENSE.TXT"), guestPath: "/usr/share/licenses/llvm/LICENSE.TXT" },
     ],
     outputPath: process.env.KANDELO_SDK_VFS_OUT ??
-      join(REPO_ROOT, "apps", "browser-demos", "public", "kandelo-sdk.vfs.zst"),
+      join(REPO_ROOT, "apps", "browser-demos", "public", "kandelo-sdk.kandelo-disk"),
     maximumBytes: Number.parseInt(process.env.KANDELO_SDK_VFS_MB ?? "256", 10) * 1024 * 1024,
   });
 }

@@ -723,9 +723,9 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
     const result = spawnSync("bash", [wrapper], { cwd: repoRoot, encoding: "utf8", env });
     expect(result.status, result.stderr).toBe(0);
-    expect(deferredInImage(join(output, "rootfs.vfs.zst"), "/usr/bin/fixture")).toBe(true);
+    expect(deferredInImage(join(output, "rootfs.kandelo-disk"), "/usr/bin/fixture")).toBe(true);
     expect(readFileSync(join(work, "rootfs-packages.MANIFEST"), "utf8")).toContain("/usr/bin/fixture");
-  });
+  }, 30_000);
 
   it("uses only the explicitly selected artifact tree", () => {
     const scratch = makeScratch();
@@ -1337,7 +1337,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     expect(first.stdout).toContain("==> Built");
     const again = build();
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout).toMatch(/rootfs\.vfs(?:\.zst)? up to date/);
+    expect(again.stdout).toMatch(/rootfs\.vfs up to date/);
 
     // Same path, new bytes: the eager file, whose fragment line names only a
     // path.

@@ -8,7 +8,7 @@
  *
  * Requires:
  *   0. KANDELO_WORDPRESS_SITE_EDITOR_E2E=1
- *   1. WordPress service VFS image: programs/wordpress.vfs.zst
+ *   1. WordPress service VFS image: programs/wordpress.kandelo-disk
  *   2. Kernel wasm: host/wasm/kandelo-kernel.wasm
  *   3. Playwright browsers: npx playwright install chromium
  */
@@ -25,9 +25,9 @@ import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../../../..");
 const kernelWasmPath = tryResolveBinary("kernel.wasm");
-const wpVfsPath = tryResolveBinary("programs/wordpress.vfs.zst")
-  ?? (existsSync(join(repoRoot, "apps/browser-demos/public/wordpress.vfs.zst"))
-    ? join(repoRoot, "apps/browser-demos/public/wordpress.vfs.zst")
+const wpVfsPath = tryResolveBinary("programs/wordpress.kandelo-disk")
+  ?? (existsSync(join(repoRoot, "apps/browser-demos/public/wordpress.kandelo-disk"))
+    ? join(repoRoot, "apps/browser-demos/public/wordpress.kandelo-disk")
     : null);
 
 const KERNEL_AVAILABLE = !!kernelWasmPath;

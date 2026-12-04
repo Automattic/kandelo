@@ -9,7 +9,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const imagePath = join(repoRoot, "local-binaries/source-only-v1/programs/wasm32/shell.vfs.zst");
+const imagePath = join(repoRoot, "local-binaries/source-only-v1/programs/wasm32/shell.kandelo-disk");
 const optionalData = ["espeak-ng-data.zip", "file-magic.lite", "desktop-data.zip"];
 const swayConfig = "/usr/share/kandelo/sway/config";
 const command = [

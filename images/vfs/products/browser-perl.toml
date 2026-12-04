@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-perl"
 architecture = "wasm32"
-output = "perl.vfs.zst"
+output = "perl.kandelo-disk"
 builder = "images/vfs/scripts/build-perl-vfs-image.sh"
 
 [[software.package]]

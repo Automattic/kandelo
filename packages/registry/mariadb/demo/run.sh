@@ -32,10 +32,10 @@ fi
 # Step 3: MariaDB service VFS image
 if printf '%s\n' "$@" | grep -qx -- "--wasm64"; then
     vfs_target="mariadb64-vfs"
-    vfs_rel="programs/wasm64/mariadb-vfs.vfs.zst"
+    vfs_rel="programs/wasm64/mariadb-vfs.kandelo-disk"
 else
     vfs_target="mariadb-vfs"
-    vfs_rel="programs/mariadb-vfs.vfs.zst"
+    vfs_rel="programs/mariadb-vfs.kandelo-disk"
 fi
 
 if ! "$REPO_ROOT/scripts/resolve-binary.sh" "$vfs_rel" >/dev/null 2>&1; then

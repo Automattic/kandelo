@@ -36,7 +36,7 @@ machinery serves two audiences:
   `local-binaries/`, which the resolver prefers over the cache.
 
 **Scope**: static-library artifacts (`.a` + headers + pkgconfig),
-ported program binaries (`.wasm`), composite VFS images (`.vfs.zst`),
+ported program binaries (`.wasm`), composite VFS images (`.kandelo-disk`),
 and source-tree extracts. Programs continue to statically link;
 this work caches the build outputs, not the linker step. Runtime
 `.so` loading is out of scope (see "Out of scope" below).
@@ -104,7 +104,7 @@ From the repository root, build what the supported products demand with:
 
 `./run.sh build rootfs` (or `xtask bootstrap rootfs`) first selects the
 registered rootfs package and its dependencies, then composes the canonical
-`host/wasm/rootfs.vfs.zst` image from the published artifacts. An existing
+`host/wasm/rootfs.kandelo-disk` image from the published artifacts. An existing
 published tree may contain only an earlier narrow package selection; its
 presence does not establish that the rootfs dependencies are available.
 The image generator continues to reject missing selected artifacts rather
@@ -385,7 +385,7 @@ memory before the first prompt. Lazy files and lazy archives cost nothing
 at boot. Choosing one over the other is a one-line decision in a composer,
 so an image can grow without anyone deciding that it should. The browser
 shell did exactly that: an eager copy of the xkeyboard-config keymap tree
-(293 files, 3,332,352 bytes) took the compressed `shell.vfs.zst` from
+(293 files, 3,332,352 bytes) took the compressed `shell.kandelo-disk` from
 1,047,839 to 1,436,395 bytes, and no check noticed. Moving that tree to a
 lazy archive brought it back down.
 
@@ -398,7 +398,7 @@ the package build, writing no image, when any of three limits is exceeded:
 |---|---|---|
 | `maxEagerBytes` | Sum of the sizes of regular files stored in the image (not deferred), once per inode | Deterministic and attributable to paths, so a failure can say what grew; also the boot memory cost |
 | `maxEagerFiles` | Count of the same files | Many small files cost directory and inode records and boot work beyond their bytes |
-| `maxCompressedBytes` | Size of the zstd-19 `shell.vfs.zst` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
+| `maxCompressedBytes` | Size of the zstd-19 `shell.kandelo-disk` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
 
 The measurement (`images/vfs/scripts/image-eager-budget.ts`) walks the
 composer's own tree just before serialization, so it runs on the normal
@@ -653,7 +653,7 @@ To find which files inside two builds of an image differ, run
 `cargo run -p xtask --target <host-target> -- vfs-image diff <a> <b>`. The
 determinism check
 (`xtask check-determinism`) compares build output trees file by file; when
-a `.vfs` or `.vfs.zst` differs it decodes both images and names the
+a `.vfs` or `.kandelo-disk` differs it decodes both images and names the
 differing files inside them. `check-determinism diff <dir-a> <dir-b>` does
 this for two already-built trees, and `run` accepts `--product` more than
 once (for example `--product browser-main-shell --product
@@ -2438,9 +2438,9 @@ entries without replacing them, and an unchanged selection is a cache hit.
 What it is not:
 
 - **Not a product.** It is copied into `local-binaries/partial/`
-  (`<image>-partial.vfs.zst`, the manifest `partial.json`, and the baked
+  (`<image>-partial.kandelo-disk`, the manifest `partial.json`, and the baked
   `demo.json`), never into this worktree's published program view, so it
-  cannot stand in for `shell.vfs.zst` or any canonical image. One partial
+  cannot stand in for `shell.kandelo-disk` or any canonical image. One partial
   image exists per worktree; a new build replaces the previous one. The
   browser never serves it from a cache (see
   [docs/browser-support.md](browser-support.md) "Consumer-owned product

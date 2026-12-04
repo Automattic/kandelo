@@ -79,7 +79,7 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
   const { nginxBytes, kernelBytes, rootfsImage } = withProgramIndexFreshness(() => ({
     nginxBytes: readFileSync(resolveBinary("programs/nginx.wasm")),
     kernelBytes: readFileSync(resolveBinary("kernel.wasm")),
-    rootfsImage: readFileSync(resolveBinary("programs/rootfs.vfs.zst")),
+    rootfsImage: readFileSync(resolveBinary("programs/rootfs.kandelo-disk")),
   }));
   const prefix = resolve(opts.prefix || process.cwd());
   const launchesServer = !opts.version && !opts.test && !opts.testDump;

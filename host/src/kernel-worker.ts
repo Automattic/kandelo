@@ -72,7 +72,7 @@ import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type 
 import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, writeAndVerifyRootfsImage,
+  hashStagedRootfsImage, materializeTemporaryImage, stageRootfsImage, writeAndVerifyRootfsImage,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
@@ -5719,6 +5719,10 @@ export class CentralizedKernelWorker {
     this.#rootfsNosuid = rootNosuid === true;
   }
 
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#kernel.setRootfsExportLazyResolver(resolve);
+  }
+
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
     return this.#rootfsTransportMetadata;
   }
@@ -6624,6 +6628,10 @@ export class CentralizedKernelWorker {
     return this.#rootfsExportContainerVisit(visit, true);
   }
 
+  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
+    return stageRootfsImage(visit => this.#rootfsExportContainerVisit(visit, true, true), storage, onProgress);
+  }
+
   writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
     if (this.#positionedRootfs?.snapshot !== "positioned") {
       return writeAndVerifyRootfsImage(visit => this.rootfsExportContainerVisitBorrowed(visit), storage, onProgress);
@@ -6659,18 +6667,16 @@ export class CentralizedKernelWorker {
     return hashStagedRootfsImage(storage, length, onProgress);
   }
 
-  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean): number {
+  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean, portable = false): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     let failErrno = 0;
     let sinkError: unknown;
     let sinkFailed = false;
     let offset = 0;
     this.#runImmediateKernelEntry("kernel rootfs export image", (entry) => {
+      const read = portable ? "kernel_rootfs_export_portable_read" : "kernel_rootfs_export_container_read";
       const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_container_cancel as (() => void) | undefined;
-      if (
-        typeof entry.instance.exports.kernel_rootfs_export_container_read
-          !== "function" || typeof cancel !== "function"
-      ) {
+      if (typeof entry.instance.exports[read] !== "function" || typeof cancel !== "function") {
         failErrno = ENOSYS;
         return undefined;
       }
@@ -6700,7 +6706,7 @@ export class CentralizedKernelWorker {
               const result = this.#invokeEntryScratchExport(
                 entry,
                 lease,
-                "kernel_rootfs_export_container_read",
+                read,
                 [
                   offset >>> 0,
                   Math.floor(offset / 0x1_0000_0000),
@@ -6753,6 +6759,9 @@ export class CentralizedKernelWorker {
     });
     if (sinkFailed) throw sinkError;
     if (failErrno !== 0) {
+      if (portable && failErrno === 95) {
+        throw new KernelScratchError("A deferred resource has no portable HTTP or HTTPS address on the source image", failErrno);
+      }
       throw new KernelScratchError(`rootfs export image failed at byte ${offset} (errno ${failErrno})`, failErrno);
     }
     return offset;

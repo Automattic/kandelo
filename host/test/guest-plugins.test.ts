@@ -16,7 +16,7 @@ import { runGuestBuild } from "../src/node-guest-build";
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures/guest-build/plugins");
 const kernelPath = tryResolveBinary("kernel.wasm");
-const imagePath = tryResolveBinary("programs/kandelo-build-image.vfs.zst");
+const imagePath = tryResolveBinary("programs/kandelo-build-image.kandelo-disk");
 const available = kernelPath !== null && imagePath !== null;
 
 const pluginOutput = "plugin: host_scale=3\nplugin_run(7) = 22\n";
