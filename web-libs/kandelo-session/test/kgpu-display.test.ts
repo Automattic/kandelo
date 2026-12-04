@@ -252,6 +252,46 @@ describe("sink_attached_once_per_canvas", () => {
     channel.port1.close();
   });
 
+  // Review 9b M1: a scale change invalidates the pane's size, but an answer
+  // still in flight from the previous scale carried the newest sequence
+  // number, so it settled the waiter a launch registers right after, with
+  // the old scale's mode.
+  it("lets no answer for the previous scale settle a size after a scale change", async () => {
+    const answers: Array<(result: unknown) => void> = [];
+    const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => new Promise(resolve => answers.push(resolve))) };
+    const channel = new MessageChannel();
+    const host = new LiveKernelHost();
+    host.setPresentation({ ...host.getPresentation(), displayScale: 1 });
+    let ro: FakeResizeObserver | undefined;
+    withResizeObserver(() => {
+      host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+      host.attachKmsDisplay({} as HTMLCanvasElement, 1, { displayViewport: {} as HTMLElement });
+      ro = FakeResizeObserver.instances.at(-1)!;
+    });
+    ro!.fire(1280, 720);
+    host.setKmsDisplayScale(2);
+    const sized = host.whenKmsDisplaySized(1, 5_000);
+    let landed: unknown = "pending";
+    void sized.then(size => { landed = size; });
+    // The previous scale's answer arrives after the scale change.
+    answers[0]!({ mode: { width: 1280, height: 720 } });
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(landed).toBe("pending");
+    expect(host.getKmsDisplaySize(1)).toBeUndefined();
+    // The new scale's measurement lands.
+    ro!.fire(1280, 720);
+    expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 640, 360, undefined, {});
+    answers[1]!({ mode: { width: 640, height: 480 } });
+    await expect(sized).resolves.toEqual({ width: 640, height: 480 });
+    // A detach makes an answer in flight stale too.
+    ro!.fire(1300, 720);
+    host.detachKernel();
+    answers[2]!({ mode: { width: 650, height: 480 } });
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(host.getKmsDisplaySize(1)).toBeUndefined();
+    channel.port1.close();
+  });
+
   it("detaches the sink and closes the port when the kernel is detached or halted", async () => {
     for (const end of ["detach", "halt"] as const) {
       sink.detach.mockReset();

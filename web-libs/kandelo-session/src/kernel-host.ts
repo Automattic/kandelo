@@ -1870,6 +1870,7 @@ export class LiveKernelHost implements KernelHost {
     this.kmsResizeTargets = new WeakMap();
     this.kmsDisplayScale = null;
     this.kmsDisplaySizes.clear();
+    this.invalidateKmsDisplayReports();
     this.settleKmsDisplaySizeWaiters(undefined, undefined);
     // Each canvas's control was transferred to the detached kernel's worker;
     // the next kernel needs canvases of its own.
@@ -3606,10 +3607,22 @@ export class LiveKernelHost implements KernelHost {
     for (const listener of listeners) listener(shown);
   }
 
+  /** Make every display report in flight stale: its answer, when it
+   *  arrives, must not land as the current size (Review 9b M1). */
+  private invalidateKmsDisplayReports(): void {
+    for (const [crtcId, sequence] of this.kmsDisplayReportSequence) {
+      this.kmsDisplayReportSequence.set(crtcId, sequence + 1);
+    }
+  }
+
   private requestKmsDisplaySizeMeasurement(): void {
     // A preserved pane may already have a native-density size. Invalidate
-    // that report and request a fresh measurement before another client starts.
+    // that report, and any answer still in flight for it (an answer for
+    // the previous scale would otherwise settle the waiter a launch
+    // registers right after), and request a fresh measurement before
+    // another client starts.
     this.kmsDisplaySizes.clear();
+    this.invalidateKmsDisplayReports();
     for (const canvas of this.kmsObservedCanvases) {
       const observer = this.kmsResizeObservers.get(canvas)!;
       observer.disconnect();
