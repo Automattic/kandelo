@@ -22,7 +22,6 @@ STB_SRC="$WORK/stb-src"
 GAME_DEMOS_SRC="$HERE/game-demos"
 
 source "$REPO_ROOT/sdk/activate.sh"
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
 LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?resolve love through the package resolver}"
 LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?missing libdrm dependency}"
 LUA_PREFIX="${WASM_POSIX_DEP_LUA_DIR:?missing lua dependency}"
@@ -32,7 +31,13 @@ SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?missing sdl2 dependency}"
 WAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
 XKB_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
 FFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}"
-export WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot love "$SDK_SYSROOT" libcxx)"
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# libcxx and with kandelo-gl's libEGL.a and libGLESv2.a in place of the
+# old-stack ones (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 7 ruling
+# J6), so DRI_LIBS below names only the Rust driver.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl love libcxx
 # Lua exposes os.execute, so let the normal installer detect/instrument
 # the linked fork-call closure instead of disabling it for these games.
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
@@ -401,5 +406,10 @@ find "$ARCHIVE_ROOT" -exec touch -t 198001010000 {} +
 (cd "$ARCHIVE_ROOT" && find . -type f | LC_ALL=C sort | "$HOST_ZIP_BIN" -Xq "$BUILD/love-examples.zip" -@)
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
+# LÖVE reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import, and no other module but registered program
+# extensions (ruling H1). The check is positive, so a relink to the old
+# stack fails here. A refusal fails the build.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD/love.wasm"
 install_local_binary love "$BUILD/love.wasm" "love.wasm"
 install_local_runtime_file love "$BUILD/love-examples.zip" "share/love-examples.zip"

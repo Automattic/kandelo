@@ -7,6 +7,12 @@ on both standalone KMSDRM and Wayland displays. Inside a Wayland session,
 SDL receives keyboard, text, pointer, wheel, focus and close events from the
 compositor, leaving physical input and DRM master to the desktop.
 SDL2 supplies the actual drawable size, including output scale, to LÖVE.
+GL and EGL come from `kandelo-gl`, the Rust driver, through the recipe's
+private sysroot (`scripts/kandelo-gl-sysroot.sh`); the build fails unless
+`love.wasm` reaches the GPU only through `kandelo.kgpu.v2`. The shell
+image runs the grouped output (`love-shared`) on a kgpu display machine.
+Outside a memory group the ordinary `love.wasm` has no GPU and says so at
+`eglInitialize`.
 Lua 5.2 is a separate registry library; FreeType and zlib use main's recipes.
 Audio uses SDL2's OSS driver on `/dev/dsp`, with a checksum-pinned stb_vorbis
 source dependency for Ogg decoding. No browser audio API is called by the game.

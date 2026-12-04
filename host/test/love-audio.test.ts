@@ -64,10 +64,13 @@ test("LÖVE reports an unavailable graphics context without trapping", async () 
       ["love", root],
     );
     expect(code, stderr).toBe(1);
-    // Renderer admission fails at EGL initialization before LÖVE can create
-    // a window. Keep the exact host boundary and the consumer failure visible.
-    expect(stderr).toContain("eglInitialize: no GLES renderer is available on this host");
-    expect(stderr).toContain("love: SDL2 EGL window failed: Can't load EGL/GL library on window creation.");
+    // LÖVE links kandelo-gl (slice 7 Task 7), whose GPU serves only
+    // memory-group programs (ruling H2): this ordinary launch fails at EGL
+    // initialization before LÖVE can create a window. The driver names the
+    // boundary once, and the consumer's failure stays visible.
+    expect(stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs");
+    expect(stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
+    expect(stderr).toContain("love: SDL2 EGL window failed:");
     expect(stderr).not.toContain("main must not run");
     expect(diagnostics).toEqual([]);
   } finally {

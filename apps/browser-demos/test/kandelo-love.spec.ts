@@ -1,4 +1,5 @@
 import { setInternalsOpen } from "./support/dock";
+import { modeBox } from "./support/kms-geometry";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
@@ -80,6 +81,10 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
   const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 180_000 });
+  // LÖVE's computer is a kgpu display machine (slice 7 Task 7, ruling J6):
+  // the GPU worker's presenter draws it, and the surface controls name it.
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
 
   const menuButton = page.getByTestId("kms-dock-action-games");
   await menuButton.click();
@@ -195,7 +200,8 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
 
 // Read the rendered probe, since the production canvas belongs to a worker.
 async function pointerMarker(canvas: ReturnType<Page["locator"]>) {
-  const bytes = await canvas.screenshot();
+  // J12: the marker is read in the mode's client box (see gamePoint).
+  const bytes = await canvas.page().screenshot({ clip: await modeBox(canvas.page(), canvas) });
   return canvas.page().evaluate(async (base64) => {
     const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
     const scratch = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -239,7 +245,9 @@ function love.draw()
   love.graphics.rectangle("fill", x - 8, y - 8, 16, 16)
 end
 LUA
-exec /usr/bin/love /tmp/love-pointer-probe
+# LÖVE runs grouped on its kgpu display machine (slice 7 ruling J6);
+# an ordinary exec has no GPU there (ruling H2).
+exec kandelo-page-terminal --display=kms "/usr/bin/love /tmp/love-pointer-probe"
 `;
   return scriptFragment(script, "love-pointer-probe");
 }
@@ -258,9 +266,12 @@ async function scriptFragment(script: string, id: string) {
   return (await encodeBootDescriptor(descriptor)).fragment;
 }
 
+// J12: on a kgpu display machine the canvas shows the display-sized frame
+// with the mode letterboxed in it at the published geometry, so LÖVE's
+// 960 x 540 game area is fitted into the mode's client box, not the
+// canvas's.
 async function gamePoint(canvas: ReturnType<Page["locator"]>, x: number, y: number) {
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error("LÖVE canvas is not visible");
+  const box = await modeBox(canvas.page(), canvas);
   const scale = Math.min(box.width / 960, box.height / 540);
   return {
     x: box.x + (box.width - 960 * scale) / 2 + x * scale,
@@ -343,7 +354,9 @@ function love.run()
   return function() return 0 end
 end
 LUA
-exec /usr/bin/love /tmp/snkrx-cursor-check
+# LÖVE runs grouped on its kgpu display machine (slice 7 ruling J6);
+# an ordinary exec has no GPU there (ruling H2).
+exec kandelo-page-terminal --display=kms "/usr/bin/love /tmp/snkrx-cursor-check"
 `;
   await gotoMachine(page, "love", { hash: await scriptFragment(script, "snkrx-cursor-check") });
   await page.bringToFront();

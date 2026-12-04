@@ -873,6 +873,16 @@ through `./run.sh browser` is recorded in the
 demo specs find after the first frame is slice 7's (same note). Native
 Safari and iOS are unverified.
 
+**LÖVE (Rust GPU slice 7 Task 7).** The LÖVE computer is a kgpu display
+machine too: `love` links `kandelo-gl`, its grouped output runs in the
+machine's memory group, and an ordinary `love` outside a group fails at
+`eglInitialize` with the driver's one-line diagnostic. A LÖVE program
+started from a shell on that computer runs through
+`kandelo-page-terminal --display=kms`. The driver exposes
+`GL_OES_texture_npot` for it: LÖVE allocates every level of a mipmapped
+image with `glTexImage2D`, NPOT ones included, which ES 2.0 alone
+refuses. Firefox runs of the LÖVE spec on the rebuilt driver are owed.
+
 ### Mouse input (`/dev/input/mice`)
 - Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
@@ -1080,7 +1090,7 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
 | scummvm | ScummVM 2026.3.0 (`scummvm-static`) | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm-static`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
 | freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation through `kandelo-gl` on the kgpu GPU worker (the client is a grouped program on a kgpu display machine, Rust GPU slice 6; the server uses no GPU), and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
-| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
+| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port, a grouped program on a kgpu display machine rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 7), with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:

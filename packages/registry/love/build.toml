@@ -6,8 +6,14 @@ inputs = [
   "packages/registry/love/patches",
   "packages/registry/love/game-demos",
   "packages/registry/love/generate-demo-audio.py",
+  # The GL link helper, the import check and the registry it reads (Rust
+  # GPU slice 7, ruling J6). The driver reaches the key through the
+  # kandelo-gl dependency.
+  "scripts/kandelo-gl-sysroot.sh",
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 15
+revision = 16
 publication_state = "pending"

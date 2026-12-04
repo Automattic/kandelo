@@ -484,8 +484,10 @@
       "runtime": {
         "features": [
           "kms",
+          "kgpu-display",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/love /usr/share/love/examples/pong"

@@ -160,7 +160,24 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
       Number(text.match(/(\d+)\s*flips\s*·/i)?.[1] ?? -1));
     const initialFlips = await loveFlips();
     await expect.poll(loveFlips, { timeout: 60_000 }).toBeGreaterThan(initialFlips + 5);
+    // J12 (slice 7 Task 7): LÖVE's computer is a kgpu display machine too;
+    // the renderer label is kgpu where it was the kernel worker's
+    // webgl2-gl, and its realm made one GPU worker.
+    await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+    const loveDuring = await gpuWorkerSnapshot(page);
+    const loveRealms = loveDuring.liveRealms.filter(id => (loveDuring.realms[id]?.created ?? 0) > 0);
+    expect(loveRealms.length, JSON.stringify(loveDuring)).toBe(1);
+    expect(loveDuring.realms[loveRealms[0]!], JSON.stringify(loveDuring)).toEqual({ created: 1, terminated: 0 });
     await launch(page, "Cage kiosk", "cage");
+    // The switch retired LÖVE's GPU worker, as it did Freeciv's above.
+    await expect.poll(async () => {
+      const after = await gpuWorkerSnapshot(page);
+      return {
+        reports: loveRealms.map(id => after.realms[id]),
+        realmLive: loveRealms.some(id => after.liveRealms.includes(id)),
+      };
+    }, { timeout: 60_000 }).toEqual({ reports: [{ created: 1, terminated: 1 }], realmLive: false });
     const cageCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(cageCanvas).toBeVisible({ timeout: 180_000 });
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.

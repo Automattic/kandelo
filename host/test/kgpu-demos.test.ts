@@ -62,6 +62,7 @@ beforeAll(async () => {
     for (const [guest, ordinaryPath, sharedPath] of [
       ['/usr/bin/modeset', 'programs/modeset/modeset.wasm', 'programs/modeset/modeset-shared.zip'],
       ['/usr/bin/sdl2', 'programs/sdl2-demo/sdl2.wasm', 'programs/sdl2-demo/sdl2-shared.zip'],
+      ['/usr/bin/love', 'programs/love/love.wasm', 'programs/love/love-shared.zip'],
     ] as const) {
       const { ordinary, grouped } = packageProgram(ordinaryPath, sharedPath);
       fs.writeFile(guest, ordinary, 0o755);
@@ -69,6 +70,23 @@ beforeAll(async () => {
       ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf('/')));
       fs.writeFile(variant, grouped, 0o755);
     }
+    // A LÖVE game that names its third drawn frame and each key it reads,
+    // and quits on Escape (slice 7 Task 7).
+    ensureDirRecursive(fs, '/usr/share/love-keygame');
+    fs.writeFile('/usr/share/love-keygame/main.lua', new TextEncoder().encode([
+      'local drawn = 0',
+      'function love.draw()',
+      '  love.graphics.clear(0.2, 0.4, 0.8)',
+      '  love.graphics.rectangle("fill", 10, 10, 50, 50)',
+      '  drawn = drawn + 1',
+      '  if drawn == 3 then print("LOVE_KEYGAME_DRAWN"); io.stdout:flush() end',
+      'end',
+      'function love.keypressed(k)',
+      '  print("LOVE_KEYGAME_KEY " .. k); io.stdout:flush()',
+      '  if k == "escape" then love.event.quit(0) end',
+      'end',
+      '',
+    ].join('\n')), 0o644);
     rootfsImage = await fs.saveImage();
   } finally { fs.reset(); }
 }, 300_000);
@@ -263,6 +281,34 @@ const partial: { file: string; sha256: string; packages: string[] } | null =
   existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
 const without = (pkg: string) => !partial?.packages.includes(pkg);
 const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm-static (developer-local; CI does not run it)';
+describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
+  it('love_first_swap_on_kgpu_display', async () => {
+    const m = await machine(true);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/love', ['love', '/usr/share/love-keygame'], {
+        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+      const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
+      // A group member, drawing through SDL's KMSDRM EGL window on
+      // kandelo-gl: three drawn frames and their commits, scanned out.
+      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      await until(() => Atomics.load(m.stats, COMMITS) >= 3 && m.stdout().includes('LOVE_KEYGAME_DRAWN'), 180_000, detail);
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      expect(m.stderr(), detail()).not.toMatch(/kandelo-gl: |love: SDL2/);
+      // Escape on the evdev keyboard reaches love.keypressed, which quits.
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      expect(await within(exit, 60_000, 'love exit after Escape'), detail()).toBe(0);
+      expect(m.stdout()).toContain('LOVE_KEYGAME_KEY escape');
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+    }
+  }, 300_000);
+});
+
 describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';
