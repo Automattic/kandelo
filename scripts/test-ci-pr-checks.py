@@ -15,6 +15,7 @@ class SelectionTests(unittest.TestCase):
     def test_docs_do_not_select_runtime(self):
         self.assertEqual(checks("docs/architecture.md"), ({}, []))
         self.assertEqual(checks("docs-site/index.md"), ({"docs": []}, []))
+        self.assertEqual(checks("CHANGELOG.md"), ({"docs": []}, []))
 
     def test_changed_crate_and_interface(self):
         self.assertEqual(checks("crates/shared/src/lib.rs")[0], {

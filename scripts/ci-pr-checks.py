@@ -60,7 +60,7 @@ def select(paths):
         selected = set()
         if path in SELF_PATHS:
             selected.add(("selector", ""))
-        if path.startswith("docs-site/"):
+        if path == "CHANGELOG.md" or path.startswith("docs-site/"):
             selected.add(("docs", ""))
         if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
                 and (ROOT / path).is_file()):
