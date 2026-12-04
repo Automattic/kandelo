@@ -80,7 +80,6 @@ fn tex_image_errors_per_3_7() {
         ("negative height", GL_TEXTURE_2D, 0, GL_RGB, 1, -1, 0, GL_RGB, ub, GL_INVALID_VALUE),
         ("width above max", GL_TEXTURE_2D, 0, GL_RGB, max + 1, 1, 0, GL_RGB, ub, GL_INVALID_VALUE),
         ("height above max at level 1", GL_TEXTURE_2D, 1, GL_RGB, 1, max / 2 + 1, 0, GL_RGB, ub, GL_INVALID_VALUE),
-        ("NPOT above level 0", GL_TEXTURE_2D, 1, GL_RGB, 3, 4, 0, GL_RGB, ub, GL_INVALID_VALUE),
         ("border 1", GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 1, GL_RGB, ub, GL_INVALID_VALUE),
         ("border -1", GL_TEXTURE_2D, 0, GL_RGB, 1, 1, -1, GL_RGB, ub, GL_INVALID_VALUE),
         ("non-square cube face", GL_TEXTURE_CUBE_MAP_NEGATIVE_Z, 0, GL_RGB, 1, 2, 0, GL_RGB, ub, GL_INVALID_VALUE),
@@ -397,49 +396,65 @@ fn cube_completeness() {
 }
 
 #[test]
-fn npot_generate_mipmap_invalid_operation() {
+fn oes_texture_npot_lifts_es2_power_of_two_rules() {
+    // GL_OES_texture_npot (Rust GPU slice 7 Task 7): LÖVE allocates every
+    // level of a mipmapped image with glTexImage2D, halving each size and
+    // flooring at 1 (OpenGL::rawTexStorage), even for an NPOT image, and
+    // BYTEPATH's assets are NPOT. ES 2.0 alone refused level 1 of a 300 x
+    // 200 image with GL_INVALID_VALUE, and LÖVE failed the image.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let extensions = get_string(&mut g, GL_EXTENSIONS).expect("extensions").to_str().unwrap();
+    assert!(extensions.split(' ').any(|e| e == "GL_OES_texture_npot"), "{extensions}");
     let name = gen_one(&mut g);
     bind(&mut g, GL_TEXTURE_2D, name);
-    flush(&mut g);
+    let (mut w, mut h) = (300, 200);
+    let mut want = Vec::new();
+    for level in 0..9 {
+        image(&mut g, GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        assert_eq!(error(&mut g), GL_NO_ERROR, "level {level}: {w}x{h}");
+        want.push((w, h));
+        (w, h) = ((w / 2).max(1), (h / 2).max(1));
+    }
+    let t = |g: &mut Gl| state(g, |s| s.bound_texture(GL_TEXTURE_2D).clone()).unwrap();
+    assert_eq!(t(&mut g).levels(0), want);
+    // Sampling needs no clamp and allows mipmap filters: the initial REPEAT
+    // wraps and NEAREST_MIPMAP_LINEAR filter make it complete.
+    assert!(t(&mut g).sampling_complete(), "mipmapped NPOT with REPEAT");
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT as GLint);
+    assert!(t(&mut g).sampling_complete(), "MIRRORED_REPEAT");
+    // A level of the wrong size still breaks the chain (§3.7.10).
+    image(&mut g, GL_TEXTURE_2D, 3, GL_RGBA, 38, 25, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert!(!t(&mut g).sampling_complete(), "level 3 the wrong size");
+
+    // GenerateMipmap takes an NPOT level 0 and makes floor(size / 2^i).
     let from = g.dev.log().len();
-    for (w, h) in [(256, 257), (257, 256), (257, 257), (3, 4)] {
+    for (w, h, levels) in [
+        (257, 256, vec![(257, 256), (128, 128), (64, 64), (32, 32), (16, 16), (8, 8), (4, 4), (2, 2), (1, 1)]),
+        (3, 5, vec![(3, 5), (1, 2), (1, 1)]),
+        (4, 2, vec![(4, 2), (2, 1), (1, 1)]),
+    ] {
+        // A fresh texture each: levels past the chain a later base makes
+        // keep their images (§3.7.11 replaces levels 1 to q only).
+        let fresh = gen_one(&mut g);
+        bind(&mut g, GL_TEXTURE_2D, fresh);
         image(&mut g, GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
         generate_mipmap_target(&mut g, GL_TEXTURE_2D);
-        assert_eq!(error(&mut g), GL_INVALID_OPERATION, "{w}x{h}");
+        assert_eq!(error(&mut g), GL_NO_ERROR, "{w}x{h}");
+        assert_eq!(t(&mut g).levels(0), levels, "{w}x{h}");
     }
-    // No level 0 at all, or a zero-size one, has no power-of-two size.
+    flush(&mut g);
+    assert!(commands_since(&g, from).iter().any(|c| matches!(c, Command::GenerateMipmap { .. })));
+    // No level 0 at all, or a zero-size one, still has nothing to generate.
     let empty = gen_one(&mut g);
     bind(&mut g, GL_TEXTURE_2D, empty);
     generate_mipmap_target(&mut g, GL_TEXTURE_2D);
     assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    rgba(&mut g, GL_TEXTURE_2D, 0, 0, 0);
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
     generate_mipmap_target(&mut g, 0);
     assert_eq!(error(&mut g), GL_INVALID_ENUM);
-    // The refusals encoded nothing; only the images were.
-    flush(&mut g);
-    let encoded = commands_since(&g, from);
-    assert!(!encoded.is_empty() && encoded.iter().all(|c| !matches!(c, Command::GenerateMipmap { .. })), "{encoded:?}");
-    // §3.8.2: an NPOT texture samples only with CLAMP_TO_EDGE and a filter
-    // that needs no mipmaps; it is incomplete otherwise (slice 4 uses this).
-    bind(&mut g, GL_TEXTURE_2D, name);
-    let t = |g: &mut Gl| state(g, |s| s.bound_texture(GL_TEXTURE_2D).clone()).unwrap();
-    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
-    assert!(!t(&mut g).sampling_complete(), "REPEAT wrap");
-    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as GLint);
-    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as GLint);
-    assert!(t(&mut g).sampling_complete());
-    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR as GLint);
-    assert!(!t(&mut g).sampling_complete(), "a mipmap filter");
-    // A power-of-two texture generates its levels: a 4x2 has levels 1 (2x1)
-    // and 2 (1x1), and GenerateMipmap is encoded.
-    rgba(&mut g, GL_TEXTURE_2D, 0, 4, 2);
-    let from = g.dev.log().len();
-    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
-    assert_eq!(error(&mut g), GL_NO_ERROR);
-    let levels = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).levels(0)).unwrap();
-    assert_eq!(levels, [(4, 2), (2, 1), (1, 1)]);
-    flush(&mut g);
-    assert!(commands_since(&g, from).contains(&Command::GenerateMipmap { texture: 1 }));
 }
 
 #[test]

@@ -501,10 +501,17 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 ///   translator emits `samplerExternalOES` as `sampler2D`. wlroots loads
 ///   `glEGLImageTargetTexture2DOES` only when this is listed, and without
 ///   it imports no client dma-buf at all.
+///
+/// `GL_OES_texture_npot` (Rust GPU slice 7 Task 7) removes ES 2.0's
+/// power-of-two rules: images above level 0, `glGenerateMipmap` and
+/// mipmap filters and repeating wraps take any size. WebGL 2 samples and
+/// generates every size, so nothing is lowered. LÖVE needs it: it allocates
+/// a mipmapped image's levels with `glTexImage2D` even for an NPOT image,
+/// which ES 2.0 alone refuses, and BYTEPATH's assets are NPOT.
 pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
 GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float \
 GL_EXT_texture_rg GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_EXT_read_format_bgra GL_KHR_robustness \
-GL_OES_EGL_image_external";
+GL_OES_EGL_image_external GL_OES_texture_npot";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 

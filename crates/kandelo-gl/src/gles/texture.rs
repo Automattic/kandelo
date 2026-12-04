@@ -316,19 +316,11 @@ impl Texture {
         self.cube_complete() && (0..6).all(|f| self.mipmap_complete(f))
     }
 
-    /// Any image a sampler would use is not a power of two in some
-    /// dimension (§3.7.7: a non-power-of-two texture).
-    pub fn npot(&self) -> bool {
-        let faces = self.faces();
-        self.images[..faces].iter().flatten().flatten().any(|l| {
-            !(l.width as u32).is_power_of_two() || !(l.height as u32).is_power_of_two()
-        })
-    }
-
     /// A sampler of this texture returns its texels rather than (0, 0, 0,
-    /// 1) (§3.8.2): it is complete for its filter, and an NPOT texture
-    /// also clamps to the edge in both directions and needs no mipmaps.
-    /// Not queryable; slice 4's draws use it.
+    /// 1) (§3.8.2): it is complete for its filter. `GL_OES_texture_npot`
+    /// lifts §3.8.2's further rule for a non-power-of-two texture (clamp
+    /// to the edge, no mipmaps), so its wraps and filters are any of the
+    /// power-of-two ones. Not queryable; slice 4's draws use it.
     pub fn sampling_complete(&self) -> bool {
         let complete = if self.target == GL_TEXTURE_CUBE_MAP {
             if self.needs_mipmaps() { self.mipmap_cube_complete() } else { self.cube_complete() }
@@ -337,8 +329,7 @@ impl Texture {
         } else {
             self.images[0][0].is_some_and(|l| l.width > 0 && l.height > 0)
         };
-        let clamps = self.params[2] == GL_CLAMP_TO_EDGE && self.params[3] == GL_CLAMP_TO_EDGE;
-        complete && (!self.npot() || (clamps && !self.needs_mipmaps()))
+        complete
     }
 
     /// Its executor texture's name, if it has one.
@@ -394,14 +385,11 @@ fn max_size(target: GLenum, level: GLint) -> Result<i32, GLenum> {
 }
 
 /// §3.7.1's size rules for a new image: non-negative and at most the
-/// level's maximum; a power of two above level 0; square for a cube face.
+/// level's maximum. `GL_OES_texture_npot` removes §3.7.1's rule that an
+/// image above level 0 be a power of two (Rust GPU slice 7 Task 7).
 fn check_image_size(target: GLenum, level: GLint, width: GLsizei, height: GLsizei) -> Result<(), GLenum> {
     let max = max_size(target, level)?;
     if !(0..=max).contains(&width) || !(0..=max).contains(&height) {
-        return Err(GL_INVALID_VALUE);
-    }
-    let pot = |v: i32| v == 0 || (v as u32).is_power_of_two();
-    if level > 0 && (!pot(width) || !pot(height)) {
         return Err(GL_INVALID_VALUE);
     }
     Ok(())
@@ -991,11 +979,11 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
         if texture.is_sibling() {
             return Err(GL_INVALID_OPERATION);
         }
-        // Level 0's sizes must be powers of two; zero, or no level 0, is
-        // not one.
+        // A level 0 with no texels has no levels to generate. With
+        // `GL_OES_texture_npot` its sizes need not be powers of two; the
+        // levels are floor(size / 2^i), down to 1 x 1.
         let base = texture.images[0][0].ok_or(GL_INVALID_OPERATION)?;
-        let pot = |v: i32| v > 0 && (v as u32).is_power_of_two();
-        if !pot(base.width) || !pot(base.height) {
+        if base.width <= 0 || base.height <= 0 {
             return Err(GL_INVALID_OPERATION);
         }
         let q = (base.width.max(base.height) as u32).ilog2() as usize;
