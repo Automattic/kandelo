@@ -42,6 +42,7 @@ wasm_require_exports "$OUT" \
     kernel_blocking_retry_release \
     kernel_blocking_retry_token \
     kernel_commit_process_exit \
+    kernel_terminate_signal \
     kernel_create_process \
     kernel_create_process_with_stdio \
     kernel_dequeue_signal \

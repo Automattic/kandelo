@@ -586,6 +586,7 @@ function buildKernelImports(
       }
       view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
       view.setBigInt64(base + CH_ARGS, BigInt(status), true);
+      view.setBigInt64(base + CH_ARGS + CH_ARG_SIZE, 0n, true);
       // Teardown can wake a request before dispatch consumes its flags.
       // Exit is a fresh raw request, never that prior opaque record or
       // cancellation point; inheriting those flags can reject the exit.
@@ -601,6 +602,24 @@ function buildKernelImports(
       // terminate() cannot reclaim a blocked Worker (Bun today; older WebKit).
       // This disposable Worker trap also enforces `_Noreturn` for callers
       // without a trailing unreachable; the reusable kernel never traps.
+      return trapProcessWorker();
+    },
+
+    // Shadow-stack overflow asks the host to kill the process with a signal.
+    // The status is SYS_EXIT with this tag in the high bits so a thread
+    // overflow is not mistaken for a thread exit. A guest exit status whose
+    // high 24 bits are the same tag would be read the same way; that value
+    // is not a normal wait status.
+    kernel_terminate_signal: (signum: number): void => {
+      const view = processDataView(memory);
+      const base = channelOffset;
+      const STACK_OVERFLOW_EXIT_TAG = 0x4b4453;
+      const status = (STACK_OVERFLOW_EXIT_TAG << 8) | (signum & 0xff);
+      view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
+      view.setBigInt64(base + CH_ARGS, BigInt(status), true);
+      view.setBigInt64(base + CH_ARGS + CH_ARG_SIZE, 0n, true);
+      view.setUint32(base + CH_REQUEST_FLAGS, 0, true);
+      channel.publishAndWait();
       return trapProcessWorker();
     },
 
@@ -5143,6 +5162,7 @@ function sendThreadExit(
   const view = channel.view();
   view.setInt32(channelOffset + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
   view.setBigInt64(channelOffset + CH_ARGS, BigInt(status), true);
+  view.setBigInt64(channelOffset + CH_ARGS + CH_ARG_SIZE, 0n, true);
   channel.publishAndWait();
 }
 

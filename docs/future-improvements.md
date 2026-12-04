@@ -2074,91 +2074,41 @@ Future cleanup:
 
 ## User-space programs
 
-### Add a real shadow-stack overflow guard beyond the SDK's 8 MiB floor
-Upstream `wasm-ld` reserves a default 64 KiB shadow stack (the linear-memory
-region the compiler uses for spilled locals, `alloca`, and address-taken
-locals). Kandelo's SDK applies an 8 MiB default to executable links that make
-no explicit stack-size request, and honours an explicit request verbatim
-(with a warning below the default). That default covers the mainstream
-workloads that exposed the 64 KiB `wasm-ld` default, but it is a capacity
-policy rather than an overflow guard.
+### Engine call-stack exhaustion is still uncatchable
+
+The linear-memory shadow stack now has a per-thread overflow check. See
+[posix-status.md](posix-status.md) (Signals, "Shadow-stack overflow") and
+[sdk-guide.md](sdk-guide.md) ("Why an 8 MiB main-thread stack"). A program
+that recurses in registers, or whose wasm call frames exhaust the JavaScript
+engine's own stack before the shadow stack moves, still dies as an uncatchable
+engine trap. Do not catch that trap to imitate `SIGSEGV`.
+
+History, for the capacity default that remains: upstream `wasm-ld` reserves a
+default 64 KiB shadow stack (the linear-memory region the compiler uses for
+spilled locals, `alloca`, and address-taken locals). Kandelo's SDK applies an
+8 MiB default to executable links that make no explicit stack-size request,
+and honours an explicit request verbatim (with a warning below the default).
+That default is capacity. The check, not the 8 MiB, is what stops an overflow
+from writing through `__stack_pointer`.
 
 The shadow stack grows **downward** from `__stack_high`, and `wasm-ld` places it
 *immediately below* the `.data` / `.bss` segments in the same linear memory.
-There is no guard page, no stack-pointer bounds check, and no trap: a function
-that consumes more than the effective shadow-stack budget silently writes
-through `__stack_pointer` into whatever data segment happens to be just below
-it, corrupting unrelated globals.
+There is no guard page. Before the check, a function that consumed more than
+its budget silently wrote into the data segment above the stack.
 
-PR #423 (PHP opcache) hit this concretely. `zend_build_ssa` (PASS_6, the
-DFA-based SSA optimization pass) recurses deeply on real-world PHP files; the
-shadow-stack frame underflowed by ~108 KiB into PHP's `alloc_globals` data
-segment, silently corrupting `AG(mm_heap)`. The next `_efree` call dereferenced
-the now-bogus heap pointer and trapped — surfacing as "memory access out of
-bounds" inside the optimizer, with no indication that the actual cause was
-stack overflow ~thousands of frames earlier. The PHP recipe originally worked
-around this with an explicit `LDFLAGS=-Wl,-z,stack-size=4194304` (4 MiB)
-request; since that value sat below the SDK's 8 MiB default and the SDK at
-the time silently raised any sub-floor request to the default, the recipe was
-already linking with 8 MiB in practice, so the explicit flag recorded an
-intention nobody had actually verified. It has since been removed (the SDK
-now honours an explicit sub-floor request instead of silently discarding it,
-so leaving a stale 4 MiB flag in place would have started actually shrinking
-the reservation) and PHP now links with the SDK's 8 MiB default like any
-other package that makes no request. The 8 MiB reserve covers PHP's observed
-workload but doesn't *prevent* the failure mode: a deeper recursion or a
-larger `alloca` can still silently corrupt data, and every linked program has
-the same undetected-overflow risk.
+The check compares the new pointer before the assignment, in every function
+that moves `__stack_pointer`. It is not a syscall-entry check and not a guard
+page: linear memory cannot mark a page inaccessible. A pure register recursion
+never touches `__stack_pointer`, so it can still exhaust the engine stack.
 
-A real fix needs runtime detection so the failure surfaces as an obvious
-crash, not silent corruption. Possible approaches:
+PR #423 (PHP opcache) is why the 8 MiB default exists. `zend_build_ssa`
+recursed until the shadow stack wrote into `alloc_globals`. That overflow now
+raises `SIGSEGV` instead of corrupting the heap. Packages that go through the
+SDK driver keep the 8 MiB default unless they ask for another size. MariaDB
+still passes an explicit size because it links with raw clang, which does not
+apply the SDK default or this check.
 
-- **Stack-pointer bounds check on syscall entry**: the channel-syscall glue
-  already reads `__stack_pointer` for other reasons (`worker-main.ts`,
-  `libc/glue/channel_syscall.c`). Adding `__stack_pointer < __stack_low` →
-  `kill(SIGSEGV)` at each syscall entry would catch overflow at the next
-  kernel crossing. Cheap to implement, low overhead, but only catches
-  overflow when the program eventually calls into the kernel — silent
-  corruption between syscalls is still possible.
-- **`-fstack-check` / `-fstack-clash-protection`**: clang emits explicit
-  page-touching probes for every function prologue when the frame exceeds a
-  threshold. Catches overflow at the moment it happens, with no
-  kernel-side cost, but inflates code size and may not be fully supported
-  for the wasm target.
-- **Linker-emitted stack-overflow check**: `wasm-ld` has a `-z stack-overflow-check`
-  proposal in upstream binaryen / LLVM discussions. Worth tracking whether
-  it ships and whether it interacts with our musl + fork-instrument
-  pipeline.
-- **Guard-page-style trap region**: reserve unmapped pages just below
-  `__stack_low` so any underflow store traps cleanly. Wasm's linear memory
-  has no native "unmapped" concept, but the kernel could mark a sentinel
-  region and trap on writes to it via `kernel_*` checks at syscall time
-  (degrades to the bounds-check approach above).
-
-Once a real guard is in place, the remaining per-program
-`-Wl,-z,stack-size=...` overrides should be audited: a package task already
-removed eight call sites across seven packages (sqlite-cli, vim, sqlite's
-testfixture build, bash, git, ruby's two call sites, and php) whose explicit
-request was below the SDK's 8 MiB default and so was already linking at the
-default in practice — recording an intention nobody had actually formed.
-mariadb's two toolchain files had the same explicit 1 MiB request, but
-mariadb links through raw clang rather than through `wasm32posix-cc`, so it
-gets no SDK-applied default to fall back to; its flag was restored rather
-than removed, since deleting it would have silently dropped mariadb to
-`wasm-ld`'s own ~64 KiB default instead of any 8 MiB floor. Programs that
-genuinely need a shadow stack *larger* than the SDK default (SpiderMonkey's
-16 MiB is the current example) should keep their explicit override and
-document why; everything else that goes through the SDK driver should rely
-on the SDK default plus the guard, with no package-local flag at all.
-
-**Files:** `crates/kandelo-cc/src/flags.rs` and `sdk/kandelo/bin/wasm32posix-cc` (current
-8 MiB default), `packages/registry/php/build-php.sh` (no stack-size override;
-relies on the SDK default), `libc/glue/channel_syscall.c` (likely site for a
-syscall-entry bounds check), `host/src/worker-main.ts` (instantiation-time
-wiring for stack bounds), plus any other `build-*.sh` that hits the same wall
-in the meantime.
-
-**Related:** PR #423 (commit `fa9f579f6 feat(php): make opcache fully load opcache.so + survive PASS_6`) for the original root-cause analysis.
+**Related:** PR #423 (commit `fa9f579f6`) for the original root-cause analysis.
 
 ### Support D fibers without instrumenting whole programs
 

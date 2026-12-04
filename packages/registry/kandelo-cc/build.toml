@@ -3,6 +3,8 @@ inputs = [
   "packages/registry/kandelo-cc/build-kandelo-cc.sh",
   "crates/kandelo-cc/Cargo.toml",
   "crates/kandelo-cc/src",
+  "crates/stack-check/Cargo.toml",
+  "crates/stack-check/src",
   "crates/wasm-artifact/Cargo.toml",
   "crates/wasm-artifact/src",
   "crates/program-abi/Cargo.toml",

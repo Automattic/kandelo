@@ -340,6 +340,8 @@ weak _Noreturn void __kandelo_thrd_entry(int (*start)(void *), void *arg)
 \t__kandelo_run_thrd(start, arg);
 }
 
+extern void __kandelo_note_thread_stack(void);
+
 static int start(void *p)
 {""",
     ),
@@ -350,6 +352,14 @@ static int start(void *p)
     (
         "\t__pthread_exit((void *)(uintptr_t)start(args->start_arg));\n",
         "\t__kandelo_thrd_entry(start, args->start_arg);\n",
+    ),
+    (
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\tint state = args->control;",
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint state = args->control;",
+    ),
+    (
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
     ),
 ]
 for upstream, kandelo in replacements:

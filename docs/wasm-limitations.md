@@ -116,7 +116,7 @@ changes made by an external host writer do not invalidate Kandelo's page cache.
 | Feature | Status |
 |---------|--------|
 | `fork()` | `wasm-fork-instrument` resumes supported main-thread, pthread, and direct main-to-one-side-module stacks; nested/opaque cross-side and pthread-inside-side-module paths remain unsupported |
-| `sigaltstack` | Shadow stack swap via inline asm (PR #174) |
+| `sigaltstack` | Shadow stack swap via inline asm (PR #174). Overflow of the linear-memory stack raises `SIGSEGV` before the bad pointer is stored; exhausting the engine's own call stack is still uncatchable |
 | `dlopen()` / `dlsym()` | Dynamic Wasm module linker (host/src/dylink.ts) |
 | `exec()` | In-place host-side replacement with CWD resolution and stable mapping writeback handles; remaining descriptor and signal-attribution gaps are tracked in [posix-status.md](posix-status.md) |
 | `mremap()` | Kernel range bookkeeping and in-memory move/grow/shrink are implemented; old bytes cannot be revoked after a move, for the same reason as `munmap()` |

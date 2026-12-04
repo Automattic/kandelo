@@ -448,15 +448,13 @@ pub fn main_thread_stack_size(
                 if requested < DEFAULT_MAIN_THREAD_STACK_SIZE {
                     // HONOUR IT, LOUDLY. Absence of a request gets the floor (a
                     // default); an explicit smaller request is a choice. The
-                    // warning is informational, not the safety mechanism:
-                    // WebAssembly has no stack guard page, so an overflow
-                    // corrupts .bss rather than trapping. The DEFAULT is the
-                    // protection.
+                    // warning is informational. The shadow-stack check raises
+                    // SIGSEGV at the overflow; the default only reserves the
+                    // capacity Linux programs usually assume.
                     eprintln!(
                         "wasm32posix: stack-size={requested} is below the SDK floor of \
-                         {DEFAULT_MAIN_THREAD_STACK_SIZE}. Honouring it. WebAssembly has no \
-                         stack guard page: an overflow will corrupt .bss silently instead of \
-                         trapping."
+                         {DEFAULT_MAIN_THREAD_STACK_SIZE}. Honouring it. Overflow of this \
+                         stack raises SIGSEGV; the stack does not grow."
                     );
                 }
                 result = requested;
@@ -537,7 +535,7 @@ pub fn link_flags(
     flags.push(format!("-Wl,--allow-undefined-file={host_imports_file}"));
     // Reserve an 8 MiB main-thread shadow stack by default (see
     // main_thread_stack_size and docs/sdk-guide.md): wasm-ld's default is
-    // ~64 KiB and WebAssembly has no stack guard page.
+    // ~64 KiB. Overflow is caught by the shadow-stack check, not a guard page.
     if let Some(size) = main_thread_stack_size_bytes {
         flags.push(format!("-Wl,-z,stack-size={size}"));
     }
@@ -552,6 +550,14 @@ pub fn link_flags(
             "-Wl,--export=__tls_size",
             "-Wl,--export=__tls_align",
             "-Wl,--export=__stack_pointer",
+            // The shadow-stack guard. `-u` pulls the stackless trampoline
+            // (and the libc notes it references) into every executable.
+            // Side modules import these from the main module.
+            "-Wl,-u,__kandelo_stack_overflow",
+            "-Wl,--export=__stack_limit",
+            "-Wl,--export=__stack_base",
+            "-Wl,--export=__stack_check_suspend",
+            "-Wl,--export=__kandelo_stack_overflow",
             "-Wl,--export=__wasm_thread_init",
             // `__abi_version` is exported by libc/glue/channel_syscall.c itself
             // (`export_name`, `used`, `retain`), so no linker flag is needed.

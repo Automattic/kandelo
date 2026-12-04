@@ -174,6 +174,10 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                               long long a4, long long a5, long long a6,
                               int cancellation_point,
                               uint32_t extra_request_flags);
+/* Records a successful sigaltstack, SIGSEGV sigaction, or main-thread
+ * RLIMIT_STACK into the shadow-stack window. Defined in libc. */
+extern void __kandelo_note_syscall_stack_bounds(long n, long long a1,
+    long long a2, long long a3);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
@@ -554,8 +558,14 @@ _Static_assert(offsetof(siginfo_t, si_overrun)
  * threads' pointer arithmetic into the same memory region. */
 #if __SIZEOF_POINTER__ == 8
 __asm__(".globaltype __channel_base, i64\n");
+__asm__(
+	".globaltype __stack_limit, i64\n"
+	".globaltype __stack_base, i64\n");
 #else
 __asm__(".globaltype __channel_base, i32\n");
+__asm__(
+	".globaltype __stack_limit, i32\n"
+	".globaltype __stack_base, i32\n");
 #endif
 
 static inline uintptr_t get_channel_base(void) {
@@ -826,16 +836,34 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
     /* Clear signal delivery area before calling handler */
     *sig_signum_ptr = 0;
 
-    /* Save the current shadow stack pointer and switch to alt stack
-     * if the kernel told us to.  We use inline asm to access the wasm
-     * __stack_pointer global directly.  The saved_sp local lives in a
-     * wasm register (not on the shadow stack) so it survives the switch. */
+    /* Save the shadow-stack window and switch to the alt stack when the
+     * kernel told us to. Limit and base move first, in this same function:
+     * a helper that returned would fault on its epilogue, because the
+     * caller's pointer is outside the new window. The saved values live in
+     * wasm registers, so they survive the switch. */
+    uintptr_t saved_limit = 0;
+    uintptr_t saved_base = 0;
     void *saved_sp = 0;
-    if (alt_sp != 0) {
-        __asm__ volatile("global.get __stack_pointer\nlocal.set %0" : "=r"(saved_sp));
-        void *new_sp = (void *)(uintptr_t)(alt_sp + alt_size);
-        /* Shadow stack grows downward — set to top of alt stack buffer */
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(new_sp));
+    int switched = alt_sp != 0;
+    if (switched) {
+        uintptr_t alt_low = alt_sp;
+        uintptr_t alt_high = alt_sp + alt_size;
+        __asm__ volatile(
+            "global.get __stack_limit\n"
+            "local.set %0\n"
+            "global.get __stack_base\n"
+            "local.set %1\n"
+            "global.get __stack_pointer\n"
+            "local.set %2\n"
+            "local.get %3\n"
+            "global.set __stack_limit\n"
+            "local.get %4\n"
+            "global.set __stack_base\n"
+            "local.get %4\n"
+            "global.set __stack_pointer\n"
+            : "=&r"(saved_limit), "=&r"(saved_base), "=&r"(saved_sp)
+            : "r"(alt_low), "r"(alt_high)
+            : "memory");
     }
 
     kandelo_caught_handler_depth++;
@@ -884,9 +912,19 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
         sa((int)signum);
     }
 
-    /* Restore shadow stack before making further syscalls */
-    if (saved_sp != 0) {
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(saved_sp));
+    /* Restore the previous window before the next shadow-stack assignment.
+     * Limit and base move first so that assignment is inside the window. */
+    if (switched) {
+        __asm__ volatile(
+            "local.get %0\n"
+            "global.set __stack_limit\n"
+            "local.get %1\n"
+            "global.set __stack_base\n"
+            "local.get %2\n"
+            "global.set __stack_pointer\n"
+            :
+            : "r"(saved_limit), "r"(saved_base), "r"(saved_sp)
+            : "memory");
     }
 
     /* Notify kernel that signal handler has returned.
@@ -1626,6 +1664,11 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
         kernel_exit((int32_t)a1);
     }
 
+    /* wasm64 replaces a2/a3 with the 16-byte sigaction wire before the
+     * kernel call. The stack note has to see musl's k_sigaction, whose
+     * flags sit at offset 8, not the wire's mask. */
+    long long stack_note_a2 = a2;
+    long long stack_note_a3 = a3;
 #if __SIZEOF_POINTER__ == 8
     struct kandelo_sigaction_wire sigaction_in_wire;
     struct kandelo_sigaction_wire sigaction_out_wire;
@@ -1929,6 +1972,7 @@ restart_wait_syscall:
     if (err) {
         return -(long)err;
     }
+    __kandelo_note_syscall_stack_bounds(n, a1, stack_note_a2, stack_note_a3);
     return result;
 }
 

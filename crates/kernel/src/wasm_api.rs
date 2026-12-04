@@ -13414,6 +13414,25 @@ pub extern "C" fn kernel_commit_process_exit(status: i32) -> i32 {
     commit_current_task_exit(status)
 }
 
+/// Record that the current process died from a signal, and return that signal.
+///
+/// The host calls this when a shadow-stack overflow cannot run a handler on
+/// an alternate stack. The guest asks for it by writing `SYS_EXIT` with a
+/// tagged status; the host recognizes the tag and calls this export instead
+/// of committing that integer as a normal exit status. Returning does not
+/// halt the caller. The host unwinds the thread after it observes the signal.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_terminate_signal(signum: i32) -> i32 {
+    let signum = (signum as u32) & 0x7f;
+    if signum == 0 {
+        return 0;
+    }
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let mut host = WasmHostIO;
+    syscalls::sys_exit_by_signal_with_locks(proc, advisory_locks, &mut host, signum);
+    signum as i32
+}
+
 /// Exit the process. Closes all fds and dir streams, sets state to Exited.
 /// For thread workers, just sets exit_status without destroying shared state.
 #[unsafe(no_mangle)]

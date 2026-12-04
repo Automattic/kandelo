@@ -606,6 +606,11 @@ directly bypasses the SDK driver.
 -Wl,--allow-undefined-file=<glue>/kandelo-link-imports.txt  # Base host imports and versioned extensions only
 -Wl,--export-table                 # Export function table (for dlopen)
 -Wl,--export=__stack_pointer       # Required for fork/thread support
+-Wl,-u,__kandelo_stack_overflow    # Pull the shadow-stack overflow trampoline
+-Wl,--export=__stack_limit         # Per-thread lower bound of the shadow stack
+-Wl,--export=__stack_base          # Per-thread upper bound of the shadow stack
+-Wl,--export=__stack_check_suspend # Set across longjmp while the pointer moves
+-Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
 ```
@@ -680,16 +685,15 @@ records that it was built that way. Select it with
 #### Why an 8 MiB main-thread stack
 
 wasm-ld's default shadow stack is only ~64 KiB. WebAssembly has **no stack
-guard page**, so a program that overflows the shadow stack does not fault at the
-overflow — `__stack_pointer` simply keeps decrementing past `__data_end` and
-silently overwrites whatever lives at the top of `.bss`. On this platform that
-region holds the pthread/TLS globals (`__wasm_tp_storage`, the main thread's
-`struct pthread`, and `__pthread_tsd_main`), so an overflow corrupts thread-local
-storage and later surfaces as a **spurious "memory access out of bounds"** in an
-unrelated function (e.g. `__pthread_getspecific` or `pthread_mutex_lock`) — far
-from the actual overflow. Deep call chains in ordinary libraries hit this
-easily; GTK's `gdk_pixbuf_new_from_file` → GObject type-registration → glib
-chain is one confirmed case (see `docs/kandelo-lxde-desktop-demo.md`).
+guard page**. The SDK inserts a check on every `__stack_pointer` assignment
+instead. If the new pointer would leave that thread's `[__stack_limit,
+__stack_base]`, the assignment is not committed and the thread receives
+`SIGSEGV` before any store through the bad pointer. A handler installed with
+`SA_ONSTACK` runs on the alternate stack and may `siglongjmp` out. Without
+one, the process dies with `SIGSEGV`, the same outcome Linux produces when it
+cannot push a signal frame. Each pthread has its own window. The engine's
+own call stack is a separate limit: running it out is an uncatchable host
+trap, not this `SIGSEGV`.
 
 POSIX does **not** mandate a default stack size — it is implementation-defined,
 with `RLIMIT_STACK` governing the main thread. We reserve **8 MiB** because that
@@ -712,10 +716,10 @@ Scope and cost:
 
 The SDK applies 8 MiB only as a **default**, when the caller made no explicit
 request. An explicit request — larger or smaller — is honoured verbatim; a
-request below 8 MiB additionally prints a warning naming the hazard (no stack
-guard page; an overflow corrupts `.bss` silently instead of trapping), since
-the 8 MiB default, not the warning, is what actually protects a program that
-does not deliberately choose otherwise. When more than one `-z stack-size=`
+request below 8 MiB additionally prints a warning. The smaller stack is still
+honoured, and overflowing it raises `SIGSEGV` rather than growing or
+corrupting `.bss`. The 8 MiB default is the capacity Linux programs usually
+assume, not the mechanism that detects overflow. When more than one `-z stack-size=`
 operand is present, the SDK resolves them the same way `wasm-ld` itself does:
 the last occurrence wins, not the largest. The driver first asks
 pinned Clang for a `-###` job trace without injecting executable glue.

@@ -220,6 +220,7 @@ same final-OFD lifetime rules.
 | `sigqueue()` / `rt_sigqueueinfo()` | Full | Sends signal with si_value. RT signals (32-63) are queued with FIFO ordering; standard signals (1-31) coalesced. si_code set to SI_QUEUE (-1). |
 | `rt_sigreturn()` | Stub | Returns 0. Signal trampoline handled by host. |
 | `signalfd()` / `signalfd4()` | Full | Creates a descriptor whose mask is held in a refcounted kernel-global backing, shared across inherited descriptors and retained by non-CLOEXEC exec. Reads return 128-byte `signalfd_siginfo` records for matching pending signals; poll readiness is supported. |
+| Shadow-stack overflow | Partial | Each thread's linear-memory stack is checked before a `__stack_pointer` assignment commits. Crossing that thread's `[__stack_limit, __stack_base]` raises `SIGSEGV` in the overflowing thread and does not write through the bad pointer. `SA_ONSTACK` with a live `sigaltstack` runs the handler on that stack, and `siglongjmp` leaves it. Without an alternate stack the process is terminated with `SIGSEGV`, including when a non-main thread overflows, so the parent's `waitpid` status is signaled. `setrlimit(RLIMIT_STACK)` moves only the main thread's lower bound, and only while that instance's base is still the one crt published. A window of base 0 is unpublished (a wasm global cannot be initialized to any other value) and is not checked yet. The JavaScript engine's own call stack is a separate, uncatchable limit. |
 
 ## Memory Management
 

@@ -5,6 +5,7 @@ revision = 3
 inputs = [
   "packages/registry/wasm-fork-instrument",
   "crates/fork-instrument",
+  "crates/stack-check",
   "crates/program-abi",
   "crates/wasm-artifact",
   "Cargo.toml",

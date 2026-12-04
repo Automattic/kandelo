@@ -25,7 +25,7 @@ kandelo_package_build_ffi_adapter() {
     fi
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid SDK ABI digest: $digest" >&2; return 1; }
     export KANDELO_GUEST_PROGRAM_ABI_DIGEST="$digest"
-    local -a crates=(fork-instrument-capi fork-instrument program-abi wasm-artifact kandelo-ffi-adapter)
+    local -a crates=(fork-instrument-capi fork-instrument stack-check program-abi wasm-artifact kandelo-ffi-adapter)
     mkdir -p "$src/crates"
     for member in "${crates[@]}"; do
         cp -R "$root/crates/$member" "$src/crates/$member"
