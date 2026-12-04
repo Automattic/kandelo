@@ -197,8 +197,9 @@ possible, correct, or more reliable.
 
 - `## Purpose`. State what a user, program, or maintainer should be able to
   do or rely on and why it matters. Describe where current behavior falls
-  short or what new need the PR serves. If the PR advances a larger goal,
-  state the part it delivers.
+  short or what new need the PR serves. Close with the specific outcome
+  this PR will deliver. If it advances a larger goal, name the part it
+  achieves.
 - `## Approach`. Explain what the patch does and how it delivers the
   intended outcome. Include the implementation decisions, tradeoffs, or
   compatibility limits a reviewer needs to judge the approach. Name files
@@ -217,11 +218,11 @@ follows.
 >
 > ## Purpose
 >
-> Developers need to be able to rebuild an image and test the code they just edited. Fifteen image packages could reuse a stale image after an edit to an imported build helper.
+> Developers need to be able to rebuild an image and test the code they just edited. Fifteen image packages could reuse a stale image after an edit to an imported build helper. This PR makes those edits trigger a rebuild of the affected images.
 >
 > ## Approach
 >
-> Declare the imported helpers as build inputs so they contribute to the cache key. Editing a helper then causes the affected images to rebuild.
+> Add the missing helpers to the declared inputs of each affected package so the cache key tracks them alongside the other image sources.
 >
 > ## Validation
 >
