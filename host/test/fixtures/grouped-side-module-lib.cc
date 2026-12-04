@@ -15,6 +15,13 @@ struct Circle : Shape {
 };
 Circle::~Circle() = default;
 
+struct Box : Rect {
+  explicit Box(int side) : Rect(side, side) {}
+  ~Box() override;
+  const char *label() const override { return "box"; }
+};
+Box::~Box() = default;
+
 thread_local int tls_value = 7;
 int counter;
 
@@ -37,10 +44,12 @@ int catch_from_main(main_thrower thrower, int value) {
 int tls_get() { return tls_value; }
 void tls_set(int value) { tls_value = value; }
 int count() { return ++counter; }
+Shape *make_box(int side) { return new Box(side); }
+const std::type_info *box_type() { return &typeid(Box); }
 
 const SideApi api = {
   make_circle, area_of, label_of, is_circle, call_back, throw_from_side,
-  catch_from_main, tls_get, tls_set, count,
+  catch_from_main, tls_get, tls_set, count, make_box, box_type,
 };
 }  // namespace
 

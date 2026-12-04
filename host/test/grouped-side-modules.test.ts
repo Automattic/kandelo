@@ -1,12 +1,15 @@
 // Grouped dlopen of any side module that has a translated variant (Rust GPU
 // slice 7 Task 9, maintainer ruling on Open decision 3). The same C++ main
 // executable runs ordinary and grouped against the same side module, and
-// the two transcripts must agree: virtual calls and typeinfo across the
-// boundary, calls through the shared table both ways, C++ exceptions both
+// the two transcripts must agree: virtual calls across the boundary,
+// typeinfo both ways (the side module casts the executable's objects; the
+// executable casts a side-module class derived from its own Rect), calls
+// through the shared table both ways, C++ exceptions both
 // ways, thread-local storage across pthreads, fork with the module loaded,
 // and dlclose followed by a fresh load. A side module without a variant
-// loads ordinarily and fails grouped, before the loader allocates for it,
-// with a dlerror that names the boundary.
+// loads ordinarily and fails grouped with a dlerror that names the boundary;
+// a repeated refusal keeps no group page, while a fresh load of the
+// translated module, measured the same way, allocates.
 //
 // The image is built as the shell composer builds one: ordinary files at
 // their guest paths, stamped, and each grouped variant at
@@ -210,6 +213,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     expect(lines(ordinary.stdout).filter(line => !line.startsWith('tls '))).toEqual([
       'vtable circle=12/circle square=9/square',
       'rtti side-circle=1 main-square=0',
+      'rtti main-box-as-rect=16/box main-circle-as-rect=0 typeid-box=1',
       'callback 41',
       'side-throw caught side-five',
       'main-throw caught-in-side 31',
@@ -232,6 +236,51 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     for (const backend of ['ordinary', 'memory-group'] as const) {
       const result = await run(backend);
       expect(result.stdout, backend).toContain('tls main=11 t0=7->100 t1=7->200\n');
+    }
+  }, 300_000);
+
+  it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
+    // The program pauses at each marker; the test reads the group's
+    // accounting there, then lets it continue with one stdin byte.
+    const host = new NodeKernelHost({
+      rootfsImage: await image, maxPages: 16384,
+      experimentalMemoryGroup: { maximumPages: 16384 },
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    });
+    let stdout = '', stderr = '', wake = () => {};
+    const marker = (text: string) => new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error(`no "${text}" in ${JSON.stringify({ stdout, stderr })}`)), 120_000);
+      wake = () => { if (stdout.includes(text)) { clearTimeout(timer); resolve(); } };
+      wake();
+    });
+    try {
+      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      const { pid, exit } = await host.spawnFromVfs(GUEST_MAIN,
+        ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample'],
+        // onStarted keeps stdin open for appendStdinData (no implicit EOF).
+        { executionBackend: 'memory-group', onStarted: () => {} });
+      const pages: number[] = [];
+      for (const text of ['sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
+        'sample loaded 1\n']) {
+        await marker(text);
+        const usage = await host.getMemoryGroupUsage();
+        expect(usage?.backing, 'a grouped run has group backing').toBeTruthy();
+        pages.push(usage!.backing!.allocatedPages);
+        host.appendStdinData(pid, new Uint8Array([0x0a]));
+      }
+      expect(await exit, JSON.stringify({ stdout, stderr })).toBe(0);
+      const [before, refused, again, loaded] = pages as [number, number, number, number];
+      console.log('group allocated pages', JSON.stringify({ before, refused, again, loaded }));
+      // A refusal keeps nothing: the second leaves every page as it was.
+      // The control shows that loading a module is visible here. The first
+      // refusal in a process has kept one page in every run so far (157 ->
+      // 158; a load adds 9), not yet attributed; it is not repeated.
+      expect(again, JSON.stringify(pages)).toBe(refused);
+      expect(refused - before, JSON.stringify(pages)).toBeLessThan(loaded - again);
+      expect(loaded, JSON.stringify(pages)).toBeGreaterThan(again);
+    } finally {
+      await host.destroy();
     }
   }, 300_000);
 

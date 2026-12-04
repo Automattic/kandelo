@@ -2,18 +2,27 @@
 // the same checks ordinary and grouped; the test compares the two
 // transcripts line for line. argv[1] is the side module, argv[2] (when
 // present) a side module the image installs without a grouped variant.
+// With argv[3] "sample", the program instead pauses (one stdin byte) before
+// and after each of two dlopens of argv[2] and after a fresh load of
+// argv[1], so the test can read the memory group's accounting at each point.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <stdexcept>
+#include <typeinfo>
 #include "grouped-side-module-api.h"
 
 Shape::~Shape() = default;
 const char *Shape::label() const { return "shape"; }
+Rect::Rect(int width, int height) : width(width), height(height) {}
+Rect::~Rect() = default;
+int Rect::area() const { return width * height; }
 MainError::MainError(int code) : std::runtime_error("main-error"), code(code) {}
 MainError::~MainError() = default;
 
@@ -62,6 +71,32 @@ int main(int argc, char **argv) {
   if (argc < 2) return 2;
   setvbuf(stdout, nullptr, _IONBF, 0);
   void *handle = nullptr;
+  if (argc > 3 && strcmp(argv[3], "sample") == 0) {
+    char byte;
+    // Read the library as libc's dlopen does, so the first sample already
+    // holds the pages that ordinary file read takes.
+    {
+      struct stat st;
+      int fd = open(argv[2], O_RDONLY);
+      if (fd < 0 || fstat(fd, &st) != 0) return 5;
+      char *bytes = static_cast<char *>(malloc(st.st_size));
+      if (!bytes || read(fd, bytes, st.st_size) != st.st_size) return 5;
+      close(fd);
+      free(bytes);
+    }
+    printf("sample before\n");
+    if (read(0, &byte, 1) != 1) return 5;
+    void *missing = dlopen(argv[2], RTLD_NOW);
+    printf("sample refused %s\n", missing ? "loaded" : "refused");
+    if (read(0, &byte, 1) != 1) return 5;
+    void *again = dlopen(argv[2], RTLD_NOW);
+    printf("sample refused-again %s\n", again ? "loaded" : "refused");
+    if (read(0, &byte, 1) != 1) return 5;
+    const SideApi *loaded = open_side(argv[1], &handle);
+    printf("sample loaded %d\n", loaded ? loaded->count() : -1);
+    if (read(0, &byte, 1) != 1) return 5;
+    return loaded && !missing && !again ? 0 : 6;
+  }
   const SideApi *api = open_side(argv[1], &handle);
   if (!api) return 3;
 
@@ -71,6 +106,14 @@ int main(int argc, char **argv) {
   printf("vtable circle=%d/%s square=%d/%s\n", circle->area(), circle->label(),
          api->area_of(&square), api->label_of(&square));
   printf("rtti side-circle=%d main-square=%d\n", api->is_circle(circle), api->is_circle(&square));
+  // The other way: this executable casts side-module objects to its own
+  // Rect, walking Box's and Circle's typeinfo, and compares typeid.
+  Shape *box = api->make_box(4);
+  const Rect *box_as_rect = dynamic_cast<const Rect *>(box);
+  printf("rtti main-box-as-rect=%d/%s main-circle-as-rect=%d typeid-box=%d\n",
+         box_as_rect ? box_as_rect->area() : -1, box->label(),
+         dynamic_cast<const Rect *>(circle) != nullptr, typeid(*box) == *api->box_type());
+  delete box;
   delete circle;
 
   // The side module calls the main executable through the shared table.

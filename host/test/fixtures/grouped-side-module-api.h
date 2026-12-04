@@ -1,17 +1,29 @@
 // The interface between grouped-side-module-main.cc and
 // grouped-side-module-lib.cc (host/test/grouped-side-modules.test.ts).
 // Each class with a vtable has an out-of-line key function, so its vtable
-// and typeinfo have exactly one definition: Shape's and MainError's in the
-// main executable, Circle's in the side module. The side module reaches
+// and typeinfo have exactly one definition: Shape's, Rect's and MainError's
+// in the main executable, Circle's and Box's in the side module. Box derives
+// from the main executable's Rect, so typeinfo is read both ways: the side
+// module casts the main executable's objects, and the main executable casts
+// a side-module object to its own Rect through Box's typeinfo. The side module reaches
 // the main executable's through its imports, as a ScummVM engine plugin
 // reaches the program's.
 #pragma once
 #include <stdexcept>
+#include <typeinfo>
 
 struct Shape {
   virtual ~Shape();
   virtual int area() const = 0;
   virtual const char *label() const;
+};
+
+/** Defined in the main executable; the side module's Box derives from it. */
+struct Rect : Shape {
+  Rect(int width, int height);
+  ~Rect() override;
+  int area() const override;
+  int width, height;
 };
 
 /** Thrown by the main executable and caught in the side module. */
@@ -36,6 +48,8 @@ struct SideApi {
   int (*tls_get)(void);
   void (*tls_set)(int value);
   int (*count)(void);
+  Shape *(*make_box)(int side);
+  const std::type_info *(*box_type)(void);
 };
 
 const SideApi *side_api(void);
