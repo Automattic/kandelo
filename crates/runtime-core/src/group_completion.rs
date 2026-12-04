@@ -286,8 +286,10 @@ impl ProcessTable {
         // words; the prior record survives for libc to read. An
         // extension request that wrote either would corrupt that record.
         // libc must also never store to a copy-on-write page while it
-        // writes a request's header with the channel still IDLE (see
-        // libc/glue/channel_syscall.c).
+        // writes a request's header with the channel still IDLE. Both
+        // windows are in libc/glue/channel_syscall.c: the header stores at
+        // lines 1747-1789 (before CH_PENDING) and the IDLE reset at line
+        // 1845, before the unmarshalling and the CH_SIG_* read.
         binding.signal = None;
         binding.signal_written = false;
         let automatic = invalid || binding.process_exit || binding.exec_retired;

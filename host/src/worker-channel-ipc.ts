@@ -63,15 +63,16 @@ export class WorkerChannelIPC {
    *
    * Channel invariants. This request reuses the caller's own channel, so it
    * is safe only where the channel holds nothing still unread:
-   * - libc resets IDLE before it copies a completion's data words into
-   *   caller buffers and reads the CH_SIG_* record. A copy-on-write store
+   * - libc resets IDLE (libc/glue/channel_syscall.c line 1845) before it
+   *   copies a completion's data words into caller buffers and reads the
+   *   CH_SIG_* record. A copy-on-write store
    *   there sends this request first. It writes flags 0, the kernel marks it
    *   REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, and its publication leaves the
    *   signal area and CH_DATA untouched, so the prior record survives.
    * - While libc writes a request's header with the channel still IDLE
-   *   (before PENDING), no store may reach a copy-on-write page; this
-   *   request would overwrite that header. Only channel words, which fork
-   *   never aliases, are stored there.
+   *   (channel_syscall.c lines 1747-1789, before PENDING), no store may
+   *   reach a copy-on-write page; this request would overwrite that header.
+   *   Only channel words, which fork never aliases, are stored there.
    * A host caller with this channel PENDING or COMPLETE is refused below. */
   breakCopyOnWrite(address: number): number {
     const { result, errno } = this.requestCopyOnWriteBreak(address);
