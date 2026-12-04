@@ -147,8 +147,11 @@ test("the fluid keeps flipping and taking input as the pane resizes", async ({ p
     const half = Math.round(Math.min(startMode.width, startMode.height) * 0.08);
     const dyeAt = async (at: { x: number; y: number }) =>
       coloredPixels(await modePixels(page, canvas, at.x - half, at.y - half, 2 * half, 2 * half));
-    // Let earlier dye fade, then add fresh dye by dragging around the aim.
-    await expect.poll(async () => coloredPixels(await fluidPixels(page, canvas)),
+    // Let earlier dye fade from both windows, then add fresh dye by
+    // dragging around the aim. The windows are read from the sink canvas
+    // through the geometry, so a page toast over the canvas (WebKit
+    // reports a denied pointer lock in one) is not counted as dye.
+    await expect.poll(async () => await dyeAt(aim) + await dyeAt(mirror),
       { timeout: 90_000, intervals: [1_000, 2_000, 5_000] }).toBe(0);
     const from = await modePixelToClient(page, canvas, aim.x - half / 2, aim.y);
     const to = await modePixelToClient(page, canvas, aim.x + half / 2, aim.y);
