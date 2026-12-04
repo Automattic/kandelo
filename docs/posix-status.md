@@ -1046,6 +1046,14 @@ These PHP needs are well-handled by the current kernel:
   compiler facts" in [fork-instrumentation.md](fork-instrumentation.md)).
   Rebuild such a program with `assume-all-entries-fork-returning` to load
   arbitrary side modules.
+  A `dlopen` name without a slash is searched for as musl's loader does:
+  `LD_LIBRARY_PATH` (ignored in a set-user-ID or set-group-ID process),
+  then `/lib:/usr/local/lib:/usr/lib`; the first directory holding the file
+  wins, and a directory where it is missing, not a directory or not
+  searchable is skipped (`libc/glue/dlopen.c`). Not read: musl's
+  `/etc/ld-musl-<arch>.path`, and a loading module's rpath (Wasm side
+  modules carry none). Covered by `host/test/dlopen-e2e.test.ts`. Before
+  slice 7 round 5b the name was opened relative to the working directory.
   Loader-owned VFS/mapping completions leave caught signals pending, and libc
   performs an ordinary signal-delivery checkpoint after each staged import
   returns and after `dlclose`. RTLD_NEXT lookup is not currently supported.

@@ -160,6 +160,54 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     expect(result.stdout).toContain("done");
   });
 
+  // A name without a slash is searched for, as musl's loader does:
+  // LD_LIBRARY_PATH, then /lib:/usr/local/lib:/usr/lib. SDL opens
+  // libudev.so.1 this way. Before the search, dlopen stat()ed the bare name
+  // relative to the working directory and failed.
+  it("finds a library named without a slash in the library search path", { timeout: 30_000 }, async () => {
+    const usrLib = buildSharedLib(`int which(void) { return 1; }`, "libwhich-usr");
+    const optLib = buildSharedLib(`int which(void) { return 2; }`, "libwhich-opt");
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+      #include <string.h>
+
+      static int which(const char *name) {
+        void *lib = dlopen(name, RTLD_NOW);
+        if (!lib) { printf("%s: %s\\n", name, dlerror()); return -1; }
+        int (*fn)(void) = (int (*)(void))dlsym(lib, "which");
+        int value = fn ? fn() : -2;
+        dlclose(lib);
+        return value;
+      }
+
+      int main(void) {
+        printf("bare=%d\\n", which("libwhich.so.1"));
+        printf("missing=%d\\n", which("libabsent.so.1"));
+        return 0;
+      }
+      `,
+      "test-dlopen-search",
+    );
+    const run = (env: string[]) => runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-dlopen-search"],
+      env,
+      useDefaultRootfs: false,
+      execPrograms: new Map([["/usr/lib/libwhich.so.1", usrLib], ["/opt/lib/libwhich.so.1", optLib]]),
+      timeout: 10_000,
+    });
+    const plain = await run([]);
+    expect(plain.exitCode, `stdout=${plain.stdout}\nstderr=${plain.stderr}`).toBe(0);
+    expect(plain.stdout).toBe(
+      "bare=1\nlibabsent.so.1: library not found in the library search path\nmissing=-1\n");
+    // LD_LIBRARY_PATH comes first; an empty or missing element is skipped.
+    const env = await run(["LD_LIBRARY_PATH=/nonexistent::/opt/lib"]);
+    expect(env.exitCode, `stdout=${env.stdout}\nstderr=${env.stderr}`).toBe(0);
+    expect(env.stdout).toContain("bare=2\n");
+  });
+
   it.skipIf(!hasSysroot64 || !hasCompiler("wasm64posix-cc"))(
     "loads and resolves a memory64 shared library through dlopen/dlsym",
     { timeout: 30_000 },

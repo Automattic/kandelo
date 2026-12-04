@@ -31,6 +31,9 @@
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <errno.h>
+#include <limits.h>
 
 /* wasm32posix-c++ hands this file to clang++, which compiles a .c input as
  * C++. Without C linkage, dlopen and friends would be defined under mangled
@@ -73,6 +76,50 @@ static void set_dl_error(const char *msg) {
     dl_error_set = 1;
 }
 
+/*
+ * Open the library `name` names, and copy the path it was found at into
+ * `resolved`. POSIX leaves the search for a name without a slash to the
+ * implementation; this is musl's (ldso/dynlink.c, load_library and
+ * path_open): LD_LIBRARY_PATH unless the process is set-user-ID or
+ * set-group-ID, then /lib:/usr/local/lib:/usr/lib. A directory where the
+ * file is missing, not a directory or not searchable is skipped; any other
+ * open failure ends the search, as in musl. Not read: musl's
+ * /etc/ld-musl-<arch>.path, and a loading module's rpath (side modules carry
+ * none). A program opens a library by name when it does not know where the
+ * system put it: SDL opens libudev.so.1 this way.
+ *
+ * Returns the descriptor, -1 when no directory has the file, or -2 when
+ * the search stopped on an error.
+ */
+static int open_library(const char *name, char *resolved, size_t cap) {
+    if (strchr(name, '/')) {
+        size_t len = strlen(name);
+        if (len >= cap) return -2;
+        memcpy(resolved, name, len + 1);
+        int fd = open(name, O_RDONLY | O_CLOEXEC);
+        return fd >= 0 ? fd : (errno == ENOENT || errno == ENOTDIR ? -1 : -2);
+    }
+    if (strlen(name) > NAME_MAX) return -1;
+    const char *env_path = issetugid() ? NULL : getenv("LD_LIBRARY_PATH");
+    const char *paths[] = { env_path, "/lib:/usr/local/lib:/usr/lib" };
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        const char *s = paths[i];
+        if (!s) continue;
+        for (;;) {
+            s += strspn(s, ":\n");
+            size_t l = strcspn(s, ":\n");
+            if (!l) break;
+            if ((size_t)snprintf(resolved, cap, "%.*s/%s", (int)l, s, name) < cap) {
+                int fd = open(resolved, O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) return fd;
+                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES) return -2;
+            }
+            s += l;
+        }
+    }
+    return -1;
+}
+
 KANDELO_DL_PUBLIC void *dlopen(const char *path, int flags) {
     if (!path) {
         /* An empty host request returns an opaque handle for the main
@@ -93,22 +140,29 @@ KANDELO_DL_PUBLIC void *dlopen(const char *path, int flags) {
         return (void *)(long)handle;
     }
 
+    /* Find and open the file. A name without a slash is searched for, as
+     * musl's loader does (path_open in ldso/dynlink.c). */
+    char resolved[PATH_MAX];
+    int fd = open_library(path, resolved, sizeof resolved);
+    if (fd < 0) {
+        set_dl_error(fd == -1 && !strchr(path, '/')
+                         ? "library not found in the library search path"
+                         : "cannot open library");
+        return NULL;
+    }
+    path = resolved;
+
     /* Stat to get file size */
     struct stat st;
-    if (stat(path, &st) < 0) {
+    if (fstat(fd, &st) < 0) {
+        close(fd);
         set_dl_error("cannot stat library");
         return NULL;
     }
 
     if (st.st_size <= 0 || st.st_size > 64 * 1024 * 1024) {
+        close(fd);
         set_dl_error("invalid library size");
-        return NULL;
-    }
-
-    /* Open the .so file */
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        set_dl_error("cannot open library");
         return NULL;
     }
 
