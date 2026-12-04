@@ -108,7 +108,7 @@ interface Machine {
 /** A Node machine with a memory group and the WebGL 2 double; `display`
  * makes it a kgpu display machine whose presenter relays to a port this
  * test acknowledges, as `attachKgpuDisplaySink` does. */
-async function machine(display: boolean, options: { kernelMaxPages?: number } = { kernelMaxPages: 1024 }): Promise<Machine> {
+async function machine(display: boolean, options: { kernelMaxPages?: number } = { kernelMaxPages: 1024 }, trace?: string): Promise<Machine> {
   let stdout = '', stderr = '';
   const diagnostics: string[] = [], sinkFrames: number[] = [];
   let port: NodeMessagePort | undefined, sinkClosed: Promise<void> | null = null;
@@ -125,7 +125,7 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
   const host = new NodeKernelHost({
     rootfsImage, maxPages: 16384, ...options,
     experimentalMemoryGroup: { maximumPages: 16384 },
-    kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+    kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts${trace ? `?trace=${trace}` : ''}`, import.meta.url).href,
     ...(display ? { kgpuDisplay: { port: port as unknown as MessagePort } } : {}),
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -315,16 +315,30 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
     // ffplay creates its window hidden and without SDL_WINDOW_OPENGL;
     // SDL_CreateRenderer then recreates it as an OpenGL window, which on
     // KMSDRM tears down and rebuilds the GBM and EGL surfaces, a path no
-    // slice 6 demo took (Task 0 correction 7). SDL's GLES2 renderer draws
-    // each frame from YUV planes uploaded as luminance textures.
+    // slice 6 demo took (Task 0 correction 7). lavfi's testsrc is rgb24,
+    // which ffplay would upload as one RGBA texture; the graph converts it
+    // to yuv420p, as a decoded video is, so ffplay creates an IYUV texture
+    // and SDL's GLES2 renderer draws each frame from three luminance planes.
     // ffplay's grouped image (about 24 MB of code) does not bind in the
     // 64 MiB kernel heap the smaller demos run with: the kernel refuses it
     // with ENOMEM (slice 6 D6-1). The host's default heap, which the
     // Freeciv and ScummVM first-swap cases use too, takes it.
-    const m = await machine(true, {});
+    // The double traces each texture upload (`?trace=`), so the case sees
+    // the YUV planes arrive as single-channel luminance textures (Tasks
+    // 6b-8 review M2): at 320x240, a full-size Y plane and quarter-size U
+    // and V planes. (Without the format filter the uploads are RGBA, and
+    // this check fails.)
+    const traceName = `ffplay-uploads-${process.pid}`;
+    const uploads: Array<{ call: string; width: number; height: number; format: number }> = [];
+    const channel = new BroadcastChannel(traceName);
+    channel.onmessage = (event: MessageEvent) => {
+      const data = event.data as { call?: string; width: number; height: number; format: number };
+      if (data.call === 'texImage2D' || data.call === 'texSubImage2D') uploads.push(data as typeof uploads[number]);
+    };
+    const m = await machine(true, {}, traceName);
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
-        ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10'],
+        ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10,format=yuv420p'],
         { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
       expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
@@ -338,7 +352,17 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
       expect(await within(exit, 120_000, 'ffplay exit after its source ends'), detail()).toBe(0);
       expect(m.stderr(), detail()).not.toMatch(/kandelo-gl: |Couldn't load GLES2 function|Failed to create/);
       expect(m.diagnostics).toEqual([]);
+      // At least ten frames of Y (320x240) and of U and V (160x120)
+      // uploads, each a one-channel luminance image (GL_LUMINANCE, or
+      // RED once kandelo-gl's executor gives it a sized WebGL 2 format).
+      const LUMINANCE = 0x1909, RED = 0x1903;
+      const planes = (width: number, height: number) => uploads.filter(upload =>
+        upload.width === width && upload.height === height && (upload.format === LUMINANCE || upload.format === RED)).length;
+      const seen = JSON.stringify(uploads.slice(0, 12));
+      expect(planes(320, 240), seen).toBeGreaterThanOrEqual(10);
+      expect(planes(160, 120), seen).toBeGreaterThanOrEqual(20);
     } finally {
+      channel.close();
       await m.host.destroy();
     }
   }, 300_000);
