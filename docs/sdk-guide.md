@@ -308,6 +308,16 @@ table imports, pointer globals, and GOT entries are width-specific.
 systems: a program that calls them gets Kandelo's loader with or without
 `-ldl`. `RTLD_NEXT` lookup is not currently supported.
 
+A program running in a memory group (a grouped program, such as ScummVM on
+its kgpu display machine) loads a side module only through its translated
+variant, installed at the SHA-256 of the library's bytes; `dlopen` of a
+library without one fails before loading anything, and `dlerror()` names the
+path it looked at. Package builds derive the variants
+([shared-memory groups](shared-memory-groups.md#side-modules)); for a
+library built by hand, run `wasm32posix-shared-memory --side-module`. A
+library built inside Kandelo with its own clang has no variant, so only
+ordinary processes can load it.
+
 #### Plugin modules and the programs that load them
 
 A side module carries no libc: every symbol it does not define, libc's
@@ -1586,8 +1596,13 @@ is capacity, not measured RAM. See [inspection units and lifetime semantics](sha
 The command uses this checkout's normal SDK program version, ABI stamp and fork
 instrumenter, then compiles the checked translation helpers and runs
 `crates/shared-memory-instrument`. It retains the ordinary input, refuses stale
-stamps, side modules and already translated input, and validates the emitted
-Wasm. The versioned memory import changes no function, global or table indices;
+stamps and already translated input, and validates the emitted Wasm. A side
+module needs `--side-module`, which translates a `cc -shared` library into the
+variant a grouped process loads; install it at
+`/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`. The
+package resolver derives these for packages
+([side-module variants](package-management.md#shared-memory-outputs)), and a
+grouped `dlopen` of a library without one fails, naming the path. The versioned memory import changes no function, global or table indices;
 fork descriptor identities stay intact. This extension does not change the
 frozen program ABI 56 or permit an ordinary host to substitute `env.memory`.
 

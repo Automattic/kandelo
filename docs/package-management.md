@@ -940,6 +940,38 @@ list or desktop dependency is required. The runtime retains kernel descriptor
 binding; availability in an image does not opt an ordinary launch into sharing.
 See [shared-memory groups](shared-memory-groups.md) for launch and trust limits.
 
+**Side-module variants.** A grouped process loads a side module only through
+its translated variant, so the resolver derives one for each side module a
+grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
+
+- a program with a `shared_memory_from` output derives one for each `.so`
+  `[[runtime_files]]` artifact. The manifest loader declares it as a derived
+  ZIP output beside the source (`lib/scummvm/libsky.so` →
+  `lib/scummvm/libsky-shared.zip`, output name `libsky-shared`), so it is
+  receipted, mirrored and validated like any output and reaches image
+  recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
+  keyed by the SHA-256 of the installed library;
+- a library derives one for each `.so` in `[outputs].libs`, written at
+  `libexec/kandelo/memory-group/<sha256>/program.wasm` in its package tree,
+  where a bundle that installs the library copies it from (the Node bundle
+  does).
+
+The resolver stamps each side module's ABI contract first (idempotently), so
+the installed bytes are the ones the variant names, then runs
+`wasm32posix-shared-memory --side-module` and validates a single
+`program.wasm` whose layout records that digest. A derived output name or
+path never shadows a declared one. A program without a grouped output derives
+none. To opt out, declare why:
+
+```toml
+[shared_memory]
+side_module_variants = false
+reason = "…"
+```
+
+The translator, its helpers and this derivation enter the cache key of the
+packages that derive variants, with the derived list itself.
+
 Optional [package session procedures](package-sessions.md) use this same
 runtime-file contract. Packages declare offer setup forms, participant join
 forms, and launch arguments; images install their manifests for runtime

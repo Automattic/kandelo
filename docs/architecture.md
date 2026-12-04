@@ -71,8 +71,10 @@ from its physical instantiation memory. Ordinary processes keep genuine linear
 memory and direct native views. Grouped images use explicit checked byte,
 scalar and atomic operations over a page-table root; they expose no substitute
 `.buffer` or rewritten global constructors. Fork continuation, reference and
-loader metadata use the same image source. Grouped side modules are refused
-before dependency I/O; compatible static executables use the SDK producer.
+loader metadata use the same image source. A grouped side module loads
+through the translated variant installed at the SHA-256 of the bytes
+`dlopen` read; without one it is refused before the loader allocates
+anything. Executables and side modules both use the SDK producer.
 
 The dedicated kernel Worker registers an image source only through its owned
 published replica handle and an exact Rust receipt/generation check. Once an
@@ -7809,7 +7811,8 @@ draw through the userspace EGL 1.5 and GLES 2.0 driver, `crates/kandelo-gl`
 (see [the userspace driver](#userspace-driver-slice-2)).
 
 Since Rust GPU slice 6 four shipped programs use kgpu: `modeset`, the
-SDL2 playground (`sdl2-demo`), the Freeciv client and `scummvm-static`.
+SDL2 playground (`sdl2-demo`), the Freeciv client and ScummVM (the
+static build then; the plugin build since slice 7 Task 9).
 Each links the driver through the `kandelo-gl` package (Known gaps, "Not
 in the sysroot") and runs as a grouped program on a kgpu display machine,
 whose GPU worker presents the KMS display. A shell image profile asks for
@@ -10380,7 +10383,7 @@ develop merge
   deletes the package.
 - **Moved programs draw only on a kgpu display machine.** Since slice 6,
   `modeset`, the SDL2 playground (`sdl2-demo`), the Freeciv client and
-  `scummvm-static` link `kandelo-gl` with no old-stack variant beside them
+  ScummVM link `kandelo-gl` with no old-stack variant beside them
   (ruling H2). Each package's grouped output draws as a memory-group
   member on a kgpu display machine. The ordinary output finds no GPU
   outside a group (`-EOPNOTSUPP`): `eglInitialize` fails with one

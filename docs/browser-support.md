@@ -855,8 +855,8 @@ Playwright headless Firefox 155, WebKit 26.6 and Chromium 153
 display; [conformance](graphics/kgpu-conformance.md)). Native
 Safari and iOS are unverified.
 
-**The four demo computers (Rust GPU slice 6).** The Freeciv, ScummVM
-(`scummvm-static`), SDL2 and modeset computers are kgpu display machines
+**The four demo computers (Rust GPU slice 6).** The Freeciv, ScummVM,
+SDL2 and modeset computers are kgpu display machines
 whose programs run grouped on the Rust driver. On Playwright headless
 Firefox 155, WebKit 26.6 and Chromium 153 against the canonical products,
 each boots, presents through the sink, takes one input it acts on and
@@ -1088,7 +1088,7 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is **fetched at page load** from a commit-pinned CDN URL (SHA-256 verified, Cache API cached); no IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
 | sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display machine, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
 | modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
-| scummvm | ScummVM 2026.3.0 (`scummvm-static`) | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm-static`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
+| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
 | freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation through `kandelo-gl` on the kgpu GPU worker (the client is a grouped program on a kgpu display machine, Rust GPU slice 6; the server uses no GPU), and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
 | love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port, a grouped program on a kgpu display machine rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 7), with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
@@ -1111,10 +1111,11 @@ ordinary shell programs keep ordinary execution and normal files retain the
 computer's storage policy. The shell supplies independently lazy SDK
 alternatives without replacing ordinary executable identities. Custom image
 metadata cannot grant the host capability. SFWBar links its application-menu
-implementation into its executable because grouped side modules remain
-unsupported. Installed Node is the exception: its Amaro and Undici libraries
-have translated variants and share the calling process's page table. That
-exception is not a general `dlopen` capability. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
+implementation into its executable. A grouped process loads a side module
+through its translated variant, which the package build derives for every
+side module of a package with a grouped output (ScummVM's engine plugins,
+installed Node's Amaro and Undici libraries); a library without one fails
+`dlopen` with a `dlerror` naming the boundary. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
 
 ### Wayland desktop demo (retired from the default build)
 
@@ -1896,32 +1897,27 @@ upstream ScummVM fullscreen on `/dev/dri/card0`: SDL2's
 KMSDRM backend takes DRM master and renders GLES2 straight to the display,
 and audio goes through OSS on `/dev/dsp`. It is a kgpu display machine
 (Rust GPU slice 6): its GL is `kandelo-gl`, so the engine runs as a
-memory-group program, and a grouped program cannot `dlopen` plugins. The
-machine therefore runs the `scummvm-static` build, every engine linked
-in: `/usr/bin/scummvm-static` and `/usr/bin/scummvm-static-play`. The
-program (`/usr/libexec/scummvm-static`) and the GUI data the package
-declares as runtime files (themes, icons and fonts under
-`/usr/share/scummvm-static`) are lazy files in the shell image, fetched on
-first use. The shared game importer prefers the plugin engine, which
-renders on the computers that are not display machines, unless the
-booted profile's image metadata prefers another: the ScummVM profile
-declares `exchange.prefer: ["scummvm-static"]` in
-`/etc/kandelo/demo.json`, and the importer reads it for the profile the
-session records in `/run/kandelo/profile`. A game zip dropped on the
-ScummVM computer is detected by `scummvm-static`, the launcher is
-stopped, and a terminal opens running `scummvm-static` on the game; its
-request names the KMS display (`kandelo-page-terminal --display=kms`),
-so the display machine starts it grouped. Mystery House dropped this way
-starts and presents frames (Firefox, partial image,
-`game-content-drop.spec.ts`; slice 6 review I3). Before, the importer
-chose the plugin engine there, whose grouped exec failed with `ENOEXEC`.
-**Load game data** in the display's dock sends the zip the same way, but
-was not driven separately after the change. Adding a game from inside
-ScummVM's own launcher was not tried.
+memory-group program. Since slice 7 Task 9 that is the plugin build:
+`/usr/bin/scummvm` and `/usr/bin/scummvm-play`, with each engine plugin
+loaded through its grouped variant (below). The program
+(`/usr/libexec/scummvm`), its plugins, their grouped variants and the data
+the package declares as runtime files (themes, icons and fonts, and the
+engine data files Dráscula, Lure, Queen, Sky, God of Thunder and WAGE read
+at startup, under `/usr/share/scummvm`) are lazy files in the shell image,
+fetched on first use. The shared game importer starts ScummVM only on a
+kgpu display machine: it reads the booted profile's runtime features from
+`/etc/kandelo/demo.json`, for the profile the session records in
+`/run/kandelo/profile`. A game zip dropped on the ScummVM computer is
+detected, the launcher is stopped, and a terminal opens running
+`scummvm` on the game; its request names the KMS display
+(`kandelo-page-terminal --display=kms`), so the display machine starts it
+grouped. On any other computer a SCUMM game is refused before anything
+starts, with a reason naming the boundary: every computer becomes a kgpu
+display machine in Rust GPU slice 8. Other content in the same drop still
+imports. **Load game data** in the display's dock sends the zip the same
+way. Adding a game from inside ScummVM's own launcher was not tried.
 
-The plugin `scummvm` package, described next, stays an ordinary
-old-stack program for ordinary terminals; no profile uses it. Each of its
-engines is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
+Each of the package's engines is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
 also a lazy file: the SCUMM engine (with its `scumm-7-8` sub-engine) plus
 the engine of every freeware game below (Sky, Drascula, DreamWeb, Queen,
 God of Thunder, Griffon, Lure, ADL, Parallaction, CGE, CGE2, SLUDGE and
@@ -1933,9 +1929,12 @@ downloads the program plus the one engine of the game it plays. SDL2's
 `SDL_LoadObject` is the real loader (the `sdl2` package builds with
 `--enable-loadso`), and the program links with `--export-all` so a plugin
 resolves every function it imports against it; the package build fails if
-any plugin import has no export to bind to. Both builds' commands
-(`/usr/bin/scummvm`, `/usr/bin/scummvm-static`) are small wrappers in the
-image that:
+any plugin import has no export to bind to. A grouped process loads each
+plugin through the translated variant the package build derives for it
+(`lib/scummvm/lib<engine>-shared.zip`, installed at
+`/usr/libexec/kandelo/memory-group/<sha256 of the plugin>/`; see
+[side modules](shared-memory-groups.md#side-modules)).
+The command (`/usr/bin/scummvm`) is a small wrapper in the image that:
 
 - names SDL's backends in the environment. The `sdl2` package is built
   with `--disable-libudev`, so SDL's evdev layer only finds the kernel's
@@ -1971,7 +1970,7 @@ ScummVM project publishes beside it; the image builder writes it to
 profile's dock menu does not list exactly its games. Each button and menu
 entry is a `dockActions` command: it ends the running ScummVM (the
 framebuffer pane signals the `/dev/fb0` owner, described below), then runs
-`/usr/bin/scummvm-static-play <game>` in the machine's shell. That script
+`/usr/bin/scummvm-play <game>` in the machine's shell. That script
 downloads the archive with the machine's own `curl` — in the browser that
 goes through the CORS proxy described below, because the site grants no CORS
 — reporting a percentage against the catalog size (the guest receives
@@ -1997,7 +1996,7 @@ the other games were not run on the display machine.
 No other game ships with the machine: no Kandelo package carries a commercial
 SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
 display's dock, or a drop) hands it to the game importer, which detects
-the game and starts it on `scummvm-static`, as described above. The pointer is a real absolute device (`/dev/input/event1`
+the game and starts it on `scummvm`, as described above. The pointer is a real absolute device (`/dev/input/event1`
 reports `EV_ABS` positions), and the browser hides its own cursor over the
 display because ScummVM draws one.
 
@@ -3670,15 +3669,12 @@ declare these blocks.
   several must name one.
 
 A profile's `exchange` block holds the file picker's `label` and
-`accept` hints, which shape only the page, and optionally `prefer`: up to
-16 `/usr/bin` command names that the machine's exchange handlers start
-first when more than one installed program could open a drop. `prefer`
-is for the guest: a handler reads it from `/etc/kandelo/demo.json` for
-the profile the session records in `/run/kandelo/profile` (the profile
-id and a newline, written into the fresh `/run` at each boot, like the
-boot inputs; absent on the Node host). The shell image's ScummVM profile
-prefers `scummvm-static`, and the image builder refuses a `prefer` name
-that no selected package installs.
+`accept` hints, which shape only the page. A guest program can read its
+own profile's metadata from `/etc/kandelo/demo.json` for the profile the
+session records in `/run/kandelo/profile` (the profile id and a newline,
+written into the fresh `/run` at each boot, like the boot inputs; absent
+on the Node host); the game importer reads the runtime features there to
+tell a kgpu display machine.
 
 Files reach a machine through Kandelo exchange (`docs/architecture.md`,
 "Kandelo exchange"), not through the profile. Dropping files or folders on
