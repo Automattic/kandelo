@@ -47,10 +47,12 @@ break as request 607 on its own idle channel. The kernel Worker calls the new
 optional kernel export `kernel_memory_group_break_cow(pid, address) -> i64`
 for writes it makes between kernel entries: the physical address, or
 `-ENOMEM`, `-EFAULT` or `-ESRCH`. Copy-outs the kernel makes itself, inside
-an entry, break in Rust before the host write
-(`ProcessTable::write_process_bytes`). Kernel-side breaks take no pause gate.
-A copy-out refused for lack of a frame fails with `ENOMEM`. Program ABI 56, its digest, the base
-syscall table and the supported-program baseline are unchanged.
+an entry, break in Rust as each page is written
+(`runtime_core::copy_out::CopyOutHost`). Kernel-side breaks take no pause
+gate. A copy-out refused for lack of a frame fails with `ENOMEM`. Program
+ABI 56, its digest, the base syscall table and the supported-program
+baseline are unchanged. See
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
 
 ## Task CPU time
 

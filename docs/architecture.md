@@ -71,32 +71,21 @@ native or graphics lookup. Kernel process-byte imports, extent validation,
 syscall planning and completion use that source. The native snapshot comparator
 remains on its direct path; grouped comparisons request an owned read.
 
-A grouped fork leaves untouched private pages shared and marked copy-on-write.
-Host writes, atomic stores, read-modify-writes and notifies through a grouped
-source call the Rust access helper's `private` first. It asks the source's
-break transport to break each copy-on-write page, then translates the range
-again, so the host never stores into a frame another image still reads. Reads
-and preflight checks never break. A process Worker's transport is its own
-task's channel (request 603), refused while that channel carries a request.
-The kernel Worker's transport is the `kernel_memory_group_break_cow` export,
-called through the scoped instance of the entry that makes the write. A Rust
-copy-out inside a kernel entry cannot re-enter the kernel, so Rust breaks the
-range itself before it asks the host to write. The kernel frame that borrows
-the target process splits the `ProcessTable` to also borrow its memory groups,
-and wraps its host in `runtime_core::copy_out::CopyOutHost`, whose
-`proc_write_bytes` breaks every copy-on-write page of the range for that task.
-Every syscall that copies results out through a caller pointer (wait status,
-`epoll_wait` events, `getrandom`, `read`/`readv`/`recvmsg` buffers, System V
-IPC structures, `mq_receive`, `F_GETLK`, `MADV_DONTNEED` zeroing, DRM and
-`SIOCGIFCONF` ioctls, futex condition sequences) runs under such a host, so a
-page untouched since fork is broken, not refused. A refused break answers
-`ENOMEM`. If a kernel copy-out ever reaches an unbroken alias, the host
-reports it as a `copy-on-write` host diagnostic and the syscall fails with
-`EFAULT`. Fork copies the forking task's fork-save page, below its channel,
-with the channel itself: the child's process Worker reads the continuation
-anchor and resets its copied loader lock there before it has a break
-transport. A grouped source offers no engine observation by virtual address:
-the kernel Worker arms observations only on physical words Rust selected.
+A grouped fork leaves untouched private pages shared and marked
+copy-on-write. Every writer breaks such a page through the kernel before it
+stores. Host writes, atomic stores, read-modify-writes and notifies through a
+grouped source call the Rust access helper's `private` first, which breaks
+each copy-on-write page of the range and translates it again; reads and
+preflight checks never break. A process Worker sends request 607 on its own
+idle channel. The kernel Worker calls the `kernel_memory_group_break_cow`
+export through the scoped instance of the entry that makes the write. Rust
+copy-outs inside a kernel entry break at write time through
+`runtime_core::copy_out::CopyOutHost`. A grouped source offers no engine
+observation by virtual address: the kernel Worker arms observations only on
+physical words Rust selected. See
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork) for custody,
+failure, the pages fork still copies, the syscall-channel invariant and known
+boundaries.
 
 Kernel image access outlives any one execution replica. Native channel listeners
 pin the exact physical word they armed until the engine promise settles, even
@@ -1793,7 +1782,9 @@ ordinary fork child runs. An ordinary fork child that immediately calls
 `exec()` therefore pays for both the discarded fork copy and the replacement
 program memory. Kandelo's
 non-forking `posix_spawn()` path avoids that copy when the caller can describe
-the requested child entirely with spawn actions and attributes.
+the requested child entirely with spawn actions and attributes. A fork inside an
+opt-in memory group shares untouched private pages copy-on-write instead; see
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
 
 The copy has two modes, selected with the `forkCopy` option of
 `NodeKernelHost` and `BrowserKernel` and passed to the kernel worker's
