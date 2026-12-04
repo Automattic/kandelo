@@ -772,7 +772,9 @@ const LAYOUT_TRANSITION = /^(all|width|height|(min|max)-(width|height)|inline-si
  *  container (the sidebar's width transition re-sizes the pane beside it,
  *  and the sidebar is no ancestor of the pane). A transition elsewhere in
  *  the document (a dock section collapsing) cannot, and holds nothing
- *  (9c review M5). */
+ *  (9c review M5). The review's ruling named the pane and its ancestors;
+ *  boxes beside them are a deliberate, accepted deviation, because the
+ *  ancestors alone would miss the sidebar case the hold exists for. */
 function animationMovesTarget(animation: Animation, target: HTMLElement): boolean {
   const element = (animation.effect as { target?: Element | null } | null)?.target;
   if (!element) return false;
