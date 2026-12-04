@@ -452,6 +452,12 @@ These are kernel-host changes that extend the same `HOST_ADAPTER_VERSION`
 44 history line (slice 7 ruling J10), which is renumbered at the batch
 merge. The program digest and `ABI_VERSION` 56 are unchanged.
 
+Slice 7 Task 9's review (I1) adds extension request 604,
+`GROUPED_SIDE_MODULE_V1`, and its descriptor (`fd`, a 32-byte In digest, a
+32-byte Out digest): a grouped `dlopen` has the kernel admit a side
+module's translated variant (`runtime_core::side_module_variant`). It is a
+kernel-host request like 600-603, so it extends the same 44 history line.
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
