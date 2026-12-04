@@ -2,7 +2,7 @@ import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
-import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
+import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
 import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
@@ -3430,9 +3430,11 @@ export class CentralizedKernelWorker {
   // authority. Retirement removes that registration before exit publication.
   #committedGroupExecs = new Map<number, GroupedExecPreparationState>();
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
+  #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
   async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
     prepareImageTarget: (path: string) => number, group: number): Promise<Uint8Array<ArrayBuffer> | null> {
-    const path = sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes));
+    const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
+    const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
     const image = await retryKernelEntryResult(() => prepareImageTarget(path));
     if (image === -ERRNO.ENOENT) return null;
     if (image <= 0) throw new PreparedExecTargetError('Cannot retain SDK program variant', image < 0 ? -image : EIO);

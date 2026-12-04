@@ -444,7 +444,11 @@ at `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`; it needs no
 separate program list or desktop package. Ordinary executables retain their
 original bytes and guest paths. The host locates a candidate by source digest;
 the kernel validates and binds the retained source and implementation descriptors
-for an explicit shared launch. The embedding host configures the backend and
+for an explicit shared launch. Both sides remember the source digest of a
+kernel-attested file version or archive extent, so relaunching an unchanged
+program does not hash it again. The kernel still checks every candidate's
+recorded source digest, and it copies the candidate snapshot it already read
+instead of reading the file again while that file's version is unchanged. The embedding host configures the backend and
 budget. Image metadata or URL parameters cannot grant it.
 
 For development, compose a normal partial shell containing the desktop
