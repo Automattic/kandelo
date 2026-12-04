@@ -606,6 +606,20 @@ mod tests {
     }
 
     #[test]
+    fn a_write_only_alias_breaks_for_a_store_and_keeps_its_rights() {
+        let (mut memory, root) = aliased(1);
+        let slot = root + L::ROOT_HEADER_BYTES;
+        memory.store(slot, 4 * L::PAGE_BYTES | 4 | 2);
+        assert_eq!(check(&memory, root, 1, 0, 4, 2), 0);
+        assert_eq!(private(&mut memory, root, 1, 0, 4, 2), 0);
+        assert_eq!(memory.breaks, [0]);
+        assert_eq!(memory.load(slot), 10 * L::PAGE_BYTES | 2);
+        assert_eq!(span(&memory, root, 1, 0, 4, 2), (4u64 << 32) | u64::from(10 * L::PAGE_BYTES));
+        // A read or a wait still needs read rights.
+        assert_eq!(check(&memory, root, 1, 0, 4, 1), PROTECTION);
+    }
+
+    #[test]
     fn a_split_write_breaks_each_page_and_retranslates_after_a_fork_realiases() {
         let (mut memory, root) = aliased(2);
         let first = root + L::ROOT_HEADER_BYTES;

@@ -320,9 +320,10 @@ keeps bit 2 and takes the frame on its own next store.
 A refused break changes no entry and no count, and returns any frame it
 charged, so neither image sees a byte change. `ENOMEM` means no frame is
 free. `EAGAIN` means the root lock is held or the image has a staged
-mapping. `EFAULT` means the page is unmapped or unreadable. Only an entry
-that cannot be put back after a failed table store poisons the storage
-owner.
+mapping. `EFAULT` means the page is unmapped or `PROT_NONE`. A write-only
+page breaks like any other: the kernel copies its bytes whatever the
+guest's rights. Only an entry that cannot be put back after a failed table
+store poisons the storage owner.
 
 ### Dropping shares
 
