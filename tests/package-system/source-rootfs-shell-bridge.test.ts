@@ -445,7 +445,14 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
   return JSON.parse(readFileSync(out, "utf8"));
 }
 
-describe("canonical source-rootfs shell", () => {
+// WHY a per-case deadline: whichever case builds the first image in a run
+// resolves real package artifacts through the binary resolver. After a
+// change to a global build input (any xtask source, measured with a touch)
+// that resolution spends 50-60 s on the resolver's freshness work, once per
+// resolution until it persists; reruns take 0.6 s. The 5 s default failed
+// "ships every /etc/profile.d script" in slice 7 Tasks 9 and 9b for this
+// reason alone.
+describe("canonical source-rootfs shell", { timeout: 300_000 }, () => {
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
       version: 1 as const,
