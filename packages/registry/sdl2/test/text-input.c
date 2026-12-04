@@ -9,7 +9,6 @@
 int main(void)
 {
     SDL_setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
-    SDL_setenv("SDL_EVDEV_DEVICES", "2:/dev/input/event0,1:/dev/input/event1", 1);
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;

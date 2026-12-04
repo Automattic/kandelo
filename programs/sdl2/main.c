@@ -499,9 +499,9 @@ static const char help_text[] =
     "\n"
     "sdl2 is a GLSL playground built on SDL2. It uses SDL's kmsdrm video\n"
     "driver, which draws through /dev/dri/card0, its dsp audio driver, and\n"
-    "keyboard and mouse input from /dev/input/event0 and /dev/input/event1;\n"
-    "it sets SDL_VIDEODRIVER, SDL_AUDIODRIVER and SDL_EVDEV_DEVICES to select\n"
-    "these. The display is split into a text editor on the left two thirds\n"
+    "keyboard and mouse input from the devices libudev lists under /dev/input;\n"
+    "it sets SDL_VIDEODRIVER and SDL_AUDIODRIVER to select the first two.\n"
+    "The display is split into a text editor on the left two thirds\n"
     "and the running image shader on the right.\n"
     "\n"
     "The image shader defines mainImage(out vec4, in vec2) and may use the\n"
@@ -555,14 +555,8 @@ int main(int argc, char **argv) {
 
     setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
     setenv("SDL_AUDIODRIVER", "dsp", 1);
-    /* Without libudev, src/core/linux/SDL_evdev.c::SDL_EVDEV_Init
-     * leaves the device list empty (its no-udev branch is a literal
-     * `TODO: scan like a caveman`). SDL_EVDEV_DEVICES is the
-     * upstream-blessed escape hatch — class 2 = keyboard, class
-     * 1 = mouse — matching the kernel's two virtual input devices
-     * (host/test/input-evdev.test.ts). */
-    setenv("SDL_EVDEV_DEVICES",
-           "2:/dev/input/event0,1:/dev/input/event1", 1);
+    /* SDL's evdev input finds the kernel's keyboard and mouse through
+     * libudev (libudev.so.1, which SDL opens at run time). */
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) {
         fprintf(stderr, "FAIL: SDL_Init: %s\n", SDL_GetError());

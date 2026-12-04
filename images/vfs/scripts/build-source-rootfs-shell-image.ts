@@ -527,10 +527,9 @@ const GAME_EXCHANGE_RULES: ReadonlyArray<{
  *   compositor's socket at $XDG_RUNTIME_DIR/wayland-0, e.g. from Omarchy's
  *   launcher or a terminal on that desktop) SDL picks its Wayland backend and
  *   ScummVM opens as a window. On a bare display (the ScummVM machine) the
- *   video driver is pinned to KMSDRM, and because Kandelo has no libudev,
- *   SDL's evdev layer only finds the kernel's input devices when
- *   SDL_EVDEV_DEVICES lists them (class 2 = keyboard, 1 = mouse). Audio is
- *   OSS either way.
+ *   video driver is pinned to KMSDRM, and SDL finds the kernel's keyboard
+ *   and pointer through libudev (/usr/lib/libudev.so.1, which the sdl2
+ *   package's runtime_libraries installs). Audio is OSS either way.
  * - The config lives in the user's home, because ScummVM rewrites it whenever
  *   the user adds a game or changes an option. The first launch seeds it so
  *   the launcher's "Add Game" browser opens in the upload directory.
@@ -562,7 +561,6 @@ fi
 export SDL_AUDIODRIVER=dsp
 if [ -z "\${XDG_RUNTIME_DIR:-}" ] || [ ! -S "$XDG_RUNTIME_DIR/\${WAYLAND_DISPLAY:-wayland-0}" ]; then
     export SDL_VIDEODRIVER=kmsdrm
-    export SDL_EVDEV_DEVICES=2:/dev/input/event0,1:/dev/input/event1
 fi
 set +e
 ${SUPERVISE_FUNCTION}
