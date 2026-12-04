@@ -3876,6 +3876,17 @@ derives the preferred mode (`preferred_mode_size` in
    the minimum, so a transient narrow pane cannot become a near-maximal
    mode that clients keep from startup.
 
+The page reports a pane size once it has settled. While a CSS transition
+of a property that moves or sizes boxes runs in the page (the dock's width
+follows a viewport change over 0.16-0.2 s, re-sizing the pane about six
+times), each new size replaces the held one, and only the last is reported,
+about one frame after the transitions end. A compositor that follows the
+connector's mode, such as Sway, therefore sees one mode per resize rather
+than one per animation step. With no such transition running, a report
+goes out at once; a held report waits at most 1 s, even while transitions
+keep restarting (`reportKmsDisplayWhenLaidOut` in
+`web-libs/kandelo-session/src/kernel-host.ts`).
+
 The bounded monitor reports 96 reference DPI, and the chosen scanout,
 cursor and input coordinates all use the actual guest grid.
 

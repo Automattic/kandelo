@@ -14,7 +14,7 @@ vi.mock("../../../host/src/kgpu/display-sink", () => ({
   },
 }));
 
-import { LiveKernelHost, execShellCommand, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
+import { KMS_REPORT_HOLD_MAX_MS, LiveKernelHost, execShellCommand, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
 import { GPU_DOWN_TEXT, gpuDeviceNotice } from "../src/gpu-device-state";
 import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-config";
 import { imageActivity } from "../src/image-activities";
@@ -250,6 +250,122 @@ describe("sink_attached_once_per_canvas", () => {
     expect(seen.at(-1)!.frame).toBe("676x480");
     host.detachKernel();
     channel.port1.close();
+  });
+
+  // Slice 7 round 4: the dock's width transition re-sized the pane in about
+  // six steps per viewport change, and each step was a display report: a
+  // compositor that follows the mode (Sway) would modeset at each. Reports
+  // are held while a layout transition runs and the settled size is sent
+  // once; with no transition a report is immediate.
+  it("reports one display size per resize while the dock's layout transition runs", async () => {
+    vi.useFakeTimers();
+    try {
+      let running = false;
+      let started = 0;
+      const listeners = new Map<string, Set<() => void>>();
+      const doc = {
+        getAnimations: () => running ? [{
+          transitionProperty: "width", playState: "running",
+          currentTime: Date.now() - started, effect: { getComputedTiming: () => ({ endTime: 180 }) },
+        }, {
+          // A colour transition re-sizes nothing and holds nothing.
+          transitionProperty: "background-color", playState: "running",
+          currentTime: 0, effect: { getComputedTiming: () => ({ endTime: 60_000 }) },
+        }] : [{
+          transitionProperty: "background-color", playState: "running",
+          currentTime: 0, effect: { getComputedTiming: () => ({ endTime: 60_000 }) },
+        }],
+        addEventListener: (type: string, fn: () => void) => {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type)!.add(fn);
+        },
+        removeEventListener: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+        defaultView: { requestAnimationFrame: (fn: () => void) => setTimeout(fn, 16) },
+      };
+      const startTransition = () => { running = true; started = Date.now(); };
+      const endTransition = () => {
+        running = false;
+        for (const fn of [...(listeners.get("transitionend") ?? [])]) fn();
+      };
+      const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => Promise.resolve({ mode: { width: 640, height: 480 } })) };
+      const channel = new MessageChannel();
+      const host = new LiveKernelHost();
+      host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
+      let ro: FakeResizeObserver | undefined;
+      let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+      withResizeObserver(() => {
+        host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+        handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1,
+          { displayViewport: { ownerDocument: doc } as unknown as HTMLElement })!;
+        ro = FakeResizeObserver.instances.at(-1)!;
+      });
+      const reports = () => kernel.kmsSetDisplaySize.mock.calls.map(call => `${call[1]}x${call[2]}`);
+      const onFrame = (sink.attach.mock.calls.at(-1)![2] as { onFrame: (frame: unknown) => void }).onFrame;
+      onFrame({ sequence: 0, width: 640, height: 480, mode: [640, 480], viewport: [0, 0, 640, 480], shown: true, drawUs: 0, relayMs: 0 });
+      const settled: boolean[] = [];
+      handle!.onFrameShown!(({ settled: now }) => settled.push(now));
+
+      // An ordinary resize with no layout transition: reported at once.
+      ro!.fire(960, 720);
+      expect(reports()).toEqual(["640x480"]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // A viewport change: six steps while the dock's width transitions,
+      // and the final size delivered after the transition has ended.
+      startTransition();
+      for (const width of [972, 1023, 1020, 1020, 1017]) {
+        ro!.fire(width, 720);
+        await vi.advanceTimersByTimeAsync(30);
+      }
+      expect(reports()).toHaveLength(1);
+      expect(settled.at(-1)).toBe(false);
+      endTransition();
+      ro!.fire(1014, 720);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(reports()).toHaveLength(2);
+      expect(kernel.kmsSetDisplaySize.mock.calls.at(-1)!.slice(1, 3)).toEqual([1014 / 1.5, 480]);
+
+      // The last step delivered while the transition still ran: the held
+      // size goes out one frame after it ends.
+      startTransition();
+      for (const width of [1000, 990, 984]) {
+        ro!.fire(width, 720);
+        await vi.advanceTimersByTimeAsync(30);
+      }
+      endTransition();
+      expect(reports()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(40);
+      expect(reports()).toHaveLength(3);
+      expect(kernel.kmsSetDisplaySize.mock.calls.at(-1)![1]).toBe(984 / 1.5);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(reports()).toHaveLength(3);
+
+      // No transitionend arrives: the computed end flushes it.
+      startTransition();
+      ro!.fire(900, 720);
+      await vi.advanceTimersByTimeAsync(100);
+      running = false;
+      await vi.advanceTimersByTimeAsync(150);
+      expect(reports()).toHaveLength(4);
+
+      // Transitions that keep restarting (a window being dragged) hold a
+      // report no longer than the bound.
+      startTransition();
+      for (let elapsed = 0; elapsed < KMS_REPORT_HOLD_MAX_MS - 100; elapsed += 100) {
+        started = Date.now();
+        ro!.fire(800 + elapsed / 100, 720);
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(reports()).toHaveLength(4);
+      started = Date.now();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(reports()).toHaveLength(5);
+      running = false;
+      host.detachKernel();
+      channel.port1.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Slice 7 round 4: a pointer is aimed at what the user sees, so it maps

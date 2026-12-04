@@ -760,6 +760,35 @@ export interface KmsDisplayAttachOptions {
  *   12-15: the rectangle of the frame the mode fills (x, y, w, h from
  *      the top left), as Rust decided it (`kmsPointerGeometry`)
  */
+/** The longest a display report is held for a layout transition
+ *  (`reportKmsDisplayWhenLaidOut`). */
+export const KMS_REPORT_HOLD_MAX_MS = 1000;
+
+/** CSS properties whose transition moves or sizes other boxes. */
+const LAYOUT_TRANSITION = /^(all|width|height|(min|max)-(width|height)|inline-size|block-size|flex(-basis|-grow|-shrink)?|inset.*|top|right|bottom|left|(margin|padding)(-.*)?|grid-template.*|border(-.*)?-width|font-size|zoom)$/;
+
+/** The milliseconds until the last running layout transition in `doc`
+ *  ends, or null when none runs (or the document cannot say). */
+function layoutTransitionRemainingMs(doc: Document | undefined | null): number | null {
+  let animations: Animation[];
+  try {
+    animations = doc?.getAnimations?.() ?? [];
+  } catch {
+    return null;
+  }
+  let remaining: number | null = null;
+  for (const animation of animations) {
+    const property = (animation as { transitionProperty?: unknown }).transitionProperty;
+    if (typeof property !== "string" || !LAYOUT_TRANSITION.test(property)) continue;
+    if (animation.playState !== "running") continue;
+    const end = Number(animation.effect?.getComputedTiming().endTime ?? 0);
+    const current = Number(animation.currentTime ?? 0);
+    const left = Number.isFinite(end - current) ? Math.max(0, end - current) : 0;
+    remaining = Math.max(remaining ?? 0, left);
+  }
+  return remaining;
+}
+
 export interface KmsDisplayHandle {
   /** CRTC the canvas is bound to (matches what the wasm process passes
    *  to `drmModePageFlip(crtc_id, …)`). */
@@ -1745,6 +1774,9 @@ export class LiveKernelHost implements KernelHost {
    *  the frame size that answer gives presenters (`display`, else `mode`;
    *  null when the kernel answered nothing). */
   private kmsDisplayAnswers = new Map<number, { sequence: number; frame: { width: number; height: number } | null }>();
+  /** A display report held while a layout transition runs, per CRTC
+   *  (reportKmsDisplayWhenLaidOut). */
+  private kmsHeldReports = new Map<number, { report: () => void; since: number; release: () => void }>();
   /** A kgpu display's shown frame and its `onFrameShown` listeners. */
   private kmsShownFrames = new Map<number, {
     geometry: KmsPointerGeometry | null;
@@ -1878,6 +1910,7 @@ export class LiveKernelHost implements KernelHost {
     this.kmsDisplayScale = null;
     this.kmsDisplaySizes.clear();
     this.invalidateKmsDisplayReports();
+    for (const crtcId of [...this.kmsHeldReports.keys()]) this.releaseKmsHeldReport(crtcId);
     this.settleKmsDisplaySizeWaiters(undefined, undefined);
     // Each canvas's control was transferred to the detached kernel's worker;
     // the next kernel needs canvases of its own.
@@ -3601,7 +3634,7 @@ export class LiveKernelHost implements KernelHost {
     // no size names no frame to wait for.
     const answeredNewest = newest === 0 || answer?.sequence === newest;
     const frame = answer?.sequence === newest ? answer.frame : null;
-    const settled = answeredNewest && (frame === null
+    const settled = answeredNewest && !this.kmsHeldReports.has(crtcId) && (frame === null
       || (geometry.frame.width === frame.width && geometry.frame.height === frame.height));
     return { geometry: { frame: { ...geometry.frame }, mode: { ...geometry.mode }, viewport: { ...geometry.viewport } }, settled };
   }
@@ -3612,6 +3645,87 @@ export class LiveKernelHost implements KernelHost {
     const shown = this.kmsShownFrame(crtcId);
     if (!shown) return;
     for (const listener of listeners) listener(shown);
+  }
+
+  /**
+   * Run `report` (a display report for `crtcId`) now, or, while a layout
+   * transition is running in `target`'s document, once it has ended.
+   *
+   * WHY: the dock's width follows a viewport change in a CSS transition
+   * (0.16-0.2 s), and each step re-sizes the pane: about six display
+   * modes per resize, each of which a compositor that follows the mode
+   * (Sway) would modeset to. A layout transition is a running
+   * `CSSTransition` of a property that moves or sizes boxes
+   * ({@link LAYOUT_TRANSITION}). While one runs, each delivery replaces
+   * the held report; when the transitions end, the newest one is sent.
+   * The pane's final size usually arrives in a delivery after the
+   * transition has ended, which sends it at once and drops the held one,
+   * so the flush waits until that frame has laid out.
+   *
+   * Latency: with no layout transition running, a report goes out in the
+   * ResizeObserver delivery, as before. During one it follows the end of
+   * the transition by about one frame; a fallback timer flushes at the
+   * transitions' computed end, and no report is held longer than
+   * {@link KMS_REPORT_HOLD_MAX_MS} after the first held size, even if
+   * transitions keep restarting (a window being dragged).
+   */
+  private reportKmsDisplayWhenLaidOut(crtcId: number, target: HTMLElement, report: () => void): void {
+    const held = this.kmsHeldReports.get(crtcId);
+    const doc = (target as { ownerDocument?: Document | null }).ownerDocument ?? globalThis.document;
+    const remaining = layoutTransitionRemainingMs(doc);
+    const now = globalThis.performance?.now() ?? Date.now();
+    if (remaining === null || (held && now - held.since >= KMS_REPORT_HOLD_MAX_MS)) {
+      if (held) this.releaseKmsHeldReport(crtcId);
+      report();
+      return;
+    }
+    if (held) {
+      held.report = report;
+      return;
+    }
+    const view = doc?.defaultView ?? globalThis;
+    const nextFrame = (fn: () => void) => typeof view.requestAnimationFrame === "function"
+      ? view.requestAnimationFrame(() => setTimeout(fn, 0))
+      : setTimeout(fn, 16);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      if (this.kmsHeldReports.get(crtcId) !== entry) return;
+      const left = layoutTransitionRemainingMs(doc);
+      const elapsed = (globalThis.performance?.now() ?? Date.now()) - entry.since;
+      if (left !== null && elapsed < KMS_REPORT_HOLD_MAX_MS) {
+        arm(left);
+        return;
+      }
+      const latest = entry.report;
+      this.releaseKmsHeldReport(crtcId);
+      latest();
+    };
+    const arm = (ms: number) => {
+      if (timer !== undefined) clearTimeout(timer);
+      const elapsed = (globalThis.performance?.now() ?? Date.now()) - entry.since;
+      timer = setTimeout(flush, Math.max(0, Math.min(ms + 20, KMS_REPORT_HOLD_MAX_MS - elapsed)));
+    };
+    const ended = () => nextFrame(flush);
+    doc?.addEventListener?.("transitionend", ended, true);
+    doc?.addEventListener?.("transitioncancel", ended, true);
+    const entry = {
+      report,
+      since: now,
+      release: () => {
+        if (timer !== undefined) clearTimeout(timer);
+        doc?.removeEventListener?.("transitionend", ended, true);
+        doc?.removeEventListener?.("transitioncancel", ended, true);
+      },
+    };
+    this.kmsHeldReports.set(crtcId, entry);
+    arm(remaining);
+    // The pane is changing size: its shown frame is no longer settled.
+    this.notifyKmsFrameShown(crtcId);
+  }
+
+  private releaseKmsHeldReport(crtcId: number): void {
+    this.kmsHeldReports.get(crtcId)?.release();
+    this.kmsHeldReports.delete(crtcId);
   }
 
   /** Make every display report in flight stale: its answer, when it
@@ -3879,41 +3993,49 @@ export class LiveKernelHost implements KernelHost {
         // Image-owned resolution limits bound real BOs, rather than only
         // enlarging CSS while the guest continues rendering native pixels.
         const virtual = scale !== undefined || maximum !== undefined;
-        const sequence = (this.kmsDisplayReportSequence.get(crtcId) ?? 0) + 1;
-        this.kmsDisplayReportSequence.set(crtcId, sequence);
-        this.notifyKmsFrameShown(crtcId);
-        const answered = (result: { mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined | void) => {
-          if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
-          const frame = result ? result.display ?? result.mode : null;
-          this.kmsDisplayAnswers.set(crtcId, { sequence, frame: frame ? { width: frame.width, height: frame.height } : null });
+        // One report per settled pane size: during a layout transition
+        // (the dock animates its width on a viewport change, and each
+        // step re-sizes the pane) the sizes are held and the last one is
+        // reported when it ends (reportKmsDisplayWhenLaidOut).
+        const report = () => {
+          if (this.kernel !== kernel) return;
+          const sequence = (this.kmsDisplayReportSequence.get(crtcId) ?? 0) + 1;
+          this.kmsDisplayReportSequence.set(crtcId, sequence);
           this.notifyKmsFrameShown(crtcId);
-        };
-        const settle = (size: { width: number; height: number }) => {
-          // Only the newest report on the attached kernel may land.
-          if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
-          this.kmsDisplaySizes.set(crtcId, size);
-          this.settleKmsDisplaySizeWaiters(crtcId, size);
-        };
-        if (virtual) {
-          const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, undefined,
-            maximum === undefined ? {} : { maximum: { ...maximum } });
-          void Promise.resolve(answer).then((result) => {
-            if (result?.mode) settle({ width: result.mode.width, height: result.mode.height });
-            answered(result);
-          }, (error: unknown) => {
-            console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
-          });
-        } else {
-          const physicalMm = {
-            width: (entry.contentRect.width * 25.4) / 96,
-            height: (entry.contentRect.height * 25.4) / 96,
+          const answered = (result: { mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined | void) => {
+            if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+            const frame = result ? result.display ?? result.mode : null;
+            this.kmsDisplayAnswers.set(crtcId, { sequence, frame: frame ? { width: frame.width, height: frame.height } : null });
+            this.notifyKmsFrameShown(crtcId);
           };
-          const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, physicalMm);
-          void Promise.resolve(answer).then(answered, (error: unknown) => {
-            console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
-          });
-          settle({ width: requestedWidth, height: requestedHeight });
-        }
+          const settle = (size: { width: number; height: number }) => {
+            // Only the newest report on the attached kernel may land.
+            if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+            this.kmsDisplaySizes.set(crtcId, size);
+            this.settleKmsDisplaySizeWaiters(crtcId, size);
+          };
+          if (virtual) {
+            const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, undefined,
+              maximum === undefined ? {} : { maximum: { ...maximum } });
+            void Promise.resolve(answer).then((result) => {
+              if (result?.mode) settle({ width: result.mode.width, height: result.mode.height });
+              answered(result);
+            }, (error: unknown) => {
+              console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+            });
+          } else {
+            const physicalMm = {
+              width: (entry.contentRect.width * 25.4) / 96,
+              height: (entry.contentRect.height * 25.4) / 96,
+            };
+            const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, physicalMm);
+            void Promise.resolve(answer).then(answered, (error: unknown) => {
+              console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+            });
+            settle({ width: requestedWidth, height: requestedHeight });
+          }
+        };
+        this.reportKmsDisplayWhenLaidOut(crtcId, resizeTarget, report);
       });
       resizeObserver.observe(resizeTarget);
       this.kmsResizeObservers.set(canvas, resizeObserver);
