@@ -380,9 +380,10 @@ impl Storage {
     /// `COPY_ON_WRITE` and its original rights, and it moves from the
     /// parent's `payload` into `cow_shares` custody. Observed frames (every
     /// parent task's completion channel, which includes the forking task's
-    /// channel that becomes the child's mailbox, native wait pins and guest
-    /// wait-queue targets) are copied as before, and the parent keeps them
-    /// without the bit. Shared-object frames keep one identity and never
+    /// channel that becomes the child's mailbox, the forking task's fork-save
+    /// page below that channel, native wait pins and guest wait-queue
+    /// targets) are copied as before, and the parent keeps them without the
+    /// bit. Shared-object frames keep one identity and never
     /// gain the bit.
     ///
     /// `channels` names every member of the parent image exactly once, with
@@ -506,6 +507,25 @@ impl Storage {
                 for page in channel / PAGE..=end / PAGE {
                     if let Some(entry) = entries.get(page as usize).filter(|entry| **entry != 0) {
                         frames[(entry >> 16) as usize] |= OBSERVED;
+                    }
+                }
+            }
+            // The forking task's fork-save page lies directly below its
+            // channel (`process_memory::FORK_SAVE_CONTROL_PREFIX_SIZE` plus
+            // `FORK_SAVE_BUFFER_SIZE`). Before the child's process Worker
+            // binds a copy-on-write break transport, it reads the fork
+            // continuation anchor there and resets the copied dynamic-loader
+            // lock words in the control prefix. So the child gets its own
+            // copy, like the channel that becomes its mailbox.
+            use wasm_posix_shared::process_memory as M;
+            if let Some((_, channel)) = channels.iter().find(|(record, _)| *record == parent.record()) {
+                if let Some(start) = channel
+                    .checked_sub(M::FORK_SAVE_CONTROL_PREFIX_SIZE + M::FORK_SAVE_BUFFER_SIZE)
+                {
+                    for page in start / PAGE..=(channel - 1) / PAGE {
+                        if let Some(entry) = entries.get(page as usize).filter(|entry| **entry != 0) {
+                            frames[(entry >> 16) as usize] |= OBSERVED;
+                        }
                     }
                 }
             }
@@ -1286,6 +1306,61 @@ mod tests {
         storage
             .write_completion_signal(&mut memory, thread, 2 * PAGE, &[0; wasm_posix_shared::channel::SIG_AREA_SIZE])
             .unwrap();
+    }
+
+    /// The child's host reads the continuation anchor and resets the copied
+    /// dynamic-loader lock words in the forking task's fork-save page, the
+    /// page directly below its channel, before the child can break an alias.
+    /// That page is copied at fork like the channel itself. Another task's
+    /// fork-save page belongs to a thread the child does not have, so it
+    /// still aliases.
+    #[test]
+    fn fork_copies_the_forking_tasks_fork_save_page() {
+        use wasm_posix_shared::process_memory as M;
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 6), Ok(2));
+        let thread = groups.prepare_thread(parent, 101).unwrap();
+        storage.prepare_thread(&mut memory, thread).unwrap();
+        groups.start(thread).unwrap();
+        storage.publish(thread).unwrap();
+        let root = storage.descriptor(parent).unwrap().root;
+        // The loader lock word sits in the control prefix below the fork
+        // save buffer, as the process Worker lays it out.
+        let lock = 2 * PAGE - M::FORK_SAVE_BUFFER_SIZE - 20;
+        assert_eq!(lock / PAGE, 1);
+        memory.write((pte(&memory, root, 1) & 0xffff0000) + lock % PAGE, &[7, 0, 0, 0]).unwrap();
+        let epoch = storage.begin_image_pause(&mut memory, parent).unwrap();
+        for admission in [parent, thread] {
+            let replica = storage.descriptor(admission).unwrap().replica;
+            memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+        }
+        let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
+        // The forking main task's channel spans pages 2-3, so its fork-save
+        // page is page 1. The thread's channel spans pages 5-6; the page
+        // below it, 4, still aliases.
+        storage
+            .prepare_private_fork(
+                &mut memory,
+                parent,
+                epoch,
+                child,
+                &[(parent.record(), 2 * PAGE), (thread.record(), 5 * PAGE)],
+            )
+            .unwrap();
+        let copied = storage.descriptor(child).unwrap().root;
+        for page in [1, 2, 3, 5, 6] {
+            let (mine, theirs) = (pte(&memory, root, page), pte(&memory, copied, page));
+            assert_eq!((mine & COPY_ON_WRITE, theirs & COPY_ON_WRITE), (0, 0), "page {page}");
+            assert_ne!(mine >> 16, theirs >> 16, "page {page}");
+            assert!(payload(&storage, child).contains(&(theirs >> 16)));
+        }
+        for page in [0, 4, 7] {
+            assert_eq!(pte(&memory, root, page) & COPY_ON_WRITE, COPY_ON_WRITE, "page {page}");
+        }
+        // The copy carries the parent's lock word.
+        let mut word = [0; 4];
+        memory.read((pte(&memory, copied, 1) & 0xffff0000) + lock % PAGE, &mut word).unwrap();
+        assert_eq!(word, [7, 0, 0, 0]);
     }
 
     #[test]
