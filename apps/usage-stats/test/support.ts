@@ -119,4 +119,3 @@ export const MIXED_COUNTERS: Record<string, number> = {
   "boot.failed:stage=download": 1,
   "boot.failed:template+stage=shell|download": 1,
 };
-
