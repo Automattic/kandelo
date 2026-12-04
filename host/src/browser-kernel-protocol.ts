@@ -187,7 +187,6 @@ export interface InitMessage {
   opfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
   experimentalKifsV3Identity?: string;
-  experimentalKifsV3Journal?: "create" | "open";
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -33,14 +33,6 @@ function readPartialShell() {
   return { raw, digest };
 }
 
-export function standaloneKifsExperiment(): "classic" | "single-flush" | "journaled" | undefined {
-  const requested = process.env.KANDELO_KIFS_STANDALONE_EXPERIMENT;
-  if (requested !== undefined && requested !== "classic" && requested !== "single-flush" && requested !== "journaled") {
-    throw new Error("Unexpected disposable KIFS format " + requested);
-  }
-  return requested;
-}
-
 export function savedLibraryKifsFormat(): "classic" | "journaled" | undefined {
   const requested = process.env.KANDELO_KIFS_BENCH_LIBRARY_FORMAT;
   if (requested !== undefined && requested !== "classic" && requested !== "journaled") {
@@ -58,34 +50,21 @@ export function shellWorkloadFocus(): string | undefined {
 }
 
 /** Stage the exact local package artifact into an empty disposable volume. */
-export function stagePartialShell(directory: string, format?: ReturnType<typeof standaloneKifsExperiment>) {
+export function stagePartialShell(directory: string) {
   const { raw, digest } = readPartialShell();
-  const modulePath = format ? process.env.KANDELO_KIFS_BENCH_IMAGE_MODULE : undefined;
-  if (format && !modulePath) throw new Error("The standalone KIFS experiment needs its freshly packaged image module");
-  const moduleBytes = readFileSync(modulePath ?? resolveBinary("kandelo_image_module_positioned32.wasm"));
+  const moduleBytes = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
   const image = KandeloImageFs.createFromPositionedImage(
     Uint8Array.from(moduleBytes), raw.length, imageReadFromContainer(raw),
   );
-  const file = format ? "computer.g0.volume" : "shell.kifs";
-  const path = join(directory, file);
-  // 2026-11-28: Opt in only for this fresh standalone image and keep each
-  // experiment's identity distinct when validating the descriptor lineage.
-  const identity = format === "single-flush"
-    ? Buffer.concat([Buffer.from("KIFS!FLUSH!TEST!"), randomBytes(16)]) : digest;
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${file}`);
+  const path = join(directory, "shell.kifs");
+  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/shell.kifs");
   try {
-    image.stageKifsV3To(target, 1024 ** 3 / 4096, identity);
+    image.stageKifsV3To(target, 1024 ** 3 / 4096, digest);
   } finally {
     target.close();
     image.reset();
   }
-  const bytes = format ? readFileSync(path) : undefined;
-  const magic = format === "single-flush" ? "KIFX" : "KIFS";
-  if (bytes && bytes.toString("ascii", 0, 4) !== magic) throw new Error(`Image module did not create ${magic}`);
-  return { path, identity: identity.toString("hex"), source: digest.toString("hex"), ...(bytes ? {
-    imageSha256: createHash("sha256").update(bytes).digest("hex"),
-    imageModuleSha256: createHash("sha256").update(moduleBytes).digest("hex"),
-  } : {}) };
+  return { path, identity: digest.toString("hex"), source: digest.toString("hex") };
 }
 
 /** Use the same checked-base container as a saved product computer. */

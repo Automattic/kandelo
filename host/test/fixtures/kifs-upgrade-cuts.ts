@@ -1,6 +1,7 @@
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import { ERRNO } from "../../src/generated/abi";
 import { KernelScratchError } from "../../src/kernel-scratch";
+import { UnconfirmedOverlayActivationError } from "../../src/vfs/overlay-generation-activation";
 import { compactOverlayGeneration, type OverlayGenerationFiles, type OverlayGenerationSlot } from "../../src/vfs/overlay-generation-selection";
 
 export const upgradeCuts = ["target-reset", "copying", "trial-complete", "seal-flushed",
@@ -9,6 +10,8 @@ export type UpgradeCut = typeof upgradeCuts[number];
 export const libraryJournalCuts = ["copying", "redo-flushed", "seal-verified",
   "first-control-flushed", "both-controls-flushed"] as const;
 type LibraryJournalCut = typeof libraryJournalCuts[number];
+export const libraryCheckpointFaults = ["quota", "torn-control", "lost-acknowledgement"] as const;
+type LibraryCheckpointFault = typeof libraryCheckpointFaults[number];
 const activeCuts = ["data-prefix", "index-prefix", "index-flushed", "first-root-prefix",
   "first-root-flushed", "second-root-prefix", "sync-returned"] as const;
 type ActiveCut = typeof activeCuts[number];
@@ -31,7 +34,7 @@ export type OwnerAction = "seed" | "seed-sealed" | "verify-deferred" | "retire-i
   | `active-${ActiveCut}` | "read-active-boundary" | "seed-active-boundary" | "publish-active-boundary" | "inspect-power-boundary" | "inspect-generation-power"
   | "seed-shared-block-cut" | "publish-shared-block-cut" | "inspect-shared-block-cut"
   | `journal-${LibraryJournalCut}` | "journal-init" | "journal-recover" | "journal-reopen"
-  | "journal-checkpoint-quota" | "journal-checkpoint-retry";
+  | `journal-checkpoint-${LibraryCheckpointFault}` | "journal-checkpoint-retry";
 
 export interface OwnerResult {
   cut?: UpgradeCut | LibraryJournalCut;
@@ -88,6 +91,7 @@ export async function runUpgradeOwner(
     if (activeCut === at) loseOwner({ activeCut: at });
   };
   const directoryQuota = action === "directory-quota";
+  const publicationFailure = new Error("injected checkpoint activation failure");
   const boundary = (phase: string, edge: "before" | "after", details: Omit<StorageBoundary, "phase"> = {}) =>
     markStorageBoundary?.({ phase: `${phase}.${edge}`, ...details });
   const observed: OverlayGenerationFiles = {
@@ -136,6 +140,11 @@ export async function runUpgradeOwner(
         },
         writeAllAt: (offset, bytes) => {
           if (file === "volume-seal") stop("trial-complete");
+          if (publishing && file === "activation0" && action === "journal-checkpoint-torn-control") {
+            storage.writeAllAt(offset, bytes.subarray(0, 32));
+            storage.flush();
+            throw publicationFailure;
+          }
           if (action === "journal-checkpoint-quota" && file === "volume" && create) {
             storage.writeAllAt(offset, bytes.subarray(0, Math.min(bytes.length, 7)));
             throw Object.assign(new Error("injected journal checkpoint quota"), { code: "ENOSPC" });
@@ -204,7 +213,10 @@ export async function runUpgradeOwner(
           if (file === "volume" && !wrote) stop("target-reset");
           if (file === "volume-seal" && wrote) stop("seal-flushed");
           if (file === "volume-redo" && wrote) stop("redo-flushed");
-          if (publishing && wrote && file === "activation0") stop("first-control-flushed");
+          if (publishing && wrote && file === "activation0") {
+            if (action === "journal-checkpoint-lost-acknowledgement") throw publicationFailure;
+            stop("first-control-flushed");
+          }
           if (publishing && wrote && file === "activation1") stop("both-controls-flushed");
         },
       };
@@ -236,13 +248,17 @@ export async function runUpgradeOwner(
         kernel.rootfsWriteFile("/library-synced", Uint8Array.of(83), 0o640);
         kernel.syncRootfsPersistence();
       }
-      if (action === "journal-checkpoint-quota" || action === "journal-checkpoint-retry") {
-        if (!("volume" in boot) || !journaled) throw new Error("checkpoint requires a journaled save");
-        const shouldFail = action === "journal-checkpoint-quota";
+      if (action.startsWith("journal-checkpoint-")) {
+        if (!("volume" in boot) || redo === undefined) throw new Error("checkpoint requires a journaled save");
+        const previousRedo = redo;
+        const shouldFail = action !== "journal-checkpoint-retry";
+        const publicationUncertain = shouldFail && action !== "journal-checkpoint-quota";
         if (shouldFail) {
           kernel.rootfsWriteFile("/library-synced", Uint8Array.of(97), 0o640);
           kernel.syncRootfsPersistence();
         }
+        const acknowledgedRedo = new Uint8Array(previousRedo.len());
+        previousRedo.readExactAt(0, acknowledgedRedo);
         let rotated = false;
         const compactor = kernel.createLiveKifsCompactor(boot, observed, (checkpoint, journal) => {
           volume = checkpoint;
@@ -251,11 +267,31 @@ export async function runUpgradeOwner(
         }, () => {});
         try {
           await compactor.compactNow();
-          if (shouldFail) throw new Error("expected checkpoint quota failure");
+          if (shouldFail) throw new Error("expected a checkpoint failure");
         } catch (error) {
-          if (!shouldFail || (error as NodeJS.ErrnoException).code !== "ENOSPC") throw error;
+          if (action === "journal-checkpoint-quota") {
+            if ((error as NodeJS.ErrnoException).code !== "ENOSPC") throw error;
+          } else if (!shouldFail || !(error instanceof UnconfirmedOverlayActivationError)
+              || error.cause !== publicationFailure) {
+            throw error;
+          } else {
+            try {
+              kernel.rootfsWriteFile("/library-synced", Uint8Array.of(98), 0o640);
+              throw new Error("unexpected write after uncertain publication");
+            } catch (writeError) {
+              if (!(writeError instanceof Error) || writeError.cause !== publicationFailure) throw writeError;
+            }
+          }
         } finally { await compactor.stop(); }
-        if (rotated === shouldFail || kernel.rootfsReadFile("/library-synced")[0] !== 97) {
+        if (shouldFail) {
+          const bytes = new Uint8Array(previousRedo.len());
+          previousRedo.readExactAt(0, bytes);
+          if (bytes.length !== acknowledgedRedo.length ||
+              !bytes.every((byte, i) => byte === acknowledgedRedo[i])) {
+            throw new Error("checkpoint failure modified the predecessor redo log");
+          }
+        }
+        if (rotated === shouldFail || (!publicationUncertain && kernel.rootfsReadFile("/library-synced")[0] !== 97)) {
           throw new Error("checkpoint changed the acknowledged file or selected the wrong authority");
         }
         const result = { journaled, generation: boot.authority.generation, value: 97 };
@@ -474,20 +510,21 @@ export async function exerciseLibraryJournalBootLoss(
   }
 }
 
-export async function exerciseLibraryJournalCheckpointQuota(
-  boot: (action: OwnerAction) => Promise<OwnerResult>,
+export async function exerciseLibraryJournalCheckpointFault(
+  fault: LibraryCheckpointFault, boot: (action: OwnerAction) => Promise<OwnerResult>,
 ): Promise<void> {
   const initial = await boot("journal-init");
   if (!initial.journaled || initial.generation === undefined) throw new Error("missing journaled generation");
-  const failure = await boot("journal-checkpoint-quota");
+  const failure = await boot(`journal-checkpoint-${fault}`);
   const recovered = await boot("journal-reopen");
-  if (failure.generation !== initial.generation || recovered.generation !== initial.generation
+  const expectedGeneration = initial.generation + (fault === "lost-acknowledgement" ? 1 : 0);
+  if (failure.generation !== initial.generation || recovered.generation !== expectedGeneration
       || !recovered.journaled || recovered.value !== 97) {
-    throw new Error("lost the acknowledged commit after checkpoint quota and owner loss");
+    throw new Error("lost the acknowledged commit or selected the wrong generation after " + fault);
   }
   await boot("journal-checkpoint-retry");
   const retried = await boot("journal-reopen");
-  if (!retried.journaled || retried.generation !== initial.generation + 1 || retried.value !== 97) {
+  if (!retried.journaled || retried.generation !== expectedGeneration + 1 || retried.value !== 97) {
     throw new Error("checkpoint retry did not publish the acknowledged commit");
   }
 }

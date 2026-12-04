@@ -18,14 +18,9 @@ export async function referenceOpfsFile(file: FileSystemFileHandle): Promise<Opf
   return snapshotOpfsFileReference({ path: await root.resolve(file) });
 }
 
-export async function resolveOpfsFileParent(reference: OpfsFileReference): Promise<{ directory: FileSystemDirectoryHandle; name: string }> {
+export async function openOpfsFileReference(reference: OpfsFileReference): Promise<FileSystemFileHandle> {
   const { path } = snapshotOpfsFileReference(reference);
   let directory = await navigator.storage.getDirectory();
   for (const component of path.slice(0, -1)) directory = await directory.getDirectoryHandle(component);
-  return { directory, name: path[path.length - 1] };
-}
-
-export async function openOpfsFileReference(reference: OpfsFileReference, create = false): Promise<FileSystemFileHandle> {
-  const { directory, name } = await resolveOpfsFileParent(reference);
-  return directory.getFileHandle(name, { create });
+  return directory.getFileHandle(path[path.length - 1]);
 }

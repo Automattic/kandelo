@@ -17,7 +17,7 @@ interface IoTotals { rootWrites: number; flushes: number; flushMs: number; readC
   bytesRead: number; writeCalls: number; writeMs: number; bytesWritten: number;
   nativeStatCalls: number; nativeStatMs: number }
 
-const kifsFlushPhases = ["payload", "firstRoot", "secondRoot", "combined"] as const;
+const kifsFlushPhases = ["payload", "firstRoot", "secondRoot"] as const;
 type KifsFlushPhases = Record<typeof kifsFlushPhases[number], { calls: number; ms: number }>;
 type PostPayloadReads = { windows: number; calls: number; bytes: number; hostMs: number; ms: number };
 interface IoCounts extends IoTotals {

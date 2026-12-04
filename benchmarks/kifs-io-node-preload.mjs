@@ -84,13 +84,9 @@ if (!isMainThread) {
   const { openSync, closeSync, fstatSync, fsyncSync, ftruncateSync, readSync, writeSync } = fs;
   fs.openSync = function (path, ...args) {
     const fd = openSync(path, ...args);
-    const match = typeof path === "string" && /^computer(?:\.g[01]\.(volume|volume-seal|volume-redo|volume\.redo|journal))?$/.exec(basename(path));
-    // 2026-11-30: Count replacement checkpoint, log and authority writes
-    // in the same computer as its immutable seed.
-    const rolled = typeof path === "string" && basename(dirname(path)) === "computer.g0.volume.redo.d"
-      && /^(?:g[01]\.(checkpoint|log)|activation[01])$/.exec(basename(path));
-    if (match || rolled) {
-      const name = basename(rolled ? dirname(dirname(path)) : dirname(path));
+    const match = typeof path === "string" && /^computer(?:\.g[01]\.(volume|volume-seal|volume-redo|journal))?$/.exec(basename(path));
+    if (match) {
+      const name = basename(dirname(path));
       if (name.startsWith("kifs-saved-shell-")) {
         if (!computers.has(name)) {
           computers.set(name, observeComputer(name));
@@ -98,7 +94,7 @@ if (!isMainThread) {
           if (burstTraceDirectory) observeBurstTrace(name, burstTraceDirectory, files, traces);
         }
         const observer = computers.get(name);
-        const kind = rolled ? (rolled[1] === "checkpoint" ? "volume" : "journal") : match[1];
+        const kind = match[1];
         files.set(fd, { observer, io: kind === "volume" ? observer.volume() : observer, kind, name, path });
       }
     }

@@ -64,7 +64,7 @@ import { DEFAULT_MOUNT_SPEC } from "./vfs/default-mounts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
 import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
 import { OpfsImageReader } from "./vfs/opfs-image-reader";
-import { openOpfsFileReference, resolveOpfsFileParent } from "./vfs/opfs-file-reference";
+import { openOpfsFileReference } from "./vfs/opfs-file-reference";
 import { DeferredByteSpool } from "./vfs/deferred-byte-spool";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
@@ -73,7 +73,6 @@ import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
-import { bootStandaloneKifsJournal, STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX } from "./vfs/standalone-kifs-journal";
 import { restoreBrowserKernelInitMounts } from "./browser-kernel-vfs-init";
 import type { MountConfig } from "./vfs/types";
 import { TlsNetworkBackend } from "./networking/tls-network-backend";
@@ -958,10 +957,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   initFailure = null;
   validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistenceName !== undefined);
   const v3Identity = msg.experimentalKifsV3Identity;
-  const journalMode = msg.experimentalKifsV3Journal;
-  if (journalMode !== undefined && (v3Identity === undefined || (journalMode !== "create" && journalMode !== "open"))) {
-    throw new Error("KIFS redo requires an explicit create or open mode and a disposable KIFS checkpoint");
-  }
   if (v3Identity !== undefined) {
     if (msg.opfsImage === undefined || msg.vfsImage.byteLength !== 0
       || msg.opfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
@@ -1288,18 +1283,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the
   // image does not carry before `init` loads them. Mirrors the Node entry.
   let finalizeRootfsTransport: ((standalone?: boolean) => void) | undefined;
-  if (v3Identity !== undefined && journalMode === undefined) {
-    const { directory: parent, name } = await resolveOpfsFileParent(msg.opfsImage!);
-    const missing = (error: unknown) => {
-      if (error instanceof DOMException && error.name === "NotFoundError") return null;
-      throw error;
-    };
-    const sibling = await parent.getFileHandle(`${name}.redo`).catch(missing);
-    const generations = await parent.getDirectoryHandle(`${name}${STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX}`).catch(missing);
-    if (sibling !== null || generations !== null) {
-      throw new Error("This disposable KIFS checkpoint has a redo journal. Reopen it in journal mode.");
-    }
-    const file = await parent.getFileHandle(name);
+  if (v3Identity !== undefined) {
+    const file = await openOpfsFileReference(msg.opfsImage!);
     const storage = await OpfsOverlayStorageFile.openHandle(file, storageCloseLedger);
     persistentOverlay = storage;
     kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
@@ -1343,38 +1328,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.config.exchangeByteLimit !== undefined) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
-  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined || journalMode !== undefined);
-  if (journalMode !== undefined) {
-    const { directory: parent, name } = await resolveOpfsFileParent(msg.opfsImage!);
-    const generationDirectory = `${name}${STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX}`;
-    liveOverlayCompactor = await bootStandaloneKifsJournal({
-      overlayActivationCodec: () => kernelWorker.overlayActivationCodec(),
-      configureKifsV3Root: (...args) => kernelWorker.configureKifsV3Root(...args),
-      loadConfiguredRootfs: () => kernelWorker.loadConfiguredRootfs(),
-      kifsCompactionNeeded: () => kernelWorker.kifsCompactionNeeded(),
-      rotateKifsJournal: (...args) => kernelWorker.rotateKifsJournal(...args),
-    }, {
-      async open(file, create) {
-        try {
-          const directory = file.startsWith("legacy.") ? parent
-            : await parent.getDirectoryHandle(generationDirectory, { create });
-          const filename = file === "legacy.checkpoint" ? name : file === "legacy.log" ? `${name}.redo` : file;
-          const handle = await directory.getFileHandle(filename, { create });
-          return await OpfsOverlayStorageFile.openHandle(handle, storageCloseLedger);
-        } catch (error) {
-          if (!create && error instanceof DOMException && error.name === "NotFoundError") return null;
-          if (error instanceof DOMException && error.name === "QuotaExceededError") {
-            throw Object.assign(new Error("KIFS journal OPFS quota exceeded", { cause: error }), { code: "ENOSPC" });
-          }
-          throw error;
-        }
-      },
-    }, v3Identity!, rootImage.nosuid(), journalMode, (pair) => {
-      persistentOverlay = pair.checkpoint;
-      persistentOverlayIndex = pair.log;
-    }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
-      message: `KIFS journal maintenance failed: ${formatError(error)}` }));
-  }
+  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // Group participants retire independently while peers keep allocating. On
   // JSC provision the admitted extent before any instance binds, so later

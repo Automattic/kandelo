@@ -28,7 +28,6 @@ import {
   fstatSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   opendirSync,
@@ -64,11 +63,10 @@ import type {
 import { NodePlatformIO } from "./platform/node";
 import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
-import { bootStandaloneKifsJournal, STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX } from "./vfs/standalone-kifs-journal";
 import {
   VirtualPlatformIO,
   NodeTimeProvider,
@@ -1087,10 +1085,6 @@ async function handleInit(msg: InitMessage) {
   injectedExecWorkerConstructionFailure = false;
   validateSavedKifsProfile(msg.kifsUpgradeProfile, msg.experimentalResizablePersistencePath !== undefined);
   const v3Identity = msg.experimentalKifsV3Identity;
-  const journalMode = msg.experimentalKifsV3Journal;
-  if (journalMode !== undefined && (v3Identity === undefined || (journalMode !== "create" && journalMode !== "open"))) {
-    throw new Error("KIFS redo requires an explicit create or open mode and a disposable KIFS checkpoint");
-  }
   if (v3Identity !== undefined) {
     if (msg.rootfsImageFile === undefined || msg.rootfsImage !== undefined
       || msg.rootfsImageIntegrity !== undefined || msg.rootfsPersistentImageBinding !== undefined
@@ -1359,15 +1353,10 @@ async function handleInit(msg: InitMessage) {
   if (v3Identity !== undefined) {
     const path = msg.rootfsImageFile!;
     persistentOverlayLock = await acquireRootfsStorageLock(path);
-    if (journalMode === undefined) {
-      if (lstatSync(`${path}.redo`, { throwIfNoEntry: false }) !== undefined
-        || lstatSync(`${path}${STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX}`, { throwIfNoEntry: false }) !== undefined) {
-        throw new Error("This disposable KIFS checkpoint has a redo journal. Reopen it in journal mode.");
-      }
-      const storage = openNodeOverlayStorage(dirname(path), basename(path), false, storageCloseLedger);
-      persistentOverlay = storage;
-      kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
-    }
+    const storage = OverlayStorageFile.open(new HostFileSystem(dirname(path)),
+      `/${basename(path)}`, false, true, storageCloseLedger);
+    persistentOverlay = storage;
+    kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
   }
   if (v3Identity !== undefined || rootImage.has()) {
     const reader = nodeImageReader;
@@ -1413,52 +1402,7 @@ async function handleInit(msg: InitMessage) {
   if (msg.config.exchangeByteLimit !== undefined) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
-  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined || journalMode !== undefined);
-  if (journalMode !== undefined) {
-    const path = msg.rootfsImageFile!;
-    const parent = dirname(path);
-    const generations = `${path}${STANDALONE_KIFS_JOURNAL_DIRECTORY_SUFFIX}`;
-    const directoryFlush = process.platform === "linux" || process.platform === "darwin";
-    if (journalMode === "create" && !directoryFlush) {
-      throw new Error("Creating a disposable KIFS journal requires host directory flush support");
-    }
-    liveOverlayCompactor = await bootStandaloneKifsJournal({
-      overlayActivationCodec: () => kernelWorker.overlayActivationCodec(),
-      configureKifsV3Root: (...args) => kernelWorker.configureKifsV3Root(...args),
-      loadConfiguredRootfs: () => kernelWorker.loadConfiguredRootfs(),
-      kifsCompactionNeeded: () => kernelWorker.kifsCompactionNeeded(),
-      rotateKifsJournal: (...args) => kernelWorker.rotateKifsJournal(...args),
-    }, {
-      async open(file, create) {
-        const directory = file.startsWith("legacy.") ? parent : generations;
-        if (directory === generations) {
-          const existing = lstatSync(generations, { throwIfNoEntry: false });
-          if (existing !== undefined && !existing.isDirectory()) {
-            throw new Error("Invalid standalone KIFS journal generation directory");
-          }
-          if (existing === undefined) {
-            if (!create) return null;
-            mkdirSync(generations, { mode: 0o700 });
-          }
-        }
-        const name = file === "legacy.checkpoint" ? basename(path) : file === "legacy.log" ? `${basename(path)}.redo` : file;
-        try { return openNodeOverlayStorage(directory, name, create, storageCloseLedger); }
-        catch (error) {
-          if (!create && (error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-          throw error;
-        }
-      },
-      flushDirectory() {
-        if (!directoryFlush) throw new Error("Rotating a disposable KIFS journal requires host directory flush support");
-        if (lstatSync(generations, { throwIfNoEntry: false })?.isDirectory()) new HostFileSystem(generations).flushRootDirectory();
-        new HostFileSystem(parent).flushRootDirectory();
-      },
-    }, v3Identity!, rootImage.nosuid(), journalMode, (pair) => {
-      persistentOverlay = pair.checkpoint;
-      persistentOverlayIndex = pair.log;
-    }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
-      message: `KIFS journal maintenance failed: ${error}` }));
-  }
+  await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
   groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
     kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, true,
     (pid, status, generation) => { reportProcessExit(pid, status); ownedJobs.detached(pid); },

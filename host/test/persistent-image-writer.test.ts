@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
-import { upgradeCuts, exerciseOwnerLoss, exerciseLibraryJournalBootLoss, exerciseLibraryJournalCheckpointQuota, libraryJournalCuts,
+import { upgradeCuts, exerciseOwnerLoss, exerciseLibraryJournalBootLoss, exerciseLibraryJournalCheckpointFault, libraryCheckpointFaults, libraryJournalCuts,
   findActiveBlockOffset, type OwnerAction, type OwnerResult } from "./fixtures/kifs-upgrade-cuts";
 import { replayPowerCut, type DiskImage, type StorageEvent, type UnflushedWrites } from "./fixtures/kifs-power-loss";
 import { writeCheckedUpgradeSource } from "./fixtures/kifs-upgrade-source";
@@ -22,7 +22,6 @@ import { DESKTOP_MEMORY_PROFILE } from "../src/runtime-memory-profile";
 import { capacityProgram } from "./fixtures/kifs-v3-guest";
 import { NodeImageReader } from "../src/vfs/node-image-reader";
 import { OverlayStorageFile } from "../src/vfs/overlay-storage";
-import { bootStandaloneKifsJournal, type StandaloneKifsJournalFiles } from "../src/vfs/standalone-kifs-journal";
 
 const moduleBytes = () => new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
 
@@ -88,11 +87,11 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90_000);
 
-  it("recovers an acknowledged journaled Library write after checkpoint quota and owner loss", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "kifs-library-checkpoint-quota-"));
+  it.each(libraryCheckpointFaults)("recovers an acknowledged journaled Library write after checkpoint %s and owner loss", async fault => {
+    const directory = mkdtempSync(join(tmpdir(), "kifs-library-checkpoint-"));
     try {
       const { identity } = await writeCheckedUpgradeSource(directory);
-      await exerciseLibraryJournalCheckpointQuota(upgradeWorker(directory, identity));
+      await exerciseLibraryJournalCheckpointFault(fault, upgradeWorker(directory, identity));
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90_000);
 
@@ -515,132 +514,6 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       write(22);
       const reopened = await boot(current, currentLog, new Uint8Array(readFileSync(join(directory, "selector"))), false);
       expect(reopened.rootfsReadFile("/source")).toEqual(source);
-    });
-  }, 90_000);
-
-  it.each(["quota", "lost acknowledgement", "a torn bootstrap anchor"] as const)("recovers standalone journal maintenance after %s", async fault => {
-    await temporary(async (directory, filesystem, open) => {
-      const identity = new Uint8Array(32).fill(45);
-      const checkpoint = open("legacy.checkpoint");
-      filesystem.writeFile("/source", Uint8Array.of(1));
-      filesystem.stageKifsV3To(checkpoint, 262_144, identity);
-      checkpoint.close();
-      const backend = new HostFileSystem(directory);
-      const artifact = readFileSync(process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm"));
-      const bytes = Uint8Array.from(artifact).buffer;
-      const quota = Object.assign(new Error("successor log quota"), { code: "ENOSPC" });
-      const lost = new Error("activation acknowledgement lost");
-      const torn = new Error("activation write stopped after three bytes");
-      let inject = true;
-      let replicaFlushes = 0;
-      let repairBlocked = false;
-      let retirementBlocked = false;
-      let retirementFlushes = 0;
-      const boot = async (mode: "create" | "open") => {
-        const handles: OverlayStorageFile[] = [];
-        const files: StandaloneKifsJournalFiles = {
-          async open(file, create) {
-            if (!create && !existsSync(join(directory, file))) return null;
-            const storage = open(file);
-            handles.push(storage);
-            const flush = storage.flush.bind(storage);
-            const write = storage.writeAllAt.bind(storage);
-            storage.writeAllAt = (offset, bytes) => {
-              if (repairBlocked && file === "activation1") throw quota;
-              if (inject && fault === "a torn bootstrap anchor" && file === "activation0") {
-                write(offset, bytes.subarray(0, 3));
-                flush();
-                throw torn;
-              }
-              write(offset, bytes);
-            };
-            storage.flush = () => {
-              if (!inject && file === "legacy.log") {
-                retirementFlushes++;
-                if (retirementBlocked) throw quota;
-              }
-              if (inject && fault === "quota" && file === "g0.log") {
-                inject = false;
-                throw quota;
-              }
-              flush();
-              if (inject && fault === "lost acknowledgement" && file === "activation0" && ++replicaFlushes === 2) {
-                throw lost;
-              }
-            };
-            return storage;
-          },
-          flushDirectory: () => backend.flushRootDirectory(),
-        };
-        const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
-          useSharedMemory: true, kernelMaxPages: DESKTOP_MEMORY_PROFILE.kernelMaxPages }, new NodePlatformIO());
-        await worker.init(bytes, true);
-        const maintenance = await bootStandaloneKifsJournal(worker, files, Buffer.from(identity).toString("hex"),
-          false, mode, () => {}, () => {});
-        return { worker, maintenance, close: () => { for (const handle of handles) handle.close(); } };
-      };
-      const active = await boot("create");
-      const committed = Uint8Array.of(7, 8, 9);
-      active.worker.rootfsWriteFile("/source", committed, 0o640);
-      active.worker.syncRootfsPersistence();
-      const oldLog = readFileSync(join(directory, "legacy.log"));
-      if (fault === "quota") {
-        await expect(active.maintenance.compactNow()).rejects.toBe(quota);
-        expect(readFileSync(join(directory, "legacy.log"))).toEqual(oldLog);
-        expect(readFileSync(join(directory, "g0.checkpoint"))).toHaveLength(0);
-        expect(readFileSync(join(directory, "g0.log"))).toHaveLength(0);
-        expect(active.worker.rootfsReadFile("/source")).toEqual(committed);
-        await active.maintenance.compactNow();
-        expect(readFileSync(join(directory, "legacy.log"))).toHaveLength(0);
-      } else if (fault === "lost acknowledgement") {
-        await expect(active.maintenance.compactNow()).rejects.toMatchObject({ cause: lost });
-        expect(readFileSync(join(directory, "legacy.log"))).toEqual(oldLog);
-        expect(() => active.worker.rootfsWriteFile("/source", Uint8Array.of(1), 0o640)).toThrow(/publication is unconfirmed/);
-      } else {
-        await expect(active.maintenance.compactNow()).rejects.toMatchObject({ cause: torn });
-        expect(readFileSync(join(directory, "legacy.log"))).toEqual(oldLog);
-        expect(readFileSync(join(directory, "activation0"))).toHaveLength(3);
-        expect(existsSync(join(directory, "g0.log"))).toBe(false);
-      }
-      await active.maintenance.stop();
-      active.close();
-      inject = false;
-      const reopened = await boot("open");
-      expect(reopened.worker.rootfsReadFile("/source")).toEqual(committed);
-      if (fault === "a torn bootstrap anchor") {
-        await reopened.maintenance.compactNow();
-        expect(readFileSync(join(directory, "legacy.log"))).toHaveLength(0);
-        expect(reopened.worker.rootfsReadFile("/source")).toEqual(committed);
-      } else if (fault === "lost acknowledgement") {
-        repairBlocked = true;
-        await expect(reopened.maintenance.compactNow()).rejects.toBe(quota);
-        expect(readFileSync(join(directory, "legacy.log"))).toEqual(oldLog);
-        expect(existsSync(join(directory, "g1.log"))).toBe(false);
-        expect(reopened.worker.rootfsReadFile("/source")).toEqual(committed);
-
-        repairBlocked = false;
-        retirementBlocked = true;
-        await expect(reopened.maintenance.compactNow()).rejects.toBe(quota);
-        expect(readFileSync(join(directory, "activation0"))).toEqual(readFileSync(join(directory, "activation1")));
-        expect(readFileSync(join(directory, "legacy.log"))).toHaveLength(0);
-        expect(retirementFlushes).toBe(1);
-        expect(existsSync(join(directory, "g1.log"))).toBe(false);
-
-        retirementBlocked = false;
-        await reopened.maintenance.compactNow();
-        expect(retirementFlushes).toBe(2);
-        expect(readFileSync(join(directory, "g1.log")).length).toBeGreaterThan(0);
-        expect(reopened.worker.rootfsReadFile("/source")).toEqual(committed);
-      }
-      await reopened.maintenance.stop();
-      reopened.close();
-      if (fault === "lost acknowledgement") {
-        const final = await boot("open");
-        expect(final.worker.rootfsReadFile("/source")).toEqual(committed);
-        expect(readFileSync(join(directory, "legacy.log"))).toHaveLength(0);
-        await final.maintenance.stop();
-        final.close();
-      }
     });
   }, 90_000);
 

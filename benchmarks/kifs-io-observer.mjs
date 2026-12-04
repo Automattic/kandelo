@@ -3,7 +3,7 @@ export function observeComputer(name) {
   const counts = { flushes: 0, flushMs: 0, readCalls: 0, readMs: 0, bytesRead: 0,
     writeCalls: 0, writeMs: 0, bytesWritten: 0, rootWrites: 0, nativeStatCalls: 0, nativeStatMs: 0 };
   const flushPhases = { payload: { calls: 0, ms: 0 }, firstRoot: { calls: 0, ms: 0 },
-    secondRoot: { calls: 0, ms: 0 }, combined: { calls: 0, ms: 0 } };
+    secondRoot: { calls: 0, ms: 0 } };
   const postPayloadReads = { windows: 0, calls: 0, bytes: 0, hostMs: 0, ms: 0 };
   const recentPostPayloadReads = [];
   const preparation = { ...counts, calls: 0, ms: 0 };
@@ -102,12 +102,6 @@ export function observeComputer(name) {
           const rootSlot = position === 0 || position === 4096;
           const elapsed = rootSlot && readRun?.start !== undefined ? performance.now() - readRun.start : undefined;
           const bytes = observer.write(operation);
-          // 2026-11-28: KIFX slots share one host flush. Separate that call
-          // from classic KIFS phase counts by descriptor width and alignment.
-          if (bytes === 280 && (rootSlot || position === 8192 || position === 12288)) {
-            pendingRoot = "combined";
-            counts.rootWrites++;
-          }
           if (rootSlot && bytes === 168) {
             pendingRoot = true;
             counts.rootWrites++;
@@ -129,7 +123,7 @@ export function observeComputer(name) {
           return bytes;
         },
         flush(operation) {
-          const phase = pendingRoot === "combined" ? "combined" : pendingRoot ? nextRoot : "payload";
+          const phase = pendingRoot ? nextRoot : "payload";
           pendingRoot = false;
           nextRoot = phase === "firstRoot" ? "secondRoot" : "firstRoot";
           reads = undefined;

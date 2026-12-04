@@ -214,7 +214,7 @@ test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files",
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     await page.evaluate(async ({ identity, sourceUrl, kernelUrl, cutsUrl, locksUrl, expectIndexAppendQuota }) => {
       const { exerciseOwnerLoss, upgradeCuts, exerciseLibraryJournalBootLoss,
-        exerciseLibraryJournalCheckpointQuota, libraryJournalCuts } =
+        exerciseLibraryJournalCheckpointFault, libraryCheckpointFaults, libraryJournalCuts } =
         await import(cutsUrl) as typeof import("../../../host/test/fixtures/kifs-upgrade-cuts");
       const { browserPersistenceJournalLockName } = await import(locksUrl);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
@@ -245,7 +245,9 @@ test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files",
         for (const cut of libraryJournalCuts) {
           await exerciseLibraryJournalBootLoss(cut, action => boot(prefix + "-library-" + cut, action));
         }
-        await exerciseLibraryJournalCheckpointQuota(action => boot(prefix + "-library-checkpoint-quota", action));
+        for (const fault of libraryCheckpointFaults) {
+          await exerciseLibraryJournalCheckpointFault(fault, action => boot(prefix + "-library-checkpoint-" + fault, action));
+        }
       } finally {
         for await (const filename of overlay.keys()) {
           if (filename.startsWith(prefix + "-")) await overlay.removeEntry(filename);
