@@ -135,8 +135,10 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     if (id === "bytepath") {
       // The completed intro draws a gold input prompt and an orange command
       // list in the lower console. Earlier boot text can also be gold.
+      // J12: the fractions are of the mode, read in its client box; the
+      // canvas is the display frame, with the mode letterboxed in it.
       await expect.poll(async () => {
-        const screenshot = await canvas.screenshot();
+        const screenshot = await page.screenshot({ clip: await modeBox(page, canvas) });
         return page.evaluate(async encoded => {
           const bitmap = await createImageBitmap(await (await fetch(
             `data:image/png;base64,${encoded}`,
