@@ -77,6 +77,21 @@ fn last_stack_size_flag(args: &[String]) -> Option<&str> {
 // buildClangArgs
 
 #[test]
+fn compiles_disable_the_red_zone_and_links_or_assembles_do_not() {
+    // The linear-memory stack check sees a frame only when the function moves
+    // __stack_pointer; clang's -mno-red-zone does nothing for wasm.
+    for compile in [&["-c", "foo.c", "-o", "foo.o"][..], &["foo.c", "-o", "foo"], &["-S", "foo.c"]] {
+        let args = build(compile);
+        assert!(joined_contains(&args, "-Xclang -disable-red-zone"), "{compile:?}: {args:?}");
+        assert!(!has(&args, "-mno-red-zone"), "{compile:?}");
+    }
+    // No compile job runs, so clang would warn that the flag went unused.
+    for other in [&["foo.o", "-o", "foo"][..], &["-c", "foo.s", "-o", "foo.o"], &["-E", "foo.c"]] {
+        assert!(!has(&build(other), "-disable-red-zone"), "{other:?}");
+    }
+}
+
+#[test]
 fn compile_only_adds_compile_flags_and_no_link_flags() {
     let args = build(&["-c", "foo.c", "-o", "foo.o"]);
     assert!(has(&args, "--target=wasm32-unknown-unknown"));

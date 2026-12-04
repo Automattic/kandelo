@@ -69,6 +69,7 @@ import {
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
   EXTENSION_REQUEST_PSYNC_V1,
+  EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
@@ -181,6 +182,8 @@ import {
   PSYNC_REQUEST_OFFSET,
   PSYNC_VERSION,
   PSYNC_VERSION_OFFSET,
+  STACK_FAULT_IMPORT,
+  STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
   STAT_CACHE_IMPORT,
@@ -586,7 +589,6 @@ function buildKernelImports(
       }
       view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
       view.setBigInt64(base + CH_ARGS, BigInt(status), true);
-      view.setBigInt64(base + CH_ARGS + CH_ARG_SIZE, 0n, true);
       // Teardown can wake a request before dispatch consumes its flags.
       // Exit is a fresh raw request, never that prior opaque record or
       // cancellation point; inheriting those flags can reject the exit.
@@ -602,24 +604,6 @@ function buildKernelImports(
       // terminate() cannot reclaim a blocked Worker (Bun today; older WebKit).
       // This disposable Worker trap also enforces `_Noreturn` for callers
       // without a trailing unreachable; the reusable kernel never traps.
-      return trapProcessWorker();
-    },
-
-    // Shadow-stack overflow asks the host to kill the process with a signal.
-    // The status is SYS_EXIT with this tag in the high bits so a thread
-    // overflow is not mistaken for a thread exit. A guest exit status whose
-    // high 24 bits are the same tag would be read the same way; that value
-    // is not a normal wait status.
-    kernel_terminate_signal: (signum: number): void => {
-      const view = processDataView(memory);
-      const base = channelOffset;
-      const STACK_OVERFLOW_EXIT_TAG = 0x4b4453;
-      const status = (STACK_OVERFLOW_EXIT_TAG << 8) | (signum & 0xff);
-      view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
-      view.setBigInt64(base + CH_ARGS, BigInt(status), true);
-      view.setBigInt64(base + CH_ARGS + CH_ARG_SIZE, 0n, true);
-      view.setUint32(base + CH_REQUEST_FLAGS, 0, true);
-      channel.publishAndWait();
       return trapProcessWorker();
     },
 
@@ -1271,6 +1255,16 @@ export function buildDlopenImports(
         : () => 0,
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [STACK_FAULT_MODULE]: {
+      [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
+        // This caller has a stackless signal trampoline ready to consume the
+        // completion record immediately. Other host imports defer delivery.
+        const { errno } = invokeChannelSyscall(EXTENSION_REQUEST_STACK_FAULT_V1, [
+          BigInt.asUintN(ptrWidth * 8, BigInt(address)), mayCatch, reserved,
+        ], false);
+        return -errno;
+      },
+    },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
@@ -1531,6 +1525,7 @@ export function buildDlopenImports(
   const invokeChannelSyscall = (
     syscall: number,
     args: readonly (number | bigint)[],
+    deferSignals = true,
   ): { result: number; errno: number } => {
     const view = processDataView(memory);
     const base = channelOffset;
@@ -1542,7 +1537,8 @@ export function buildDlopenImports(
         true,
       );
     }
-    markDeferredSignalDelivery(view, base);
+    if (deferSignals) markDeferredSignalDelivery(view, base);
+    else clearDeferredSignalDelivery(view, base);
     channel.publishAndWait();
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const errno = view.getUint32(base + CH_ERRNO, true);
@@ -5162,7 +5158,6 @@ function sendThreadExit(
   const view = channel.view();
   view.setInt32(channelOffset + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
   view.setBigInt64(channelOffset + CH_ARGS, BigInt(status), true);
-  view.setBigInt64(channelOffset + CH_ARGS + CH_ARG_SIZE, 0n, true);
   channel.publishAndWait();
 }
 

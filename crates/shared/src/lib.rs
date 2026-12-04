@@ -95,6 +95,9 @@ pub mod extension_requests {
     /// Ordinary channel request negotiated by kandelo.psync.v1.
     pub const PSYNC_V1: u32 = 602;
 
+    /// Synchronous linear-memory stack fault from a stackless guest import.
+    pub const STACK_FAULT_V1: u32 = 603;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -1883,6 +1886,7 @@ pub mod signal {
     pub const SIGBUS: u32 = 7;
     pub const SIGFPE: u32 = 8;
     pub const SIGKILL: u32 = 9;
+    pub const SIGSEGV: u32 = 11;
     pub const SIGUSR1: u32 = 10;
     pub const SIGUSR2: u32 = 12;
     pub const SIGPIPE: u32 = 13;
@@ -2420,7 +2424,8 @@ pub mod abi {
     /// 45: publish the admitted executable's content identity.
     /// 46: resolve deferred asset URLs while writing a portable disk image.
     /// 47: carry guest peer credentials on external TCP connection requests.
-    pub const HOST_ADAPTER_VERSION: u32 = 47;
+    /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
+    pub const HOST_ADAPTER_VERSION: u32 = 48;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

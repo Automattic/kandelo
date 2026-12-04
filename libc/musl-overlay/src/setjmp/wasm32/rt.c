@@ -26,8 +26,7 @@ __asm__(
 	".globaltype __stack_base, i32\n");
 #endif
 __asm__(
-	".globaltype __stack_check_suspend, i32\n"
-	".globaltype __stack_overflow_active, i32\n");
+	".globaltype __stack_check_suspend, i32\n");
 
 /*
  * function prototypes
@@ -138,8 +137,6 @@ __wasm_longjmp(void *env, int val)
 	__asm__ volatile(
 		"i32.const 1\n"
 		"global.set __stack_check_suspend\n"
-		"i32.const 0\n"
-		"global.set __stack_overflow_active\n"
 		"local.get %0\n"
 		"global.set __stack_limit\n"
 		"local.get %1\n"

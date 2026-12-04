@@ -288,6 +288,8 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
             desc!(4, In, kernel_dereferenced!(), nullable),
         ]
     ),
+    // The fault address is diagnostic data, never a pointer to dereference.
+    entry!(crate::extension_requests::STACK_FAULT_V1, []),
 ];
 
 /// These requests park explicitly in the kernel. Retry-shaped errors are

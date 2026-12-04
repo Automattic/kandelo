@@ -1851,10 +1851,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     // `descriptor_backing::with_epolls`, keyed by the OFD's handle, and
     // `bump_inherited_resource_refcounts` takes the child's reference.
     child.posix_timers.clear();
-    child.alt_stack_sp = 0;
-    child.alt_stack_flags = 2; // SS_DISABLE
-    child.alt_stack_size = 0;
-    child.alt_stack_depth = 0;
     child.fork_pipe_replay = IoBuffer::new();
     child.has_exec = false;
     // Framebuffer ownership is not inherited. The same-machine ProcessTable
@@ -2325,10 +2321,6 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     // OFD-keyed in `descriptor_backing`, and CLOEXEC-dropped descriptors
     // release their reference through `removed_backings_for_exec`.
     process.posix_timers.clear();
-    process.alt_stack_sp = 0;
-    process.alt_stack_flags = 2; // SS_DISABLE
-    process.alt_stack_size = 0;
-    process.alt_stack_depth = 0;
     process.fork_pipe_replay = IoBuffer::new();
     process.has_exec = false;
     process.fb_binding = None;

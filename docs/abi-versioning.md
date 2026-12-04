@@ -33,16 +33,22 @@ arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
 kernel would refuse the unclamped count, so rebuild the kernel and host
 together. Program ABI 56 and its digest are unchanged.
 
-## Shadow-stack overflow termination
+## Synchronous stack-fault request
 
-The kernel exports `kernel_terminate_signal`. The host calls it when a guest
-reports a shadow-stack overflow by writing `SYS_EXIT` with status
-`(0x4b4453 << 8) | signum`. That records a signal death instead of a normal
-exit status. The export is additive: `ABI_VERSION` stays 56, and the program
-digest does not change. Old programs do not import it and still run. A new
-program's overflow path needs a host that provides the guest import
-`kernel.kernel_terminate_signal`. A guest that literally exits with a status
-whose high 24 bits are `0x4b4453` is treated as this signal death.
+Host-adapter 48 transports extension request 603, the channel request behind
+the `kandelo.stack-fault.v1` program extension (see
+[program-extensions.md](program-extensions.md#stack-fault-version-1)). A
+program whose linear-memory stack check fails calls that import with no shadow
+frame. Rust decides, under the kernel lock, whether the faulting task can run
+its `SIGSEGV` handler on its alternate stack; otherwise it records death by
+`SIGSEGV` through the ordinary signal-exit path. An older kernel answers
+request 603 with `ENOSYS`, so rebuild the kernel and host together. Program
+ABI 56 and its digest are unchanged: old programs import none of this, and a
+new program declares the extension explicitly.
+
+The per-task alternate stack moved from `Process` into
+`PerThreadSignalState`. POSIX gives each thread its own `sigaltstack`, and the
+overflow decision needs the faulting task's own stack and `SS_ONSTACK` state.
 
 ## Positioned root filesystem
 

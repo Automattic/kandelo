@@ -25,7 +25,9 @@ describe.each(["wasm32", "wasm64"] as const)("stack overflow guard %s", (arch) =
       expect(result.stdout, diagnostic).toContain("PASS stack overflow catch-thread");
       expect(result.stdout, diagnostic).toContain("PASS stack overflow die");
       expect(result.stdout, diagnostic).toContain("PASS stack overflow die-thread");
+      expect(result.stdout, diagnostic).toContain("PASS leaf frame, active alternate stack, and normal exit status");
       expect(result.stderr, diagnostic).toBe("");
+      expect(result.hostDiagnostics, diagnostic).toEqual([]);
     } finally {
       program.cleanup();
     }

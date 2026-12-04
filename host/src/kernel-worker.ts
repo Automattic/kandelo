@@ -26774,46 +26774,6 @@ export class CentralizedKernelWorker {
   ): void {
     const exitStatus = origArgs[0];
 
-    // Shadow-stack overflow. The guest import writes SYS_EXIT with this tag
-    // because the overflowing thread cannot build a normal signal frame.
-    // Handle it before the non-main SYS_EXIT short-circuit: a thread overflow
-    // kills the process, it does not exit only that thread.
-    const STACK_OVERFLOW_EXIT_TAG = 0x4b4453;
-    if ((exitStatus >>> 8) === STACK_OVERFLOW_EXIT_TAG) {
-      if (this.#processOwnsKernelSharedMappings(channel.pid)) {
-        try {
-          this.#syncKernelSharedMappingsForProcess(channel.pid, true, entry);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-        }
-      }
-      this.#bindKernelTidForChannel(channel, entry);
-      const terminate = this.#kernelInstanceForEntry(entry).exports
-        .kernel_terminate_signal as ((signum: number) => number) | undefined;
-      if (!terminate) {
-        throw new KernelExitCommitProtocolError(
-          "Kernel missing required kernel_terminate_signal export",
-        );
-      }
-      this.currentHandlePid = channel.pid;
-      try {
-        terminate(exitStatus & 0xff);
-      } finally {
-        this.currentHandlePid = 0;
-      }
-      const signal = this.#getProcessExitSignal(channel.pid, entry);
-      if (signal > 0 && !this.hostReaped.has(channel.pid)) {
-        this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
-      } else if (this.hostReaped.has(channel.pid)) {
-        this.completeProcessExitHandshake(channel, SYS_EXIT, entry);
-      } else {
-        throw new KernelExitCommitProtocolError(
-          `shadow-stack overflow did not record a signal death for process ${channel.pid}`,
-        );
-      }
-      return;
-    }
-
     // Check if this is a thread exit (non-main channel + SYS_EXIT)
     const isMainChannel = this.isMainProcessChannel(channel);
 

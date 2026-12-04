@@ -415,6 +415,10 @@ that needs a libc function the program does not link.
 -mllvm -wasm-use-legacy-eh=false   # Modern wasm-EH (try_table/catch_ref);
                                    # LLVM 21 defaults to the legacy form
 -fno-trapping-math                 # Non-trapping FP (Wasm requirement)
+-Xclang -disable-red-zone          # Compile jobs only: every function moves
+                                   # __stack_pointer before writing its frame,
+                                   # so the overflow check sees it (clang's
+                                   # -mno-red-zone is x86-only)
 -Wcast-function-type-strict        # Warn about incompatible function pointer casts
 -Wno-error=cast-function-type-strict # Keep the warning nonfatal under -Werror
 -fvisibility=default               # Non-PIC compiles only: Unix symbol

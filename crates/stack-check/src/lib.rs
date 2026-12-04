@@ -8,7 +8,7 @@
 //! update the global, so the store that would use the bad pointer never
 //! runs.
 //!
-//! The fast path is one predictable compare in functions that already
+//! The fast path is one unsigned range comparison in functions that already
 //! adjust the shadow stack. Leaf functions that never touch it are left
 //! unchanged. A `__stack_base` of zero means the window is not published
 //! yet: a wasm global can only be initialized to zero, and crt narrows
@@ -81,8 +81,8 @@ struct Plan {
     old_func_imports: u32,
     old_global_imports: u32,
     param_counts: Vec<u32>,
-    add_void_type: bool,
-    void_type: u32,
+    add_guard_type: bool,
+    guard_type: u32,
     add_limit: bool,
     add_base: bool,
     add_suspend: bool,
@@ -102,6 +102,7 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
     let mut relocatable = false;
     let mut type_params: Vec<Option<usize>> = Vec::new();
     let mut type_results: Vec<usize> = Vec::new();
+    let mut first_parameters = Vec::new();
     let mut func_import_count = 0u32;
     let mut global_import_count = 0u32;
     let mut defined_type_indices: Vec<u32> = Vec::new();
@@ -128,10 +129,12 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
                     for ty in group.into_types() {
                         match &ty.composite_type.inner {
                             CompositeInnerType::Func(func) => {
+                                first_parameters.push(func.params().first().copied());
                                 type_results.push(func.results().len());
                                 type_params.push(Some(func.params().len()));
                             }
                             _ => {
+                                first_parameters.push(None);
                                 type_results.push(0);
                                 type_params.push(None);
                             }
@@ -280,13 +283,14 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
         shift_global(suspend_index)
     };
 
-    let void_type = type_params
+    let guard_type = type_params
         .iter()
         .zip(type_results.iter())
-        .position(|(params, results)| params == &Some(0) && *results == 0)
+        .zip(first_parameters.iter())
+        .position(|((params, results), first)| params == &Some(1) && *results == 0 && *first == Some(sp.ty))
         .map(|index| index as u32);
-    let add_void_type = add_overflow && void_type.is_none();
-    let void_type = void_type.unwrap_or(type_params.len() as u32);
+    let add_guard_type = add_overflow && guard_type.is_none();
+    let guard_type = guard_type.unwrap_or(type_params.len() as u32);
 
     let overflow_index = if add_overflow {
         func_import_count
@@ -303,8 +307,9 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
         };
         let params = type_params.get(type_index as usize).copied().flatten();
         let results = type_results.get(type_index as usize).copied();
-        if params != Some(0) || results != Some(0) {
-            return Err("__kandelo_stack_overflow must have type () -> ()".into());
+        let first = first_parameters.get(type_index as usize).copied().flatten();
+        if params != Some(1) || first != Some(sp.ty) || results != Some(0) {
+            return Err("__kandelo_stack_overflow must take the failed stack pointer".into());
         }
         if index >= func_import_count {
             index + added_funcs
@@ -338,8 +343,8 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
         old_func_imports: func_import_count,
         old_global_imports: global_import_count,
         param_counts,
-        add_void_type,
-        void_type,
+        add_guard_type,
+        guard_type,
         add_limit,
         add_base,
         add_suspend,
@@ -500,8 +505,8 @@ fn body_sets_stack_pointer(body: &FunctionBody<'_>, sp: Option<u32>) -> Result<b
 
 impl Encoder {
     fn emit_type(&mut self, types: &mut TypeSection) {
-        if self.plan.add_void_type && !self.type_emitted {
-            types.ty().function([], []);
+        if self.plan.add_guard_type && !self.type_emitted {
+            types.ty().function([self.plan.pointer], []);
             self.type_emitted = true;
         }
     }
@@ -527,43 +532,33 @@ impl Encoder {
             imports.import(ENV, STACK_SUSPEND, EntityType::Global(suspend));
         }
         if self.plan.add_overflow {
-            imports.import(ENV, OVERFLOW, EntityType::Function(self.plan.void_type));
+            imports.import(ENV, OVERFLOW, EntityType::Function(self.plan.guard_type));
         }
     }
 
     fn emit_check(&self, function: &mut Function, temporary: u32) {
-        let below = match self.plan.pointer {
-            wasm_encoder::ValType::I64 => Instruction::I64LtU,
-            _ => Instruction::I32LtU,
+        let (sub, greater, eqz) = match self.plan.pointer {
+            wasm_encoder::ValType::I64 => (Instruction::I64Sub, Instruction::I64GtU, Instruction::I64Eqz),
+            _ => (Instruction::I32Sub, Instruction::I32GtU, Instruction::I32Eqz),
         };
-        let above = match self.plan.pointer {
-            wasm_encoder::ValType::I64 => Instruction::I64GtU,
-            _ => Instruction::I32GtU,
-        };
-        let base_unset = match self.plan.pointer {
-            wasm_encoder::ValType::I64 => Instruction::I64Eqz,
-            _ => Instruction::I32Eqz,
-        };
+        // Unsigned distance from the lower bound also catches a wrapped
+        // subtraction. Only an out-of-range move reads the longjmp flag.
         function.instruction(&Instruction::LocalTee(temporary));
-        function.instruction(&Instruction::Drop);
-        // Check only when the window is published (base != 0) and longjmp
-        // has not suspended the compare. Base starts at 0 because a wasm
-        // global initializer cannot be anything else.
+        function.instruction(&Instruction::GlobalGet(self.plan.limit));
+        function.instruction(&sub);
+        function.instruction(&Instruction::GlobalGet(self.plan.base));
+        function.instruction(&Instruction::GlobalGet(self.plan.limit));
+        function.instruction(&sub);
+        function.instruction(&greater);
+        function.instruction(&Instruction::If(BlockType::Empty));
         function.instruction(&Instruction::GlobalGet(self.plan.suspend));
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::GlobalGet(self.plan.base));
-        function.instruction(&base_unset);
+        function.instruction(&eqz);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::I32And);
         function.instruction(&Instruction::If(BlockType::Empty));
         function.instruction(&Instruction::LocalGet(temporary));
-        function.instruction(&Instruction::GlobalGet(self.plan.limit));
-        function.instruction(&below);
-        function.instruction(&Instruction::LocalGet(temporary));
-        function.instruction(&Instruction::GlobalGet(self.plan.base));
-        function.instruction(&above);
-        function.instruction(&Instruction::I32Or);
-        function.instruction(&Instruction::If(BlockType::Empty));
         function.instruction(&Instruction::Call(self.plan.overflow));
         function.instruction(&Instruction::Unreachable);
         function.instruction(&Instruction::End);
@@ -622,7 +617,7 @@ impl Reencode for Encoder {
     ) -> Result<(), ReencodeError<String>> {
         let next = before.map(|section| section as u8).unwrap_or(255);
         // Type section id is 1. Emit a missing type section before imports.
-        if self.plan.add_void_type && !self.type_emitted && next > 1 {
+        if self.plan.add_guard_type && !self.type_emitted && next > 1 {
             let mut types = TypeSection::new();
             self.emit_type(&mut types);
             module.section(&types);
@@ -731,7 +726,7 @@ mod tests {
               (global (export "__stack_limit") (mut i32) (i32.const 100))
               (global (export "__stack_base") (mut i32) (i32.const 1000))
               (global (export "__stack_check_suspend") (mut i32) (i32.const 0))
-              (func (export "__kandelo_stack_overflow"))
+              (func (export "__kandelo_stack_overflow") (param i32))
               (func (export "f") (param i32)
                 local.get 0
                 global.set 0

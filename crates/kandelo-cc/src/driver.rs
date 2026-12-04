@@ -603,6 +603,12 @@ fn build_clang_args_internal(
     // flags went unused.
     let assembly_only_inputs =
         !has_source_files && parsed.other_args.iter().any(|a| is_assembly_input(a));
+    if !parsed.preprocess_only
+        && !assembly_only_inputs
+        && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
+    {
+        args.extend(crate::flags::no_red_zone_flags());
+    }
     if let Some(plugin) = &toolchain.calltypes_plugin {
         if !requests_cfi(&filtered)
             && !parsed.preprocess_only

@@ -21,6 +21,7 @@ enum { FRAME = 256 * 1024, ALT = 1 << 20 };
 
 static sigjmp_buf landing;
 static volatile sig_atomic_t saw;
+static volatile sig_atomic_t on_alt_stack;
 
 static void __attribute__((noinline)) descend(void)
 {
@@ -32,8 +33,18 @@ static void __attribute__((noinline)) descend(void)
 	frame[FRAME - 1] = frame[0];
 }
 
-static void on_overflow(int signo)
+static void on_overflow(int signo, siginfo_t *info, void *context)
 {
+	stack_t current;
+	sigset_t mask;
+	(void)context;
+	on_alt_stack = info->si_code == SEGV_MAPERR
+		&& sigaltstack(0, &current) == 0
+		&& (current.ss_flags & SS_ONSTACK)
+		&& (uintptr_t)&current >= (uintptr_t)current.ss_sp
+		&& (uintptr_t)&current - (uintptr_t)current.ss_sp < current.ss_size
+		&& sigprocmask(SIG_SETMASK, 0, &mask) == 0
+		&& sigismember(&mask, SIGSEGV) == 1;
 	saw = signo;
 	siglongjmp(landing, 1);
 }
@@ -49,8 +60,8 @@ static int arm(void)
 	if (!stack.ss_sp || sigaltstack(&stack, 0) != 0)
 		return -1;
 	memset(&action, 0, sizeof action);
-	action.sa_handler = on_overflow;
-	action.sa_flags = SA_ONSTACK;
+	action.sa_sigaction = on_overflow;
+	action.sa_flags = SA_ONSTACK | SA_SIGINFO;
 	if (sigaction(SIGSEGV, &action, 0) != 0)
 		return -1;
 	return 0;
@@ -70,20 +81,26 @@ static void disarm(void)
 }
 
 /* Returns 0 when siglongjmp lands here after SIGSEGV. */
-static int catch_overflow(void)
+static int catch_overflow(void (*trigger)(void))
 {
+	stack_t current;
 	saw = 0;
+	on_alt_stack = 0;
 	if (arm() != 0)
 		return 1;
 	if (sigsetjmp(landing, 1) == 0)
-		descend();
-	return saw == SIGSEGV ? 0 : 2;
+		trigger();
+	return saw == SIGSEGV && on_alt_stack && sigaltstack(0, &current) == 0
+		&& !(current.ss_flags & SS_ONSTACK) ? 0 : 2;
 }
 
 static void *catch_thread(void *arg)
 {
 	(void)arg;
-	return (void *)(intptr_t)catch_overflow();
+	stack_t current;
+	if (sigaltstack(0, &current) != 0 || !(current.ss_flags & SS_DISABLE))
+		return (void *)1;
+	return (void *)(intptr_t)catch_overflow(descend);
 }
 
 static void *die_thread(void *arg)
@@ -132,12 +149,72 @@ static int die_on_thread(void)
 	return wait_for_sigsegv(child);
 }
 
+static void overflow_on_signal(int signo)
+{
+	(void)signo;
+	descend();
+}
+
+static int die_on_active_alt_stack(void)
+{
+	pid_t child = fork();
+	if (child < 0)
+		return 1;
+	if (child == 0) {
+		struct sigaction action = {.sa_handler = overflow_on_signal, .sa_flags = SA_ONSTACK};
+		if (arm() != 0 || sigaction(SIGUSR1, &action, 0) != 0)
+			_exit(6);
+		if (sigsetjmp(landing, 1) == 0)
+			raise(SIGUSR1);
+		_exit(7);
+	}
+	return wait_for_sigsegv(child);
+}
+
+static int check_exit_status(void)
+{
+	int status;
+	pid_t child = fork();
+	if (child < 0)
+		return 1;
+	if (child == 0)
+		_exit(0x4b44530b);
+	return waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 11;
+}
+
+#if __SIZEOF_POINTER__ == 8
+__asm__(".globaltype __stack_limit, i64\n");
+#else
+__asm__(".globaltype __stack_limit, i32\n");
+#endif
+
+static volatile int leaf_value;
+
+static void __attribute__((noinline)) use_leaf_frame(void)
+{
+	volatile int local = leaf_value;
+	leaf_value = local + 1;
+}
+
+static void __attribute__((noinline)) use_leaf_at_limit(void)
+{
+	uintptr_t saved_limit;
+	/* Place the logical bound at this frame without exhausting the real
+	 * stack. A compiler red-zone store would escape the guard and return. */
+	__asm__ volatile(
+		"global.get __stack_limit\nlocal.set %0\n"
+		"global.get __stack_pointer\nglobal.set __stack_limit"
+		: "=r"(saved_limit) :: "memory");
+	use_leaf_frame();
+	__asm__ volatile("local.get %0\nglobal.set __stack_limit" :: "r"(saved_limit) : "memory");
+}
+
 int main(void)
 {
 	pthread_t thread;
 	void *joined = (void *)1;
 
-	if (catch_overflow() != 0) {
+	if (catch_overflow(descend) != 0) {
 		fprintf(stderr, "FAIL catch\n");
 		return 1;
 	}
@@ -162,5 +239,18 @@ int main(void)
 		return 4;
 	}
 	printf("PASS stack overflow die-thread\n");
+	if (catch_overflow(use_leaf_at_limit) != 0 || leaf_value != 0) {
+		fprintf(stderr, "FAIL leaf frame\n");
+		return 5;
+	}
+	if (die_on_active_alt_stack() != 0) {
+		fprintf(stderr, "FAIL active alternate stack\n");
+		return 6;
+	}
+	if (check_exit_status() != 0) {
+		fprintf(stderr, "FAIL normal exit status\n");
+		return 7;
+	}
+	printf("PASS leaf frame, active alternate stack, and normal exit status\n");
 	return 0;
 }

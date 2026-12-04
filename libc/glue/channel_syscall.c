@@ -41,6 +41,7 @@
 #include <sys/msg.h>
 #include <sys/shm.h>
 #include <sys/sem.h>
+#include <sys/resource.h>
 #include <bits/kandelo_channel_scalars.h>
 #include <bits/kandelo_process_layouts.h>
 #include <bits/kandelo_syscall_marshal.h>
@@ -174,10 +175,7 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                               long long a4, long long a5, long long a6,
                               int cancellation_point,
                               uint32_t extra_request_flags);
-/* Records a successful sigaltstack, SIGSEGV sigaction, or main-thread
- * RLIMIT_STACK into the shadow-stack window. Defined in libc. */
-extern void __kandelo_note_syscall_stack_bounds(long n, long long a1,
-    long long a2, long long a3);
+extern void __kandelo_note_stack_rlimit(uintptr_t rlim_ptr);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
@@ -751,7 +749,7 @@ int vfork(void)
 extern long __syscall_cp_check(long r);
 extern int __syscall_cp_cancel_wake_allowed(void);
 
-static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
+static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered, int already_switched)
 {
     *delivered = 0;
     uint32_t *sig_signum_ptr  = (uint32_t *)(uintptr_t)(base + CH_SIG_SIGNUM);
@@ -844,10 +842,10 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
     uintptr_t saved_limit = 0;
     uintptr_t saved_base = 0;
     void *saved_sp = 0;
-    int switched = alt_sp != 0;
+    int switched = alt_sp != 0 && !already_switched;
     if (switched) {
         uintptr_t alt_low = alt_sp;
-        uintptr_t alt_high = alt_sp + alt_size;
+        uintptr_t alt_high = (alt_sp + alt_size) & ~(uintptr_t)15;
         __asm__ volatile(
             "global.get __stack_limit\n"
             "local.set %0\n"
@@ -892,6 +890,9 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
         if (si_code == SI_TIMER) {
             info.si_timerid = siginfo_word_1;
             info.si_overrun = siginfo_word_2;
+        } else if (signum == SIGSEGV && si_code == SEGV_MAPERR) {
+            uint64_t address = (uint32_t)siginfo_word_1 | ((uint64_t)(uint32_t)siginfo_word_2 << 32);
+            info.si_addr = (void *)(uintptr_t)address;
         } else {
             info.si_pid = (pid_t)siginfo_word_1;
             info.si_uid = (uid_t)(uint32_t)siginfo_word_2;
@@ -911,6 +912,11 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
         void (*sa)(int) = (void (*)(int))(uintptr_t)handler;
         sa((int)signum);
     }
+
+    /* The fault trampoline terminates if its handler returns. Keep the
+     * alternate stack marked active until that terminal request. */
+    if (already_switched)
+        return flags;
 
     /* Restore the previous window before the next shadow-stack assignment.
      * Limit and base move first so that assignment is inside the window. */
@@ -939,6 +945,14 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
                  (long)(uintptr_t)&old_mask, 0, 8, 0, 0);
 
     return flags;
+}
+
+/* The stackless fault entry has already switched to the kernel-selected
+ * alternate stack. Use the same frame bookkeeping as a syscall signal. */
+void __kandelo_deliver_stack_fault(void)
+{
+    int delivered;
+    __deliver_pending_signal(get_channel_base(), &delivered, 1);
 }
 
 /* ================================================================== */
@@ -1664,11 +1678,6 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
         kernel_exit((int32_t)a1);
     }
 
-    /* wasm64 replaces a2/a3 with the 16-byte sigaction wire before the
-     * kernel call. The stack note has to see musl's k_sigaction, whose
-     * flags sit at offset 8, not the wire's mask. */
-    long long stack_note_a2 = a2;
-    long long stack_note_a3 = a3;
 #if __SIZEOF_POINTER__ == 8
     struct kandelo_sigaction_wire sigaction_in_wire;
     struct kandelo_sigaction_wire sigaction_out_wire;
@@ -1928,7 +1937,8 @@ restart_wait_syscall:
      * semantics (raise() doesn't return until signal handler completes). */
     delivered_flags = __deliver_pending_signal(
         get_channel_base(),
-        &delivered_signal
+        &delivered_signal,
+        0
     );
 
     /* A host-deferred blocking operation or slow PCM drain completes the
@@ -1972,7 +1982,8 @@ restart_wait_syscall:
     if (err) {
         return -(long)err;
     }
-    __kandelo_note_syscall_stack_bounds(n, a1, stack_note_a2, stack_note_a3);
+    if (n == SYS_prlimit64 && a1 == 0 && a2 == RLIMIT_STACK && a3 != 0)
+        __kandelo_note_stack_rlimit((uintptr_t)a3);
     return result;
 }
 

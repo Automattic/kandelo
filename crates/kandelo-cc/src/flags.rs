@@ -47,6 +47,17 @@ pub fn compile_flags(arch: WasmArch) -> Vec<String> {
 /// this target fact, so CMake, Meson, autotools and plain makefiles need no
 /// flag of their own. `-fno-exceptions` still turns exceptions off, and a
 /// translation unit without exceptions compiles to the same code either way.
+/// Give every compiled function the `noredzone` attribute. The linear-memory
+/// stack check runs on `__stack_pointer` assignments, so a leaf must move the
+/// pointer before it writes its frame; with LLVM's 128-byte wasm red zone it
+/// would store below the pointer without assigning it. `-mno-red-zone` is
+/// x86-only in clang and is ignored for wasm, so this uses the cc1 flag. It
+/// is passed only to invocations that run a compile job: on an assemble or
+/// link alone clang would warn that it went unused.
+pub fn no_red_zone_flags() -> [String; 2] {
+    ["-Xclang".to_string(), "-disable-red-zone".to_string()]
+}
+
 pub fn cxx_compile_flags() -> Vec<String> {
     vec!["-fwasm-exceptions".to_string()]
 }
