@@ -69,9 +69,6 @@ interface KmsStats {
    *  kgpu GPU worker's presenter (a kgpu display machine), 0 = nothing
    *  painting this canvas. See kms-status.ts. */
   renderer: number;
-  /** The pointer geometry Rust published (`formatKmsGeometry`), shown on
-   * the surface as `data-kms-geometry` so specs can aim at mode pixels. */
-  geometry: string;
 }
 
 const ZERO_STATS: KmsStats = {
@@ -84,7 +81,6 @@ const ZERO_STATS: KmsStats = {
   presentCount: 0,
   lastFrameUs: 0,
   renderer: 0,
-  geometry: "",
 };
 
 export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PRIMARY_CRTC, onDockControlsChange, onOwnerChange, activityTerminalPath }) => {
@@ -110,6 +106,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   );
   const stageRef = React.useRef<HTMLDivElement>(null);
   const slotRef = React.useRef<HTMLDivElement>(null);
+  const surfaceRef = React.useRef<HTMLDivElement>(null);
   const handleRef = React.useRef<KmsDisplayHandle | null>(null);
   // The same handle as state, for effects that must start once it exists
   // (the stats drain); input callbacks read handleRef.
@@ -487,12 +484,39 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         presentCount: Atomics.load(s, 0),
         lastFrameUs: Atomics.load(s, 6),
         renderer: s.length > 7 ? Atomics.load(s, 7) : 0,
-        geometry: formatKmsGeometry(kmsPointerGeometry(s)),
       });
+      // A pane with no shown-frame report publishes the stats' geometry,
+      // which there is the frame's (no letterbox).
+      if (!handle.onFrameShown) {
+        surfaceRef.current?.setAttribute("data-kms-geometry", formatKmsGeometry(kmsPointerGeometry(s)));
+      }
     };
     tick();
     const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
+  }, [handle]);
+
+  // The pointer geometry Rust published (`formatKmsGeometry`), shown on
+  // the surface as `data-kms-geometry` so specs can aim at mode pixels. On
+  // a kgpu display it is the shown frame's own, written in the task that
+  // shows the frame, so a page reading it with the canvas's pixels in one
+  // task never pairs them with another frame's geometry. A geometry from
+  // the stats slots on the 4 Hz timer above lagged the frame on screen by
+  // up to 250 ms, and a spec sampled pixels through a stale one after a
+  // resize. `data-kms-display-settled` says the frame shows the display
+  // size the kernel answered for the pane's newest report.
+  React.useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!handle?.onFrameShown || !surface) return;
+    const off = handle.onFrameShown(({ geometry, settled }) => {
+      surface.setAttribute("data-kms-geometry", formatKmsGeometry(geometry));
+      surface.setAttribute("data-kms-display-settled", settled ? "true" : "false");
+    });
+    return () => {
+      off();
+      surface.removeAttribute("data-kms-geometry");
+      surface.removeAttribute("data-kms-display-settled");
+    };
   }, [handle]);
 
   React.useEffect(() => {
@@ -552,9 +576,8 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   }, [dockControls, onDockControlsChange]);
 
   return (
-    <div className="kmodeset-surface" data-kms-owner-pid={stats.ownerPid ?? 0}
+    <div className="kmodeset-surface" ref={surfaceRef} data-kms-owner-pid={stats.ownerPid ?? 0}
       data-kms-present-count={stats.presentCount}
-      data-kms-geometry={stats.geometry}
       data-drag-active={exchangeDrop.dragActive ? "true" : "false"}
       {...exchangeDrop.handlers}>
       <ExchangeDropOverlay active={exchangeDrop.dragActive} refused={exchangeDrop.refused} testId="kms-exchange-dropzone" />

@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
 import { writeFileSync } from "node:fs";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
-import { canvasPosition, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
+import { canvasPosition, kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
 
 const running = (page: Page) => expect(page.locator(".kdock-status-text"))
   .toHaveAttribute("data-status", "running", { timeout: 180_000 });
@@ -825,6 +825,12 @@ for (const density of [1, 2]) {
       for (const viewport of [{ width: 1440, height: 1000 }, { width: 800, height: 700 },
         { width: 650, height: 1000 }, { width: 1440, height: 1000 }]) {
         await page.setViewportSize(viewport);
+        // A viewport change moves the pane for 180 ms more: the dock's width
+        // follows it in a CSS transition, its height changes on the way,
+        // and the pane reports each step (six display modes at 800 x 700,
+        // the last ~190 ms after the change). Measure the display once it
+        // shows the kernel's answer to the pane's last report.
+        await kmsDisplaySettled(page);
         // J12: the canvas no longer fits the mode's 16:9 aspect. On a kgpu
         // display machine it shows the display-sized frame, with the
         // 960 x 540 mode letterboxed inside at the published geometry, so
@@ -905,10 +911,14 @@ for (const density of [1, 2]) {
         const awayClient = await modeClient(page, away);
         await page.mouse.move(awayClient.x, awayClient.y);
         await arrowTipAt(page, away, awayBefore);
+        const shown = await kmsGeometry(page);
         const before = await cursorSquare(page, point);
         const client = await modeClient(page, point);
         await page.mouse.move(client.x, client.y);
         const tip = await arrowTipAt(page, point, before);
+        // Both squares must come from frames with one geometry: a relayout
+        // in between compares two different pictures.
+        expect(await kmsGeometry(page), "the display was re-laid out between the cursor samples").toEqual(shown);
         expect(Math.hypot(tip.x, tip.y) * fit, JSON.stringify({ viewport, tip })).toBeLessThan(4);
         const viewportElement = page.getByRole("region", { name: "Graphics viewport" });
         expect(await viewportElement.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))

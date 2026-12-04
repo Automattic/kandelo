@@ -19,10 +19,17 @@
 import { KGPU_FRAME, KGPU_FRAME_ACK, type KgpuFrameAck, type KgpuFrameMessage } from "./protocol.ts";
 
 export interface KgpuDisplaySinkOptions {
-  /** Each frame shown: its sequence, size, the executor's draw time, and
-   * how long it took from capture in the GPU worker to being shown, in ms
-   * (Open decision 3's relay cost). */
-  onFrame?: (frame: { sequence: number; width: number; height: number; drawUs: number; relayMs: number }) => void;
+  /** Each newer frame, called in the task that shows it: its sequence,
+   * size, the CRTC's mode and the rectangle of the frame it fills (the
+   * message's, so a page can pair the pixels on the canvas with their own
+   * geometry), whether it carried a bitmap the canvas now shows, the
+   * executor's draw time, and how long it took from capture in the GPU
+   * worker to being shown, in ms (Open decision 3's relay cost). */
+  onFrame?: (frame: {
+    sequence: number; width: number; height: number;
+    mode: [number, number]; viewport: [number, number, number, number];
+    shown: boolean; drawUs: number; relayMs: number;
+  }) => void;
 }
 
 /** Show the frames `port` carries on `canvas` until the returned function
@@ -48,7 +55,9 @@ export function attachKgpuDisplaySink(canvas: HTMLCanvasElement | OffscreenCanva
         context.transferFromImageBitmap(bitmap);
       }
       options.onFrame?.({
-        sequence, width: m.width ?? 0, height: m.height ?? 0, drawUs: m.drawUs ?? 0,
+        sequence, width: m.width ?? 0, height: m.height ?? 0,
+        mode: m.mode ?? [0, 0], viewport: m.viewport ?? [0, 0, 0, 0],
+        shown: bitmap !== null, drawUs: m.drawUs ?? 0,
         relayMs: (performance.timeOrigin + performance.now()) - (m.capturedAt ?? 0),
       });
     } else {

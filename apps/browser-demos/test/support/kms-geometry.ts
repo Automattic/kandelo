@@ -48,14 +48,49 @@ export async function canvasPosition(page: Page, canvas: Locator, position: { x:
 
 /** The mode's pixels in the rectangle (`x`, `y`, `width`, `height`), in
  * mode pixels, as RGBA bytes read from the sink canvas through the
- * published viewport (`width` x `height` samples). */
+ * published viewport (`width` x `height` samples).
+ *
+ * The pixels are read in the task that checks the geometry they were
+ * aimed through is still the published one. On a kgpu display the pane
+ * writes each frame's geometry in the task that shows the frame, so the
+ * pixels and the geometry describe the same frame; reading them in
+ * separate tasks once paired a resized frame with the previous frame's
+ * geometry. */
 export async function modePixels(page: Page, canvas: Locator, x: number, y: number, width: number, height: number): Promise<number[]> {
-  const g = await kmsGeometry(page);
-  const source = kmsModeSourceRect(g, await canvas.evaluate((element: HTMLCanvasElement) => element.width), x, y, width, height);
-  return canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
-    const [w, h, sx, sy, sw, sh] = at as [number, number, number, number, number, number];
-    const context = new OffscreenCanvas(w, h).getContext("2d")!;
-    context.drawImage(element, sx, sy, sw, sh, 0, 0, w, h);
-    return Array.from(context.getImageData(0, 0, w, h).data);
-  }, [width, height, source.x, source.y, source.width, source.height]);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await kmsGeometry(page);
+    const seen = await canvas.evaluate((element: HTMLCanvasElement) => ({
+      geometry: element.closest(".kmodeset-surface")?.getAttribute("data-kms-geometry") ?? "",
+      backing: element.width,
+    }));
+    const g = parseKmsGeometry(seen.geometry);
+    if (!g) continue;
+    const source = kmsModeSourceRect(g, seen.backing, x, y, width, height);
+    const read = await canvas.evaluate((element: HTMLCanvasElement, at: { expect: string; backing: number; r: number[] }) => {
+      // The same task reads the geometry and the pixels: a frame shown in
+      // between, with another geometry, makes the caller recompute.
+      const geometry = element.closest(".kmodeset-surface")?.getAttribute("data-kms-geometry") ?? "";
+      if (geometry !== at.expect || element.width !== at.backing) return null;
+      const [w, h, sx, sy, sw, sh] = at.r as [number, number, number, number, number, number];
+      const context = new OffscreenCanvas(w, h).getContext("2d")!;
+      context.drawImage(element, sx, sy, sw, sh, 0, 0, w, h);
+      return Array.from(context.getImageData(0, 0, w, h).data);
+    }, { expect: seen.geometry, backing: seen.backing, r: [width, height, source.x, source.y, source.width, source.height] });
+    if (read) return read;
+  }
+  throw new Error("the KMS frame kept changing while its pixels were read");
+}
+
+/** Wait until the display shows what the pane last asked for: the page's
+ * CSS transitions (the dock's width follows a viewport change over
+ * 180 ms, and each step re-sizes the pane) have ended, and the kgpu
+ * pane reports its shown frame settled on the kernel's answer to its
+ * newest display report (`data-kms-display-settled`). Two animation
+ * frames first, so a viewport change has started its transitions. */
+export async function kmsDisplaySettled(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect.poll(() => page.evaluate(() => document.getAnimations()
+    .filter(a => a instanceof CSSTransition && a.playState === "running").length),
+    { timeout: 10_000 }).toBe(0);
+  await expect(kmsSurface(page)).toHaveAttribute("data-kms-display-settled", "true", { timeout: 30_000 });
 }

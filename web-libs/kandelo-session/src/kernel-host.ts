@@ -1,6 +1,6 @@
 import type { GpuDeviceState } from "./gpu-device-state";
 import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
-import { kmsPointerGeometry } from "./kms-pointer";
+import { kmsPointerGeometry, type KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
 import type { ExecutionBackend, KmsDisplayKind } from "./kgpu-display";
 import type {
@@ -785,8 +785,30 @@ export interface KmsDisplayHandle {
    *  kernel lacks evdev injection or no scanout has been published yet.
    *  Positions are confined to the scanout's valid pixel indices. */
   sendPointerAbs(x: number, y: number, buttons: number): void;
+  /** A kgpu display machine's pane only (absent elsewhere): call
+   *  `listener` with the frame the canvas shows, in the task that shows
+   *  it, and whenever `settled` changes. Returns the unsubscribe. */
+  onFrameShown?(listener: (shown: KmsShownFrame) => void): () => void;
   /** Detach the canvas. Subsequent vblank ticks no-op for this CRTC. */
   close(): void;
+}
+
+/**
+ * The frame a kgpu display's canvas shows (`KmsDisplayHandle.onFrameShown`).
+ *
+ * WHY: the stats slots carry the geometry of the frame the kernel worker
+ * last relayed, read by a pane on a timer, so a page that sampled them
+ * could pair one frame's geometry with another frame's pixels. This is the
+ * geometry of the frame on the canvas, from that frame's own message.
+ */
+export interface KmsShownFrame {
+  /** The shown frame, the mode and the rectangle of the frame it fills,
+   *  as the executor's presenter letterboxed that frame. */
+  geometry: KmsPointerGeometry;
+  /** The kernel has answered the pane's newest display report, and the
+   *  shown frame is the size it answered. False while a resize is on its
+   *  way to the screen. */
+  settled: boolean;
 }
 
 export type WebPreviewStatus =
@@ -1712,6 +1734,15 @@ export class LiveKernelHost implements KernelHost {
    *  from the kernel asynchronously, and an older answer must not replace
    *  a newer report's. */
   private kmsDisplayReportSequence = new Map<number, number>();
+  /** The newest display report the kernel has answered per CRTC, and
+   *  the frame size that answer gives presenters (`display`, else `mode`;
+   *  null when the kernel answered nothing). */
+  private kmsDisplayAnswers = new Map<number, { sequence: number; frame: { width: number; height: number } | null }>();
+  /** A kgpu display's shown frame and its `onFrameShown` listeners. */
+  private kmsShownFrames = new Map<number, {
+    geometry: KmsPointerGeometry | null;
+    listeners: Set<(shown: KmsShownFrame) => void>;
+  }>();
   /** Pending {@link whenKmsDisplaySized} calls per CRTC. */
   private kmsDisplaySizeWaiters = new Map<
     number,
@@ -2308,6 +2339,8 @@ export class LiveKernelHost implements KernelHost {
   private retireKgpuDisplay(): void {
     for (const detach of this.kgpuSinks.values()) detach();
     this.kgpuSinks.clear();
+    this.kmsShownFrames.clear();
+    this.kmsDisplayAnswers.clear();
     this.kgpuDisplay?.port.close();
     this.kgpuDisplay = null;
   }
@@ -3549,6 +3582,30 @@ export class LiveKernelHost implements KernelHost {
     this.requestKmsDisplaySizeMeasurement();
   }
 
+  /** The frame a kgpu display shows and whether it is the one the newest
+   *  display report asked for, or null before its first frame. */
+  private kmsShownFrame(crtcId: number): KmsShownFrame | null {
+    const geometry = this.kmsShownFrames.get(crtcId)?.geometry;
+    if (!geometry) return null;
+    const answer = this.kmsDisplayAnswers.get(crtcId);
+    const newest = this.kmsDisplayReportSequence.get(crtcId) ?? 0;
+    // Answered means the newest report (or none was made); an answer with
+    // no size names no frame to wait for.
+    const answeredNewest = newest === 0 || answer?.sequence === newest;
+    const frame = answer?.sequence === newest ? answer.frame : null;
+    const settled = answeredNewest && (frame === null
+      || (geometry.frame.width === frame.width && geometry.frame.height === frame.height));
+    return { geometry: { frame: { ...geometry.frame }, mode: { ...geometry.mode }, viewport: { ...geometry.viewport } }, settled };
+  }
+
+  private notifyKmsFrameShown(crtcId: number): void {
+    const listeners = this.kmsShownFrames.get(crtcId)?.listeners;
+    if (!listeners?.size) return;
+    const shown = this.kmsShownFrame(crtcId);
+    if (!shown) return;
+    for (const listener of listeners) listener(shown);
+  }
+
   private requestKmsDisplaySizeMeasurement(): void {
     // A preserved pane may already have a native-density size. Invalidate
     // that report and request a fresh measurement before another client starts.
@@ -3724,7 +3781,22 @@ export class LiveKernelHost implements KernelHost {
       // pane's own: KgpuHost writes the presenter's slots (0-4, and 7 = 4,
       // kgpu) and the kernel worker its own (5, 6, 8, 9) at each vblank.
       if (!this.kgpuSinks.has(canvas)) {
-        this.kgpuSinks.set(canvas, attachKgpuDisplaySink(canvas, this.kgpuDisplay!.port));
+        this.kmsShownFrames.set(crtcId, { geometry: null, listeners: new Set() });
+        this.kgpuSinks.set(canvas, attachKgpuDisplaySink(canvas, this.kgpuDisplay!.port, {
+          onFrame: (frame) => {
+            if (!frame.shown) return;
+            const shown = this.kmsShownFrames.get(crtcId);
+            if (!shown) return;
+            const size = { width: frame.width, height: frame.height };
+            const [mw, mh] = frame.mode, [vx, vy, vw, vh] = frame.viewport;
+            // A frame with no mode (0 x 0) is its own mode, as in
+            // kmsPointerGeometry.
+            shown.geometry = mw > 0 && mh > 0 && vw > 0 && vh > 0
+              ? { frame: size, mode: { width: mw, height: mh }, viewport: { x: vx, y: vy, width: vw, height: vh } }
+              : { frame: size, mode: size, viewport: { x: 0, y: 0, ...size } };
+            this.notifyKmsFrameShown(crtcId);
+          },
+        }));
       }
       kernel.kmsAttachStats!(crtcId, statsSab);
     } else {
@@ -3789,6 +3861,13 @@ export class LiveKernelHost implements KernelHost {
         const virtual = scale !== undefined || maximum !== undefined;
         const sequence = (this.kmsDisplayReportSequence.get(crtcId) ?? 0) + 1;
         this.kmsDisplayReportSequence.set(crtcId, sequence);
+        this.notifyKmsFrameShown(crtcId);
+        const answered = (result: { mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined | void) => {
+          if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+          const frame = result ? result.display ?? result.mode : null;
+          this.kmsDisplayAnswers.set(crtcId, { sequence, frame: frame ? { width: frame.width, height: frame.height } : null });
+          this.notifyKmsFrameShown(crtcId);
+        };
         const settle = (size: { width: number; height: number }) => {
           // Only the newest report on the attached kernel may land.
           if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
@@ -3800,6 +3879,7 @@ export class LiveKernelHost implements KernelHost {
             maximum === undefined ? {} : { maximum: { ...maximum } });
           void Promise.resolve(answer).then((result) => {
             if (result?.mode) settle({ width: result.mode.width, height: result.mode.height });
+            answered(result);
           }, (error: unknown) => {
             console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
           });
@@ -3809,7 +3889,7 @@ export class LiveKernelHost implements KernelHost {
             height: (entry.contentRect.height * 25.4) / 96,
           };
           const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, physicalMm);
-          void Promise.resolve(answer).catch((error: unknown) => {
+          void Promise.resolve(answer).then(answered, (error: unknown) => {
             console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
           });
           settle({ width: requestedWidth, height: requestedHeight });
@@ -3827,6 +3907,16 @@ export class LiveKernelHost implements KernelHost {
     const handle: KmsDisplayHandle = {
       crtcId,
       stats,
+      ...(kind === "kgpu" ? {
+        onFrameShown: (listener: (shown: KmsShownFrame) => void) => {
+          const shown = this.kmsShownFrames.get(crtcId);
+          if (!shown) return () => {};
+          shown.listeners.add(listener);
+          const current = this.kmsShownFrame(crtcId);
+          if (current) listener(current);
+          return () => { shown.listeners.delete(listener); };
+        },
+      } : {}),
       sendMouseEvent: (dx, dy, buttons) => {
         kernel.injectMouseEvent?.(dx, dy, buttons);
       },

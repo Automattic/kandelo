@@ -170,7 +170,7 @@ describe("sink_attached_once_per_canvas", () => {
       const second = host.attachKmsDisplay(canvas, 1, { displayViewport: viewport })!;
       expect(second).toBe(first);
       expect(sink.attach).toHaveBeenCalledTimes(1);
-      expect(sink.attach).toHaveBeenCalledWith(canvas, channel.port2);
+      expect(sink.attach).toHaveBeenCalledWith(canvas, channel.port2, expect.any(Object));
       expect(kernel.kmsAttachCanvas).not.toHaveBeenCalled();
       expect(transferControlToOffscreen).not.toHaveBeenCalled();
       // The pane's stats SAB is registered for KgpuHost's and the kernel's slots.
@@ -191,6 +191,65 @@ describe("sink_attached_once_per_canvas", () => {
       expect(close).toHaveBeenCalledTimes(1);
       expect(host.kmsDisplayKind()).toBe("kms");
     });
+  });
+
+  // Slice 7 round 3: Chromium Freeciv alignment at 800x700 sampled pixels
+  // through a geometry the pane had published up to 250 ms before the
+  // frame on screen changed (a 4 Hz poll of the stats slots), after the
+  // dock's width transition had sent six display reports in 170 ms. The
+  // pane now publishes each shown frame's own geometry, and whether it is
+  // the size the kernel answered for the newest report.
+  it("reports each shown frame's own geometry and settles on the newest report's answer", async () => {
+    const answers: Array<(result: unknown) => void> = [];
+    const kernel = { ...kgpuKernel(), kmsSetDisplaySize: vi.fn(() => new Promise(resolve => answers.push(resolve))) };
+    const channel = new MessageChannel();
+    const host = new LiveKernelHost();
+    host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
+    const seen: Array<{ frame: string; settled: boolean }> = [];
+    let ro: FakeResizeObserver | undefined;
+    let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+    withResizeObserver(() => {
+      host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+      handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1, { displayViewport: {} as HTMLElement })!;
+      ro = FakeResizeObserver.instances.at(-1)!;
+    });
+    const onFrame = (sink.attach.mock.calls[0]![2] as { onFrame: (frame: unknown) => void }).onFrame;
+    const show = (width: number, height: number, shown = true) => onFrame({
+      sequence: 0, width, height, mode: [960, 540], viewport: [0, 0, width, Math.round(width * 9 / 16)],
+      shown, drawUs: 0, relayMs: 0,
+    });
+    const off = handle!.onFrameShown!(({ geometry, settled }) => {
+      seen.push({ frame: `${geometry.frame.width}x${geometry.frame.height}`, settled });
+    });
+    show(960, 594);
+    expect(seen.at(-1)).toEqual({ frame: "960x594", settled: true });
+    // A frame without a bitmap shows nothing new.
+    show(10, 10, false);
+    expect(seen).toHaveLength(1);
+    // Two reports in flight: neither the old frame nor the older answer settles.
+    ro!.fire(1020, 720);
+    ro!.fire(1014, 720);
+    expect(seen.at(-1)).toEqual({ frame: "960x594", settled: false });
+    answers[0]!({ mode: { width: 680, height: 480 }, display: { width: 680, height: 480 } });
+    await Promise.resolve(); await Promise.resolve();
+    show(680, 480);
+    expect(seen.at(-1)).toEqual({ frame: "680x480", settled: false });
+    answers[1]!({ mode: { width: 676, height: 480 }, display: { width: 676, height: 480 } });
+    await Promise.resolve(); await Promise.resolve();
+    expect(seen.at(-1)).toEqual({ frame: "680x480", settled: false });
+    show(676, 480);
+    expect(seen.at(-1)).toEqual({ frame: "676x480", settled: true });
+    // A report whose answer is the shown size settles without a new frame.
+    ro!.fire(1014.4, 720);
+    expect(seen.at(-1)!.settled).toBe(false);
+    answers[2]!({ mode: { width: 676, height: 480 }, display: { width: 676, height: 480 } });
+    await Promise.resolve(); await Promise.resolve();
+    expect(seen.at(-1)).toEqual({ frame: "676x480", settled: true });
+    off();
+    show(640, 480);
+    expect(seen.at(-1)!.frame).toBe("676x480");
+    host.detachKernel();
+    channel.port1.close();
   });
 
   it("detaches the sink and closes the port when the kernel is detached or halted", async () => {
