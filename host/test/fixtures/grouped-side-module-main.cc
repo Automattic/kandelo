@@ -143,9 +143,12 @@ void *holder_thread(void *argument) {
   return nullptr;
 }
 
-// A thread that sets its own value and forks: the child keeps it.
+// A thread that sets its own value and forks: the child keeps it, and the
+// forking thread's block is the child's own. A dlsym of a thread-local
+// symbol names it, and the child's dlclose unmaps it.
 struct ForkThread {
   const SideApi *api;
+  void *handle;
   int status = -1;
 };
 
@@ -156,8 +159,14 @@ void *fork_thread(void *argument) {
   pid_t child = fork();
   if (child == 0) {
     int value = forking->api->tls_get();
-    printf("tls-fork child=%d\n", value);
-    _exit(value == 500 ? 0 : 1);
+    int *block = forking->api->tls_address();
+    void *exported = dlsym(forking->handle, "side_tls_exported");
+    int named = exported != nullptr && exported == forking->api->exported_tls_address();
+    int before = mapped(block);
+    int closed = dlclose(forking->handle);
+    int after = mapped(block);
+    printf("tls-fork child=%d dlsym=%d dlclose=%d mapped=%d->%d\n", value, named, closed, before, after);
+    _exit(value == 500 && named && closed == 0 && before == 1 && after == 0 ? 0 : 1);
   }
   int status = 0;
   waitpid(child, &status, 0);
@@ -258,7 +267,7 @@ int main(int argc, char **argv) {
 
   // A thread forks after setting its own value; the child sees that value,
   // and this thread's stays its own.
-  ForkThread forking = {api};
+  ForkThread forking = {api, handle};
   pthread_t forker;
   pthread_create(&forker, nullptr, fork_thread, &forking);
   pthread_join(forker, nullptr);

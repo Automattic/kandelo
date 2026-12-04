@@ -697,6 +697,9 @@ export interface DlopenSupport {
   /** Unmap this Worker's own side-module TLS blocks before its thread
    *  exits, through its still-open channel. Answers the failures. */
   releaseThreadLocalStorage: () => unknown[];
+  /** In a fork child, after the arena restore: track the forking thread's
+   *  own side-module TLS blocks (`DynamicLinker.adoptForkingThreadTls`). */
+  adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
   readonly archive: DylinkForkArchive;
@@ -2077,6 +2080,7 @@ export function buildDlopenImports(
 
   const releaseThreadLocalStorage = (): unknown[] =>
     linker === null ? [] : linker.releaseThreadLocalStorage();
+  const adoptForkingThreadTls = (): void => linker?.adoptForkingThreadTls();
 
   const resetForkChildLock = (): void => {
     requireOwnedMemory("reset the parent's dynamic-loader lock");
@@ -2436,6 +2440,7 @@ export function buildDlopenImports(
     readForkState,
     replayDlopens,
     releaseThreadLocalStorage,
+    adoptForkingThreadTls,
     resetForkChildLock,
     archive: forkArchive,
     acquireArchiveWriter,
@@ -4266,6 +4271,10 @@ export async function centralizedWorkerMain(
         importedStatePlanner.clear();
         importedStatePlanner = null;
         forkResult = 0;
+        // The arena restored each instance's __tls_base as the forking
+        // thread had it; a vfork child borrows the parent's blocks and
+        // owns none.
+        if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
 
         // Child attach restores __tls_base/__stack_pointer for every
         // activation before any continuation frame can execute.

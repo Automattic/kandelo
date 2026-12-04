@@ -52,6 +52,8 @@ struct SideApi {
   const std::type_info *(*box_type)(void);
   /** The calling thread's thread-local object's address. */
   int *(*tls_address)(void);
+  /** The calling thread's instance of the exported `side_tls_exported`. */
+  int *(*exported_tls_address)(void);
 };
 
 const SideApi *side_api(void);

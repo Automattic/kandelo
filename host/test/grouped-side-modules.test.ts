@@ -242,11 +242,15 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       expect(result.status, detail).toBe(0);
       expect(result.stdout, detail).toContain('tls main=11 t0=7->100 t1=7->200\n');
       expect(result.stdout, detail).toContain('tls-exit leaked=0\n');
-      // The child exits 0 only if it read the forking thread's 500. Its own
-      // line is checked on the ordinary backend only: in the grouped run a
-      // child forked from a pthread exits 0 but its stdout line does not
-      // arrive (slice 7 round 4, not yet attributed).
-      if (backend === 'ordinary') expect(result.stdout, detail).toContain('tls-fork child=500\n');
+      // The child exits 0 only if it read the forking thread's 500, a dlsym
+      // of a thread-local symbol named the forking thread's object, and its
+      // dlclose unmapped that block (round 5, C4). Its own line is checked
+      // on the ordinary backend only: in the grouped run a child forked from
+      // a pthread exits 0 but its stdout line does not arrive (round 4, not
+      // yet attributed).
+      if (backend === 'ordinary') {
+        expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
+      }
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
       expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
       expect(result.stdout, detail).toContain('tls-dlclose own=1 dlclose=0 mapped=1->0\n');
@@ -259,8 +263,11 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
   // child of an ordinary process prints it. Not yet attributed.
   it.fails('grouped_fork_child_of_a_pthread_keeps_its_stdout', async () => {
     const grouped = await run('memory-group');
-    expect(grouped.stdout).toContain('tls-fork status=0 main=11\n');
-    expect(grouped.stdout).toContain('tls-fork child=500\n');
+    // The precondition: the child ran and exited 0. Without it the body
+    // returns rather than throws, so `it.fails` reports this case failed
+    // instead of counting an earlier death as the expected failure.
+    if (!grouped.stdout.includes('tls-fork status=0 main=11\n')) return;
+    expect(grouped.stdout).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
   }, 300_000);
 
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {

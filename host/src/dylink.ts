@@ -178,7 +178,12 @@ const WASM_DYLINK_EXPORT_INFO = 3;
 const WASM_DYLINK_IMPORT_INFO = 4;
 
 // Export/import flags
-const WASM_DYLINK_FLAG_TLS = 0x01;
+// The export-info flags are LLVM's symbol flags (BinaryFormat/Wasm.h):
+// WASM_SYMBOL_TLS is 0x100. 0x01 is WASM_SYMBOL_BINDING_WEAK, which this
+// constant used to name, so no TLS export was recognized and a dlsym of a
+// side module's thread-local object answered memoryBase + its TLS offset
+// (slice 7 round 5, found by the fork-child case).
+const WASM_DYLINK_FLAG_TLS = 0x100;
 const WASM_DYLINK_FLAG_WEAK = 0x02;
 
 export const SIDE_MODULE_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(
@@ -710,7 +715,7 @@ export interface LoadedSharedLibrary {
    * never archived, and this Worker unmaps it at dlclose and when its
    * thread exits.
    */
-  threadTls?: Readonly<{ base: number; size: number }>;
+  threadTls?: Readonly<{ base: number; size: number; copied?: boolean }>;
   /** Provisional objects are visible to nested loader transactions. */
   loadState?: "initializing" | "loaded";
   /** Whether this object contributes exports to the RTLD_DEFAULT scope. */
@@ -971,8 +976,10 @@ export interface LoadSharedLibraryOptions {
   adoptMemoryAllocation?: (allocation: DylinkForkMemoryAllocation) => void;
   /** Drop Worker-local ownership after another pthread published the unload. */
   forgetMemoryAllocation?: (allocation: DylinkForkMemoryAllocation) => void;
-  /** Release a successful allocateMemory result when loading rolls back. */
-  deallocateMemory?: (addr: number, size: number) => void;
+  /** Release a successful allocateMemory result when loading rolls back.
+   *  `copied` names a mapping this Worker inherited through fork, which its
+   *  allocator did not record: `addr` and `size` are then the mapping's. */
+  deallocateMemory?: (addr: number, size: number, copied?: boolean) => void;
   /** Global symbol table: name → function or WebAssembly.Global */
   globalSymbols: Map<string, Function | WebAssembly.Global>;
   /** Defining side module for each global symbol; absent means the main image. */
@@ -3599,7 +3606,55 @@ export class DynamicLinker {
     const block = lib.threadTls;
     if (!block) return;
     lib.threadTls = undefined;
-    this.options.deallocateMemory?.(block.base, block.size);
+    this.options.deallocateMemory?.(block.base, block.size, block.copied === true);
+  }
+
+  /**
+   * A fork child's instances replayed the archived TLS base (the loading
+   * thread's block), and the fork arena then restored each one's
+   * `__tls_base` as the forking thread had it. When the forking thread had
+   * its own block (`threadLocalStorage: "fresh"`), the child's only thread
+   * now uses that copied block: track it as this Worker's, so dlclose
+   * unmaps it, and relocate the module's thread-local exports to it, so a
+   * `dlsym` of a thread-local symbol names the forking thread's object
+   * (slice 7 round 5, C4). Run once, after the arena restore and before
+   * the child runs guest code.
+   */
+  adoptForkingThreadTls(): void {
+    for (const lib of this.options.loadedLibraries.values()) {
+      const archived = lib.tlsBase;
+      const tlsBaseExport = lib.instance.exports.__tls_base;
+      if (archived === undefined || lib.threadTls || !(tlsBaseExport instanceof WebAssembly.Global)) {
+        continue;
+      }
+      const live = Number(tlsBaseExport.value);
+      if (live === archived) continue;
+      const sizeExport = lib.instance.exports.__tls_size;
+      const alignExport = lib.instance.exports.__tls_align;
+      const tlsSize = sizeExport instanceof WebAssembly.Global ? Number(sizeExport.value) : 0;
+      const tlsAlign = alignExport instanceof WebAssembly.Global ? Number(alignExport.value) : 1;
+      if (
+        !Number.isSafeInteger(live) || live <= 0 || tlsSize <= 0
+        || live + tlsSize > processMemoryByteLength(this.options.memory)
+      ) {
+        throw new Error(`${lib.name}: fork child restored an invalid TLS base ${String(live)}`);
+      }
+      // The block is the mapping `allocateMemory(tlsSize, tlsAlign)` made on
+      // the forking thread: a fresh mmap is page aligned, so the aligned
+      // block starts the mapping, whose length was tlsSize + tlsAlign - 1.
+      lib.threadTls = { base: live, size: tlsSize + Math.max(tlsAlign, 1) - 1, copied: true };
+      for (const exportName of lib.metadata.tlsExports) {
+        const relocated = lib.exports[exportName];
+        if (!(relocated instanceof WebAssembly.Global)) continue;
+        const value = relocated.value as number | bigint;
+        lib.exports[exportName] = new WebAssembly.Global(
+          { value: typeof value === "bigint" ? "i64" : "i32", mutable: false },
+          typeof value === "bigint"
+            ? value - BigInt(archived) + BigInt(live)
+            : value - archived + live,
+        );
+      }
+    }
   }
 
   /**

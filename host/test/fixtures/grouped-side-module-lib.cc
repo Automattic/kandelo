@@ -23,6 +23,13 @@ struct Box : Rect {
 Box::~Box() = default;
 
 thread_local int tls_value = 7;
+}  // namespace
+
+// An exported thread-local object: dlsym of it names the calling thread's
+// instance (glibc's behavior), which the fork child case checks.
+extern "C" thread_local int side_tls_exported = 9;
+
+namespace {
 int counter;
 
 Shape *make_circle(int radius) { return new Circle(radius); }
@@ -47,10 +54,12 @@ int count() { return ++counter; }
 Shape *make_box(int side) { return new Box(side); }
 const std::type_info *box_type() { return &typeid(Box); }
 int *tls_address() { return &tls_value; }
+int *exported_tls_address() { return &side_tls_exported; }
 
 const SideApi api = {
   make_circle, area_of, label_of, is_circle, call_back, throw_from_side,
   catch_from_main, tls_get, tls_set, count, make_box, box_type, tls_address,
+  exported_tls_address,
 };
 }  // namespace
 
