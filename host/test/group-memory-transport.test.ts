@@ -38,7 +38,8 @@ function harness(width: 4 | 8) {
     4096, width, 'group transport wire test', instance);
   const settleNative = vi.fn();
   const resources = vi.fn((id: bigint) => { expect(id).toBe((1n << 63n) + 17n); return fixture.memory; });
-  const store = new GroupMemoryTransport(7, { memory: resources, settleNative }, scratch, instance);
+  const store = new GroupMemoryTransport(7, { memory: resources, settleNative,
+    breakCopyOnWrite: () => { throw Error('This fixture never forks'); } }, scratch, instance);
   function enter<T>(work: (entry: GroupMemoryEntry) => T): T {
     let result!: T;
     let failed = false, failure: unknown;
