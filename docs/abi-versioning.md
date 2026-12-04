@@ -16,6 +16,27 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Kernel-broken grouped copy-on-write
+
+Host-adapter 47 adds kernel-host extension request 603,
+`MEMORY_GROUP_BREAK_COW_V1`, for the grouped SDK interface
+`kandelo.memory-group-cow.v1`. Its exact function
+`__kandelo_memory_group_break_cow_v1(i32) -> i32` takes a virtual address in
+the caller's own image. Grouped fork leaves untouched private pages shared,
+marked by page-table bit 2. Before a store, an atomic read-modify-write, an
+atomic wait or a notify on such a page, the translated program calls this
+import. The kernel gives the page a frame only this image names and returns
+the physical address. When it refuses, the result is -1 with `ENOMEM` (no free
+frame) or `EFAULT` (the page lost its read rights) in the channel errno, and
+the program traps. Nothing changes on refusal. Plain and atomic loads never
+call it.
+
+The normal translator adds this import and `kernelCopyOnWrite: 1` metadata.
+Existing grouped artifacts have neither, so they cannot break an alias:
+admission refuses them, and they must be rebuilt through the normal SDK.
+Rebuild the kernel and host together. Program ABI 56, its digest, the base
+syscall table and the supported-program baseline are unchanged.
+
 ## Caller-sized getgroups capacity
 
 Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host

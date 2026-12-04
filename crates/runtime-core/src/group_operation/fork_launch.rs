@@ -737,6 +737,60 @@ mod tests {
         f.process.table.acknowledge_group_channel_completion(f.parent, ordinary.token).unwrap();
     }
 
+    #[test]
+    fn grouped_completion_breaks_copy_on_write_and_reports_refusal() {
+        use crate::group_completion::Effect as F;
+        use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let channel = f.process.table.group_task_channel(f.parent).unwrap();
+        f.process.table.bind_group_completion_channel(f.parent, channel).unwrap();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        fn entry<H: HostIO>(f: &Fixture<H>, root: u32, page: u32) -> u32 {
+            f.host.group_memory_atomic_load(f.resource, root + G::ROOT_HEADER_BYTES + page * 4).unwrap()
+        }
+        // fork() aliased the parent's untouched writable private pages.
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let mut shared = (0..extent)
+            .filter(|page| entry(&f, root, *page) & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3);
+        let (first, second) = (shared.next().unwrap(), shared.next().unwrap());
+        fn request<H: HostIO>(f: &mut Fixture<H>, channel: u32, address: u32) -> [u32; 3] {
+            for (offset, value) in [(CH::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
+                (CH::SYSCALL_OFFSET, wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1),
+                (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, address), (CH::ARGS_OFFSET + 4, 0)] {
+                clone_word(f, channel + offset as u32, Some(value));
+            }
+            let call = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
+            assert!(matches!(f.process.table.dispatch_group_channel_request(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
+            let result = [CH::RETURN_OFFSET, CH::RETURN_OFFSET + 4, CH::ERRNO_OFFSET]
+                .map(|offset| clone_word(f, channel + offset as u32, None));
+            f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
+            clone_word(f, channel + CH::STATUS_OFFSET as u32, Some(wasm_posix_shared::ChannelStatus::Idle as u32));
+            result
+        }
+        // The answer is the physical address of a private copy, and the
+        // parent's entry now names it without the bit.
+        let old = entry(&f, root, first);
+        let [low, high, errno] = request(&mut f, channel, first * 65536 + 8);
+        assert_eq!((high, errno), (0, 0));
+        assert_eq!(low % 65536, 8);
+        assert_eq!(entry(&f, root, first), low & 0xffff0000 | 3);
+        assert_ne!(low >> 16, old >> 16);
+        // Exhaust the frame pool, then ask for a copy that needs a frame.
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let mut memory = HostMemory { resource: store.resource(), host: &mut f.host };
+        let mut delta = 1024;
+        while delta > 0 {
+            if store.grow_private(&mut memory, admission, delta).is_err() { delta /= 2; }
+        }
+        let held = entry(&f, root, second);
+        let refused = request(&mut f, channel, second * 65536);
+        assert_eq!(refused, [u32::MAX, u32::MAX, Errno::ENOMEM as u32]);
+        assert_eq!(entry(&f, root, second), held);
+        assert_eq!(held & COPY_ON_WRITE, COPY_ON_WRITE);
+    }
+
     fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
         let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
         store.completion_count(admission).unwrap()

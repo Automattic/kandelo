@@ -4015,6 +4015,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1 = {} as const;\n\n",
+        shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
@@ -6993,6 +6995,7 @@ fn extension_requests() -> Value {
         json!(shared::extension_requests::KLOG_V1),
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("MEMORY_GROUP_BREAK_COW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),

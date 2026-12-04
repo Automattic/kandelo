@@ -2,6 +2,8 @@
 #pragma once
 #define KANDELO_MG_GROWTH_MODULE "kandelo.memory-group-growth.v1"
 #define KANDELO_MG_GROWTH_IMPORT "__kandelo_memory_group_grow_v1"
+#define KANDELO_MG_COW_MODULE "kandelo.memory-group-cow.v1"
+#define KANDELO_MG_COW_IMPORT "__kandelo_memory_group_break_cow_v1"
 #define KANDELO_MG_VERSION 3u
 #define KANDELO_MG_LAYOUT 3u
 #define KANDELO_MG_PAGE_BYTES 65536u

@@ -95,6 +95,13 @@ pub mod extension_requests {
     /// Ordinary channel request negotiated by kandelo.psync.v1.
     pub const PSYNC_V1: u32 = 602;
 
+    /// Grouped SDK copy-on-write break, handled by the actual completion
+    /// owner like `MEMORY_GROUP_GROW_V1`. One virtual address in the caller's
+    /// own image; the kernel gives that page a frame only this image names.
+    /// The Wasm result is the physical address, or -1 with `ENOMEM` (no frame)
+    /// or `EFAULT` (no read rights) in the errno word.
+    pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 603;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2419,7 +2426,9 @@ pub mod abi {
     /// 44: register and transport the negotiated process-shared POSIX requests.
     /// 45: publish the admitted executable's content identity.
     /// 46: resolve deferred asset URLs while writing a portable disk image.
-    pub const HOST_ADAPTER_VERSION: u32 = 46;
+    /// 47: break grouped copy-on-write pages through extension request
+    ///     `MEMORY_GROUP_BREAK_COW_V1` (603).
+    pub const HOST_ADAPTER_VERSION: u32 = 47;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -338,6 +338,25 @@ pub mod memory_group_growth_v1 {
     pub const VERSION: u32 = 1;
 }
 
+/// The grouped SDK asks the kernel for a private frame before a write-class
+/// access to a page that `fork()` left shared copy-on-write (PTE bit 2).
+/// `(virtual address) -> physical address`, or -1 when the kernel refuses.
+/// Like growth, this required namespace is independent of the base ABI and
+/// of the physical layout namespace; no ordinary executable requests it.
+pub mod memory_group_cow_v1 {
+    pub const MODULE: &str = "kandelo.memory-group-cow.v1";
+    pub const IMPORT: &str = "__kandelo_memory_group_break_cow_v1";
+    pub const VERSION: u32 = 1;
+}
+
+/// The grouped SDK's kernel requests, each a function `(i32) -> i32` in its
+/// own module. The translator adds every one; grouped admission requires
+/// each exactly once.
+pub const GROUPED_KERNEL_IMPORTS: &[(&str, &str)] = &[
+    (memory_group_growth_v1::MODULE, memory_group_growth_v1::IMPORT),
+    (memory_group_cow_v1::MODULE, memory_group_cow_v1::IMPORT),
+];
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -358,7 +377,8 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 
 /// Whether a name is one of the extension functions, imported from any module.
 pub fn is_extension_import_name(name: &str) -> bool {
-    name == memory_group_growth_v1::IMPORT || EXTENSIONS.iter().any(|(_, import)| *import == name)
+    GROUPED_KERNEL_IMPORTS.iter().any(|(_, import)| *import == name)
+        || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 
 /// Independently versioned trusted-group memory layout. Not a base env import.
