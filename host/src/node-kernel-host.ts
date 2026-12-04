@@ -4,6 +4,13 @@ import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./pr
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
+import {
+  HostTcpServiceEndpoint,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+  type HostTcpConnection,
+  type HostTcpService,
+} from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
@@ -1412,6 +1419,34 @@ export class NodeKernelHost {
       this.pendingRequests.delete(requestId);
       throw error;
     }
+  }
+
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
+    const requestId = this._nextRequestId++;
+    try {
+      await this.request(requestId, {
+        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort: port2,
+      }, [port2 as import("node:worker_threads").MessagePort]);
+    } catch (error) {
+      this.pendingRequests.delete(requestId);
+      service.close();
+      throw error;
+    }
+    return service;
   }
 
   /** Leave the session. Its address disappears and its streams reset. */

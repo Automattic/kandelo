@@ -467,6 +467,7 @@ has_programs() {
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
     [ -f "$REPO_ROOT/examples/wait_lifecycle_test.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/kms-cursor.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
     [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
