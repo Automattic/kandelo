@@ -297,6 +297,10 @@ bytes or freeing the frame twice. Custody is exclusive: a frame is either in
 one image's payload with no marked entry, or in custody with every entry
 that names it marked. Fork and the break report anything else as corruption
 (`EIO`). Forking a page that is already copy-on-write adds one share.
+The owner also counts the frames in custody. While that count is zero, no
+entry in the group carries bit 2, so a kernel copy-out into the group skips
+the page walk, and a copy-out to a pid with no grouped image skips the
+group lookup.
 
 ### Breaking an alias
 
@@ -335,7 +339,8 @@ table is in progress, such as a mapping being published. `EFAULT` means
 the page is unmapped or `PROT_NONE`. A write-only page breaks like any
 other: the kernel copies its bytes whatever the guest's rights. Only an
 entry that cannot be put back after a failed table store poisons the
-storage owner.
+storage owner. Corrupt custody (`EIO`) contains the breaking image, as
+private growth does, and a kernel copy-out that meets it fails with `EIO`.
 
 ### Dropping shares
 
@@ -397,7 +402,9 @@ Every writer into grouped memory breaks first:
   through the host access helper's `private` (`kandelo.host-memory.v3`),
   which sends request 607 on that Worker's own channel.
 - The kernel Worker, writing between kernel entries, calls the
-  `kernel_memory_group_break_cow(pid, address)` export.
+  `kernel_memory_group_break_cow(pid, address)` export. A completion with
+  several outputs breaks them all before it writes the first, so a refused
+  break leaves no partial completion.
 - A Rust copy-out inside a kernel entry cannot re-enter the kernel. The
   kernel frame that borrows the target process splits the `ProcessTable` to
   also borrow its memory groups, and wraps its host in
@@ -438,7 +445,9 @@ libc's `__do_syscall_impl` keeps all three. Its
 [JavaScriptCore safepoint workaround](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md)
 keeps the host's answer in a local during the wait and stores the shared
 bound only after the reset. `host/test/channel-syscall-pending-window.test.ts`
-checks window 2 in the glue the SDK links, for wasm32 and wasm64. The Go
+checks windows 1 and 2 in the glue the SDK links, for wasm32 and wasm64:
+window 1 from the first request header store, and that the deferred bound
+store still follows the reset. The Go
 runtime port does not keep window 2 yet: its wait loop stores
 `kandeloHeapSafepointBound` while a request is pending. Go programs are not
 built as grouped alternatives today and must fix this first.
@@ -451,13 +460,21 @@ built as grouped alternatives today and must fix this first.
   event or a System V message. This happens only when the group's frame
   pool is exhausted. A bad output pointer already loses input the same way,
   with `EFAULT`.
-- **Stale translation after a break.** The break parks no sibling thread. A
-  sibling of the breaking image that loaded the old entry just before the
-  rewrite can read the old frame for a few instructions. By then the other
-  sharer may have taken that frame in place and written to it, or the frame
-  may have been freed and reused. Only images with several threads are
-  affected. Mapping changes and growth avoid this with pause epochs; the
-  break does not yet. This is a known follow-up, not resolved.
+- **Stale translation after a break.** The break parks no sibling thread.
+  A sibling of the breaking image may have translated an address through
+  the old, marked entry just before the rewrite. It then uses that
+  translation for the whole access it made it for, however long: a load
+  reads one value, but a contiguous bulk copy (`vm_copy`, behind `memcpy`
+  and `memmove`) translates its source span once and copies every byte of
+  it from there, so a whole bulk copy is one access. Meanwhile the other
+  sharer may take the old frame in place and write to it, or the frame may
+  be freed and reused by another image, and the sibling's access reads
+  those bytes. Only reads are affected: a store, wait or notify never
+  translates through a marked entry, so no write can land in another
+  image's frame. Only images with several threads are affected. Mapping
+  changes and growth avoid this with pause epochs; the break does not yet.
+  The known follow-up is to quiesce the breaking image's threads through an
+  epoch before a frame is taken in place or reused. It is not resolved.
 - **Old grouped artifacts.** An artifact without `kernelCopyOnWrite: 1` and
   the break import cannot break an alias. Admission refuses it, and it must
   be rebuilt through the normal SDK. There is no eager-copy fallback.
