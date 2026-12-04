@@ -77,8 +77,12 @@ impl Storage {
     }
 
     /// Give `address` a frame only this image names, and return its physical
-    /// address. The page must be readable; write rights are the caller's to
-    /// check, and the copy keeps every entry's own rights. Without the
+    /// address. The page must be mapped with some access (read, write or
+    /// both); a `PROT_NONE` page is a fault. Which rights the access needs is
+    /// the caller's to check: a write-only page breaks for a store, a
+    /// read-only one for an atomic wait. The kernel copies the bytes
+    /// whatever the guest's rights, and the copy keeps every entry's own
+    /// rights. Without the
     /// copy-on-write bit this is the current translation and allocates
     /// nothing.
     ///
@@ -98,7 +102,7 @@ impl Storage {
         let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
         let maximum = image.layout.maximum_pages;
-        let entry = self.readable_entry(memory, admission, address)?;
+        let entry = self.mapped_entry(memory, admission, address)?;
         if entry & COPY_ON_WRITE == 0 {
             return Ok((entry & 0xffff0000) + address % PAGE);
         }
@@ -115,7 +119,7 @@ impl Storage {
                 return Err(Errno::EIO);
             }
             // The lock stabilizes this image's entries from here on.
-            let entry = self.readable_entry(memory, admission, address)?;
+            let entry = self.mapped_entry(memory, admission, address)?;
             let frame = entry >> 16;
             if entry & COPY_ON_WRITE == 0 {
                 return Ok(frame * PAGE + address % PAGE);
@@ -210,7 +214,7 @@ impl Storage {
         let last = (end - 1) / u64::from(PAGE);
         for page in address / u64::from(PAGE)..=last {
             let Ok(at) = u32::try_from(page * u64::from(PAGE)) else { break };
-            match self.readable_entry(memory, admission, at) {
+            match self.mapped_entry(memory, admission, at) {
                 Ok(entry) if entry & COPY_ON_WRITE != 0 && entry & 2 != 0 => {
                     self.break_copy_on_write(memory, admission, at)?;
                 }
@@ -222,8 +226,8 @@ impl Storage {
     }
 
     /// The entry translating `address` in a live image, which must name a
-    /// frame inside the backing and grant read rights.
-    fn readable_entry(&self, memory: &impl PhysicalMemory,
+    /// frame inside the backing and grant read or write rights.
+    fn mapped_entry(&self, memory: &impl PhysicalMemory,
         admission: GroupAdmission, address: u32,
     ) -> Result<u32, Errno> {
         let image = self.images.get(&self.owned(admission)?.image).ok_or(Errno::ESRCH)?;
@@ -236,7 +240,7 @@ impl Storage {
             return Err(Errno::EFAULT);
         }
         let entry = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + address / PAGE * 4)?;
-        if entry & 0xfff8 != 0 || entry & 1 == 0 || entry >> 16 == 0
+        if entry & 0xfff8 != 0 || entry & 3 == 0 || entry >> 16 == 0
             || entry >> 16 >= memory.current_pages()?
         {
             return Err(Errno::EFAULT);
@@ -1758,6 +1762,52 @@ mod tests {
         assert_eq!(storage.break_copy_on_write(&mut memory, parent, 2 * PAGE), Err(Errno::EAGAIN));
         memory.atomic_store(mine + layout::ROOT_GROW_LOCK, 0).unwrap();
         assert_eq!(pte(&memory, mine, 2) & COPY_ON_WRITE, COPY_ON_WRITE);
+    }
+
+    #[test]
+    fn write_only_aliases_break_for_guest_and_kernel_writes_and_keep_their_rights() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        storage.write_execution_word(&mut memory, parent, 2 * PAGE, OLD).unwrap();
+        // mmap or mprotect with PROT_WRITE alone leaves rights 2.
+        let mine = table(&storage, parent);
+        let slot = mine + layout::ROOT_HEADER_BYTES + 2 * 4;
+        memory.atomic_store(slot, pte(&memory, mine, 2) & !1).unwrap();
+        let child = fork(&mut groups, &mut storage, &mut memory, parent, 101);
+        let theirs = table(&storage, child);
+        let old = pte(&memory, mine, 2) >> 16;
+        for root in [mine, theirs] {
+            assert_eq!(pte(&memory, root, 2), old * PAGE | 2 | COPY_ON_WRITE);
+        }
+        let word = |memory: &Memory, physical: u32| {
+            let mut bytes = [0; 4];
+            memory.read(physical, &mut bytes).unwrap();
+            u32::from_le_bytes(bytes)
+        };
+        // A guest store breaks through the kernel: a new frame, the bytes
+        // copied, the rights kept.
+        let physical = storage
+            .break_copy_on_write_for_guest(&mut memory, child, 2 * PAGE + 4)
+            .unwrap();
+        let copied = pte(&memory, theirs, 2);
+        assert_eq!(copied, physical - 4 | 2);
+        assert_ne!(copied >> 16, old);
+        assert_eq!(word(&memory, copied & 0xffff0000), OLD);
+        memory.atomic_store(physical - 4, 0x600d).unwrap();
+        assert_eq!(word(&memory, old * PAGE), OLD);
+        assert_eq!(pte(&memory, mine, 2), old * PAGE | 2 | COPY_ON_WRITE);
+        assert_eq!(storage.cow_shares[old as usize], 1);
+        // A kernel copy-out into the parent's write-only page breaks it too:
+        // the sole sharer takes the frame in place.
+        let before = allocated(&mut storage, &mut memory);
+        storage
+            .break_copy_on_write_range(&mut memory, parent, u64::from(2 * PAGE), 4)
+            .unwrap();
+        assert_eq!(pte(&memory, mine, 2), old * PAGE | 2);
+        assert_eq!(storage.cow_shares[old as usize], 0);
+        assert!(payload(&storage, parent).contains(&old));
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        assert_eq!(word(&memory, copied & 0xffff0000), 0x600d);
     }
 
     #[test]
