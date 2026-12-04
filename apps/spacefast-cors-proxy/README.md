@@ -131,10 +131,10 @@ Playground's production capacity/refill at upstream commit
 - Missing storage or failed queries return 503 before an upstream fetch.
   There is no shared fallback budget or isolate-local accounting.
 
-Until November 2026 the session endpoint was a native PHP Function that
-derived the subject from Spacefast's verified `sf_auth()` identity. Spacefast
-then removed PHP Functions, and JavaScript Functions receive no visitor
-identity. The endpoint now derives the subject this way:
+The session endpoint used to be a native PHP Function that derived the
+subject from Spacefast's verified `sf_auth()` identity. Spacefast no longer
+runs PHP Functions, and JavaScript Functions receive no visitor identity. The
+endpoint now derives the subject this way:
 
 - **From the visitor's address, when Spacefast supplies it.** Spacefast's
   Function host fills `cf-connecting-ip` from trusted origin context and
@@ -142,17 +142,16 @@ identity. The endpoint now derives the subject this way:
   forged values do not arrive. The subject is then a keyed pseudonym of the
   IPv4 address or IPv6 /64, so every credential for that network shares one
   budget, matching Playground. The address is never stored or returned.
-- **Otherwise, per browser.** Production Spacefast does not yet supply the
-  address (tracked by Spacefast as SF-1366), so each browser currently gets
-  a random subject. Clearing site storage or using a new profile yields a new
+- **Otherwise, per browser.** When the header is absent, as it was in the
+  live check, each browser gets a random subject. Clearing site storage or using a new profile yields a new
   budget, much as a fresh Spacefast guest identity did before. New
   credentials therefore come from one Space-wide issuance bucket of 60,
   refilling 30 per minute; when it is empty, the endpoint returns 429 with
   `Retry-After: 2`. Browsers keep their credential for 30 days, so issuance
   tracks new visitors, not page loads.
 
-Neither mode is equivalent to Playground's per-IP resistance to quota
-evasion until Spacefast supplies the address. Spacefast hosting quotas can
+The per-browser mode is not equivalent to Playground's per-IP resistance to
+quota evasion. Spacefast hosting quotas can
 independently return 429s.
 
 ### Cookie-independent quota sessions
@@ -208,8 +207,8 @@ Local tests cover the worker and session route at 100% lines, branches and
 functions, and run their SQL against disposable MariaDB. On 2026-12-03 a
 public test Space issued a per-browser credential, refused another origin,
 answered 401 without one, and proxied a fetch both directly and from `curl`
-inside a booted computer. Spaces published before November 2026 keep their
-PHP session route only until they are republished.
+inside a booted computer. Spaces published while Spacefast still ran PHP
+Functions keep their PHP session route only until they are republished.
 
 Spacefast adds its SDK script tag to HTML responses that leave a Function,
 so a proxied HTML document is not byte-for-byte the upstream response.

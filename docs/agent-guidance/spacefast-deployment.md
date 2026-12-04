@@ -73,7 +73,7 @@ Spacefast supplies `env.DB`. Tables initialize on first use. Spacefast no
 longer runs PHP Functions, so every Spacefast endpoint is a JavaScript
 Function. The `/cors-proxy-session` Function signs a quota credential, keyed
 to the visitor's network when Spacefast supplies a trusted
-`cf-connecting-ip` and per browser until it does; the worker checks the
+`cf-connecting-ip` and per browser otherwise; the worker checks the
 credential before fetching upstream. Publish the updated frontend, worker and
 session route together. Private Spaces require
 both clients to have access. Do not clear data, widen access or disable

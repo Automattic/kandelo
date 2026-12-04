@@ -2,18 +2,18 @@ import { SESSION_KEY_TABLE } from "./guest-session.ts";
 import { clientBucketKey, type ProxyDatabase } from "./rate-limit.ts";
 
 /**
- * The /cors-proxy-session route as a JavaScript Function. Spacefast removed
- * PHP Functions in November 2026, taking sf_auth()'s verified identity with
- * them, so this route issues the same signed quota credential from what a
- * Function can see:
+ * The /cors-proxy-session route as a JavaScript Function. Spacefast no
+ * longer runs PHP Functions, and with them went sf_auth()'s verified
+ * identity, so this route issues the same signed quota credential from what
+ * a Function can see:
  *
  * - Spacefast's Function host fills `cf-connecting-ip` from trusted origin
  *   context and strips any value a visitor sends (forged values did not
  *   arrive in a live check on 2026-12-03). When it is present, the
  *   credential's subject is derived from the address, so every credential
  *   for one IPv4 address or IPv6 /64 shares a budget, as in Playground.
- * - Production does not supply that address yet (Spacefast SF-1366). Until
- *   it does, each browser gets a random subject. Clearing browser storage
+ * - When the header is absent, as it was in the live check, each browser
+ *   gets a random subject. Clearing browser storage
  *   yields a fresh budget, as a fresh Spacefast guest identity did before, so
  *   new credentials come from one Space-wide issuance bucket that bounds how
  *   fast anyone can mint them.
