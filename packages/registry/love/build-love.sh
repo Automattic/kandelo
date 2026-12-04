@@ -101,20 +101,22 @@ done
 
 mkdir -p "$BUILD/obj"
 kandelo_package_stage_primary_source love "$SRC" "$WORK"
+# 2026-12-03: Apply patches relative to the unpacked source so Git does not
+# skip them when the resolver's checkout-local cache is under Kandelo's .git.
 for patch in "$HERE"/patches/*.patch; do
     echo "==> Applying $(basename "$patch")..."
-    (cd "$SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SRC" "$patch"
 done
 kandelo_package_stage_source_dependency bytepath-source "$BYTEPATH_SRC" "$WORK"
 for patch in "$HERE"/patches/bytepath/*.patch; do
     echo "==> Applying BYTEPATH $(basename "$patch")..."
-    (cd "$BYTEPATH_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$BYTEPATH_SRC" "$patch"
 done
 kandelo_package_stage_source_dependency stb-source "$STB_SRC" "$WORK"
 kandelo_package_stage_source_dependency snkrx-source "$SNKRX_SRC" "$WORK"
 for patch in "$HERE"/patches/snkrx/*.patch; do
     echo "==> Applying SNKRX $(basename "$patch")..."
-    (cd "$SNKRX_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SNKRX_SRC" "$patch"
 done
 
 obj_for() {
