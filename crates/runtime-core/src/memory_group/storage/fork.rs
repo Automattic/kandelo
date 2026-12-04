@@ -1402,6 +1402,10 @@ mod tests {
 
     /// The word the parent stores on page 2 before any fork.
     const OLD: u32 = 0x0bad_f00d;
+    /// A word the parent stores at the end of page 2 before any fork. No
+    /// test writes it again, so a break must carry it into the new frame.
+    const UNTOUCHED: u32 = 0x5eed_cafe;
+    const UNTOUCHED_AT: u32 = 3 * PAGE - 4;
 
     /// Fork `parent` into a published child `pid` and resume the parent. The
     /// channel at 16 makes pages 0-1 observed copies; later pages alias.
@@ -1429,6 +1433,7 @@ mod tests {
         let (mut groups, mut storage, mut memory, parent) = running();
         assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
         storage.write_execution_word(&mut memory, parent, 2 * PAGE, OLD).unwrap();
+        storage.write_execution_word(&mut memory, parent, UNTOUCHED_AT, UNTOUCHED).unwrap();
         if alias {
             let root = storage.descriptor(parent).unwrap().root;
             let entry = pte(&memory, root, 2);
@@ -1451,10 +1456,18 @@ mod tests {
         let old = pte(&memory, mine, 2) >> 16;
         assert_eq!(storage.cow_shares[old as usize], 2);
         let before = allocated(&mut storage, &mut memory);
+        let copies = memory.copy_calls.len();
         storage.write_execution_word(&mut memory, child, 2 * PAGE, 0x600d).unwrap();
+        assert_eq!(memory.copy_calls.len(), copies + 1);
         assert_eq!(storage.execution_word(&memory, parent, 2 * PAGE), Ok(OLD));
         assert_eq!(storage.execution_word(&memory, child, 2 * PAGE), Ok(0x600d));
+        // The new frame carries every byte the write did not touch.
         let copied = pte(&memory, theirs, 2);
+        let mut word = [0; 4];
+        memory.read((copied & 0xffff0000) + UNTOUCHED_AT % PAGE, &mut word).unwrap();
+        assert_eq!(u32::from_le_bytes(word), UNTOUCHED);
+        assert_eq!(storage.execution_word(&memory, child, UNTOUCHED_AT), Ok(UNTOUCHED));
+        assert_eq!(storage.execution_word(&memory, parent, UNTOUCHED_AT), Ok(UNTOUCHED));
         assert_eq!(copied & 0xffff, 3);
         assert_ne!(copied >> 16, old);
         assert!(payload(&storage, child).contains(&(copied >> 16)));
