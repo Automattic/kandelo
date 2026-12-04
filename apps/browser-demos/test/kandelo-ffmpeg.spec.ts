@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "../playwright-test";
 import { modeBox } from "./support/kms-geometry";
 import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -233,17 +233,30 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
 // Rust GPU slice 7 Task 8: a person plays the Big Buck Bunny clip. The
 // ffmpeg-video computer is a kgpu display machine; ffplay decodes the MP4,
 // draws each frame with SDL's GLES2 renderer on kandelo-gl and plays its
-// sound through /dev/dsp. For 60 s every 2 s window must present new
-// frames, every 6 s window must change the picture, and every 10 s window
-// must carry sound. The sound is measured by an analyser on the machine's
-// PCM output; the shared fixture keeps the speakers silent. @slow: the clip
-// is fetched from GitHub through the proxy.
+// sound through /dev/dsp. For 60 s (6b-8 review I6): every 2 s window shows
+// at least 40 new frames (the clip is 24 fps, 48 per window), no two shown
+// frames are more than 250 ms apart, and every 2 s window carries sound.
+// A frame is timed when the display pane shows it: the pane rewrites
+// `data-kms-geometry` in the task that shows each frame (onFrameShown), and
+// a MutationObserver stamps each write. The sound is an analyser on the
+// machine's PCM output, sampled every 50 ms; the shared fixture keeps the
+// speakers silent. @slow: the clip is fetched from GitHub through the proxy.
+// Perturbation (KANDELO_BBB_PERTURB=pause): a second terminal stops ffplay
+// (SIGSTOP) for 3 s about 20 s into the measurement; the case must then
+// fail. ffplay's own pause and mute keys are not used: in slice 7 round 4,
+// keys pressed on the focused display canvas did not reach ffplay (q did not
+// quit it), which is recorded as a separate finding.
 test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a stall @slow", async ({ page }) => {
   test.setTimeout(600_000);
   await page.addInitScript(() => {
+    const probe = { frames: [] as number[], sound: [] as number[] };
+    (window as Window & { bbb?: typeof probe }).bbb = probe;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.attributeName === "data-kms-geometry") probe.frames.push(performance.now());
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-kms-geometry"] });
     const connect = AudioWorkletNode.prototype.connect;
-    const probe = { lastSignalAt: 0 };
-    (window as Window & { bbbAudio?: typeof probe }).bbbAudio = probe;
     Object.defineProperty(AudioWorkletNode.prototype, "connect", {
       configurable: true,
       value: function (this: AudioWorkletNode, ...args: unknown[]) {
@@ -254,7 +267,7 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
           const samples = new Float32Array(analyser.fftSize);
           window.setInterval(() => {
             analyser.getFloatTimeDomainData(samples);
-            if (samples.some((sample) => Math.abs(sample) > 0.001)) probe.lastSignalAt = performance.now();
+            if (samples.some((sample) => Math.abs(sample) > 0.001)) probe.sound.push(performance.now());
           }, 50);
         }
         return result;
@@ -272,34 +285,52 @@ test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a sta
   await expect.poll(presents, { timeout: 300_000 }).toBeGreaterThan(30);
   await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
     { timeout: 60_000 });
-  const lastSignal = () => page.evaluate(() =>
-    (window as Window & { bbbAudio?: { lastSignalAt: number } }).bbbAudio?.lastSignalAt ?? 0);
-  await expect.poll(lastSignal, { timeout: 60_000 }).toBeGreaterThan(0);
+  const probe = () => page.evaluate(() => {
+    const { frames, sound } = (window as Window & { bbb?: { frames: number[]; sound: number[] } }).bbb!;
+    return { now: performance.now(), frames: [...frames], sound: [...sound] };
+  });
+  await expect.poll(async () => (await probe()).sound.length, { timeout: 60_000 }).toBeGreaterThan(0);
 
-  const picture = async () => page.screenshot({ clip: await modeBox(page, canvas) });
-  const record: { second: number; presents: number; changed?: boolean; sound?: boolean }[] = [];
-  let lastPresents = await presents();
-  let lastPicture = await picture();
-  const start = Date.now();
-  for (let second = 2; second <= 60; second += 2) {
-    await page.waitForTimeout(Math.max(0, start + second * 1000 - Date.now()));
-    const now = await presents();
-    const row: (typeof record)[number] = { second, presents: now - lastPresents };
-    lastPresents = now;
-    if (second % 6 === 0) {
-      const next = await picture();
-      row.changed = !next.equals(lastPicture);
-      lastPicture = next;
-    }
-    if (second % 10 === 0) {
-      row.sound = await page.evaluate(() => performance.now()
-        - ((window as Window & { bbbAudio?: { lastSignalAt: number } }).bbbAudio?.lastSignalAt ?? 0)) < 10_000;
-    }
-    record.push(row);
+  const perturb = process.env.KANDELO_BBB_PERTURB;
+  if (perturb === "pause") {
+    // The display holds the pointer, so the dock's buttons are pressed
+    // through their click event.
+    const views = page.getByLabel("Computer views");
+    await views.getByRole("button", { name: "Terminal", exact: true }).dispatchEvent("click");
+    await page.getByRole("button", { name: "New terminal", exact: true }).dispatchEvent("click");
+    const active = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").first();
+    await expect.poll(() => active.evaluate(n => n.textContent ?? ""), { timeout: 60_000 })
+      .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+    await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen").first().click();
+    // ffplay is found by its command line (/proc/PID/comm reads empty in
+    // Kandelo today, a procfs gap recorded in the slice 7 round 4 report).
+    await page.keyboard.insertText("(sleep 24; for p in /proc/[0-9]*; do case \"$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)\" in "
+      + "/usr/bin/ffplay*) kill -STOP ${p#/proc/}; sleep 3; kill -CONT ${p#/proc/};; esac; done) >/dev/null 2>&1 &");
+    await page.keyboard.press("Enter");
+    await views.getByRole("button", { name: "Graphics", exact: true }).dispatchEvent("click");
+    await expect(canvas).toBeVisible();
   }
+  const start = (await probe()).now;
+  await page.waitForTimeout(Math.max(0, start + 60_000 - (await probe()).now));
+  const { frames, sound } = await probe();
+  const shown = frames.filter(at => at >= start && at < start + 60_000);
+  const windows = Array.from({ length: 30 }, (_, index) => {
+    const from = start + index * 2_000, to = from + 2_000;
+    return {
+      second: (index + 1) * 2,
+      frames: shown.filter(at => at >= from && at < to).length,
+      sound: sound.some(at => at >= from && at < to),
+    };
+  });
+  const gaps = shown.slice(1).map((at, index) => at - shown[index]!);
+  const largestGap = Math.max(0, ...gaps);
+  const record = { windows, largestGap: Math.round(largestGap),
+    gapsOver100: gaps.filter(gap => gap > 100).map(Math.round) };
   console.log(`Big Buck Bunny 60 s: ${JSON.stringify(record)}`);
-  const stalls = record.filter((row) => row.presents <= 0 || row.changed === false || row.sound === false);
+  writeFileSync(test.info().outputPath("big-buck-bunny.json"), JSON.stringify({ record, frames: shown.map(at => Math.round(at - start)) }));
+  const stalls = windows.filter((row) => row.frames < 40 || !row.sound);
   expect(stalls, JSON.stringify(record)).toEqual([]);
+  expect(largestGap, JSON.stringify(record)).toBeLessThanOrEqual(250);
   await canvas.screenshot({ path: test.info().outputPath("big-buck-bunny.png") });
 });
 
