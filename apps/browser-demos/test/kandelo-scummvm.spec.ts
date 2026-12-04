@@ -437,6 +437,10 @@ test("a freeware menu entry fetches its game and starts it on its engine plugin 
 test("Mystery House saves, loads and returns to the launcher from the global main menu @slow", async ({ page }) => {
   test.setTimeout(600_000);
   await bootScummvm(page);
+  // A marker older than any save this case writes: the save check below
+  // accepts only a file newer than it, never one from an earlier session.
+  await runInShell(page, `touch /tmp/mh-case-start && ${marker("CASE", "STARTED")}`);
+  await expect.poll(() => terminalText(page), { timeout: 60_000 }).toContain("CASE_STARTED");
   await openSurface(page, "Graphics");
   const previousOwner = await page.locator(".kmodeset-surface").getAttribute("data-kms-owner-pid");
   await page.getByTestId("kms-dock-action-freeware").click();
@@ -508,7 +512,7 @@ test("Mystery House saves, loads and returns to the launcher from the global mai
   await expect.poll(menuOpen, { timeout: 30_000 }).toBe(false);
   // The locked canvas covers the dock; leave the lock to reach the shell.
   await page.evaluate(() => document.exitPointerLock());
-  await runInShell(page, `find /home/maker /var/games -name 'hires1-apple2.s00' -size +0 | grep -q . && ${marker("SAVE", "WRITTEN")}`);
+  await runInShell(page, `find /home/maker /var/games -name 'hires1-apple2.s00' -size +0 -newer /tmp/mh-case-start | grep -q . && ${marker("SAVE", "WRITTEN")}`);
   await expect.poll(() => terminalText(page), { timeout: 60_000 }).toContain("SAVE_WRITTEN");
   await openSurface(page, "Graphics");
   const saved = await region(0, 380, 640, 80);
