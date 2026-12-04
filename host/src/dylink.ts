@@ -54,11 +54,6 @@ import {
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
 const GROUPED_SECTION_NAME = new TextEncoder().encode(MEMORY_GROUP_SECTION);
-/** Installed Node libraries whose grouped variants share the caller's page table. */
-const APPROVED_GROUPED_SIDE_MODULES = new Set([
-  "/usr/lib/libnode-amaro.so",
-  "/usr/lib/libnode-undici-llhttp.so",
-]);
 
 export interface GroupedSideModuleBinding {
   readonly memory: WebAssembly.Memory;
@@ -122,12 +117,11 @@ function groupedSideModuleBytes(
   options: LoadSharedLibraryOptions,
 ): Uint8Array {
   if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
-  const binding = options.groupedSideModule;
-  if (!APPROVED_GROUPED_SIDE_MODULES.has(name) || binding === undefined) {
-    throw new Error(
-      `${name}: grouped side modules are not supported; use a compatible static grouped build`,
-    );
-  }
+  const binding = requireGroupedSideModuleBinding(options, name);
+  // A memory-group process runs only translated code. The variant is found
+  // by the SHA-256 of the exact bytes dlopen read, so it is the translation
+  // of this library and no other; a library without one fails here, before
+  // the loader allocates anything.
   if (moduleDeclaresGroupedMemory(wasmBytes)) return wasmBytes;
   return binding.resolveVariant(name, wasmBytes);
 }
@@ -910,11 +904,10 @@ export interface DylinkForkReconcileOptions {
 export interface LoadSharedLibraryOptions {
   programExtensionImports?: WebAssembly.Imports;
   withModuleInstantiation?: <T>(operation: () => T) => T;
-  /** Process storage for metadata and main-symbol operations. Ordinary side
-   * modules require linear memory. The two approved Node libraries can use a
-   * grouped root when `groupedSideModule` supplies their translated bytes. */
+  /** Process storage for metadata and main-symbol operations. A grouped root
+   * loads a side module's translated variant through `groupedSideModule`. */
   memory: ProcessMemorySource;
-  /** Parent replica binding for an approved grouped Node side module. */
+  /** Parent replica binding for grouped side modules. */
   groupedSideModule?: ResolvedGroupedSideModule;
   /** The process's indirect function table */
   table: WebAssembly.Table;
@@ -1287,17 +1280,22 @@ export interface DylinkInitializationStep {
   readonly invoke: () => void;
 }
 
-/** Keep metadata/main-symbol operations available without handing a physical
- * group backing to an ordinary side module. Approved Node libraries are the
- * exception and still fail before allocation when their binding is absent.
- */
-function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): ProcessMemorySource {
-  if (
-    options.memory instanceof GroupProcessAddressSpace
-    && (!APPROVED_GROUPED_SIDE_MODULES.has(name) || options.groupedSideModule === undefined)
-  ) {
-    throw new Error(`${name}: grouped side modules are not supported; use a compatible static grouped build`);
+/** A grouped process loads side modules only through its replica binding,
+ * which the process Worker supplies. Without one nothing is allocated. */
+function requireGroupedSideModuleBinding(
+  options: LoadSharedLibraryOptions,
+  name: string,
+): ResolvedGroupedSideModule {
+  if (options.groupedSideModule === undefined) {
+    throw new Error(`${name}: this grouped loader has no side-module binding`);
   }
+  return options.groupedSideModule;
+}
+
+/** Keep metadata/main-symbol operations available without handing a physical
+ * group backing to a side module that lacks the grouped binding. */
+function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): ProcessMemorySource {
+  if (options.memory instanceof GroupProcessAddressSpace) requireGroupedSideModuleBinding(options, name);
   return options.memory;
 }
 

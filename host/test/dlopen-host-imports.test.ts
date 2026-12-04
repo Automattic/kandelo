@@ -114,22 +114,25 @@ describe("grouped loader metadata", () => {
     expect(new TextDecoder().decode(readProcessBytes(source, page - 2, length))).toBe("symbol not found: missing");
     expect(wait).not.toHaveBeenCalled();
   });
-  it("refuses ordinary side modules before allocation and releases the loader lease", () => {
+  it("refuses a side module without the grouped binding before allocation and releases the loader lease", () => {
     const { source, wait, support, page } = groupedImports();
     writeProcessBytes(source, page - 2, STAGED_CTOR_SIDE_MODULE);
     writeProcessBytes(source, 8192, new TextEncoder().encode("side.so"));
     expect((support.imports.__wasm_dlopen as DlopenImport)(page - 2, STAGED_CTOR_SIDE_MODULE.length, 8192, 7)).toBe(0);
     const length = (support.imports.__wasm_dlerror as DlerrorImport)(16384, 256);
-    expect(new TextDecoder().decode(readProcessBytes(source, 16384, length))).toContain("grouped side modules are not supported");
+    expect(new TextDecoder().decode(readProcessBytes(source, 16384, length))).toContain("this grouped loader has no side-module binding");
     expect((support.imports.__wasm_dlopen as DlopenImport)(0, 0, 0, 0)).toBe(1);
     expect(support.readForkState()).toMatchObject({ libraries: [], generation: 0 });
     expect(wait).not.toHaveBeenCalled();
   });
-  it("loads the approved Node side modules and still rejects every other one", () => {
-    const resolveVariant = vi.fn(() => withGroupedDeclaration(GROUPED_NODE_SIDE_MODULE));
+  it("loads any side module through its variant and refuses one without a variant before allocation", () => {
+    const resolveVariant = vi.fn((name: string) => {
+      if (name === "/usr/lib/libmissing.so") throw new Error(`${name}: no grouped variant`);
+      return withGroupedDeclaration(GROUPED_NODE_SIDE_MODULE);
+    });
     const { source, support, page, syscalls } = groupedImports({ resolveVariant }, true);
     const marker = new TextEncoder().encode("marker");
-    for (const name of ["/usr/lib/libnode-amaro.so", "/usr/lib/libnode-undici-llhttp.so"]) {
+    for (const name of ["/usr/lib/libnode-amaro.so", "/usr/lib/scummvm/libsky.so"]) {
       writeProcessBytes(source, page - 2, GROUPED_NODE_SIDE_MODULE);
       writeProcessBytes(source, 8192, new TextEncoder().encode(name));
       const handle = (support.imports.__wasm_dlopen as DlopenImport)(
@@ -140,18 +143,20 @@ describe("grouped loader metadata", () => {
       expect((support.imports.__wasm_dlsym as DlsymImport)(handle, page - 2, marker.length)).toBe(7);
     }
     expect(resolveVariant).toHaveBeenCalledTimes(2);
+    const loadingSyscalls = syscalls.length;
+    expect(loadingSyscalls).toBeGreaterThan(0);
+    expect(syscalls.every(syscall => syscall === ABI_SYSCALLS.Mmap || syscall === ABI_SYSCALLS.Munmap)).toBe(true);
+    const missing = "/usr/lib/libmissing.so";
     writeProcessBytes(source, page - 2, STAGED_CTOR_SIDE_MODULE);
-    writeProcessBytes(source, 8192, new TextEncoder().encode("side.so"));
+    writeProcessBytes(source, 8192, new TextEncoder().encode(missing));
     expect((support.imports.__wasm_dlopen as DlopenImport)(
-      page - 2, STAGED_CTOR_SIDE_MODULE.length, 8192, 7,
+      page - 2, STAGED_CTOR_SIDE_MODULE.length, 8192, missing.length,
     )).toBe(0);
     const length = (support.imports.__wasm_dlerror as DlerrorImport)(16384, 256);
-    expect(new TextDecoder().decode(readProcessBytes(source, 16384, length))).toContain(
-      "grouped side modules are not supported",
-    );
-    expect(resolveVariant).toHaveBeenCalledTimes(2);
-    expect(syscalls.length).toBeGreaterThan(0);
-    expect(syscalls.every(syscall => syscall === ABI_SYSCALLS.Mmap || syscall === ABI_SYSCALLS.Munmap)).toBe(true);
+    expect(new TextDecoder().decode(readProcessBytes(source, 16384, length))).toBe(`${missing}: no grouped variant`);
+    expect(resolveVariant).toHaveBeenCalledTimes(3);
+    // Nothing was mapped for the refused module.
+    expect(syscalls.length).toBe(loadingSyscalls);
   });
 });
 

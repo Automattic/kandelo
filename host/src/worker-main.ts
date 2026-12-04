@@ -1960,7 +1960,14 @@ export function buildDlopenImports(
           const path = sharedMemoryProgramPath(digest);
           const bytes = readDependencyFile(path, 256 * 1024 * 1024);
           if (!bytes) {
-            throw new Error(`${libraryName}: grouped variant ${path} is not installed`);
+            // A memory-group process runs only translated code, and the
+            // variant's path is its content address, so the message names
+            // both the path and the tool that produces what belongs there.
+            // libc's dlerror buffer holds 256 bytes.
+            throw new Error(
+              `${libraryName}: no grouped variant at ${path} `
+              + "(wasm32posix-shared-memory --side-module)",
+            );
           }
           return bytes;
         }),
