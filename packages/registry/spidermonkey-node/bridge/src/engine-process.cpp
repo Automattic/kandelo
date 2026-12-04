@@ -11,6 +11,7 @@
 
 #include "mozilla/RandomNum.h"
 #include "js/BuildId.h"
+#include "js/friend/StackLimits.h"
 #include "js/Initialization.h"
 #include "js/Context.h"
 #include "js/GCAPI.h"
@@ -21,6 +22,10 @@
 
 namespace v8 {
 namespace {
+// Node uses a tighter frame ceiling for heap-backed interpreter recursion.
+// The native stack quota still governs native frames independently.
+constexpr size_t kNodeInterpreterFrameBudget = 48 * 1024;
+
 enum class ProcessPhase { Fresh, Starting, Running, Disposed };
 struct EngineProcess {
   std::mutex mutex;
@@ -208,6 +213,7 @@ JSContext* NewProcessContext(){
   // Serialize first-runtime and self-hosted initialization. Node's worker
   // platform may already exist, but no second JS constructor may race this.
   JSContext* cx=JS_NewContext(UINT32_MAX);if(!cx)return nullptr;
+  js::SetEmbeddingInterpreterFrameBudget(cx, kNodeInterpreterFrameBudget);
   InitializeNativeContextMetadata(cx);
   if(!JS::InitSelfHostedCode(cx)){JS_DestroyContext(cx);return nullptr;}
   InitializeNativeDiagnosticFormats(cx);
