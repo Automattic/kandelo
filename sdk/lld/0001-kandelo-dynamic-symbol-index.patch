@@ -4,7 +4,8 @@
 # - Config.h, Driver.cpp, Options.td: add --kandelo-side-dynsym, which
 #   emits a module-relative dynamic symbol index for a shared object, and
 #   --kandelo-fork-for-plugins, which the SDK driver passes for an
-#   executable linked with -ldl.
+#   executable linked with -ldl, and its negation, which a build passes
+#   after it to declare that the program's plugins never fork.
 # - Driver.cpp: export a linked fork when the module mapper import is live,
 #   so side modules can bind the process fork entry.
 # - MarkLive.cpp: with --kandelo-fork-for-plugins and a live module mapper,
@@ -33,13 +34,14 @@
 +  bool kandeloForkForPlugins;
 --- a/lld/wasm/Driver.cpp
 +++ b/lld/wasm/Driver.cpp
-@@ -540,0 +541,2 @@
+@@ -540,0 +541,3 @@
 +  ctx.arg.kandeloSideDynsym = args.hasArg(OPT_kandelo_side_dynsym);
-+  ctx.arg.kandeloForkForPlugins = args.hasArg(OPT_kandelo_fork_for_plugins);
-@@ -594,0 +597,2 @@
++  ctx.arg.kandeloForkForPlugins = args.hasFlag(
++      OPT_kandelo_fork_for_plugins, OPT_no_kandelo_fork_for_plugins, false);
+@@ -594,0 +598,2 @@
 +  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
 +    error("--kandelo-side-dynsym requires --shared");
-@@ -1520,1 +1524,10 @@
+@@ -1520,1 +1525,10 @@
    markLive();
 +
 +  // Side modules can bind the process fork entry when the main program
@@ -73,11 +75,12 @@
 +  }
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
-@@ -72,0 +73,5 @@
+@@ -72,0 +73,6 @@
 +def kandelo_side_dynsym: F<"kandelo-side-dynsym">,
 +  HelpText<"Emit Kandelo's module-relative dynamic symbol index for a shared object">;
-+def kandelo_fork_for_plugins: F<"kandelo-fork-for-plugins">,
-+  HelpText<"Retain fork support when the executable uses named module loading">;
++defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
++  "Retain fork support when the executable uses named module loading",
++  "Do not retain fork support for loaded modules (default)">;
 +
 --- a/lld/wasm/SyntheticSections.cpp
 +++ b/lld/wasm/SyntheticSections.cpp
