@@ -117,8 +117,15 @@ For nontrivial work:
    For copies that track current inputs, generate them deterministically and
    check for drift in normal validation. Verify deliberately frozen fixtures
    against their pinned source or artifact.
-7. Run validation that supports the exact claim you will make.
-8. Report what changed, what was run, and what was not run.
+7. Review the implementation diff against the target branch. Reuse a
+   facility when its intended purpose and guarantees fit the behavior.
+   Treat incidental side effects and special cases outside that purpose
+   as signs of a poor fit. If no existing facility fits, implement the
+   behavior directly in the subsystem responsible for it. Remove
+   unnecessary state, helpers, or control paths while preserving
+   ownership and coverage of each distinct test scenario.
+8. Run validation that supports the exact claim you will make.
+9. Report what changed, what was run, and what was not run.
 
 For a reviewed patch integration, use the optional
 [`scripts/agent-integrate` workflow](docs/agent-integration.md) to validate
