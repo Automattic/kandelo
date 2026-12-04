@@ -25,6 +25,11 @@ const ZIP_AVAILABLE = PHP_AVAILABLE && zipSoPath !== null;
 const zipExtArgs = ZIP_AVAILABLE
   ? ["-n", "-d", `extension_dir=${dirname(zipSoPath!)}`, "-d", "extension=zip.so"]
   : [];
+const gdSoPath = tryResolveBinary("programs/php/gd.so");
+const GD_AVAILABLE = PHP_AVAILABLE && gdSoPath !== null;
+const gdExtArgs = GD_AVAILABLE
+  ? ["-n", "-d", `extension_dir=${dirname(gdSoPath!)}`, "-d", "extension=gd.so"]
+  : [];
 
 describe.skipIf(!PHP_AVAILABLE)("PHP CLI on kandelo", () => {
     it("runs the declared release and PHP 8.5 pipe expressions", async () => {
@@ -312,5 +317,52 @@ describe.skipIf(!ZIP_AVAILABLE)("PHP zip extension on kandelo", () => {
         } finally {
             rmSync(scratch, { recursive: true, force: true });
         }
+    }, 60_000);
+});
+
+describe.skipIf(!GD_AVAILABLE)("PHP gd extension on kandelo", () => {
+    it("reports PNG and JPEG support through the packaged side module", async () => {
+        const { stdout, stderr, exitCode } = await runCentralizedProgram({
+            programPath: phpBinaryPath,
+            argv: ["php", ...gdExtArgs, "-r",
+                '$info = gd_info(); echo json_encode([$info["PNG Support"], $info["JPEG Support"]]);'],
+            io: new NodePlatformIO(),
+        });
+        expect(stderr).toBe("");
+        expect(stdout).toBe("[true,true]");
+        expect(exitCode).toBe(0);
+    }, 60_000);
+
+    for (const format of ["png", "jpeg"]) {
+        it(`round-trips a ${format} image`, async () => {
+            const { stdout, stderr, exitCode } = await runCentralizedProgram({
+                programPath: phpBinaryPath,
+                argv: ["php", ...gdExtArgs, "-r", `
+                    $image = imagecreatetruecolor(16, 8);
+                    imagefill($image, 0, 0, imagecolorallocate($image, 255, 0, 0));
+                    ob_start();
+                    image${format}($image);
+                    $decoded = imagecreatefromstring(ob_get_clean());
+                    if ($decoded === false) { exit(10); }
+                    $color = imagecolorsforindex($decoded, imagecolorat($decoded, 8, 4));
+                    echo imagesx($decoded), "x", imagesy($decoded), ":", $color["red"] > 250 && $color["green"] < 5 ? "red" : "other";
+                `],
+                io: new NodePlatformIO(),
+            });
+            expect(stderr).toBe("");
+            expect(stdout).toBe("16x8:red");
+            expect(exitCode).toBe(0);
+        }, 60_000);
+    }
+
+    it("reports a corrupt JPEG as a warning instead of a trap", async () => {
+        const { stdout, exitCode } = await runCentralizedProgram({
+            programPath: phpBinaryPath,
+            argv: ["php", ...gdExtArgs, "-r",
+                'var_dump(@imagecreatefromstring("\\xFF\\xD8\\xFF\\xE0not a jpeg"));'],
+            io: new NodePlatformIO(),
+        });
+        expect(stdout).toContain("bool(false)");
+        expect(exitCode).toBe(0);
     }, 60_000);
 });

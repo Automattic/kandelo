@@ -160,6 +160,27 @@ artifact catalog, and this ABI 19 scratch did not contain the unrelated
 dedicated real-Chromium ZIP test above is the browser runtime evidence for this
 package change.
 
+## 2026-12-02 PHP GD Package Validation
+
+The PHP package now publishes `gd.so` as an opt-in shared extension built from
+PHP's bundled libgd, with PNG support from the resolver-built libpng 1.6.43
+package and JPEG support from the new libjpeg-turbo 3.2.1 package. The package
+targets wasm32. WebP, AVIF, and FreeType are not enabled. This update does not
+revise the historical full-run counts above.
+
+Focused validation ran on a partial shell image (`./run.sh partial shell php`)
+on the Node host only:
+
+- The four `gd.so` tests of the Node/Vitest PHP package suite passed: the PNG
+  and JPEG support flags, a PNG round trip, a JPEG round trip, and a corrupt
+  JPEG that returns `false` without a trap.
+- `gd.so` has 216 imports. The four libc functions that `php.wasm` did not
+  already export (`atof`, `frexp`, `rewind`, `tmpfile`) are now kept in the
+  executable.
+
+No browser run and no upstream `ext/gd` PHPT run loaded `gd.so`. Browser results
+are therefore not claimed here.
+
 ## 2026-06-14 PHP PHPT Node Chunked Full Run
 
 php-src discovery still finds **19,017** `.phpt` files from PHP **8.3.15**.

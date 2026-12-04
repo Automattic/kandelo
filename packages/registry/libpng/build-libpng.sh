@@ -71,10 +71,13 @@ kandelo_package_stage_primary_source libpng "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DI
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
+# -fPIC: PHP's gd.so, a Wasm side module, absorbs libpng16.a, and a side
+# module accepts only position-independent inputs. Executables link the same
+# archive unchanged.
 echo "==> Configuring libpng for wasm32 (zlib at $ZLIB_PREFIX)..."
 (
     cd "$BUILD_DIR"
-    CFLAGS="-O2" \
+    CFLAGS="-O2 -fPIC" \
     ac_cv_func_feenableexcept=no \
     "$SRC_DIR/configure" \
         --host=wasm32-unknown-none \
