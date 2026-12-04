@@ -305,6 +305,17 @@ describe('grouped copy-on-write breaks', () => {
     expect(breaks).toEqual([PAGE]);
     expect(access.readBytes(PAGE + 8, 2)).toEqual(new Uint8Array([5, 7]));
   });
+  it('breaks a range for a later write without writing it', () => {
+    const { access, bytes, words, pte, breaks } = aliased();
+    access.breakForWrite(PAGE - 2, 4);
+    expect(breaks).toEqual([PAGE]);
+    expect(words[pte + 1]).toBe(9 * PAGE | 3);
+    expect([...bytes.subarray(9 * PAGE + 8, 9 * PAGE + 12)]).toEqual([1, 2, 3, 4]);
+    expect([bytes[5 * PAGE - 2], bytes[5 * PAGE - 1], bytes[9 * PAGE]]).toEqual([0, 0, 0]);
+    const refused = aliased({ refuse: G.MEMORY_GROUP_HOST_ACCESS_NO_MEMORY });
+    expect(() => refused.access.breakForWrite(PAGE, 4)).toThrow(expect.objectContaining({ reason: 'nomem' }));
+    expect(refused.words[refused.pte + 1]).toBe(6 * PAGE | 4 | 3);
+  });
   it('breaks a split write, fill, atomic store and notify on the aliased page', () => {
     for (const operation of [
       (access: GroupProcessAddressSpace) => access.writeBytes(PAGE - 2, new Uint8Array([9, 9, 9, 9])),
