@@ -123,8 +123,13 @@ def check(base=None, event=None):
             if not any(re.fullmatch(r"changelog/updates/[0-9.]+\.md", p) for p in changed):
                 payload = json.loads(Path(event).read_text()) if event else {}
                 body = payload.get("pull_request", {}).get("body") or ""
-                if not re.search(r"(?im)^Changelog: none[ \t]+\S[^\r\n]*$", body):
-                    raise ValueError("add a fragment, or explain 'Changelog: none <reason>' in the PR body")
+                # Keep accepting the original label for existing PR bodies.
+                omission = r"(?:\*\*Changelog omitted\.\*\*|Changelog: none)"
+                if not re.search(rf"(?im)^{omission}[ \t]+\S[^\r\n]*\r?$", body):
+                    raise ValueError(
+                        "add a fragment, or start a PR paragraph with "
+                        "'**Changelog omitted.**' and give the reason"
+                    )
     print(f"Changelog valid: {len(pending)} pending fragment(s).", file=sys.stderr)
 
 
