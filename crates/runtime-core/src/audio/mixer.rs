@@ -2,7 +2,7 @@
 //!
 //! Each open of `/dev/dsp` owns one [`Voice`]: a bounded byte ring in the
 //! program's negotiated format plus the state that makes it look like an
-//! exclusive device (its own geometry, volume, position and underruns). The
+//! exclusive device (its own geometry, position and underruns). The
 //! [`Mixer`] converts every voice to the one fixed device stream
 //! ([`DEVICE_RATE`], stereo, signed 16-bit) and sums it, as FreeBSD's vchan
 //! feeder does.
@@ -46,8 +46,6 @@ pub const LEAD_FLOOR_FRAMES: u64 = 256;
 /// Upper bound on simultaneously open playback streams, as FreeBSD's default
 /// `hw.snd.maxautovchans`. Opening past it fails with `EBUSY`.
 pub const MAX_VOICES: usize = 16;
-/// Full scale for `SNDCTL_DSP_SETPLAYVOL` channel levels.
-pub const VOLUME_MAX: u32 = 100;
 
 const ONE: u64 = 1 << 32;
 const CHUNK_FRAMES: usize = 256;
@@ -218,16 +216,9 @@ impl Converter {
         }
     }
 
-    /// Render up to `out.len() / 2` device frames, adding them into `out`
-    /// with `gain` (Q16). Returns the frames written.
-    pub fn render(
-        &mut self,
-        ring: &mut VoiceRing,
-        fmt: VoiceFormat,
-        out: &mut [i32],
-        flush: bool,
-        gain: [i32; 2],
-    ) -> usize {
+    /// Render up to `out.len() / 2` device frames, adding them into `out`.
+    /// Returns the frames written.
+    pub fn render(&mut self, ring: &mut VoiceRing, fmt: VoiceFormat, out: &mut [i32], flush: bool) -> usize {
         let fb = u64::from(fmt.frame_bytes().max(1));
         let max = out.len() / 2;
         let mut avail = ring.queued() / fb;
@@ -263,8 +254,8 @@ impl Converter {
             } else {
                 return n;
             };
-            out[2 * n] += (frame[0] * gain[0]) >> 16;
-            out[2 * n + 1] += (frame[1] * gain[1]) >> 16;
+            out[2 * n] += frame[0];
+            out[2 * n + 1] += frame[1];
             n += 1;
             self.phase += self.step;
         }
@@ -307,8 +298,6 @@ pub struct Voice {
     pub owner: Option<usize>,
     /// Allocation order, so the oldest orphan is reclaimed first.
     pub serial: u64,
-    /// `SNDCTL_DSP_SETPLAYVOL` levels, 0..=100 for left and right.
-    pub volume: [u32; 2],
     pub underruns: u32,
     /// Advances on every reset, drain completion and configuration change.
     pub generation: u32,
@@ -331,7 +320,6 @@ impl Voice {
             state: VoiceState::Stopped,
             owner: None,
             serial,
-            volume: [VOLUME_MAX; 2],
             underruns: 0,
             generation: 0,
             ring: VoiceRing::new((fragment_bytes * fragment_count) as usize),
@@ -451,13 +439,6 @@ impl Voice {
         self.state = VoiceState::Stopped;
         self.underrun_active = false;
         self.generation = self.generation.wrapping_add(1);
-    }
-
-    fn gain(&self) -> [i32; 2] {
-        [
-            (self.volume[0].min(VOLUME_MAX) * 65_536 / VOLUME_MAX) as i32,
-            (self.volume[1].min(VOLUME_MAX) * 65_536 / VOLUME_MAX) as i32,
-        ]
     }
 
     fn flushing(&self) -> bool {
@@ -666,8 +647,7 @@ impl Mixer {
                     v.conv.reset();
                 }
                 let bytes_start = v.ring.consumer;
-                let gain = v.gain();
-                let rendered = v.conv.render(&mut v.ring, v.fmt, &mut acc[..2 * frames], flush, gain);
+                let rendered = v.conv.render(&mut v.ring, v.fmt, &mut acc[..2 * frames], flush);
                 if rendered != 0 {
                     v.record(position, rendered as u64, bytes_start);
                 } else if v.ring.consumer != bytes_start {
@@ -801,15 +781,6 @@ mod tests {
         running(&mut m, S16, &s16(&[(234, 1), (10_000, -10_000)]));
         let (_, out) = mix_all(&mut m, 0, 0);
         assert_eq!(out, [1234, -999, i16::MAX, i16::MIN]);
-    }
-
-    #[test]
-    fn volume_scales_each_channel() {
-        let mut m = Mixer::new();
-        let idx = running(&mut m, S16, &s16(&[(1000, 1000)]));
-        m.voice_mut(idx).unwrap().volume = [50, 0];
-        let (_, out) = mix_all(&mut m, 0, 0);
-        assert_eq!(out, [500, 0]);
     }
 
     #[test]

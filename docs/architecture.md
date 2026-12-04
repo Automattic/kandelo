@@ -6281,7 +6281,7 @@ Every `open()` of `/dev/dsp` gets its own virtual channel (a *voice*,
 `crates/runtime-core/src/audio/mixer.rs`), as FreeBSD's vchans do. A voice
 owns its requested and actual format, sample rate and channel count; fragment
 geometry and a bounded ring of exactly that capacity in its own format;
-`SETPLAYVOL` levels; played position; started, stopped and draining state;
+played position; started, stopped and draining state;
 reset generation; underrun count; and its write/drain waiters. To its program
 it behaves like an exclusive device. The OSS frontend translates fixed-width
 `soundcard.h` arguments into that model. No Web Audio concept appears in the
@@ -6294,8 +6294,8 @@ At most 16 voices exist (FreeBSD's default `hw.snd.maxautovchans`); the next
 `open()` returns `EBUSY`. There is no capture stream or routing policy.
 
 The Rust mixer converts each voice to one fixed **device stream** (48 kHz,
-stereo, signed 16-bit) with linear interpolation in 32.32 fixed point,
-applies the voice's volume, sums in 32 bits and saturates. A 48 kHz stereo
+stereo, signed 16-bit) with linear interpolation in 32.32 fixed point, sums
+in 32 bits and saturates. A 48 kHz stereo
 S16 voice passes through bit for bit. The device stream is the only thing the
 transport carries, so hosts stay transports and the same Rust runs on Node,
 the browser and Wasmtime. Its configuration is published, under a configuring

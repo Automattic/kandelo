@@ -3927,11 +3927,6 @@ pub mod oss {
     pub const SNDCTL_DSP_SETDUPLEX: u32 = 0x00005016;
     /// `SNDCTL_DSP_GETODELAY` — queued, not-yet-played output bytes.
     pub const SNDCTL_DSP_GETODELAY: u32 = 0x80045017;
-    /// `SNDCTL_DSP_GETPLAYVOL` — this stream's playback volume. out: i32,
-    /// left level in bits 0..7 and right in bits 8..15, each 0..=100.
-    pub const SNDCTL_DSP_GETPLAYVOL: u32 = 0x80045018;
-    /// `SNDCTL_DSP_SETPLAYVOL` — set this stream's playback volume. inout: i32.
-    pub const SNDCTL_DSP_SETPLAYVOL: u32 = 0xc0045018;
     /// Read-only aliases used by portable OSS clients.
     pub const SOUND_PCM_READ_RATE: u32 = 0x80045002;
     pub const SOUND_PCM_READ_BITS: u32 = 0x80045005;

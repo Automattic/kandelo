@@ -40,7 +40,6 @@ Each `open()` of `/dev/dsp` allocates a **voice** in
   S16_BE; 8–192 kHz; mono or stereo);
 - its fragment geometry and a bounded byte ring of exactly that capacity, in
   the program's own format;
-- its `SETPLAYVOL` level (0–100 per channel, default 100);
 - its played position, delay and free space;
 - its running/stopped/draining state, nonblocking flag (on the OFD) and
   underrun count.
@@ -52,8 +51,7 @@ the open file description. A distinct `open()` gets a distinct voice.
 
 `Converter` resamples with linear interpolation in 32.32 fixed point and
 expands mono to stereo; a 48 kHz stereo S16 voice passes through bit for bit.
-`Mixer::mix` sums the converted voices in 32-bit, applies each voice's volume
-and saturates to 16 bits. The hosts remain transports: the AudioWorklet and
+`Mixer::mix` sums the converted voices in 32-bit and saturates to 16 bits. The hosts remain transports: the AudioWorklet and
 Node's paced sink consume one device stream and know nothing about programs.
 The same Rust runs on Node, in the browser and under Wasmtime.
 
@@ -130,11 +128,21 @@ immediately (`orphaned_tails_never_hold_the_device_while_the_clock_is_stopped`).
 
 ### ABI
 
-New ioctls `SNDCTL_DSP_GETPLAYVOL` (`0x80045018`) and `SNDCTL_DSP_SETPLAYVOL`
-(`0xc0045018`), canonical OSS encodings, are an additive program-surface
-change: the snapshot is regenerated and existing binaries stay valid. A second
-`open()` now succeeding is a behavior change that existing binaries only
-benefit from. The transport layout and every kernel export are unchanged.
+The program surface, the transport layout and every kernel export are
+unchanged, so no version bump and no snapshot change are needed. A second
+`open()` now succeeding where it returned `EBUSY` is a behavior change that
+existing binaries only benefit from; their ioctl answers keep the same shape
+and meaning, now per stream.
+
+### Not done: per-stream volume
+
+`SNDCTL_DSP_SETPLAYVOL`/`GETPLAYVOL` (`0xc0045018`/`0x80045018`) would need
+two new ioctl-contract entries. The ioctl contract is part of the base
+program surface, and the supported-baseline gate refuses additive changes to
+it (`docs/abi-versioning.md`, "Program ABI 56 is the supported baseline").
+They belong in the next program baseline or a program extension. Until then
+the ioctls fail with `ENOTTY` as before and every stream mixes at full scale.
+No SDL backend in the image uses them.
 
 ## Rejected
 

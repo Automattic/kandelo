@@ -655,11 +655,6 @@ fn handle_dsp_ioctl(
         }
         SNDCTL_DSP_GETODELAY => write_i32(buf, crate::audio::output_delay(handle)?),
         SNDCTL_DSP_GETCAPS => write_i32(buf, SUPPORTED_CAPS as i32),
-        SNDCTL_DSP_SETPLAYVOL => {
-            let requested = read_i32(buf)? as u32;
-            write_i32(buf, crate::audio::set_play_volume(handle, requested)? as i32)
-        }
-        SNDCTL_DSP_GETPLAYVOL => write_i32(buf, crate::audio::play_volume(handle)? as i32),
         SNDCTL_DSP_GETOPTR => {
             let position = crate::audio::output_pointer(handle)?;
             if buf.len() < 12 {

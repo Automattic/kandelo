@@ -2,7 +2,7 @@
 //!
 //! OSS `/dev/dsp` is a frontend in `syscalls.rs`. Every open of the device
 //! gets its own virtual channel ([`mixer::Voice`]) with its own format,
-//! geometry, volume, position and underrun accounting, so each program sees
+//! geometry, position and underrun accounting, so each program sees
 //! what looks like an exclusive device, as with FreeBSD's vchans. The
 //! [`mixer::Mixer`] converts and sums the channels into one fixed device
 //! stream that a single versioned transport exposes to the browser and Node
@@ -511,21 +511,6 @@ pub fn set_fragment(handle: i64, encoded: u32) -> Result<u32, Errno> {
         stream.last_optr_blocks = played.saturating_sub(stream.optr_played_base) / fragment_bytes;
     })?;
     Ok(result)
-}
-
-/// `SNDCTL_DSP_SETPLAYVOL`: left level in bits 0..7, right in 8..15, each
-/// clamped to 0..=100. Returns the levels now in effect.
-pub fn set_play_volume(handle: i64, encoded: u32) -> Result<u32, Errno> {
-    let left = (encoded & 0xff).min(mixer::VOLUME_MAX);
-    let right = ((encoded >> 8) & 0xff).min(mixer::VOLUME_MAX);
-    with_voice(handle, |v| {
-        v.volume = [left, right];
-        left | (right << 8)
-    })
-}
-
-pub fn play_volume(handle: i64) -> Result<u32, Errno> {
-    with_voice(handle, |v| v.volume[0] | (v.volume[1] << 8))
 }
 
 pub fn config(handle: i64) -> Result<(u32, u32, u32), Errno> {
@@ -1387,21 +1372,6 @@ mod tests {
         let fresh = open_stream().unwrap();
         assert!(with_mixer(|m| m.voices().all(|(_, v)| v.owner.is_some())));
         rollback_open(fresh);
-    }
-
-    #[test]
-    fn play_volume_is_per_stream() {
-        let _guard = lock();
-        let a = open_stream().unwrap();
-        let b = open_stream().unwrap();
-        assert_eq!(play_volume(a).unwrap(), 100 | (100 << 8));
-        assert_eq!(set_play_volume(a, 50 | (200 << 8)).unwrap(), 50 | (100 << 8));
-        assert_eq!(play_volume(b).unwrap(), 100 | (100 << 8));
-        write(a, &frames(&[(1000, 1000)]), false).unwrap();
-        write(b, &frames(&[(1, 1)]), false).unwrap();
-        let mut out = [0; 8];
-        assert_eq!(drain_into(&mut out), 8);
-        assert_eq!(samples(&out), [500, 1000, 1, 1]);
     }
 
     #[test]

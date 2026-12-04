@@ -194,8 +194,8 @@ blocking `write()` or `poll(POLLOUT)` plus nonblocking writes. See the exact
 [ioctl matrix](posix-status.md#oss-playback-compatibility).
 Every `open()` is its own stream, as with FreeBSD's virtual channels: other
 programs may play at the same time, and each stream keeps its own format,
-buffer, delay, volume (`SNDCTL_DSP_SETPLAYVOL`) and drain. The kernel mixes
-them. Up to 16 streams may be open at once; past that `open()` fails with
+buffer, delay and drain. The kernel mixes them at full scale; there is no
+per-stream volume ioctl yet. Up to 16 streams may be open at once; past that `open()` fails with
 `EBUSY`, which SDL's enumeration treats as a busy device.
 Writes are a continuous byte stream, so an application may split a PCM frame
 across calls. `SNDCTL_DSP_SYNC` and final close pad a terminal partial frame
