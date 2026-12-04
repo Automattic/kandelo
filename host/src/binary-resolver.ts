@@ -211,7 +211,7 @@ function requirePortableResolverPath(relPath: string): string {
  *   `programs/vim.zip`               (implicit wasm32 — see below)
  *   `programs/git/git.wasm`          (implicit wasm32)
  *   `programs/php/icu.dat`           (implicit wasm32 runtime file)
- *   `programs/wasm64/mariadb-vfs.vfs.zst` (explicit arch)
+ *   `programs/wasm64/mariadb-vfs.kandelo-disk` (explicit arch)
  *
  * Per-arch layout: `binaries/programs/` and `local-binaries/programs/`
  * are split into `wasm32/` and `wasm64/` subtrees so multi-arch
@@ -239,8 +239,8 @@ function packagedBinaryCandidates(
 ): string[] {
   const adjusted = applyDefaultArch(relPath);
   const candidates = [join(root, adjusted)];
-  if (relPath === "rootfs.vfs.zst") {
-    candidates.push(join(root, "rootfs.vfs.zst"));
+  if (relPath === "rootfs.kandelo-disk") {
+    candidates.push(join(root, "rootfs.kandelo-disk"));
   }
   return candidates;
 }
@@ -2040,7 +2040,8 @@ function validateSourceOnlyMember(
     const inspectArtifactBytes = !member.associatedOriginal && (
       member.mirrorPath.endsWith(".wasm")
       || member.mirrorPath.endsWith(".vfs")
-      || member.mirrorPath.endsWith(".vfs.zst"));
+      || member.mirrorPath.endsWith(".vfs.zst")
+      || member.mirrorPath.endsWith(".kandelo-disk"));
     const retainedBytes = captureBytes || inspectArtifactBytes
       ? Buffer.alloc(member.size)
       : null;

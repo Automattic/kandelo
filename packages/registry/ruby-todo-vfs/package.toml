@@ -27,6 +27,6 @@ script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 # This output is a prebuilt VFS image, not a Wasm executable.
 fork_instrumentation = "disabled"

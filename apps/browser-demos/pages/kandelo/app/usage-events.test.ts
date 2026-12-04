@@ -88,6 +88,7 @@ test("templates and custom image locations never carry an address", () => {
   assert.equal(templateValue("Not An ID"), "custom");
   const origin = "https://kandelo.example";
   assert.equal(customImageLocation("/images/mine.vfs.zst", origin), "same_origin");
+  assert.equal(customImageLocation("kandelo:local-vfs", origin), "local_file");
   assert.equal(customImageLocation("https://raw.githubusercontent.com/me/repo/main/a.vfs", origin), "github");
   assert.equal(customImageLocation("https://me.github.io/a.vfs", origin), "github");
   assert.equal(customImageLocation("https://gist.github.com/me/0123abcd/raw/a.vfs", origin), "github");

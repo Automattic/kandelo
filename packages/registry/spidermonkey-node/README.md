@@ -79,10 +79,12 @@ preserved locally. The older frontend is absent from the port.
 All 19 core families remain required and unfinished. The B6 complete catalog and
 roadmap review still gates later activation. `process.memoryUsage.rss()` and
 `process.memoryUsage().rss` both call `uv_resident_set_memory`. That reads the
-calling process's `VmRSS` line. Ordinary Wasm still returns `UV_ENOSYS` because
-the line is the literal `unavailable`. A grouped launch can return the
-page-table measurement in bytes. Peak RSS stays on `uv_getrusage` and is not
-this value. On partial shell image
+calling process's `VmRSS` line. A live ordinary process reports `VmRSS: 0 kB`,
+so both return 0. That zero is no resident guest frames, not the linear
+reservation. A grouped launch can return the page-table measurement in bytes.
+The literal `unavailable` still makes `uv_resident_set_memory` return
+`UV_ENOSYS`. Peak RSS stays on `uv_getrusage` and is not this value. On the
+previous kernel, partial shell image
 `a980339211bb40375fc5d7e8cd52da7e77dc917e0e4ec60b3dc5fa8623b15027`
 (733128 bytes) and kernel
 `e34e630ecb28f7fff27f4c411c9852ef1e51ae3046c4ef8bc03d3e3afee1fe80`

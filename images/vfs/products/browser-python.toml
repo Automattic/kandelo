@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-python"
 architecture = "wasm32"
-output = "python.vfs.zst"
+output = "python.kandelo-disk"
 builder = "images/vfs/scripts/build-python-vfs-image.sh"
 
 [[software.package]]

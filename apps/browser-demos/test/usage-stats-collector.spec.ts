@@ -11,7 +11,7 @@ import { expect, test } from "../playwright-test";
 const partial = resolve(import.meta.dirname, "../../../local-binaries/partial/partial.json");
 test.skip(!existsSync(partial), "no partial image is built in this worktree (./run.sh partial shell)");
 
-const IMAGE = "/@kandelo-partial/image.vfs.zst";
+const IMAGE = "/@kandelo-partial/image.kandelo-disk";
 const COLLECTOR = `http://127.0.0.1:${process.env.KANDELO_USAGE_STATS_COLLECTOR_PORT}`;
 type Row = { name: string; value: string; count: number };
 

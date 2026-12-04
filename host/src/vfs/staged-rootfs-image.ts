@@ -70,6 +70,15 @@ export function writeAndVerifyRootfsImage(
   storage: StagedRootfsImageStorage,
   onProgress?: (progress: StagedRootfsImageProgress) => void,
 ): OpfsImageIntegrity {
+  const { length, imageSha256 } = stageRootfsImage(stream, storage, onProgress);
+  return hashStagedRootfsImage(storage, length, onProgress, imageSha256);
+}
+
+export function stageRootfsImage(
+  stream: (visit: (offset: number, bytes: Uint8Array) => void) => number,
+  storage: StagedRootfsImageStorage,
+  onProgress?: (progress: StagedRootfsImageProgress) => void,
+): { length: number; imageSha256: string } {
   if (storage.getSize() !== 0) {
     throw new Error("rootfs export requires an empty staging file");
   }
@@ -101,7 +110,7 @@ export function writeAndVerifyRootfsImage(
   onProgress?.({ phase: "flushing", completed: 0 });
   storage.setSize(length);
   storage.flush();
-  return hashStagedRootfsImage(storage, length, onProgress, imageSha256);
+  return { length, imageSha256 };
 }
 
 /** Compute the transport identity of a flushed, exclusively held candidate. */
@@ -111,6 +120,32 @@ export function hashStagedRootfsImage(
   onProgress?: (progress: StagedRootfsImageProgress) => void,
   expectedDigest?: string,
 ): OpfsImageIntegrity {
+  const chunks = verifyStagedRootfsImage(storage, length, onProgress, expectedDigest);
+  let step = chunks.next();
+  while (!step.done) step = chunks.next();
+  return step.value;
+}
+
+export async function verifyStagedRootfsImageAsync(
+  storage: StagedRootfsImageStorage,
+  staged: { length: number; imageSha256: string },
+  onProgress?: (progress: StagedRootfsImageProgress) => void,
+): Promise<OpfsImageIntegrity> {
+  const chunks = verifyStagedRootfsImage(storage, staged.length, onProgress, staged.imageSha256);
+  let step = chunks.next();
+  while (!step.done) {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    step = chunks.next();
+  }
+  return step.value;
+}
+
+function* verifyStagedRootfsImage(
+  storage: StagedRootfsImageStorage,
+  length: number,
+  onProgress?: (progress: StagedRootfsImageProgress) => void,
+  expectedDigest?: string,
+): Generator<void, OpfsImageIntegrity> {
   if (!Number.isSafeInteger(length) || length <= 0) throw new Error("invalid staged rootfs length");
   if (storage.getSize() !== length) {
     throw new Error("rootfs export staging file has an invalid length");
@@ -120,6 +155,7 @@ export function hashStagedRootfsImage(
   const verificationReportStep = Math.max(CHUNK_BYTES, Math.ceil(length / 100));
   let verifiedReported = 0;
   onProgress?.({ phase: "verifying", completed: 0, total: length });
+  yield;
   for (let offset = 0; offset < length; offset += CHUNK_BYTES) {
     const count = Math.min(CHUNK_BYTES, length - offset);
     const chunk = buffer.subarray(0, count);
@@ -130,6 +166,7 @@ export function hashStagedRootfsImage(
       onProgress?.({ phase: "verifying", completed: verified, total: length });
       verifiedReported = verified;
     }
+    if (verified < length && verified % (8 * CHUNK_BYTES) === 0) yield;
   }
   const imageSha256 = bytesToHex(readbackHash.digest());
   if (expectedDigest !== undefined && imageSha256 !== expectedDigest) {

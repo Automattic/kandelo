@@ -211,6 +211,7 @@
         "source": [
           "page_load",
           "library",
+          "import",
           "webmcp"
         ],
         "template": "pattern:id",
@@ -257,6 +258,7 @@
           "github",
           "spacefast",
           "other_https",
+          "local_file",
           "other"
         ]
       }
@@ -645,6 +647,7 @@
           "navigate_preview",
           "read_logs",
           "create_launch_link",
+          "export_disk_image",
           "image_tool"
         ],
         "outcome": "pattern:outcome"

@@ -32,10 +32,10 @@ fi
 
 LAMP_VFS_TSX_TMP="$(mktemp -d /tmp/kandelo-lamp-vfs.XXXXXX)"
 trap 'rm -rf -- "$LAMP_VFS_TSX_TMP"' EXIT
-VFS="$REPO_ROOT/apps/browser-demos/public/lamp.vfs.zst"
+VFS="$REPO_ROOT/apps/browser-demos/public/lamp.kandelo-disk"
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
-    VFS="$WASM_POSIX_DEP_WORK_DIR/lamp.vfs.zst"
+    VFS="$WASM_POSIX_DEP_WORK_DIR/lamp.kandelo-disk"
 fi
 TMPDIR="$LAMP_VFS_TSX_TMP" \
     bash "$REPO_ROOT/images/vfs/scripts/build-lamp-vfs-image.sh" "$VFS"

@@ -16302,7 +16302,7 @@ refresh, freshness and complete identity. The inventory has93 owners and
 245 members. Actual root/gallery HTTP200 and COOP/COEP are verified for
 http://127.0.0.1:5667/pages/kandelo/. Program56/host3/GL17/fork21 and
 kernel f65de9 are unchanged. Compared with the preceding5666 inventory,
-only Nethack Wasm, its browser bundle and shell.vfs.zst differ; kernel,
+only Nethack Wasm, its browser bundle and shell.kandelo-disk differ; kernel,
 Sway, Foot, SFWBar and Labwc are byte-identical. Private producer and HTTP
 receipts stay with `.context/bo-publication-preview`; package differences
 are in `.context/bo-publication-package-comparison.json`.
@@ -16461,7 +16461,7 @@ announced immediately, before browser acceptance. The earlier5667
 preview is preserved.
 
 Compared with5667, all245 members remain present. Only the kernel,
-Nethack Wasm/browser bundle and shell.vfs.zst bytes differ; Sway, Foot,
+Nethack Wasm/browser bundle and shell.kandelo-disk bytes differ; Sway, Foot,
 SFWBar, Cage and Labwc are unchanged. Private comparison is
 `.context/process-snapshot-compare-package-comparison.json`. The normal
 receipt SHA256 is `cbfcaff9de1e4366c1a5d17daf8b0737c33b8d216cace90a7c5dc39b8ad3164b`;
@@ -16711,7 +16711,7 @@ performance acceptance. Earlier previews remain intact.
 | Actual HTTP proof | `b2a49996ea65309e5aef21e94b0e5a18b3c534ee70e08c2c86c96b771605dd8e` |
 
 All245 payloads remain present relative to5668. Only kernel, Nethack Wasm,
-Nethack browser bundle and shell.vfs.zst differ. Cage, Sway, Labwc, Foot
+Nethack browser bundle and shell.kandelo-disk differ. Cage, Sway, Labwc, Foot
 and SFWBar payloads are unchanged. Read-only comparison is
 `.context/native-snapshot-package-comparison.json`. Private preparation
 for the matching headless workload preserves the same classifier, input,
@@ -27882,7 +27882,7 @@ The normal R914 graphical build succeeds on pushed source `19c24cebcd13`,
 including main `5f484a853e`. Its twelve selected graphical package roots
 reuse verified normal cache entries, and the canonical host build produces
 fresh compiled workers. The runnable Sway checkpoint remains
-`http://localhost:59237/?vfs=%2F%40kandelo-partial%2Fimage.vfs.zst&profile=sway`.
+`http://localhost:59237/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=sway`.
 Availability is separate from complete B1 readiness.
 
 R916 executes the complete current consumer and ownership inventories on

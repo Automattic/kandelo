@@ -29,8 +29,8 @@ async function main() {
   console.log("Booting nginx + Python Notes API VFS with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/nginx-python-vfs.vfs.zst",
-      publicFile: "nginx-python-vfs.vfs.zst",
+      relPath: "programs/nginx-python-vfs.kandelo-disk",
+      publicFile: "nginx-python-vfs.kandelo-disk",
       buildHint: "./run.sh build nginx-python-vfs",
     },
     target: "nginx",

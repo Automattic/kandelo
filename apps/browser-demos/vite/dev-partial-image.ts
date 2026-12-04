@@ -20,13 +20,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
+import { KANDELO_DISK_EXTENSION } from "../../../web-libs/kandelo-session/src/disk-image-name";
 import { browserPartialImageModuleSpecifier } from "../browser-module-contract.mjs";
 
 export const PARTIAL_IMAGE_VIRTUAL_MODULE = browserPartialImageModuleSpecifier;
 const RESOLVED_VIRTUAL_MODULE = `\0${PARTIAL_IMAGE_VIRTUAL_MODULE}`;
 /** The dev-server route, relative to the deployment base. */
 export const PARTIAL_IMAGE_ROUTE = "@kandelo-partial/";
-const IMAGE_NAME = "image.vfs.zst";
+const IMAGE_NAME = `image${KANDELO_DISK_EXTENSION}`;
+const LEGACY_IMAGE_NAME = "image.vfs.zst";
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_DEMO_CONFIG_BYTES = 256 * 1024;
 
@@ -47,12 +49,13 @@ export interface PartialImageManifest {
 /** What the page imports: the image's URL, manifest and demo config. */
 export interface PartialImageModule {
   imageUrl: string;
+  legacyImageUrl: string;
   manifest: PartialImageManifest;
   demoConfig: unknown;
 }
 
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9._-]*$/;
-const FILE_NAME = /^[a-z0-9][a-z0-9-]*-partial\.vfs\.zst$/;
+const IMAGE_ID = /^[a-z0-9][a-z0-9-]*$/;
 
 function stringList(value: unknown, field: string): string[] {
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !PACKAGE_NAME.test(entry))) {
@@ -67,8 +70,12 @@ export function parsePartialImageManifest(text: string): PartialImageManifest {
   if (value === null || typeof value !== "object" || value.schema !== 1) {
     throw new Error("partial.json must be schema 1");
   }
-  if (typeof value.file !== "string" || !FILE_NAME.test(value.file)) {
-    throw new Error("partial.json file must name a <image>-partial.vfs.zst");
+  if (typeof value.image !== "string" || !IMAGE_ID.test(value.image)) {
+    throw new Error("partial.json image must be a valid image name");
+  }
+  const stem = `${value.image}-partial`;
+  if (value.file !== `${stem}${KANDELO_DISK_EXTENSION}` && value.file !== `${stem}.vfs.zst`) {
+    throw new Error("partial.json file must name the partial image");
   }
   if (typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.sha256)) {
     throw new Error("partial.json sha256 must be a lowercase hex SHA-256");
@@ -76,14 +83,14 @@ export function parsePartialImageManifest(text: string): PartialImageManifest {
   if (!Number.isSafeInteger(value.bytes) || (value.bytes as number) <= 0) {
     throw new Error("partial.json bytes must be the image size");
   }
-  for (const field of ["image", "productId", "builtAt"] as const) {
+  for (const field of ["productId", "builtAt"] as const) {
     if (typeof value[field] !== "string") throw new Error(`partial.json ${field} must be a string`);
   }
   const excluded = value.excludedActivities;
   if (!Array.isArray(excluded)) throw new Error("partial.json excludedActivities must be a list");
   return {
     schema: 1,
-    image: value.image as string,
+    image: value.image,
     productId: value.productId as string,
     file: value.file,
     sha256: value.sha256,
@@ -125,6 +132,7 @@ export function loadPartialImageModule(
   }
   return {
     imageUrl: `${base}${PARTIAL_IMAGE_ROUTE}${IMAGE_NAME}`,
+    legacyImageUrl: `${base}${PARTIAL_IMAGE_ROUTE}${LEGACY_IMAGE_NAME}`,
     manifest,
     demoConfig: JSON.parse(demoText),
   };
@@ -132,7 +140,8 @@ export function loadPartialImageModule(
 
 /** Whether `pathname` (already stripped of the query) is this route's image. */
 export function isPartialImageRequest(pathname: string, base: string): boolean {
-  return pathname === `${base}${PARTIAL_IMAGE_ROUTE}${IMAGE_NAME}`;
+  const route = `${base}${PARTIAL_IMAGE_ROUTE}`;
+  return pathname === route + IMAGE_NAME || pathname === route + LEGACY_IMAGE_NAME;
 }
 
 export function devPartialImage(options: { partialDir: string }): Plugin {
@@ -189,7 +198,7 @@ export function devPartialImage(options: { partialDir: string }): Plugin {
           return;
         }
         res.statusCode = 200;
-        res.setHeader("Content-Type", "application/zstd");
+        res.setHeader("Content-Type", "application/octet-stream");
         res.setHeader("Content-Length", String(stat.size));
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Kandelo-Partial-Image-Sha256", manifest.sha256);

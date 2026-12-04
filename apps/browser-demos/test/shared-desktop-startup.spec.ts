@@ -15,7 +15,7 @@ test('shared-desktop-browser-startup: the normal gallery runs a shared desktop f
   page.on('pageerror', error => errors.push(error.message));
   page.on('requestfinished', request => {
     const path = new URL(request.url()).pathname;
-    if (/\.vfs(?:\.zst)?$/.test(path)) images.push(request.url());
+    if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(path)) images.push(request.url());
   });
   await gotoMachine(page, 'sway');
   await waitForMachineBootInput(page);

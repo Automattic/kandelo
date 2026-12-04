@@ -78,6 +78,7 @@ use std::rc::Rc;
 mod vfs_image_describe;
 mod vfs_products;
 mod archive_extract_member;
+mod autoconf_probes;
 mod audit_fork_optimization;
 mod build_deps;
 mod build_stamp;
@@ -122,7 +123,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, runtime-workarounds check|list|run"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -179,6 +180,7 @@ fn main() -> ExitCode {
         "runtime-workarounds" => runtime_workarounds::run(rest),
         "verify-fresh" => local_build::run_verify_fresh(rest),
         "test-failures" => test_failures::run(rest),
+        "autoconf-probes" => autoconf_probes::run(rest),
         other => {
             eprintln!("xtask: unknown subcommand {other:?}");
             return ExitCode::from(2);

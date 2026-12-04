@@ -44,12 +44,15 @@ const loadApp = async (page: Page, path = "/") => {
 /**
  * Open Help from the dock's More menu, or from the setup-error page, which
  * shows Help directly. Counting does not depend on the computer starting.
+ * The "Preparing this computer…" page also has Help, but the app replaces
+ * that page and its dialog when preparation ends, so wait until it has.
  */
 async function openHelp(page: Page) {
   const help = page.getByRole("button", { name: "Help", exact: true });
   const more = page.getByRole("button", { name: "More", exact: true });
-  await expect(help.or(more).first()).toBeVisible({ timeout: 60_000 });
-  if (!await help.isVisible()) await more.click();
+  const setupFailed = page.getByText("LiveKernelHost setup failed");
+  await expect(more.or(setupFailed).first()).toBeVisible({ timeout: 60_000 });
+  if (await more.isVisible()) await more.click();
   await help.click();
 }
 

@@ -914,16 +914,56 @@ remains authoritative.
 The tuple is not the operating system's name. gnulib's host-os module would
 derive "GNU/Linux" from it and bake that into programs at configure time, so
 `sdk/config.site` (below) sets `gl_cv_host_operating_system` to `Kandelo`;
-GNU coreutils prints that value for `uname -o`. The kernel's own name,
-`wasm-posix`, comes from `uname(2)` at run time.
+GNU coreutils prints that value for `uname -o`. The kernel reports the same
+name, `Kandelo`, as the `uname(2)` sysname at run time.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
 functions present in the Kandelo musl sysroot and extension functions that are
-absent from it. Keep package-specific runtime or semantic probe results in the
-package recipe, but add reusable sysroot availability facts to `config.site`
+absent from it. Add reusable sysroot availability facts to `config.site`
 instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
+
+Run-test answers are measured, not written by hand. A run-test compiles a
+small program and runs it to learn how the target behaves, which a cross build
+cannot do, so Autoconf and gnulib fall back to guesses tuned for Linux and
+glibc. A wrong guess either hides a Kandelo bug (gnulib trusts a broken
+function) or swaps in a replacement built on Linux-only behavior. GNU
+`chmod -R` failed on every file and symlink for that reason: gnulib guessed
+that `fchmodat` was broken and used an emulation that needs Linux `O_PATH`
+symlink descriptors. `xtask autoconf-probes update` runs the configure
+scripts of the packages in `sdk/autoconf-probes.toml` with every test program
+executed on Kandelo itself (a booted kernel, the canonical rootfs, an
+unprivileged user, a fresh directory in tmpfs), and writes the answers into the
+generated block of `config.site`. A measured variable may appear only in that
+block, and package recipes must not export their own value for it.
+
+Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or
+SDK. It measures again (both targets, about two hours, so run it under
+`scripts/agent-job`) and fails when the block no longer matches: either a
+regression, or a fix whose new answer should be reviewed and committed with
+`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh measure
+PACKAGE` compares one package's answers with `config.site`. Add a package to
+the manifest when its configure script has run-tests the others lack. A
+manifest entry's `env` is configure's environment as the build script sets
+it; a value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the
+package's `depends_on`, which the tool resolves per target as a build does.
+A package is measured only on targets every such library lists in its
+`arches` (nano needs ncurses, built for wasm32 only), and its answers apply
+only there. A
+measured "no" is still the truth: gnulib then uses its replacement, and the
+underlying gap belongs in [POSIX status](posix-status.md) or a fix.
+
+Two kinds of variable stay out of the block. One measured only on some targets
+(gnulib skips the `calloc (0, n)` test on wasm32 because it replaces `calloc`
+there anyway) keeps a hand-written fallback below the block. One whose test
+changed between gnulib versions, so packages disagree on the same Kandelo, is
+listed under `version_dependent` in the manifest with the reason. A third kind
+is never recorded at all: a test that passes or fails on timing (gnulib's
+`pthread_sigmask` unblock test races a background `sleep 1; kill` against
+its own `sleep 2`), listed under `timing_dependent`. A recipe
+that writes its own site file and sets `CONFIG_SITE` (Ruby, Erlang) bypasses
+`config.site` entirely and is not covered.
 
 An availability answer must agree with the kernel as well as the sysroot. For
 example, `config.site` reports `mremap` and `madvise` present because they link
@@ -1228,7 +1268,7 @@ See the [Porting Guide](porting-guide.md) for preparing browser-facing package i
 ## Compile inside the base shell
 
 The `browser-main-shell` product registers the compiler tools as lazy
-references in `shell.vfs.zst`. Opening a compiler or SDK file fetches
+references in `shell.kandelo-disk`. Opening a compiler or SDK file fetches
 `kandelo-sdk.zip` once and materializes the complete toolchain under
 `/usr`. Shell startup does not fetch the ZIP. Its compressed byte count
 and SHA-256 are recorded in the shell image and verified on download.
@@ -1414,8 +1454,9 @@ Autoconf Archive installs macros, not commands, and has none.
 `/usr/bin/gettext.sh` is a function library, not a command, so it has no
 page either (`packages/registry/gettext/README.md`).
 
-**Build identity.** Inside Kandelo, `uname` reports `wasm32`,
-`wasm-posix` and `kandelo`, which upstream `config.guess` does not know.
+**Build identity.** Inside Kandelo, `uname` reports the machine `wasm32`
+(or `wasm64`) and the system `Kandelo`, which upstream `config.guess` does
+not know.
 The `config.guess` that Automake and Libtool install, and `autoreconf -fi`
 copies into a project, is patched to answer `wasm32-unknown-linux-musl`:
 the identity the SDK's `configure` wrapper already gives GNU build systems
@@ -1432,11 +1473,10 @@ run `autoreconf -fi`, or pass `--build=wasm32-unknown-linux-musl`.
 package is in `/usr/lib/meson`, outside Python's own tree, and
 `/usr/bin/meson` runs it with `/usr/bin/python3`.
 It describes the machine as `uname` does: `host_machine.system()` is
-`wasm-posix` and `cpu_family()` is `wasm32`, with no native file; this
+`kandelo` and `cpu_family()` is `wasm32`, with no native file; this
 differs from the SDK's cross files, which say `linux` for cross builds.
-Meson would name executables `<name>.js` on a system whose name starts
-with `wasm`, an Emscripten convention, so a package patch keeps Kandelo's
-unsuffixed. As with Libtool, build static libraries: `library()` defaults
+Executables are unsuffixed: Meson's `.js` convention for Emscripten
+applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
 to shared, and a Kandelo program cannot be linked against a shared
 library, so use `static_library()` or `-Ddefault_library=static`. Meson
 refuses an executable's `link_with` of a shared library with a message
@@ -1516,9 +1556,9 @@ tools; `/usr/share/cmake-4.5` (Modules, Templates and the Help files that
 manual pages, `cmake(1)`, `ctest(1)`, `cpack(1)` and the `cmake-*(7)`
 references, are `cmake-docs`.
 
-**System name.** Kandelo's `uname` reports sysname `wasm-posix`; CMake
-names the machine `Kandelo` (`CMAKE_SYSTEM_NAME` and
-`CMAKE_HOST_SYSTEM_NAME`), the name cross builds with
+**System name.** Kandelo's `uname` reports sysname `Kandelo`, which CMake
+takes as `CMAKE_SYSTEM_NAME` and `CMAKE_HOST_SYSTEM_NAME`: the name cross
+builds with
 `sdk/cmake/kandelo-toolchain.cmake` already use, and
 `CMAKE_SYSTEM_PROCESSOR` is `wasm32`. The build is native
 (`CMAKE_CROSSCOMPILING` is false), so `try_run()` and

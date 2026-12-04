@@ -2,7 +2,7 @@ import type { MachineProgress } from "../../../../../web-libs/kandelo-session/sr
 
 export function isMachineProgressBlocking(progress: MachineProgress | null): boolean {
   if (progress === null) return false;
-  return !(progress.phase === "image" && progress.operation === "download"
+  return !(progress.phase === "image" && (progress.operation === "download" || progress.operation === "import")
     && progress.status === "complete"
     && (progress.decompression === undefined || progress.decompression.status === "complete"));
 }
@@ -31,6 +31,8 @@ export function formatMachineProgress(
     ? `Unloading ${progress.label}`
     : progress.operation === "download"
     ? `Downloading ${progress.label}`
+    : progress.operation === "import"
+    ? `Importing ${progress.label}`
     : progress.operation === "mount"
     ? `Opening ${progress.label} from OPFS`
     : `Loading ${progress.label}`;

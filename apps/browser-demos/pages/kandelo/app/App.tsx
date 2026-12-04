@@ -16,11 +16,13 @@ import { MachineProgressOverlay } from "../panes/MachineProgressOverlay";
 import { descriptorFromGalleryItem } from "../gallery-descriptor";
 import { ComputerLibraryView, useComputerLibrary } from "../views/ComputerLibrary";
 import type { ComputerRetention } from "../../../../../web-libs/kandelo-session/src/computer-library";
-import { DEFAULT_COMPUTER_RETENTION } from "../../../../../web-libs/kandelo-session/src/computer-library";
+import { DEFAULT_COMPUTER_RETENTION, isLocalVfsImage } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { OpenWebsiteDialog } from "./OpenWebsiteDialog";
 import type { WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
 import { HelpDialog } from "./HelpDialog";
 import { ExportFilesDialog } from "./ExportFilesDialog";
+import { BootableImageExportDialog, useBootableImageExport } from "./BootableImageExport";
+import { VfsImageImportDialog } from "./VfsImageImportDialog";
 import { CreditsDialog } from "./CreditsDialog";
 import { PersistenceWarningDialog } from "./PersistenceReleaseWarning";
 import { isMachineProgressBlocking } from "../panes/machine-progress-format";
@@ -124,6 +126,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const [shareOpen, setShareOpen] = React.useState(false);
   const [helpOpen, setHelpOpen] = React.useState(false);
   const [exportFilesOpen, setExportFilesOpen] = React.useState(false);
+  const [imageImportOpen, setImageImportOpen] = React.useState(false);
+  const imageExport = useBootableImageExport(host);
   const [openWebsite, setOpenWebsite] = React.useState(false);
   const [websiteTarget, setWebsiteTarget] = React.useState<WebPreviewTarget | undefined>();
   const changeWebTarget = React.useCallback((target?: WebPreviewTarget) => {
@@ -518,6 +522,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       markNextCreationSource("webmcp");
       return launchGalleryItem(item);
     },
+    exportBootableImage: imageExport.start,
     navigatePreview: (path) => {
       if (!webMcpPreview.current) return false;
       webMcpPreview.current.navigate(path);
@@ -612,6 +617,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
               onLaunchItem={onLaunchGalleryItem}
               onBrowseAll={() => setDockPane("gallery")}
               onApplyDescriptor={applyDescriptor}
+              onImportImage={host.computers ? () => setImageImportOpen(true) : undefined}
             />
           ) : (
             <MachineView
@@ -650,7 +656,14 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
             >
               {(dockPane === "gallery" || dockPane === "library") && <>
                 {computerError && <p className="kcomputer-error" role="alert">{computerError}</p>}
-                <ComputerLibraryView library={host.computers} running={surface.status === "running"} onOpened={closeDockPane} onCreate={launchGalleryItem} initialScreen={dockPane === "gallery" ? "templates" : "computers"} />
+                <ComputerLibraryView
+                  library={host.computers}
+                  running={surface.status === "running"}
+                  onOpened={closeDockPane}
+                  onCreate={launchGalleryItem}
+                  onImportImage={host.computers ? () => setImageImportOpen(true) : undefined}
+                  initialScreen={dockPane === "gallery" ? "templates" : "computers"}
+                />
               </>}
               {dockPane === "activities" && <ActivitiesPanel session={networkSession} activity={packageSessions} running={surface.status === "running"} onStarted={closeDockPane}
                 onShare={(selection, imageId) => { setNetworkInitialActivity({ activity: selection, imageId }); networkSession.setOpen(true); }} />}
@@ -691,7 +704,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
           internalsAvailable={!isEmpty && surface.canUseInternals}
           internalsOpen={!isEmpty && surface.canUseInternals && internalsOpen}
           themeOpen={themeOpen}
-          shareAvailable={!isEmpty}
+          shareAvailable={!isEmpty && !isLocalVfsImage(desc)}
           status={surface.status}
           machineTitle={library.current === null ? desc.title : `${library.current.title} · ${library.current.retention === "saved" ? "Saved on this device" : "Temporary"}`}
           temporary={library.current?.retention === "temporary"}
@@ -710,6 +723,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
           onOpenShare={() => setShareOpen(true)}
           onOpenHelp={() => setHelpOpen(true)}
           onExportFiles={() => setExportFilesOpen(true)}
+          onExportImage={() => void imageExport.start().catch(() => {})}
           servicesAvailable={services.entries.length > 0 || services.starting || services.error !== null}
           onOpenServices={() => setServicesOpen(true)}
           onOpenCredits={() => setCreditsOpen(true)}
@@ -726,6 +740,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       {openWebsite && <OpenWebsiteDialog session={networkSession.state.snapshot} initialTarget={websiteTarget} onClose={() => setOpenWebsite(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
       {exportFilesOpen && <ExportFilesDialog onClose={() => setExportFilesOpen(false)} />}
+      {imageImportOpen && host.computers && <VfsImageImportDialog importImage={host.computers.importImage} onClose={() => setImageImportOpen(false)} />}
+      {imageExport.open && <BootableImageExportDialog image={imageExport} />}
       {creditsOpen && <CreditsDialog onClose={() => setCreditsOpen(false)} />}
       {servicesOpen && <ServicesPanel controls={services} onClose={() => setServicesOpen(false)} onStarted={service => {
         const preview = host.getWebPreview();

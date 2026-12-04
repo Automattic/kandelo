@@ -1,6 +1,6 @@
-export const SHELL_VFS_IMAGE_PATH_PATTERN_SOURCE = String.raw`(?:^|/)shell\.vfs(?:-[A-Za-z0-9_-]+)?\.zst$`;
+export const SHELL_VFS_IMAGE_PATH_PATTERN_SOURCE = String.raw`(?:^|/)shell(?:(?:-[A-Za-z0-9_-]{8})?\.kandelo-disk|\.vfs(?:-[A-Za-z0-9_-]+)?\.zst)$`;
 
-const VFS_IMAGE_PATH_PATTERN_SOURCE = String.raw`(?:^|/)[^/]+\.vfs(?:-[A-Za-z0-9_-]+)?(?:\.zst)?$`;
+const VFS_IMAGE_PATH_PATTERN_SOURCE = String.raw`(?:^|/)[^/]+(?:\.kandelo-disk|\.vfs(?:-[A-Za-z0-9_-]+)?(?:\.zst)?)$`;
 
 const shellVfsImagePathPattern = new RegExp(
   SHELL_VFS_IMAGE_PATH_PATTERN_SOURCE,
@@ -29,7 +29,5 @@ export function isVfsImageUrl(url: string): boolean {
  */
 export function isShellVfsImageUrl(url: string): boolean {
   const pathname = pathnameFromUrl(url);
-  // WHY: Vite inserts its content hash between `.vfs` and `.zst`; matching
-  // only the source filename silently skips the exact bytes served in CI.
   return pathname !== undefined && shellVfsImagePathPattern.test(pathname);
 }

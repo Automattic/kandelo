@@ -286,6 +286,7 @@ struct Inode {
     map_pins: u32,
     /// Bumped by every content mutation (see [`content_generation`]).
     content_gen: u64,
+    exec_content_id: Option<core::num::NonZeroU64>,
     /// Extended attributes, by full name (`user.mime_type`). Only the
     /// exchange mount stores any; which names a caller may read or change is
     /// the exchange layer's decision, not this store's.
@@ -325,6 +326,7 @@ impl Inode {
             open_count: 0,
             map_pins: 0,
             content_gen: 0,
+            exec_content_id: None,
             xattrs: BTreeMap::new(),
             frozen: false,
             st_dev,
@@ -342,6 +344,7 @@ impl Inode {
     /// content mutation: write, truncate), and advance the content generation.
     fn touch_modified(&mut self) {
         self.content_gen = self.content_gen.wrapping_add(1);
+        self.exec_content_id = None;
         let (sec, nsec) = now();
         self.mtime_sec = sec;
         self.mtime_nsec = nsec;
@@ -601,6 +604,8 @@ impl TmpfsState {
     /// Every intermediate component must be an existing directory.
     fn walk(&self, mut cur: u32, components: &[&[u8]]) -> Result<u32, Errno> {
         for comp in components {
+            #[cfg(test)]
+            WALK_LOOKUPS.with(|count| count.set(count.get() + 1));
             let inode = self.get(cur).ok_or(Errno::ENOENT)?;
             match &inode.kind {
                 InodeKind::Dir(entries) => {
@@ -633,6 +638,13 @@ impl TmpfsState {
         };
         Ok((parent, Some(last), target))
     }
+}
+
+// Directory lookups this thread's tmpfs walks made: tests use it to check
+// that a path walk costs O(depth), not O(depth^2).
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static WALK_LOOKUPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 struct TmpfsGlobal {
@@ -819,6 +831,34 @@ fn dir_handle_to_iter(handle: i64) -> Result<u32, Errno> {
 
 fn iter_to_dir_handle(idx: u32) -> i64 {
     -(TMPFS_DIR_HANDLE_BASE + idx as i64)
+}
+
+/// Where a path walk stands in tmpfs: the directory it reached. Valid only
+/// for the path walk that produced it, which holds the kernel lock
+/// throughout, so no rename or removal can intervene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TmpfsCursor {
+    mount: usize,
+    ino: u32,
+}
+
+/// lstat a canonical tmpfs path, and return where the walk stands. When
+/// `parent` is the cursor for the path's parent in the same mount, this is
+/// one directory lookup instead of a walk from the mount root.
+pub fn lstat_from(path: &[u8], parent: Option<TmpfsCursor>) -> Result<(WasmStat, TmpfsCursor), Errno> {
+    let (mount_idx, rel) = match_mount(path).ok_or(Errno::ENOENT)?;
+    let name = rel.rsplit(|&b| b == b'/').next().filter(|name| !name.is_empty());
+    TMPFS.with(|state| {
+        let idx = match (parent, name) {
+            (Some(parent), Some(name)) if parent.mount == mount_idx => state.walk(parent.ino, &[name])?,
+            _ => {
+                let root = state.mount_root(mount_idx);
+                state.walk(root, &split_components(rel))?
+            }
+        };
+        let stat = state.get(idx).ok_or(Errno::ENOENT)?.stat();
+        Ok((stat, TmpfsCursor { mount: mount_idx, ino: idx }))
+    })
 }
 
 /// lstat a canonical tmpfs path. The final component is not followed (the
@@ -1562,6 +1602,20 @@ pub fn unpin_mapping(handle: i64) -> bool {
 pub fn content_generation(handle: i64) -> Result<u64, Errno> {
     let idx = file_handle_to_inode(handle)?;
     TMPFS.with(|state| Ok(state.get(idx).ok_or(Errno::EBADF)?.content_gen))
+}
+
+pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
+    let index = file_handle_to_inode(handle).ok()?;
+    TMPFS.with(|state| {
+        let inode = state.get_mut(index)?;
+        if !matches!(inode.kind, InodeKind::Regular(_)) || inode.group_storage.is_some() {
+            return None;
+        }
+        if inode.exec_content_id.is_none() {
+            inode.exec_content_id = crate::exec_target::allocate_exec_content_id();
+        }
+        inode.exec_content_id
+    })
 }
 
 /// Whether a tmpfs handle still names a live backing (trust-boundary check).

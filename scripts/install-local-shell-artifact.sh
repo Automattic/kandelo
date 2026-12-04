@@ -7,7 +7,7 @@ cd "$REPO_ROOT"
 source_image="${1:-}"
 install_session="${2:-}"
 if [ -z "$source_image" ] || [ -z "$install_session" ] || [ "$#" -ne 2 ]; then
-    echo "usage: $0 <shell.vfs.zst> <install-session>" >&2
+    echo "usage: $0 <shell.kandelo-disk> <install-session>" >&2
     exit 2
 fi
 if [ ! -f "$source_image" ] || [ -L "$source_image" ]; then
@@ -19,7 +19,7 @@ if ! [[ "$install_session" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     exit 2
 fi
 
-resolved="$(bash scripts/resolve-binary.sh programs/shell.vfs.zst 2>/dev/null || true)"
+resolved="$(bash scripts/resolve-binary.sh programs/shell.kandelo-disk 2>/dev/null || true)"
 if [ -n "$resolved" ] && [ -f "$resolved" ] && cmp -s "$source_image" "$resolved"; then
     echo "install-local-shell-artifact: exact shell bytes are already selected"
     exit 0
@@ -42,9 +42,9 @@ WASM_POSIX_LOCAL_INSTALL_SESSION="$install_session" \
     "$xtask" build-deps \
         --arch wasm32 \
         --binaries-dir "$REPO_ROOT/local-binaries" \
-        install-local-artifact shell shell.vfs.zst
+        install-local-artifact shell shell.kandelo-disk
 
-resolved="$(bash scripts/resolve-binary.sh programs/shell.vfs.zst)"
+resolved="$(bash scripts/resolve-binary.sh programs/shell.kandelo-disk)"
 [ -f "$resolved" ] || {
     echo "install-local-shell-artifact: installed shell did not resolve" >&2
     exit 1

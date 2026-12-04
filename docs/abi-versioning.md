@@ -16,6 +16,16 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Caller-sized getgroups capacity
+
+Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
+still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
+from the shared descriptor's result bound. Before, the host rewrote a larger
+count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
+arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
+kernel would refuse the unclamped count, so rebuild the kernel and host
+together. Program ABI 56 and its digest are unchanged.
+
 ## Positioned root filesystem
 
 Host-adapter 42 publishes the address of a read-only, little-endian u64
@@ -3165,6 +3175,13 @@ no export the host requires and no import the kernel requires changed.
 ### Host adapter 28: Kernel-owned image operation ordering
 
 Shared-memory image mutations use Rust-issued, exact-task operation tokens through the group storage action protocol. The kernel serializes mapping, fork and pthread-control reservations per execution image; cancellation can remove a queued operation without admitting its successor ahead of earlier live work. A pause must carry the ready operation token whenever that image has queued work. Outstanding operations prevent reclamation. The host retains only completion wake subscriptions for this queue. New actions and the strengthened pause contract require host adapter 28; program ABI 56 and its frozen baseline remain unchanged.
+
+### Host adapter 46: Portable disk image export
+
+Live portable image export adds `host_resolve_export_lazy_url`. The host
+resolves addresses with the source image's transport configuration and
+returns a bounded URL for the Rust image writer. The guest program ABI stays
+at 56.
 
 ## The snapshot
 

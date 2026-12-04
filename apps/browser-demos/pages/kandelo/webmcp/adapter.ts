@@ -17,6 +17,7 @@ export interface AppBindings {
   createTerminal(activate: boolean): ShellTerminal;
   selectTerminal(id: string): void;
   launch(item: GalleryItem): Promise<void>;
+  exportBootableImage(signal?: AbortSignal): Promise<Record<string, unknown>>;
   navigatePreview(path: string): boolean;
 }
 const encoder = new TextEncoder();
@@ -321,6 +322,19 @@ export function registerWebMcp(get: () => AppBindings): (() => void) & { sync?: 
           if (!args.level || entry.level === args.level) entries.push(entry);
         }
         return { entries, nextCursor: `${generationId}:logs:${logStart + index}`, truncated: (args.cursor === undefined && logStart > 0) || entries.some(e => e.messageTruncated), hasMore: index < logs.length };
+      }
+      case 'export_disk_image': {
+        ready();
+        try {
+          const result = await get().exportBootableImage(signal);
+          checkSignal(signal);
+          sameGeneration(current);
+          return result;
+        } catch (error) {
+          checkSignal(signal);
+          sameGeneration(current);
+          throw error;
+        }
       }
       case 'create_launch_link': {
         const item = args.profileId === undefined ? undefined : await resolvedProfile(args.profileId as string);

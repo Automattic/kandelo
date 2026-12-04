@@ -41,7 +41,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
     const preparationStarted = performance.now();
     const rawDescriptor = openSync(rawPath, "wx");
     try {
-      const decompression = spawnSync("zstd", ["-d", "-c", resolveBinary("programs/wasm32/lamp.vfs.zst")], {
+      const decompression = spawnSync("zstd", ["-d", "-c", resolveBinary("programs/wasm32/lamp.kandelo-disk")], {
         stdio: ["ignore", rawDescriptor, "pipe"], timeout: 180_000,
       });
       if (decompression.error) throw decompression.error;

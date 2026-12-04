@@ -424,7 +424,7 @@ function matchesProductSpecifier(specifier, entry) {
 export function isVfsSpecifier(specifier) {
   const clean = specifier.replace(/[?#].*$/, "");
   return clean === rootfsAlias ||
-    /(?:^|\/)[^/]*\.vfs(?:\.zst)?(?:-[A-Za-z0-9_-]+)?(?:\.zst)?$/.test(clean);
+    /(?:^|\/)[^/]*\.(?:kandelo-disk|vfs(?:\.zst)?(?:-[A-Za-z0-9_-]+)?(?:\.zst)?)$/.test(clean);
 }
 
 function checkRootfsAliasProjection(selected, sources) {
@@ -655,10 +655,10 @@ function checkPagesGallery({ catalog, galleryPath, pagesProducts, rosterPath }) 
   }
 }
 
-/** `nginx-vfs.vfs.zst` → `nginx`, `shell.vfs.zst` → `shell`, `rootfs.vfs` →
+/** `nginx-vfs.kandelo-disk` → `nginx`, `shell.kandelo-disk` → `shell`, `rootfs.vfs` →
  *  `rootfs`. The gallery scoping names the image, not the artifact file. */
 function vfsImageNameForOutput(output) {
-  return output.replace(/(?:-vfs)?\.vfs(?:\.zst)?$/u, "");
+  return output.replace(/(?:-vfs)?\.(?:kandelo-disk|vfs(?:\.zst)?)$/u, "");
 }
 
 function readGalleryRoster(rosterPath) {

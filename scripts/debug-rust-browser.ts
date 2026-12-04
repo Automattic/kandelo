@@ -41,7 +41,7 @@ const debug = createRustDebugSession(bytes, breakpoint, commands, stop);
 // Serve only the artifacts explicitly selected on this command line. Source
 // names in debug metadata never select files on the embedding computer.
 const files = new Map<string,string>([['/program.wasm', resolve(program)]]);
-if (image) files.set('/image.vfs', resolve(image));
+if (image) files.set('/image.kandelo-disk', resolve(image));
 if (kernel) files.set('/kernel.wasm', resolve(kernel));
 const server = createServer((request, response) => {
   response.setHeader('Access-Control-Allow-Origin', base.origin);

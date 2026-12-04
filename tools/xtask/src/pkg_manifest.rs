@@ -1563,7 +1563,7 @@ impl DepsManifest {
     ///   * ≥2 total members: `<program.name>/<output.name><ext>`
     ///
     /// `<ext>` is everything from the first `.` onward in `out.wasm`'s
-    /// basename, so `.vfs.zst`, `.tar.gz`, etc. round-trip intact.
+    /// basename, so `.kandelo-disk`, `.tar.gz`, etc. round-trip intact.
     pub fn output_dest_rel_for(&self, out: &ProgramOutput) -> PathBuf {
         program_output_dest_rel(&self.name, self.program_closure_member_count(), out)
     }

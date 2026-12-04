@@ -30,7 +30,7 @@ import { describeImageLoadFailure } from "./image-load-failure.ts";
 const SUBCOMMAND_USAGE = `Usage: mkrootfs extract <image> <out-dir> [options]
 
 Required:
-  <image>      path to a .vfs image
+  <image>      path to a Kandelo disk image
   <out-dir>    directory to extract into; must not already exist (or use --force)
 
 Options:

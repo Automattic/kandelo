@@ -163,7 +163,7 @@ test("invitation metadata is visible while the recipient's real computer is stil
   const gate = new Promise<void>(resolve => { release = resolve; });
   try {
     await context.route("**/pages/kandelo/kernel-host/live-setup.ts*", async route => { await importGate; await route.continue(); });
-    await context.route(url => /\.vfs(?:\.zst)?(?:$|\?)/.test(url.href), async route => {
+    await context.route(url => /\.(?:kandelo-disk|vfs(?:\.zst)?)(?:$|\?)/.test(url.href), async route => {
       // Vite's ?url module is JavaScript, needed to mount the UI itself.
       // Delay only the actual machine image request, not its URL import.
       if (route.request().resourceType() !== "script") await gate;
@@ -254,7 +254,7 @@ test("game invitations show host choices and acquisition details before host ini
   await page.route("**/pages/kandelo/kernel-host/live-setup.ts*", async route => { await gate; await route.continue(); });
   let releaseImage!: () => void;
   const imageGate = new Promise<void>(resolve => { releaseImage = resolve; });
-  await page.route(url => /\.vfs(?:\.zst)?(?:$|\?)/.test(url.href), async route => {
+  await page.route(url => /\.(?:kandelo-disk|vfs(?:\.zst)?)(?:$|\?)/.test(url.href), async route => {
     if (route.request().resourceType() !== "script") await imageGate;
     await route.continue();
   });

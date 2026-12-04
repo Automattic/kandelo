@@ -25,8 +25,8 @@ async function main() {
   console.log("Booting WordPress VFS with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/wordpress.vfs.zst",
-      publicFile: "wordpress.vfs.zst",
+      relPath: "programs/wordpress.kandelo-disk",
+      publicFile: "wordpress.kandelo-disk",
       buildHint: "./run.sh build wp-vfs",
     },
     target: "nginx",

@@ -35,33 +35,33 @@ function serviceDeclarations(packageName: string) {
 }
 
 export async function buildWebStackImage(output: string): Promise<void> {
-  const fs = load("nginx-php-vfs", "nginx-php-vfs.vfs.zst");
+  const fs = load("nginx-php-vfs", "nginx-php-vfs.kandelo-disk");
   cloneFile(fs, "/etc/nginx/nginx.conf", "/etc/nginx/php.conf");
   cloneFile(fs, "/etc/dinit.d/nginx", "/etc/dinit.d/web-php");
   rewrite(fs, "/etc/dinit.d/web-php", [["/etc/nginx/nginx.conf", "/etc/nginx/php.conf"]]);
   {
-    const source = load("nginx-vfs", "nginx-vfs.vfs.zst");
+    const source = load("nginx-vfs", "nginx-vfs.kandelo-disk");
     copyImageTree(source, fs, "/srv/www/html", "/srv/www/static");
     copyImageTree(source, fs, "/etc/nginx/nginx.conf", "/etc/nginx/static.conf");
     rewrite(fs, "/etc/nginx/static.conf", [["/srv/www/html", "/srv/www/static"]]);
     writeVfsFile(fs, "/etc/dinit.d/web-static", "type = process\ncommand = /usr/sbin/nginx -c /etc/nginx/static.conf\nlogfile = /var/log/nginx-static.log\nrestart = false\n");
   }
   {
-    const source = load("nginx-python-vfs", "nginx-python-vfs.vfs.zst");
+    const source = load("nginx-python-vfs", "nginx-python-vfs.kandelo-disk");
     for (const path of ["/usr/bin/python3", "/usr/lib/python3.13", "/usr/share/licenses/cpython", "/srv/www/notes", "/var/lib/notes", "/etc/dinit.d/notes-app", "/etc/dinit.d/env-python"]) copyImageTree(source, fs, path);
     copyImageTree(source, fs, "/etc/nginx/nginx.conf", "/etc/nginx/python.conf");
     copyImageTree(source, fs, "/etc/dinit.d/nginx", "/etc/dinit.d/web-python");
     rewrite(fs, "/etc/dinit.d/web-python", [["/etc/nginx/nginx.conf", "/etc/nginx/python.conf"]]);
   }
   {
-    const source = load("ruby-todo-vfs", "ruby-todo-vfs.vfs.zst");
+    const source = load("ruby-todo-vfs", "ruby-todo-vfs.kandelo-disk");
     copyImageTree(source, fs, "/usr");
     copyImageTree(source, fs, "/var/lib/todo");
     writeVfsFile(fs, "/etc/dinit.d/web-ruby", "type = process\ncommand = /usr/bin/ruby /usr/share/kandelo/ruby-todo/server.rb\nworking-dir = /var/lib/todo\nrun-as = maker\nenv-file = /etc/dinit.d/env\nlogfile = /var/log/ruby-todo.log\nrestart = false\n");
     fs.chown("/var/lib/todo", 1000, 1000);
   }
   {
-    const source = load("redis-vfs", "redis-vfs.vfs.zst");
+    const source = load("redis-vfs", "redis-vfs.kandelo-disk");
     for (const path of ["/srv/www/redis-board", "/usr/lib/php/phar.so", "/usr/share/licenses/phpcacheadmin", "/usr/sbin/redis-server", "/usr/bin/redis-cli", "/etc/dinit.d/redis"]) copyImageTree(source, fs, path);
     copyImageTree(source, fs, "/etc/dinit.d/redis-board", "/etc/dinit.d/web-redis");
     rewrite(fs, "/etc/dinit.d/redis", [['--save "" --appendonly no', '--save "" --appendonly yes']]);
@@ -81,8 +81,8 @@ function syslogdBytes(): Uint8Array {
 }
 
 export async function buildWordPressFamilyImage(output: string): Promise<void> {
-  const fs = load("lamp", "lamp.vfs.zst");
-  const sqlite = load("wordpress", "wordpress.vfs.zst");
+  const fs = load("lamp", "lamp.kandelo-disk");
+  const sqlite = load("wordpress", "wordpress.kandelo-disk");
   copyImageTree(sqlite, fs, "/srv/www/html/wp-content/plugins/sqlite-database-integration");
   ensureDirRecursive(fs, "/etc/wordpress");
   copyImageTree(sqlite, fs, "/srv/www/html/wp-content/db.php", "/etc/wordpress/sqlite-db.php");

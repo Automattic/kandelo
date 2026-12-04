@@ -1,3 +1,4 @@
+import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
 import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
@@ -27,6 +28,7 @@ import {
   ftruncateSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -206,7 +208,6 @@ import { createDestroyProgressReporter } from "./destroy-progress-reporter";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -1326,7 +1327,7 @@ async function handleInit(msg: InitMessage) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, tid, channelOffset) => groupedSession?.threadExit(pid, tid) || handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: handleExit,
     },
   );
@@ -4191,47 +4192,62 @@ async function handleExportRootfsImageToFile(
     respondError(msg.requestId, "rootfs export requires an initialized kernel");
     return;
   }
+  const save = () => storageCloseLedger.run(async () => {
+    const directory = msg.portable ? mkdtempSync(join(dirname(msg.path), ".kandelo-export-")) : undefined;
+    const path = directory ? join(directory, "image.vfs") : msg.path;
+    let file: number | undefined;
+    try {
+      const fd = file = openSync(path, "wx+", 0o600);
+      const storage: StagedRootfsImageStorage = {
+        writeAllAt(offset, bytes) {
+          let written = 0;
+          while (written < bytes.byteLength) {
+            const count = writeSync(fd, bytes, written, bytes.byteLength - written, offset + written);
+            if (count <= 0 || count > bytes.byteLength - written) {
+              throw new Error("rootfs export file write made no progress");
+            }
+            written += count;
+          }
+        },
+        readExactAt(offset, bytes) {
+          let read = 0;
+          while (read < bytes.byteLength) {
+            const count = readSync(fd, bytes, read, bytes.byteLength - read, offset + read);
+            if (count <= 0 || count > bytes.byteLength - read) {
+              throw new Error("rootfs export file read made no progress");
+            }
+            read += count;
+          }
+        },
+        setSize: (length) => ftruncateSync(fd, length),
+        flush: () => fsyncSync(fd),
+        getSize: () => fstatSync(fd).size,
+      };
+      const integrity = msg.portable
+        ? await verifyStagedRootfsImageAsync(storage,
+            await rootfsSnapshotGate.runSnapshot(() =>
+              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))))
+        : kernelWorker.writeRootfsImageTo(storage);
+      closeSync(fd);
+      file = undefined;
+      if (directory) linkSync(path, msg.path);
+      return integrity;
+    } catch (error) {
+      if (file !== undefined) {
+        try { closeSync(file); } catch {}
+        try { unlinkSync(path); } catch {}
+      }
+      throw error;
+    } finally {
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
   try {
-    const integrity = await rootfsSnapshotGate.runSnapshot(async () => {
+    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
-      const file = openSync(msg.path, "wx+", 0o600);
-      try {
-        const integrity = kernelWorker.writeRootfsImageTo(
-          {
-            writeAllAt(offset, bytes) {
-              let written = 0;
-              while (written < bytes.byteLength) {
-                const count = writeSync(file, bytes, written, bytes.byteLength - written, offset + written);
-                if (count <= 0 || count > bytes.byteLength - written) {
-                  throw new Error("rootfs export file write made no progress");
-                }
-                written += count;
-              }
-            },
-            readExactAt(offset, bytes) {
-              let read = 0;
-              while (read < bytes.byteLength) {
-                const count = readSync(file, bytes, read, bytes.byteLength - read, offset + read);
-                if (count <= 0 || count > bytes.byteLength - read) {
-                  throw new Error("rootfs export file read made no progress");
-                }
-                read += count;
-              }
-            },
-            setSize: (length) => ftruncateSync(file, length),
-            flush: () => fsyncSync(file),
-            getSize: () => fstatSync(file).size,
-          },
-        );
-        closeSync(file);
-        return integrity;
-      } catch (error) {
-        try { closeSync(file); } catch {}
-        try { unlinkSync(msg.path); } catch {}
-        throw error;
-      }
+      return save();
     });
     respond(msg.requestId, integrity);
   } catch (error) {

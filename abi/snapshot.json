@@ -2523,7 +2523,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 44,
+      "required_host_adapter_version": 46,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2589,6 +2589,7 @@
       "kernel_clipboard_guest_read",
       "kernel_clipboard_offer",
       "kernel_clipboard_stage",
+      "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_exec_control",
       "kernel_group_exec_target_bind_image",
@@ -2610,7 +2611,6 @@
       "kernel_group_root_control",
       "kernel_handle_channel_record_complete",
       "kernel_initial_group_exec_target_admit",
-      "kernel_rootfs_stat_lease",
       "kernel_memory_group_capabilities",
       "kernel_memory_group_configure",
       "kernel_memory_group_create",
@@ -2637,13 +2637,15 @@
       "kernel_rootfs_activate_kifs_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
       "kernel_rootfs_compact_kifs_v3",
+      "kernel_rootfs_export_portable_read",
       "kernel_rootfs_format_version",
       "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
       "kernel_rootfs_prepare_kifs_handoff",
-      "kernel_rootfs_stage_saved_kifs_v3",
-      "kernel_rootfs_supports_stat_lease",
       "kernel_rootfs_rename_file",
+      "kernel_rootfs_stage_saved_kifs_v3",
+      "kernel_rootfs_stat_lease",
+      "kernel_rootfs_supports_stat_lease",
       "kernel_set_max_addr",
       "kernel_set_mmap_base",
       "kernel_wait_park_followup"
@@ -2739,6 +2741,7 @@
       "kernel_process_metadata_read",
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
+      "kernel_psync_admit_image",
       "kernel_publish_process_exit",
       "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
@@ -2749,7 +2752,6 @@
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
-      "kernel_psync_admit_image",
       "kernel_spawn_exec_commit",
       "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
@@ -2768,7 +2770,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 44,
+    "version": 46,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4334,6 +4336,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_exec_target_content_identity",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_exec_target_prepare",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -5225,6 +5232,11 @@
     {
       "kind": "func",
       "name": "kernel_rootfs_export_container_read",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_export_portable_read",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
@@ -6431,6 +6443,12 @@
       "module": "env",
       "name": "host_renameat",
       "signature": "(i64,i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_resolve_export_lazy_url",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

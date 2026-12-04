@@ -2032,8 +2032,7 @@ separate, unfinished work.
    Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
-   those same bytes from the kernel worker's
-   content-addressed cache (see
+   those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
    combined argv/environment
    representation and generated vector caps, and completes replacement
@@ -2472,8 +2471,8 @@ machine code however many workers it is posted to, while each separate
 compilation of the same bytes makes another copy (measurements below;
 SpiderMonkey was not measured). Compiled code is the dominant browser
 cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
-content process — so the kernel worker compiles a given program once while a
-compiled copy is still alive.
+content process — so the kernel worker shares a compiled copy across launches
+with the same executable identity.
 
 `WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
 instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
@@ -2487,16 +2486,30 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity is the exact bytes.** The key is the SHA-256 digest and byte
-length of the bytes being launched, plus the variant (`program` or `thread`),
-never a path. Exec and spawn read the target's current bytes from the kernel
-for every launch, so a file rewritten in place hashes differently at its next
-exec and can never run a module compiled from older contents. The thread
-variant is keyed on the *program's* digest; `patchWasmForThread` is a pure
-function of those bytes. When the patch leaves the bytes unchanged (a module
-without a start section), the thread module is the program module itself.
+**Identity comes from the prepared executable.** The optional
+`kernel_exec_target_content_identity` export describes the complete read.
+For a verified archive member, the kernel derives a portable key from the
+archive SHA-256, decoder method, compressed data offset and length, and
+decoded length. The key uses a versioned domain and is independent of the
+URL, inode, and filesystem format. A raw Zstandard asset starts at offset
+zero. The kernel returns a key only when all observed bytes came from the
+same authenticated extent. Compiling the same bytes from an unrelated
+source may yield a separate cache entry.
 
-**Admission is never skipped.** The cache replaces only the compile step.
+Ordinary kernel-owned files use their file version scoped to the kernel
+instance. Hard links share the underlying file's version. Writes and
+truncations retire the version. A verified standalone lazy file keeps the
+same version when its bytes are fetched and stored. An executable without
+a kernel identity gets a local ID for its admitted byte buffer. Separate file
+copies or separately supplied buffers can compile separately, even with equal bytes.
+The running process keeps its module and template ID so fork works after the
+last name is unlinked. The cache keys the program and thread variants
+separately using the same executable identity. When the thread patch leaves
+the bytes unchanged, the thread module is the program module itself.
+
+**Admission is never skipped.** Exec and spawn read the current target on
+each launch. The cache reuses compilation and recognizes verified archive
+extents and unchanged file versions.
 The ABI marker and artifact-policy checks still run on every launch's bytes
 before the lookup, exec permission and set-ID policy are still decided by the
 kernel's prepared target, and the process worker still re-runs the artifact
@@ -2509,7 +2522,7 @@ Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
-launches of the same bytes that overlap share one in-flight compilation.
+launches with the same executable identity share one in-flight compilation.
 
 On top of that a bounded retention window keeps recently launched modules
 strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
@@ -2522,15 +2535,11 @@ coreutils 10–13 times with weak references only, and once with the window
 (Node 24, measured). The bound keeps the retained code small next to the
 2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
 
-**Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
-in the kernel worker. A thread lookup reuses the digest recorded for the
-process's own bytes buffer. The kernel worker also sends that digest to
-process and thread workers as the fork template ID of the original program.
-Those workers can use it without hashing their copies of the executable.
-Hashing 78 MB took 33–42 ms on Node 24, and
-34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
-than the JavaScript byte-by-byte comparison it replaced on the spawn path
-(67–294 ms, 68 ms and 59 ms for the same bytes).
+**Cost.** A verified archive launch hashes only the small identity record
+for cache and fork-template lookup. The kernel still verifies the archive
+and its reads. The host can use a file version or assign a buffer ID
+without scanning the program bytes. Process and thread workers receive the
+original program's template ID from that lookup.
 
 An 11 MB synthetic module posted to 8 workers that each instantiated it
 and ran every function grew the process by about 140 MB on Node 24, 365 MB
@@ -5122,7 +5131,7 @@ walk from.
 
 `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/nsswitch.conf`,
 `/etc/resolv.conf`, and static OpenSSL policy/trust files under `/etc/ssl` are
-real files inside `host/wasm/rootfs.vfs.zst`, served through `/`. Any program
+real files inside `host/wasm/rootfs.kandelo-disk`, served through `/`. Any program
 that calls `getpwnam`, `gethostbyname`, `getservbyname`, or OpenSSL's default
 configuration/trust lookup reads the same image bytes that `cat` would. The
 kernel synthesizes `/etc/mtab` because it reports live mount state; it does
@@ -5177,10 +5186,10 @@ images may omit the field.
 `NodeKernelHost` accepts
 `rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
 `"default"` (the path used by the vitest suite), the host first resolves
-`programs/rootfs.vfs.zst` through the binary resolver's selected architecture
+`programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
-to the standalone `rootfs.vfs.zst` alias, which can resolve to
-`host/wasm/rootfs.vfs.zst`. A present artifact rejected by policy, or an I/O
+to the standalone `rootfs.kandelo-disk` alias, which can resolve to
+`host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
 failure, is not permission to boot a stale alias. Whatever the caller supplies,
 the host zstd-decodes
 it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
@@ -5232,7 +5241,7 @@ their separate result categories.
 ### Browser host
 
 `BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
-(per-demo `.vfs.zst`, typically built on top of the canonical rootfs as a base
+(per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
@@ -5281,7 +5290,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.vfs.zst`
+a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -5320,6 +5329,19 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
+`NodeKernelHost.exportBootableImage(path)` and
+`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
+published root filesystem. The existing serialized kernel entry keeps guest
+syscalls pending while the exporter writes its plan and file contents to local
+staging storage. Writable shared mappings contribute the changes already
+published to the filesystem. Read-back verification yields to the worker
+event loop after staging so guest syscalls can resume. The same portable writer
+reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+deferred file and archive URLs through the source machine's transport mapping
+without fetching their bodies, and writes those absolute addresses with their
+original integrity metadata. An export fails if a remaining lazy reference
+has no portable HTTP or HTTPS address.
+
 The file-export methods use a separately named synchronous borrowed-chunk
 path on both hosts. One ordinary host destination is allocated after entry
 admission and reused for the stream. Only `kernel-scratch.ts` can create its
@@ -5357,17 +5379,17 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.vfs.zst` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.vfs.zst` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.vfs.zst` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.vfs.zst` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.vfs.zst` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.vfs.zst` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.vfs.zst` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
-| WordPress | `wordpress.vfs.zst` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
-| LAMP | `lamp.vfs.zst` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.vfs.zst` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.vfs.zst` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
+| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
+| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
+| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
+| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
+| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
+| LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
+| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives and publication checks,
@@ -5377,9 +5399,9 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.vfs.zst` file is one zstd frame around a VFSI
-container (`crates/runtime-core/src/vfsi_container.rs`). Raw `.vfs` files
-carry the same container without compression. Decompressed:
+**Binary format.** A `.kandelo-disk` file carries a VFSI container
+(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
+Readers detect compression from the file header. The decoded layout is:
 
 ```
 Offset   Size   Field
@@ -9415,6 +9437,11 @@ The following "optimizations" in `kernel-worker.ts` were benchmarked and **all m
 
 4. **Conditional debug ring logging**: Skipping syscall ring buffer entries for 0-arg syscalls. The ring buffer is a fixed-size array push — negligible cost, but valuable for crash diagnostics.
 
+The crash history contains up to 30 syscalls on the live process
+registration. An exec replacement inherits the history. The browser reports
+Worker failure context while the registration is still live, and detaching
+the last registration releases the history.
+
 **Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
 
 **What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
@@ -9433,7 +9460,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.vfs.zst`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -9447,7 +9474,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.vfs.zst`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical

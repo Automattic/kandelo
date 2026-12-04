@@ -1,3 +1,4 @@
+import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
 import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
@@ -185,7 +186,6 @@ import { parseGlAuditMode } from "./webgl/native-audit";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -1258,7 +1258,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, tid, channelOffset) => groupedSession?.threadExit(pid, tid) || handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: (pid, exitStatus) => handleExit(pid, exitStatus),
     },
   );
@@ -4242,61 +4242,68 @@ async function handleExportRootfsImageToFile(
     respondError(msg.requestId, "rootfs export requires an initialized kernel");
     return;
   }
+  const save = () => storageCloseLedger.run(async () => {
+    const handle = await (await openOpfsFileReference(msg.file)).createSyncAccessHandle();
+    const close = storageCloseLedger.retain(() => { handle.close(); });
+    let completed = false;
+    let started = false;
+    try {
+      if (handle.getSize() !== 0) {
+        throw new Error("rootfs export requires an empty OPFS staging file");
+      }
+      started = true;
+      const storage: StagedRootfsImageStorage = {
+        writeAllAt(offset, bytes) {
+          let written = 0;
+          while (written < bytes.byteLength) {
+            const count = handle.write(bytes.subarray(written), { at: offset + written });
+            if (count <= 0 || count > bytes.byteLength - written) {
+              throw new Error("rootfs export OPFS write made no progress");
+            }
+            written += count;
+          }
+        },
+        readExactAt(offset, bytes) {
+          let read = 0;
+          while (read < bytes.byteLength) {
+            const count = handle.read(bytes.subarray(read), { at: offset + read });
+            if (count <= 0 || count > bytes.byteLength - read) {
+              throw new Error("rootfs export OPFS read made no progress");
+            }
+            read += count;
+          }
+        },
+        setSize: (length) => handle.truncate(length),
+        flush: () => handle.flush(),
+        getSize: () => handle.getSize(),
+      };
+      const progress = msg.reportProgress
+        ? (progress: StagedRootfsImageProgress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
+        : undefined;
+      const integrity = msg.portable
+        ? await verifyStagedRootfsImageAsync(storage,
+            await rootfsSnapshotGate.runSnapshot(() =>
+              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage, progress))),
+            progress)
+        : kernelWorker.writeRootfsImageTo(storage, progress);
+      completed = true;
+      return integrity;
+    } finally {
+      if (started && !completed) {
+        try {
+          handle.truncate(0);
+          handle.flush();
+        } catch {}
+      }
+      close();
+    }
+  });
   try {
-    const integrity = await rootfsSnapshotGate.runSnapshot(async () => {
+    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0 || workerTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
-      const handle = await (await openOpfsFileReference(msg.file)).createSyncAccessHandle();
-      const close = storageCloseLedger.retain(() => { handle.close(); });
-      let completed = false;
-      let started = false;
-      try {
-        if (handle.getSize() !== 0) {
-          throw new Error("rootfs export requires an empty OPFS staging file");
-        }
-        started = true;
-        const integrity = kernelWorker.writeRootfsImageTo(
-          {
-            writeAllAt(offset, bytes) {
-              let written = 0;
-              while (written < bytes.byteLength) {
-                const count = handle.write(bytes.subarray(written), { at: offset + written });
-                if (count <= 0 || count > bytes.byteLength - written) {
-                  throw new Error("rootfs export OPFS write made no progress");
-                }
-                written += count;
-              }
-            },
-            readExactAt(offset, bytes) {
-              let read = 0;
-              while (read < bytes.byteLength) {
-                const count = handle.read(bytes.subarray(read), { at: offset + read });
-                if (count <= 0 || count > bytes.byteLength - read) {
-                  throw new Error("rootfs export OPFS read made no progress");
-                }
-                read += count;
-              }
-            },
-            setSize: (length) => handle.truncate(length),
-            flush: () => handle.flush(),
-            getSize: () => handle.getSize(),
-          },
-          msg.reportProgress
-            ? (progress) => post({ type: "rootfs_image_export_progress", requestId: msg.requestId, progress })
-            : undefined,
-        );
-        completed = true;
-        return integrity;
-      } finally {
-        if (started && !completed) {
-          try {
-            handle.truncate(0);
-            handle.flush();
-          } catch {}
-        }
-        close();
-      }
+      return save();
     });
     respond(msg.requestId, integrity);
   } catch (error) {
@@ -4801,7 +4808,8 @@ function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" 
 }
 
 function handleMouseInject(msg: Extract<MainToKernelMessage, { type: "mouse_inject" }>) {
-  kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
+  if ("packets" in msg) kernelWorker.injectMouseEventBatch(msg.packets);
+  else kernelWorker.injectMouseEvent(msg.dx, msg.dy, msg.buttons);
 }
 
 /**

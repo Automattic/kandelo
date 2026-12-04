@@ -12,7 +12,7 @@ test('normal shell image boots grouped Sway, accepts input and reloads ordinary 
   test.setTimeout(360_000);
   const errors: string[] = [], images: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
-  page.on('requestfinished', request => { if (/\.vfs(?:\.zst)?$/.test(new URL(request.url()).pathname)) images.push(request.url()); });
+  page.on('requestfinished', request => { if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(new URL(request.url()).pathname)) images.push(request.url()); });
   await gotoMachine(page, 'sway');
   await waitForMachineBootInput(page);
   const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();

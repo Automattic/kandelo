@@ -29,9 +29,9 @@ try {
   if (relPaths[0] === "--browser-rootfs") {
     const rootfs = sourceOnlyBinaryRoot() === null
       ? browserRootfsCandidates(process.cwd()).find(existsSync)
-      : resolveBinary("programs/wasm32/rootfs.vfs.zst");
+      : resolveBinary("programs/wasm32/rootfs.kandelo-disk");
     if (!rootfs || !statSync(rootfs).isFile()) {
-      throw new Error("Browser rootfs.vfs.zst is missing");
+      throw new Error("Browser rootfs.kandelo-disk is missing");
     }
     process.stdout.write(`${rootfs}\n`);
     process.exit(0);

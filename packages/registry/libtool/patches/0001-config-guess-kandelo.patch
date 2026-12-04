@@ -1,5 +1,5 @@
-# Recognize a native build inside Kandelo, whose uname reports
-# wasm32/wasm-posix/kandelo, as wasm32-unknown-linux-musl: the identity
+# Recognize a native build inside Kandelo, whose uname reports the
+# system Kandelo on wasm32 or wasm64, as *-unknown-linux-musl: the identity
 # the Kandelo SDK already uses for cross builds. Without it, configure in a
 # Kandelo shell stops with "unable to guess system type".
 --- a/build-aux/config.guess
@@ -8,7 +8,7 @@
  # Note: order is significant - the case branches are not exclusive.
  
  case $UNAME_MACHINE:$UNAME_SYSTEM:$UNAME_RELEASE:$UNAME_VERSION in
-+    wasm32:wasm-posix:*:kandelo | wasm64:wasm-posix:*:kandelo)
++    wasm32:Kandelo:*:* | wasm64:Kandelo:*:*)
 +	# Kandelo, a POSIX environment for WebAssembly whose libc is musl.
 +	# GNU build systems identify its userland as *-unknown-linux-musl,
 +	# the identity the Kandelo SDK's configure wrapper passes for cross

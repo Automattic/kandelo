@@ -169,11 +169,12 @@ Discarding advice does not remove an entry.
 Unmap removes the entry and does not shrink the extent.
 .PP
 A live process whose memory is ordinary Wasm linear memory has no such
-page table.
+page table, so it has no resident guest frames.
 Its
 .B VmRSS
-line is the word
-.BR unavailable .
+line is
+.BR "0 kB" .
+That zero is not the linear reservation.
 Its
 .B VmSize
 line is

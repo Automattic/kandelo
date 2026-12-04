@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: MIT
  * Current RSS is the caller's /proc/self/status VmRSS line, in bytes.
- * Ordinary Wasm has no page table of guest frames, so that line is the
- * literal "unavailable" and this function returns UV_ENOSYS without writing.
- * The linear reservation is not residency: munmap does not shrink it, and it
- * would not fall when a mapping is removed. That procfs contract is unchanged.
- * Grouped memory is the backend that can report N kB. Peak RSS stays on
- * uv_getrusage and is not read here. Total and free physical memory remain
- * unknown; kernel rusage/sysinfo placeholders are not measurements.
+ * A live ordinary guest has no page table, so the kernel writes "0 kB"
+ * and this function returns success 0. The literal "unavailable" still
+ * returns UV_ENOSYS without writing. The linear reservation is not
+ * residency. Grouped memory reports N kB. Peak RSS stays on uv_getrusage
+ * and is not read here. Total and free physical memory remain unknown;
+ * kernel rusage/sysinfo placeholders are not measurements.
  */
 #include "uv.h"
 #include "internal.h"

@@ -92,8 +92,8 @@ declared_dependency_names="$(
 mapfile -t declared_dependencies <<<"$declared_dependency_names"
 [ "$(grep -Fc '[[outputs]]' "$PACKAGE_TOML")" -eq 1 ] ||
     fail "canonical shell must publish exactly one output"
-grep -Fq 'wasm = "shell.vfs.zst"' "$PACKAGE_TOML" ||
-    fail "canonical shell output must be shell.vfs.zst"
+grep -Fq 'wasm = "shell.kandelo-disk"' "$PACKAGE_TOML" ||
+    fail "canonical shell output must be shell.kandelo-disk"
 [ "$(grep -Fc '[[host_tools]]' "$PACKAGE_TOML")" -eq 2 ] ||
     fail "canonical shell must declare Node and the Cargo metadata tool"
 grep -Fq 'name = "cargo"' "$PACKAGE_TOML" ||
@@ -166,7 +166,7 @@ make_fixture() {
     local root="$TMP_ROOT/$name"
     mkdir -p "$root/out" "$root/work" "$root/rootfs" "$root/bash" \
         "$root/fbdoom" "$root/modeset" "$root/dependencies"
-    printf 'rootfs\n' >"$root/rootfs/rootfs.vfs.zst"
+    printf 'rootfs\n' >"$root/rootfs/rootfs.kandelo-disk"
     printf 'bash\n' >"$root/bash/bash.wasm"
     printf 'fbdoom\n' >"$root/fbdoom/fbdoom.wasm"
     printf 'modeset\n' >"$root/modeset/modeset.wasm"
@@ -224,8 +224,8 @@ wait "$parallel_one_pid" || fail "first concurrent shell build failed"
 wait "$parallel_two_pid" || fail "second concurrent shell build failed"
 
 for name in parallel-one parallel-two; do
-    [ -f "$TMP_ROOT/$name/out/shell.vfs.zst" ] ||
-        fail "$name omitted shell.vfs.zst"
+    [ -f "$TMP_ROOT/$name/out/shell.kandelo-disk" ] ||
+        fail "$name omitted shell.kandelo-disk"
     [ "$(find "$TMP_ROOT/$name/out" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')" -eq 1 ] ||
         fail "$name published more than its declared output"
     [ -z "$(find "$TMP_ROOT/$name/work" -mindepth 1 -maxdepth 1 -print -quit)" ] ||

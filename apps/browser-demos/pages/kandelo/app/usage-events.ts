@@ -12,7 +12,7 @@
  */
 import { bucket, usageStats, valueAllowed, viteEnv, type UsageEventName, type UsageProps } from "../../../lib/usage-stats";
 import type { KernelHost, MachineProgress, MountSource } from "../../../../../web-libs/kandelo-session/src/kernel-host";
-import type { ComputerLibrarySnapshot, ComputerRetention, StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
+import { LOCAL_VFS_IMAGE_REF, type ComputerLibrarySnapshot, type ComputerRetention, type StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import type { SessionState } from "../../../lib/network-session";
 import type { ExchangeOfferItem, ExchangeOfferSource, ExchangeSession } from "../../../../../web-libs/kandelo-session/src/exchange-session";
 
@@ -207,7 +207,9 @@ export function templateValue(productId: string | null | undefined): string | un
  * repositories, raw files, gists and Pages; Spacefast covers Spaces, which
  * are served under space.fast, and spacefast.com itself.
  */
-export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_origin" | "github" | "spacefast" | "other_https" | "other" {
+export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_origin" | "github" | "spacefast" | "other_https" | "local_file" | "other" {
+  // An image imported from a file on the visitor's device has no URL.
+  if (vfsUrl === LOCAL_VFS_IMAGE_REF) return "local_file";
   let url: URL;
   try { url = new URL(vfsUrl, pageOrigin); } catch { return "other"; }
   if (url.origin === pageOrigin) return "same_origin";
@@ -220,7 +222,7 @@ export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_o
 
 // ── Computers and boots ─────────────────────────────────────────────────────
 
-export type CreationSource = "page_load" | "library" | "webmcp";
+export type CreationSource = "page_load" | "library" | "import" | "webmcp";
 
 type ComputerIntent =
   | { kind: "created"; source: CreationSource; retention: ComputerRetention; mounts: readonly MountSource[] }

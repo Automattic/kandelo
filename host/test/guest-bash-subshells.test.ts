@@ -11,7 +11,7 @@ import { runGuestBuild } from "../src/node-guest-build";
 // after about 800 subshells (packages/registry/bash/build-bash.sh); a
 // libtool-generated configure script forks more than that.
 const kernelPath = tryResolveBinary("kernel.wasm");
-const imagePath = tryResolveBinary("programs/kandelo-build-image.vfs.zst");
+const imagePath = tryResolveBinary("programs/kandelo-build-image.kandelo-disk");
 const available = kernelPath !== null && imagePath !== null;
 
 const workspaces: string[] = [];

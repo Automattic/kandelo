@@ -23,7 +23,8 @@ export function readSavedShellPrograms(defaultGuest: string) {
 function readPartialShell() {
   const partial = process.env.KANDELO_KIFS_BENCH_PARTIAL ?? join(findRepoRoot(), "local-binaries", "partial");
   const manifest = JSON.parse(readFileSync(join(partial, "partial.json"), "utf8"));
-  if (manifest.image !== "shell" || manifest.file !== "shell-partial.vfs.zst") {
+  if (manifest.image !== "shell" ||
+      !["shell-partial.kandelo-disk", "shell-partial.vfs.zst"].includes(manifest.file)) {
     throw new Error("Build the partial shell with ./run.sh partial shell bash coreutils git");
   }
   const source = readFileSync(join(partial, manifest.file));

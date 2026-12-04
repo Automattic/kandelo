@@ -12,7 +12,7 @@ const environment = ["HOME=/root", "USER=root", "LOGNAME=root", "PATH=/usr/local
 
 async function computer(image: string, initial: string, prepare?: (fs: KandeloImageFs) => void) {
   const fs = createShellDerivedImageFilesystem();
-  fs.loadImage(new Uint8Array(readFileSync(resolveBinary(`programs/${image}-vfs.vfs.zst`))));
+  fs.loadImage(new Uint8Array(readFileSync(resolveBinary(`programs/${image}-vfs.kandelo-disk`))));
   let pool = new TextDecoder().decode(fs.readFile("/etc/php-fpm.conf"));
   pool = pool.replace(/pm\.max_children\s*=\s*\d+/, "pm.max_children = 1");
   writeVfsFile(fs, "/etc/php-fpm.conf", pool);

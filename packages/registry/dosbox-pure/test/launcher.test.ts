@@ -31,7 +31,7 @@ describe("dos-play in Kandelo", () => {
       install("/bin/bash", "programs/bash/bash.wasm");
       fs.symlink("/bin/bash", "/bin/sh");
       install("/bin/coreutils", "programs/coreutils/coreutils.wasm");
-      for (const name of ["cat", "mkdir", "mv", "rm", "cp", "wc", "cut", "sha256sum"])
+      for (const name of ["cat", "mkdir", "mv", "rm", "cp", "wc", "cut", "sha256sum", "mktemp"])
         fs.symlink("/bin/coreutils", `/bin/${name}`);
       for (const name of ["grep", "curl", "unzip"])
         install(`/usr/bin/${name}`, `programs/wasm32/${name}/${name}.wasm`);
@@ -48,6 +48,11 @@ describe("dos-play in Kandelo", () => {
           fs.chown(dir, 1000, 1000);
         fs.writeFile(`${lock}/pid`, new TextEncoder().encode(`${staleLockPid}\n`), 0o644);
         fs.chown(`${lock}/pid`, 1000, 1000);
+        const previous = "/home/player/.local/share/dos-play/smoke";
+        ensureDirRecursive(fs, previous);
+        fs.chown(previous, 1000, 1000);
+        fs.writeFile(`${previous}/OLD.SAV`, new TextEncoder().encode("saved progress"), 0o644);
+        fs.writeFile(`${previous}/.download-sha256`, new TextEncoder().encode("old pin"), 0o644);
       }
       return fs.saveImage();
     };
@@ -99,11 +104,14 @@ describe("dos-play in Kandelo", () => {
     } finally { await host.destroy(); }
   }, 90_000);
 
-  it("takes over the lock of a download whose process no longer exists", async () => {
+  it("recovers a stale download lock and backs up the previous install", async () => {
     const { host, run, log } = await boot(staleLockImage);
     try {
       expect(await run("smoke", "--frames", "60"), log()).toBe(0);
       expect(log()).toContain("Removing the lock of an interrupted download: smoke");
+      const backup = log().match(/Previous installation and saves kept at (.*\/install)/)?.[1];
+      expect(backup).toBeDefined();
+      expect(text.decode((await host.readFileFromVfs(`${backup}/OLD.SAV`))!)).toBe("saved progress");
       expect(log()).toContain("running x86 interpreter");
       expect(await host.readFileFromVfs("/home/player/.local/share/dos-play/.smoke.lock/pid")).toBeNull();
     } finally { await host.destroy(); }
