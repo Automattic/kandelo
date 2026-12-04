@@ -28,6 +28,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -1687,19 +1688,24 @@ export class BrowserKernel {
   }
 
   /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Feeds the virtual connector's PREFERRED mode and the vblank pump's
-   * `webgl2-scanout` presenter, which resizes the drawing buffer and
-   * GPU-scales the scanout into it. Feed from a ResizeObserver on the
-   * placeholder canvas element.
+   * Report the display a CRTC is shown on: device pixels, or with `grid` a
+   * reference grid and the image's maximum mode. The kernel derives the
+   * connector's PREFERRED mode from it; the vblank pump's `webgl2-scanout`
+   * presenter and a kgpu display's presenter draw at the resolved
+   * `display` size. Feed from a ResizeObserver on the placeholder canvas
+   * element. See `CentralizedKernelWorker.setKmsDisplaySize`.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToKernel({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**

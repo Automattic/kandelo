@@ -834,8 +834,8 @@ for (const density of [1, 2]) {
         // along its limiting axis, and the cursor and Options target align,
         // in mode pixels. The display is the pane's size at the image's
         // 150% scale; a pane under the connector's 640 x 480 minimum is
-        // scaled up as a whole, keeping its aspect (connectorModeSize in
-        // host/src/dri/kms-registry.ts). Waiting for the display that this
+        // scaled up as a whole, keeping its aspect (preferred_mode_size in
+        // crates/runtime-core/src/dri/modes.rs). Waiting for the display that this
         // pane asks for also keeps the aims below off a frame from the
         // previous size.
         const pane = page.getByRole("region", { name: "Graphics viewport" });

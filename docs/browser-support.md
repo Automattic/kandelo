@@ -1229,9 +1229,9 @@ The desktop itself also fills the pane. A machine declaring
 `kms-gl-scanout` mounts its display pane as soon as the kernel is
 attached — hidden while booting, but laid out, so it has its real size —
 and the boot flow waits for that pane's first size report before starting
-init or the machine's command. `host_kms_mode_info` then advertises a
-preferred mode matching the pane's aspect ratio
-(`round(1080 × aspect) × 1080`, width clamped [1440, 3840]). The wait is
+init or the machine's command. The kernel then advertises a preferred
+mode derived from the pane's reported size (`kernel_kms_report_display`;
+see the `displayMaxSize` rules below). The wait is
 bounded at 5 s; a pane that never reports (no layout) leaves the
 connector at the 1920×1080 fallback, which the boot log records. wlcompositor
 sizes its scanout from that mode and its placement rules are
@@ -1257,8 +1257,9 @@ the pane's size twice: in device pixels (the mode) and as a physical size
 in millimetres derived from its CSS box — CSS defines 96 px per inch, so
 this is the browser's reference size, not a measured panel. The kernel
 reports that size on the DRM connector (`mm_width`/`mm_height` from
-`DRM_IOCTL_MODE_GETCONNECTOR`, filled from the `host_kms_connector_mm`
-import), exactly where a real connector carries its EDID size. Without
+`DRM_IOCTL_MODE_GETCONNECTOR`, which the page reports with the display
+through `kernel_kms_report_display`), exactly where a real connector
+carries its EDID size. Without
 `WLC_SCALE`, wlcompositor derives its output scale from it the way
 Hyprland's `auto` scale does: the mode's pixels per 96th of an inch,
 rounded and clamped to 1–3. A 2× Retina pane gets scale 2 and a 1× pane
@@ -3845,16 +3846,28 @@ resize notification path before it can offer a reliable size change.
 
 An image can declare `presentation.displayMaxSize`, for example
 `{ "width": 1280, "height": 720 }`, to prefer a modest virtual monitor.
-This uses the CSS-reference grid without HiDPI supersampling, then fits
-that grid within the declared maximum while preserving aspect ratio within
-the connector's bounds. Width must be a whole number from 640 through
-3840 and height from 480 through 2160. A smaller pane keeps its reference
-size unless it is under the 640×480 connector minimum; then it is scaled
-up as a whole until both axes meet the minimum, so the mode keeps the
-pane's aspect and fills the pane. If `displayScale` is
-also declared, that scale is applied before the maximum. The bounded
-monitor reports 96 reference DPI, and the chosen scanout, cursor and input
-coordinates all use the actual guest grid.
+This uses the CSS-reference grid without HiDPI supersampling. Width must
+be a whole number from 640 through 3840 and height from 480 through 2160.
+If `displayScale` is also declared, that scale is applied to the grid
+first. The page reports the grid and the maximum to the kernel, which
+derives the preferred mode (`preferred_mode_size` in
+`crates/runtime-core/src/dri/modes.rs`):
+
+1. A grid under the 640×480 connector minimum is scaled up as a whole
+   until both axes meet it, so the mode keeps the pane's aspect and fills
+   the pane.
+2. A grid over the maximum (the declared one, else 3840×2160) is scaled
+   down as a whole until it fits, keeping its aspect. Otherwise the grid
+   is the mode.
+3. A pane whose aspect the range cannot hold at any scale (400×1000
+   under a 1280×720 maximum, or a 20×600 strip) is clamped per axis
+   without scaling: 640×720 and 640×600. The maximum always wins, and no
+   axis grows beyond the larger of its own size and the minimum, so a
+   transient narrow pane cannot become a near-maximal mode that clients
+   keep from startup.
+
+The bounded monitor reports 96 reference DPI, and the chosen scanout,
+cursor and input coordinates all use the actual guest grid.
 
 The maximum constrains the preferred monitor size, rather than removing
 higher standard modes from the virtual connector. A guest can explicitly

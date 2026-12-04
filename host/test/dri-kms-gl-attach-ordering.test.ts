@@ -120,7 +120,7 @@ it.each([false, true])("rebuilds a recreated EGL window before drawing (new cont
     getKmsCanvas: () => canvas,
     getKmsCrtcIds: () => [1],
     markKmsCanvasGlOwned: () => {},
-    getKmsDisplaySize: () => ({ width: 640, height: 480 }),
+    getKmsModeSize: () => ({ width: 640, height: 480 }),
     onKmsGlPresented: (crtc: number) => presented.push(crtc),
   });
   kernel.gl.bind({ displayFileId: 1n, pid: PID, cmdbufAddr: 128, cmdbufLen: 0 });

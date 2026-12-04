@@ -89,10 +89,11 @@ import {
   negErrno,
   WasmPosixKernel,
   type KernelPointer,
+  type KmsDisplayGrid,
+  type KmsDisplayReportResult,
   type KmsDisplaySize,
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
-import { connectorModeSize } from "./dri/kms-registry";
 import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "./dri/vblank-clock";
 import { getCanvasWebGl2Context } from "./webgl/canvas-context";
 import { ABSOLUTE_POINTER_EXTENT } from "./input/input-source.js";
@@ -3943,6 +3944,11 @@ export class CentralizedKernelWorker {
    *  texture, instead of scaling an fb-sized bitmap in CSS. Absent →
    *  the canvas tracks the framebuffer size. */
   private kmsDisplaySizes = new Map<number, KmsDisplaySize>();
+  /** The connector's preferred mode per CRTC, as the kernel derived it
+   *  from the last display report (`kernel_kms_report_display`). Sizes a
+   *  drawing buffer that has no framebuffer yet, so it and the mode the
+   *  guest reads can never disagree by a pixel. */
+  private kmsModeSizes = new Map<number, KmsDisplaySize>();
   /** The vblank pump's clock: display frames where the worker has them,
    *  else a timer at the mode's refresh (see dri/vblank-clock.ts). */
   private vblankClock: VblankClock | null = null;
@@ -4110,11 +4116,11 @@ export class CentralizedKernelWorker {
         const stats = this.kmsStatsViews.get(crtcId);
         if (stats && stats.length > 7) Atomics.store(stats, 7, 0);
       },
-      // Display size for connector-mode derivation (host_kms_mode_info).
-      // Single-head today: any registered CRTC's size stands in for the
+      // The kernel's preferred mode, for a GL canvas with no FB yet.
+      // Single-head today: any registered CRTC's mode stands in for the
       // one virtual connector.
-      getKmsDisplaySize: () => {
-        for (const size of this.kmsDisplaySizes.values()) return size;
+      getKmsModeSize: () => {
+        for (const size of this.kmsModeSizes.values()) return size;
         return undefined;
       },
       // The first SETCRTC/PAGE_FLIP needs vblank ticks to retire its flips;
@@ -35769,46 +35775,80 @@ export class CentralizedKernelWorker {
       }
     }
     this.startVblankPump();
+    // Learn the kernel's current mode (a 0x0 report only asks), so a GL
+    // canvas with no FB and no display report yet still matches it.
+    this.setKmsDisplaySize(crtc_id, 0, 0).catch((error: unknown) => {
+      this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kms-display-report", message: String(error) });
+    });
   }
 
-  /** Report the embedder-side display size (device pixels) for a CRTC's
-   *  canvas. The `"webgl2-scanout"` presenter consumes it: the
-   *  drawing buffer is resized to match and the scanout texture is
-   *  GPU-scaled into it, so the page compositor never rescales an
-   *  fb-sized bitmap. Callers typically feed this from a ResizeObserver
-   *  with `devicePixelContentBoxSize`. Zero/negative dims are ignored
-   *  (a hidden pane reports 0×0 — keep the last real size).
+  /** Report the display a CRTC is shown on. The kernel derives the
+   *  connector's preferred mode from it (`kernel_kms_report_display`,
+   *  `runtime_core::dri::modes::preferred_mode_size`); this resolves with
+   *  that mode and the size presenters draw at, once the kernel has it.
    *
-   *  The pointer's fixed device range remains independent of this size;
-   *  SDL and libinput cache it before the first frame and across modesets.
+   *  - Without `grid`, `width` x `height` is the display in device pixels
+   *    (a ResizeObserver's `devicePixelContentBoxSize`): presenters draw
+   *    at it, and `physicalMm`, when given, is its physical size, from
+   *    which a compositor derives its output scale.
+   *  - With `grid`, it is a reference grid (CSS pixels over the image's
+   *    scale) and `grid.maximum` the image's declared maximum mode, if
+   *    any. Presenters draw at the derived mode, and the connector
+   *    reports it at the CSS reference density; `physicalMm` is unused.
    *
-   *  `physicalMm`, when given, is the display's physical size; the kernel
-   *  reports it on the connector, where a compositor derives its output
-   *  scale from the display's DPI. */
+   *  A zero or negative size (a hidden pane) changes nothing: the kernel
+   *  keeps the last mode, and this resolves with it. The pointer's fixed
+   *  device range remains independent of this size; SDL and libinput
+   *  cache it before the first frame and across modesets. */
   setKmsDisplaySize(
     crtc_id: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.#setKgpuDisplaySize(crtc_id, width, height);
-    if (!(width >= 1) || !(height >= 1)) return;
-    // Sanity cap: a bogus resize report must not allocate an absurd
-    // drawing buffer.
-    const display: KmsDisplaySize = {
-      width: Math.min(Math.round(width), 4096),
-      height: Math.min(Math.round(height), 4096),
-    };
-    // Millimetres are only meaningful when both are positive and sane (a
-    // 10 m display is a bogus report, not a physical size).
-    if (
-      physicalMm && physicalMm.width >= 1 && physicalMm.height >= 1 &&
-      physicalMm.width <= 10_000 && physicalMm.height <= 10_000
-    ) {
-      display.mmWidth = Math.round(physicalMm.width);
-      display.mmHeight = Math.round(physicalMm.height);
-    }
-    this.kmsDisplaySizes.set(crtc_id, display);
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const visible = width >= 1 && height >= 1;
+    // In 1/256 pixel, bounded to the u32 the export takes.
+    const subpixels = (value: number) => visible
+      ? Math.min(Math.round(value * 256), 0xffff_ffff) >>> 0 : 0;
+    const whole = (value: number | undefined) =>
+      Number.isFinite(value) && value! >= 1 ? Math.min(Math.round(value!), 0xffff_ffff) >>> 0 : 0;
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("KMS display report", (entry) => {
+        const report = this.#kernelInstanceForEntry(entry).exports.kernel_kms_report_display as
+          | ((crtc: number, w: number, h: number, maxW: number, maxH: number,
+              mmW: number, mmH: number, flags: number) => number)
+          | undefined;
+        if (typeof report !== "function") {
+          reject(new Error("kernel has no kernel_kms_report_display export"));
+          return undefined;
+        }
+        const w = subpixels(width), h = subpixels(height);
+        const maxW = whole(grid?.maximum?.width), maxH = whole(grid?.maximum?.height);
+        const mmW = grid ? 0 : whole(physicalMm?.width), mmH = grid ? 0 : whole(physicalMm?.height);
+        const flags = grid ? 1 : 0;
+        const packed = report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags) >>> 0;
+        if (packed === 0) {
+          resolve(undefined);
+          return undefined;
+        }
+        const mode = { width: packed >>> 16, height: packed & 0xffff };
+        this.kmsModeSizes.set(crtc_id, mode);
+        if (visible) {
+          // Sanity cap: a bogus resize report must not allocate an absurd
+          // drawing buffer.
+          const display = grid ? mode : {
+            width: Math.min(Math.round(width), 4096),
+            height: Math.min(Math.round(height), 4096),
+          };
+          this.kmsDisplaySizes.set(crtc_id, display);
+          this.#setKgpuDisplaySize(crtc_id, display.width, display.height);
+        }
+        const display = this.kmsDisplaySizes.get(crtc_id);
+        resolve({ mode, ...(display ? { display: { ...display } } : {}) });
+        return undefined;
+      });
+    });
   }
 
   /** Attach a stats SAB for a CRTC without registering a scanout canvas.
@@ -36143,9 +36183,9 @@ export class CentralizedKernelWorker {
 
         const cursorPlanes = Array.from(this.kmsCursorPlanes, ([crtcId, plane]) => {
           const fb = this.#kernel.kms.currentFb(crtcId);
-          const size = fb ?? connectorModeSize(this.kmsDisplaySizes.get(crtcId));
-          return { crtcId, plane, width: size.width, height: size.height, composited: crtcGamma(crtcId) !== null };
-        });
+          const size = fb ?? this.kmsModeSizes.get(crtcId);
+          return size && { crtcId, plane, width: size.width, height: size.height, composited: crtcGamma(crtcId) !== null };
+        }).filter(plane => plane !== undefined);
         entry.deferObserverEffect(() => {
           if (this.vblankClock !== clock) return undefined;
           for (const { crtcId, plane, width, height, composited } of cursorPlanes) {

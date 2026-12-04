@@ -753,20 +753,6 @@ pub trait HostIO {
     }
 
     #[allow(unused_variables)]
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
-        wasm_posix_shared::dri::WpkDrmModeModeinfo::default()
-    }
-
-    /// The connector's physical size in millimetres, `(width, height)`, as
-    /// `DRM_IOCTL_MODE_GETCONNECTOR` reports it. `(0, 0)` means unknown,
-    /// which is what a real connector reports when the panel gives no size
-    /// (and what a host with no display reports).
-    #[allow(unused_variables)]
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) {
-        (0, 0)
-    }
-
-    #[allow(unused_variables)]
     fn kms_addfb(
         &mut self,
         pid: i32,

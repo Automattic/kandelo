@@ -31,7 +31,7 @@ for (const density of [1, 2])
                         physicalReports.push({ width: dp?.inlineSize ?? entry.contentRect.width * devicePixelRatio, height: dp?.blockSize ?? entry.contentRect.height * devicePixelRatio });
                     } });
                     physicalObserver.observe(viewport);
-                    const kernel = { kmsAttachCanvas: (_id: number, screen: OffscreenCanvas, _stats: unknown, opts: any) => { offscreen = screen; options.push(Object.keys(opts)); }, kmsSetDisplaySize: (id: number, width: number, height: number, mm: unknown) => sizes.push({ id, width, height, mm }) };
+                    const kernel = { kmsAttachCanvas: (_id: number, screen: OffscreenCanvas, _stats: unknown, opts: any) => { offscreen = screen; options.push(Object.keys(opts)); }, kmsSetDisplaySize: async (id: number, width: number, height: number, mm: unknown, grid?: unknown) => { sizes.push({ id, width, height, mm, grid }); return { mode: { width: Math.min(3840, Math.max(640, Math.round(width) & ~1)), height: Math.min(2160, Math.max(480, Math.round(height) & ~1)) } }; } };
                     const host = new LiveKernelHost();
                     if (scale !== null)
                         host.setPresentation({ ...host.getPresentation(), displayScale: scale });

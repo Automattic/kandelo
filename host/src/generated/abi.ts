@@ -906,6 +906,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_kgpu_watchdog",
   "kernel_kms_cursor_configure",
   "kernel_kms_cursor_read",
+  "kernel_kms_report_display",
   "kernel_mark_process_signaled",
   "kernel_pcm_claim_transport",
   "kernel_pcm_clock_update",

@@ -401,10 +401,6 @@ unsafe extern "C" {
     /// (a completion's output bytes, `host_proc_write_bytes`). See
     /// `runtime_core::memory::CleanStamp`.
     fn host_proc_quiescent_epoch(pid: i32) -> i64;
-    fn host_kms_mode_info(connector_id: u32, out_ptr: *mut u8);
-    /// Writes the connector's physical size, two u32s (width, height) in
-    /// millimetres, to `out_ptr`; zeros when the display's size is unknown.
-    fn host_kms_connector_mm(connector_id: u32, out_ptr: *mut u32);
     fn host_kms_addfb(
         pid: i32,
         fb_id: u32,
@@ -1371,18 +1367,6 @@ impl HostIO for WasmHostIO {
             Ok(len) => unsafe { host_proc_validate_range(pid, addr, len, access as u32) },
             Err(_) => -(Errno::EFAULT as i32),
         }
-    }
-
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
-        let mut info = wasm_posix_shared::dri::WpkDrmModeModeinfo::default();
-        unsafe { host_kms_mode_info(connector_id, &mut info as *mut _ as *mut u8) }
-        info
-    }
-
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) {
-        let mut mm = [0u32; 2];
-        unsafe { host_kms_connector_mm(connector_id, mm.as_mut_ptr()) }
-        (mm[0], mm[1])
     }
 
     fn kms_addfb(
@@ -19520,6 +19504,45 @@ pub extern "C" fn kernel_kms_cursor_read(out_ptr: *mut u8, out_len: u32) -> i32 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_commit_count(crtc_id: u32) -> u64 {
     crate::dri::kms_commit_count(crtc_id)
+}
+
+/// Report the display a CRTC is shown on, and answer the preferred mode the
+/// connector now advertises, packed as `width << 16 | height`, or 0 for a
+/// CRTC this device does not have.
+///
+/// The host reports facts; the kernel decides the mode
+/// (`runtime_core::dri::modes::preferred_mode_size`):
+/// - `width_q8`, `height_q8`: the pane's size in 1/256 pixel. Device
+///   pixels for a native display; for a reference grid (`flags` bit 0),
+///   CSS pixels over the image's scale. 0 x 0 (a hidden pane) changes
+///   nothing and only answers the current mode.
+/// - `max_width`, `max_height`: the image's declared maximum mode, or 0.
+/// - `mm_width`, `mm_height`: the display's physical size in millimetres,
+///   or 0 when unknown. A reference grid has none: the connector reports
+///   its mode at the CSS reference density.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kms_report_display(
+    crtc_id: u32,
+    width_q8: u32,
+    height_q8: u32,
+    max_width: u32,
+    max_height: u32,
+    mm_width: u32,
+    mm_height: u32,
+    flags: u32,
+) -> u32 {
+    let reference = flags & 1 != 0;
+    let report = crate::dri::modes::DisplayReport {
+        width: width_q8,
+        height: height_q8,
+        maximum: (max_width != 0 && max_height != 0).then_some((max_width, max_height)),
+        mm: if reference { (0, 0) } else { (mm_width, mm_height) },
+        reference,
+    };
+    match crate::dri::kms::report_display(crtc_id, report) {
+        Some((width, height)) => (width << 16) | height,
+        None => 0,
+    }
 }
 
 /// Whether `crtc_id` scans out a framebuffer now (lit, with a primary

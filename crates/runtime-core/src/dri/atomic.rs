@@ -416,9 +416,9 @@ pub fn umode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
 /// The virtual connector's `mode_valid`: the host presents only the modes
 /// its connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
-pub fn connector_mode_valid(host: &mut dyn HostIO, mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
+pub fn connector_mode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
     let wanted = mode_timing(mode);
-    if crate::dri::modes::connector_modes(host.kms_mode_info(kms::CONNECTOR_ID))
+    if crate::dri::modes::connector_modes(kms::preferred_mode())
         .iter().any(|m| mode_timing(m) == wanted)
     {
         Ok(())
@@ -788,7 +788,7 @@ impl Commit {
 
     /// `drm_atomic_check_only` for this device. `event` is whether the
     /// commit asks for a completion event or out-fence on its CRTC.
-    pub fn check(&self, host: &mut dyn HostIO, event: bool) -> Result<(), Errno> {
+    pub fn check(&self, event: bool) -> Result<(), Errno> {
         // drm_atomic_plane_check, for the planes in the commit.
         if self.primary_in {
             Self::plane_core_check(&self.primary, false)?;
@@ -812,7 +812,7 @@ impl Commit {
                 return Err(Errno::EINVAL);
             }
             if let Some(mode) = self.crtc.mode.as_ref().filter(|_| self.mode_changed()) {
-                connector_mode_valid(host, mode)?;
+                connector_mode_valid(mode)?;
             }
         }
         // drm_atomic_helper_check_planes: a modeset re-checks every plane.
@@ -1273,7 +1273,7 @@ pub fn atomic_ioctl(
     }
     let out_fence = !test_only && commit.out_fence_ptr != 0 && commit.crtc_in;
     let event = wants_event || out_fence;
-    commit.check(ctx.host, event)?;
+    commit.check(event)?;
     if test_only {
         return Ok(());
     }

@@ -1,5 +1,4 @@
 import type { GpuDeviceState } from "./gpu-device-state";
-import { connectorModeSize } from "../../../host/src/dri/kms-registry";
 import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
 import { kmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
@@ -369,7 +368,8 @@ export interface KernelLike {
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void;
+    grid?: { maximum?: { width: number; height: number } },
+  ): Promise<{ mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined> | void;
   /**
    * Register a stats SAB for `crtcId` without binding a scanout
    * canvas. Used by WebGL-rendered demos that want page-flip
@@ -1699,15 +1699,19 @@ export class LiveKernelHost implements KernelHost {
    */
   private kmsDisplayModeDefault: "auto" | "2d" | "webgl2" | "webgl2-scanout" | null = "webgl2-scanout";
   /**
-   * Last display size (device pixels) reported per CRTC by the
-   * attachKmsDisplay ResizeObserver, which also forwards it to the kernel
-   * (`kmsSetDisplaySize`), where `host_kms_mode_info` derives the
-   * connector's advertised mode from it. Boot flows await the first report
+   * Last display size per CRTC from the attachKmsDisplay ResizeObserver:
+   * device pixels for a native display, or for a reference grid the mode
+   * the kernel derived from it (`kmsSetDisplaySize`, answered by
+   * `kernel_kms_report_display`). Boot flows await the first report
    * with {@link whenKmsDisplaySized} before spawning a mode-picking client
    * (wlcompositor), so the mode it picks follows the pane. Scoped to the
    * current kernel: detachKernel clears it.
    */
   private kmsDisplaySizes = new Map<number, { width: number; height: number }>();
+  /** The newest display report per CRTC: a reference grid's mode arrives
+   *  from the kernel asynchronously, and an older answer must not replace
+   *  a newer report's. */
+  private kmsDisplayReportSequence = new Map<number, number>();
   /** Pending {@link whenKmsDisplaySized} calls per CRTC. */
   private kmsDisplaySizeWaiters = new Map<
     number,
@@ -3775,24 +3779,41 @@ export class LiveKernelHost implements KernelHost {
           : dp?.blockSize ?? entry.contentRect.height * (globalThis.devicePixelRatio || 1);
         // Hidden panes must not replace a live mode with the minimum.
         if (!(requestedWidth >= 1) || !(requestedHeight >= 1)) return;
-        // Use the connector's actual bounded grid for virtual physical size
-        // too, so rounding and minimum modes cannot introduce another DPI
-        // multiplier. Native output retains CSS-derived reference size.
+        // A bounded demo reports a reference grid and its image's maximum;
+        // the kernel derives the mode (runtime_core::dri::modes), and its
+        // physical size at the CSS reference density, so rounding and
+        // minimum modes cannot introduce another DPI multiplier. Native
+        // output reports device pixels and the CSS-derived physical size.
         // Image-owned resolution limits bound real BOs, rather than only
         // enlarging CSS while the guest continues rendering native pixels.
-        const reduction = maximum === undefined ? 1
-          : Math.min(1, maximum.width / requestedWidth, maximum.height / requestedHeight);
         const virtual = scale !== undefined || maximum !== undefined;
-        const { width, height } = virtual
-          ? connectorModeSize({ width: requestedWidth * reduction, height: requestedHeight * reduction })
-          : { width: requestedWidth, height: requestedHeight };
-        const physicalMm = {
-          width: ((virtual ? width : entry.contentRect.width) * 25.4) / 96,
-          height: ((virtual ? height : entry.contentRect.height) * 25.4) / 96,
+        const sequence = (this.kmsDisplayReportSequence.get(crtcId) ?? 0) + 1;
+        this.kmsDisplayReportSequence.set(crtcId, sequence);
+        const settle = (size: { width: number; height: number }) => {
+          // Only the newest report on the attached kernel may land.
+          if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+          this.kmsDisplaySizes.set(crtcId, size);
+          this.settleKmsDisplaySizeWaiters(crtcId, size);
         };
-        this.kmsDisplaySizes.set(crtcId, { width, height });
-        kernel.kmsSetDisplaySize?.(crtcId, width, height, physicalMm);
-        this.settleKmsDisplaySizeWaiters(crtcId, { width, height });
+        if (virtual) {
+          const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, undefined,
+            maximum === undefined ? {} : { maximum: { ...maximum } });
+          void Promise.resolve(answer).then((result) => {
+            if (result?.mode) settle({ width: result.mode.width, height: result.mode.height });
+          }, (error: unknown) => {
+            console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+          });
+        } else {
+          const physicalMm = {
+            width: (entry.contentRect.width * 25.4) / 96,
+            height: (entry.contentRect.height * 25.4) / 96,
+          };
+          const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, physicalMm);
+          void Promise.resolve(answer).catch((error: unknown) => {
+            console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+          });
+          settle({ width: requestedWidth, height: requestedHeight });
+        }
       });
       resizeObserver.observe(resizeTarget);
       this.kmsResizeObservers.set(canvas, resizeObserver);

@@ -442,6 +442,16 @@ export, extending that bump too. The executor's `bo_create` and `bo_destroy` bac
 raise the GPU shell interface to 5. The kgpu protocol stays 2, which
 defined both record kinds, and the command stream is unchanged.
 
+Rust GPU slice 7 (review I2) moves the connector's preferred mode into
+the kernel. The host reports its display through the new
+`kernel_kms_report_display` export (the pane's size in 1/256 pixel, the
+image's maximum mode, the physical size, and whether the size is a
+reference grid), and Rust derives the mode and the physical size. The
+`host_kms_mode_info` and `host_kms_connector_mm` imports are removed.
+These are kernel-host changes that extend the same `HOST_ADAPTER_VERSION`
+44 history line (slice 7 ruling J10), which is renumbered at the batch
+merge. The program digest and `ABI_VERSION` 56 are unchanged.
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

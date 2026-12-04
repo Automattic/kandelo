@@ -2447,7 +2447,11 @@ pub mod abi {
     ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
     ///    exports (Rust GPU slices 1-5); and, while a restart is
     ///    outstanding, `kernel_kgpu_watchdog` watches it, answering -2 once
-    ///    it did not serve within the kernel's bound (slice 7 ruling T1).
+    ///    it did not serve within the kernel's bound (slice 7 ruling T1);
+    ///    and the connector's preferred mode is the kernel's: the host
+    ///    reports its display through the `kernel_kms_report_display`
+    ///    export, which replaces the `host_kms_mode_info` and
+    ///    `host_kms_connector_mm` imports (slice 7 review I2).
     pub const HOST_ADAPTER_VERSION: u32 = 44;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
@@ -2663,6 +2667,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
+        HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_configure"),

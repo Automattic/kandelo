@@ -30,6 +30,7 @@ import type { ImageBuildDeterminism } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { readFileSync } from "node:fs";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -853,19 +854,23 @@ export class NodeKernelHost {
   }
 
   /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Mirrors `BrowserKernel.kmsSetDisplaySize`. Feeds the virtual
-   * connector's PREFERRED mode (so mode-picking clients see it) and, when
-   * an OffscreenCanvas polyfill provides a real canvas, the
-   * `webgl2-scanout` presenter's drawing-buffer size.
+   * Report the display a CRTC is shown on. Mirrors
+   * `BrowserKernel.kmsSetDisplaySize`: the kernel derives the connector's
+   * PREFERRED mode (so mode-picking clients see it) and, when an
+   * OffscreenCanvas polyfill provides a real canvas, the `webgl2-scanout`
+   * presenter draws at the resolved display size.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToWorker({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this._nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**

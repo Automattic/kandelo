@@ -4666,7 +4666,11 @@ port.on("message", (msg: MainToKernelMessage) => {
       kernelWorker.attachKmsStats(msg.crtcId, msg.stats);
       break;
     case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm);
+      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
+        result => post({ type: "response", requestId: msg.requestId, result }),
+        error => post({ type: "response", requestId: msg.requestId, result: undefined,
+          error: error instanceof Error ? error.message : String(error) }),
+      );
       break;
     case "input_event_inject":
       kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);

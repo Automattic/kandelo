@@ -295,6 +295,11 @@ export interface KmsSetDisplaySizeMessage {
   /** The display's physical size in millimetres, when the embedder knows
    *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
   physicalMm?: { width: number; height: number };
+  /** Present when the size is a reference grid rather than device pixels
+   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
+  grid?: { maximum?: { width: number; height: number } };
+  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
+  requestId: number;
 }
 
 /**
