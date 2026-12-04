@@ -40,6 +40,7 @@ export class GroupedWorkerRuntime {
   private wait: GroupedWorkerWait32 | undefined;
   private bound = false;
   private validatedModule: WebAssembly.Module | undefined;
+  private breakChannel: number | undefined;
 
   constructor(envelope: unknown, expected: GroupReplicaMemoryExpectation,
     private preparedProgram?: { bytes: ArrayBuffer; module: WebAssembly.Module }) {
@@ -127,6 +128,14 @@ export class GroupedWorkerRuntime {
   imports(imports: WebAssembly.Imports, channelOffset: number): WebAssembly.Imports {
     if (!this.validatedModule) return fail('Grouped imports require validated program metadata');
     const channel = new WorkerChannelIPC(this.source, channelOffset, this.wait32);
+    // Host code in this Worker (loader, syscall shims) writes guest memory
+    // through this source; its breaks use this task's own channel.
+    if (this.breakChannel === undefined) {
+      this.source.bindCopyOnWriteBreak(address => channel.breakCopyOnWriteForHost(address));
+      this.breakChannel = channelOffset;
+    } else if (this.breakChannel !== channelOffset) {
+      return fail('Grouped Worker imports name another task channel');
+    }
     // Guard the SDK request too: a stop while blocked must escape guest
     // handlers before any source continuation can touch the old address space.
     const guarded = this.guard.wrap({ ...imports,

@@ -81,6 +81,17 @@ native or graphics lookup. Kernel process-byte imports, extent validation,
 syscall planning and completion use that source. The native snapshot comparator
 remains on its direct path; grouped comparisons request an owned read.
 
+A grouped fork leaves untouched private pages shared and marked copy-on-write.
+Host writes, atomic stores, read-modify-writes and notifies through a grouped
+source call the Rust access helper's `private` first. It asks the source's
+break transport to break each copy-on-write page, then translates the range
+again, so the host never stores into a frame another image still reads. Reads
+and preflight checks never break. A process Worker's transport is its own
+task's channel (request 603), refused while that channel carries a request.
+The kernel Worker has no transport yet, so its writes to a copy-on-write page
+fault. A grouped source offers no engine observation by virtual address:
+the kernel Worker arms observations only on physical words Rust selected.
+
 Kernel image access outlives any one execution replica. Native channel listeners
 pin the exact physical word they armed until the engine promise settles, even
 after source revocation or a page-table change. Notification alone proves no

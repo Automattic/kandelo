@@ -34,7 +34,17 @@ call it.
 The normal translator adds this import and `kernelCopyOnWrite: 1` metadata.
 Existing grouped artifacts have neither, so they cannot break an alias:
 admission refuses them, and they must be rebuilt through the normal SDK.
-Rebuild the kernel and host together. Program ABI 56, its digest, the base
+Rebuild the kernel and host together.
+
+Host code that writes, waits or notifies through a grouped address space
+breaks the same way. The host's access helper, compiled from
+`crates/shared/src/group_access.rs`, is now `kandelo.host-memory.v3`
+(version 3). It imports `break_copy_on_write(address) -> i64` from its host
+and exports `private`, which breaks every copy-on-write page of a range
+before the write is translated. It adds rights bit `PRIVATE` (4) for wait
+and notify, and result code `NO_MEMORY` (-6). A process Worker serves each
+break as request 603 on its own idle channel. The kernel Worker does not yet
+have a break transport: its writes to a copy-on-write page still fault. Program ABI 56, its digest, the base
 syscall table and the supported-program baseline are unchanged.
 
 ## Caller-sized getgroups capacity
