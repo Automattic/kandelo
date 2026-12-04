@@ -28,9 +28,7 @@ wasm32posix-cc -shared -Wl,--no-export-dynamic \
 node "$here/native-imports.mjs" "$work/libnode-undici-llhttp.raw.so" "$work/native-imports.json"
 "$root/scripts/run-wasm-fork-instrument.sh" "$work/libnode-undici-llhttp.raw.so" -o "$work/libnode-undici-llhttp.so"
 (cd "$root" && cargo xtask stamp-abi-contract "$work/libnode-undici-llhttp.so")
-wasm32posix-shared-memory --side-module "$work/libnode-undici-llhttp.so" -o "$work/libnode-undici-llhttp.grouped.wasm"
 install -m644 "$work/libnode-undici-llhttp.so" "$out/lib/"
-install -m644 "$work/libnode-undici-llhttp.grouped.wasm" "$out/lib/"
 install -m644 "$here/kandelo_undici_llhttp.h" "$out/include/"
 install -m644 "$work/native-imports.json" "$out/share/kandelo/undici-llhttp/"
 install -m644 "$work/node-source/LICENSE" "$out/share/licenses/node-undici-llhttp/LICENSE.node"

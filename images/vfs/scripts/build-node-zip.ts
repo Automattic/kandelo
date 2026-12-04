@@ -1,17 +1,18 @@
 #!/usr/bin/env -S npx tsx
 /** Package the normal Node executable, native Amaro and unchanged bundled npm.
- * Grouped translations of the two approved side modules are addressed by the
- * SHA-256 of the ordinary library bytes that this archive also installs.
+ * Each library package derives the grouped variant of its side module at the
+ * SHA-256 of the ordinary library bytes (tools/xtask/src/shared_memory_side_modules.rs);
+ * this archive installs it at the same content address beside the library.
  */
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {chmodSync,copyFileSync,cpSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync} from 'node:fs';
+import {chmodSync,copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync} from 'node:fs';
 import {join,relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
-const [nodePath,npmSource,amaroPath,undiciPath,outputZip,amaroGrouped,undiciGrouped]=process.argv.slice(2);
-if(!nodePath||!npmSource||!amaroPath||!undiciPath||!outputZip||!amaroGrouped||!undiciGrouped) {
-  throw Error('usage: build-node-zip.ts NODE_WASM NPM_SOURCE AMARO_LIBRARY UNDICI_LIBRARY OUTPUT_ZIP AMARO_GROUPED UNDICI_GROUPED');
+const [nodePath,npmSource,amaroPath,undiciPath,outputZip,amaroVariants,undiciVariants]=process.argv.slice(2);
+if(!nodePath||!npmSource||!amaroPath||!undiciPath||!outputZip||!amaroVariants||!undiciVariants) {
+  throw Error('usage: build-node-zip.ts NODE_WASM NPM_SOURCE AMARO_LIBRARY UNDICI_LIBRARY OUTPUT_ZIP AMARO_VARIANT_ROOT UNDICI_VARIANT_ROOT');
 }
 const pkg=JSON.parse(readFileSync(join(npmSource,'package.json'),'utf8'));
 if(pkg.name!=='npm'||pkg.version!=='11.20.0')throw Error('Expected pinned Node26.13.0 bundled npm11.20.0');
@@ -23,8 +24,8 @@ try {
  symlinkSync('spidermonkey-node',join(work,'bin/node'));
  copyFileSync(amaroPath,join(work,'lib/libnode-amaro.so'));chmodSync(join(work,'lib/libnode-amaro.so'),0o755);
  copyFileSync(undiciPath,join(work,'lib/libnode-undici-llhttp.so'));chmodSync(join(work,'lib/libnode-undici-llhttp.so'),0o755);
- installGroupedVariant(amaroPath,amaroGrouped);
- installGroupedVariant(undiciPath,undiciGrouped);
+ installGroupedVariant(amaroPath,amaroVariants);
+ installGroupedVariant(undiciPath,undiciVariants);
  cpSync(npmSource,join(work,'lib/npm'),{recursive:true,verbatimSymlinks:true,filter:(path)=>{
   const rel=relative(npmSource,path).replaceAll('\\','/');
   // The separate npm-docs archive owns these upstream pages.
@@ -38,8 +39,10 @@ try {
 }finally{makeDirectoriesWritable(work);rmSync(work,{recursive:true,force:true});}
 // Resolver source trees are sealed read-only. Change only our private copy,
 // leaving verified inputs untouched and preserving symlinks and file bytes.
-function installGroupedVariant(ordinaryPath:string,groupedPath:string):void {
+function installGroupedVariant(ordinaryPath:string,variantRoot:string):void {
  const digest=createHash('sha256').update(readFileSync(ordinaryPath)).digest('hex');
+ const groupedPath=join(variantRoot,digest,'program.wasm');
+ if(!existsSync(groupedPath))throw Error(`grouped variant of ${ordinaryPath} is missing at ${groupedPath}`);
  const destination=join(work,'libexec/kandelo/memory-group',digest);
  mkdirSync(destination,{recursive:true});
  copyFileSync(groupedPath,join(destination,'program.wasm'));

@@ -139,6 +139,21 @@ pub struct ProgramOutput {
     /// the SDK shared-memory transform. The source output stays unchanged.
     #[serde(default)]
     pub shared_memory_from: Option<String>,
+    /// Set only on the outputs the manifest loader derives: the grouped
+    /// variant of this `[[runtime_files]]` side module (an artifact path).
+    /// See `DepsManifest::shared_memory_side_modules`.
+    #[serde(skip)]
+    pub shared_memory_side_module_from: Option<String>,
+}
+
+/// `[shared_memory]`: a package's explicit opt-out from grouped variants of
+/// its side modules. The only accepted form is `side_module_variants =
+/// false` with a non-empty `reason`, because deriving them is the default.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSharedMemory {
+    side_module_variants: bool,
+    reason: String,
 }
 
 /// A non-Wasm file that a program package needs at runtime.
@@ -456,6 +471,14 @@ pub struct DepsManifest {
     /// behavior). `dead_code` allow until the floor is enforced.
     #[allow(dead_code)]
     pub kernel_abi: Option<u32>,
+
+    /// Side modules (`.so` artifacts) whose memory-group variants this
+    /// package derives (`shared_memory_side_modules.rs`): a library's
+    /// `[outputs].libs`, and the `[[runtime_files]]` of a program that has a
+    /// grouped output (`shared_memory_from`). Empty when `[shared_memory]`
+    /// opts out. A program's variants are also listed in `program_outputs`,
+    /// as derived ZIP outputs.
+    pub shared_memory_side_modules: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1381,6 +1404,8 @@ struct Raw {
     /// ABI-floor check. Absent = no declared floor.
     #[serde(default)]
     kernel_abi: Option<u32>,
+    #[serde(default)]
+    shared_memory: Option<RawSharedMemory>,
 }
 
 /// Default `outputs` value when the key is absent: an empty table.
@@ -2042,6 +2067,62 @@ impl DepsManifest {
             }
         };
 
+        // Grouped variants of side modules (shared_memory_side_modules.rs).
+        // A memory-group process loads only a side module whose translated
+        // variant is installed at its content address, so a package derives
+        // one for every side module a grouped process may load: each `.so`
+        // of a library, and each `.so` runtime file of a program that has a
+        // grouped output. A program's are declared here as derived outputs,
+        // so the resolver receipts, mirrors and validates them like any
+        // other output; a library's live beside its libraries at their
+        // content address. `[shared_memory] side_module_variants = false`
+        // opts out, with a reason.
+        let mut program_outputs = program_outputs;
+        let opted_out = match &raw.shared_memory {
+            None => false,
+            Some(policy) if !policy.side_module_variants && !policy.reason.trim().is_empty() => true,
+            Some(_) => {
+                return Err("[shared_memory] accepts only side_module_variants = false with a non-empty reason".into())
+            }
+        };
+        let shared_memory_side_modules: Vec<String> = if opted_out {
+            Vec::new()
+        } else {
+            match raw.kind {
+                ManifestKind::Library => outputs.libs.iter().filter(|lib| lib.ends_with(".so")).cloned().collect(),
+                ManifestKind::Program if program_outputs.iter().any(|output| output.shared_memory_from.is_some()) => {
+                    runtime_files.iter().map(|file| &file.artifact).filter(|artifact| artifact.ends_with(".so")).cloned().collect()
+                }
+                _ => Vec::new(),
+            }
+        };
+        if !shared_memory_side_modules.is_empty() {
+            if raw.build.toolchain != PackageToolchain::Sdk {
+                return Err("grouped side-module variants require the SDK toolchain; opt out with [shared_memory]".into());
+            }
+            if raw.arches.iter().any(|arch| *arch != TargetArch::Wasm32) {
+                return Err("grouped side-module variants support only wasm32; opt out with [shared_memory]".into());
+            }
+        }
+        if matches!(raw.kind, ManifestKind::Program) {
+            for artifact in &shared_memory_side_modules {
+                let stem = artifact.strip_suffix(".so").unwrap();
+                let name = format!("{}-shared", Path::new(stem).file_name().unwrap().to_string_lossy());
+                let wasm = format!("{stem}-shared.zip");
+                if program_outputs.iter().any(|output| output.name == name || output.wasm == wasm) {
+                    return Err(format!("the grouped variant of side module {artifact:?} ({name}, {wasm}) collides with a declared output"));
+                }
+                program_outputs.push(ProgramOutput {
+                    name,
+                    wasm,
+                    fork_instrumentation: ForkInstrumentationPolicy::Disabled,
+                    original_wasm: None,
+                    shared_memory_from: None,
+                    shared_memory_side_module_from: Some(artifact.clone()),
+                });
+            }
+        }
+
         if matches!(raw.kind, ManifestKind::Program) {
             for output in &program_outputs {
                 if let Some(source_name) = &output.shared_memory_from {
@@ -2163,6 +2244,7 @@ impl DepsManifest {
             target_arches,
             dir,
             kernel_abi: raw.kernel_abi,
+            shared_memory_side_modules,
         })
     }
 
@@ -3562,6 +3644,79 @@ probe = { args = ["--version"], version_regex = "(unclosed" }
     // scripts (via `install-local-binary.sh` → `xtask build-deps
     // output-path`) can land freshly-built artifacts at the same
     // relative path the resolver writes its symlinks to.
+
+    #[test]
+    fn grouped_programs_derive_their_side_module_variants() {
+        let grouped = r#"
+[[outputs]]
+name = "engine"
+wasm = "engine.wasm"
+
+[[outputs]]
+name = "engine-shared"
+wasm = "engine-shared.zip"
+shared_memory_from = "engine"
+fork_instrumentation = "disabled"
+
+[[runtime_files]]
+artifact = "lib/engine/libsky.so"
+guest_path = "/usr/lib/engine/libsky.so"
+
+[[runtime_files]]
+artifact = "share/engine/fonts.dat"
+guest_path = "/usr/share/engine/fonts.dat"
+"#;
+        let manifest = program_manifest("engine", grouped);
+        assert_eq!(manifest.shared_memory_side_modules, ["lib/engine/libsky.so"]);
+        let derived = manifest.program_outputs.last().unwrap();
+        assert_eq!(derived.name, "libsky-shared");
+        assert_eq!(derived.wasm, "lib/engine/libsky-shared.zip");
+        assert_eq!(derived.shared_memory_side_module_from.as_deref(), Some("lib/engine/libsky.so"));
+        assert_eq!(derived.fork_instrumentation, ForkInstrumentationPolicy::Disabled);
+        // A program with no grouped output runs its side modules ordinary
+        // only, so it derives none.
+        let ordinary = grouped.replace("shared_memory_from = \"engine\"\n", "");
+        let ordinary = ordinary.replace("engine-shared.zip", "engine-data.zip");
+        let manifest = program_manifest("engine", &ordinary);
+        assert!(manifest.shared_memory_side_modules.is_empty());
+        assert!(manifest.program_outputs.iter().all(|output| output.shared_memory_side_module_from.is_none()));
+        // An explicit opt-out needs a reason.
+        let opted_out = format!("{grouped}\n[shared_memory]\nside_module_variants = false\nreason = \"loaded only ordinary\"\n");
+        assert!(program_manifest("engine", &opted_out).shared_memory_side_modules.is_empty());
+        for bad in [
+            "[shared_memory]\nside_module_variants = false\nreason = \" \"\n",
+            "[shared_memory]\nside_module_variants = true\nreason = \"why\"\n",
+            "[shared_memory]\nside_module_variants = false\n",
+        ] {
+            assert!(try_program_manifest("engine", &format!("{grouped}\n{bad}")).is_err(), "{bad}");
+        }
+        // A derived name or path never shadows a declared output.
+        let clash = format!("{grouped}\n[[outputs]]\nname = \"libsky-shared\"\nwasm = \"other.wasm\"\n");
+        assert!(try_program_manifest("engine", &clash).unwrap_err().contains("collides with a declared output"));
+    }
+
+    #[test]
+    fn libraries_derive_variants_of_their_side_modules() {
+        let text = r#"
+kind = "library"
+name = "plugin"
+version = "1.0"
+depends_on = []
+
+[source]
+url = "https://example.test/plugin-1.0.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "TestLicense"
+
+[outputs]
+libs = ["lib/libplugin.so", "lib/libplugin.a"]
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(manifest.shared_memory_side_modules, ["lib/libplugin.so"]);
+        assert!(manifest.program_outputs.is_empty());
+    }
 
     fn program_manifest(name: &str, outputs_section: &str) -> DepsManifest {
         try_program_manifest(name, outputs_section).unwrap()

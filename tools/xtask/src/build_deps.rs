@@ -47,6 +47,8 @@
 
 #[path = "shared_memory_outputs.rs"]
 mod shared_memory_outputs;
+#[path = "shared_memory_side_modules.rs"]
+mod shared_memory_side_modules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -7550,6 +7552,9 @@ fn compute_sha_with_identity_context_for_platform(
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
                 }
+                if let Some(source) = &out.shared_memory_side_module_from {
+                    h.update(b"|shared_memory_side_module_from="); h.update(source.as_bytes());
+                }
                 if let Some(original) = &out.original_wasm {
                     h.update(b"|original_wasm=");
                     h.update((original.len() as u64).to_le_bytes());
@@ -7611,6 +7616,9 @@ fn compute_sha_with_identity_context_for_platform(
     }
     for input in shared_memory_outputs::input_digests(target)? {
         h.update(b"shared-memory-output-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
+    }
+    for input in shared_memory_side_modules::input_digests(target)? {
+        h.update(b"shared-memory-side-module-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
     }
     if policy == ResolvePolicy::SourceOnlyV1
         && matches!(target.kind, ManifestKind::Library | ManifestKind::Program)
@@ -13471,6 +13479,7 @@ fn validate_source_only_cache_artifacts_from_receipt(
                     ));
                 }
                 shared_memory_outputs::validate(target, output, &root.path)?;
+                shared_memory_side_modules::validate(target, output, &root.path)?;
                 if let Some(original) = &output.original_wasm {
                     let entry = require_source_only_receipt_entry(target, receipt, original, "original Wasm", true)?;
                     if entry.mode & 0o7111 != 0 {
@@ -14883,6 +14892,7 @@ fn build_into_cache(
         Err(error) => return Err(error),
     };
     let dependency_shared_memory_inputs = shared_memory_outputs::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_shared_memory_inputs = shared_memory_side_modules::extend_dependency_inputs(dependency_shared_memory_inputs, target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_original_inputs = write_dependency_original_inputs(target, registry, &dependency_paths,
         arch, abi_version, policy, &work.recipe_work)?;
 
@@ -15112,6 +15122,7 @@ fn build_into_cache(
         stamp_program_outputs(target, &tmp, repo_root, abi_version, cache_key_sha)?;
     }
     shared_memory_outputs::finalize(target, &tmp, arch, false)?;
+    shared_memory_side_modules::finalize(target, &tmp, arch, false)?;
 
     // Kind-aware validation. Library and program manifests carry a
     // declared outputs list (libs/headers/pkgconfig/files or program wasms)
@@ -17497,6 +17508,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, dir)?;
+                shared_memory_side_modules::validate(target, out, dir)?;
                 if let Some(original) = &out.original_wasm {
                     let original_path = validate_declared_artifact(target, dir, original,
                         "original Wasm", "missing from cache entry", true)?;
@@ -17641,6 +17653,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, out_dir)?;
+                shared_memory_side_modules::validate(target, out, out_dir)?;
             }
             for runtime_file in &target.runtime_files {
                 validate_declared_artifact(
@@ -19189,6 +19202,7 @@ fn install_local_artifact(
 
     if !claimed_before_member {
         shared_memory_outputs::finalize(manifest, &generation, arch, true)?;
+        shared_memory_side_modules::finalize(manifest, &generation, arch, true)?;
     }
     let present = validate_local_generation_tree(manifest, &generation, &expected)?;
     if present < expected.len() {
