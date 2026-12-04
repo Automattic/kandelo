@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { browserStorageHome, ownedBrowserStorageRoot, removeBrowserStorageRoot,
-  removeNewWritableStreams, removeTreeBestEffort, writableStreamFiles } from "./playwright-storage";
+  removeNewWritableStreams, removeTreeBestEffort, runTemporaryDirectory, writableStreamFiles } from "./playwright-storage";
 
 test("browser homes share one owned root and are removed together", async () => {
   const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
@@ -165,5 +165,55 @@ test("best-effort removal keeps only what the OS refuses", () => {
   } finally {
     chmodSync(locked, 0o700);
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("best-effort removal refuses a directory swapped for a link while it is walked", () => {
+  const root = mkdtempSync(join(tmpdir(), "kandelo-best-effort-swap-"));
+  const outside = mkdtempSync(join(tmpdir(), "kandelo-best-effort-outside-"));
+  try {
+    mkdirSync(join(root, "walked"));
+    writeFileSync(join(root, "walked", "a"), "x");
+    writeFileSync(join(outside, "a"), "keep");
+    const refused = removeTreeBestEffort(root, {
+      afterList: (directory) => {
+        if (directory !== join(root, "walked")) return;
+        // The swap: the listed directory becomes a link to another tree
+        // whose entries share its names.
+        rmSync(directory, { recursive: true });
+        symlinkSync(outside, directory);
+      },
+    });
+    assert.ok(refused.includes(join(root, "walked")), String(refused));
+    assert.equal(readFileSync(join(outside, "a"), "utf8"), "keep");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("the run directory is trusted only by its real path under the worktree", () => {
+  const worktree = mkdtempSync(join(tmpdir(), "kandelo-run-tmp-"));
+  const elsewhere = mkdtempSync(join(tmpdir(), "kandelo-run-elsewhere-"));
+  try {
+    const scratch = join(worktree, ".scratch", "validation-scratch");
+    mkdirSync(join(scratch, "run-1", "tmp"), { recursive: true });
+    const env = (tmp: string, id = "run-1") => ({ TMPDIR: `${tmp}/`, KANDELO_PLAYWRIGHT_RUN_ID: id });
+    const real = runTemporaryDirectory(env(join(scratch, "run-1", "tmp")), worktree);
+    assert.ok(real?.endsWith(join(".scratch", "validation-scratch", "run-1", "tmp")), String(real));
+    // tmp itself a link to another directory.
+    mkdirSync(join(scratch, "run-2"));
+    symlinkSync(elsewhere, join(scratch, "run-2", "tmp"));
+    assert.equal(runTemporaryDirectory(env(join(scratch, "run-2", "tmp"), "run-2"), worktree), undefined);
+    // An ancestor (the run directory) a link: the shape matches, the real path does not.
+    mkdirSync(join(elsewhere, "tmp"));
+    symlinkSync(elsewhere, join(scratch, "run-3"));
+    assert.equal(runTemporaryDirectory(env(join(scratch, "run-3", "tmp"), "run-3"), worktree), undefined);
+    // The id must name the run directory, never climb out of it.
+    assert.equal(runTemporaryDirectory(env(join(scratch, "run-1", "tmp"), ".."), worktree), undefined);
+    assert.equal(runTemporaryDirectory(env(join(scratch, "run-1", "tmp"), "run-2"), worktree), undefined);
+  } finally {
+    rmSync(worktree, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
   }
 });

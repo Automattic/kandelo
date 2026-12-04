@@ -69,8 +69,23 @@ export async function removeBrowserStorageRoot(root: string): Promise<string[]> 
  * source-only copy alone is about 600 MB) behind. Symbolic links are
  * removed, never followed.
  */
-export function removeTreeBestEffort(path: string): string[] {
+export function removeTreeBestEffort(
+  path: string,
+  hooks: { readonly afterList?: (directory: string) => void } = {},
+): string[] {
   const refused: string[] = [];
+  // Node has no openat/fdopendir, so a directory is walked by path. Re-check
+  // its identity (no link, same device and inode) after listing it and
+  // before each entry, so a directory swapped for a symbolic link while it
+  // is walked is refused rather than followed.
+  const unchanged = (entry: string, before: { dev: number; ino: number }): boolean => {
+    try {
+      const now = lstatSync(entry);
+      return now.isDirectory() && !now.isSymbolicLink() && now.dev === before.dev && now.ino === before.ino;
+    } catch {
+      return false;
+    }
+  };
   const visit = (entry: string): boolean => {
     let stat;
     try {
@@ -88,8 +103,15 @@ export function removeTreeBestEffort(path: string): string[] {
         refused.push(entry);
         return false;
       }
+      hooks.afterList?.(entry);
       let empty = true;
-      for (const name of names) empty = visit(join(entry, name)) && empty;
+      for (const name of names) {
+        if (!unchanged(entry, stat)) {
+          refused.push(entry);
+          return false;
+        }
+        empty = visit(join(entry, name)) && empty;
+      }
       if (!empty) return false;
       try {
         rmdirSync(entry);
@@ -111,6 +133,36 @@ export function removeTreeBestEffort(path: string): string[] {
   };
   visit(path);
   return refused;
+}
+
+/**
+ * This run's own temporary directory, when tests/playwright-run.ts made one:
+ * `<worktree>/.scratch/validation-scratch/<run id>/tmp`. Everything in it is
+ * the run's (browser profiles, the Vite source-only and public copies,
+ * compile caches). The path's shape alone is not trusted: the directory is
+ * returned by its real path only when that is exactly the run's directory
+ * under `worktree`, so no ancestor link redirects the cleanup, and `tmp`
+ * itself must be a real directory this user owns.
+ */
+export function runTemporaryDirectory(
+  env: NodeJS.ProcessEnv,
+  worktree: string,
+): string | undefined {
+  const temporary = env.TMPDIR?.replace(/\/+$/, "");
+  const id = env.KANDELO_PLAYWRIGHT_RUN_ID;
+  if (temporary === undefined || id === undefined || !/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith(".")) {
+    return undefined;
+  }
+  let real: string, expected: string;
+  try {
+    const stat = lstatSync(temporary);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()) return undefined;
+    real = realpathSync(temporary);
+    expected = join(realpathSync(worktree), ".scratch", "validation-scratch", id, "tmp");
+  } catch {
+    return undefined;
+  }
+  return real === expected ? real : undefined;
 }
 
 export function webkitTemporaryDirectory(): string | undefined {

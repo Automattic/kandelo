@@ -2,22 +2,10 @@ import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout } from "node:timers/promises";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { ownedBrowserStorageRoot, removeBrowserStorageRoot, removeNewWritableStreams,
-  removeTreeBestEffort, webkitBrowsersRunning, webkitTemporaryDirectory, writableStreamFiles } from "./playwright-storage";
-
-/** This run's own temporary directory, when tests/playwright-run.ts made one:
- *  `.scratch/validation-scratch/<run id>/tmp`. Everything in it is the run's
- *  (browser profiles, the Vite source-only and public copies, compile
- *  caches). Anything else is left alone. */
-function runTemporaryDirectory(): string | undefined {
-  const temporary = process.env.TMPDIR?.replace(/\/+$/, "");
-  const id = process.env.KANDELO_PLAYWRIGHT_RUN_ID;
-  if (temporary === undefined || id === undefined || basename(temporary) !== "tmp") return undefined;
-  const run = dirname(temporary);
-  if (basename(run) !== id || basename(dirname(run)) !== "validation-scratch") return undefined;
-  return temporary;
-}
+  removeTreeBestEffort, runTemporaryDirectory, webkitBrowsersRunning, webkitTemporaryDirectory,
+  writableStreamFiles } from "./playwright-storage";
 
 export default function setup() {
   execFileSync("python3", [fileURLToPath(new URL("../../scripts/build-program-baseline.py", import.meta.url))], { stdio: "inherit" });
@@ -44,7 +32,7 @@ export default function setup() {
       // Best effort per entry: what the OS refuses stays, everything else
       // goes, and the refusals are reported once.
       const refused = root === undefined ? [] : await removeBrowserStorageRoot(root);
-      const run = runTemporaryDirectory();
+      const run = runTemporaryDirectory(process.env, fileURLToPath(new URL("../..", import.meta.url)));
       if (run !== undefined) {
         for (const name of readdirSync(run)) refused.push(...removeTreeBestEffort(join(run, name)));
       }
