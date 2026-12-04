@@ -240,8 +240,12 @@ request 604). The process worker opens the content address with
 `O_NOFOLLOW`, reads it, and asks the kernel about the descriptor. The
 kernel refuses it unless every component of the address is reached
 without a symbolic link, the file is a regular file and the one the
-descriptor names, its recorded source digest is the SHA-256 of the bytes
-`dlopen` read, and its grouped layout and ABI are current. It answers the
+descriptor names, it is a side module (a `dylink.0` section: a grouped
+program's image, which shares the content-address root, is refused, so
+`dlopen("/usr/bin/ffplay")` fails there), its recorded source digest is the
+SHA-256 of the bytes `dlopen` read, and its grouped layout and ABI are
+current. The kernel reads the variant into its own heap to check it, with a
+fallible allocation: a heap that cannot hold it answers `ENOMEM`. It answers the
 digest of the bytes it admitted, and the loader instantiates only bytes
 with that digest. A fresh `dlopen` of bytes that already declare grouped
 memory is refused; such bytes pass only in fork replay, whose archive

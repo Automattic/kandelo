@@ -317,6 +317,19 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     expect(dir.stdout).toContain(`: refused (errno 40): ${GUEST_SYMLINKED_DIR}\n`);
   }, 300_000);
 
+  // Review 9b I1: program variants share the content-address root, so a
+  // dlopen of a program with a grouped image (dlopen("/usr/bin/ffplay"))
+  // found a valid layout and ABI and was admitted as the library's
+  // variant. The kernel now requires the variant's dylink.0 section and
+  // refuses it (ENOEXEC) before the loader sees it; the process goes on,
+  // so the kernel answered rather than trapped.
+  it('grouped_dlopen_refuses_a_programs_grouped_image', async () => {
+    const grouped = await run('memory-group', GUEST_MAIN);
+    expect(grouped.status).toBe(0);
+    expect(grouped.stdout).toContain(`: refused (errno 8): ${GUEST_MAIN}\n`);
+    expect(grouped.stdout).toContain('grouped-side-module PASS\n');
+  }, 300_000);
+
   it('grouped_dlopen_refuses_bytes_that_are_already_translated', async () => {
     const grouped = await run('memory-group', GUEST_PRE_GROUPED);
     expect(grouped.status).toBe(0);
