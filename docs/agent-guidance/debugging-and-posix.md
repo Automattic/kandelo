@@ -43,11 +43,12 @@ encodes that answer onto the export's wire. It does not decide POSIX or
 process policy.
 
 Put the decision in the subsystem that already owns the state. A blocked-call
-retry belongs in `blocked_retry`. A park, a stop, and a continue belong in
-`wait_park`. A syscall result belongs in `syscalls`. The export may translate
-a subsystem answer into the wire format that export can carry, including a
-case where the wire cannot represent the answer. It must not invent a second
-rule for the same state.
+retry belongs in `blocked_retry`. How a parked call responds to signals belongs
+in `wait_park`. Signal delivery and process state transitions belong in the
+signal and process subsystems. A syscall result belongs in `syscalls`. The
+export may translate a subsystem answer into the wire format that export can
+carry, including a case where the wire cannot represent the answer. It must
+not invent a second rule for the same state.
 
 A comment in the binding that says why the wire is shaped that way is
 appropriate. A branch that chooses `EBUSY`, `EINTR`, or "keep the call

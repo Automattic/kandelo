@@ -2,7 +2,7 @@ import { expect, test } from "../playwright-test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveBinary } from "../../../host/src/binary-resolver";
-import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
+import { ABI_SYSCALLS, CH_DATA_SIZE } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
 // The ordinary interactive shell and coreutils, in a small real filesystem.
@@ -252,18 +252,23 @@ test("PTY Ctrl-Z and fg leave a blocked pipe read inside cat", async ({ page, ba
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
   image.mkdir("/tmp", 0o1777);
-  const coreutils = readFileSync(resolveBinary("programs/coreutils.wasm"));
-  image.writeFile("/bin/bash", readFileSync(resolveBinary("programs/bash.wasm")), 0o755);
+  const coreutils = readFileSync(resolveBinary("programs/coreutils/coreutils.wasm"));
+  image.writeFile("/bin/bash", readFileSync(resolveBinary("programs/bash/bash.wasm")), 0o755);
   image.writeFile("/bin/sleep", coreutils, 0o755);
   image.writeFile("/bin/cat", coreutils, 0o755);
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-  const result = await page.evaluate(async ({ moduleUrl, imageBytes, sleepCalls }) => {
+  const result = await page.evaluate(async ({ moduleUrl, imageBytes, sleepCalls, readCall, channelDataSize }) => {
     const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
     let output = "";
     let transcript = "";
     let sleepingPid: number | undefined;
+    let catPid: number | undefined;
+    const exits: Array<{ pid: number; exitStatus?: number }> = [];
     const diagnostics: string[] = [];
     const kernel = new BrowserKernel({
+      onProcessEvent: (event: { kind: string; pid: number; exitStatus?: number }) => {
+        if (event.kind === "exit") exits.push(event);
+      },
       onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
     });
     const waitUntil = async (condition: () => boolean, timeout = 20_000) => {
@@ -280,8 +285,12 @@ test("PTY Ctrl-Z and fg leave a blocked pipe read inside cat", async ({ page, ba
     let shellPid = 0;
     try {
       await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
-      const unsubscribe = kernel.subscribeSyscalls((event: { nr: number; pid: number }) => {
+      const unsubscribe = kernel.subscribeSyscalls((event: { nr: number; pid: number; args: unknown[] }) => {
+        if (event.pid === shellPid) return;
         if (sleepCalls.includes(event.nr)) sleepingPid = event.pid;
+        if (event.nr === readCall && Number(event.args[0]) === 0 && Number(event.args[2]) > channelDataSize) {
+          catPid = event.pid;
+        }
       });
       const shell = await kernel.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
@@ -295,22 +304,31 @@ test("PTY Ctrl-Z and fg leave a blocked pipe read inside cat", async ({ page, ba
       });
       await waitUntil(() => output.includes("PIPE_PROMPT> "));
       output = "";
-      sleepingPid = undefined;
       write("/bin/sleep 4 | /bin/cat\n");
-      await waitUntil(() => sleepingPid !== undefined);
-      await new Promise((done) => setTimeout(done, 200));
+      await waitUntil(() => sleepingPid !== undefined && catPid !== undefined);
       write(0x1a);
       await waitUntil(() => /Stopped[\s\S]*PIPE_PROMPT> /.test(output));
+      const exitedBeforeContinue = exits.some(({ pid }) => pid === sleepingPid || pid === catPid);
       output = "";
       write("fg\n");
       await waitUntil(() => output.includes("PIPE_PROMPT> "), 15_000);
       output = "";
-      write("printf 'PIPE_STATUS:%s\\n' \"$?\"\n");
-      await waitUntil(() => output.includes("PIPE_STATUS:"));
+      write("printf 'PIPE_%s:%s\\n' STATUS \"$?\"\n");
+      await waitUntil(() => /PIPE_STATUS:\d+/.test(output));
+      await waitUntil(() => exits.some(({ pid }) => pid === catPid));
       write("exit\n");
       await shell.exit;
       unsubscribe();
-      return { transcript, status: output, diagnostics };
+      const sleepExit = exits.findIndex(({ pid }) => pid === sleepingPid);
+      const catExit = exits.findIndex(({ pid }) => pid === catPid);
+      return {
+        transcript,
+        status: output,
+        exitedBeforeContinue,
+        catExitedAfterSleep: sleepExit >= 0 && catExit > sleepExit,
+        catStatus: exits[catExit]?.exitStatus,
+        diagnostics,
+      };
     } finally {
       await kernel.destroy();
     }
@@ -318,9 +336,14 @@ test("PTY Ctrl-Z and fg leave a blocked pipe read inside cat", async ({ page, ba
     moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
     imageBytes: Array.from(await image.saveImage()),
     sleepCalls: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep],
+    readCall: ABI_SYSCALLS.Read,
+    channelDataSize: CH_DATA_SIZE,
   });
   expect(result.transcript, result.transcript).toContain("Stopped");
   expect(result.transcript, result.transcript).not.toContain("Resource busy");
   expect(result.status, result.transcript).toContain("PIPE_STATUS:0");
+  expect(result.exitedBeforeContinue, result.transcript).toBe(false);
+  expect(result.catExitedAfterSleep, result.transcript).toBe(true);
+  expect(result.catStatus, result.transcript).toBe(0);
   expect(result.diagnostics).toEqual([]);
 });

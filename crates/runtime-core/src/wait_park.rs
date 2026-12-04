@@ -1059,9 +1059,7 @@ pub fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32)]) -> boo
         let Some(signum) = default_stop_targeting(proc, tid) else {
             continue;
         };
-        let _ = crate::signal::dequeue_signal_for(proc, tid, signum);
-        proc.record_stop(signum);
-        recorded = true;
+        recorded |= crate::signal::deliver_default_stop(proc, tid, signum);
     }
     recorded
 }
@@ -1148,15 +1146,19 @@ pub fn take_parked_result() -> Option<u64> {
     with(|p| p.last_park.take())
 }
 
-/// The generation of the park `tid` is already in, if any.
+/// The generation of the park owning this exact blocked-retry binding, if any.
 ///
 /// A stop and continue can re-enter that call before the host has heard the
 /// park. Reporting this generation again leaves the call blocked.
-pub fn parked_generation_for(pid: u32, tid: u32) -> Option<u64> {
+pub fn parked_retry_generation(pid: u32, tid: u32, token: i64) -> Option<u64> {
     with(|p| {
         p.queue
             .iter()
-            .find(|sleeper| sleeper.pid == pid && sleeper.tid == tid)
+            .find(|sleeper| {
+                sleeper.pid == pid
+                    && sleeper.tid == tid
+                    && matches!(p.resume.get(&sleeper.id), Some(Resume::Retry(op)) if op.token() == token)
+            })
             .map(|sleeper| sleeper.channel.0)
     })
 }

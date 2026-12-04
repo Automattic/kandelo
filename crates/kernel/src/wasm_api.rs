@@ -6182,9 +6182,10 @@ fn activate_blocking_retry_for_current_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
-    let parked = crate::wait_park::parked_generation_for(proc.pid, tid);
-    proc.blocked_retries
-        .admit_entry(tid, syscall_nr, retry_token, parked)
+    let pid = proc.pid;
+    proc.blocked_retries.admit_entry(tid, syscall_nr, retry_token, |token| {
+        crate::wait_park::parked_retry_generation(pid, tid, token)
+    })
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -10933,11 +10934,9 @@ fn execute_transfer_io_for_task(
     table.bind_current_tid(pid, tid)?;
     let activation = (|| {
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        let parked = crate::wait_park::parked_generation_for(proc.pid, tid);
-        match proc
-            .blocked_retries
-            .admit_entry(tid, original_syscall, retry_token, parked)?
-        {
+        match proc.blocked_retries.admit_entry(tid, original_syscall, retry_token, |token| {
+            crate::wait_park::parked_retry_generation(pid, tid, token)
+        })? {
             crate::blocked_retry::BlockingRetryAdmission::Fresh
             | crate::blocked_retry::BlockingRetryAdmission::Continued => Ok(()),
             // This result is a byte count or an errno. It cannot carry the
@@ -18507,19 +18506,12 @@ pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_
         }
     }
 
-    // Deliver any signals to the foreground process group (same pattern as SIGWINCH).
+    // Hand input signals to the process table after the PTY borrow ends.
     if signal_count > 0 {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        for i in 0..signal_count {
-            let (signum, fg_pgid) = pending_signals[i];
+        for &(signum, fg_pgid) in &pending_signals[..signal_count] {
             if fg_pgid > 0 {
-                let mut after = 0;
-                while let Some(pid) = table.next_pid_in_group(fg_pgid as u32, after) {
-                    after = pid;
-                    if let Some(proc) = table.get_mut(pid) {
-                        proc.raise_signal(signum);
-                    }
-                }
+                table.signal_pty_foreground_group(fg_pgid as u32, signum);
             }
         }
     }
