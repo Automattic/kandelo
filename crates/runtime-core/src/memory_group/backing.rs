@@ -228,6 +228,46 @@ impl MemoryGroups {
             .ok_or(Errno::ENOENT)
     }
 
+    /// One of the image's own admissions for `pid` at `exec_generation`,
+    /// preferring its main task. `None` when the pid has no grouped image.
+    fn kernel_image_owner(&mut self, pid: u32, exec_generation: u64,
+    ) -> Result<Option<(&mut Storage, GroupAdmission)>, Errno> {
+        let mut found = None;
+        for (_, task) in self.tasks.iter() {
+            let execution = task.receipt.execution;
+            if execution.pid == pid && execution.exec_generation == exec_generation {
+                found = Some(task.receipt);
+                if execution.tid == pid {
+                    break;
+                }
+            }
+        }
+        let Some(receipt) = found else { return Ok(None) };
+        self.storage_owner(receipt.record()).map(Some)
+    }
+
+    /// Break copy-on-write over a range the kernel is about to copy into
+    /// the image of `pid`. A pid with no grouped image needs nothing.
+    pub(crate) fn break_copy_on_write_range(&mut self, pid: u32, exec_generation: u64,
+        address: u64, length: u64, host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        let Some((store, admission)) = self.kernel_image_owner(pid, exec_generation)? else {
+            return Ok(());
+        };
+        let resource = store.resource();
+        store.break_copy_on_write_range(&mut HostMemory { resource, host }, admission, address, length)
+    }
+
+    /// The kernel Worker's break for one page it is about to write between
+    /// kernel entries. Returns the physical address for `address`.
+    pub(crate) fn break_copy_on_write_page(&mut self, pid: u32, exec_generation: u64,
+        address: u32, host: &mut dyn HostIO,
+    ) -> Result<u32, Errno> {
+        let (store, admission) = self.kernel_image_owner(pid, exec_generation)?.ok_or(Errno::ESRCH)?;
+        let resource = store.resource();
+        store.break_copy_on_write(&mut HostMemory { resource, host }, admission, address)
+    }
+
     pub(crate) fn storage_owner(
         &mut self,
         record: wasm_posix_shared::memory_group::ReceiptRecord,

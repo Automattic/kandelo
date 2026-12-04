@@ -791,6 +791,43 @@ mod tests {
         assert_eq!(held & COPY_ON_WRITE, COPY_ON_WRITE);
     }
 
+    /// A kernel copy-out into a forked grouped process breaks every aliased
+    /// page it spans, in the kernel, before it asks the host to write.
+    #[test]
+    fn kernel_copy_out_breaks_aliased_pages_before_the_host_write() {
+        use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        fn pte<H: HostIO>(f: &Fixture<H>, root: u32, page: u32) -> u32 {
+            f.host.group_memory_atomic_load(f.resource, root + G::ROOT_HEADER_BYTES + page * 4).unwrap()
+        }
+        macro_rules! entry { ($f:expr, $page:expr) => { pte(&$f, root, $page) }; }
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let page = (1..extent)
+            .find(|page| [page - 1, *page].iter().all(|at| entry!(f, *at) & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3))
+            .unwrap();
+        let before = [entry!(f, page - 1), entry!(f, page)];
+        // Eight bytes across the boundary between two aliased pages. The
+        // fixture host has no process byte import, so the write itself fails
+        // after the breaks.
+        let result = f.process.table.write_process_bytes(&mut f.host, f.parent.pid,
+            u64::from(page * 65536 - 4), &[7; 8]);
+        assert_eq!(result, Err(Errno::EFAULT));
+        for (at, old) in [page - 1, page].into_iter().zip(before) {
+            let now = entry!(f, at);
+            assert_eq!(now & (COPY_ON_WRITE | 3), 3);
+            assert_ne!(now >> 16, old >> 16);
+        }
+        // Pages outside the range keep their alias.
+        if let Some(other) = (0..extent).find(|at| *at + 1 < page - 1 && entry!(f, *at) & COPY_ON_WRITE != 0) {
+            assert_eq!(entry!(f, other) & COPY_ON_WRITE, COPY_ON_WRITE);
+        }
+        // A pid with no grouped image breaks nothing.
+        assert_eq!(f.process.table.break_process_copy_on_write(&mut f.host, 9999, 0, 8), Ok(()));
+    }
+
     /// libc resets its channel to IDLE and only then copies a completion's
     /// data words into caller buffers and reads the signal record. A store
     /// there to a copy-on-write page asks for request 603 on the same

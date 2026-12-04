@@ -712,10 +712,11 @@ impl ProcessTable {
         let generation = proc.exec_generation;
         let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
         let ctid = crate::syscalls::cleanup_exiting_thread_with_state(proc, locks, host, tid)?.ctid_ptr;
+        let live = matches!(proc.state, ProcessState::Running | ProcessState::Stopped);
         if clear_child_tid
             && ctid != 0
-            && matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
-            && host.proc_write_bytes(pid as i32, ctid as u64, &0u32.to_le_bytes()) == 0
+            && live
+            && self.write_process_bytes(host, pid, ctid as u64, &0u32.to_le_bytes()).is_ok()
         {
             crate::wait_park::with(|parks| parks.futex_wake(pid, ctid as u64, 1, u32::MAX));
         }
@@ -732,6 +733,54 @@ impl ProcessTable {
 
     /// Group configuration/lifecycle is host-driven; guest POSIX pgids do not
     /// grant admission. The ledger itself cannot mint a ProcessTable task.
+    /// Copy kernel bytes into `pid`'s guest memory through the host. A
+    /// grouped image first breaks, in the kernel, every writable
+    /// copy-on-write page of the range, so the bytes land in frames only
+    /// this process names. The host cannot do that itself here: this runs
+    /// inside a kernel entry, which it may not re-enter.
+    pub fn write_process_bytes(&mut self, host: &mut dyn crate::process::HostIO, pid: u32, addr: u64,
+        bytes: &[u8],
+    ) -> Result<(), Errno> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.break_process_copy_on_write(host, pid, addr, bytes.len() as u64)?;
+        if host.proc_write_bytes(pid as i32, addr, bytes) < 0 {
+            return Err(Errno::EFAULT);
+        }
+        Ok(())
+    }
+
+    /// The break half of [`Self::write_process_bytes`], for a caller that
+    /// writes through another host path. A refused break fails the copy-out:
+    /// `ENOMEM` when no frame was free.
+    pub fn break_process_copy_on_write(&mut self, host: &mut dyn crate::process::HostIO, pid: u32, addr: u64,
+        length: u64,
+    ) -> Result<(), Errno> {
+        let Some(generation) = self.get(pid).map(|process| process.exec_generation) else {
+            return Ok(());
+        };
+        match self.memory_groups.break_copy_on_write_range(pid, generation, addr, length, host) {
+            // A task that no longer resolves leaves the write to fault.
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            // A staged mapping owns the table until it commits. A copy-out
+            // that races a mapping change has always failed with EFAULT
+            // (the host finds the page unmapped); keep that answer.
+            Err(Errno::EAGAIN) => Err(Errno::EFAULT),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The kernel Worker's copy-on-write break for one page it writes
+    /// between kernel entries (`kernel_memory_group_break_cow`). Returns the
+    /// physical address for `address`. No pause gate, as above.
+    pub fn break_process_copy_on_write_page(&mut self, host: &mut dyn crate::process::HostIO, pid: u32,
+        address: u32,
+    ) -> Result<u32, Errno> {
+        let generation = self.get(pid).map(|process| process.exec_generation).ok_or(Errno::ESRCH)?;
+        self.memory_groups.break_copy_on_write_page(pid, generation, address, host)
+    }
+
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
