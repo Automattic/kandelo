@@ -104,11 +104,11 @@ export function walkAndWrite(
 }
 
 /**
- * Save a VFS image to disk as a zstd-compressed `.vfs.zst` file. The
+ * Save a VFS image to disk as a zstd-compressed `.kandelo-disk` file. The
  * host-side transport (`host/src/vfs/vfs-image-transport.ts`) detects the
  * zstd magic and decompresses before the kernel reads the image.
  *
- * `outFile` must end in `.vfs.zst` to make the on-disk format obvious.
+ * `outFile` must end in `.kandelo-disk` to make the on-disk format obvious.
  */
 export interface SaveImageOptions {
   metadata?: VfsImageMetadata;
@@ -539,9 +539,9 @@ export async function saveImage(
   outFile: string,
   options: SaveImageOptions = {},
 ): Promise<Uint8Array> {
-  if (!outFile.endsWith(".vfs.zst")) {
+  if (!outFile.endsWith(".kandelo-disk") && !outFile.endsWith(".vfs.zst")) {
     throw new Error(
-      `saveImage outFile must end in .vfs.zst (got: ${outFile})`,
+      `saveImage outFile must end in .kandelo-disk (got: ${outFile})`,
     );
   }
 

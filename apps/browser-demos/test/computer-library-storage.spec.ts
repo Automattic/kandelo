@@ -4,9 +4,36 @@ import { resolve } from "node:path";
 
 const urls = {
   store: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/browser-computer-store.ts"),
+  library: "/@fs/" + resolve(import.meta.dirname, "../../../web-libs/kandelo-session/src/computer-library.ts"),
   storage: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-computer-storage.ts"),
   lease: "/@fs/" + resolve(import.meta.dirname, "../../../host/src/browser-persistence-computer-lease.ts"),
 };
+
+test("a local image is owned by its computer and expires with it", async ({ page }) => {
+  await page.goto("/trap-signal-test.html");
+  const result = await page.evaluate(async urls => {
+    const { BrowserComputerStore, readBrowserComputerLocalImage } = await import(urls.store);
+    const { LOCAL_VFS_IMAGE_REF } = await import(urls.library);
+    const store = new BrowserComputerStore();
+    const descriptor = { version: 1, id: "local-vfs", title: "Local image", base: "kandelo:shell@local",
+      runtime: { arch: "wasm32", kernel: "kernel@local", features: [] }, packages: [],
+      mounts: [{ path: "/", source: "image", ref: LOCAL_VFS_IMAGE_REF }],
+      boot: { argv: ["/bin/login"], cwd: "/root", env: {} } };
+    let missingSourceRefused = false;
+    try { await store.create(descriptor); }
+    catch (error) { missingSourceRefused = String(error).includes("must be opened from a file"); }
+    const first = await store.create(descriptor, "temporary", null, "First", new File(["first"], "image.vfs"));
+    const second = await store.create(descriptor, "saved", null, "Second", new File(["second"], "image.vfs"));
+    const firstBytes = await (await readBrowserComputerLocalImage(first.id)).text();
+    await store.cleanup(first.expiresAt!);
+    let expired = false;
+    try { await readBrowserComputerLocalImage(first.id); }
+    catch (error) { expired = error instanceof DOMException && error.name === "NotFoundError"; }
+    const secondBytes = await (await readBrowserComputerLocalImage(second.id)).text();
+    return { firstBytes, secondBytes, missingSourceRefused, expired };
+  }, urls);
+  expect(result).toEqual({ firstBytes: "first", secondBytes: "second", missingSourceRefused: true, expired: true });
+});
 
 test("the computer namespace starts fresh without reading, migrating or cleaning the old machine storage", async ({ page }) => {
   await page.goto("/trap-signal-test.html");

@@ -1,3 +1,4 @@
+import { stripDiskImageExtension } from "../../../../web-libs/kandelo-session/src/disk-image-name";
 import type {
   BootDescriptor,
   DescriptorMount,
@@ -206,8 +207,7 @@ export function demoIdFromVfsImageUrl(vfsImageUrl: string): string {
   } catch {
     name = vfsImageUrl.split(/[/?#]/).filter(Boolean).pop() ?? name;
   }
-  name = name
-    .replace(/\.vfs(?:\.zst)?$/i, "")
+  name = stripDiskImageExtension(name)
     .replace(/[^a-z0-9._-]+/gi, "-")
     .replace(/^-+|-+$/g, "")
     .toLowerCase();
@@ -216,7 +216,7 @@ export function demoIdFromVfsImageUrl(vfsImageUrl: string): string {
 
 export function titleFromVfsImageUrl(vfsImageUrl: string): string {
   const id = demoIdFromVfsImageUrl(vfsImageUrl);
-  if (id === "custom-vfs") return "Custom VFS image";
+  if (id === "custom-vfs") return "Custom disk image";
   return id
     .split(/[-_.]+/)
     .filter(Boolean)

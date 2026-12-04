@@ -2,10 +2,10 @@
 
 Revision 10 teaches `uv_resident_set_memory` to read the calling process's
 `/proc/self/status` `VmRSS` line and return that count in bytes. Ordinary Wasm
-has no page table of guest frames. The kernel still writes the literal
-`VmRSS: unavailable` for a live ordinary process, and this function returns
-`UV_ENOSYS` without writing. That procfs contract is unchanged: the linear
-reservation is not residency, and a missing measurement stays an error. A
+has no page table of guest frames. The kernel writes `VmRSS: 0 kB` for a live
+ordinary process, and this function returns success 0. That zero is not the
+linear reservation. The literal `unavailable` still returns `UV_ENOSYS`
+without writing, so an old status file fails closed. A
 grouped process reports `N kB`; the function writes `N * 1024`, including a
 zombie's real `0 kB`. `EAGAIN` and `EIO` from the status file stay `UV_EAGAIN`
 and `UV_EIO` and do not write. A missing, truncated, or malformed line is

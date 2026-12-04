@@ -23,8 +23,8 @@ export async function runRustBrowserDebuggee(options: {
       const name = 'rust-debug-'+crypto.randomUUID();
       state.directory = name;
       const directory = await root.getDirectoryHandle(name,{create:true});
-      const file = await directory.getFileHandle('image.vfs',{create:true});
-      const response = await fetch(options.origin+'/image.vfs');
+      const file = await directory.getFileHandle('image.kandelo-disk',{create:true});
+      const response = await fetch(options.origin+'/image.kandelo-disk');
       if (!response.ok || !response.body) throw new Error('debug image fetch failed');
       await response.body.pipeTo(await file.createWritable());
       await host.initFromOpfsImage({kernelWasm,vfsImageFile:file});

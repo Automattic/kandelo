@@ -12,7 +12,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-expected_rootfs_row=$'target/exact-abi-source-test/rootfs.vfs.zst\thost/wasm/rootfs.vfs.zst'
+expected_rootfs_row=$'target/exact-abi-source-test/rootfs.kandelo-disk\thost/wasm/rootfs.kandelo-disk'
 bash "$PACKER" list | grep -Fxq "$expected_rootfs_row" || {
     echo "exact workspace packer does not transport the source-built test rootfs" >&2
     exit 1
@@ -65,7 +65,7 @@ while IFS=$'\t' read -r source_path destination_path extra; do
         exit 1
     }
     if [ -z "${created_sources[$source_path]:-}" ]; then
-        if [ "$source_path" = "target/exact-abi-source-test/rootfs.vfs.zst" ]; then
+        if [ "$source_path" = "target/exact-abi-source-test/rootfs.kandelo-disk" ]; then
             continue
         fi
         mkdir -p "$SOURCE/$(dirname "$source_path")"
@@ -86,7 +86,7 @@ git clone -q "$SOURCE" "$CONSUMER"
 bash "$PACKER" pack \
     --source-root "$SOURCE" \
     --archive "$ARCHIVE"
-[ ! -e "$SOURCE/target/exact-abi-source-test/rootfs.vfs.zst" ] || {
+[ ! -e "$SOURCE/target/exact-abi-source-test/rootfs.kandelo-disk" ] || {
     echo "protected rootfs preparation mutated the exact source checkout" >&2
     exit 1
 }
@@ -123,16 +123,16 @@ while IFS= read -r destination_path; do
     }
 done < "$expected_paths"
 grep -Fxq 'protected-package-free-rootfs' \
-    "$CONSUMER/host/wasm/rootfs.vfs.zst" || {
+    "$CONSUMER/host/wasm/rootfs.kandelo-disk" || {
     echo "protected rootfs preparation did not supply the extracted test image" >&2
     exit 1
 }
 
 if tar --zstd -tf "$ARCHIVE" |
    sed -e 's#^\./##' -e '/^$/d' |
-   grep -Ev '^host/wasm/rootfs\.vfs$' |
+   grep -Ev '^host/wasm/rootfs\.kandelo-disk$' |
    grep -Eq \
-    '(^|/)(binaries|packages/registry/program-packages\.json)(/|$)|\.vfs(\.zst)?$|\.tar\.zst$'; then
+    '(^|/)(binaries|packages/registry/program-packages\.json)(/|$)|\.(kandelo-disk|vfs(\.zst)?)$|\.tar\.zst$'; then
     echo "exact source workspace retained a package or product artifact" >&2
     exit 1
 fi
@@ -185,11 +185,11 @@ expect_failure symlink-ancestor "source artifact parent is a symbolic link" \
 rm "$SOURCE/host/test/fixtures"
 mv "$PRIVATE/external-fixtures" "$SOURCE/host/test/fixtures"
 
-printf 'product\n' > "$SOURCE/host/wasm/rootfs.vfs.zst"
+printf 'product\n' > "$SOURCE/host/wasm/rootfs.kandelo-disk"
 expect_failure product-vfs "product VFS" \
     bash "$PACKER" pack --source-root "$SOURCE" \
         --archive "$PRIVATE/product-vfs.tar.zst"
-rm "$SOURCE/host/wasm/rootfs.vfs.zst"
+rm "$SOURCE/host/wasm/rootfs.kandelo-disk"
 
 mkdir "$SOURCE/binaries"
 expect_failure binaries "legacy binaries" \

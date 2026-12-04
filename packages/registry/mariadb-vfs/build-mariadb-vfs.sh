@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # package-system build wrapper. A standalone run has the browser-side
-# builder write apps/browser-demos/public/mariadb.vfs.zst (wasm32) or
-# apps/browser-demos/public/mariadb-64.vfs.zst (wasm64) — legacy filenames.
+# builder write apps/browser-demos/public/mariadb.kandelo-disk (wasm32) or
+# apps/browser-demos/public/mariadb-64.kandelo-disk (wasm64) — legacy filenames.
 # A resolver run writes those names under WASM_POSIX_DEP_WORK_DIR instead,
 # so the checkout stays untouched. We install under the manifest's program
-# name (mariadb-vfs.vfs.zst) so the resolver scratch + local-binaries
+# name (mariadb-vfs.kandelo-disk) so the resolver scratch + local-binaries
 # layout match the resolver's mirror output
-# (programs/<arch>/mariadb-vfs.vfs.zst).
+# (programs/<arch>/mariadb-vfs.kandelo-disk).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -24,11 +24,11 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
 fi
 case "$arch" in
     wasm32)
-        VFS="$VFS_DIR/mariadb.vfs.zst"
+        VFS="$VFS_DIR/mariadb.kandelo-disk"
         bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-vfs-image.sh" "$VFS"
         ;;
     wasm64)
-        VFS="$VFS_DIR/mariadb-64.vfs.zst"
+        VFS="$VFS_DIR/mariadb-64.kandelo-disk"
         bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-vfs-image.sh" --wasm64 "$VFS"
         ;;
     *)
@@ -39,8 +39,8 @@ esac
 [ -f "$VFS" ] || { echo "ERROR: $VFS not produced" >&2; exit 1; }
 
 # Stage a copy under the manifest-program name so install_local_binary
-# produces mariadb-vfs.vfs.zst (matching the resolver's mirror layout).
-STAGE="$STAGE_DIR/mariadb-vfs.vfs.zst"
+# produces mariadb-vfs.kandelo-disk (matching the resolver's mirror layout).
+STAGE="$STAGE_DIR/mariadb-vfs.kandelo-disk"
 cp "$VFS" "$STAGE"
 
 # A resolver caller owns the declared work and output roots. Keep the

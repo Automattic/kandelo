@@ -9,7 +9,7 @@ getting started, file import/export, storage basics, and links to the user
 guide and community. The same dialog is available from initial setup and
 setup errors, without a running guest. Its copy lives in `HelpDialog.tsx`.
 
-**More → Export files…** downloads the running computer's files as a ZIP,
+**More → Export → Export files…** downloads the running computer's files as a ZIP,
 optionally limited to a selected folder. The browser UI uses
 `KernelHost.captureVfsReader()` for directory metadata and bounded range
 reads through the existing kernel-worker APIs. The reader is pinned to an
@@ -182,6 +182,10 @@ Native Safari has not been checked for this reproduction.
   materialization RPCs, and returns the image the kernel streams of its live
   `/` (`kernel_rootfs_export_container_read`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
+  `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an
+  empty OPFS file while processes stay alive. Kandelo names the download
+  `.kandelo-disk` through **More → Export → Export disk image** and WebMCP's
+  `kandelo_export_disk_image`.
 - **Transient programs** (`kernel.spawn(programBytes, argv)`): pages that fetch binaries at runtime (test runners, REPLs that load arbitrary user code, benchmark suites) transfer each program's bytes to the worker; the Rust `ProcessTable` allocates the PID and the worker returns it. Top-level creation, guest fork/spawn, and thread clone all draw from that one authoritative task-ID sequence; no browser or host-side allocator exists. There is no main-thread filesystem option: the former `memfs:` constructor option is gone, and every machine boots from an image.
 - **Exact module reflection**: each process worker binds a compiled module to
   the exact Wasm bytes that passed artifact admission. Import and export names,
@@ -832,7 +836,7 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   follow-up work.
 
 ### Mouse input (`/dev/input/mice`)
-- Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
+- Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
 - Browser `deltaY` is positive-down; the demo inverts it before injection so the kernel queue holds canonical PS/2 (positive-up) deltas.
 - Browser `MouseEvent.button` (0=L, 1=M, 2=R) is mapped to PS/2 button bits (bit0=L, bit1=R, bit2=M). Right-click suppresses the browser context menu via `contextmenu` `preventDefault()`.
@@ -845,6 +849,7 @@ pointer buttons; queued paste keys are discarded. A modifier-click reconciles
 the keyboard state before the display forwards its button press. The Modeset
 pane releases both PS/2 and evdev buttons on pointer cancellation, lost pointer
 capture, window blur, and input teardown, retaining the last absolute position.
+See [the pointer input measurements](measurements/2026-11-27-pointer-input-batch.md).
 
 ### Audio output (`/dev/dsp`)
 
@@ -3127,11 +3132,12 @@ A worktree's [partial image](package-management.md#partial-images) is not a
 product and has no place in these registries. On the dev server only,
 `vite/dev-partial-image.ts` lists it as its own gallery machine, first,
 titled `Partial <image> + <packages>`, with its listing read from the
-image's own `demo.json`. It is served at one URL
-(`<base>@kandelo-partial/image.vfs.zst`) with `Cache-Control: no-store`, the
-service worker passes that route straight to the network and never into
-Cache Storage, and a rebuild reloads the page so it always describes the
-image on disk. A production build never carries it. The canonical shell is
+image's own `demo.json`. The server uses
+`<base>@kandelo-partial/image.kandelo-disk` and accepts the old
+`image.vfs.zst` URL as an alias. Both use `Cache-Control: no-store`. The
+service worker passes these requests straight to the network. A rebuild
+reloads the page so it always describes the image on disk.
+A production build never carries it. The canonical shell is
 optional on the dev server: when this worktree has not built it, its entry
 shows the ordinary not-built state, the page still loads, and activity
 invitations that need it as the guests' default computer say so instead of
@@ -3200,14 +3206,14 @@ Reopening a saved computer reports an OPFS restore rather than a download.
 1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
    (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
    it, and calls `saveImage()` (the `vfs-image-helpers.ts` wrapper) to
-   produce a zstd-compressed `.vfs.zst` file. `KandeloImageFs` is a thin
+   produce a zstd-compressed `.kandelo-disk` file. `KandeloImageFs` is a thin
    wrapper over `crates/kandelo-image-module`, a Wasm module with no imports
    (`local-binaries/kandelo_image_module32.wasm`, built by `./run.sh setup`)
    that runs the same Rust writer the kernel uses for export. The exported
    body is sized to the tree; the growth ceiling the machine may use at
    runtime is recorded as a number (`setImageCapacity`), so capacity never
    ships as download bytes.
-2. **Runtime**: The page fetches the `.vfs.zst` file and passes it to
+2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
    `BrowserKernel.boot()` / `initFromImage()` (or the ownership-taking
    `bootFromOwnedImage()` / `initFromOwnedImage()`). The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
@@ -3348,6 +3354,12 @@ machine identities: no id list, no per-id switch, no per-id spec table. `?vfs=`
 alone is therefore enough to boot a first-party machine or a stranger's image,
 and both travel one code path.
 
+**Library → New computer → Import disk image** accepts a local `.kandelo-disk`,
+`.vfs`, or `.vfs.zst` file by picker or drag and drop, or an HTTP(S) image URL.
+Kandelo keeps local source files in the new computer's browser storage and downloads
+URL sources through the same loader as `?vfs=`. Imported computers reopen
+through the Library or their `?computer=` URL on the same browser profile.
+
 An image may declare several profiles — the shell image carries `shell`,
 `node`, `doom`, `quake`, `freeciv`, `modeset`, `sdl2`, `scummvm`, `love`,
 `cage`, `sway`, `sway-sfwbar`, `labwc`, `wayland`, and `omarchy` — so one channel selects one:
@@ -3356,7 +3368,7 @@ An image may declare several profiles — the shell image carries `shell`,
 2. else the image's own `defaultProfile`.
 
 `&profile=` is the *only* channel a profile id travels on. A fragment on the
-`?vfs=` image URL itself (e.g. `?vfs=https://cdn/shell.vfs.zst%23doom`) is
+`?vfs=` image URL itself (e.g. `?vfs=https://cdn/shell.kandelo-disk%23doom`) is
 never read as a profile id, and the app never writes one: `galleryItemUrl`
 and every other link the app generates carry `&profile=` alone, with no
 fragment appended to the image URL. (URL-identity matching still ignores any
@@ -3383,7 +3395,7 @@ breaking: `galleryItemUrl` has always written `?vfs=` alongside it, so such a
 link still resolves its image and boots that image's declared default profile.
 
 A link shared before the fragment channel was removed may look like
-`?demo=doom&vfs=https://cdn/shell.vfs.zst%23doom`: the now-dead `?demo=` and
+`?demo=doom&vfs=https://cdn/shell.kandelo-disk%23doom`: the now-dead `?demo=` and
 the now-ignored image-URL fragment both named `doom`. Opening that link today
 still resolves the `?vfs=` image, but — since neither `?demo=` nor the
 fragment is read — boots the image's declared `defaultProfile` instead of the
@@ -3941,13 +3953,13 @@ For local browser artifacts, force a rebuild with `./run.sh rebuild <target>`.
 
 | Demo | Image | Build command | What's inside |
 |------|-------|--------------|---------------|
-| Python (legacy opt-in) | `python-vfs.vfs.zst` | `bash packages/registry/python-vfs/build-python-vfs.sh` | ABI-bound CPython interpreter, complete stdlib, license, aliases, and demo metadata |
-| Erlang (legacy opt-in) | `erlang-vfs.vfs.zst` | `bash packages/registry/erlang-vfs/build-erlang-vfs.sh` | ABI-bound BEAM emulator, relocatable core OTP tree, executable helpers, and boot files |
-| Perl | `perl.vfs.zst` | `bash images/vfs/scripts/build-perl-vfs-image.sh` | Perl stdlib |
-| Shell | `shell.vfs.zst` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
-| WordPress | `wordpress.vfs.zst` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
-| LAMP | `lamp.vfs.zst` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
-| MariaDB test | `mariadb-test.vfs.zst` | `bash images/vfs/scripts/build-mariadb-test-vfs-image.sh` | MariaDB + test suite |
+| Python (legacy opt-in) | `python-vfs.kandelo-disk` | `bash packages/registry/python-vfs/build-python-vfs.sh` | ABI-bound CPython interpreter, complete stdlib, license, aliases, and demo metadata |
+| Erlang (legacy opt-in) | `erlang-vfs.kandelo-disk` | `bash packages/registry/erlang-vfs/build-erlang-vfs.sh` | ABI-bound BEAM emulator, relocatable core OTP tree, executable helpers, and boot files |
+| Perl | `perl.kandelo-disk` | `bash images/vfs/scripts/build-perl-vfs-image.sh` | Perl stdlib |
+| Shell | `shell.kandelo-disk` | `./run.sh build shell-vfs` | package-built platform rootfs plus shell demo assets; Bash and login are embedded; every other program — sudo, the ordinary command set, and the demo machines' programs — is a first-use package output, and the composer rejects any other program it would embed |
+| WordPress | `wordpress.kandelo-disk` | `bash images/vfs/scripts/build-wp-vfs-image.sh` | WP files, nginx/PHP configs |
+| LAMP | `lamp.kandelo-disk` | `bash images/vfs/scripts/build-lamp-vfs-image.sh` | MariaDB + WP + configs |
+| MariaDB test | `mariadb-test.kandelo-disk` | `bash images/vfs/scripts/build-mariadb-test-vfs-image.sh` | MariaDB + test suite |
 
 The shell recipe registers Harper 3.0.0 as two lazy archive members:
 `/usr/bin/harper-cli` and `/usr/bin/harper-ls`. For example, use
@@ -4083,7 +4095,7 @@ lazy formats do not gain compatibility shims.
    `writeTrackedDemoConfig(fs, "<that path>")` from
    `images/vfs/scripts/tracked-demo-config.ts`
 4. If the image is consumed by the Kandelo UI, expose it through a gallery
-   manifest, preset, or direct `vfs` URL so the UI can fetch the `.vfs.zst`
+   manifest, preset, or direct `vfs` URL so the UI can fetch the `.kandelo-disk`
    image and boot it; the UI reads presentation metadata from the image with
    the image writer module (`KandeloImageFs`) before booting it
 5. Add a build target in `run.sh`

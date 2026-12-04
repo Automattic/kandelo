@@ -1125,7 +1125,7 @@ Once the package is in the canonical shell's contract (its role in
 shell carrying the rootfs base and only your package:
 
 ```bash
-./run.sh partial shell myprog             # local-binaries/partial/shell-partial.vfs.zst
+./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
 ./run.sh browser --partial                # boot it as its own gallery machine
 ```
@@ -1177,7 +1177,7 @@ executable example:
 ```toml
 # images/vfs/products/browser-ruby-todo.toml
 id = "browser-ruby-todo"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 ```
 
 ```toml
@@ -1186,7 +1186,7 @@ name = "ruby-todo-vfs"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 

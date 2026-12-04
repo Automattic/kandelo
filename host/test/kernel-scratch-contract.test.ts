@@ -2041,6 +2041,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host_fetch_deferred Wasm import binds the untouched Rust pointer and capacity formals before invoking the deferred-resource byte producer.",
   },
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination")',
+    disposition: "rust-lent",
+    why: "Portable export binds the Rust-owned URL destination before resolving the address and copies only a bounded encoded result.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( direntPtr, WASM_DIRENT_SIZE, "host_readdir dirent destination", )',
     disposition: "rust-lent",
     why: "The host_readdir import authenticates its dirent pointer against the generated fixed record capacity before advancing the iterator.",

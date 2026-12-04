@@ -73,11 +73,11 @@ if [ "$RESOLVER_BUILD" -eq 1 ]; then
       WASM_POSIX_DEP_SOURCE_DIR "$SOURCE_ROOT" || exit 2
   fi
   SYSROOT="$(mktemp -d "$KANDELO_PACKAGE_WORK_DIR/.kandelo-kandelo-sdk-sysroot.XXXXXX")"
-  VFS="$KANDELO_PACKAGE_OUT_DIR/kandelo-sdk.vfs.zst"
+  VFS="$KANDELO_PACKAGE_OUT_DIR/kandelo-sdk.kandelo-disk"
 else
   SYSROOT="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-sdk-sysroot.XXXXXX")"
   trap 'rm -rf -- "$SYSROOT"' EXIT
-  VFS="$SCRIPT_DIR/kandelo-sdk.vfs.zst"
+  VFS="$SCRIPT_DIR/kandelo-sdk.kandelo-disk"
 fi
 # Copy only the SDK's declared sysroot content into a private tree. The
 # shared sysroot also holds what other tools staged there

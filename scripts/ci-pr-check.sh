@@ -48,7 +48,7 @@ case "$check" in
                 case "$crate" in
                     # These packages have artifact-dependent tests. Type-check
                     # the selected package here and run its tests daily.
-                    kandelo|host-native|xtask)
+                    kandelo|host-native|kandelo-program-policy|runtime-core|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;

@@ -13,6 +13,12 @@ pub(crate) struct Descriptor {
 
 impl<S: PositionedStorage> KifsNamespace<S> {
     pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
+        self.export_deferred_file(inode, false).map(|file| file.map(|(description, _)| description))
+    }
+
+    pub(crate) fn export_deferred_file(
+        &mut self, inode: u64, include_payload: bool,
+    ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
         self.descriptor(
             |chunk| Key::Attribute {
                 inode,
@@ -20,11 +26,18 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 chunk,
             },
             false,
+            include_payload,
         )
     }
 
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {
-        self.descriptor(|chunk| Key::Archive { id, chunk }, true)?
+        self.export_archive(id, false).map(|(description, _)| description)
+    }
+
+    pub(crate) fn export_archive(
+        &mut self, id: u32, include_payload: bool,
+    ) -> Result<(Descriptor, IoBuffer<u8>), Errno> {
+        self.descriptor(|chunk| Key::Archive { id, chunk }, true, include_payload)?
             .ok_or(Errno::EIO)
     }
 
@@ -32,7 +45,8 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         &mut self,
         key: impl Fn(u32) -> Key<'static>,
         archive: bool,
-    ) -> Result<Option<Descriptor>, Errno> {
+        include_payload: bool,
+    ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
         let mut page = [0; MAX_VALUE_BYTES];
         let Some(first) = self.volume.lookup(key(0), &mut page)? else {
             return Ok(None);
@@ -59,6 +73,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         let mut address = IoBuffer::try_filled((path + uri) as usize, 0)?;
         let end = HEADER_BYTES + address.len();
         let total = end + payload as usize;
+        let mut payload = IoBuffer::try_filled(if include_payload { payload as usize } else { 0 }, 0)?;
         // Validate the framing before exposing an address. Consume opaque chunks
         // one at a time, including the last chunk when the address ends earlier.
         for chunk in 0..total.div_ceil(MAX_VALUE_BYTES) {
@@ -79,11 +94,16 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 address[from - HEADER_BYTES..to - HEADER_BYTES]
                     .copy_from_slice(&page[from - start..to - start]);
             }
+            if include_payload && start + length > end {
+                let from = start.max(end);
+                payload[from - end..start + length - end]
+                    .copy_from_slice(&page[from - start..length]);
+            }
         }
-        Ok(Some(Descriptor {
+        Ok(Some((Descriptor {
             reference,
             address,
             digest,
-        }))
+        }, payload)))
     }
 }

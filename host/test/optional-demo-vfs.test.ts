@@ -14,8 +14,8 @@ function importerMap(
   calls: Record<OptionalDemoVfsImage, ReturnType<typeof vi.fn>>;
 } {
   const calls = {
-    wordpress: vi.fn(async () => values.wordpress ?? "/wordpress.vfs.zst"),
-    lamp: vi.fn(async () => values.lamp ?? "/lamp.vfs.zst"),
+    wordpress: vi.fn(async () => values.wordpress ?? "/wordpress.kandelo-disk"),
+    lamp: vi.fn(async () => values.lamp ?? "/lamp.kandelo-disk"),
   };
   const importers: OptionalDemoVfsImporters = {};
   for (const image of ["wordpress", "lamp"] as const) {
@@ -27,8 +27,8 @@ function importerMap(
 
 describe("optional demo VFS imports", () => {
   it.each([
-    ["wordpress", "/selected-wordpress.vfs.zst"],
-    ["lamp", "/selected-lamp.vfs.zst"],
+    ["wordpress", "/selected-wordpress.kandelo-disk"],
+    ["lamp", "/selected-lamp.kandelo-disk"],
   ] as const)("loads only the %s VFS importer when that demo is requested", async (
     image,
     expected,
@@ -49,11 +49,11 @@ describe("optional demo VFS imports", () => {
 
   it("uses the fetched-binary importer when no local artifact exists", async () => {
     const { importers, calls } = importerMap(
-      { wordpress: "/fetched-wordpress.vfs.zst" },
+      { wordpress: "/fetched-wordpress.kandelo-disk" },
       true,
     );
     await expect(resolveOptionalDemoVfsUrl("wordpress", importers)).resolves.toBe(
-      "/fetched-wordpress.vfs.zst",
+      "/fetched-wordpress.kandelo-disk",
     );
     expect(calls.wordpress).toHaveBeenCalledOnce();
     expect(calls.lamp).not.toHaveBeenCalled();
@@ -64,21 +64,21 @@ describe("optional demo VFS imports", () => {
     delete importers[OPTIONAL_DEMO_VFS_PATHS.lamp.relPaths[0]];
 
     await expect(resolveOptionalDemoVfsUrl("lamp", importers)).rejects.toThrow(
-      "lamp.vfs.zst is not built. Run: ./run.sh local-build",
+      "lamp.kandelo-disk is not built. Run: ./run.sh local-build",
     );
     expect(calls.lamp).not.toHaveBeenCalled();
     expect(calls.wordpress).not.toHaveBeenCalled();
   });
 
   it("prefers a local artifact without touching the fetched fallback", async () => {
-    const local = vi.fn(async () => "/local-lamp.vfs.zst");
-    const fetched = vi.fn(async () => "/fetched-lamp.vfs.zst");
+    const local = vi.fn(async () => "/local-lamp.kandelo-disk");
+    const fetched = vi.fn(async () => "/fetched-lamp.kandelo-disk");
     const [localPath, fetchedPath] = OPTIONAL_DEMO_VFS_PATHS.lamp.relPaths;
 
     await expect(resolveOptionalDemoVfsUrl("lamp", {
       [localPath]: local,
       [fetchedPath]: fetched,
-    })).resolves.toBe("/local-lamp.vfs.zst");
+    })).resolves.toBe("/local-lamp.kandelo-disk");
     expect(local).toHaveBeenCalledOnce();
     expect(fetched).not.toHaveBeenCalled();
   });

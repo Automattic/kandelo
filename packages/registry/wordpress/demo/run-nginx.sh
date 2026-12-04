@@ -31,7 +31,7 @@ else
 fi
 
 # Step 3: WordPress VFS image
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/wordpress.vfs.zst >/dev/null 2>&1; then
+if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/wordpress.kandelo-disk >/dev/null 2>&1; then
     echo "--- Building WordPress VFS image ---"
     bash "$REPO_ROOT/run.sh" build wp-vfs
 else

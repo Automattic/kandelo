@@ -1,7 +1,7 @@
 /**
  * Getting a VFS image's bytes off the wire, before anything reads them.
  *
- * Shipped images are zstd-compressed (`.vfs.zst`), so every reader has to
+ * Shipped images are zstd-compressed (`.kandelo-disk`), so every reader has to
  * answer the same two questions before it can parse anything: are these bytes
  * compressed, and can this frame be trusted to stop. Those answers belong to
  * the image's TRANSPORT rather than to any one reader, so they live here,
@@ -43,7 +43,7 @@ import { Decompress, decompress as zstdDecompress } from "fzstd";
 // zstd frame magic (little-endian on the wire: 28 B5 2F FD).
 // `maybeDecompressImage` auto-detects this and decompresses transparently so
 // callers don't have to know whether the bytes came from a `.vfs` or a
-// `.vfs.zst`.
+// `.kandelo-disk`.
 const ZSTD_MAGIC_BYTES = [0x28, 0xb5, 0x2f, 0xfd];
 const ZSTD_FRAME_MAGIC = 0xfd2fb528;
 const ZSTD_SKIPPABLE_MAGIC_MIN = 0x184d2a50;
@@ -87,6 +87,14 @@ export function decompressZipZstd(data: Uint8Array, size: number): Uint8Array {
   return decoded;
 }
 
+export function hasZstdFrameMagic(image: Uint8Array): boolean {
+  return image.byteLength >= ZSTD_MAGIC_BYTES.length &&
+    image[0] === ZSTD_MAGIC_BYTES[0] &&
+    image[1] === ZSTD_MAGIC_BYTES[1] &&
+    image[2] === ZSTD_MAGIC_BYTES[2] &&
+    image[3] === ZSTD_MAGIC_BYTES[3];
+}
+
 export function maybeDecompressImage(
   image: Uint8Array,
   maximum: number = VFS_IMAGE_MAX_DECOMPRESSED_BYTES,
@@ -98,13 +106,7 @@ export function maybeDecompressImage(
   ) {
     throw new Error("VFS image decompressed byte bound is invalid");
   }
-  if (
-    image.byteLength >= ZSTD_MAGIC_BYTES.length &&
-    image[0] === ZSTD_MAGIC_BYTES[0] &&
-    image[1] === ZSTD_MAGIC_BYTES[1] &&
-    image[2] === ZSTD_MAGIC_BYTES[2] &&
-    image[3] === ZSTD_MAGIC_BYTES[3]
-  ) {
+  if (hasZstdFrameMagic(image)) {
     assertBoundedZstdFrames(image, maximum);
     const decoded = zstdDecompress(image);
     if (decoded.byteLength > maximum) {

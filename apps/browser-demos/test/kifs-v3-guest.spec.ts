@@ -11,6 +11,51 @@ import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
 
+test("boots a portable VFS image exported from a positioned KIFS v3 OPFS volume", async ({ page, baseURL }) => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-portable-opfs-"));
+  try {
+    const fixture = buildKifsGuestFixture(directory);
+    const inputs = readSavedShellPrograms(capacityProgram);
+    const imageUrl = new URL("/kifs-portable-source.kifs", baseURL).href;
+    const kernelUrl = new URL("/kifs-portable-kernel.wasm", baseURL).href;
+    const adapterUrl = new URL("/@fs/" + join(repository, "host/src/browser-kernel-host.ts"), baseURL).href;
+    await page.route(imageUrl, route => route.fulfill({ body: fixture.image }));
+    await page.route(kernelUrl, route => route.fulfill({ body: inputs.kernel }));
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const result = await page.evaluate(async ({ imageUrl, kernelUrl, adapterUrl, identity, assets }) => {
+      const { BrowserKernel } = await import(adapterUrl);
+      const root = await navigator.storage.getDirectory();
+      const name = `portable-kifs-${crypto.randomUUID()}`;
+      const file = await root.getFileHandle(name, { create: true });
+      const portable = await root.getFileHandle(name + ".vfs", { create: true });
+      const options = { kernelOwnedFs: true, memoryProfile: "constrained" };
+      const source = new BrowserKernel(options);
+      const restored = new BrowserKernel(options);
+      const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
+      try {
+        await (await fetch(imageUrl)).body!.pipeTo(await file.createWritable());
+        const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
+        await source.initFromOpfsImage({ kernelWasm, vfsImageFile: file, experimentalKifsV3Identity: identity, closedLazyAssets });
+        await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
+        await source.exportBootableImage(portable);
+        await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
+        await restored.initFromOpfsImage({ kernelWasm, vfsImageFile: portable, closedLazyAssets });
+        const marker = await restored.readFileFromVfs("/opt/captured");
+        const member = await restored.readFileFromVfs("/opt/deferred/member");
+        return { marker: Array.from(marker ?? []), member: new TextDecoder().decode(member ?? undefined) };
+      } finally {
+        await Promise.all([source.destroy(), restored.destroy()]);
+        await root.removeEntry(name + ".vfs");
+        await root.removeEntry(name);
+      }
+    }, { imageUrl, kernelUrl, adapterUrl, identity: fixture.identity,
+      assets: fixture.assets.map(asset => ({ ...asset, bytes: Array.from(asset.bytes) })) });
+    expect(result).toEqual({ marker: [7], member: "deferred KIFS guest file\n" });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("preserves guest file and directory identities across namespace changes and restart on a KIFS v3 OPFS volume", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(120_000);
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-opfs-"));

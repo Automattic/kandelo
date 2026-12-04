@@ -4,7 +4,7 @@
  * overlay layout lives in `shell-vfs-build.ts` so the WordPress (SQLite/LAMP)
  * demos can reuse it where they still build standalone images.
  *
- * Produces: apps/browser-demos/public/shell.vfs.zst
+ * Produces: apps/browser-demos/public/shell.kandelo-disk
  *
  * Usage: npx tsx images/vfs/scripts/build-shell-vfs-image.ts
  */
@@ -15,13 +15,13 @@ import { populateShellEnvironment } from "./shell-vfs-build";
 import { writeMainShellDemoConfig } from "./main-shell-demo-config";
 import { restoreTrustedShellRootfs } from "./shell-rootfs-restore";
 
-const OUT_FILE = "apps/browser-demos/public/shell.vfs.zst";
+const OUT_FILE = "apps/browser-demos/public/shell.kandelo-disk";
 
 function resolveRootfsImagePath(): string {
   try {
-    return resolveBinary("rootfs.vfs.zst");
+    return resolveBinary("rootfs.kandelo-disk");
   } catch {
-    return resolveBinary("programs/rootfs.vfs.zst");
+    return resolveBinary("programs/rootfs.kandelo-disk");
   }
 }
 

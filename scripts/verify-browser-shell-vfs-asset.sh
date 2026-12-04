@@ -8,7 +8,7 @@ fi
 
 dist_root="${1%/}"
 expected_image="$2"
-asset_stem="${3:-shell.vfs}"
+asset_stem="${3:-shell}"
 
 [[ "$asset_stem" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
   echo "browser VFS asset stem is invalid: $asset_stem" >&2
@@ -25,7 +25,7 @@ asset_stem="${3:-shell.vfs}"
 }
 
 shopt -s nullglob
-shell_assets=("$dist_root/assets/$asset_stem"-*.zst)
+shell_assets=("$dist_root/assets/$asset_stem"-*.kandelo-disk)
 shopt -u nullglob
 
 if [ "${#shell_assets[@]}" -ne 1 ]; then

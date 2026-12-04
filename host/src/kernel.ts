@@ -1005,6 +1005,7 @@ export class WasmPosixKernel {
     | undefined = undefined;
   /** Evict only the transport resource rejected by native validation. */
   #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
+  #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
    * and returns the count, `-EAGAIN` while the bytes are being fetched from
@@ -1859,6 +1860,10 @@ export class WasmPosixKernel {
   /** Install native rejection feedback for the deferred transport cache. */
   setRootfsDeferredInvalidator(invalidator: ((uri: string) => void) | undefined): void {
     this.#rootfsDeferredInvalidator = invalidator;
+  }
+
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#rootfsExportLazyResolver = resolve;
   }
 
   setExchangeSourceProvider(
@@ -2818,6 +2823,27 @@ export class WasmPosixKernel {
             );
           } catch {
             return -14; // EFAULT
+          }
+        },
+        host_resolve_export_lazy_url: (
+          uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,
+        ): number => {
+          let resolved: URL | undefined;
+          let destination: RustLentKernelDestination;
+          try {
+            destination = this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination");
+            const uri = this.#readComponentFromMemory(uriPtr, uriLen);
+            try { resolved = this.#rootfsExportLazyResolver?.(uri); }
+            catch { return -95; } // ENOTSUP: the source has no portable address.
+            if (!resolved || !["https:", "http:"].includes(resolved.protocol) || resolved.username || resolved.password) {
+              return -95;
+            }
+            const bytes = new TextEncoder().encode(resolved.href);
+            if (bytes.byteLength > destination.capacity) return NEG_ERRNO_BY_NAME.ENAMETOOLONG;
+            this.#writeKernelBytes(destination, bytes);
+            return bytes.byteLength;
+          } catch {
+            return NEG_ERRNO_BY_NAME.EFAULT;
           }
         },
         host_image_read: (

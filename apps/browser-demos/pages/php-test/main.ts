@@ -186,7 +186,7 @@ async function terminateRemainingProcesses(runtime: BrowserKernel): Promise<void
 
 async function init() {
   const baseUrl = import.meta.env.BASE_URL ?? "/";
-  const vfsFile = import.meta.env.VITE_PHP_TEST_VFS_URL ?? "php-test.vfs.zst";
+  const vfsFile = import.meta.env.VITE_PHP_TEST_VFS_URL ?? "php-test.kandelo-disk";
   const vfsUrl = `${baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`}${vfsFile}`;
   const [kernelBuf, imageBuf] = await Promise.all([
     fetch(kernelWasmUrl).then((r) => {

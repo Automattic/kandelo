@@ -99,9 +99,9 @@ directory or dispatching a writer. A refusal before dispatch removes that
 healthy file without retiring another source's uncertain ownership.
 
 The source saved-computer envelope is version 6. Its immutable base is a
-Rust checked image containing an ordinary VFS image. The manifest records
+Rust checked image containing a Kandelo disk. The manifest records
 the checking policy, expected header identity, physical and logical lengths,
-journal identity and generation. Ordinary product VFS imports remain valid
+journal identity and generation. Product Kandelo disks remain valid
 installation inputs. Earlier saved-computer envelopes are not migration
 inputs and must not be silently converted, reset or recomposed from a URL.
 Native journal/index formats have their own admission rules; an envelope
@@ -292,6 +292,11 @@ allocates its result at the compact file length and checks the returned
 bytes against the digest. On Node the temporary file is unlinked after
 opening. OPFS uses the existing scratch-file owner lock and orphan cleanup.
 Both export APIs leave the original generation active.
+
+The bootable Kandelo disk export uses the live namespace, including
+visible journaled writes, to produce a portable `.kandelo-disk` file.
+The exported computer boots from its own disk. The original checkpoint
+and redo log continue to back the saved Library computer.
 
 ### Upgrading a saved computer
 

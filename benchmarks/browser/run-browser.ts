@@ -141,22 +141,22 @@ export function prepareBrowserBenchmarkAssets(
   const selections: Record<string, BrowserBenchmarkAssetSelection> = {};
   if (suiteNames.includes("wordpress")) {
     selections["browser.wordpress.vfs"] = materializePublicAsset(
-      "programs/wordpress.vfs.zst",
-      "wordpress.vfs.zst",
+      "programs/wordpress.kandelo-disk",
+      "wordpress.kandelo-disk",
     );
   }
 
   if (suiteNames.some((suite) => suite === "mariadb-aria" || suite === "mariadb-innodb")) {
     selections["browser.mariadb.wasm32.vfs"] = materializePublicAsset(
-      "programs/mariadb-vfs.vfs.zst",
-      "mariadb.vfs.zst",
+      "programs/mariadb-vfs.kandelo-disk",
+      "mariadb.kandelo-disk",
     );
   }
 
   if (suiteNames.some((suite) => suite === "mariadb-aria-64" || suite === "mariadb-innodb-64")) {
     selections["browser.mariadb.wasm64.vfs"] = materializePublicAsset(
-      "programs/wasm64/mariadb-vfs.vfs.zst",
-      "mariadb-64.vfs.zst",
+      "programs/wasm64/mariadb-vfs.kandelo-disk",
+      "mariadb-64.kandelo-disk",
     );
   }
 

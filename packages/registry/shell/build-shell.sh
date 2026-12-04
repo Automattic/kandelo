@@ -130,7 +130,7 @@ for dependency in "${EXTENDED_DEPENDENCIES[@]}"; do
     require_real_directory "$env_key" "$dependency_dir"
 done
 
-ROOTFS="$ROOTFS_DIR/rootfs.vfs.zst"
+ROOTFS="$ROOTFS_DIR/rootfs.kandelo-disk"
 CA_BUNDLE="$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip"
 require_regular_file "CA bundle dependency output" "$CA_BUNDLE"
 BASH="$BASH_DIR/bash.wasm"
@@ -189,7 +189,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-VFS="$BUILD_DIR/shell.vfs.zst"
+VFS="$BUILD_DIR/shell.kandelo-disk"
 TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     "$NODE_BIN" "$TSX_CLI" "$COMPOSER" \
     --rootfs "$ROOTFS" \
@@ -203,7 +203,7 @@ TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     --out "$VFS"
 
 require_regular_file "composed shell VFS" "$VFS"
-if [ -e "$OUT_DIR/shell.vfs.zst" ] || [ -L "$OUT_DIR/shell.vfs.zst" ]; then
-    fail "resolver output already exists: $OUT_DIR/shell.vfs.zst"
+if [ -e "$OUT_DIR/shell.kandelo-disk" ] || [ -L "$OUT_DIR/shell.kandelo-disk" ]; then
+    fail "resolver output already exists: $OUT_DIR/shell.kandelo-disk"
 fi
-cp "$VFS" "$OUT_DIR/shell.vfs.zst"
+cp "$VFS" "$OUT_DIR/shell.kandelo-disk"

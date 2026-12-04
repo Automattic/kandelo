@@ -34,7 +34,7 @@ function groupFixture(base: string, directory = "vfs-groups/release-1") {
           id: "browser-node",
           image: {
             bytes: image.byteLength,
-            path: "images/node.vfs.zst",
+            path: "images/node.kandelo-disk",
             sha256: sha256(image),
           },
           lazy_groups: [],
@@ -52,10 +52,10 @@ function groupFixture(base: string, directory = "vfs-groups/release-1") {
     bytes: image.byteLength,
     id: "browser-node",
     load: "lazy",
-    path: `${base}products/browser-node/sha256-${sha256(image)}/browser-node-42.vfs.zst`,
+    path: `${base}products/browser-node/sha256-${sha256(image)}/browser-node-42.kandelo-disk`,
     sha256: sha256(image),
   } satisfies PagesVfsProductEntry;
-  const imageUrl = `https://kandelo.invalid${base}${directory}/images/node.vfs.zst`;
+  const imageUrl = `https://kandelo.invalid${base}${directory}/images/node.kandelo-disk`;
   return { entry, image, imageUrl, manifest, manifestPath };
 }
 
@@ -113,7 +113,7 @@ test("rejects mixed grouped and legacy product authority", () => {
   const { asset_group: _assetGroup, ...legacy } = {
     ...groupFixture("/a/").entry,
     id: "browser-shell",
-    path: `/a/products/browser-shell/sha256-${grouped.sha256}/browser-shell-42.vfs.zst`,
+    path: `/a/products/browser-shell/sha256-${grouped.sha256}/browser-shell-42.kandelo-disk`,
   };
 
   assert.throws(

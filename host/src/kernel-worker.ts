@@ -72,7 +72,7 @@ import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type 
 import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, writeAndVerifyRootfsImage,
+  hashStagedRootfsImage, materializeTemporaryImage, stageRootfsImage, writeAndVerifyRootfsImage,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
@@ -96,7 +96,7 @@ import { connectorModeSize } from "./dri/kms-registry";
 import { VblankClock } from "./dri/vblank-clock";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { getCanvasWebGl2Context } from "./webgl/canvas-context";
-import { ABSOLUTE_POINTER_EXTENT } from "./input/input-source.js";
+import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
   invokeKernelEntrySerializedHostOperation,
@@ -1850,6 +1850,8 @@ interface ProcessRegistration {
   };
   memory: WebAssembly.Memory;
   channels: ChannelInfo[];
+  /** Crash diagnostics for the live process, carried across an exec. */
+  lastSyscalls?: string[];
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
   /** The original pthread reservation if fork resumed this image on its TLS. */
@@ -5721,6 +5723,10 @@ export class CentralizedKernelWorker {
     this.#rootfsNosuid = rootNosuid === true;
   }
 
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#kernel.setRootfsExportLazyResolver(resolve);
+  }
+
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
     return this.#rootfsTransportMetadata;
   }
@@ -6753,6 +6759,10 @@ export class CentralizedKernelWorker {
     return this.#rootfsExportContainerVisit(visit, true);
   }
 
+  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
+    return stageRootfsImage(visit => this.#rootfsExportContainerVisit(visit, true, true), storage, onProgress);
+  }
+
   writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
     if (this.#positionedRootfs?.snapshot !== "positioned") {
       return writeAndVerifyRootfsImage(visit => this.rootfsExportContainerVisitBorrowed(visit), storage, onProgress);
@@ -6788,18 +6798,16 @@ export class CentralizedKernelWorker {
     return hashStagedRootfsImage(storage, length, onProgress);
   }
 
-  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean): number {
+  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean, portable = false): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     let failErrno = 0;
     let sinkError: unknown;
     let sinkFailed = false;
     let offset = 0;
     this.#runImmediateKernelEntry("kernel rootfs export image", (entry) => {
+      const read = portable ? "kernel_rootfs_export_portable_read" : "kernel_rootfs_export_container_read";
       const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_container_cancel as (() => void) | undefined;
-      if (
-        typeof entry.instance.exports.kernel_rootfs_export_container_read
-          !== "function" || typeof cancel !== "function"
-      ) {
+      if (typeof entry.instance.exports[read] !== "function" || typeof cancel !== "function") {
         failErrno = ENOSYS;
         return undefined;
       }
@@ -6829,7 +6837,7 @@ export class CentralizedKernelWorker {
               const result = this.#invokeEntryScratchExport(
                 entry,
                 lease,
-                "kernel_rootfs_export_container_read",
+                read,
                 [
                   offset >>> 0,
                   Math.floor(offset / 0x1_0000_0000),
@@ -6882,6 +6890,9 @@ export class CentralizedKernelWorker {
     });
     if (sinkFailed) throw sinkError;
     if (failErrno !== 0) {
+      if (portable && failErrno === 95) {
+        throw new KernelScratchError("A deferred resource has no portable HTTP or HTTPS address on the source image", failErrno);
+      }
       throw new KernelScratchError(`rootfs export image failed at byte ${offset} (errno ${failErrno})`, failErrno);
     }
     return offset;
@@ -10350,6 +10361,7 @@ export class CentralizedKernelWorker {
         }
         const registration: ProcessRegistration = {
           pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
+          lastSyscalls: existingRegistration?.lastSyscalls,
           ptrWidth, explicitMaxAddr: grouped !== undefined || explicitMaxAddr !== undefined,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
@@ -14739,10 +14751,8 @@ export class CentralizedKernelWorker {
     return this.#kernelPointerWidth === 8 ? BigInt(exact) : exact;
   }
 
-  /** Debug: last N syscalls per pid for crash diagnosis */
-  private syscallRing = new Map<number, string[]>();
   dumpLastSyscalls(pid: number): string {
-    return (this.syscallRing.get(pid) ?? []).join("\n");
+    return this.processes.get(pid)?.lastSyscalls?.join("\n") ?? "";
   }
 
   /** Read a null-terminated C string from process memory */
@@ -16054,19 +16064,18 @@ export class CentralizedKernelWorker {
     }
     const diagnosticArgs = channelDiagnosticArguments(origArgs, adjustedArgs);
 
-    // Track last 30 syscalls per channel for crash diagnostics
-    const ringKey = channel.pid;
-    let ring = this.syscallRing.get(ringKey);
-    if (!ring) { ring = []; this.syscallRing.set(ringKey, ring); }
-    ring.push(
-      `  ${this.formatSyscallEntry(
+    // The platform reports process failures before detaching the registration.
+    const registration = this.processes.get(channel.pid);
+    if (registration) {
+      const history = registration.lastSyscalls ??= [];
+      history.push(`  ${this.formatSyscallEntry(
         channel,
         syscallNr,
         origArgs,
         diagnosticArgs,
-      )}`,
-    );
-    if (ring.length > 30) ring.shift();
+      )}`);
+      if (history.length > 30) history.shift();
+    }
 
     // Opt-in live trace ring. enableSyscallTrace() flips the flag; the
     // host polls via drainSyscallTrace(). Zero cost when off.
@@ -16094,7 +16103,7 @@ export class CentralizedKernelWorker {
     // wasm64 process in a mixed-arch demo needs a focused trace).
     const widthFilter = this.config.syscallLogPtrWidth;
     const matchesWidthFilter = widthFilter !== undefined
-      && this.processes.get(channel.pid)?.ptrWidth === widthFilter;
+      && registration?.ptrWidth === widthFilter;
     const logging = !!this.config.enableSyscallLog || matchesWidthFilter;
     let logEntry = "";
     if (logging) {
@@ -31913,6 +31922,12 @@ export class CentralizedKernelWorker {
    * `read()` or `poll()` on the device is woken on the next retry tick.
    */
   injectMouseEvent(dx: number, dy: number, buttons: number): void {
+    this.injectMouseEventBatch([{ dx, dy, buttons }]);
+  }
+
+  /** Append all packets of one relative browser motion before waking readers. */
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
     this.#runOrDeferKernelEntry(
       "mouse input and wake",
       (entry) => {
@@ -31920,7 +31935,7 @@ export class CentralizedKernelWorker {
           | ((dx: number, dy: number, buttons: number) => void)
           | undefined;
         if (!inject) return;
-        inject(dx, dy, buttons);
+        for (const { dx, dy, buttons } of packets) inject(dx, dy, buttons);
         this.scheduleWakeBlockedRetries(entry);
       },
     );
@@ -31931,9 +31946,7 @@ export class CentralizedKernelWorker {
    * process blocked on `sys_read` / `sys_poll` against the device.
    * The per-OFD ring caps at 1024 records; overflow latches `dropped`
    * and the next read returns `SYN_DROPPED` (kernel A4/A5). Wake
-   * routing reuses `scheduleWakeBlockedRetries` so the existing
-   * pending-readers tick services event ofds too — same shape as
-   * `injectMouseEvent` for `/dev/input/mice`.
+   * routing shares the frame path used by browser and Node input sources.
    */
   injectInputEvent(
     device: 0 | 1,
@@ -31941,22 +31954,7 @@ export class CentralizedKernelWorker {
     code: number,
     value: number,
   ): void {
-    this.#runOrDeferKernelEntry(
-      "evdev input and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_input_event as
-          | ((
-              device: number,
-              ev_type: number,
-              code: number,
-              value: number,
-            ) => void)
-          | undefined;
-        if (!inject) return;
-        inject(device, ev_type, code, value);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
+    this.injectInputEventBatch([{ device, ev_type, code, value }]);
   }
 
   /**
@@ -31992,6 +31990,10 @@ export class CentralizedKernelWorker {
         for (const r of records) {
           inject(r.device, r.ev_type, r.code, r.value);
         }
+        // An evdev frame can make a Rust-owned epoll wait ready without a
+        // later guest syscall to drain it. Publish readiness after the
+        // complete frame in this already admitted kernel entry.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         this.scheduleWakeBlockedRetries(entry);
       },
     );

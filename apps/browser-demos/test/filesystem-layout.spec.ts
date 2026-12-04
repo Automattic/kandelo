@@ -45,7 +45,7 @@ for (const product of ["browser-lamp", "browser-wordpress-family"]) {
 
 test("the main shell uses FHS command paths and preserves the correct state across reboot", async ({ page }, testInfo) => {
   test.setTimeout(360_000);
-  const expected = createHash("sha256").update(readFileSync(resolveBinary("programs/wasm32/shell.vfs.zst"))).digest("hex");
+  const expected = createHash("sha256").update(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))).digest("hex");
   const response = await page.request.get(await vfsImageUrlForProduct(page, "browser-main-shell"));
   expect(response.ok()).toBe(true);
   expect(createHash("sha256").update(await response.body()).digest("hex")).toBe(expected);

@@ -2,7 +2,7 @@ import { installImageSessions } from "./image-session-files";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 /**
  * Build a fully-bootable VFS image for the WordPress browser demo. The image
- * starts from shell.vfs.zst, then dinit, the first user process, brings up:
+ * starts from shell.kandelo-disk, then dinit, the first user process, brings up:
  *
  *   wp-config-init (internal) + smtp-capture (process)
  *     + wordpress-secrets (scripted; this machine's keys, on first boot)
@@ -65,7 +65,7 @@ import {
 
 const REPO_ROOT = findRepoRoot();
 const BROWSER_DIR = join(REPO_ROOT, "apps", "browser-demos");
-const OUT_FILE = join(BROWSER_DIR, "public", "wordpress.vfs.zst");
+const OUT_FILE = join(BROWSER_DIR, "public", "wordpress.kandelo-disk");
 const PHP_FPM_WORKERS = 1;
 const PHP_FPM_UID = 65534;
 const PHP_FPM_GID = 65534;
@@ -454,7 +454,7 @@ async function main(): Promise<void> {
   await buildWordPressVfsImage({
     shellImage: shellRoot === undefined
       ? undefined
-      : new Uint8Array(readFileSync(join(shellRoot, "shell.vfs.zst"))),
+      : new Uint8Array(readFileSync(join(shellRoot, "shell.kandelo-disk"))),
     wordpressDirectory: resolveWordPressCoreSource(REPO_ROOT),
     sqliteDirectory: resolveWordPressSqlitePluginSource(REPO_ROOT),
     nginx: new Uint8Array(readFileSync(nginxRoot === undefined

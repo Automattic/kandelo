@@ -14,7 +14,7 @@ test("builds and runs a local Go module offline from the Kandelo shell @slow", a
     return route.abort("internetdisconnected");
   });
   const kernelUrl = "/__go_guest_kernel.wasm";
-  const shellUrl = "/__go_guest_shell.vfs.zst";
+  const shellUrl = "/__go_guest_shell.kandelo-disk";
   const archiveFixtureUrl = "/__go_guest_archive.zip";
   await page.route(kernelUrl, (route) => route.fulfill({ body: Buffer.from(kernel) }));
   await page.route(shellUrl, (route) => route.fulfill({ body: Buffer.from(shell) }));

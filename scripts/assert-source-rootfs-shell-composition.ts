@@ -48,7 +48,7 @@ export function assertSourceRootfsShellImage(path: string): void {
 function main(argv: readonly string[]): void {
   if (argv.length !== 1) {
     throw new Error(
-      "usage: assert-source-rootfs-shell-composition.ts <shell.vfs.zst>",
+      "usage: assert-source-rootfs-shell-composition.ts <shell.kandelo-disk>",
     );
   }
   assertSourceRootfsShellImage(resolve(argv[0]));

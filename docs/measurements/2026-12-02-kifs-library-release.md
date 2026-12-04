@@ -1,5 +1,9 @@
 # KIFS saved Library journal qualification
 
+The artifact filenames and commands in this report apply to the pinned
+measurement revisions. Builds after the Kandelo disk rename publish
+`.kandelo-disk` files.
+
 The candidate is `3aed67482a7b5575be182d62b811f2eb919d9f53`.
 The comparison and rollback readers use `develop` at
 `90962ea67f49af763babb7e402f3943d9ba28db9`, including PR #1838.

@@ -400,6 +400,18 @@ impl<S: PositionedStorage> KifsVolume<S> {
         })
     }
 
+    fn visit_export_range(
+        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let root = self.live;
+        self.tree().visit(root.root, root.level, None, Bounds { after: Some(after), end: Some(end) },
+            &mut |_, _, key, _| {
+                visit(decode_key(key)?)?;
+                Ok(true)
+            })?;
+        Ok(())
+    }
+
     pub fn next_in_directory(
         &mut self,
         parent: u64,

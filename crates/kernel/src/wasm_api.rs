@@ -119,6 +119,9 @@ unsafe extern "C" {
     // Native validation rejected these transport bytes. Eviction only;
     // the failed read still returns EIO and does not automatically retry.
     fn host_discard_deferred(uri_ptr: *const u8, uri_len: u32);
+    fn host_resolve_export_lazy_url(
+        uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
+    ) -> i32;
     // Bytes of a Kandelo exchange input at `offset`, from the host side that
     // offered its source. -EAGAIN while the host fetches them; the host wakes
     // the blocked syscall when they arrive. `source` and `offset` are 64-bit
@@ -3591,6 +3594,32 @@ pub extern "C" fn kernel_rootfs_export_container_read(
             return -(error as i32);
         }
     }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, None)
+}
+
+/// Read the bootable image of the published rootfs. Process memory stays live
+/// and unpublished MAP_SHARED stores are outside the snapshot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_export_portable_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+) -> i32 {
+    fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut url = crate::IoBuffer::try_filled(crate::sdef::MAX_URI_LEN as usize, 0)?;
+        let status = unsafe {
+            host_resolve_export_lazy_url(uri.as_ptr(), uri.len() as u32, url.as_mut_ptr(), url.len() as u32)
+        };
+        let length = checked_host_transfer_result(status, url.len())?;
+        url.truncate(length);
+        if url.is_empty() { return Err(Errno::EINVAL); }
+        Ok(url)
+    }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, Some(&resolve))
+}
+
+fn rootfs_export_container_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+    resolve: Option<&crate::rootfs::ExportLazyUrlResolver>,
+) -> i32 {
     if buf_len > i32::MAX as usize {
         return -(Errno::EOVERFLOW as i32);
     }
@@ -3604,7 +3633,7 @@ pub extern "C" fn kernel_rootfs_export_container_read(
     };
     let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
     let mut host = WasmHostIO;
-    match crate::rootfs::export_container_read(offset, buf, &mut |req, b| match req {
+    match crate::rootfs::export_container_read_with_urls(offset, buf, resolve, &mut |req, b| match req {
         crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);

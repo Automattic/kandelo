@@ -437,6 +437,10 @@ export function configureRootfsOverlayFromImage(
     if (member !== null) return member;
     return lazyUrlBase ? resolveLazyUrl(lazyUrlBase, url) : url;
   };
+  kernel.setRootfsExportLazyResolver(uri => {
+    if (!uri) throw new Error("The lazy resource has no address");
+    return new URL(resolveAddress(uri), globalThis.location?.href);
+  });
   const fetchUrlBytes =
     installedLazyFetcher
       ? async (url: string, onProgress?: DeferredByteProgress, size?: number) => {

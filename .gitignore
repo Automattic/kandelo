@@ -71,6 +71,8 @@ test-results/
 *.vfs
 *.vfs.zst
 *.vfs.zst.meta.json
+*.kandelo-disk
+*.kandelo-disk.meta.json
 
 # The VFS product catalog is derived from images/vfs/products/*.toml by
 # `xtask vfs products generate` (run automatically at the start of every

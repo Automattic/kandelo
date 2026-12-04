@@ -1,7 +1,7 @@
 import { installImageSessions } from "./image-session-files";
 /**
  * Build a fully-bootable VFS image for the nginx demo. The image starts from
- * shell.vfs.zst, then adds dinit as the first user process, nginx, the nginx
+ * shell.kandelo-disk, then adds dinit as the first user process, nginx, the nginx
  * config + static content, and a single dinit service file. The browser demo
  * just fetches the image and boots — no JS-side orchestration.
  *
@@ -33,7 +33,7 @@ import {
 import { writeTrackedDemoConfig } from "./tracked-demo-config";
 
 const REPO_ROOT = findRepoRoot();
-const OUT_FILE = join(REPO_ROOT, "apps", "browser-demos", "public", "nginx-vfs.vfs.zst");
+const OUT_FILE = join(REPO_ROOT, "apps", "browser-demos", "public", "nginx-vfs.kandelo-disk");
 const NGINX_IMAGE_MAX_BYTES = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES;
 const DEMO_UID = 1000;
 const DEMO_GID = 1000;
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
   await buildNginxVfsImage({
     shellImage: shellRoot === undefined
       ? undefined
-      : new Uint8Array(readFileSync(join(shellRoot, "shell.vfs.zst"))),
+      : new Uint8Array(readFileSync(join(shellRoot, "shell.kandelo-disk"))),
     nginx: new Uint8Array(readFileSync(nginxRoot === undefined
       ? resolveBinary("programs/nginx.wasm")
       : join(nginxRoot, "nginx.wasm"))),

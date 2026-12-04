@@ -259,6 +259,45 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.volume.transaction_with_buffered_blocks(self.write_buffer.reserved_blocks(), apply)
     }
 
+    pub(crate) fn export_inode_count(&mut self) -> Result<u64, Errno> {
+        let mut count = 0;
+        self.volume.visit_export_range(&[1], &[2], |key| {
+            if !matches!(key, Key::Inode(_)) { return Err(Errno::EIO); }
+            count += 1;
+            Ok(())
+        })?;
+        Ok(count)
+    }
+
+    pub(crate) fn export_file_allocations(
+        &mut self, inode: u64, mut visit: impl FnMut(u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.volume.visit_export_range(&super::key_prefix(3, inode), &super::prefix_end(3, inode), |key| {
+            match key {
+                Key::Block { inode: actual, block } if actual == inode => visit(block),
+                _ => Err(Errno::EIO),
+            }
+        })
+    }
+
+    pub(crate) fn export_directory(
+        &mut self, inode: u64, mut visit: impl FnMut(&[u8], u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.volume.for_directory(inode, None, |name, value| {
+            let child = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
+            visit(name, child)
+        })
+    }
+
+    pub(crate) fn export_archive_ids(&mut self) -> Result<crate::IoBuffer<u32>, Errno> {
+        let mut ids = crate::IoBuffer::new();
+        self.volume.visit_export_range(&[5], &[6], |key| {
+            if let Key::Archive { id, chunk: 0 } = key { ids.try_push(id)?; }
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
     pub(crate) fn sync(&mut self) -> Result<(), Errno> {
         self.volume.publish_pending()
     }

@@ -34,28 +34,28 @@ interface RunningDemo {
 
 const serviceImages = {
   nginx: {
-    relPath: "programs/nginx-vfs.vfs.zst",
-    publicFile: "nginx-vfs.vfs.zst",
+    relPath: "programs/nginx-vfs.kandelo-disk",
+    publicFile: "nginx-vfs.kandelo-disk",
     buildHint: "./run.sh build nginx-vfs",
   },
   nginxPhp: {
-    relPath: "programs/nginx-php-vfs.vfs.zst",
-    publicFile: "nginx-php-vfs.vfs.zst",
+    relPath: "programs/nginx-php-vfs.kandelo-disk",
+    publicFile: "nginx-php-vfs.kandelo-disk",
     buildHint: "./run.sh build nginx-php-vfs",
   },
   nginxPython: {
-    relPath: "programs/nginx-python-vfs.vfs.zst",
-    publicFile: "nginx-python-vfs.vfs.zst",
+    relPath: "programs/nginx-python-vfs.kandelo-disk",
+    publicFile: "nginx-python-vfs.kandelo-disk",
     buildHint: "./run.sh build nginx-python-vfs",
   },
   wordpress: {
-    relPath: "programs/wordpress.vfs.zst",
-    publicFile: "wordpress.vfs.zst",
+    relPath: "programs/wordpress.kandelo-disk",
+    publicFile: "wordpress.kandelo-disk",
     buildHint: "./run.sh build wp-vfs",
   },
   lamp: {
-    relPath: "programs/lamp.vfs.zst",
-    publicFile: "lamp.vfs.zst",
+    relPath: "programs/lamp.kandelo-disk",
+    publicFile: "lamp.kandelo-disk",
     buildHint: "./run.sh build lamp-vfs",
   },
 } satisfies Record<string, ServiceImageRef>;

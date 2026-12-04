@@ -3,7 +3,7 @@
  *
  * Encapsulates everything build-shell-vfs-image.ts used to do inline and
  * exposes a loader for service demos that layer nginx/php-fpm (+ MariaDB)
- * and application files on top of the already-built shell.vfs.zst image.
+ * and application files on top of the already-built shell.kandelo-disk image.
  *
  * Builtin service images reuse the filesystem helpers below while preserving
  * the source composition of the already-resolved shell base.
@@ -162,7 +162,7 @@ export function resolvePolicyBoundVfsWasmArtifact(
 export async function loadShellBaseFileSystem(
   maxByteLength: number,
 ): Promise<KandeloImageFs> {
-  const shellImagePath = resolveVfsArtifact("programs/shell.vfs.zst", "shell");
+  const shellImagePath = resolveVfsArtifact("programs/shell.kandelo-disk", "shell");
   const shellImage = new Uint8Array(readFileSync(shellImagePath));
   return await loadShellBaseFileSystemFromImage(shellImage, maxByteLength);
 }
@@ -445,7 +445,7 @@ export interface ShellVfsOptions extends ProgramOriginalImageOptions {
 /**
  * Populate `fs` with the canonical Shell environment. Called by the shell VFS
  * builder itself; service-image builders should prefer
- * `loadShellBaseFileSystem()` so they inherit the exact shell.vfs.zst artifact.
+ * `loadShellBaseFileSystem()` so they inherit the exact shell.kandelo-disk artifact.
  *
  * Order is load-bearing: lazy archive metadata must be written before
  * extended symlinks point at their (lazy-stub) targets — the symlink

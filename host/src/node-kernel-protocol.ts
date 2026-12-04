@@ -350,6 +350,7 @@ export interface ExportRootfsImageToFileMessage {
   type: "export_rootfs_image_to_file";
   requestId: number;
   path: string;
+  portable?: true;
 }
 
 export type MainToKernelMessage =

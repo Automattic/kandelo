@@ -25,12 +25,13 @@ import {
 import { dirname } from "node:path";
 import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs.ts";
+import { hasZstdFrameMagic } from "../../../../host/src/vfs/vfs-image-transport.ts";
 import { describeImageLoadFailure } from "./image-load-failure.ts";
 
 const SUBCOMMAND_USAGE = `Usage: mkrootfs add <image> <vfs-path> [options]
 
 Required:
-  <image>             path to a .vfs image (modified in place)
+  <image>             path to a Kandelo disk image (modified in place)
   <vfs-path>          absolute destination path inside the VFS
 
 Operation (exactly one required):
@@ -376,10 +377,7 @@ export async function runAdd(args: string[]): Promise<number> {
     return 1;
   }
 
-  // WHY: preserve the artifact's encoding. A `.vfs.zst` image that `add`
-  // rewrote as raw bytes would still load (`loadImage` detects the zstd magic) while
-  // silently becoming many times larger than the name promises.
-  const encoded = parsed.image.endsWith(".zst")
+  const encoded = hasZstdFrameMagic(imageBytes)
     ? zstdCompressSync(updated, {
         params: { [zlibConstants.ZSTD_c_compressionLevel]: 19 },
       })

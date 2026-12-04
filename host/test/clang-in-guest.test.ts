@@ -18,7 +18,7 @@ const utilityPaths = ["coreutils", "grep", "sed"].map((name) =>
   `programs/wasm32/${name}/${name}.wasm`);
 const artifactNames = [
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
   "programs/wasm32/kandelo-sdk.zip",
   ...utilityPaths,
 ];
@@ -54,7 +54,7 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
       "/usr/lib/kandelo/wasm32posix/sysroot/lib/libc.a",
       "/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1/vector",
     ]) {
-      expect(image.isPathDeferred(path), `${path} must be a lazy reference in shell.vfs.zst`).toBe(true);
+      expect(image.isPathDeferred(path), `${path} must be a lazy reference in shell.kandelo-disk`).toBe(true);
     }
 
     let stdout = "";

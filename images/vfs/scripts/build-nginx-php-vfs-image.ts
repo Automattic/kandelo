@@ -1,7 +1,7 @@
 import { installImageSessions } from "./image-session-files";
 /**
  * Build a fully-bootable VFS image for the nginx + PHP-FPM demo. The image
- * starts from shell.vfs.zst, then dinit, the first user process, brings up php-fpm on :9000
+ * starts from shell.kandelo-disk, then dinit, the first user process, brings up php-fpm on :9000
  * and nginx on :8080 (depends-on chain ensures php-fpm is up first).
  *
  * Produces: apps/browser-demos/public/nginx-php.vfs
@@ -33,7 +33,7 @@ import {
 } from "../../../web-libs/kandelo-session/src/vfs-capacity";
 import { writeTrackedDemoConfig } from "./tracked-demo-config";
 
-const OUT_FILE = join(findRepoRoot(), "apps", "browser-demos", "public", "nginx-php-vfs.vfs.zst");
+const OUT_FILE = join(findRepoRoot(), "apps", "browser-demos", "public", "nginx-php-vfs.kandelo-disk");
 const PHP_FPM_WORKERS = 6;
 const NGINX_PHP_IMAGE_MAX_BYTES = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES;
 const DEMO_UID = 1000;
@@ -488,7 +488,7 @@ async function main(): Promise<void> {
   await buildNginxPhpVfsImage({
     shellImage: shellRoot === undefined
       ? undefined
-      : new Uint8Array(readFileSync(join(shellRoot, "shell.vfs.zst"))),
+      : new Uint8Array(readFileSync(join(shellRoot, "shell.kandelo-disk"))),
     adminer: new Uint8Array(readFileSync(resolveAdminerSource())),
     nginx: new Uint8Array(readFileSync(nginxRoot === undefined
       ? resolveBinary("programs/nginx.wasm")

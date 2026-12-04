@@ -95,6 +95,36 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90_000);
 
+  it("boots a Kandelo disk exported from a journaled Library computer", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "kifs-library-portable-"));
+    try {
+      const checked = await writeCheckedUpgradeSource(directory);
+      const kernelPath = process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm");
+      const kernel = Uint8Array.from(readFileSync(kernelPath)).buffer;
+      const disk = join(directory, "snapshot.kandelo-disk");
+      const source = new NodeKernelHost({
+        rootfsImageFile: checked.path,
+        rootfsPersistentImageBinding: { identitySha256: checked.identity, dataCachePages: 1, indexCachePages: 1 },
+        experimentalResizablePersistencePath: join(directory, "library"),
+        kifsUpgradeProfile: "development", journalEnabled: true,
+      });
+      const restored = new NodeKernelHost({ rootfsImageFile: disk });
+      try {
+        await source.init(kernel);
+        expect(readdirSync(directory).some(name => name.endsWith(".volume-redo"))).toBe(true);
+        await source.writeFileToVfs("/captured", Uint8Array.of(7));
+        const exported = await source.exportBootableImage(disk);
+        expect(exported.length).toBe(readFileSync(disk).byteLength);
+        await source.writeFileToVfs("/captured", Uint8Array.of(8));
+        await restored.init(kernel);
+        await expect(restored.readFileFromVfs("/captured")).resolves.toEqual(Uint8Array.of(7));
+        await expect(restored.readFileFromVfs("/base-file")).resolves.toEqual(Uint8Array.of(9));
+      } finally {
+        await Promise.all([source.destroy(), restored.destroy()]);
+      }
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 90_000);
+
   it.each(upgradeCuts)("recovers a real saved volume after worker termination at %s", async cut => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-upgrade-cut-"));
     try {
