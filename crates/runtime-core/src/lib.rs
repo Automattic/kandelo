@@ -19,6 +19,7 @@ pub mod channel_scratch;
 pub mod clipboard;
 pub mod console_device;
 pub mod credentials;
+mod crc32c;
 pub mod descriptor_backing;
 pub mod exchange;
 pub mod devfs;
