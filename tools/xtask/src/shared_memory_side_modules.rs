@@ -141,7 +141,29 @@ pub(super) fn finalize(
             &crate::repo_root(),
             wasm_posix_shared::ABI_VERSION,
         )?;
-        crate::stamp_abi_contract::stamp_one(&source_path, &digest)?;
+        //
+        // A local installation (`allow_missing_sources`) publishes each
+        // generation member read-only and immutable before this runs, so it
+        // must never be rewritten here: that path requires a module the
+        // recipe stamped before installing it.
+        if allow_missing_sources {
+            let bytes = std::fs::read(&source_path)
+                .map_err(|error| format!("read side module {artifact}: {error}"))?;
+            let stamped = crate::build_stamp::read_named_section(
+                &bytes,
+                crate::build_stamp::ABI_CONTRACT_SECTION,
+            )?;
+            if stamped != Some(digest) {
+                return Err(format!(
+                    "{}: side module {artifact} must carry the current ABI contract before local \
+                     installation (run `cargo xtask stamp-abi-contract` on it first); an installed \
+                     generation member is immutable",
+                    target.spec()
+                ));
+            }
+        } else {
+            crate::stamp_abi_contract::stamp_one(&source_path, &digest)?;
+        }
         let source = std::fs::read(&source_path)
             .map_err(|error| format!("read side module {artifact}: {error}"))?;
         let destination = match target.kind {
@@ -487,5 +509,22 @@ libs = ["lib/libplugin.so"]
         std::os::unix::fs::symlink("../elsewhere.wasm", &variant).unwrap();
         let linked = validate_library(&manifest, root).unwrap_err();
         assert!(linked.contains("must not be a symlink"), "{linked}");
+    }
+
+    #[test]
+    fn local_installation_refuses_an_unstamped_side_module_rather_than_rewrite_it() {
+        let manifest = library_manifest();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let module = root.join("lib/libplugin.so");
+        let library = wat::parse_str("(module)").unwrap();
+        std::fs::write(&module, &library).unwrap();
+        let mut permissions = std::fs::metadata(&module).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&module, permissions).unwrap();
+        let error = finalize(&manifest, root, TargetArch::Wasm32, true).unwrap_err();
+        assert!(error.contains("must carry the current ABI contract"), "{error}");
+        assert_eq!(std::fs::read(&module).unwrap(), library, "the immutable member was rewritten");
     }
 }
