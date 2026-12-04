@@ -1,0 +1,1689 @@
+{
+  "benchmarkFixturePatchSha256": "6bac5bff753d35d248bc16660f44cff5b80a83935c538d4ff6058fe60e484154",
+  "arms": {
+    "reference": {
+      "sourceRevision": "90962ea67f49af763babb7e402f3943d9ba28db9",
+      "imageModuleSha256": "408036fff4e873bcaa4f16c26e6279e82536dae628565348027f536d382f7b52",
+      "wordpressPartial": {
+        "schema": 1,
+        "image": "wordpress",
+        "productId": "browser-wordpress",
+        "file": "wordpress-partial.vfs.zst",
+        "sha256": "bb87685d2b646ddf7b21687bab4186cd4931a0f59e66ff12316a25f54d71e574",
+        "bytes": 40464248,
+        "packages": [
+          "bash",
+          "coreutils"
+        ],
+        "selection": [
+          "attr",
+          "bash",
+          "bc",
+          "byacc",
+          "ca-certificates",
+          "coreutils",
+          "diffutils",
+          "file",
+          "findutils",
+          "flex",
+          "gawk",
+          "grep",
+          "kandelo-exchange",
+          "login",
+          "m4",
+          "make",
+          "ncurses",
+          "patch",
+          "posix-utils-lite",
+          "rootfs",
+          "sed",
+          "sudo",
+          "sudo-lite",
+          "toybox"
+        ],
+        "activities": [
+          "wordpress-sqlite",
+          "wordpress"
+        ],
+        "excludedActivities": [
+          {
+            "profile": "node",
+            "missing": [
+              "node-browser-bundle"
+            ]
+          },
+          {
+            "profile": "sdl2",
+            "missing": [
+              "sdl2-demo"
+            ]
+          },
+          {
+            "profile": "dos-games",
+            "missing": [
+              "dosbox-pure",
+              "curl",
+              "unzip",
+              "python-browser-bundle"
+            ]
+          },
+          {
+            "profile": "freeciv",
+            "missing": [
+              "freeciv-browser-bundle"
+            ]
+          },
+          {
+            "profile": "doom",
+            "missing": [
+              "fbdoom"
+            ]
+          },
+          {
+            "profile": "quake",
+            "missing": [
+              "tyrquake",
+              "lhasa",
+              "unzip"
+            ]
+          },
+          {
+            "profile": "ffmpeg-fbdev",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "ffplay",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "modeset",
+            "missing": [
+              "modeset"
+            ]
+          },
+          {
+            "profile": "scummvm",
+            "missing": [
+              "scummvm",
+              "curl",
+              "unzip",
+              "python-browser-bundle"
+            ]
+          },
+          {
+            "profile": "love",
+            "missing": [
+              "love"
+            ]
+          },
+          {
+            "profile": "ffmpeg-video",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "cage",
+            "missing": [
+              "cage",
+              "desktop-data",
+              "bibata-cursor-theme",
+              "foot"
+            ]
+          },
+          {
+            "profile": "sway",
+            "missing": [
+              "sway",
+              "swaybg",
+              "foot",
+              "desktop-data",
+              "bibata-cursor-theme"
+            ]
+          },
+          {
+            "profile": "sway-sfwbar",
+            "missing": [
+              "sway",
+              "swaybg",
+              "foot",
+              "desktop-data",
+              "bibata-cursor-theme",
+              "sfwbar"
+            ]
+          }
+        ],
+        "builtAt": "2026-12-03T05:05:18Z"
+      },
+      "runs": {
+        "node": {
+          "rawReceiptSha256": "69000fa5b02e90509fc056f502ed8d97ae19544c4eea1cf715f7eab5e73b447f",
+          "timestamp": "2026-12-03T05:20:03.317Z",
+          "platform": "darwin",
+          "arch": "arm64",
+          "nodeVersion": "v24.22.1",
+          "host": "node",
+          "rounds": 3,
+          "artifacts": {
+            "gitHead": "90962ea67f49af763babb7e402f3943d9ba28db9",
+            "gitRef": "remotes/origin/develop",
+            "files": {
+              "benchmarks/wasm/pipe-throughput.wasm": {
+                "path": "benchmarks/wasm/pipe-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/pipe-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45411,
+                "sha256": "270b9557f3be861210c109804896782cf97d2298d0ac786aba6fa5f5464a64e9"
+              },
+              "benchmarks/wasm/file-throughput.wasm": {
+                "path": "benchmarks/wasm/file-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/file-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 42835,
+                "sha256": "05fe2e8c3ddd03c8018b1ba601dc0613d79d16c8bdc3d3b214bb89a5743364f0"
+              },
+              "benchmarks/wasm/syscall-latency.wasm": {
+                "path": "benchmarks/wasm/syscall-latency.wasm",
+                "selectedPath": "benchmarks/wasm/syscall-latency.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 37479,
+                "sha256": "4cc7adf967b5163a64d87d1f2a2c7459ef89cb1f775e1d1e5c690d397ac5770e"
+              },
+              "benchmarks/wasm/stdin-throughput.wasm": {
+                "path": "benchmarks/wasm/stdin-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/stdin-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 38943,
+                "sha256": "632e4382edaf05be496e33394846e139c59ba677397247279e09876b559c0648"
+              },
+              "benchmarks/wasm/hello.wasm": {
+                "path": "benchmarks/wasm/hello.wasm",
+                "selectedPath": "benchmarks/wasm/hello.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 18903,
+                "sha256": "310170b700708af2aa0f0c10b7728dc9c82b5c34babbef0d939f960c2a1c83ae"
+              },
+              "benchmarks/wasm/fork-bench.wasm": {
+                "path": "benchmarks/wasm/fork-bench.wasm",
+                "selectedPath": "benchmarks/wasm/fork-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45080,
+                "sha256": "2236b2fc682db04aa9402cb4973f8d8db09ae8f7ef93ac5379f2894b17d5321e"
+              },
+              "benchmarks/wasm/exec-bench.wasm": {
+                "path": "benchmarks/wasm/exec-bench.wasm",
+                "selectedPath": "benchmarks/wasm/exec-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 21572,
+                "sha256": "fb57e5e24ca3613d5ac1eb26131248cd6fc1fd28e0bd0854bba2086bd7d85627"
+              },
+              "benchmarks/wasm/clone-bench.wasm": {
+                "path": "benchmarks/wasm/clone-bench.wasm",
+                "selectedPath": "benchmarks/wasm/clone-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 41400,
+                "sha256": "0acf9841e88757bd046d051583a229d41e012b4c934218385e75ebd974462ea1"
+              },
+              "benchmarks/wasm/spawn-bench.wasm": {
+                "path": "benchmarks/wasm/spawn-bench.wasm",
+                "selectedPath": "benchmarks/wasm/spawn-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 48955,
+                "sha256": "5acf7fb56529f533a9fe387aeb090bf249fc1ce776e826261265c43d050d4f74"
+              },
+              "runtime.nodeWorkerBundle": {
+                "path": "host/dist/node-kernel-worker-entry.js",
+                "selectedPath": "host/dist/node-kernel-worker-entry.js",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3607940,
+                "sha256": "6b493c4752077956e7d93888c53b116e9e72db4071697ced754d127610008ae2"
+              },
+              "runtime.kernel": {
+                "path": "kernel.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/kernel.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "kernel.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/kernel.wasm",
+                "sizeBytes": 3925442,
+                "sha256": "b4d3987c7f59a3ef3c38b86ca80bfaad546d2f778931346e445829c1c423d27a"
+              },
+              "runtime.rootfs": {
+                "path": "rootfs.vfs.zst",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/rootfs.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/rootfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/rootfs.vfs.zst",
+                "sizeBytes": 174366,
+                "sha256": "74d7cd5fc3d9c76491f9520e206858a0ae649f2e2684e904672166075845eebe"
+              },
+              "node.wordpress.php": {
+                "path": "programs/php/php.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/php/php.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/php/php.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/php/php.wasm",
+                "sizeBytes": 37548572,
+                "sha256": "588a599b0f88262b030da9523e0f3a16f5ab864475603a66b8744e585b65f5f8"
+              },
+              "node.wordpress.config": {
+                "path": "packages/registry/wordpress/wordpress/wp-config.php",
+                "selectedPath": "packages/registry/wordpress/wordpress/wp-config.php",
+                "required": true,
+                "used": true,
+                "sizeBytes": 1257,
+                "sha256": "bb5a455216bb368b53508e5b21a71756ca8685fa5a2507070c5ac07bfdffba7e"
+              },
+              "node.wordpress.router": {
+                "path": "packages/registry/wordpress/demo/router.php",
+                "selectedPath": "packages/registry/wordpress/demo/router.php",
+                "required": true,
+                "used": true,
+                "sizeBytes": 536,
+                "sha256": "d11a898dbd3af98b1642a8c24c120f3ef75deb2c10458847eab4ccdf3a00c3b8"
+              },
+              "node.mariadb.wasm32.server": {
+                "path": "programs/mariadb/mariadbd.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/mariadb/mariadbd.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb/mariadbd.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/mariadb/mariadbd.wasm",
+                "sizeBytes": 24322908,
+                "sha256": "dfd8aa04c4e960f13ade4caa333b059cb713198f5a2f630afecf8ec39a26de51"
+              },
+              "node.mariadb.wasm32.client": {
+                "path": "programs/mariadb/mysqltest.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/mariadb/mysqltest.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb/mysqltest.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/mariadb/mysqltest.wasm",
+                "sizeBytes": 5011056,
+                "sha256": "b47bedfe2fb19f011473c1a703fd6347ef63bb36dd5e3c2b7f450c76cf72a64c"
+              },
+              "node.mariadb.wasm32.bootstrap.systemTables": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 30145,
+                "sha256": "b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948"
+              },
+              "node.mariadb.wasm32.bootstrap.systemData": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3328,
+                "sha256": "3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79"
+              },
+              "node.mariadb.wasm64.server": {
+                "path": "programs/wasm64/mariadb/mariadbd.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm64/mariadb/mariadbd.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb/mariadbd.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm64/mariadb/mariadbd.wasm",
+                "sizeBytes": 25907261,
+                "sha256": "3af524946815930c3ea802d33d85c48346ceb3ac00165ac705419bc630c480e8"
+              },
+              "node.mariadb.wasm64.client": {
+                "path": "programs/wasm64/mariadb/mysqltest.wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm64/mariadb/mysqltest.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb/mysqltest.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm64/mariadb/mysqltest.wasm",
+                "sizeBytes": 5212065,
+                "sha256": "0f669f89f7b7d08a9ebb59cf0829e1b9da42909ec6ebc116f2da5a82d0e3ebd2"
+              },
+              "node.mariadb.wasm64.bootstrap.systemTables": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 30145,
+                "sha256": "b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948"
+              },
+              "node.mariadb.wasm64.bootstrap.systemData": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3328,
+                "sha256": "3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79"
+              }
+            },
+            "directories": {
+              "runtime.hostSources": {
+                "path": "host/src",
+                "selectedPath": "host/src",
+                "fileCount": 400,
+                "sizeBytes": 7254656,
+                "sha256": "406a542fc8becd42500b6f279d274bd742043e1d0946b43f681f252b8a18f1be",
+                "required": true,
+                "excludedPaths": []
+              },
+              "node.wordpress.sourceTree": {
+                "path": "packages/registry/wordpress/wordpress",
+                "selectedPath": "packages/registry/wordpress/wordpress",
+                "fileCount": 3972,
+                "sizeBytes": 86397207,
+                "sha256": "ba981f10172b7df6e0844b2744bcaf222c5193c53e6b900cc0e92b446d833c55",
+                "required": true,
+                "excludedPaths": [
+                  "wp-content/database",
+                  "wp-content/debug.log"
+                ]
+              }
+            },
+            "forkBench": {
+              "hasWpkForkSymbols": true,
+              "hasLegacyForkSymbols": false,
+              "matchedSymbols": [
+                "$wpk_fork_module_state_finish_restore",
+                "1$kandelo.wpk_fork.static_root_catalogKFSR",
+                "__wpk_fork_boundary",
+                "__wpk_fork_exception_materialize",
+                "__wpk_fork_frame_commit",
+                "__wpk_fork_frame_next",
+                "__wpk_fork_frame_reserve",
+                "__wpk_fork_function_catalog",
+                "__wpk_fork_global_1",
+                "__wpk_fork_global_2",
+                "__wpk_fork_global_3",
+                "__wpk_fork_global_4",
+                "__wpk_fork_global_5",
+                "__wpk_fork_global_6",
+                "__wpk_fork_module_activation",
+                "__wpk_fork_module_state_record_commit",
+                "__wpk_fork_module_state_record_find",
+                "__wpk_fork_module_state_record_reserve",
+                "__wpk_fork_module_state_table_reconcile",
+                "__wpk_fork_ref_decode_exnref",
+                "__wpk_fork_ref_encode_exnref",
+                "__wpk_fork_ref_exn_abort",
+                "__wpk_fork_ref_exn_broker_encode",
+                "__wpk_fork_ref_exn_broker_throw_recipe",
+                "__wpk_fork_ref_exn_cache_index",
+                "__wpk_fork_ref_exn_clear",
+                "__wpk_fork_ref_exn_encode_ingress",
+                "__wpk_fork_ref_exn_ingress_throw",
+                "__wpk_fork_ref_exn_lookup",
+                "__wpk_fork_ref_exn_route",
+                "__wpk_fork_ref_exn_throw_recipe",
+                "__wpk_fork_ref_exn_throw_slot",
+                "__wpk_fork_ref_gc_allocate",
+                "__wpk_fork_ref_gc_broker_encode",
+                "__wpk_fork_ref_gc_encode_slot",
+                "__wpk_fork_ref_gc_fill",
+                "__wpk_fork_ref_gc_i31",
+                "__wpk_fork_ref_gc_load",
+                "__wpk_fork_ref_gc_lookup",
+                "__wpk_fork_ref_gc_payload_len",
+                "__wpk_fork_ref_gc_probe",
+                "__wpk_fork_ref_gc_publish_externref",
+                "__wpk_fork_ref_gc_route",
+                "__wpk_fork_ref_gc_transit",
+                "__wpk_fork_ref_scratch_release",
+                "__wpk_fork_ref_scratch_reserve",
+                "__wpk_fork_resume_catalog",
+                "__wpk_fork_resume_peek",
+                "__wpk_fork_resume_table",
+                "__wpk_fork_static_root_catalog",
+                "__wpk_fork_static_root_harvest",
+                "__wpk_fork_table_1",
+                "__wpk_fork_unwind",
+                "env-__wpk_fork_module_state_table_generation_addr",
+                "kandelo.wpk_fork.boundariesKFSB",
+                "kandelo.wpk_fork.capabilities",
+                "kandelo.wpk_fork.exception_codec",
+                "kandelo.wpk_fork.gc_codecKFGC",
+                "kandelo.wpk_fork.imported_globalsKFIG",
+                "kandelo.wpk_fork.imported_tablesKFIT",
+                "kandelo.wpk_fork.linked_framesKLCF",
+                "kandelo.wpk_fork.module_stateKFMD",
+                "kandelo.wpk_fork.resume_catalogKFRC",
+                "kandelo.wpk_fork.unwind_transport",
+                "wpk_fork_abort_begin",
+                "wpk_fork_abort_end",
+                "wpk_fork_module_bootstrap",
+                "wpk_fork_module_state_restore",
+                "wpk_fork_module_state_save",
+                "wpk_fork_module_table_state_restore",
+                "wpk_fork_module_table_state_save",
+                "wpk_fork_module_thread_bootstrap",
+                "wpk_fork_resume_sink",
+                "wpk_fork_resume_start",
+                "wpk_fork_resume_thread",
+                "wpk_fork_rewind_begin",
+                "wpk_fork_rewind_end",
+                "wpk_fork_state",
+                "wpk_fork_unwind_begin",
+                "wpk_fork_unwind_end"
+              ],
+              "expected": "wpk_fork_without_legacy",
+              "passed": true
+            }
+          },
+          "suites": {
+            "syscall-io": {
+              "pipe_mbps": 54.94,
+              "file_write_mbps": 72.67,
+              "file_read_mbps": 112.68,
+              "lock_many_files_acquire_us_per_op": 29.98,
+              "lock_many_files_conflict_us_per_op": 24.02,
+              "lock_many_files_replace_us_per_op": 28.23,
+              "lock_many_files_unlock_us_per_op": 23.35,
+              "lock_dense_file_acquire_us_per_op": 26.63,
+              "lock_dense_file_conflict_us_per_op": 29.22,
+              "lock_dense_file_replace_us_per_op": 23.91,
+              "lock_dense_file_unlock_us_per_op": 22.84,
+              "syscall_latency_us": 26.17,
+              "poll_ready_us_per_op": 28.62,
+              "poll_timeout_us_per_op": 1261.22,
+              "select_timeout_us_per_op": 1223.78,
+              "epoll_ready_us_per_op": 23.26
+            },
+            "stdin-throughput": {
+              "stdin_mbps": 729.35
+            },
+            "process-lifecycle": {
+              "hello_start_ms": 364.37,
+              "fork_ms": 88.24,
+              "exec_ms": 448.61,
+              "clone_ms": 72.04
+            },
+            "spawn-scratch": {
+              "spawn_ms": 80.38,
+              "spawn_large_wire_bytes": 84386,
+              "spawn_large_first_ms": 73.3,
+              "spawn_large_repeat_ms": 69.87,
+              "spawn_scratch_kernel_bytes": 10485760
+            },
+            "wordpress": {
+              "cli_require_ms": 539.12,
+              "http_first_response_ms": 3491.39
+            },
+            "mariadb-aria": {
+              "bootstrap_ms": 2829.65,
+              "query_create_ms": 292.89,
+              "query_insert_ms": 979.08,
+              "query_select_ms": 121.64,
+              "query_join_ms": 111.48
+            },
+            "mariadb-aria-64": {
+              "bootstrap_ms": 2936.07,
+              "query_create_ms": 305.37,
+              "query_insert_ms": 1009.07,
+              "query_select_ms": 123.99,
+              "query_join_ms": 110.23
+            },
+            "mariadb-innodb": {
+              "bootstrap_ms": 2721.21,
+              "query_create_ms": 361.7,
+              "query_insert_ms": 514.72,
+              "query_select_ms": 130.41,
+              "query_join_ms": 114.71
+            },
+            "mariadb-innodb-64": {
+              "bootstrap_ms": 2775.8,
+              "query_create_ms": 305.86,
+              "query_insert_ms": 465.86,
+              "query_select_ms": 136.4,
+              "query_join_ms": 117.47
+            }
+          }
+        },
+        "browser": {
+          "rawReceiptSha256": "4d0199a95cdeb3174b5554724d7907b7235c964c795bf9955457d190c387d1a8",
+          "timestamp": "2026-12-03T05:21:38.945Z",
+          "platform": "darwin",
+          "arch": "arm64",
+          "nodeVersion": "v24.22.1",
+          "host": "browser",
+          "rounds": 3,
+          "artifacts": {
+            "gitHead": "90962ea67f49af763babb7e402f3943d9ba28db9",
+            "gitRef": "remotes/origin/develop",
+            "files": {
+              "benchmarks/wasm/pipe-throughput.wasm": {
+                "path": "benchmarks/wasm/pipe-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/pipe-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45411,
+                "sha256": "270b9557f3be861210c109804896782cf97d2298d0ac786aba6fa5f5464a64e9"
+              },
+              "benchmarks/wasm/file-throughput.wasm": {
+                "path": "benchmarks/wasm/file-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/file-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 42835,
+                "sha256": "05fe2e8c3ddd03c8018b1ba601dc0613d79d16c8bdc3d3b214bb89a5743364f0"
+              },
+              "benchmarks/wasm/syscall-latency.wasm": {
+                "path": "benchmarks/wasm/syscall-latency.wasm",
+                "selectedPath": "benchmarks/wasm/syscall-latency.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 37479,
+                "sha256": "4cc7adf967b5163a64d87d1f2a2c7459ef89cb1f775e1d1e5c690d397ac5770e"
+              },
+              "benchmarks/wasm/stdin-throughput.wasm": {
+                "path": "benchmarks/wasm/stdin-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/stdin-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 38943,
+                "sha256": "632e4382edaf05be496e33394846e139c59ba677397247279e09876b559c0648"
+              },
+              "benchmarks/wasm/hello.wasm": {
+                "path": "benchmarks/wasm/hello.wasm",
+                "selectedPath": "benchmarks/wasm/hello.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 18903,
+                "sha256": "310170b700708af2aa0f0c10b7728dc9c82b5c34babbef0d939f960c2a1c83ae"
+              },
+              "benchmarks/wasm/fork-bench.wasm": {
+                "path": "benchmarks/wasm/fork-bench.wasm",
+                "selectedPath": "benchmarks/wasm/fork-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45080,
+                "sha256": "2236b2fc682db04aa9402cb4973f8d8db09ae8f7ef93ac5379f2894b17d5321e"
+              },
+              "benchmarks/wasm/exec-bench.wasm": {
+                "path": "benchmarks/wasm/exec-bench.wasm",
+                "selectedPath": "benchmarks/wasm/exec-bench.wasm",
+                "required": false,
+                "used": false,
+                "sizeBytes": 21572,
+                "sha256": "fb57e5e24ca3613d5ac1eb26131248cd6fc1fd28e0bd0854bba2086bd7d85627"
+              },
+              "benchmarks/wasm/clone-bench.wasm": {
+                "path": "benchmarks/wasm/clone-bench.wasm",
+                "selectedPath": "benchmarks/wasm/clone-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 41400,
+                "sha256": "0acf9841e88757bd046d051583a229d41e012b4c934218385e75ebd974462ea1"
+              },
+              "benchmarks/wasm/spawn-bench.wasm": {
+                "path": "benchmarks/wasm/spawn-bench.wasm",
+                "selectedPath": "benchmarks/wasm/spawn-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 48955,
+                "sha256": "5acf7fb56529f533a9fe387aeb090bf249fc1ce776e826261265c43d050d4f74"
+              },
+              "runtime.kernel": {
+                "path": "@kernel-wasm",
+                "selectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/kernel.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "kernel.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/kernel.wasm",
+                "sizeBytes": 3925442,
+                "sha256": "b4d3987c7f59a3ef3c38b86ca80bfaad546d2f778931346e445829c1c423d27a"
+              },
+              "browser.wordpress.vfs": {
+                "path": "apps/browser-demos/public/wordpress.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/wordpress.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": ".scratch/kifs-library-reference.5POI6I/application-wordpress/wordpress-partial.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-wordpress/wordpress-partial.vfs.zst",
+                "sizeBytes": 40464248,
+                "sha256": "bb87685d2b646ddf7b21687bab4186cd4931a0f59e66ff12316a25f54d71e574"
+              },
+              "browser.mariadb.wasm32.vfs": {
+                "path": "apps/browser-demos/public/mariadb.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/mariadb.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb-vfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm32/mariadb-vfs.vfs.zst",
+                "sizeBytes": 6153245,
+                "sha256": "8b2491e011b00e3641ee88eb5b0ca0a3bd2a01faf1e6494e1cea78f4cecc03a9"
+              },
+              "browser.mariadb.wasm64.vfs": {
+                "path": "apps/browser-demos/public/mariadb-64.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/mariadb-64.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb-vfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library-reference.5POI6I/application-products/programs/wasm64/mariadb-vfs.vfs.zst",
+                "sizeBytes": 6494034,
+                "sha256": "e7ab5622645f5b8c00fc59b32bac453be3c4dc425f6a9d3aeee5e738e04fbd5b"
+              }
+            },
+            "directories": {
+              "runtime.hostSources": {
+                "path": "host/src",
+                "selectedPath": "host/src",
+                "fileCount": 400,
+                "sizeBytes": 7254656,
+                "sha256": "406a542fc8becd42500b6f279d274bd742043e1d0946b43f681f252b8a18f1be",
+                "required": true,
+                "excludedPaths": []
+              }
+            },
+            "forkBench": {
+              "hasWpkForkSymbols": true,
+              "hasLegacyForkSymbols": false,
+              "matchedSymbols": [
+                "$wpk_fork_module_state_finish_restore",
+                "1$kandelo.wpk_fork.static_root_catalogKFSR",
+                "__wpk_fork_boundary",
+                "__wpk_fork_exception_materialize",
+                "__wpk_fork_frame_commit",
+                "__wpk_fork_frame_next",
+                "__wpk_fork_frame_reserve",
+                "__wpk_fork_function_catalog",
+                "__wpk_fork_global_1",
+                "__wpk_fork_global_2",
+                "__wpk_fork_global_3",
+                "__wpk_fork_global_4",
+                "__wpk_fork_global_5",
+                "__wpk_fork_global_6",
+                "__wpk_fork_module_activation",
+                "__wpk_fork_module_state_record_commit",
+                "__wpk_fork_module_state_record_find",
+                "__wpk_fork_module_state_record_reserve",
+                "__wpk_fork_module_state_table_reconcile",
+                "__wpk_fork_ref_decode_exnref",
+                "__wpk_fork_ref_encode_exnref",
+                "__wpk_fork_ref_exn_abort",
+                "__wpk_fork_ref_exn_broker_encode",
+                "__wpk_fork_ref_exn_broker_throw_recipe",
+                "__wpk_fork_ref_exn_cache_index",
+                "__wpk_fork_ref_exn_clear",
+                "__wpk_fork_ref_exn_encode_ingress",
+                "__wpk_fork_ref_exn_ingress_throw",
+                "__wpk_fork_ref_exn_lookup",
+                "__wpk_fork_ref_exn_route",
+                "__wpk_fork_ref_exn_throw_recipe",
+                "__wpk_fork_ref_exn_throw_slot",
+                "__wpk_fork_ref_gc_allocate",
+                "__wpk_fork_ref_gc_broker_encode",
+                "__wpk_fork_ref_gc_encode_slot",
+                "__wpk_fork_ref_gc_fill",
+                "__wpk_fork_ref_gc_i31",
+                "__wpk_fork_ref_gc_load",
+                "__wpk_fork_ref_gc_lookup",
+                "__wpk_fork_ref_gc_payload_len",
+                "__wpk_fork_ref_gc_probe",
+                "__wpk_fork_ref_gc_publish_externref",
+                "__wpk_fork_ref_gc_route",
+                "__wpk_fork_ref_gc_transit",
+                "__wpk_fork_ref_scratch_release",
+                "__wpk_fork_ref_scratch_reserve",
+                "__wpk_fork_resume_catalog",
+                "__wpk_fork_resume_peek",
+                "__wpk_fork_resume_table",
+                "__wpk_fork_static_root_catalog",
+                "__wpk_fork_static_root_harvest",
+                "__wpk_fork_table_1",
+                "__wpk_fork_unwind",
+                "env-__wpk_fork_module_state_table_generation_addr",
+                "kandelo.wpk_fork.boundariesKFSB",
+                "kandelo.wpk_fork.capabilities",
+                "kandelo.wpk_fork.exception_codec",
+                "kandelo.wpk_fork.gc_codecKFGC",
+                "kandelo.wpk_fork.imported_globalsKFIG",
+                "kandelo.wpk_fork.imported_tablesKFIT",
+                "kandelo.wpk_fork.linked_framesKLCF",
+                "kandelo.wpk_fork.module_stateKFMD",
+                "kandelo.wpk_fork.resume_catalogKFRC",
+                "kandelo.wpk_fork.unwind_transport",
+                "wpk_fork_abort_begin",
+                "wpk_fork_abort_end",
+                "wpk_fork_module_bootstrap",
+                "wpk_fork_module_state_restore",
+                "wpk_fork_module_state_save",
+                "wpk_fork_module_table_state_restore",
+                "wpk_fork_module_table_state_save",
+                "wpk_fork_module_thread_bootstrap",
+                "wpk_fork_resume_sink",
+                "wpk_fork_resume_start",
+                "wpk_fork_resume_thread",
+                "wpk_fork_rewind_begin",
+                "wpk_fork_rewind_end",
+                "wpk_fork_state",
+                "wpk_fork_unwind_begin",
+                "wpk_fork_unwind_end"
+              ],
+              "expected": "wpk_fork_without_legacy",
+              "passed": true
+            }
+          },
+          "suites": {
+            "syscall-io": {
+              "pipe_mbps": 50.2,
+              "file_write_mbps": 76.1,
+              "file_read_mbps": 108.11,
+              "lock_many_files_acquire_us_per_op": 36.42,
+              "lock_many_files_conflict_us_per_op": 25.79,
+              "lock_many_files_replace_us_per_op": 31.15,
+              "lock_many_files_unlock_us_per_op": 24.76,
+              "lock_dense_file_acquire_us_per_op": 25.12,
+              "lock_dense_file_conflict_us_per_op": 24.18,
+              "lock_dense_file_replace_us_per_op": 26.97,
+              "lock_dense_file_unlock_us_per_op": 24.12,
+              "syscall_latency_us": 29.58
+            },
+            "stdin-throughput": {
+              "stdin_mbps": 682.79
+            },
+            "process-lifecycle": {
+              "hello_start_ms": 259.14,
+              "fork_ms": 57.39,
+              "clone_ms": 44.82
+            },
+            "spawn-scratch": {
+              "spawn_ms": 53.73,
+              "spawn_large_wire_bytes": 84386,
+              "spawn_large_first_ms": 41.69,
+              "spawn_large_repeat_ms": 39.8,
+              "spawn_scratch_kernel_bytes": 10485760
+            },
+            "wordpress": {
+              "boot_ms": 8429.02,
+              "http_first_response_ms": 203.93
+            },
+            "mariadb-aria": {
+              "bootstrap_ms": 1645.84,
+              "query_create_ms": 5.41,
+              "query_insert_ms": 88.55,
+              "query_select_ms": 1.63,
+              "query_join_ms": 2.57
+            },
+            "mariadb-aria-64": {
+              "bootstrap_ms": 1770.95,
+              "query_create_ms": 6.3,
+              "query_insert_ms": 90.4,
+              "query_select_ms": 1.54,
+              "query_join_ms": 2.76
+            },
+            "mariadb-innodb": {
+              "bootstrap_ms": 1604.64,
+              "query_create_ms": 9.34,
+              "query_insert_ms": 132.05,
+              "query_select_ms": 1.99,
+              "query_join_ms": 2.63
+            },
+            "mariadb-innodb-64": {
+              "bootstrap_ms": 1629.3,
+              "query_create_ms": 9.04,
+              "query_insert_ms": 142.44,
+              "query_select_ms": 2.13,
+              "query_join_ms": 3.12
+            }
+          }
+        }
+      }
+    },
+    "candidate": {
+      "sourceRevision": "b39f42ef38d7b5048ccc7edcb305847d9493f8e9",
+      "imageModuleSha256": "c1bdf70b6268cc6bd354827ff5170fef9db5704451422a2ae9f423b8c04045aa",
+      "wordpressPartial": {
+        "schema": 1,
+        "image": "wordpress",
+        "productId": "browser-wordpress",
+        "file": "wordpress-partial.vfs.zst",
+        "sha256": "724e181872dc59147b7633d5c58559c866f3a1925bc9df19c6a6412efa52630e",
+        "bytes": 40464837,
+        "packages": [
+          "bash",
+          "coreutils"
+        ],
+        "selection": [
+          "attr",
+          "bash",
+          "bc",
+          "byacc",
+          "ca-certificates",
+          "coreutils",
+          "diffutils",
+          "file",
+          "findutils",
+          "flex",
+          "gawk",
+          "grep",
+          "kandelo-exchange",
+          "login",
+          "m4",
+          "make",
+          "ncurses",
+          "patch",
+          "posix-utils-lite",
+          "rootfs",
+          "sed",
+          "sudo",
+          "sudo-lite",
+          "toybox"
+        ],
+        "activities": [
+          "wordpress-sqlite",
+          "wordpress"
+        ],
+        "excludedActivities": [
+          {
+            "profile": "node",
+            "missing": [
+              "node-browser-bundle"
+            ]
+          },
+          {
+            "profile": "sdl2",
+            "missing": [
+              "sdl2-demo"
+            ]
+          },
+          {
+            "profile": "dos-games",
+            "missing": [
+              "dosbox-pure",
+              "curl",
+              "unzip",
+              "python-browser-bundle"
+            ]
+          },
+          {
+            "profile": "freeciv",
+            "missing": [
+              "freeciv-browser-bundle"
+            ]
+          },
+          {
+            "profile": "doom",
+            "missing": [
+              "fbdoom"
+            ]
+          },
+          {
+            "profile": "quake",
+            "missing": [
+              "tyrquake",
+              "lhasa",
+              "unzip"
+            ]
+          },
+          {
+            "profile": "ffmpeg-fbdev",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "ffplay",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "modeset",
+            "missing": [
+              "modeset"
+            ]
+          },
+          {
+            "profile": "scummvm",
+            "missing": [
+              "scummvm",
+              "curl",
+              "unzip",
+              "python-browser-bundle"
+            ]
+          },
+          {
+            "profile": "love",
+            "missing": [
+              "love"
+            ]
+          },
+          {
+            "profile": "ffmpeg-video",
+            "missing": [
+              "ffmpeg"
+            ]
+          },
+          {
+            "profile": "cage",
+            "missing": [
+              "cage",
+              "desktop-data",
+              "bibata-cursor-theme",
+              "foot"
+            ]
+          },
+          {
+            "profile": "sway",
+            "missing": [
+              "sway",
+              "swaybg",
+              "foot",
+              "desktop-data",
+              "bibata-cursor-theme"
+            ]
+          },
+          {
+            "profile": "sway-sfwbar",
+            "missing": [
+              "sway",
+              "swaybg",
+              "foot",
+              "desktop-data",
+              "bibata-cursor-theme",
+              "sfwbar"
+            ]
+          }
+        ],
+        "builtAt": "2026-12-03T04:49:29Z"
+      },
+      "runs": {
+        "node": {
+          "rawReceiptSha256": "713f43f8a09d08081b2bb1f2c20de9b26f9b6bb36927c42538c830d74fa21588",
+          "timestamp": "2026-12-03T05:24:09.146Z",
+          "platform": "darwin",
+          "arch": "arm64",
+          "nodeVersion": "v24.22.1",
+          "host": "node",
+          "rounds": 3,
+          "artifacts": {
+            "gitHead": "b39f42ef38d7b5048ccc7edcb305847d9493f8e9",
+            "gitRef": "remotes/origin/kifs/journaled-library",
+            "files": {
+              "benchmarks/wasm/pipe-throughput.wasm": {
+                "path": "benchmarks/wasm/pipe-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/pipe-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45411,
+                "sha256": "270b9557f3be861210c109804896782cf97d2298d0ac786aba6fa5f5464a64e9"
+              },
+              "benchmarks/wasm/file-throughput.wasm": {
+                "path": "benchmarks/wasm/file-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/file-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 42835,
+                "sha256": "05fe2e8c3ddd03c8018b1ba601dc0613d79d16c8bdc3d3b214bb89a5743364f0"
+              },
+              "benchmarks/wasm/syscall-latency.wasm": {
+                "path": "benchmarks/wasm/syscall-latency.wasm",
+                "selectedPath": "benchmarks/wasm/syscall-latency.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 37479,
+                "sha256": "4cc7adf967b5163a64d87d1f2a2c7459ef89cb1f775e1d1e5c690d397ac5770e"
+              },
+              "benchmarks/wasm/stdin-throughput.wasm": {
+                "path": "benchmarks/wasm/stdin-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/stdin-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 38943,
+                "sha256": "632e4382edaf05be496e33394846e139c59ba677397247279e09876b559c0648"
+              },
+              "benchmarks/wasm/hello.wasm": {
+                "path": "benchmarks/wasm/hello.wasm",
+                "selectedPath": "benchmarks/wasm/hello.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 18903,
+                "sha256": "310170b700708af2aa0f0c10b7728dc9c82b5c34babbef0d939f960c2a1c83ae"
+              },
+              "benchmarks/wasm/fork-bench.wasm": {
+                "path": "benchmarks/wasm/fork-bench.wasm",
+                "selectedPath": "benchmarks/wasm/fork-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45080,
+                "sha256": "2236b2fc682db04aa9402cb4973f8d8db09ae8f7ef93ac5379f2894b17d5321e"
+              },
+              "benchmarks/wasm/exec-bench.wasm": {
+                "path": "benchmarks/wasm/exec-bench.wasm",
+                "selectedPath": "benchmarks/wasm/exec-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 21572,
+                "sha256": "fb57e5e24ca3613d5ac1eb26131248cd6fc1fd28e0bd0854bba2086bd7d85627"
+              },
+              "benchmarks/wasm/clone-bench.wasm": {
+                "path": "benchmarks/wasm/clone-bench.wasm",
+                "selectedPath": "benchmarks/wasm/clone-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 41400,
+                "sha256": "0acf9841e88757bd046d051583a229d41e012b4c934218385e75ebd974462ea1"
+              },
+              "benchmarks/wasm/spawn-bench.wasm": {
+                "path": "benchmarks/wasm/spawn-bench.wasm",
+                "selectedPath": "benchmarks/wasm/spawn-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 48955,
+                "sha256": "5acf7fb56529f533a9fe387aeb090bf249fc1ce776e826261265c43d050d4f74"
+              },
+              "runtime.nodeWorkerBundle": {
+                "path": "host/dist/node-kernel-worker-entry.js",
+                "selectedPath": "host/dist/node-kernel-worker-entry.js",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3631230,
+                "sha256": "f4ff36e89e1089eef4debd2ef25dd634d1968629681a08b195e7a3fd9d73ae54"
+              },
+              "runtime.kernel": {
+                "path": "kernel.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/kernel.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "kernel.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/kernel.wasm",
+                "sizeBytes": 4091752,
+                "sha256": "b92df3f81ea41f0eb725e931e612fe5e4224b3c04edf7a267c42cb04d3ebdc1c"
+              },
+              "runtime.rootfs": {
+                "path": "rootfs.vfs.zst",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/rootfs.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/rootfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/rootfs.vfs.zst",
+                "sizeBytes": 174366,
+                "sha256": "74d7cd5fc3d9c76491f9520e206858a0ae649f2e2684e904672166075845eebe"
+              },
+              "node.wordpress.php": {
+                "path": "programs/php/php.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/php/php.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/php/php.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/php/php.wasm",
+                "sizeBytes": 37548572,
+                "sha256": "588a599b0f88262b030da9523e0f3a16f5ab864475603a66b8744e585b65f5f8"
+              },
+              "node.wordpress.config": {
+                "path": "packages/registry/wordpress/wordpress/wp-config.php",
+                "selectedPath": "packages/registry/wordpress/wordpress/wp-config.php",
+                "required": true,
+                "used": true,
+                "sizeBytes": 1257,
+                "sha256": "bb5a455216bb368b53508e5b21a71756ca8685fa5a2507070c5ac07bfdffba7e"
+              },
+              "node.wordpress.router": {
+                "path": "packages/registry/wordpress/demo/router.php",
+                "selectedPath": "packages/registry/wordpress/demo/router.php",
+                "required": true,
+                "used": true,
+                "sizeBytes": 536,
+                "sha256": "d11a898dbd3af98b1642a8c24c120f3ef75deb2c10458847eab4ccdf3a00c3b8"
+              },
+              "node.mariadb.wasm32.server": {
+                "path": "programs/mariadb/mariadbd.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/mariadb/mariadbd.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb/mariadbd.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/mariadb/mariadbd.wasm",
+                "sizeBytes": 24322908,
+                "sha256": "dfd8aa04c4e960f13ade4caa333b059cb713198f5a2f630afecf8ec39a26de51"
+              },
+              "node.mariadb.wasm32.client": {
+                "path": "programs/mariadb/mysqltest.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/mariadb/mysqltest.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb/mysqltest.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/mariadb/mysqltest.wasm",
+                "sizeBytes": 5011056,
+                "sha256": "b47bedfe2fb19f011473c1a703fd6347ef63bb36dd5e3c2b7f450c76cf72a64c"
+              },
+              "node.mariadb.wasm32.bootstrap.systemTables": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 30145,
+                "sha256": "b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948"
+              },
+              "node.mariadb.wasm32.bootstrap.systemData": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3328,
+                "sha256": "3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79"
+              },
+              "node.mariadb.wasm64.server": {
+                "path": "programs/wasm64/mariadb/mariadbd.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm64/mariadb/mariadbd.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb/mariadbd.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm64/mariadb/mariadbd.wasm",
+                "sizeBytes": 25907261,
+                "sha256": "3af524946815930c3ea802d33d85c48346ceb3ac00165ac705419bc630c480e8"
+              },
+              "node.mariadb.wasm64.client": {
+                "path": "programs/wasm64/mariadb/mysqltest.wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm64/mariadb/mysqltest.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb/mysqltest.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm64/mariadb/mysqltest.wasm",
+                "sizeBytes": 5212065,
+                "sha256": "0f669f89f7b7d08a9ebb59cf0829e1b9da42909ec6ebc116f2da5a82d0e3ebd2"
+              },
+              "node.mariadb.wasm64.bootstrap.systemTables": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 30145,
+                "sha256": "b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948"
+              },
+              "node.mariadb.wasm64.bootstrap.systemData": {
+                "path": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-source-cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql",
+                "required": true,
+                "used": true,
+                "sizeBytes": 3328,
+                "sha256": "3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79"
+              }
+            },
+            "directories": {
+              "runtime.hostSources": {
+                "path": "host/src",
+                "selectedPath": "host/src",
+                "fileCount": 402,
+                "sizeBytes": 7290002,
+                "sha256": "88dcf13e3ae9d9151ab6c5b170e9c36eb79cdb1cd1246e3f9d57cb03a7926cbf",
+                "required": true,
+                "excludedPaths": []
+              },
+              "node.wordpress.sourceTree": {
+                "path": "packages/registry/wordpress/wordpress",
+                "selectedPath": "packages/registry/wordpress/wordpress",
+                "fileCount": 3972,
+                "sizeBytes": 86397207,
+                "sha256": "ba981f10172b7df6e0844b2744bcaf222c5193c53e6b900cc0e92b446d833c55",
+                "required": true,
+                "excludedPaths": [
+                  "wp-content/database",
+                  "wp-content/debug.log"
+                ]
+              }
+            },
+            "forkBench": {
+              "hasWpkForkSymbols": true,
+              "hasLegacyForkSymbols": false,
+              "matchedSymbols": [
+                "$wpk_fork_module_state_finish_restore",
+                "1$kandelo.wpk_fork.static_root_catalogKFSR",
+                "__wpk_fork_boundary",
+                "__wpk_fork_exception_materialize",
+                "__wpk_fork_frame_commit",
+                "__wpk_fork_frame_next",
+                "__wpk_fork_frame_reserve",
+                "__wpk_fork_function_catalog",
+                "__wpk_fork_global_1",
+                "__wpk_fork_global_2",
+                "__wpk_fork_global_3",
+                "__wpk_fork_global_4",
+                "__wpk_fork_global_5",
+                "__wpk_fork_global_6",
+                "__wpk_fork_module_activation",
+                "__wpk_fork_module_state_record_commit",
+                "__wpk_fork_module_state_record_find",
+                "__wpk_fork_module_state_record_reserve",
+                "__wpk_fork_module_state_table_reconcile",
+                "__wpk_fork_ref_decode_exnref",
+                "__wpk_fork_ref_encode_exnref",
+                "__wpk_fork_ref_exn_abort",
+                "__wpk_fork_ref_exn_broker_encode",
+                "__wpk_fork_ref_exn_broker_throw_recipe",
+                "__wpk_fork_ref_exn_cache_index",
+                "__wpk_fork_ref_exn_clear",
+                "__wpk_fork_ref_exn_encode_ingress",
+                "__wpk_fork_ref_exn_ingress_throw",
+                "__wpk_fork_ref_exn_lookup",
+                "__wpk_fork_ref_exn_route",
+                "__wpk_fork_ref_exn_throw_recipe",
+                "__wpk_fork_ref_exn_throw_slot",
+                "__wpk_fork_ref_gc_allocate",
+                "__wpk_fork_ref_gc_broker_encode",
+                "__wpk_fork_ref_gc_encode_slot",
+                "__wpk_fork_ref_gc_fill",
+                "__wpk_fork_ref_gc_i31",
+                "__wpk_fork_ref_gc_load",
+                "__wpk_fork_ref_gc_lookup",
+                "__wpk_fork_ref_gc_payload_len",
+                "__wpk_fork_ref_gc_probe",
+                "__wpk_fork_ref_gc_publish_externref",
+                "__wpk_fork_ref_gc_route",
+                "__wpk_fork_ref_gc_transit",
+                "__wpk_fork_ref_scratch_release",
+                "__wpk_fork_ref_scratch_reserve",
+                "__wpk_fork_resume_catalog",
+                "__wpk_fork_resume_peek",
+                "__wpk_fork_resume_table",
+                "__wpk_fork_static_root_catalog",
+                "__wpk_fork_static_root_harvest",
+                "__wpk_fork_table_1",
+                "__wpk_fork_unwind",
+                "env-__wpk_fork_module_state_table_generation_addr",
+                "kandelo.wpk_fork.boundariesKFSB",
+                "kandelo.wpk_fork.capabilities",
+                "kandelo.wpk_fork.exception_codec",
+                "kandelo.wpk_fork.gc_codecKFGC",
+                "kandelo.wpk_fork.imported_globalsKFIG",
+                "kandelo.wpk_fork.imported_tablesKFIT",
+                "kandelo.wpk_fork.linked_framesKLCF",
+                "kandelo.wpk_fork.module_stateKFMD",
+                "kandelo.wpk_fork.resume_catalogKFRC",
+                "kandelo.wpk_fork.unwind_transport",
+                "wpk_fork_abort_begin",
+                "wpk_fork_abort_end",
+                "wpk_fork_module_bootstrap",
+                "wpk_fork_module_state_restore",
+                "wpk_fork_module_state_save",
+                "wpk_fork_module_table_state_restore",
+                "wpk_fork_module_table_state_save",
+                "wpk_fork_module_thread_bootstrap",
+                "wpk_fork_resume_sink",
+                "wpk_fork_resume_start",
+                "wpk_fork_resume_thread",
+                "wpk_fork_rewind_begin",
+                "wpk_fork_rewind_end",
+                "wpk_fork_state",
+                "wpk_fork_unwind_begin",
+                "wpk_fork_unwind_end"
+              ],
+              "expected": "wpk_fork_without_legacy",
+              "passed": true
+            }
+          },
+          "suites": {
+            "syscall-io": {
+              "pipe_mbps": 51.67,
+              "file_write_mbps": 75.69,
+              "file_read_mbps": 114.65,
+              "lock_many_files_acquire_us_per_op": 31.62,
+              "lock_many_files_conflict_us_per_op": 24.04,
+              "lock_many_files_replace_us_per_op": 28.81,
+              "lock_many_files_unlock_us_per_op": 22.98,
+              "lock_dense_file_acquire_us_per_op": 24.48,
+              "lock_dense_file_conflict_us_per_op": 30.01,
+              "lock_dense_file_replace_us_per_op": 24.62,
+              "lock_dense_file_unlock_us_per_op": 21.87,
+              "syscall_latency_us": 27.77,
+              "poll_ready_us_per_op": 27.37,
+              "poll_timeout_us_per_op": 1246.48,
+              "select_timeout_us_per_op": 1242.63,
+              "epoll_ready_us_per_op": 24.94
+            },
+            "stdin-throughput": {
+              "stdin_mbps": 744.6
+            },
+            "process-lifecycle": {
+              "hello_start_ms": 376.41,
+              "fork_ms": 93.71,
+              "exec_ms": 466.98,
+              "clone_ms": 72.65
+            },
+            "spawn-scratch": {
+              "spawn_ms": 78.07,
+              "spawn_large_wire_bytes": 84386,
+              "spawn_large_first_ms": 69.77,
+              "spawn_large_repeat_ms": 70.4,
+              "spawn_scratch_kernel_bytes": 10485760
+            },
+            "wordpress": {
+              "cli_require_ms": 568.92,
+              "http_first_response_ms": 2565.06
+            },
+            "mariadb-aria": {
+              "bootstrap_ms": 2966.68,
+              "query_create_ms": 290.4,
+              "query_insert_ms": 1034.24,
+              "query_select_ms": 122.5,
+              "query_join_ms": 115.05
+            },
+            "mariadb-aria-64": {
+              "bootstrap_ms": 2914.16,
+              "query_create_ms": 339.75,
+              "query_insert_ms": 1059.64,
+              "query_select_ms": 124.06,
+              "query_join_ms": 114.04
+            },
+            "mariadb-innodb": {
+              "bootstrap_ms": 3071.79,
+              "query_create_ms": 313.84,
+              "query_insert_ms": 609.41,
+              "query_select_ms": 172.34,
+              "query_join_ms": 134.49
+            },
+            "mariadb-innodb-64": {
+              "bootstrap_ms": 2791.17,
+              "query_create_ms": 308.14,
+              "query_insert_ms": 468.04,
+              "query_select_ms": 135.6,
+              "query_join_ms": 122.06
+            }
+          }
+        },
+        "browser": {
+          "rawReceiptSha256": "e9a50361e72a9de9193a200e183e2306ddd04bf838c700dbf01cdf2083e09f20",
+          "timestamp": "2026-12-03T05:25:41.583Z",
+          "platform": "darwin",
+          "arch": "arm64",
+          "nodeVersion": "v24.22.1",
+          "host": "browser",
+          "rounds": 3,
+          "artifacts": {
+            "gitHead": "b39f42ef38d7b5048ccc7edcb305847d9493f8e9",
+            "gitRef": "remotes/origin/kifs/journaled-library",
+            "files": {
+              "benchmarks/wasm/pipe-throughput.wasm": {
+                "path": "benchmarks/wasm/pipe-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/pipe-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45411,
+                "sha256": "270b9557f3be861210c109804896782cf97d2298d0ac786aba6fa5f5464a64e9"
+              },
+              "benchmarks/wasm/file-throughput.wasm": {
+                "path": "benchmarks/wasm/file-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/file-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 42835,
+                "sha256": "05fe2e8c3ddd03c8018b1ba601dc0613d79d16c8bdc3d3b214bb89a5743364f0"
+              },
+              "benchmarks/wasm/syscall-latency.wasm": {
+                "path": "benchmarks/wasm/syscall-latency.wasm",
+                "selectedPath": "benchmarks/wasm/syscall-latency.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 37479,
+                "sha256": "4cc7adf967b5163a64d87d1f2a2c7459ef89cb1f775e1d1e5c690d397ac5770e"
+              },
+              "benchmarks/wasm/stdin-throughput.wasm": {
+                "path": "benchmarks/wasm/stdin-throughput.wasm",
+                "selectedPath": "benchmarks/wasm/stdin-throughput.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 38943,
+                "sha256": "632e4382edaf05be496e33394846e139c59ba677397247279e09876b559c0648"
+              },
+              "benchmarks/wasm/hello.wasm": {
+                "path": "benchmarks/wasm/hello.wasm",
+                "selectedPath": "benchmarks/wasm/hello.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 18903,
+                "sha256": "310170b700708af2aa0f0c10b7728dc9c82b5c34babbef0d939f960c2a1c83ae"
+              },
+              "benchmarks/wasm/fork-bench.wasm": {
+                "path": "benchmarks/wasm/fork-bench.wasm",
+                "selectedPath": "benchmarks/wasm/fork-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 45080,
+                "sha256": "2236b2fc682db04aa9402cb4973f8d8db09ae8f7ef93ac5379f2894b17d5321e"
+              },
+              "benchmarks/wasm/exec-bench.wasm": {
+                "path": "benchmarks/wasm/exec-bench.wasm",
+                "selectedPath": "benchmarks/wasm/exec-bench.wasm",
+                "required": false,
+                "used": false,
+                "sizeBytes": 21572,
+                "sha256": "fb57e5e24ca3613d5ac1eb26131248cd6fc1fd28e0bd0854bba2086bd7d85627"
+              },
+              "benchmarks/wasm/clone-bench.wasm": {
+                "path": "benchmarks/wasm/clone-bench.wasm",
+                "selectedPath": "benchmarks/wasm/clone-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 41400,
+                "sha256": "0acf9841e88757bd046d051583a229d41e012b4c934218385e75ebd974462ea1"
+              },
+              "benchmarks/wasm/spawn-bench.wasm": {
+                "path": "benchmarks/wasm/spawn-bench.wasm",
+                "selectedPath": "benchmarks/wasm/spawn-bench.wasm",
+                "required": true,
+                "used": true,
+                "sizeBytes": 48955,
+                "sha256": "5acf7fb56529f533a9fe387aeb090bf249fc1ce776e826261265c43d050d4f74"
+              },
+              "runtime.kernel": {
+                "path": "@kernel-wasm",
+                "selectedPath": ".scratch/kifs-library.FipyhD/application-products/kernel.wasm",
+                "required": true,
+                "used": true,
+                "resolverRequest": "kernel.wasm",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/kernel.wasm",
+                "sizeBytes": 4091752,
+                "sha256": "b92df3f81ea41f0eb725e931e612fe5e4224b3c04edf7a267c42cb04d3ebdc1c"
+              },
+              "browser.wordpress.vfs": {
+                "path": "apps/browser-demos/public/wordpress.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/wordpress.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": ".scratch/kifs-library.FipyhD/application-wordpress/wordpress-partial.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-wordpress/wordpress-partial.vfs.zst",
+                "sizeBytes": 40464837,
+                "sha256": "724e181872dc59147b7633d5c58559c866f3a1925bc9df19c6a6412efa52630e"
+              },
+              "browser.mariadb.wasm32.vfs": {
+                "path": "apps/browser-demos/public/mariadb.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/mariadb.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/mariadb-vfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm32/mariadb-vfs.vfs.zst",
+                "sizeBytes": 6153245,
+                "sha256": "8b2491e011b00e3641ee88eb5b0ca0a3bd2a01faf1e6494e1cea78f4cecc03a9"
+              },
+              "browser.mariadb.wasm64.vfs": {
+                "path": "apps/browser-demos/public/mariadb-64.vfs.zst",
+                "selectedPath": "apps/browser-demos/public/mariadb-64.vfs.zst",
+                "required": true,
+                "used": true,
+                "resolverRequest": "programs/wasm64/mariadb-vfs.vfs.zst",
+                "resolverSelectedPath": ".scratch/kifs-library.FipyhD/application-products/programs/wasm64/mariadb-vfs.vfs.zst",
+                "sizeBytes": 6494034,
+                "sha256": "e7ab5622645f5b8c00fc59b32bac453be3c4dc425f6a9d3aeee5e738e04fbd5b"
+              }
+            },
+            "directories": {
+              "runtime.hostSources": {
+                "path": "host/src",
+                "selectedPath": "host/src",
+                "fileCount": 402,
+                "sizeBytes": 7290002,
+                "sha256": "88dcf13e3ae9d9151ab6c5b170e9c36eb79cdb1cd1246e3f9d57cb03a7926cbf",
+                "required": true,
+                "excludedPaths": []
+              }
+            },
+            "forkBench": {
+              "hasWpkForkSymbols": true,
+              "hasLegacyForkSymbols": false,
+              "matchedSymbols": [
+                "$wpk_fork_module_state_finish_restore",
+                "1$kandelo.wpk_fork.static_root_catalogKFSR",
+                "__wpk_fork_boundary",
+                "__wpk_fork_exception_materialize",
+                "__wpk_fork_frame_commit",
+                "__wpk_fork_frame_next",
+                "__wpk_fork_frame_reserve",
+                "__wpk_fork_function_catalog",
+                "__wpk_fork_global_1",
+                "__wpk_fork_global_2",
+                "__wpk_fork_global_3",
+                "__wpk_fork_global_4",
+                "__wpk_fork_global_5",
+                "__wpk_fork_global_6",
+                "__wpk_fork_module_activation",
+                "__wpk_fork_module_state_record_commit",
+                "__wpk_fork_module_state_record_find",
+                "__wpk_fork_module_state_record_reserve",
+                "__wpk_fork_module_state_table_reconcile",
+                "__wpk_fork_ref_decode_exnref",
+                "__wpk_fork_ref_encode_exnref",
+                "__wpk_fork_ref_exn_abort",
+                "__wpk_fork_ref_exn_broker_encode",
+                "__wpk_fork_ref_exn_broker_throw_recipe",
+                "__wpk_fork_ref_exn_cache_index",
+                "__wpk_fork_ref_exn_clear",
+                "__wpk_fork_ref_exn_encode_ingress",
+                "__wpk_fork_ref_exn_ingress_throw",
+                "__wpk_fork_ref_exn_lookup",
+                "__wpk_fork_ref_exn_route",
+                "__wpk_fork_ref_exn_throw_recipe",
+                "__wpk_fork_ref_exn_throw_slot",
+                "__wpk_fork_ref_gc_allocate",
+                "__wpk_fork_ref_gc_broker_encode",
+                "__wpk_fork_ref_gc_encode_slot",
+                "__wpk_fork_ref_gc_fill",
+                "__wpk_fork_ref_gc_i31",
+                "__wpk_fork_ref_gc_load",
+                "__wpk_fork_ref_gc_lookup",
+                "__wpk_fork_ref_gc_payload_len",
+                "__wpk_fork_ref_gc_probe",
+                "__wpk_fork_ref_gc_publish_externref",
+                "__wpk_fork_ref_gc_route",
+                "__wpk_fork_ref_gc_transit",
+                "__wpk_fork_ref_scratch_release",
+                "__wpk_fork_ref_scratch_reserve",
+                "__wpk_fork_resume_catalog",
+                "__wpk_fork_resume_peek",
+                "__wpk_fork_resume_table",
+                "__wpk_fork_static_root_catalog",
+                "__wpk_fork_static_root_harvest",
+                "__wpk_fork_table_1",
+                "__wpk_fork_unwind",
+                "env-__wpk_fork_module_state_table_generation_addr",
+                "kandelo.wpk_fork.boundariesKFSB",
+                "kandelo.wpk_fork.capabilities",
+                "kandelo.wpk_fork.exception_codec",
+                "kandelo.wpk_fork.gc_codecKFGC",
+                "kandelo.wpk_fork.imported_globalsKFIG",
+                "kandelo.wpk_fork.imported_tablesKFIT",
+                "kandelo.wpk_fork.linked_framesKLCF",
+                "kandelo.wpk_fork.module_stateKFMD",
+                "kandelo.wpk_fork.resume_catalogKFRC",
+                "kandelo.wpk_fork.unwind_transport",
+                "wpk_fork_abort_begin",
+                "wpk_fork_abort_end",
+                "wpk_fork_module_bootstrap",
+                "wpk_fork_module_state_restore",
+                "wpk_fork_module_state_save",
+                "wpk_fork_module_table_state_restore",
+                "wpk_fork_module_table_state_save",
+                "wpk_fork_module_thread_bootstrap",
+                "wpk_fork_resume_sink",
+                "wpk_fork_resume_start",
+                "wpk_fork_resume_thread",
+                "wpk_fork_rewind_begin",
+                "wpk_fork_rewind_end",
+                "wpk_fork_state",
+                "wpk_fork_unwind_begin",
+                "wpk_fork_unwind_end"
+              ],
+              "expected": "wpk_fork_without_legacy",
+              "passed": true
+            }
+          },
+          "suites": {
+            "syscall-io": {
+              "pipe_mbps": 46.05,
+              "file_write_mbps": 72.02,
+              "file_read_mbps": 102.51,
+              "lock_many_files_acquire_us_per_op": 39.2,
+              "lock_many_files_conflict_us_per_op": 27.96,
+              "lock_many_files_replace_us_per_op": 34.13,
+              "lock_many_files_unlock_us_per_op": 26.92,
+              "lock_dense_file_acquire_us_per_op": 27.71,
+              "lock_dense_file_conflict_us_per_op": 26.91,
+              "lock_dense_file_replace_us_per_op": 28.19,
+              "lock_dense_file_unlock_us_per_op": 24.84,
+              "syscall_latency_us": 30.6
+            },
+            "stdin-throughput": {
+              "stdin_mbps": 738.12
+            },
+            "process-lifecycle": {
+              "hello_start_ms": 243.34,
+              "fork_ms": 57.58,
+              "clone_ms": 43.26
+            },
+            "spawn-scratch": {
+              "spawn_ms": 55.43,
+              "spawn_large_wire_bytes": 84386,
+              "spawn_large_first_ms": 42.56,
+              "spawn_large_repeat_ms": 42.58,
+              "spawn_scratch_kernel_bytes": 10485760
+            },
+            "wordpress": {
+              "boot_ms": 8385.64,
+              "http_first_response_ms": 204.35
+            },
+            "mariadb-aria": {
+              "bootstrap_ms": 1625.34,
+              "query_create_ms": 4.93,
+              "query_insert_ms": 91.1,
+              "query_select_ms": 1.67,
+              "query_join_ms": 2.41
+            },
+            "mariadb-aria-64": {
+              "bootstrap_ms": 1724.01,
+              "query_create_ms": 5.17,
+              "query_insert_ms": 83.74,
+              "query_select_ms": 1.54,
+              "query_join_ms": 2.58
+            },
+            "mariadb-innodb": {
+              "bootstrap_ms": 1548.65,
+              "query_create_ms": 8.12,
+              "query_insert_ms": 135.75,
+              "query_select_ms": 2.92,
+              "query_join_ms": 2.41
+            },
+            "mariadb-innodb-64": {
+              "bootstrap_ms": 1580.04,
+              "query_create_ms": 8.45,
+              "query_insert_ms": 130.35,
+              "query_select_ms": 2.23,
+              "query_join_ms": 3.03
+            }
+          }
+        }
+      }
+    }
+  }
+}

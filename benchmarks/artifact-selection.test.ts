@@ -27,8 +27,8 @@ test("Node selection follows the kernel resolver and rootfs fallback order", () 
   const rootfsRequests: string[] = [];
   const rootfs = resolveRootfsArtifact((request) => {
     rootfsRequests.push(request);
-    if (request === "programs/rootfs.vfs.zst") throw new BinaryNotFoundError("package rootfs absent");
-    if (request === "rootfs.vfs.zst") return "/selected/rootfs.vfs.zst";
+    if (request === "programs/rootfs.kandelo-disk") throw new BinaryNotFoundError("package rootfs absent");
+    if (request === "rootfs.kandelo-disk") return "/selected/rootfs.kandelo-disk";
     throw new Error(`unexpected request: ${request}`);
   });
   const kernelRequests: string[] = [];
@@ -42,13 +42,13 @@ test("Node selection follows the kernel resolver and rootfs fallback order", () 
 
   assert.deepEqual(kernelRequests, ["kernel.wasm"]);
   assert.deepEqual(rootfsRequests, [
-    "programs/rootfs.vfs.zst",
-    "rootfs.vfs.zst",
+    "programs/rootfs.kandelo-disk",
+    "rootfs.kandelo-disk",
   ]);
   assert.equal(selections.kernel.selectedPath, "/selected/fetched-kernel.wasm");
   assert.equal(selections.kernel.resolverRequest, "kernel.wasm");
-  assert.equal(selections.rootfs?.selectedPath, "/selected/rootfs.vfs.zst");
-  assert.equal(selections.rootfs?.resolverRequest, "rootfs.vfs.zst");
+  assert.equal(selections.rootfs?.selectedPath, "/selected/rootfs.kandelo-disk");
+  assert.equal(selections.rootfs?.resolverRequest, "rootfs.kandelo-disk");
 });
 
 test("browser selection uses the same policy-aware kernel resolver as Vite", () => {

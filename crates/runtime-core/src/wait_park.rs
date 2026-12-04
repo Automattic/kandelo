@@ -44,7 +44,10 @@
 //!   it, another parked thread of the same process -- never a task of any
 //!   other process, whose targets this park cannot change. Changes that can
 //!   retarget a pending process-directed signal without generating one (a
-//!   mask change, a thread's exit) count as a generation.
+//!   mask change, a thread's exit) count as a generation. A deliverable
+//!   default-action stop is not an interruption: the sweep reports it, the
+//!   caller stops the process, and the park stays so the call resumes when
+//!   `SIGCONT` continues it. A caught stop signal still interrupts.
 //! * **Cancellation, exit, exec**: the kernel's own task cleanup calls
 //!   [`cancel_task`], [`retire_task`] and [`retire_process`].
 //!
@@ -820,34 +823,43 @@ impl Parks {
     /// Interrupt every park a pending signal now targets, and retire every
     /// park whose task no longer exists. Runs only after a signal generation
     /// (every park), or a new park (that park's process only).
-    pub fn sweep_signals(&mut self, table: &ProcessTable) {
+    ///
+    /// A deliverable default-action stop is not an interruption. Those
+    /// `(pid, tid, signum)` records let the caller apply the stop outside
+    /// this borrow, since recording a child-state change re-enters the park set.
+    fn sweep_signals(&mut self, table: &ProcessTable) -> Vec<(u32, u32, u32)> {
+        use crate::signal::{default_action, DefaultAction, SignalHandler};
         let all = core::mem::take(&mut self.signals_dirty);
         let pids = core::mem::take(&mut self.sweep_pids);
         if !all && pids.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut interrupt: Vec<(WaiterId, bool)> = Vec::new();
         let mut retire: Vec<WaiterId> = Vec::new();
+        let mut stops = Vec::new();
         for sleeper in self.queue.iter() {
             if !all && !pids.contains(&sleeper.pid) {
                 continue;
             }
-            match table.get(sleeper.pid) {
-                Some(proc) if proc.is_live_explicit_tid(sleeper.tid) => {
-                    let interruptible = match self.resume.get(&sleeper.id) {
-                        Some(Resume::Retry(op)) => op.signal_interrupts(),
-                        _ => true,
-                    };
-                    if interruptible {
-                        if let Some(signum) = targeted_signal(proc, sleeper.tid) {
-                            let caught = matches!(proc.signals.get_action(signum).handler,
-                                crate::signal::SignalHandler::Handler(_));
-                            interrupt.push((sleeper.id, caught));
-                        }
-                    }
-                }
-                _ => retire.push(sleeper.id),
+            let Some(proc) = table
+                .get(sleeper.pid)
+                .filter(|proc| proc.is_live_explicit_tid(sleeper.tid))
+            else {
+                retire.push(sleeper.id);
+                continue;
+            };
+            let Some(signum) = targeted_signal(proc, sleeper.tid) else {
+                continue;
+            };
+            let handler = proc.signals.get_handler(signum);
+            if handler == SignalHandler::Default && default_action(signum) == DefaultAction::Stop {
+                stops.push((sleeper.pid, sleeper.tid, signum));
+                continue;
             }
+            if matches!(self.resume.get(&sleeper.id), Some(Resume::Retry(op)) if !op.signal_interrupts()) {
+                continue;
+            }
+            interrupt.push((sleeper.id, matches!(handler, SignalHandler::Handler(_))));
         }
         for id in retire {
             if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Retired) {
@@ -879,6 +891,7 @@ impl Parks {
                 }
             }
         }
+        stops
     }
 
     /// `pthread_cancel` reached a thread parked here: end the park with
@@ -956,7 +969,8 @@ impl Parks {
     }
 }
 
-/// Whether a pending, unblocked signal is directed at `tid`.
+/// The pending, unblocked signal directed at `tid`, if one would be
+/// delivered to it.
 ///
 /// This is the same targeting the host applied before this module existed,
 /// now in one place: a thread-directed signal targets exactly its thread; a
@@ -1004,6 +1018,16 @@ fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
         shared &= shared - 1;
     }
     None
+}
+
+fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32, u32)]) -> bool {
+    let mut recorded = false;
+    for &(pid, tid, signum) in stops {
+        if let Some(proc) = table.get_mut(pid) {
+            recorded |= crate::signal::deliver_default_stop(proc, tid, signum);
+        }
+    }
+    recorded
 }
 
 /// The signals whose delivery would do nothing to a running process: those
@@ -1088,6 +1112,17 @@ pub fn take_parked_result() -> Option<u64> {
     with(|p| p.last_park.take())
 }
 
+/// Whether a live park owns this exact blocked-retry binding.
+pub(crate) fn has_parked_retry(pid: u32, tid: u32, token: i64) -> bool {
+    with(|p| {
+        p.queue.iter().any(|sleeper| {
+            sleeper.pid == pid
+                && sleeper.tid == tid
+                && matches!(p.resume.get(&sleeper.id), Some(Resume::Retry(op)) if op.token() == token)
+        })
+    })
+}
+
 /// A child's waitable state changed: an event was recorded, a zombie was
 /// reaped, a process group changed, or a spawned child was published. Parked
 /// `wait4`/`waitid` callers are re-polled by the next settle.
@@ -1163,15 +1198,10 @@ pub fn cancel_task(pid: u32, tid: u32) -> bool {
     with(|p| p.cancel_task(pid, tid))
 }
 
-/// Run the signal sweep and report whether decisions are waiting.
-///
-/// The wake-event drain calls this on every drain; with no park and no signal
-/// since the last sweep it is two field reads.
-pub fn settle(table: &ProcessTable) -> bool {
-    with(|p| {
-        p.sweep_signals(table);
-        p.pending_completions() != 0
-    })
+/// Settle pending signals. A newly recorded stop needs another child-wait pass.
+pub fn settle_signals(table: &mut ProcessTable) -> bool {
+    let stops = with(|p| p.sweep_signals(table));
+    apply_parked_stops(table, &stops)
 }
 
 #[cfg(test)]
@@ -1469,6 +1499,78 @@ mod tests {
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty());
+    }
+
+    #[test]
+    fn a_default_stop_leaves_all_threads_parked_through_continue() {
+        use crate::process::ThreadInfo;
+        use wasm_posix_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
+
+        for (signum, directed) in [
+            (SIGTSTP, false),
+            (SIGTSTP, true),
+            (SIGSTOP, false),
+            (SIGTTIN, false),
+            (SIGTTOU, false),
+        ] {
+            let (mut table, pid) = table_with_process();
+            let worker = 99;
+            let proc = table.get_mut(pid).unwrap();
+            proc.add_thread(ThreadInfo::new(worker, 0, 0, 0));
+            let mut parks = Parks::new();
+            futex(&mut parks, pid, pid, 0x10, None);
+            futex(&mut parks, pid, worker, 0x20, None);
+            let target = if directed {
+                assert!(proc.raise_for_thread(worker, signum));
+                worker
+            } else {
+                assert!(proc.raise_signal(signum));
+                pid
+            };
+            parks.note_signal_generated();
+
+            let stops = parks.sweep_signals(&table);
+            assert_eq!(stops, vec![(pid, target, signum)]);
+            assert!(apply_parked_stops(&mut table, &stops));
+            assert_eq!(table.get(pid).unwrap().state, ProcessState::Stopped);
+            assert_eq!(parks.len(), 2);
+            assert!(parks.take_completions().is_empty());
+
+            table.get_mut(pid).unwrap().raise_signal(SIGCONT);
+            parks.note_signal_generated();
+            assert!(parks.sweep_signals(&table).is_empty());
+            assert_eq!(table.get(pid).unwrap().state, ProcessState::Running);
+            assert_eq!(parks.len(), 2);
+            assert!(parks.take_completions().is_empty());
+        }
+    }
+
+    /// A caught stop signal is an ordinary interruption. Only the default
+    /// action stays inside the call.
+    #[test]
+    fn a_caught_stop_still_interrupts_the_park() {
+        use crate::signal::{SignalAction, SignalHandler};
+        use wasm_posix_shared::signal::SIGTSTP;
+        let (mut table, pid) = table_with_process();
+        let mut parks = Parks::new();
+        futex(&mut parks, pid, pid, 0x10, None);
+        table
+            .get_mut(pid)
+            .unwrap()
+            .signals
+            .set_action(
+                SIGTSTP,
+                SignalAction {
+                    handler: SignalHandler::Handler(1),
+                    ..SignalAction::default()
+                },
+            )
+            .unwrap();
+        table.get_mut(pid).unwrap().raise_signal(SIGTSTP);
+        parks.note_signal_generated();
+        assert!(parks.sweep_signals(&table).is_empty());
+        assert_eq!(parks.take_completions().len(), 1);
+        assert_eq!(table.get(pid).unwrap().state, ProcessState::Running);
     }
 
     #[test]

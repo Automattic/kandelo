@@ -11,6 +11,9 @@ case "$check" in
         nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
         ;;
     scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
+    changelog)
+        scripts/dev-shell.sh --shell changelog-render python3 -m unittest discover -s tests/changelog -v
+        ;;
     docs)
         npm ci --no-audit --no-fund
         npm run docs:build
@@ -48,7 +51,7 @@ case "$check" in
                 case "$crate" in
                     # These packages have artifact-dependent tests. Type-check
                     # the selected package here and run its tests daily.
-                    kandelo|host-native|xtask)
+                    kandelo|host-native|kandelo-program-policy|runtime-core|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;

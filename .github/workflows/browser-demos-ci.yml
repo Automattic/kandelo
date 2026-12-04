@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/browser-demos-ci.yml"
       - "apps/browser-demos/**"
+      # The app imports the usage-stats catalog.
+      - "apps/usage-stats/**"
       - "docs/**"
       - "docs-site/**"
       - "host/package.json"
@@ -23,6 +25,8 @@ on:
     paths:
       - ".github/workflows/browser-demos-ci.yml"
       - "apps/browser-demos/**"
+      # The app imports the usage-stats catalog.
+      - "apps/usage-stats/**"
       - "docs/**"
       - "docs-site/**"
       - "host/package.json"
@@ -103,6 +107,15 @@ jobs:
             test/vfs-import-seal-boundary.spec.ts \
             test/wasm-trap-signal.spec.ts \
             test/worker-exit-trap.spec.ts \
+            --project=chromium \
+            --project=firefox \
+            --project=webkit
+
+      - name: Run usage-stats browser tests
+        working-directory: apps/browser-demos
+        run: |
+          npx playwright test \
+            --config playwright.usage-stats.config.ts \
             --project=chromium \
             --project=firefox \
             --project=webkit

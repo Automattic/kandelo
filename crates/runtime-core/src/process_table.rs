@@ -1722,6 +1722,24 @@ impl ProcessTable {
         crate::owned_resource::finish_mapping(proc,locks,host,tid,token,transaction,errno)
     }
 
+    /// Route a PTY input signal to the terminal's foreground process group.
+    pub fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
+        let mut previous = 0;
+        while let Some(pid) = self.next_pid_in_group(pgid, previous) {
+            previous = pid;
+            let Some(proc) = self.get_mut(pid) else { continue };
+            proc.raise_signal(signum);
+            // A reader may be waiting on a host retry. Record a deliverable
+            // default stop before the PTY ingress drains wake events, so the
+            // parent's wait can finish even if the retry stays blocked.
+            if let Some(tid) = proc.pick_thread_for_shared_signal(signum) {
+                if proc.next_deliverable_signal(tid) == Some(signum) {
+                    crate::signal::deliver_default_stop(proc, tid, signum);
+                }
+            }
+        }
+    }
+
     /// Host terminal resize uses the same storage and group routing as ioctl.
     /// The host's rows/cols-only interface historically clears pixel sizes but
     /// signals only when the cell dimensions change; retain that contract.
@@ -4459,7 +4477,7 @@ mod tests {
             &mut ResizeFixture::size(40, 60, 0, 0),
         )
         .unwrap();
-        assert!(crate::wait_park::settle(&f.table));
+        crate::wait_park::settle_signals(&mut f.table);
         crate::wait_park::with(|parks| {
             let mut completed = parks.take_completions();
             completed.sort_by_key(|event| event.pid);

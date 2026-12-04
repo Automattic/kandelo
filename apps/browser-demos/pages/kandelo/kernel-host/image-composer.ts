@@ -153,6 +153,7 @@ export interface ComposeImageJob {
     identity: string;
     journalName?: string;
     lazyAssets?: ImageOwnedRuntimeLazyAssets;
+    lazyUrlBase?: string;
     integrityPolicy: PersistentImageIntegrityPolicy;
   };
   /** Host filesystem budget; the image's own capacity still governs. */

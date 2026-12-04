@@ -56,10 +56,10 @@ const paths = {
 test("classifies empty-basename and fragmented VFS requests", () => {
   for (const request of [
     ".vfs",
-    ".vfs.zst",
-    "assets/.vfs.zst",
-    "rogue.vfs.zst#fragment",
-    "rogue.vfs.zst?url#fragment",
+    ".kandelo-disk",
+    "assets/.kandelo-disk",
+    "rogue.kandelo-disk#fragment",
+    "rogue.kandelo-disk?url#fragment",
   ]) {
     assert.equal(isVfsSpecifier(request), true, request);
   }
@@ -230,11 +230,11 @@ test("enforces eager static imports and lazy glob-only imports", () => {
     const eagerOnlyGlob = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("canonical-shell-image.ts")) return contents;
       const staticImport =
-        'import canonicalShellUrl from "@binaries/programs/wasm32/shell.vfs.zst?url&optional";';
+        'import canonicalShellUrl from "@binaries/programs/wasm32/shell.kandelo-disk?url&optional";';
       assert.ok(contents.includes(staticImport));
       return contents.replace(
         staticImport,
-        'const canonicalShellUrl = import.meta.glob("../../../../../binaries/programs/wasm32/shell.vfs.zst");',
+        'const canonicalShellUrl = import.meta.glob("../../../../../binaries/programs/wasm32/shell.kandelo-disk");',
       );
     });
     assert.throws(
@@ -244,7 +244,7 @@ test("enforces eager static imports and lazy glob-only imports", () => {
 
     const lazyStatic = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("live-setup.ts")) return contents;
-      return `import nginxVfs from "@binaries/programs/wasm32/nginx-vfs.vfs.zst?url";\n${contents}`;
+      return `import nginxVfs from "@binaries/programs/wasm32/nginx-vfs.kandelo-disk?url";\n${contents}`;
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: lazyStatic }),
@@ -314,7 +314,7 @@ test("rejects absent, unregistered, and unselected VFS source paths", () => {
   withTempDir((directory) => {
     const absent = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("optional-demo-vfs.ts")) return contents;
-      return contents.replaceAll("wordpress.vfs.zst", "wordpress.absent");
+      return contents.replaceAll("wordpress.kandelo-disk", "wordpress.absent");
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: absent }),
@@ -323,16 +323,16 @@ test("rejects absent, unregistered, and unselected VFS source paths", () => {
 
     const rogue = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("optional-demo-vfs.ts")) return contents;
-      return `${contents}\nconst rogue = import.meta.glob("../../../../../binaries/programs/wasm32/rogue.vfs.zst");\n`;
+      return `${contents}\nconst rogue = import.meta.glob("../../../../../binaries/programs/wasm32/rogue.kandelo-disk");\n`;
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: rogue }),
-      /unregistered.*rogue\.vfs\.zst/is,
+      /unregistered.*rogue\.kandelo-disk/is,
     );
 
     const unselected = copyBrowserSources(directory, (source, contents) => {
       if (!source.endsWith("optional-demo-vfs.ts")) return contents;
-      return `${contents}\nconst python = import.meta.glob("../../../../../binaries/programs/wasm32/python.vfs.zst");\n`;
+      return `${contents}\nconst python = import.meta.glob("../../../../../binaries/programs/wasm32/python.kandelo-disk");\n`;
     });
     assert.throws(
       () => checkPagesVfsProductRegistry({ ...paths, browserSources: unselected }),
@@ -523,7 +523,7 @@ test("admits product-id-keyed plumbing (not a machine-identity table)", () => {
       "apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts",
       `
       const VFS_PRODUCTS = {
-        "browser-main-shell": { kind: "url", url: "shell.vfs.zst" },
+        "browser-main-shell": { kind: "url", url: "shell.kandelo-disk" },
         "browser-wordpress": { kind: "optional-demo", image: "wordpress" },
       };
       `,
@@ -541,9 +541,9 @@ test("exempts OPTIONAL_DEMO_VFS_PATHS in optional-demo-vfs.ts by name", () => {
       "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts",
       `
       export const OPTIONAL_DEMO_VFS_PATHS = {
-        node: { label: "node-vfs.vfs.zst", relPaths: [] },
-        wordpress: { label: "wordpress.vfs.zst", relPaths: [] },
-        lamp: { label: "lamp.vfs.zst", relPaths: [] },
+        node: { label: "node-vfs.kandelo-disk", relPaths: [] },
+        wordpress: { label: "wordpress.kandelo-disk", relPaths: [] },
+        lamp: { label: "lamp.kandelo-disk", relPaths: [] },
       };
       `,
     );
@@ -558,7 +558,7 @@ test("does NOT exempt a differently-named table in the same exempted file", () =
       "apps/browser-demos/pages/kandelo/kernel-host/optional-demo-vfs.ts",
       `
       export const OPTIONAL_DEMO_VFS_PATHS = {
-        node: { label: "node-vfs.vfs.zst", relPaths: [] },
+        node: { label: "node-vfs.kandelo-disk", relPaths: [] },
       };
       export const SNUCK_IN_TABLE = {
         doom: { argv: ["/usr/bin/fbdoom"] },

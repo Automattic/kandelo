@@ -180,6 +180,7 @@ export interface InitMessage {
   experimentalFixedPersistencePath?: string;
   experimentalResizablePersistencePath?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -351,6 +352,7 @@ export interface ExportRootfsImageToFileMessage {
   type: "export_rootfs_image_to_file";
   requestId: number;
   path: string;
+  portable?: true;
 }
 
 export type MainToKernelMessage =

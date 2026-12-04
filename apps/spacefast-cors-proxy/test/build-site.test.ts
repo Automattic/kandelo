@@ -23,8 +23,7 @@ test("site packager preserves the built app and emits a compiled file-router han
   const { stdout } = await execute(process.execPath, [builder, root]);
   const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
   assert.deepEqual((await readdir(output)).sort(), ["_headers", "functions", "index.html", "service-worker.js", "sf.jsonc", "vfs-groups"]);
-  assert.deepEqual((await readdir(join(output, "functions"))).sort(), ["_signalling.mjs", "cors-proxy", "cors-proxy-session.php", "signalling.mjs"]);
-  assert.ok((await readFile(join(output, "functions/cors-proxy-session.php"), "utf8")).includes('$approved = null;'));
+  assert.deepEqual((await readdir(join(output, "functions"))).sort(), ["_cors-proxy-session.mjs", "_signalling.mjs", "cors-proxy", "cors-proxy-session.mjs", "signalling.mjs"]);
   assert.deepEqual((await readdir(join(output, "functions", "cors-proxy"))).sort(), ["[...rest].mjs", "_handler.mjs"]);
   assert.equal(await readFile(join(output, "index.html"), "utf8"), "<h1>Kandelo</h1>");
   assert.equal(await readFile(join(output, "vfs-groups", "manifest.json"), "utf8"), "{}");
@@ -33,7 +32,7 @@ test("site packager preserves the built app and emits a compiled file-router han
   const headers = await readFile(join(output, "_headers"), "utf8");
   for (const line of ["Cross-Origin-Opener-Policy: same-origin", "Cross-Origin-Embedder-Policy: require-corp", "Cross-Origin-Resource-Policy: same-origin"]) assert.ok(headers.includes(line));
   const workerPath = join(output, "functions", "cors-proxy", "[...rest].mjs");
-  for (const entry of [workerPath, join(output, "functions", "signalling.mjs")]) {
+  for (const entry of [workerPath, join(output, "functions", "signalling.mjs"), join(output, "functions", "cors-proxy-session.mjs")]) {
     // Match the official CLI's route admission: its default-export scanner
     // cannot discover esbuild's `export { binding as default }` form.
     assert.match(await readFile(entry, "utf8"), /\bexport\s+default\b/);
@@ -45,6 +44,11 @@ test("site packager preserves the built app and emits a compiled file-router han
   const { default: signalling } = await import(pathToFileURL(join(output, "functions", "signalling.mjs")).href);
   assert.equal((await signalling(new Request("https://site.example/__kandelo_signalling", { method: "OPTIONS" }), { env: {} })).status, 204);
   assert.equal((await signalling(new Request("https://site.example/__kandelo_signalling?session=foo"), { env: {} })).status, 503);
+  // Without a baked allowlist the session route admits only its own origin.
+  const { default: session } = await import(pathToFileURL(join(output, "functions", "cors-proxy-session.mjs")).href);
+  const sessionRequest = (referer: string) => new Request("https://site.example/cors-proxy-session", { headers: { Referer: referer } });
+  assert.equal((await session(sessionRequest("https://other.example/"), { env: {} })).status, 403);
+  assert.equal((await session(sessionRequest("https://site.example/app"), { env: {} })).status, 503);
   const preflight = await route(new Request("https://site.example/cors-proxy", { method: "OPTIONS" }), { env: {} });
   assert.equal(preflight.status, 204);
   const unconfigured = await route(new Request("https://site.example/cors-proxy"), { env: {} });
@@ -76,6 +80,32 @@ test("Spacefast packaging substitutes its signalling Function and preserves the 
   await assert.rejects(readFile(join(output, "signalling/piplet.php")), { code: "ENOENT" });
   const { default: signalling } = await import(pathToFileURL(join(output, "functions/signalling.mjs")).href);
   assert.equal((await signalling(new Request("https://site.example/signalling", { method: "OPTIONS" }), { env: {} })).status, 204);
+});
+
+test("Spacefast packaging replaces the portable usage collector with its JavaScript Function", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "usage-stats"));
+  await writeFile(join(root, "usage-stats/collect.php"), "<?php /* portable collector */");
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  assert.ok(!(await readdir(output)).includes("usage-stats"), "the portable copy is not published");
+  const functions = await readdir(join(output, "functions"));
+  assert.ok(!functions.some(name => name.endsWith(".php") && name.startsWith("usage")), "Spacefast no longer routes PHP files");
+  // A literal default export keeps the router entry detectable; the bundle is an underscore helper.
+  assert.equal(await readFile(join(output, "functions/usage-stats.mjs"), "utf8"), 'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
+  const { default: collect } = await import(pathToFileURL(join(output, "functions/_usage-stats.mjs")).href);
+  const request = (init: RequestInit) => new Request("https://site.example/usage-stats", init);
+  assert.equal((await collect(request({ method: "GET" }), { env: {} })).status, 405);
+  assert.equal((await collect(request({ method: "POST", headers: { origin: "https://site.example" }, body: JSON.stringify({ schema: "kandelo-usage/1", events: [] }) }), { env: {} })).status, 503, "the bundled catalog is valid and the missing database is reported");
+  assert.equal(await readFile(join(root, "usage-stats/collect.php"), "utf8"), "<?php /* portable collector */");
+});
+
+test("a build without usage stats publishes no collector", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  const functions = await readdir(join(output, "functions"));
+  assert.deepEqual(functions.filter(name => name.includes("usage")), []);
 });
 
 test("isolation headers cover documents and workers without claiming large binary downloads", async t => {

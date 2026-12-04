@@ -1491,7 +1491,7 @@ if (typeof window !== "undefined") {
     if (!url.pathname.startsWith(basePath)) return false;
     var relative = url.pathname.slice(basePath.length);
     var match = relative.match(
-      /^products\/([a-z0-9][a-z0-9._-]{0,127})\/sha256-([0-9a-f]{64})\/([a-z0-9][a-z0-9._-]{0,127})-([1-9][0-9]*)\.vfs\.zst$/,
+      /^products\/([a-z0-9][a-z0-9._-]{0,127})\/sha256-([0-9a-f]{64})\/([a-z0-9][a-z0-9._-]{0,127})-([1-9][0-9]*)\.(?:kandelo-disk|vfs\.zst)$/,
     );
     return match !== null && match[1] === match[3];
   }

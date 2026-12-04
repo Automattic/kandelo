@@ -9,7 +9,7 @@ const repoRoot = path.resolve(__dirname, "../../../../..");
 
 const binaryAliases = new Map([
   ["@kernel-wasm", "kernel.wasm"],
-  ["@rootfs-vfs", "rootfs.vfs.zst"],
+  ["@rootfs-vfs", "rootfs.kandelo-disk"],
   ["@kandelo-image-module32-wasm", "kandelo_image_module32.wasm"],
   ["@kandelo-image-module-positioned32-wasm", "kandelo_image_module_positioned32.wasm"],
 ]);

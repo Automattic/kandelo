@@ -42,7 +42,7 @@ export function goGuestArtifacts() {
   };
   const kernel = current("kernel.wasm");
   const shell = shellImage
-    ? new Uint8Array(readFileSync(shellImage)) : current("programs/wasm32/shell.vfs.zst");
+    ? new Uint8Array(readFileSync(shellImage)) : current("programs/wasm32/shell.kandelo-disk");
   const bytes = toolchainArchive
     ? new Uint8Array(readFileSync(toolchainArchive)) : current(archivePath);
   return {

@@ -78,7 +78,7 @@ are outside the timer. Run inside `scripts/dev-shell.sh bash`.
 ```bash
 host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
 cargo run -q -p xtask --target "$host_target" -- perf-program \
-  --image ./test-rootfs.vfs.zst --program ./build/tool.wasm \
+  --image ./test-rootfs.kandelo-disk --program ./build/tool.wasm \
   --guest-path /usr/bin/tool --variant candidate=./build/tool-next.wasm \
   --rounds 12 -- /usr/bin/tool /fixtures/input.dat
 ```
@@ -98,7 +98,7 @@ See [the Bash workload](../packages/registry/bash/benchmarks.toml).
 ```bash
 cargo run -q -p xtask --target "$host_target" -- perf-program \
   --package bash --output bash.wasm --workload subshells \
-  --image ./test-rootfs.vfs.zst --program ./bash.wasm
+  --image ./test-rootfs.kandelo-disk --program ./bash.wasm
 ```
 
 `xtask audit-fork-optimization` runs matching package workloads
@@ -274,8 +274,8 @@ excludes runtime-owned `wp-content/database` state and `wp-content/debug.log`.
 Resolver-selected paths are retained alongside the logical artifact names;
 browser VFS evidence reflects the public asset that the benchmark page selects
 first. Kernel fingerprints use the same policy-aware binary resolver as each
-host. Node rootfs evidence records which of the runtime's `rootfs.vfs.zst` then
-`programs/rootfs.vfs.zst` fallback requests won, and is required for the
+host. Node rootfs evidence records which of the runtime's `rootfs.kandelo-disk` then
+`programs/rootfs.kandelo-disk` fallback requests won, and is required for the
 `syscall-io` and established `process-lifecycle` suites that boot that default
 image. The Node `spawn-scratch` suite supplies both of its executables and
 explicitly uses an empty VFS, so it neither resolves nor records a rootfs.

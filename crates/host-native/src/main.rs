@@ -68,7 +68,7 @@ fn main() -> Result<()> {
             println!("Wasmtime guest exited successfully after {parked} kernel-owned wait(s)");
         }
         _ => bail!(
-            "usage: host-native image <rootfs.vfs> | run <kernel.wasm> <rootfs.vfs> <guest.wasm>"
+            "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm>"
         ),
     }
     Ok(())

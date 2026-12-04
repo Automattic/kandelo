@@ -6,6 +6,7 @@ import { Framebuffer, type FramebufferProps } from "./Framebuffer";
 import { Modeset } from "./Modeset";
 import type { PrimarySurface } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { parseWebPreviewAddress, type WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
+import { countUsage } from "../app/usage-events";
 
 export interface WordPressLoginOptions {
   username: string;
@@ -120,6 +121,7 @@ const WebPreviewPane = React.forwardRef<DisplayHandle, FramebufferProps & {
     }
     const next = normalizePreviewPath(raw, preview.url);
     setPath(next);
+    countUsage("preview.navigated");
     navigateFrame(buildPreviewUrl(preview.url, next));
   }, [host, navigateFrame, preview.url]);
 

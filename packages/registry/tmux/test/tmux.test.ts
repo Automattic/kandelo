@@ -11,7 +11,7 @@ import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 
 async function tmuxTestImage(): Promise<Uint8Array> {
   const image = KandeloImageFs.create();
-  image.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.vfs.zst"))));
+  image.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.kandelo-disk"))));
   for (const file of tmuxTerminfoFiles()) {
     ensureDirRecursive(image, dirname(file.path));
     writeVfsBinary(image, file.path, new Uint8Array(file.data), 0o644);

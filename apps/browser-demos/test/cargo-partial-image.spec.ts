@@ -23,7 +23,7 @@ function quote(value: string): string {
 test(`the ${imageKind} Rust shell builds a Cargo workspace through its login terminal`, async ({ page }) => {
   test.skip(!available, "requires the partial Rust shell");
   test.setTimeout(900_000);
-  await page.goto(imageKind === "canonical" ? "/?profile=shell" : "/?vfs=%2F%40kandelo-partial%2Fimage.vfs.zst&profile=shell");
+  await page.goto(imageKind === "canonical" ? "/?profile=shell" : "/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);

@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-wordpress-family"
 architecture = "wasm32"
-output = "wordpress-family-vfs.vfs.zst"
+output = "wordpress-family-vfs.kandelo-disk"
 builder = "packages/registry/wordpress-family-vfs/build.sh"
 
 [[composition.product]]

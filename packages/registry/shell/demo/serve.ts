@@ -39,9 +39,10 @@ function readStdin(): Promise<Buffer> {
 
 async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
   const partial = resolve(repoRoot, "local-binaries/partial");
-  const file = "shell-partial.vfs.zst";
   const manifest = JSON.parse(readFileSync(resolve(partial, "partial.json"), "utf8"));
-  if (manifest.schema !== 1 || manifest.image !== "shell" || manifest.file !== file ||
+  const file = manifest.file;
+  if (manifest.schema !== 1 || manifest.image !== "shell" ||
+      (file !== "shell-partial.kandelo-disk" && file !== "shell-partial.vfs.zst") ||
       !Array.isArray(manifest.packages)) {
     throw new Error("Run ./run.sh partial shell with the packages you want to use.");
   }

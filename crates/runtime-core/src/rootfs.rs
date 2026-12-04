@@ -50,6 +50,7 @@ use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 mod kifs_import;
+mod kifs_export;
 mod kifs_mount;
 mod legacy_mount;
 mod metadata_export;
@@ -881,6 +882,7 @@ impl RootfsGlobal {
 unsafe impl Sync for RootfsGlobal {}
 
 static ROOTFS: RootfsGlobal = RootfsGlobal::new();
+static KIFS_JOURNAL_COMPACTION_REQUEST: AtomicBool = AtomicBool::new(false);
 
 type PersistentJournal = OverlayJournal<Box<dyn OverlayStorage + Send>>;
 const PERSISTENT_REGULAR_RECORD_BYTES: usize = 52;
@@ -1944,7 +1946,9 @@ pub fn fixed_persistence_enabled() -> bool {
 }
 
 pub fn take_compaction_request() -> bool {
-    PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
+    (KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
+        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed))
+        || PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
 }
 
 fn resizable_persistence_enabled() -> bool {
@@ -2610,6 +2614,7 @@ fn iter_to_dir_handle(idx: u32) -> i64 {
 /// repopulating from a fresh image or manifest and by tests for isolation.
 pub fn reset() {
     STAT_CERTIFICATION_SUPPORTED.store(false, Ordering::Release);
+    KIFS_JOURNAL_COMPACTION_REQUEST.store(false, Ordering::Relaxed);
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
     PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
@@ -3549,7 +3554,10 @@ fn seed_runtime_directory_layout() -> Result<(), Errno> {
     let mut pending = alloc::vec![b"/run".to_vec()];
     let mut directories = Vec::new();
     while let Some(directory) = pending.pop() {
-        let handle = opendir(&directory)?;
+        let handle = match opendir(&directory) {
+            Err(Errno::ENOENT) if directory == b"/run" => return Ok(()),
+            result => result?,
+        };
         let result = (|| {
             let mut name = [0u8; 256];
             while let Some((_, _, length)) = readdir(handle, &mut name)? {
@@ -3871,29 +3879,60 @@ pub fn stage_saved_kifs_v3(
     Ok(())
 }
 
+/// Initialize the log from an inert, verified saved checkpoint.
+pub fn initialize_saved_kifs_journal(
+    checkpoint: impl crate::positioned_storage::PositionedStorage,
+    journal: impl crate::positioned_storage::PositionedStorage,
+    identity: [u8; 32],
+) -> Result<(), Errno> {
+    use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
+    let checkpoint = KifsVolume::open(checkpoint, identity)?;
+    RedoJournal::create_with_checksum(journal, checkpoint_identity(&checkpoint), checkpoint.checksum())?;
+    Ok(())
+}
+
 /// Copy and verify the reachable records while holding the mounted root stable.
 pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.compact_into(target))
+    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
-    ROOTFS.with(|state| state.kifs.as_ref().ok_or(Errno::ENODEV)?.namespace.needs_compaction())
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_ref().ok_or(Errno::ENODEV)?;
+        mount.needs_compaction()
+    })
 }
 
 pub fn prepare_kifs_handoff(
     target: Box<dyn crate::positioned_storage::PositionedStorage + Send>, identity: [u8; 32],
 ) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.prepare_handoff(target, identity))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.prepare_handoff(target, identity)
+    })
 }
 
 pub fn activate_kifs_handoff(active: Box<dyn crate::positioned_storage::PositionedStorage + Send>) -> Result<(), Errno> {
     revoke_stat_routes();
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.activate_handoff(active))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.activate_handoff(active)
+    })
 }
 
 pub fn cancel_kifs_handoff() -> Result<(), Errno> {
     ROOTFS.with(|state| {
-        state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.cancel_handoff();
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.cancel_handoff();
         Ok(())
     })
 }
@@ -3902,8 +3941,95 @@ pub fn cancel_kifs_handoff() -> Result<(), Errno> {
 pub fn mount_kifs_v3(
     storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open(storage, identity)?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount)?;
+    Ok(crc32c)
+}
+
+/// Mount a disposable KIFS checkpoint and its separately owned journal.
+/// The caller holds the exclusive lease to both handles. Initialization is
+/// explicit so a missing journal is an error on reopen.
+pub fn mount_kifs_v3_journaled(
+    storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    initialize: bool,
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open_journaled(
+        storage, journal, identity, initialize,
+    )?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount)?;
+    Ok(crc32c)
+}
+
+/// Build a verified successor pair on distinct empty storage handles.
+/// `publish` must synchronously publish the checkpoint binding as the new
+/// durable authority. Its error fences mutations until reopen. The caller
+/// owns retirement of the prior pair after successful publication.
+pub fn rotate_kifs_v3_journal(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    publish: impl FnOnce([u8; 32]) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let mounted = kifs_mount::MountedKifs::open(storage, identity)?;
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.rotate_journal(checkpoint, journal, identity, &state.inodes, publish)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+/// Stage the checkpoint before reusing the spare transport for the log.
+/// The owner serializes checkpoint staging, log staging, publication and
+/// activation in one turn so guest operations cannot interleave.
+pub fn prepare_kifs_journal_checkpoint(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.prepare_journal_checkpoint(checkpoint, identity, Some(active), &state.inodes).map(|_| ())
+    })
+}
+
+/// Initialize the successor log while the old pair remains authoritative.
+pub fn prepare_kifs_journal_log(
+    log: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.prepare_journal_log(log, Some(active))
+    })
+}
+
+/// Abandon staging before the owner attempts to publish the successor.
+pub fn cancel_kifs_journal_handoff() -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.cancel_journal_handoff();
+        Ok(())
+    })
+}
+
+/// Switch to a staged pair only after durable authority publication. On
+/// success, both positioned handles must already route to the staged files.
+/// On publication error, the owner must retain both pairs and reopen.
+pub fn finish_kifs_journal_handoff(
+    publication: Result<(), Errno>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.finish_journal_handoff(publication)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     reset();
     ROOTFS.with(|state| {
         state.kifs = Some(mounted);
@@ -3912,7 +4038,12 @@ pub fn mount_kifs_v3(
             Ordering::Release,
         );
     });
-    Ok(())
+    // 2026-12-03: A saved generation can bypass the checked image loader on
+    // reopen. Restore the authored /run directory permissions into the fresh
+    // tmpfs before starting guest processes.
+    let result = seed_runtime_directory_layout();
+    if result.is_err() { reset(); }
+    result
 }
 
 /// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
@@ -4742,17 +4873,18 @@ fn read_streamed_archive_member<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let (plan, raw, zstd_file, cached) = ROOTFS.with(|state| {
+    let (plan, raw, cached) = ROOTFS.with(|state| {
         let plan = state.archive_read_plan(archive)?;
-        // An ordinary read may have already verified and retained the ZIP.
-        let entry = state.archives.get(&archive).ok_or(Errno::ENOENT)?;
-        let (raw, zstd_file) = (entry.raw.clone(), entry.is_zstd_file());
+        // The mounted filesystem supplies the descriptor. An ordinary read
+        // on a legacy mount may also have retained the verified ZIP in RAM.
+        let raw = state.archives.get(&archive).and_then(|entry| entry.raw.clone());
         let capacity = 2usize.saturating_sub(state.archive_readers.len());
         state.archive_readers.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         let cached = state.archive_readers.iter().position(|(id, reader)| *id == archive && reader.entry.name == path)
             .map(|index| state.archive_readers.remove(index).1);
-        Ok((plan, raw, zstd_file, cached))
+        Ok((plan, raw, cached))
     })?;
+    let zstd_file = matches!(&plan.source, VerifiedSource::Deferred(uri) if uri.ends_with(b".zst"));
     let size = plan.size;
     let source = ArchiveByteSource { plan, raw, byte_source: core::cell::RefCell::new(byte_source) };
     let mut reader = match cached {
@@ -7388,6 +7520,7 @@ enum ImageContent {
     Image(u32),
     /// Bytes the overlay owns, at arena index N. Already resident.
     Overlay(u32),
+    Positioned(u64),
     Persistent {
         inode: u64,
         image_inode: Option<u32>,
@@ -7399,6 +7532,7 @@ enum ImageContent {
 pub struct ExportPlan {
     image: crate::kandelo_image_write::KandeloImage,
     contents: crate::io_buffer::IoBuffer<ImageContent>,
+    portable_metadata: Option<crate::IoBuffer<u8>>,
 }
 
 impl ExportPlan {
@@ -7428,6 +7562,13 @@ where
             .get(usize::try_from(id).map_err(|_| Errno::EIO)?)
             .ok_or(Errno::EIO)?;
         match entry {
+            ImageContent::Positioned(inode) => ROOTFS.with(|state| {
+                let namespace = &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
+                if namespace.read_file(*inode, offset, dst)? != dst.len() {
+                    return Err(Errno::EIO);
+                }
+                Ok(())
+            }),
             ImageContent::Image(ino) => {
                 let mut byte_source = self.byte_source.borrow_mut();
                 let n = self.image_read.borrow_mut().read(*ino, offset, dst, &mut **byte_source)?;
@@ -7630,13 +7771,33 @@ fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&crate::io_buffer::IO_MEMORY, bytes)
 }
 
-fn insert_export_identity(
-    identities: &mut crate::prepared_map::PreparedMap<u32, u32>,
-    key: u32,
+#[derive(Default)]
+struct ExportArchiveCohorts(crate::IoBuffer<OwnedMetadata>);
+
+impl ExportArchiveCohorts {
+    fn record(&mut self, payload: &[u8]) -> Result<(), Errno> {
+        if let Some((id, _, _)) = crate::seal::decode_ref(payload)?.seal.cohort()
+            && !self.0.iter().any(|entry| entry.as_slice() == id)
+        {
+            self.0.try_push(own_export_metadata(id)?)?;
+        }
+        Ok(())
+    }
+
+    fn contains(&self, payload: &[u8]) -> Result<bool, Errno> {
+        if self.0.is_empty() { return Ok(false); }
+        Ok(crate::seal::decode_ref(payload)?.seal.cohort()
+            .is_some_and(|(id, _, _)| self.0.iter().any(|entry| entry.as_slice() == id)))
+    }
+}
+
+fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
+    identities: &mut crate::prepared_map::PreparedMap<K, u32>,
+    key: K,
     value: u32,
 ) -> Result<(), Errno> {
     let budget = &crate::io_buffer::IO_MEMORY;
-    let reservation = crate::prepared_map::PreparedEntry::<u32, u32>::reserve_in(budget, 0)?;
+    let reservation = crate::prepared_map::PreparedEntry::<K, u32>::reserve_in(budget, 0)?;
     let prepared = crate::prepared_map::PreparedEntry::new_reserved_in(budget, key, value, reservation)?;
     identities.insert_prepared(prepared);
     Ok(())
@@ -7690,13 +7851,23 @@ fn apply_export_metadata(
 pub fn build_export_image(
     byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<ExportPlan, Errno> {
-    let preserve_capacity = fixed_persistence_enabled();
-    let result = build_export_image_with_capacity(preserve_capacity, byte_source);
+    build_export_image_with_urls(byte_source, None)
+}
+
+pub type ExportLazyUrlResolver = dyn Fn(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>;
+const PORTABLE_IMAGE_HEADROOM_BLOCKS: u64 = 64 * 1024 * 1024 / 4096;
+
+fn build_export_image_with_urls(
+    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    resolve: Option<&ExportLazyUrlResolver>,
+) -> Result<ExportPlan, Errno> {
+    let preserve_capacity = resolve.is_none() && fixed_persistence_enabled();
+    let result = build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
     if matches!(result, Err(Errno::ENOMEM)) {
         let used = crate::io_buffer::IO_MEMORY.usage().0;
         reclaim_io_read_caches(None);
         if crate::io_buffer::IO_MEMORY.usage().0 < used {
-            return build_export_image_with_capacity(preserve_capacity, byte_source);
+            return build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
         }
     }
     result
@@ -7705,6 +7876,7 @@ pub fn build_export_image(
 fn build_export_image_with_capacity(
     preserve_capacity: bool,
     mut byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    resolve: Option<&ExportLazyUrlResolver>,
 ) -> Result<ExportPlan, Errno> {
     use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter};
     let persistent = fixed_persistence_enabled();
@@ -7813,7 +7985,11 @@ fn build_export_image_with_capacity(
     // Bare trees keep the legacy mkfs defaults until their caller supplies an
     // entry policy. A loaded image carries its own policy through a byte rebase.
     let legacy_blocks = if requested_inodes.is_none() { u64::from(required_inodes) * 4 } else { 0 };
-    let builder_capacity = requested_blocks.max(legacy_blocks).max(64);
+    let builder_capacity = if resolve.is_some() {
+        data_blocks.checked_add(PORTABLE_IMAGE_HEADROOM_BLOCKS).ok_or(Errno::EFBIG)?
+    } else {
+        requested_blocks.max(legacy_blocks).max(64)
+    };
     let mut max_blocks = u32::try_from(
         mounted_capacity.map_or(builder_capacity, |(blocks, _)| blocks),
     ).map_err(|_| Errno::EIO)?;
@@ -7876,6 +8052,7 @@ fn build_export_image_with_capacity(
     // Archives already declared to the writer, so one is declared once however
     // many of its members the tree holds.
     let mut declared_archives = crate::prepared_map::PreparedMap::default();
+    let mut archive_cohorts = ExportArchiveCohorts::default();
 
     let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
     let root_out = writer.root();
@@ -8003,7 +8180,11 @@ fn build_export_image_with_capacity(
                                 entry.digest,
                             ))
                         })?;
-                    writer.declare_lazy_archive(archive_id, bytes, &uri, &digest, &payload)?;
+                    let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
+                    if resolve.is_some() { archive_cohorts.record(&payload)?; }
+                    writer.declare_lazy_archive(
+                        archive_id, bytes, resolved.as_deref().unwrap_or(&uri), &digest, &payload,
+                    )?;
                     insert_export_identity(&mut declared_archives, archive_id, 0)?;
                 }
                 // Usually empty: an archive MEMBER has no fetch description of
@@ -8011,6 +8192,11 @@ fn build_export_image_with_capacity(
                 // two linkage fields beside this one locate the member inside
                 // it. A file fetched standalone has nothing else, and its
                 // payload is the whole of what says where its bytes are.
+                let resolved = if archive_id == 0 {
+                    resolve.map(|resolve| resolve(&uri)).transpose()?
+                } else {
+                    None
+                };
                 writer.create_deferred_file(
                     item.parent_out,
                     &item.name,
@@ -8018,7 +8204,7 @@ fn build_export_image_with_capacity(
                     size,
                     archive_id,
                     &source_path,
-                    &uri,
+                    resolved.as_deref().unwrap_or(&uri),
                     &digest,
                     &payload,
                 )?
@@ -8033,6 +8219,7 @@ fn build_export_image_with_capacity(
                 // is exactly what `archive_id == 0` with an empty member path
                 // means. The URI is the whole of what says where they are; the
                 // payload is passed through without being read.
+                let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
                 writer.create_deferred_file(
                     item.parent_out,
                     &item.name,
@@ -8040,12 +8227,13 @@ fn build_export_image_with_capacity(
                     size,
                     0,
                     b"",
-                    &uri,
+                    resolved.as_deref().unwrap_or(&uri),
                     &digest,
                     &payload,
                 )?
             }
             ExportNode::LazyStub => {
+                if resolve.is_some() { return Err(Errno::ENOTSUP); }
                 // A lazy stub is what `open(O_CREAT)` plus a forced truncate
                 // produced in the KIFS images that predate this writer, which
                 // lands on the same bytes as a created empty file: size 0,
@@ -8110,10 +8298,26 @@ fn build_export_image_with_capacity(
 
     drop(stack);
     drop(emitted);
+    if let Some(resolve) = resolve
+        && !archive_cohorts.0.is_empty()
+    {
+        // A guest may remove the last file of one archive in a sealed
+        // cohort. The remaining archives still require the original seal.
+        ROOTFS.with(|state| {
+            for (id, archive) in &state.archives {
+                if !declared_archives.contains_key(id) && archive_cohorts.contains(&archive.payload)? {
+                    let url = resolve(&archive.uri)?;
+                    writer.declare_lazy_archive(*id, archive.size, &url, &archive.digest, &archive.payload)?;
+                }
+            }
+            Ok::<_, Errno>(())
+        })?;
+    }
     drop(declared_archives);
     Ok(ExportPlan {
         image: writer.finish()?,
         contents,
+        portable_metadata: None,
     })
 }
 
@@ -8581,29 +8785,50 @@ pub fn export_container_read<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
+    export_container_read_with_urls(offset, out, None, byte_source)
+}
+
+pub fn export_container_read_with_urls<F>(
+    offset: i64,
+    out: &mut [u8],
+    resolve: Option<&ExportLazyUrlResolver>,
+    byte_source: &mut F,
+) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
     let offset = offset as u64;
-
-    let (flags, trailer_len) = ROOTFS.with(|state| -> Result<_, Errno> {
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: state.image_metadata.as_ref().map(|metadata| metadata.as_slice()),
-            kernel_lazy: None,
-        };
-        Ok((sections.flags(), crate::vfsi_container::trailer_len(&sections)?))
-    })?;
 
     // Building the plan is what `export_image_read(0, ..)` does; asking for the
     // body length has to happen first, and that is the call that does it.
     let body_len = IMAGE_EXPORT_CACHE.with(|slot| -> Result<u64, Errno> {
         if offset == 0 || slot.is_none() {
             *slot = None;
-            *slot = Some(build_export_image(byte_source)?);
+            let positioned = resolve.is_some() && ROOTFS.with(|state| state.kifs.is_some());
+            let mut plan = if positioned {
+                ROOTFS.with(|state| kifs_export::build(
+                    &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace,
+                    resolve.ok_or(Errno::EINVAL)?,
+                ))?
+            } else {
+                build_export_image_with_urls(byte_source, resolve)?
+            };
+            // A newly derived artifact has its own capacity and provenance.
+            if resolve.is_some() {
+                plan.portable_metadata = Some(crate::IoBuffer::copy_from(alloc::format!(
+                    r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
+                    wasm_posix_shared::ABI_VERSION,
+                ).as_bytes())?);
+            }
+            *slot = Some(plan);
         }
         Ok(slot.as_ref().map(|plan| plan.len()).unwrap_or(0))
+    })?;
+    let (flags, trailer_len) = with_export_sections(|sections| {
+        Ok((sections.flags(), crate::vfsi_container::trailer_len(sections)?))
     })?;
 
     let head = crate::vfsi_container::header_for_body(body_len, flags)?;
@@ -8629,15 +8854,24 @@ where
     if offset < head_len + body_len {
         return read_prepared_export_image(offset - head_len, out, byte_source);
     }
-    ROOTFS.with(|state| {
-        let sections = crate::vfsi_container::ContainerSections {
+    with_export_sections(|sections| {
+        crate::vfsi_container::trailer_read(sections, offset - head_len - body_len, out)
+    })
+}
+
+fn with_export_sections<T>(
+    visit: impl FnOnce(&crate::vfsi_container::ContainerSections<'_>) -> T,
+) -> T {
+    IMAGE_EXPORT_CACHE.with(|slot| ROOTFS.with(|state| {
+        let metadata = slot.as_ref().and_then(|plan| plan.portable_metadata.as_deref())
+            .or_else(|| state.image_metadata.as_ref().map(|metadata| metadata.as_slice()));
+        visit(&crate::vfsi_container::ContainerSections {
             lazy_json: b"",
             archive_json: None,
-            metadata_json: state.image_metadata.as_ref().map(|metadata| metadata.as_slice()),
+            metadata_json: metadata,
             kernel_lazy: None,
-        };
-        crate::vfsi_container::trailer_read(&sections, offset - head_len - body_len, out)
-    })
+        })
+    }))
 }
 
 pub fn prepared_export_container_length() -> Result<u64, Errno> {
@@ -8829,7 +9063,7 @@ mod tests {
         fn truncate(&mut self, len: u64) -> Result<(), Errno> {
             self.0
                 .lock()
-                .truncate(usize::try_from(len).map_err(|_| Errno::EIO)?);
+                .resize(usize::try_from(len).map_err(|_| Errno::EIO)?, 0);
             Ok(())
         }
     }
@@ -11526,6 +11760,49 @@ mod tests {
     }
 
     #[test]
+    fn reopened_kifs_seeds_runtime_directory_permissions() {
+        let _guard = TestGuard::acquire();
+        struct RestoreTmpfs(bool);
+        impl Drop for RestoreTmpfs {
+            fn drop(&mut self) { crate::tmpfs::set_enabled(self.0); }
+        }
+
+        let image = image_with_root_entries(&[]);
+        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        mkdir(b"/run", 0o755, 0, 0).unwrap();
+        let directory = b"/run/kifs-runtime-layout";
+        let file = b"/run/kifs-runtime-layout/stale.pid";
+        mkdir(directory, 0o710, 1234, 5678).unwrap();
+        write_file_at(file, 0, b"123", 0o600, true, &mut no_bytes()).unwrap();
+        let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [21; 32];
+        stage_kifs_v3(
+            volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes(),
+        ).unwrap();
+        let checkpoint = volume.0.lock().clone();
+
+        let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
+        for journaled in [false, true] {
+            reset();
+            let volume = SharedJournalStorage(Arc::new(Mutex::new(checkpoint.clone())));
+            if journaled {
+                let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
+                mount_kifs_v3_journaled(
+                    Box::new(volume), Box::new(redo), identity, false,
+                ).unwrap();
+            } else {
+                mount_kifs_v3(Box::new(volume), identity).unwrap();
+            }
+            let stat = crate::tmpfs::lstat(directory).unwrap();
+            assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (1234, 5678, 0o710));
+            assert_eq!(crate::tmpfs::lstat(file).unwrap_err(), Errno::ENOENT);
+            assert_eq!(lstat(file).unwrap().st_size, 3);
+            crate::tmpfs::remove_tree(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn setid_is_demoted_on_deferred_bytes_nothing_can_verify() {
         let _guard = TestGuard::acquire();
         // The rule: "the setuid bit is not honoured on unverified bytes". A
@@ -12318,23 +12595,39 @@ mod tests {
     #[test]
     fn kifs_exec_content_identity_survives_reopen_and_changes_on_rewrite() {
         let _guard = TestGuard::acquire();
-        mount_namespace_test_root(true);
-        let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
-        let first = exec_content_id(handle).unwrap();
-        link(b"/program", b"/alias").unwrap();
-        assert!(release_handle(handle));
+        for journaled in [false, true] {
+            reset();
+            if journaled {
+                let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                let identity = [1; 32];
+                crate::kifs_v3::KifsNamespace::format(
+                    volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS,
+                    identity, kifs_mount::now_timestamp(),
+                ).unwrap();
+                mount_kifs_v3_journaled(Box::new(volume), Box::new(redo), identity, true).unwrap();
+                set_enabled(true);
+            } else {
+                mount_namespace_test_root(true);
+            }
+            let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
+            assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
+            let first = exec_content_id(handle).unwrap();
+            link(b"/program", b"/alias").unwrap();
+            assert!(release_handle(handle));
 
-        let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(exec_content_id(handle), Some(first));
-        assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
-        let rewritten = exec_content_id(handle).unwrap();
-        assert_ne!(rewritten, first);
-        assert!(release_handle(handle));
+            let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
+            assert_eq!(write(handle, 0, b"", no_bytes()), Ok(0));
+            assert_eq!(exec_content_id(handle), Some(first));
+            assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
+            let rewritten = exec_content_id(handle).unwrap();
+            assert_ne!(rewritten, first);
+            assert!(release_handle(handle));
 
-        let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
-        assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
-        assert!(release_handle(truncated));
+            let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
+            assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
+            assert!(release_handle(truncated));
+        }
     }
 
     #[test]
@@ -13126,7 +13419,7 @@ mod tests {
         let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         stage_saved_kifs_v3(target.clone(), true, [8; 32], &mut source).unwrap();
         assert!(target.0.lock().len() < 1024 * 1024);
-        mount_kifs_v3(Box::new(target), [8; 32]).unwrap();
+        assert!(mount_kifs_v3(Box::new(target), [8; 32]).unwrap());
         assert_eq!(lstat(b"/sparse").unwrap().st_ino, sparse_inode);
         bytes.fill(1);
         assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, no_bytes()), Ok(8));
@@ -13613,6 +13906,30 @@ mod tests {
         assert_eq!(discards.get(), 2);
         assert_eq!(statfs(b"/").unwrap().f_bfree, before);
         release_handle(handle);
+    }
+
+    #[test]
+    fn kifs_v3_reads_archive_members_from_the_mounted_descriptor() {
+        let _guard = TestGuard::acquire();
+        build_lazy_tree();
+        set_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [17; 32];
+        stage_kifs_v3(
+            storage.clone(),
+            crate::kifs_v3::DEFAULT_VOLUME_BLOCKS,
+            identity,
+            no_bytes(),
+        ).unwrap();
+        mount_kifs_v3(Box::new(storage), identity).unwrap();
+
+        let (mut source, calls) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        let mut bytes = [0; 32];
+        assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(bytes.len()));
+        assert_eq!(bytes, [b'a'; 32]);
+        assert!(calls.get() > 0);
+        assert!(release_handle(handle));
     }
 
     #[test]

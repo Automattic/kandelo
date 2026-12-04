@@ -3,14 +3,14 @@
 #
 # Calls the existing browser-side builder with MARIADB_TEST_VFS_OUT
 # pointed at a staging path so install_local_binary picks up
-# `mariadb-test.vfs.zst` (matching the manifest's program name).
+# `mariadb-test.kandelo-disk` (matching the manifest's program name).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
 
 mkdir -p "$WORK_DIR"
-STAGE="$WORK_DIR/mariadb-test.vfs.zst"
+STAGE="$WORK_DIR/mariadb-test.kandelo-disk"
 MARIADB_TEST_TSX_TMP="$(mktemp -d /tmp/kandelo-mariadb-test.XXXXXX)"
 trap 'rm -rf -- "$MARIADB_TEST_TSX_TMP"' EXIT
 MARIADB_TEST_VFS_OUT="$STAGE" \

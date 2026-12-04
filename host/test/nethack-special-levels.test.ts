@@ -21,7 +21,7 @@ const lazyAssetPaths = [
 ];
 const [kernelPath, shellImagePath, ...assetPaths] = tryResolveBinaries([
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
   ...lazyAssetPaths,
 ]);
 const available = kernelPath !== null && shellImagePath !== null && assetPaths.every(path => path !== null);

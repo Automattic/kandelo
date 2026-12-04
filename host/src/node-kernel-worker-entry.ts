@@ -1,3 +1,4 @@
+import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
 import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
@@ -27,8 +28,8 @@ import {
   ftruncateSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   opendirSync,
@@ -62,9 +63,9 @@ import type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 import { NodePlatformIO } from "./platform/node";
-import { OverlayStorageFile } from "./vfs/overlay-storage";
+import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
@@ -206,7 +207,6 @@ import { createDestroyProgressReporter } from "./destroy-progress-reporter";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -1326,7 +1326,7 @@ async function handleInit(msg: InitMessage) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, tid, channelOffset) => groupedSession?.threadExit(pid, tid) || handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: handleExit,
     },
   );
@@ -1450,6 +1450,8 @@ async function handleInit(msg: InitMessage) {
         metadata: overlayGenerationMetadata,
         activationCodec: kernelWorker.overlayActivationCodec(),
         sealCodec: kernelWorker.overlaySealCodec(),
+        flushDirectory: process.platform === "linux" || process.platform === "darwin"
+          ? () => backend.flushRootDirectory() : undefined,
         *listSlots() {
           const prefix = `${basename(path)}.`;
           const directory = opendirSync(dirname(path));
@@ -1471,7 +1473,7 @@ async function handleInit(msg: InitMessage) {
           const name = slot === "legacy" ? file === "journal" ? basename(path) : `${basename(path)}.${file}`
             : `${basename(path)}.${slot}.${file}`;
           if (!create && !existsSync(join(dirname(path), name))) return null;
-          return OverlayStorageFile.open(backend, `/${name}`, create, true, storageCloseLedger);
+          return openNodeOverlayStorage(dirname(path), name, create, storageCloseLedger);
         },
         remove: async (slot, file) => {
           try {
@@ -1486,13 +1488,15 @@ async function handleInit(msg: InitMessage) {
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => finishTransport(),
+        msg.kifsUpgradeProfile, () => finishTransport(), msg.journalEnabled,
       );
       if ("volume" in boot) {
         persistentOverlay = boot.volume;
+        persistentOverlayIndex = boot.redo ?? null;
         finishTransport(true);
-        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
           persistentOverlay = volume;
+          persistentOverlayIndex = redo ?? null;
         }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
           message: `KIFS compaction failed: ${error}` }));
       } else {
@@ -4191,47 +4195,62 @@ async function handleExportRootfsImageToFile(
     respondError(msg.requestId, "rootfs export requires an initialized kernel");
     return;
   }
+  const save = () => storageCloseLedger.run(async () => {
+    const directory = msg.portable ? mkdtempSync(join(dirname(msg.path), ".kandelo-export-")) : undefined;
+    const path = directory ? join(directory, "image.vfs") : msg.path;
+    let file: number | undefined;
+    try {
+      const fd = file = openSync(path, "wx+", 0o600);
+      const storage: StagedRootfsImageStorage = {
+        writeAllAt(offset, bytes) {
+          let written = 0;
+          while (written < bytes.byteLength) {
+            const count = writeSync(fd, bytes, written, bytes.byteLength - written, offset + written);
+            if (count <= 0 || count > bytes.byteLength - written) {
+              throw new Error("rootfs export file write made no progress");
+            }
+            written += count;
+          }
+        },
+        readExactAt(offset, bytes) {
+          let read = 0;
+          while (read < bytes.byteLength) {
+            const count = readSync(fd, bytes, read, bytes.byteLength - read, offset + read);
+            if (count <= 0 || count > bytes.byteLength - read) {
+              throw new Error("rootfs export file read made no progress");
+            }
+            read += count;
+          }
+        },
+        setSize: (length) => ftruncateSync(fd, length),
+        flush: () => fsyncSync(fd),
+        getSize: () => fstatSync(fd).size,
+      };
+      const integrity = msg.portable
+        ? await verifyStagedRootfsImageAsync(storage,
+            await rootfsSnapshotGate.runSnapshot(() =>
+              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))))
+        : kernelWorker.writeRootfsImageTo(storage);
+      closeSync(fd);
+      file = undefined;
+      if (directory) linkSync(path, msg.path);
+      return integrity;
+    } catch (error) {
+      if (file !== undefined) {
+        try { closeSync(file); } catch {}
+        try { unlinkSync(path); } catch {}
+      }
+      throw error;
+    } finally {
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
   try {
-    const integrity = await rootfsSnapshotGate.runSnapshot(async () => {
+    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
-      const file = openSync(msg.path, "wx+", 0o600);
-      try {
-        const integrity = kernelWorker.writeRootfsImageTo(
-          {
-            writeAllAt(offset, bytes) {
-              let written = 0;
-              while (written < bytes.byteLength) {
-                const count = writeSync(file, bytes, written, bytes.byteLength - written, offset + written);
-                if (count <= 0 || count > bytes.byteLength - written) {
-                  throw new Error("rootfs export file write made no progress");
-                }
-                written += count;
-              }
-            },
-            readExactAt(offset, bytes) {
-              let read = 0;
-              while (read < bytes.byteLength) {
-                const count = readSync(file, bytes, read, bytes.byteLength - read, offset + read);
-                if (count <= 0 || count > bytes.byteLength - read) {
-                  throw new Error("rootfs export file read made no progress");
-                }
-                read += count;
-              }
-            },
-            setSize: (length) => ftruncateSync(file, length),
-            flush: () => fsyncSync(file),
-            getSize: () => fstatSync(file).size,
-          },
-        );
-        closeSync(file);
-        return integrity;
-      } catch (error) {
-        try { closeSync(file); } catch {}
-        try { unlinkSync(msg.path); } catch {}
-        throw error;
-      }
+      return save();
     });
     respond(msg.requestId, integrity);
   } catch (error) {

@@ -32,7 +32,7 @@ fn bind_with_inspection(
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     plan.verify_source(target.observed_bytes()?)?;
-    bind_verified_image(proc, locks, host, owner_pid, token, image, plan.output_limit(), false, |_, bytes| {
+    bind_verified_image(proc, locks, host, owner_pid, token, image, None, plan.output_limit(), false, |_, _, bytes, _| {
         match inspection {
             Some(inspection) => { plan.verify_cached_output_inspected(bytes, &receipt.encode(), inspection)?; }
             None => { plan.verify_cached_output(bytes, &receipt.encode())?; }
@@ -49,7 +49,6 @@ pub(crate) fn bind_memory_group_image(
     proc: &mut Process, locks: &mut AdvisoryLockManager, host: &mut dyn HostIO,
     owner_pid: u32, token: u32, image_token: u32,
 ) -> Result<(), Errno> {
-    use sha2::{Digest, Sha256};
     if token == image_token { return Err(Errno::EINVAL); }
     let source = proc.prepared_exec_targets.get(token)?;
     let image = proc.prepared_exec_targets.get(image_token)?;
@@ -62,14 +61,13 @@ pub(crate) fn bind_memory_group_image(
         return Err(Errno::EOPNOTSUPP);
     }
     let image_ref = image.ofd_ref;
-    let image_digest: [u8; 32] = Sha256::digest(image.observed_bytes()?).into();
-    bind_verified_image(proc, locks, host, owner_pid, token, image_ref,
-        platform_limits::MAX_REPORTABLE_TRANSFER_BYTES as u64, true, |source, bytes| {
-            let actual_image_digest: [u8; 32] = Sha256::digest(bytes).into();
-            if actual_image_digest != image_digest { return Err(Errno::ETXTBSY); }
+    bind_verified_image(proc, locks, host, owner_pid, token, image_ref, Some(image_token),
+        platform_limits::MAX_REPORTABLE_TRANSFER_BYTES as u64, true, |targets, binding, bytes, reread| {
+            // The ledger still holds the admitted snapshot. When the image
+            // was read again, compare the fresh bytes before publishing.
+            if reread && targets.get(image_token)?.observed_bytes()? != bytes { return Err(Errno::ETXTBSY); }
             let layout = wasm_artifact::grouped_memory::read_layout(bytes).map_err(|_| Errno::ENOEXEC)?;
-            let digest: [u8; 32] = Sha256::digest(source).into();
-            if layout.source_sha256 != digest { return Err(Errno::ENOEXEC); }
+            if !binding.matches_digest(&layout.source_sha256) { return Err(Errno::ENOEXEC); }
             Ok(())
         })
 }
@@ -77,8 +75,9 @@ pub(crate) fn bind_memory_group_image(
 #[allow(clippy::too_many_arguments)]
 fn bind_verified_image(
     proc: &mut Process, locks: &mut AdvisoryLockManager, host: &mut dyn HostIO,
-    owner_pid: u32, token: u32, image: OpenFileDescRef, output_limit: u64, expose_source: bool,
-    verify: impl FnOnce(&[u8], &[u8]) -> Result<(), Errno>,
+    owner_pid: u32, token: u32, image: OpenFileDescRef, image_snapshot: Option<u32>,
+    output_limit: u64, expose_source: bool,
+    verify: impl FnOnce(&PreparedExecLedger, &crate::executable_backing::SourceBinding, &[u8], bool) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
@@ -101,6 +100,7 @@ fn bind_verified_image(
     let binding = crate::executable_backing::SourceBinding::from_observed(
         target.stat(),
         target.observed_bytes()?,
+        current_snapshot_version(target, source_handle),
     )?;
     let binding = if expose_source { binding.with_visible_source() } else { binding };
     let image_ofd = proc.ofd_table.get(image.0).ok_or(Errno::EBADF)?;
@@ -142,7 +142,25 @@ fn bind_verified_image(
         &target.diagnostic_path,
         image_stat.st_size,
     )?;
-    let mut offset = 0;
+    // The kernel already read the whole image into its own target. While
+    // that snapshot's file version is current, copy it instead of reading
+    // the file again through the host.
+    let snapshot = match image_snapshot {
+        Some(image_token) => {
+            let snapshot = proc.prepared_exec_targets.get(image_token)?;
+            current_snapshot_version(snapshot, image_handle)
+                .filter(|_| retained_host_handle(proc, snapshot).ok() == Some(image_handle))
+                .map(|_| snapshot.observed_bytes())
+                .transpose()?
+                .filter(|bytes| bytes.len() == replacement.size())
+        }
+        None => None,
+    };
+    let reread = snapshot.is_none();
+    if let Some(bytes) = snapshot {
+        replacement.observed_bytes.copy_from_slice(bytes);
+    }
+    let mut offset = if reread { 0 } else { replacement.size() };
     while offset < replacement.size() {
         let wanted = (64 * 1024).min(replacement.size() - offset);
         let count = target_pread(
@@ -160,7 +178,7 @@ fn bind_verified_image(
     if !metadata_matches(&image_stat, &target_fstat(host, image_handle)?) {
         return Err(Errno::ETXTBSY);
     }
-    verify(target.observed_bytes()?, &replacement.observed_bytes)?;
+    verify(&proc.prepared_exec_targets, &binding, &replacement.observed_bytes, reread)?;
     replacement
         .observed_ranges
         .try_reserve_exact(1)

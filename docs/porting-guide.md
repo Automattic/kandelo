@@ -1125,7 +1125,7 @@ Once the package is in the canonical shell's contract (its role in
 shell carrying the rootfs base and only your package:
 
 ```bash
-./run.sh partial shell myprog             # local-binaries/partial/shell-partial.vfs.zst
+./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
 ./run.sh browser --partial                # boot it as its own gallery machine
 ```
@@ -1177,7 +1177,7 @@ executable example:
 ```toml
 # images/vfs/products/browser-ruby-todo.toml
 id = "browser-ruby-todo"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 ```
 
 ```toml
@@ -1186,7 +1186,7 @@ name = "ruby-todo-vfs"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
@@ -1235,6 +1235,12 @@ Locally, iterate against a partial image (step 4), then run
 `./run.sh browser` (or `./run.sh local-build`) once to build the package
 through the local SourceOnly graph and its dependent canonical VFS
 products, and verify the result there before opening the PR.
+
+Include reader-facing news for a new port or a meaningful capability change.
+Explain what people can now do inside Kandelo, where the port is available,
+and how to try it; link to usage and validation evidence. Nominate significant
+new workflows for automatic highlighting using the optional fragment front
+matter. See [changelog writing and highlight guidance](changelog.md#write-about-what-people-can-do).
 
 ### 6. Register in `run.sh` (optional)
 

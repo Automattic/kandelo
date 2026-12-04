@@ -2,7 +2,7 @@ import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
-import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
+import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
 import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
@@ -72,7 +72,7 @@ import { persistentImageIdentityWords, snapshotPersistentImageReadBinding, type 
 import { bootOverlayPersistence, bootResizableComputer, liveKifsCompactor, type SavedKifsGeneration, type PersistenceBootReport, RejectedOverlayGenerationError, type OverlayGenerationFiles, type SavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
-  hashStagedRootfsImage, materializeTemporaryImage, writeAndVerifyRootfsImage,
+  hashStagedRootfsImage, materializeTemporaryImage, stageRootfsImage, writeAndVerifyRootfsImage,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
@@ -96,7 +96,7 @@ import { connectorModeSize } from "./dri/kms-registry";
 import { VblankClock } from "./dri/vblank-clock";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { getCanvasWebGl2Context } from "./webgl/canvas-context";
-import { ABSOLUTE_POINTER_EXTENT } from "./input/input-source.js";
+import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
   invokeKernelEntrySerializedHostOperation,
@@ -1792,7 +1792,7 @@ export interface GroupedRootPlatformEffects {
 
 export interface GroupedExecPlatformEffects {
   detachPrevious(previous: PreparedGroupReplica): void;
-  joinPrevious(): Promise<void>;
+  previousWorkersJoined?(): void | Promise<void>;
   retirePreviousReferences(): void | Promise<void>;
   bindReplacement(handle: PreparedGroupReplica, launch: GroupReplicaLaunch, secureExec: boolean): Promise<void>;
   startReplacement(): void;
@@ -1850,6 +1850,8 @@ interface ProcessRegistration {
   };
   memory: WebAssembly.Memory;
   channels: ChannelInfo[];
+  /** Crash diagnostics for the live process, carried across an exec. */
+  lastSyscalls?: string[];
   /** True only while a vfork child borrows its suspended parent's Memory. */
   borrowedAddressSpace: boolean;
   /** The original pthread reservation if fork resumed this image on its TLS. */
@@ -2248,7 +2250,6 @@ interface PendingThreadChannelAttachment {
   readonly source: ProcessMemorySource;
   attachedChannelOffset?: number;
   attachedChannel?: ChannelInfo;
-  groupedReplica?: PreparedGroupReplica;
   bindingOperation?: bigint;
   readonly creatorChannel: ChannelInfo;
   readonly creatorRequest: FrozenChannelRequest | undefined;
@@ -2291,7 +2292,6 @@ interface GroupThreadControlOwner {
 }
 interface GroupThreadRetirement {
   readonly receipt: MemoryGroupTaskReceipt;
-  owner?: GroupThreadControlOwner;
   readonly finished: Promise<number>;
   released: boolean;
 }
@@ -3156,7 +3156,7 @@ export class CentralizedKernelWorker {
 
   #takeRootfsCompactionRequest(entry: KernelWorkerEntryContext): boolean {
     const take = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_take_compaction_request as (() => number) | undefined;
-    return take?.() === 1;
+    return take?.() === 1 && this.#rootfsCompactionHandler !== null;
   }
 
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
@@ -3313,6 +3313,7 @@ export class CentralizedKernelWorker {
    */
   #rootfsImageLength = 0;
   #rootfsFormatVersion: number | undefined;
+  #rootfsChecksum: "crc32c" | undefined;
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
   #positionedRootfs: {
@@ -3320,6 +3321,7 @@ export class CentralizedKernelWorker {
     identity: readonly number[];
     snapshot: "positioned" | "container";
     writebackIntervalMs: number;
+    journal?: { storage: PersistentOverlayStorage; initialize: boolean };
   } | null = null;
   /**
    * A positioned reader over the `/` image, in container coordinates. The
@@ -3428,16 +3430,18 @@ export class CentralizedKernelWorker {
   // authority. Retirement removes that registration before exit publication.
   #committedGroupExecs = new Map<number, GroupedExecPreparationState>();
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
+  #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
   async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number, group: number): Promise<boolean> {
-    const path = sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes));
+    prepareImageTarget: (path: string) => number, group: number): Promise<Uint8Array<ArrayBuffer> | null> {
+    const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
+    const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
     const image = await retryKernelEntryResult(() => prepareImageTarget(path));
-    if (image === -ERRNO.ENOENT) return false;
+    if (image === -ERRNO.ENOENT) return null;
     if (image <= 0) throw new PreparedExecTargetError('Cannot retain SDK program variant', image < 0 ? -image : EIO);
     try {
       // Populate the retained candidate before Rust checks its exact bytes,
       // source digest, ABI, permissions and executable binding.
-      await readPreparedExecTarget(this as PreparedExecKernel, ownerPid, image);
+      const observedImage = await readPreparedExecTarget(this as PreparedExecKernel, ownerPid, image);
       const result = await retryKernelEntryResult(() => {
         let status = -EIO;
         this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
@@ -3452,7 +3456,9 @@ export class CentralizedKernelWorker {
         return status;
       });
       if (result < 0) throw new PreparedExecTargetError('Kernel refused SDK group image binding', -result);
-      return true;
+      // Binding verified this observation against the retained executable
+      // and installed the image as the target's snapshot. Commit revalidates it.
+      return observedImage;
     } finally {
       const cancelled = await retryKernelEntryResult(() => this.execTargetCancel(ownerPid, image));
       if (cancelled < 0) throw new PreparedExecTargetError('Cannot release SDK image target', -cancelled);
@@ -5719,6 +5725,10 @@ export class CentralizedKernelWorker {
     this.#rootfsNosuid = rootNosuid === true;
   }
 
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#kernel.setRootfsExportLazyResolver(resolve);
+  }
+
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
     return this.#rootfsTransportMetadata;
   }
@@ -5726,26 +5736,32 @@ export class CentralizedKernelWorker {
   bootComputerPersistence(
     files: OverlayGenerationFiles, resizable: boolean, requireExisting: boolean | undefined,
     report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
+    journalEnabled = false,
   ) {
     if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount);
+      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount, journalEnabled);
     if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
     return bootOverlayPersistence(this, files, false, requireExisting, report);
   }
 
-  loadConfiguredRootfs(): void {
+  loadConfiguredRootfs(): "crc32c" | undefined {
     let failure: Error | undefined;
     this.#runImmediateKernelEntry("mount selected boot filesystem", entry => {
       failure = this.#maybeLoadKernelRootfs(this.#kernelInstanceForEntry(entry));
     });
     if (failure !== undefined) throw failure;
+    return this.#rootfsChecksum;
   }
 
-  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string): void {
-    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid);
-    this.loadConfiguredRootfs();
+  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string, checksum?: "crc32c",
+    redo?: PersistentOverlayStorage): void {
+    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid,
+      redo === undefined ? undefined : { storage: redo, initialize: false });
+    if (this.loadConfiguredRootfs() !== checksum) {
+      throw new Error("The saved KIFS volume and activation record use different checksum formats");
+    }
     this.#kernel.setPersistentOverlayTargetStorage(null);
-    this.#kernel.setPersistentOverlayCompactionStorage(null);
+    if (redo === undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
     this.#persistentOverlayActiveStorage = null;
     this.#persistentOverlayIndexSlot = null;
   }
@@ -5754,12 +5770,14 @@ export class CentralizedKernelWorker {
     storage: PersistentOverlayStorage,
     identity: string,
     nosuid: boolean,
+    journal?: { storage: PersistentOverlayStorage; initialize: boolean },
   ): void {
     this.#positionedRootfs = {
       storage,
       identity: persistentImageIdentityWords(identity),
       snapshot: "positioned",
       writebackIntervalMs: 2000,
+      journal,
     };
     this.#rootfsNosuid = nosuid;
   }
@@ -5770,6 +5788,10 @@ export class CentralizedKernelWorker {
 
   getRootfsFormatVersion(): number | undefined {
     return this.#rootfsFormatVersion;
+  }
+
+  getRootfsJournalEnabled(): boolean {
+    return this.#positionedRootfs?.journal !== undefined;
   }
 
   startRootfsWriteback(): void {
@@ -6014,9 +6036,28 @@ export class CentralizedKernelWorker {
     }
   }
 
+  initializeSavedKifsJournal(checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage,
+    identity: string): void {
+    const words = persistentImageIdentityWords(identity);
+    const observed = { failure: null as { cause: unknown } | null };
+    let status: number = -ERRNO.EIO;
+    this.#runImmediateKernelEntry("initialize staged KIFS journal", entry => {
+      const initialize = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_initialize_saved_kifs_journal;
+      if (typeof initialize !== "function") throw new Error("kernel lacks saved KIFS journal initialization");
+      status = this.#kernel.withInactiveKifsPair(
+        this.#monitorPersistentOverlayStorage(checkpoint, observed),
+        this.#monitorPersistentOverlayStorage(redo, observed),
+        () => initialize(...words),
+      );
+    });
+    if (observed.failure !== null) throw observed.failure.cause;
+    if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
+  }
+
   createLiveKifsCompactor(
     active: SavedKifsGeneration, files: OverlayGenerationFiles,
-    onGeneration: (volume: PersistentOverlayStorage) => void, onError: (error: unknown) => void,
+    onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
+    onError: (error: unknown) => void,
   ) {
     return liveKifsCompactor(active, files, this, onGeneration, onError);
   }
@@ -6070,6 +6111,86 @@ export class CentralizedKernelWorker {
       if (status !== 0) throw new KernelScratchError("KIFS handoff activation failed", -status);
       this.#positionedRootfs = { ...volume, storage: target, identity: words };
     });
+  }
+
+  /** The generation owner publishes and confirms authority synchronously.
+   * It retains both pairs on an uncertain publication and retires the old
+   * pair only after this call succeeds. */
+  rotateKifsJournal(
+    checkpoint: PersistentOverlayStorage, journal: PersistentOverlayStorage,
+    identity: string, publish: () => true,
+  ): void {
+    const volume = this.#positionedRootfs;
+    if (!volume?.journal) throw new Error("KIFS journal handoff requires a journaled mount");
+    const identityWords = persistentImageIdentityWords(identity);
+    const observed = { failure: null as { cause: unknown } | null };
+    const check = (status: number, operation: string): void => {
+      if (observed.failure !== null) throw observed.failure.cause;
+      if (status !== 0) throw new KernelScratchError(`${operation} (errno ${-status})`, -status);
+    };
+    let publishing = false;
+    let prepared = false;
+    try {
+      let preparation: number = -ENOSYS;
+      this.#runImmediateKernelEntry("prepare KIFS journal handoff", entry => {
+        const exports = this.#kernelInstanceForEntry(entry).exports;
+        const prepareCheckpoint = exports.kernel_rootfs_prepare_kifs_journal_checkpoint;
+        const prepareLog = exports.kernel_rootfs_prepare_kifs_journal_log;
+        const cancel = exports.kernel_rootfs_cancel_kifs_journal_handoff;
+        const activate = exports.kernel_rootfs_activate_kifs_journal_handoff;
+        if (typeof prepareCheckpoint !== "function" || typeof prepareLog !== "function"
+          || typeof cancel !== "function" || typeof activate !== "function") {
+          return;
+        }
+        try {
+          // 2026-11-30: Keep both active handles available for recovery.
+          // The spare slot serves each inert successor file in turn.
+          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(checkpoint, observed));
+          preparation = prepareCheckpoint(...identityWords);
+          prepared = preparation === 0;
+          if (!prepared || observed.failure !== null) return;
+          this.#kernel.setPersistentOverlayTargetStorage(this.#monitorPersistentOverlayStorage(journal, observed));
+          preparation = prepareLog();
+        } finally {
+          this.#kernel.setPersistentOverlayTargetStorage(null);
+        }
+      });
+      check(preparation, "KIFS journal handoff preparation failed");
+      // 2026-11-30: Publication can use the kernel's activation codec in
+      // its own entry. Keep the whole sequence in this synchronous turn.
+      publishing = true;
+      if (publish() !== true) throw new Error("KIFS journal authority was not acknowledged");
+      let activation: number = -ENOSYS;
+      this.#runImmediateKernelEntry("activate KIFS journal handoff", entry => {
+        const activate = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_activate_kifs_journal_handoff;
+        if (typeof activate !== "function") return;
+        this.#kernel.setPersistentOverlayStorage(checkpoint);
+        this.#kernel.setPersistentOverlayCompactionStorage(journal);
+        activation = activate();
+      });
+      check(activation, "KIFS journal activation failed");
+      this.#positionedRootfs = {
+        ...volume, storage: checkpoint, identity: identityWords,
+        journal: { storage: journal, initialize: false },
+      };
+    } catch (error) {
+      if (!publishing && prepared) {
+        try {
+          let status: number = -ENOSYS;
+          this.#runImmediateKernelEntry("cancel KIFS journal handoff", entry => {
+            const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_cancel_kifs_journal_handoff;
+            if (typeof cancel === "function") status = cancel();
+          });
+          if (status !== 0) throw new KernelScratchError("KIFS journal cancellation failed", -status);
+        } catch (cancelError) {
+          const failed = new AggregateError([error, cancelError], "KIFS journal cancellation failed");
+          this.failPersistenceWriter(failed);
+          throw failed;
+        }
+      }
+      if (publishing) this.failPersistenceWriter(new Error("KIFS journal publication is unconfirmed", { cause: error }));
+      throw error;
+    }
   }
 
   prepareRootfsPersistenceCompaction(target: PersistentOverlayStorage): void {
@@ -6230,6 +6351,7 @@ export class CentralizedKernelWorker {
   #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
+    this.#rootfsChecksum = undefined;
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     const provider = this.#rootfsDeferredProvider;
@@ -6311,15 +6433,30 @@ export class CentralizedKernelWorker {
     let loaded: number;
     const binding = this.#rootfsPersistentImageBinding;
     if (volume !== null) {
-      const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
-        ((...identity: number[]) => number) | undefined;
-      if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
       this.#kernel.setPersistentOverlayStorage(volume.storage);
-      loaded = mountVolume(...volume.identity);
+      if (volume.journal !== undefined) {
+        const mountJournal = instance.exports.kernel_rootfs_mount_kifs_v3_journaled;
+        if (typeof mountJournal !== "function") return new Error("kernel lacks KIFS v3 journal support");
+        const initialize = volume.journal.initialize ? 1 : 0;
+        const words = volume.identity;
+        // 2026-11-30: The two handles use existing positioned callbacks so
+        // the kernel owns order, admission, checksums and replay on every host.
+        this.#kernel.setPersistentOverlayCompactionStorage(volume.journal.storage);
+        loaded = mountJournal(initialize, ...words);
+      } else {
+        const mountVolume = instance.exports.kernel_rootfs_mount_kifs_v3 as
+          ((...identity: number[]) => number) | undefined;
+        if (typeof mountVolume !== "function") return new Error("kernel lacks KIFS v3 root support");
+        loaded = mountVolume(...volume.identity);
+      }
       if (loaded < 0) {
         this.#kernel.setPersistentOverlayStorage(null);
+        if (volume.journal !== undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
         return Object.assign(new Error(`kernel refused the KIFS v3 root volume (errno ${-loaded})`), { errno: -loaded });
       }
+      // 2026-12-01: Carry the admitted disk policy from Rust to the owner
+      // so generation publication needs no separate read of the volume.
+      this.#rootfsChecksum = loaded === 1 ? "crc32c" : undefined;
     } else if (binding === null) {
       loaded = loadImage(imageLenLo, imageLenHi);
     } else {
@@ -6624,6 +6761,10 @@ export class CentralizedKernelWorker {
     return this.#rootfsExportContainerVisit(visit, true);
   }
 
+  stageBootableRootfsImage(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
+    return stageRootfsImage(visit => this.#rootfsExportContainerVisit(visit, true, true), storage, onProgress);
+  }
+
   writeRootfsImageTo(storage: StagedRootfsImageStorage, onProgress?: (progress: StagedRootfsImageProgress) => void) {
     if (this.#positionedRootfs?.snapshot !== "positioned") {
       return writeAndVerifyRootfsImage(visit => this.rootfsExportContainerVisitBorrowed(visit), storage, onProgress);
@@ -6659,18 +6800,16 @@ export class CentralizedKernelWorker {
     return hashStagedRootfsImage(storage, length, onProgress);
   }
 
-  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean): number {
+  #rootfsExportContainerVisit(visit: (offset: number, bytes: Uint8Array) => void, borrowed: boolean, portable = false): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     let failErrno = 0;
     let sinkError: unknown;
     let sinkFailed = false;
     let offset = 0;
     this.#runImmediateKernelEntry("kernel rootfs export image", (entry) => {
+      const read = portable ? "kernel_rootfs_export_portable_read" : "kernel_rootfs_export_container_read";
       const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_export_container_cancel as (() => void) | undefined;
-      if (
-        typeof entry.instance.exports.kernel_rootfs_export_container_read
-          !== "function" || typeof cancel !== "function"
-      ) {
+      if (typeof entry.instance.exports[read] !== "function" || typeof cancel !== "function") {
         failErrno = ENOSYS;
         return undefined;
       }
@@ -6700,7 +6839,7 @@ export class CentralizedKernelWorker {
               const result = this.#invokeEntryScratchExport(
                 entry,
                 lease,
-                "kernel_rootfs_export_container_read",
+                read,
                 [
                   offset >>> 0,
                   Math.floor(offset / 0x1_0000_0000),
@@ -6753,6 +6892,9 @@ export class CentralizedKernelWorker {
     });
     if (sinkFailed) throw sinkError;
     if (failErrno !== 0) {
+      if (portable && failErrno === 95) {
+        throw new KernelScratchError("A deferred resource has no portable HTTP or HTTPS address on the source image", failErrno);
+      }
       throw new KernelScratchError(`rootfs export image failed at byte ${offset} (errno ${failErrno})`, failErrno);
     }
     return offset;
@@ -9126,37 +9268,50 @@ export class CentralizedKernelWorker {
     await containment;
   }
 
-  async releaseMemoryGroupWorkerReferences(handle: PreparedGroupReplica): Promise<boolean> {
+  releaseMemoryGroupWorkerReferences(handle: PreparedGroupReplica): Promise<boolean> {
+    return this.#releaseGroupWorkerReferences(handle, false);
+  }
+
+  async #releaseGroupWorkerReferences(handle: PreparedGroupReplica, detachmentIssued: boolean): Promise<boolean> {
     const objects = this.#groupWorkerReferences.get(handle);
     if (!objects) return this.#disposedGroupWorkerReferences.has(handle);
-    if (objects.pending) return objects.pending;
+    while (objects.pending) {
+      const released = await objects.pending;
+      // A rollback refusal before detachment can race an issued retirement
+      // effect. That effect still owns the right to run the disposer.
+      if (released || !detachmentIssued) return released;
+    }
     const protocol = MEMORY_GROUP_PROTOCOL.retirement_control;
-    const pending = (async (): Promise<boolean> => {
-      let reply = await retryKernelEntryResult(() => {
-        let result: GroupOperationEffect | undefined;
-        this.#runImmediateKernelEntry('request kernel-owned reference detachment', entry => {
-          try { result = objects.store.retirementControl(objects.receipt, protocol.commands.beginReferences, entry); }
-          catch (error) { if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== EBUSY) throw error; }
-          return undefined;
+    // Publish the shared operation before any disposer can reenter the host.
+    const pending = Promise.resolve().then(async () => {
+      let effect: number = protocol.detach_platform;
+      if (!detachmentIssued) {
+        let reply = await retryKernelEntryResult(() => {
+          let result: GroupOperationEffect | undefined;
+          this.#runImmediateKernelEntry('request kernel-owned reference detachment', entry => {
+            try { result = objects.store.retirementControl(objects.receipt, protocol.commands.beginReferences, entry); }
+            catch (error) { if (!(error instanceof GroupMemoryStorageRefusal) || error.errno !== EBUSY) throw error; }
+            return undefined;
+          });
+          return result;
         });
-        return result;
-      });
-      if (!reply) return false;
-      while (reply.effect === protocol.contain_worker) {
-        await this.#containRetiringMemoryGroupWorker(handle);
-        reply = await retryKernelEntryResult(() => this.#retirementControlCall(objects.store, objects.receipt, protocol.commands.beginReferences));
+        if (!reply) { objects.pending = undefined; return false; }
+        while (reply.effect === protocol.contain_worker) {
+          await this.#containRetiringMemoryGroupWorker(handle);
+          reply = await retryKernelEntryResult(() => this.#retirementControlCall(objects.store, objects.receipt, protocol.commands.beginReferences));
+        }
+        effect = reply.effect;
       }
-      if (reply.effect === protocol.detach_platform) {
+      if (effect === protocol.detach_platform) {
         objects.dispose();
         await retryKernelEntryResult(() => this.#retirementControlCall(objects.store, objects.receipt, protocol.commands.referencesDetached));
-      } else if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) this.#memoryGroupProtocolError('Unknown reference-detachment effect');
+      } else if (effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) this.#memoryGroupProtocolError('Unknown reference-detachment effect');
       this.#groupWorkerReferences.delete(handle);
       this.#groupWorkerReferenceKeys.delete(`${objects.receipt.group}:${objects.receipt.serial}`);
       this.#disposedGroupWorkerReferences.add(handle);
       return true;
-    })();
+    });
     objects.pending = pending;
-    void pending.then(released => { if (!released) objects.pending = undefined; }, () => {});
     return pending;
   }
 
@@ -9472,9 +9627,19 @@ export class CentralizedKernelWorker {
           case effects.waitWorkers:
             await state.store.waitForImageQuiescence(previous);
             break;
-          case effects.joinPrevious:
-            await platform.joinPrevious();
+          case effects.joinPrevious: {
+            // Resolve the predecessor's Workers at the kernel's post-stop
+            // effect. A pthread already disposed has passed containment.
+            const receipt = state.store.receipt(previous);
+            const joins: Promise<number>[] = [];
+            for (const objects of this.#groupWorkerReferences.values()) {
+              if (objects.store === state.store && objects.receipt.group === receipt.group && objects.receipt.pid === receipt.pid
+                  && objects.receipt.generation === receipt.generation) joins.push(objects.worker.terminate());
+            }
+            await Promise.all(joins);
+            await platform.previousWorkersJoined?.();
             break;
+          }
           case effects.installReplacement: {
             const published = await retryKernelEntryResult(() => this.publishMemoryGroupReplica(state.handle!));
             if (typeof published === 'number') throw Error(`Cannot publish grouped exec replacement: errno ${-published}`);
@@ -10221,6 +10386,7 @@ export class CentralizedKernelWorker {
         }
         const registration: ProcessRegistration = {
           pid, memory, source, channels, execGeneration, borrowedAddressSpace, inheritedThreadSlot,
+          lastSyscalls: existingRegistration?.lastSyscalls,
           ptrWidth, explicitMaxAddr: grouped !== undefined || explicitMaxAddr !== undefined,
           grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
         };
@@ -11685,7 +11851,7 @@ export class CentralizedKernelWorker {
   /** The exact thread may recycle while its peers keep executing. This API
    * owns references and actual old-channel settlement, never just a numeric
    * TID or a completed pthread_join. Whole-image retirement joins this owner. */
-  retireMemoryGroupThread(handle: PreparedGroupReplica, retireHostReferences: () => void = () => {}): Promise<number> {
+  retireMemoryGroupThread(handle: PreparedGroupReplica): Promise<number> {
     const previous = this.#groupThreadRetirements.get(handle);
     if (previous) return previous.finished;
     let record: GroupThreadRetirement | undefined, image: Promise<void> | undefined, refusal = -EBUSY;
@@ -11693,7 +11859,6 @@ export class CentralizedKernelWorker {
       const owner = this.#memoryGroupThreadControls.get(handle);
       if (!owner) { refusal = -EINVAL; return undefined; }
       const launch = this.#groupThreadNativeOperations.get(handle);
-      const launches = launch && !launch.done ? [launch.finished] : [];
       try {
         const initial = owner.store.retirementControl(owner.receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.beginThread, entry);
         if (initial.effect === MEMORY_GROUP_PROTOCOL.retirement_control.join_image_retirement) {
@@ -11703,7 +11868,7 @@ export class CentralizedKernelWorker {
             { group: owner.receipt.group, pid: owner.receipt.pid, tid: owner.receipt.pid, generation: owner.receipt.generation });
           if (selected.serial !== root.receipt.serial) this.#memoryGroupProtocolError('Changed image retirement binding');
           image = root.settled;
-        } else record = this.#beginGroupThreadRetirement(owner, launches, retireHostReferences, initial, entry);
+        } else record = this.#beginGroupThreadRetirement(owner, launch && !launch.done ? launch.finished : undefined, initial, entry);
       }
       catch (error) { if (!(error instanceof GroupMemoryStorageRefusal)) throw error; refusal = -error.errno; }
       return undefined;
@@ -11711,26 +11876,26 @@ export class CentralizedKernelWorker {
     return image ? image.then(() => 0) : record?.finished ?? Promise.resolve(refusal);
   }
 
-  #beginGroupThreadRetirement(owner: GroupThreadControlOwner, launches: readonly Promise<void>[],
-    retireHostReferences: () => void, initial: GroupOperationEffect, entry: KernelWorkerEntryContext): GroupThreadRetirement {
+  #beginGroupThreadRetirement(owner: GroupThreadControlOwner, launch: Promise<void> | undefined,
+    initial: GroupOperationEffect, entry: KernelWorkerEntryContext): GroupThreadRetirement {
     if (this.#groupThreadRetirements.has(owner.handle)) this.#memoryGroupProtocolError('Duplicate exact thread retirement');
     let resolve!: (result: number) => void, reject!: (cause: unknown) => void;
     const finished = new this.#promiseReceiver<number>((yes, no) => { resolve = yes; reject = no; });
-    const record: GroupThreadRetirement = { owner, receipt: owner.receipt, finished, released: false };
+    const record: GroupThreadRetirement = { receipt: owner.receipt, finished, released: false };
     this.#groupThreadRetirements.set(owner.handle, record); this.#pendingGroupThreadRetirements.add(record);
     entry.deferProtocolEffect(() => {
-      void this.#settleGroupThreadRetirement(record, launches, retireHostReferences, initial).then(resolve, reject)
+      void this.#settleGroupThreadRetirement(owner, record, launch, initial).then(resolve, reject)
         .finally(() => { this.#pendingGroupThreadRetirements.delete(record); });
       return undefined;
     });
     return record;
   }
 
-  async #settleGroupThreadRetirement(record: GroupThreadRetirement, launches: readonly Promise<void>[],
-    retireHostReferences: () => void, initial: GroupOperationEffect): Promise<number> {
-    const owner = record.owner!;
+  async #settleGroupThreadRetirement(owner: GroupThreadControlOwner, record: GroupThreadRetirement,
+    launch: Promise<void> | undefined, initial: GroupOperationEffect): Promise<number> {
     await this.#driveRetirementControl(owner.store, owner.receipt, initial, async () => {
-      await Promise.all(launches);
+      // Leave the detached retirement-start effect before re-entering the gate.
+      await launch;
       await retryKernelEntryResult(() => this.#runImmediateKernelEntry('detach retiring pthread transport', entry => {
         const registration = this.processes.get(owner.receipt.pid);
         if (registration?.source === owner.source && registration.channels.some(channel => channel.channelOffset === owner.channelOffset)) {
@@ -11738,14 +11903,13 @@ export class CentralizedKernelWorker {
         }
         return undefined;
       }));
-      retireHostReferences();
       await this.settleRetiredChannelListeners(owner.receipt.pid, owner.memory, owner.channelOffset, owner.source);
     });
     await retryKernelEntryResult(() => this.#runImmediateKernelEntry('drop retired thread platform handles', entry => {
       owner.store.retirementControl(owner.receipt, MEMORY_GROUP_PROTOCOL.retirement_control.commands.ack, entry);
       owner.store.forgetRetiredExecution(owner.handle, false);
       this.#memoryGroupReplicas.delete(owner.handle); this.#memoryGroupThreadControls.delete(owner.handle);
-      record.owner = undefined; record.released = true; return undefined;
+      record.released = true; return undefined;
     }));
     return 0;
   }
@@ -11797,7 +11961,7 @@ export class CentralizedKernelWorker {
         const objects = handle && this.#groupWorkerReferences.get(handle);
         if (!objects || ['group', 'pid', 'tid', 'serial', 'generation'].some(key =>
           selected[key as keyof MemoryGroupTaskReceipt] !== objects.receipt[key as keyof MemoryGroupTaskReceipt])
-            || !await this.releaseMemoryGroupWorkerReferences(handle!)) this.#memoryGroupProtocolError('Kernel-selected reference objects are missing or unretired');
+            || !await this.#releaseGroupWorkerReferences(handle!, true)) this.#memoryGroupProtocolError('Kernel-selected reference objects are missing or unretired');
       } else if (reply.effect === protocol.retirement_control.detach_platform) {
         if (!detach) this.#memoryGroupProtocolError('Missing retirement platform effect');
         await detach(); command = protocol.retirement_control.commands.platformDetached;
@@ -11856,7 +12020,6 @@ export class CentralizedKernelWorker {
         for (const pending of [...this.pendingGroupImageOperations.values(), ...this.retiringGroupMappings]) {
           if (pending.registration.source === owner.source && !pending.done) operations.add(pending.finished);
         }
-        for (const retiring of this.#pendingGroupThreadRetirements) if (retiring.owner?.source === owner.source) operations.add(retiring.finished.then(() => undefined));
         if (registration?.source === owner.source) {
           if (registration.grouped?.handle !== owner.handle) this.#memoryGroupProtocolError('Retiring image platform binding changed');
           if (!this.#deactivateProcessWithinKernelEntry(owner.pid, entry, owner.memory)) this.#memoryGroupProtocolError('Cannot detach retiring image transport');
@@ -14459,7 +14622,7 @@ export class CentralizedKernelWorker {
    * Listen for a syscall on a channel using Atomics.waitAsync.
    * When the process sets status to PENDING, we handle the syscall.
    */
-  private listenOnChannel(channel: ChannelInfo): void {
+  private listenOnChannel(channel: ChannelInfo, inRelistenTask = false): void {
     if (this.#kernelFatalError !== null) return;
     // A waitAsync continuation from the discarded exec image may run after a
     // replacement registration with the same pid has been installed.
@@ -14474,20 +14637,16 @@ export class CentralizedKernelWorker {
     const currentStatus = this.loadChannelStatus(channel);
 
     if (currentStatus === CH_PENDING) {
-      // Handle the syscall. In browser mode (relistenBatchSize=1), defer via
-      // setImmediate so that Atomics.waitAsync microtask resolutions don't
-      // create tight chains that starve the event loop. In Node.js (default
-      // batchSize=64), handle immediately for throughput.
-      if (this.relistenBatchSize <= 1) {
+      // Browser waitAsync reactions can chain with other microtasks. Give
+      // worker messages and timers a turn before dispatch. A scheduled
+      // relisten already took that turn and checked the registration above.
+      if (this.relistenBatchSize <= 1 && !inRelistenTask) {
         this.#scheduleImmediateListenerRoot(
           `scheduled syscall dispatch pid=${channel.pid}`,
           () => {
-          if (
-            this.#kernelFatalError === null
-            && this.isRegisteredChannel(channel)
-          ) {
-            this.handleSyscall(channel);
-          }
+            if (this.isRegisteredChannel(channel)) {
+              this.handleSyscall(channel);
+            }
           },
         );
       } else {
@@ -14610,10 +14769,8 @@ export class CentralizedKernelWorker {
     return this.#kernelPointerWidth === 8 ? BigInt(exact) : exact;
   }
 
-  /** Debug: last N syscalls per pid for crash diagnosis */
-  private syscallRing = new Map<number, string[]>();
   dumpLastSyscalls(pid: number): string {
-    return (this.syscallRing.get(pid) ?? []).join("\n");
+    return this.processes.get(pid)?.lastSyscalls?.join("\n") ?? "";
   }
 
   /** Read a null-terminated C string from process memory */
@@ -15925,19 +16082,18 @@ export class CentralizedKernelWorker {
     }
     const diagnosticArgs = channelDiagnosticArguments(origArgs, adjustedArgs);
 
-    // Track last 30 syscalls per channel for crash diagnostics
-    const ringKey = channel.pid;
-    let ring = this.syscallRing.get(ringKey);
-    if (!ring) { ring = []; this.syscallRing.set(ringKey, ring); }
-    ring.push(
-      `  ${this.formatSyscallEntry(
+    // The platform reports process failures before detaching the registration.
+    const registration = this.processes.get(channel.pid);
+    if (registration) {
+      const history = registration.lastSyscalls ??= [];
+      history.push(`  ${this.formatSyscallEntry(
         channel,
         syscallNr,
         origArgs,
         diagnosticArgs,
-      )}`,
-    );
-    if (ring.length > 30) ring.shift();
+      )}`);
+      if (history.length > 30) history.shift();
+    }
 
     // Opt-in live trace ring. enableSyscallTrace() flips the flag; the
     // host polls via drainSyscallTrace(). Zero cost when off.
@@ -15965,7 +16121,7 @@ export class CentralizedKernelWorker {
     // wasm64 process in a mixed-arch demo needs a focused trace).
     const widthFilter = this.config.syscallLogPtrWidth;
     const matchesWidthFilter = widthFilter !== undefined
-      && this.processes.get(channel.pid)?.ptrWidth === widthFilter;
+      && registration?.ptrWidth === widthFilter;
     const logging = !!this.config.enableSyscallLog || matchesWidthFilter;
     let logEntry = "";
     if (logging) {
@@ -18908,7 +19064,8 @@ export class CentralizedKernelWorker {
     for (const channel of deferred) {
       deferredChannels.delete(channel);
       if (!this.isRegisteredChannel(channel)) continue;
-      channel.handling = false;
+      // The kernel still owns a parked request and will publish its result.
+      if (channel.kernelWaitGeneration !== undefined) continue;
       deferredToRelisten.push(channel);
     }
 
@@ -18997,10 +19154,14 @@ export class CentralizedKernelWorker {
           publication.prepared,
         );
       }
-      // Re-enter through the normal listener so polling mode and the browser's
-      // event-loop yielding policy retain their existing behavior.
+      // A blocked retry already has an immutable request and token. Only
+      // mailboxes whose calls have yet to dispatch need the listener again.
       for (const channel of deferredToRelisten) {
-        this.relistenChannel(channel);
+        if (this.blockingRetrySnapshots.has(channel)) {
+          this.retrySyscall(channel);
+        } else {
+          this.relistenChannel(channel);
+        }
       }
     });
     return true;
@@ -19286,7 +19447,9 @@ export class CentralizedKernelWorker {
   }
 
   #beginProcessTeardown(terminal: boolean): Promise<Set<number>> {
-    if (this.#kernelFatalError !== null) {
+    // 2026-12-02: A boot rejected before Wasm instantiation has no guest
+    // processes to wake. Let the owner close storage and release its lease.
+    if (this.#kernelInstance === null || this.#kernelFatalError !== null) {
       return this.#resolvePromise(new Set<number>());
     }
     return new this.#promiseReceiver<Set<number>>((resolve, reject) => {
@@ -19860,7 +20023,7 @@ export class CentralizedKernelWorker {
       this.relistenCount = 0;
       this.#scheduleImmediateListenerRoot(
         `channel relisten pid=${channel.pid}`,
-        () => this.listenOnChannel(channel),
+        () => this.listenOnChannel(channel, true),
       );
     } else {
       this.#scheduleMicrotaskListenerRoot(
@@ -23766,7 +23929,6 @@ export class CentralizedKernelWorker {
         reply = pending.store.operation(pending.receipt, protocol.commands.threadBound, pending.operation, 0, entry);
         if (!reply || reply.effect !== protocol.effects.threadLaunch || reply.errno !== 0) this.#memoryGroupProtocolError('Kernel did not retain pthread native startup');
         const launch = pending.store.bindPublishedExecution(handle, reply.storage);
-        thread.groupedReplica = handle;
         this.#memoryGroupThreadControls.set(handle, { handle, rootHandle: owner.rootHandle, store: pending.store,
           source: thread.source as GroupProcessAddressSpace, memory: thread.memory, receipt: owner.receipt, channelOffset: allocation.channelOffset });
         preparation.plan = { status: 'ready', handle, launch, allocation,
@@ -23861,7 +24023,7 @@ export class CentralizedKernelWorker {
         if (reply && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.threadRetired) {
           pending.store.forgetCancelledReplica(preparation.handle, entry);
           this.#memoryGroupReplicas.delete(preparation.handle); this.#memoryGroupThreadControls.delete(preparation.handle);
-          if (thread) { thread.groupedReplica = undefined; thread.controlOwner = undefined; }
+          if (thread) thread.controlOwner = undefined;
         }
       }
       preparation.nativeWake?.(); preparation.nativeWake = undefined;
@@ -26601,8 +26763,7 @@ export class CentralizedKernelWorker {
    * Handle SYS_EXIT/SYS_EXIT_GROUP: notify the kernel and clean up.
    *
    * For SYS_EXIT from a non-main channel (thread exit): notify kernel,
-   * remove channel, complete its mailbox, and let the host terminate the
-   * backing Worker when it installed a thread-exit callback.
+   * remove the channel, complete its mailbox and report logical exit.
    * For SYS_EXIT from main channel or SYS_EXIT_GROUP: current behavior.
    */
   private handleExit(
@@ -26617,9 +26778,8 @@ export class CentralizedKernelWorker {
     const isMainChannel = this.isMainProcessChannel(channel);
 
     if (syscallNr === SYS_EXIT && !isMainChannel) {
-      // Thread exit: finalize kernel-side thread state, complete the channel,
-      // then ask the host to tear down the backing Worker (browser + Node both
-      // wire onThreadExit).
+      // Report logical exit after finalizing the thread and completing its
+      // channel. Worker stop is proven separately.
       const tid = this.guestTidForChannel(channel);
       this.#finalizeThreadExitWithinKernelEntry(
         channel.pid,
@@ -31782,6 +31942,12 @@ export class CentralizedKernelWorker {
    * `read()` or `poll()` on the device is woken on the next retry tick.
    */
   injectMouseEvent(dx: number, dy: number, buttons: number): void {
+    this.injectMouseEventBatch([{ dx, dy, buttons }]);
+  }
+
+  /** Append all packets of one relative browser motion before waking readers. */
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
     this.#runOrDeferKernelEntry(
       "mouse input and wake",
       (entry) => {
@@ -31789,7 +31955,7 @@ export class CentralizedKernelWorker {
           | ((dx: number, dy: number, buttons: number) => void)
           | undefined;
         if (!inject) return;
-        inject(dx, dy, buttons);
+        for (const { dx, dy, buttons } of packets) inject(dx, dy, buttons);
         this.scheduleWakeBlockedRetries(entry);
       },
     );
@@ -31800,9 +31966,7 @@ export class CentralizedKernelWorker {
    * process blocked on `sys_read` / `sys_poll` against the device.
    * The per-OFD ring caps at 1024 records; overflow latches `dropped`
    * and the next read returns `SYN_DROPPED` (kernel A4/A5). Wake
-   * routing reuses `scheduleWakeBlockedRetries` so the existing
-   * pending-readers tick services event ofds too — same shape as
-   * `injectMouseEvent` for `/dev/input/mice`.
+   * routing shares the frame path used by browser and Node input sources.
    */
   injectInputEvent(
     device: 0 | 1,
@@ -31810,22 +31974,7 @@ export class CentralizedKernelWorker {
     code: number,
     value: number,
   ): void {
-    this.#runOrDeferKernelEntry(
-      "evdev input and wake",
-      (entry) => {
-        const inject = entry.instance.exports.kernel_input_event as
-          | ((
-              device: number,
-              ev_type: number,
-              code: number,
-              value: number,
-            ) => void)
-          | undefined;
-        if (!inject) return;
-        inject(device, ev_type, code, value);
-        this.scheduleWakeBlockedRetries(entry);
-      },
-    );
+    this.injectInputEventBatch([{ device, ev_type, code, value }]);
   }
 
   /**
@@ -31861,6 +32010,10 @@ export class CentralizedKernelWorker {
         for (const r of records) {
           inject(r.device, r.ev_type, r.code, r.value);
         }
+        // An evdev frame can make a Rust-owned epoll wait ready without a
+        // later guest syscall to drain it. Publish readiness after the
+        // complete frame in this already admitted kernel entry.
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         this.scheduleWakeBlockedRetries(entry);
       },
     );

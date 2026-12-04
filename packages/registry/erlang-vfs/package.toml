@@ -24,4 +24,4 @@ script_path = "packages/registry/erlang-vfs/build-erlang-vfs.sh"
 
 [[outputs]]
 name = "erlang-vfs"
-wasm = "erlang-vfs.vfs.zst"
+wasm = "erlang-vfs.kandelo-disk"

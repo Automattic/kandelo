@@ -189,7 +189,7 @@ describe("browser binary dependencies", () => {
           .filter((line) => /^\s*install_local_binary\s+/.test(line))
           .map((line) => {
             const match = line.match(
-              /^\s*install_local_binary\s+([a-z0-9][a-z0-9+._-]*)\s+"[^"]*\/([^/"']+\.vfs\.zst)"\s*$/,
+              /^\s*install_local_binary\s+([a-z0-9][a-z0-9+._-]*)\s+"[^"]*\/([^/"']+\.kandelo-disk)"\s*$/,
             );
             if (!match) {
               throw new Error(
@@ -225,7 +225,7 @@ describe("browser binary dependencies", () => {
         expect.objectContaining({
           kind: "output",
           sourceArtifact,
-          mirrorPath: `${packageName}.vfs.zst`,
+          mirrorPath: `${packageName}.kandelo-disk`,
           forkInstrumentation: "disabled",
         }),
       ]);
@@ -242,10 +242,10 @@ describe("browser binary dependencies", () => {
 
   it("keeps SourceOnly browser checks graph-scoped while the default checker includes optional gallery paths", () => {
     const optionalGalleryPaths = [
-      "programs/wasm32/erlang-vfs.vfs.zst",
+      "programs/wasm32/erlang-vfs.kandelo-disk",
       "programs/wasm32/fbtest.wasm",
-      "programs/wasm32/mariadb-vfs.vfs.zst",
-      "programs/wasm64/mariadb-vfs.vfs.zst",
+      "programs/wasm32/mariadb-vfs.kandelo-disk",
+      "programs/wasm64/mariadb-vfs.kandelo-disk",
     ];
     const sourceOnlySpecs = browserAssetImportsForPolicy(
       repoRoot,
@@ -349,7 +349,7 @@ describe("browser binary dependencies", () => {
           "const generated = `import ignored from \"@binaries/programs/ignored.wasm?url\";`;",
           "import actual from \"@binaries/programs/actual.wasm?url\";",
           "const dynamic = import(\"@binaries/programs/dynamic.wasm?url\");",
-          "const optional = import.meta.glob(\"../../binaries/programs/optional.vfs.zst\", { query: \"?url\", import: \"default\" });",
+          "const optional = import.meta.glob(\"../../binaries/programs/optional.kandelo-disk\", { query: \"?url\", import: \"default\" });",
           "const unrelated = import.meta.glob(\"./ordinary-module.ts\");",
           "void generated; void actual; void dynamic; void optional; void unrelated;",
         ].join("\n"),
@@ -357,7 +357,7 @@ describe("browser binary dependencies", () => {
       expect(browserBinariesImports(fixtureRoot)).toEqual([
         "programs/wasm32/actual.wasm",
         "programs/wasm32/dynamic.wasm",
-        "programs/wasm32/optional.vfs.zst",
+        "programs/wasm32/optional.kandelo-disk",
       ]);
       expect(browserBinariesImports(fixtureRoot, { includeOptionalGlobs: false }))
         .toEqual([
@@ -410,7 +410,7 @@ describe("browser binary dependencies", () => {
       mkdirSync(browserRoot, { recursive: true });
       writeFileSync(
         join(browserRoot, "imports.ts"),
-        "const local = import.meta.glob([\"../../local-binaries/programs/local.vfs.zst\"], { query: \"?url\", import: \"default\" });\n",
+        "const local = import.meta.glob([\"../../local-binaries/programs/local.kandelo-disk\"], { query: \"?url\", import: \"default\" });\n",
       );
       expect(() => browserBinariesImports(fixtureRoot)).toThrow(
         "array-valued import.meta.glob is not admitted",
@@ -674,7 +674,7 @@ describe("browser binary dependencies", () => {
         join(browserRoot, "entry.ts"),
         [
           'import required from "@binaries/programs/required.wasm?url";',
-          'const optional = import.meta.glob("../../binaries/programs/optional.vfs.zst", { query: "?url", import: "default" });',
+          'const optional = import.meta.glob("../../binaries/programs/optional.kandelo-disk", { query: "?url", import: "default" });',
           "void required; void optional;",
         ].join("\n"),
       );

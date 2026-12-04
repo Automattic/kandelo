@@ -11,7 +11,7 @@ import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binarie
  * than a service.
  *
  * Produces: $MARIADB_TEST_VFS_OUT (default:
- * apps/browser-demos/public/mariadb-test.vfs.zst).
+ * apps/browser-demos/public/mariadb-test.kandelo-disk).
  *
  * Usage:
  *   npx tsx images/vfs/scripts/build-mariadb-test-vfs-image.ts          # curated tests
@@ -370,7 +370,7 @@ async function main(): Promise<void> {
     testSuiteDirectory,
     includeAll: process.argv.includes("--all"),
     outputPath: process.env.MARIADB_TEST_VFS_OUT ??
-      join(REPO_ROOT, "apps/browser-demos/public/mariadb-test.vfs.zst"),
+      join(REPO_ROOT, "apps/browser-demos/public/mariadb-test.kandelo-disk"),
   });
 }
 

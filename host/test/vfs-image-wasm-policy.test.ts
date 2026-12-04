@@ -195,7 +195,7 @@ function imageFs(): KandeloImageFs {
 function outputPath(name: string): string {
   const directory = mkdtempSync(join(tmpdir(), `kandelo-vfs-wasm-${name}-`));
   cleanupDirectories.add(directory);
-  return join(directory, "image.vfs.zst");
+  return join(directory, "image.kandelo-disk");
 }
 
 function wasmImportingKernelFork(

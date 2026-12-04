@@ -70,7 +70,7 @@ async function runBrowser(out: string, run: ProgramRun, browserRuntime: BrowserR
     },
     load(id: string) {
       if (id === "\0@kernel-wasm?url") return 'export default "./kernel.wasm"';
-      if (id === "\0@rootfs-vfs?url") return 'export default "./image-0.vfs"';
+      if (id === "\0@rootfs-vfs?url") return 'export default "./image-0.kandelo-disk"';
     },
   });
   await build({
@@ -81,7 +81,7 @@ async function runBrowser(out: string, run: ProgramRun, browserRuntime: BrowserR
   });
   copyFileSync(kernel, join(site, "kernel.wasm"));
   for (const index of run.variants.keys()) {
-    linkSync(join(out, `image-${index}.vfs`), join(site, `image-${index}.vfs`));
+    linkSync(join(out, `image-${index}.kandelo-disk`), join(site, `image-${index}.kandelo-disk`));
   }
   const server = await preview({
     configFile: false, root, build: { outDir: site }, preview: {
@@ -126,7 +126,7 @@ async function main() {
   // A missing local writer is enough to skip. Avoid resolving package
   // artifacts in that case, which can provision the resolver on a fresh tree.
   const image = request.image
-    ?? (request.packageMode && !missingWriter ? tryResolveBinary("programs/rootfs.vfs.zst") : null);
+    ?? (request.packageMode && !missingWriter ? tryResolveBinary("programs/rootfs.kandelo-disk") : null);
   const kernel = request.kernel
     ?? (image && !missingWriter ? tryResolveBinary("kernel.wasm") : null);
   const missing = missingWriter ? "image writer Wasm" : !image ? "guest fixture image" : !kernel ? "kernel Wasm" : null;
@@ -157,9 +157,9 @@ async function main() {
       continue;
     }
     for (const [index, variant] of variants.entries()) {
-      writeFileSync(join(dir, `image-${index}.vfs`), await stageImage(base, writer, workload, variant));
+      writeFileSync(join(dir, `image-${index}.kandelo-disk`), await stageImage(base, writer, workload, variant));
     }
-    const images = variants.map((_, index) => join(dir, `image-${index}.vfs`));
+    const images = variants.map((_, index) => join(dir, `image-${index}.kandelo-disk`));
     const samplesFile = join(dir, "samples.jsonl");
     let version = process.versions.node;
     if (host === "browser") {

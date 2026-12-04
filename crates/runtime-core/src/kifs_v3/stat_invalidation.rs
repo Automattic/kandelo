@@ -1,4 +1,4 @@
-//! Bounded in-memory generations for authenticated pathname and inode results.
+//! Bounded in-memory generations for verified pathname and inode results.
 use super::{Edit, Key, decode_key, prefix_end};
 use crate::rootfs::StatStamp;
 use wasm_posix_shared::mode::{S_IFMT, S_IFREG};

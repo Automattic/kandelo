@@ -14,7 +14,7 @@ const { unkernelVersion } = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "../../../host/src/linux/distros.json"), "utf8"),
 ) as { unkernelVersion: string };
 const releasePath = "/__kandelo_linux_run/v" + unkernelVersion + "/";
-const partialUrl = encodeURIComponent("/@kandelo-partial/image.vfs.zst");
+const partialUrl = encodeURIComponent("/@kandelo-partial/image.kandelo-disk");
 
 test("the installed linux-run package boots on first use and runs the shell demo @slow", async ({ page }) => {
   test.skip(!production && !manifest?.packages.includes("linux-run"), "requires a partial shell containing linux-run");

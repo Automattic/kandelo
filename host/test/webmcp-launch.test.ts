@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 type Tool = { execute(args: Record<string, unknown>, options: { signal: AbortSignal }): Promise<string> };
 
-const foo: GalleryItem = { id: 'foo', title: 'Foo', summary: 'Foo machine', vfsImageUrl: 'https://kandelo.local/foo.vfs.zst' } as GalleryItem;
+const foo: GalleryItem = { id: 'foo', title: 'Foo', summary: 'Foo machine', vfsImageUrl: 'https://kandelo.local/foo.kandelo-disk' } as GalleryItem;
 const bar: GalleryItem = { id: 'bar', title: 'Bar', summary: 'Bar machine' } as GalleryItem;
 
 function harness(href: string) {

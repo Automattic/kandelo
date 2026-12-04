@@ -8,7 +8,9 @@ import { resolveBinary } from "../../src/binary-resolver";
 import { HostFileSystem } from "../../src/vfs/host-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
-export const capacityProgram = resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-capacity.wasm");
+export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefined
+  ? resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-capacity.wasm")
+  : resolve(process.env.KANDELO_KIFS_BENCH_GUEST);
 export const kifsGuestPath = "/usr/libexec/kandelo/kifs-v3-guest";
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";
@@ -46,7 +48,7 @@ export function buildKifsGuestFixture(directory: string) {
   }
   const path = join(directory, fixtureName);
   const image = readFileSync(path);
-  if (image.subarray(0, 4).toString() !== "KIFS" || image.readUInt32LE(4) !== 3) {
+  if (image.subarray(0, 4).toString() !== "KIFS" || ![3, 4].includes(image.readUInt32LE(4))) {
     throw new Error("The guest fixture builder did not produce KIFS v3");
   }
   return { path, image, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };

@@ -56,7 +56,7 @@ import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
 } from "./networking/browser-cors-proxy";
-import type { InputEvent, InputSource } from "./input/input-source";
+import type { InputEvent, InputSource, MouseInputPacket } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 
 export type { HttpRequest, HttpResponse };
@@ -250,12 +250,13 @@ export interface BrowserKernelBootOptions {
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
   /**
    * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.vfs.zst`
+   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
    * shipped with the worker entry. The worker takes ownership; the main
    * thread no longer has FS access.
    */
@@ -306,6 +307,7 @@ export interface BrowserKernelOwnedImageInitOptions {
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -371,7 +373,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
 }
 
 /**
- * Decode a zstd-compressed VFS image (`rootfs.vfs.zst`, `*.vfs.zst`) into one
+ * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
  * whole ordinary ArrayBuffer view; return any other image unchanged.
  *
  * The kernel's image reader takes decoded bytes — zstd is a host-side
@@ -420,6 +422,7 @@ export class BrowserKernel {
   private initialized = false;
   private linuxService?: Promise<LinuxService>;
   private rootfsFormatVersion: number | undefined;
+  private rootfsJournalEnabled = false;
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
@@ -615,6 +618,7 @@ export class BrowserKernel {
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
     kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -648,6 +652,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -685,6 +690,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
@@ -716,6 +722,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -731,6 +738,7 @@ export class BrowserKernel {
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
     kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
@@ -879,6 +887,7 @@ export class BrowserKernel {
           }
           if (e.data?.type === "ready") {
             this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
+            this.rootfsJournalEnabled = (e.data as ReadyMessage).rootfsJournalEnabled === true;
             settleResolve();
           } else if (e.data?.type === "init_error") {
             if (this.releasePersistentJournalLease !== null) {
@@ -925,6 +934,7 @@ export class BrowserKernel {
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
           kifsUpgradeProfile: opts.kifsUpgradeProfile,
+          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
@@ -1202,6 +1212,10 @@ export class BrowserKernel {
     return this.rootfsFormatVersion;
   }
 
+  getRootfsJournalEnabled(): boolean {
+    return this.rootfsJournalEnabled;
+  }
+
   /**
    * Return the kernel Wasm instance's current size in 64 KiB pages.
    * This is kernel allocator telemetry, not guest process memory. Mirrors
@@ -1219,16 +1233,16 @@ export class BrowserKernel {
     return result;
   }
 
-  /** Read independent admission/backing counters for this machine's opted-in
-   * group. Null means no group has been created; this never reserves memory.
-   * Physical extent is capacity, not resident memory or per-process usage.
-   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
   /** Configured memory of active and starting Linux instances, in bytes. */
   async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
     const service = await this.linuxService;
     return service?.memoryUsage() ?? null;
   }
 
+  /** Read independent admission/backing counters for this machine's opted-in
+   * group. Null means no group has been created; this never reserves memory.
+   * Physical extent is capacity, not resident memory or per-process usage.
+   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
   async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
     const requestId = this.nextRequestId++;
     return validateMemoryGroupUsage(await this.request(requestId, {
@@ -1543,6 +1557,11 @@ export class BrowserKernel {
    */
   injectMouseEvent(dx: number, dy: number, buttons: number): void {
     this.sendToKernel({ type: "mouse_inject", dx, dy, buttons });
+  }
+
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
+    this.sendToKernel({ type: "mouse_inject", packets });
   }
 
   /**
@@ -2068,6 +2087,22 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress);
+  }
+
+  /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
+  async exportBootableImage(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress, true);
+  }
+
+  async #exportRootfsFile(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+    portable?: true,
+  ): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -2079,6 +2114,7 @@ export class BrowserKernel {
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
+        ...(portable ? { portable } : {}),
       });
       if (!isStagedRootfsImageIntegrity(result)) {
         throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -2220,6 +2256,7 @@ export class BrowserKernel {
     this.kmsBitmapWorkers.clear();
     this.initialized = false;
     this.rootfsFormatVersion = undefined;
+    this.rootfsJournalEnabled = false;
     await this.pcmDriver?.close().catch(error => {
       const audioFailure = `PCM output shutdown failed: ${formatHostErrorDiagnostic(error)}`;
       gracefulDetachFailure = gracefulDetachFailure === undefined

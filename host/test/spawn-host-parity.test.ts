@@ -160,6 +160,7 @@ describe("spawn host parity", () => {
       expect(source, `${entry} must pass that same request to the ordinary and grouped launchers`).toMatch(
         /const prepareExecLaunch = async \(request: PreparedExecLaunchRequest\) =>[\s\S]*groupedSession\.exec\(request\) : handleExec\(request\)/,
       );
+      expect(source).toMatch(/onExec: prepareExecLaunch,\s*onGroupedExec: prepareExecLaunch,/);
       expect(source, `${entry} must remove the Task 10 staging gate`).not.toContain(
         "preparedExecTargetReaderPending",
       );

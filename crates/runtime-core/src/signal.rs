@@ -293,6 +293,19 @@ fn apply_default_signal_action_impl(
     }
 }
 
+/// Consume a selected stop signal and apply its default action without host I/O.
+/// The caller selects a pending, unblocked signal for `tid`.
+pub(crate) fn deliver_default_stop(proc: &mut Process, tid: u32, signum: u32) -> bool {
+    if proc.state != ProcessState::Running
+        || proc.signals.get_handler(signum) != SignalHandler::Default
+        || default_action(signum) != DefaultAction::Stop
+    {
+        return false;
+    }
+    dequeue_signal_for(proc, tid, signum);
+    proc.record_stop(signum)
+}
+
 /// Consume one pending instance for `tid`, preferring its directed queue.
 pub fn dequeue_signal_for(proc: &mut Process, tid: u32, signum: u32) -> (u32, u64, i32, i32, i32) {
     // The kernel's separate caught-signal dequeue path also handles defaults.

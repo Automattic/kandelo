@@ -980,3 +980,84 @@ fn memory_group_executable_proc_link_exposes_original_file_bytes_and_identity() 
     sys_exit_with_locks(&mut proc, &mut locks, &mut NoopHost, 0);
     let _ = image_fd;
 }
+
+fn prepare_group_pair(proc: &mut Process, locks: &mut AdvisoryLockManager) -> (u32, u32) {
+    let owner = PreparedExecOwner::Process { pid: 100, caller_tid: 100, generation: 0 };
+    let target = prepare(proc, locks, &mut NoopHost, owner, AT_FDCWD, b"/source", 0).unwrap();
+    let image = prepare(proc, locks, &mut NoopHost, owner, AT_FDCWD, b"/image", 0).unwrap();
+    observe(proc, &mut NoopHost, target);
+    observe(proc, &mut NoopHost, image);
+    (target, image)
+}
+
+#[test]
+fn a_repeated_group_binding_reuses_the_digest_of_an_unchanged_source_version() {
+    let _namespace = NamespaceGuard::enter();
+    let mut proc = Process::new(100);
+    let mut locks = AdvisoryLockManager::new();
+    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    install(&mut proc, b"/source", source);
+    install(&mut proc, b"/image", &group_variant_for(source));
+    let bind = |proc: &mut Process, locks: &mut AdvisoryLockManager| {
+        let (target, image) = prepare_group_pair(proc, locks);
+        let version = proc.prepared_exec_targets.get(target).unwrap().observed_content_id;
+        let result = bind_memory_group_image(proc, locks, &mut NoopHost, 100, target, image);
+        cancel(proc, locks, &mut NoopHost, 100, image).unwrap();
+        cancel(proc, locks, &mut NoopHost, 100, target).unwrap();
+        (version, result)
+    };
+    let (first, result) = bind(&mut proc, &mut locks);
+    result.unwrap();
+    let first = first.unwrap();
+    assert!(crate::executable_backing::has_cached_digest(first));
+    let (second, result) = bind(&mut proc, &mut locks);
+    result.unwrap();
+    assert_eq!(second, Some(first));
+    // Rewriting the file gives it a new version, so the old digest cannot
+    // vouch for it: the variant built from the old bytes is refused.
+    install(&mut proc, b"/source", &append_section(source, b"changed", b"x"));
+    let (third, result) = bind(&mut proc, &mut locks);
+    assert_ne!(third, Some(first));
+    assert_eq!(result, Err(Errno::ENOEXEC));
+    sys_exit_with_locks(&mut proc, &mut locks, &mut NoopHost, 0);
+}
+
+#[test]
+fn a_group_variant_written_after_its_snapshot_is_read_again_and_refused() {
+    let _namespace = NamespaceGuard::enter();
+    let mut proc = Process::new(100);
+    let mut locks = AdvisoryLockManager::new();
+    let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+    let variant = group_variant_for(source);
+    install(&mut proc, b"/source", source);
+    let image_fd = install(&mut proc, b"/image", &variant);
+    let (target, image) = prepare_group_pair(&mut proc, &mut locks);
+    let last = variant.len() - 1;
+    sys_pwrite(&mut proc, &mut NoopHost, image_fd, &[variant[last] ^ 1], last as i64).unwrap();
+    assert_eq!(
+        bind_memory_group_image(&mut proc, &mut locks, &mut NoopHost, 100, target, image),
+        Err(Errno::ETXTBSY),
+    );
+    assert_eq!(observe(&mut proc, &mut NoopHost, target), source);
+    sys_exit_with_locks(&mut proc, &mut locks, &mut NoopHost, 0);
+}
+
+#[test]
+fn a_group_pair_refuses_commit_after_a_source_or_variant_write() {
+    for write_source in [false, true] {
+        let _namespace = NamespaceGuard::enter();
+        let mut proc = Process::new(100);
+        let mut locks = AdvisoryLockManager::new();
+        let source = include_bytes!("../../../../../abi/program-fixtures/v56/echo.wasm");
+        let source_fd = install(&mut proc, b"/source", source);
+        let image_fd = install(&mut proc, b"/image", &group_variant_for(source));
+        let (target, image) = prepare_group_pair(&mut proc, &mut locks);
+        bind_memory_group_image(&mut proc, &mut locks, &mut NoopHost, 100, target, image).unwrap();
+        cancel(&mut proc, &mut locks, &mut NoopHost, 100, image).unwrap();
+        let fd = if write_source { source_fd } else { image_fd };
+        sys_pwrite(&mut proc, &mut NoopHost, fd, b"bad!", 0).unwrap();
+        assert_eq!(commit_process(&mut proc, &mut locks, &mut NoopHost, 100, 100, target), Err(Errno::ETXTBSY));
+        assert!(proc.exe.is_none());
+        sys_exit_with_locks(&mut proc, &mut locks, &mut NoopHost, 0);
+    }
+}

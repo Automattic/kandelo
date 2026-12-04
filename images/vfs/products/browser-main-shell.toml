@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-main-shell"
 architecture = "wasm32"
-output = "shell.vfs.zst"
+output = "shell.kandelo-disk"
 builder = "packages/registry/shell/build-shell.sh"
 
 [[software.package]]

@@ -37,11 +37,11 @@ const MARIADB_MOUNTS = hostMountSpecFromProductMounts(
 );
 
 const MARIADB_TEST_VFS_IMPORTERS = {
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-test.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-test.kandelo-disk", {
     query: "?url",
     import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-test.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-test.kandelo-disk", {
     query: "?url",
     import: "default",
   }),
@@ -52,7 +52,7 @@ async function normalMariadbTestVfsUrl(): Promise<string> {
     return importer();
   }
   throw new Error(
-    "mariadb-test.vfs.zst is not built. Run: bash images/vfs/scripts/build-mariadb-test-vfs-image.sh",
+    "mariadb-test.kandelo-disk is not built. Run: bash images/vfs/scripts/build-mariadb-test-vfs-image.sh",
   );
 }
 

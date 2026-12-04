@@ -1,4 +1,4 @@
-//! Bounded cache of authenticated, immutable index pages. A sorted directory
+//! Bounded cache of verified, immutable index pages. A sorted directory
 //! finds a page without moving its bytes. Clock eviction shares the slots
 //! across positions. Compaction and verification bypass the cache.
 use super::{IoBuffer, PAGE_BYTES, PageRef};
@@ -72,8 +72,8 @@ impl PageCache {
         true
     }
 
-    /// Release an authenticated slot once a rewrite supersedes the page.
-    /// Earlier roots can still read and authenticate that page from storage.
+    /// Release a verified slot once a rewrite supersedes the page.
+    /// Earlier roots can still read and verify that page from storage.
     pub(super) fn discard(&mut self, reference: PageRef) {
         let Ok(index) = self.find(reference.number) else {
             return;

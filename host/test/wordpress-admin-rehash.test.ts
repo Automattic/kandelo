@@ -29,7 +29,7 @@ import {
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const imagePath = join(
   repoRoot,
-  "local-binaries/source-only-v1/programs/wasm32/wordpress.vfs.zst",
+  "local-binaries/source-only-v1/programs/wasm32/wordpress.kandelo-disk",
 );
 const DATABASE = "/var/lib/wordpress/sqlite/wordpress.db";
 // WordPress hashes with PHP's default bcrypt cost: 10 before PHP 8.4, 12
@@ -118,7 +118,7 @@ describe.skipIf(!existsSync(imagePath))("WordPress admin hash re-salting", () =>
   it.each(["wordpress", "lamp"])("%s ships a PHP-FPM-writable uploads directory", (image) => {
     const filesystem = KandeloImageFs.create();
     filesystem.loadImage(new Uint8Array(readFileSync(join(
-      repoRoot, `local-binaries/source-only-v1/programs/wasm32/${image}.vfs.zst`,
+      repoRoot, `local-binaries/source-only-v1/programs/wasm32/${image}.kandelo-disk`,
     ))), {
       maxDecompressedBytes: 1024 * 1024 * 1024,
     });

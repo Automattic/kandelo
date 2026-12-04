@@ -57,6 +57,49 @@ describe("browser channel-listener scheduling", () => {
     )).toBe(CHANNEL_STATUS_COMPLETE);
   });
 
+  it("dispatches a ready channel in the scheduled relisten task", () => {
+    const tasks = controlTaskQueues();
+    const { handleChannel, worker, channel } =
+      createScheduler(CHANNEL_STATUS_PENDING);
+
+    worker.relistenChannel(channel);
+    expect(tasks.setImmediate).toHaveBeenCalledOnce();
+    expect(handleChannel).not.toHaveBeenCalled();
+
+    tasks.runNextImmediate();
+    expect(handleChannel).toHaveBeenCalledOnce();
+    expect(Atomics.load(
+      channel.i32View,
+      CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
+    )).toBe(CHANNEL_STATUS_COMPLETE);
+  });
+
+  it("still schedules a task when a native wait finds a pending channel", async () => {
+    const tasks = controlTaskQueues();
+    const { handleChannel, worker, channel } = createScheduler();
+    let wake!: (value: "ok") => void;
+    const waited = new Promise<"ok">((resolve) => {
+      wake = resolve;
+    });
+    vi.spyOn(Atomics, "waitAsync").mockReturnValueOnce({ async: true, value: waited });
+
+    worker.relistenChannel(channel);
+    tasks.runNextImmediate();
+    expect(tasks.setImmediate).toHaveBeenCalledOnce();
+
+    Atomics.store(
+      channel.i32View,
+      CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
+      CHANNEL_STATUS_PENDING,
+    );
+    wake("ok");
+
+    await vi.waitFor(() => expect(tasks.setImmediate).toHaveBeenCalledTimes(2));
+    expect(handleChannel).not.toHaveBeenCalled();
+    tasks.runNextImmediate();
+    expect(handleChannel).toHaveBeenCalledOnce();
+  });
+
   it("arms Atomics.waitAsync for an idle channel instead of polling", async () => {
     const tasks = controlTaskQueues();
     const { worker, channel } = createScheduler(CHANNEL_STATUS_IDLE);

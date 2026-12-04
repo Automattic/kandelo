@@ -224,6 +224,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_read_proc_maps",
   "kernel_recv",
   "kernel_rootfs_export_container_read",
+  "kernel_rootfs_export_portable_read",
   "kernel_rootfs_mkdir_parents",
   "kernel_rootfs_read_file",
   "kernel_rootfs_rename_file",
@@ -430,6 +431,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_pick_tcp_listener_target":
     case "kernel_process_attach_exe_handle":
     case "kernel_rootfs_export_container_read":
+    case "kernel_rootfs_export_portable_read":
     case "kernel_spawn_exec_target_prepare":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
@@ -566,6 +568,7 @@ function isKernelScratchExportName(
     case "kernel_read_proc_maps":
     case "kernel_recv":
     case "kernel_rootfs_export_container_read":
+    case "kernel_rootfs_export_portable_read":
     case "kernel_rootfs_mkdir_parents":
     case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":

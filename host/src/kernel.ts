@@ -1007,6 +1007,7 @@ export class WasmPosixKernel {
     | undefined = undefined;
   /** Evict only the transport resource rejected by native validation. */
   #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
+  #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
    * and returns the count, `-EAGAIN` while the bytes are being fetched from
@@ -1863,6 +1864,10 @@ export class WasmPosixKernel {
     this.#rootfsDeferredInvalidator = invalidator;
   }
 
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#rootfsExportLazyResolver = resolve;
+  }
+
   setExchangeSourceProvider(
     provider: ((source: bigint, offset: bigint, dest: Uint8Array) => number) | undefined,
   ): void {
@@ -1886,6 +1891,22 @@ export class WasmPosixKernel {
 
   setPersistentOverlayCompactionStorage(storage: PersistentOverlayStorage | null): void {
     this.#persistentOverlayCompactionStorage = storage;
+  }
+
+  withInactiveKifsPair<Result>(
+    checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage, run: () => Result,
+  ): Result {
+    // 2026-12-02: Boot can verify a staged pair in a synchronous entry
+    // while the legacy mount keeps its exact storage slots for retry.
+    const previousCheckpoint = this.#persistentOverlayStorage;
+    const previousRedo = this.#persistentOverlayCompactionStorage;
+    this.#persistentOverlayStorage = checkpoint;
+    this.#persistentOverlayCompactionStorage = redo;
+    try { return run(); }
+    finally {
+      this.#persistentOverlayStorage = previousCheckpoint;
+      this.#persistentOverlayCompactionStorage = previousRedo;
+    }
   }
 
   constructor(
@@ -2804,6 +2825,27 @@ export class WasmPosixKernel {
             );
           } catch {
             return -14; // EFAULT
+          }
+        },
+        host_resolve_export_lazy_url: (
+          uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,
+        ): number => {
+          let resolved: URL | undefined;
+          let destination: RustLentKernelDestination;
+          try {
+            destination = this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination");
+            const uri = this.#readComponentFromMemory(uriPtr, uriLen);
+            try { resolved = this.#rootfsExportLazyResolver?.(uri); }
+            catch { return -95; } // ENOTSUP: the source has no portable address.
+            if (!resolved || !["https:", "http:"].includes(resolved.protocol) || resolved.username || resolved.password) {
+              return -95;
+            }
+            const bytes = new TextEncoder().encode(resolved.href);
+            if (bytes.byteLength > destination.capacity) return NEG_ERRNO_BY_NAME.ENAMETOOLONG;
+            this.#writeKernelBytes(destination, bytes);
+            return bytes.byteLength;
+          } catch {
+            return NEG_ERRNO_BY_NAME.EFAULT;
           }
         },
         host_image_read: (

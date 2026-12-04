@@ -6,7 +6,7 @@ cd "$REPO_ROOT"
 
 source_image="${1:-}"
 if [ -z "$source_image" ] || [ "$#" -ne 1 ]; then
-    echo "usage: $0 <shell.vfs.zst>" >&2
+    echo "usage: $0 <shell.kandelo-disk>" >&2
     exit 2
 fi
 if [ ! -f "$source_image" ] || [ -L "$source_image" ]; then
@@ -14,7 +14,7 @@ if [ ! -f "$source_image" ] || [ -L "$source_image" ]; then
     exit 1
 fi
 
-resolved="$(bash scripts/resolve-binary.sh programs/shell.vfs.zst)" || {
+resolved="$(bash scripts/resolve-binary.sh programs/shell.kandelo-disk)" || {
     echo "activate-local-shell-build-override: installed shell does not resolve" >&2
     exit 1
 }
@@ -34,9 +34,9 @@ exact_override_is_active() {
         [ -d "$shell_dir" ] && [ ! -L "$shell_dir" ] &&
         [ -L "$override_path" ] &&
         [ "$(readlink "$override_path")" = "$override_target" ] &&
-        [ -f "$override_path/shell.vfs.zst" ] &&
-        ! [ -L "$override_path/shell.vfs.zst" ] &&
-        cmp -s "$source_image" "$override_path/shell.vfs.zst" || return 1
+        [ -f "$override_path/shell.kandelo-disk" ] &&
+        ! [ -L "$override_path/shell.kandelo-disk" ] &&
+        cmp -s "$source_image" "$override_path/shell.kandelo-disk" || return 1
     actual_entries="$(find "$local_libs" -mindepth 1 -print | sort)"
     expected_entries="$(printf '%s\n%s\n' "$shell_dir" "$override_path" | sort)"
     [ "$actual_entries" = "$expected_entries" ]

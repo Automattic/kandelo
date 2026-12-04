@@ -1,5 +1,5 @@
 import { connectorModeSize } from "../../../host/src/dri/kms-registry";
-import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
+import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
@@ -9,9 +9,12 @@ import type { ClipboardPasteFailure } from "./clipboard-paste";
 import { ExchangeSession, type ExchangeLike } from "./exchange-session";
 import type { WebPreviewTarget } from "./web-preview-address";
 import { advanceLazyDownloadSummary } from "./lazy-download";
+import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
 import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
+import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
+import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
 // KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
 //
@@ -165,7 +168,7 @@ export interface MachineProgress {
   unit: "processes" | "bytes";
   status: "loading" | "complete" | "error";
   error?: string;
-  operation?: "download" | "mount";
+  operation?: "download" | "import" | "mount";
   decompression?: ImageDecompressionProgress;
 }
 
@@ -255,6 +258,10 @@ export interface KernelOwnedJobScope {
 }
 
 export interface KernelLike {
+  exportBootableImage?(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
   /** Optional copied group counters; reading never creates a group or backing. */
   getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
@@ -314,6 +321,7 @@ export interface KernelLike {
    * bit0=left, bit1=right, bit2=middle.
    */
   injectMouseEvent?(dx: number, dy: number, buttons: number): void;
+  injectMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /**
    * Inject one evdev record into `/dev/input/event{0,1}`. `device` is
    * 0 for the keyboard, 1 for the pointer; the remaining fields mirror
@@ -761,6 +769,8 @@ export interface KmsDisplayHandle {
    *  positive Y up). `buttons` uses PS/2 bits: bit0=left, bit1=right,
    *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
   sendMouseEvent(dx: number, dy: number, buttons: number): void;
+  /** Send every legacy packet of one relative motion in the original order. */
+  sendMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /** Inject an absolute-position pointer update into evdev
    *  `/dev/input/event1`. `x`/`y` are framebuffer pixels (origin
    *  top-left, matching the canvas drawing buffer); `buttons` uses the
@@ -974,7 +984,7 @@ export interface GalleryItem {
   base: string;
   packages: string[];
   bootCommand: string[];
-  /** Direct .vfs or .vfs.zst image URL used for bootable deep links. */
+  /** Direct disk image URL used for bootable deep links. */
   vfsImageUrl?: string;
   /**
    * Resolve an optional local image URL only when the user launches this item.
@@ -996,6 +1006,13 @@ export interface GalleryQuery {
 }
 
 // ── The interface ──────────────────────────────────────────────────────────
+
+export interface BootableImageArtifact {
+  name: string;
+  file: File;
+  sha256: string;
+  release(): Promise<void>;
+}
 
 export interface KernelHost {
   /** Original reference image, independent of the current writable filesystem. */
@@ -1104,6 +1121,7 @@ export interface KernelHost {
   readVfsFile(path: string, maxBytes?: number): Promise<Uint8Array | null>;
   readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null>;
   captureVfsReader(): KernelVfsReader;
+  exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact>;
 
   // owned jobs
   /**
@@ -2710,6 +2728,39 @@ export class LiveKernelHost implements KernelHost {
     return kernel.readFileFromVfs(path);
   }
 
+  async exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact> {
+    const kernel = this.kernel;
+    if (this.getStatus() !== "running" || !kernel?.exportBootableImage) {
+      throw new Error("Bootable image export requires a running VFS computer");
+    }
+    const title = this.getBootDescriptor().title ?? "";
+    const stem = title.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 100);
+    const name = `${stem || "kandelo"}${KANDELO_DISK_EXTENSION}`;
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-image-exports", { create: true });
+    const stagingName = `${crypto.randomUUID()}.vfs`;
+    const release = () => directory.removeEntry(stagingName);
+    const assertCurrent = () => {
+      if (this.kernel !== kernel || this.getStatus() !== "running") {
+        throw new Error("The computer changed during image export");
+      }
+    };
+    try {
+      const handle = await directory.getFileHandle(stagingName, { create: true });
+      assertCurrent();
+      const { length, imageSha256 } = await kernel.exportBootableImage(handle, onProgress);
+      assertCurrent();
+      const file = await handle.getFile();
+      assertCurrent();
+      if (file.size !== length || imageSha256 === undefined) {
+        throw new Error("The staged image does not match the export result");
+      }
+      return { name, file, sha256: imageSha256, release };
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
+    }
+  }
+
   async readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null> {
     if (!this.kernel?.readDirFromVfs) {
       throw new Error("LiveKernelHost.readVfsDir: the attached kernel has no VFS surface.");
@@ -3564,6 +3615,10 @@ export class LiveKernelHost implements KernelHost {
       stats,
       sendMouseEvent: (dx, dy, buttons) => {
         kernel.injectMouseEvent?.(dx, dy, buttons);
+      },
+      sendMouseEventBatch: packets => {
+        if (kernel.injectMouseEventBatch) kernel.injectMouseEventBatch(packets);
+        else for (const { dx, dy, buttons } of packets) kernel.injectMouseEvent?.(dx, dy, buttons);
       },
       sendPointerAbs: (x, y, buttons) => {
         const inject = kernel.injectInputEvent;

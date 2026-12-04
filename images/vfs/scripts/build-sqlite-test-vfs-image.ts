@@ -133,7 +133,7 @@ async function main(): Promise<void> {
     sqliteSourceDirectory: join(sqliteDirectory, "sqlite-full-src"),
     tclLibraryDirectory: tclLibrary,
     outputPath: process.env.SQLITE_TEST_VFS_OUT ??
-      join(repositoryRoot, "apps/browser-demos/public/sqlite-test.vfs.zst"),
+      join(repositoryRoot, "apps/browser-demos/public/sqlite-test.kandelo-disk"),
   });
 }
 

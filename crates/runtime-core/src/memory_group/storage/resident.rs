@@ -72,11 +72,18 @@ impl Storage {
             return Err(Errno::EIO);
         }
         let mut resident_pages = 0u32;
+        // This walk holds no growth lock, so a peer can grow the backing
+        // meanwhile. Frames below a size already read stay in bounds; read
+        // it again only for a frame past it, not once per entry.
+        let mut physical_pages = memory.current_pages()?;
         visit_nonzero(memory, root + layout::ROOT_HEADER_BYTES, extent, |index, entry| {
             let physical = entry >> 16;
+            if physical >= physical_pages {
+                physical_pages = memory.current_pages()?;
+            }
             if entry & 0xfffc != 0
                 || physical == 0
-                || physical >= memory.current_pages()?
+                || physical >= physical_pages
                 || physical >= self.maximum_pages
                 || index >= extent
                 || custody.get(physical as usize).copied() != Some(true)
@@ -150,6 +157,24 @@ mod tests {
         storage.publish_mapping(memory, admission, token).unwrap();
         storage.finish_mapping(memory, admission, token).unwrap();
         storage.resume_image(memory, admission, epoch).unwrap();
+    }
+
+    #[test]
+    fn the_walk_reads_the_backing_size_once_unless_a_frame_passes_it() {
+        let (_groups, mut storage, mut memory, admission) = running();
+        assert_eq!(storage.grow_private(&mut memory, admission, 6), Ok(2));
+        // One query bounds the table walk; the other checks frames. Neither
+        // grows with the number of resident pages.
+        memory.current_pages_calls.set(0);
+        assert_eq!(pages(&storage, &memory, 100, 1).resident_pages, 8);
+        assert_eq!(memory.current_pages_calls.get(), 2);
+        // Report a smaller size first, as if a peer grew during the walk.
+        let root = storage.descriptor(admission).unwrap().root;
+        let first = memory.atomic_load(root + layout::ROOT_HEADER_BYTES).unwrap() >> 16;
+        memory.next_reported_pages.set(Some(first));
+        memory.current_pages_calls.set(0);
+        assert_eq!(pages(&storage, &memory, 100, 1).resident_pages, 8);
+        assert_eq!(memory.current_pages_calls.get(), 3);
     }
 
     #[test]

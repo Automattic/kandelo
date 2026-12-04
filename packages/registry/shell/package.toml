@@ -207,7 +207,7 @@ script_path = "packages/registry/shell/build-shell.sh"
 
 [[outputs]]
 name = "shell"
-wasm = "shell.vfs.zst"
+wasm = "shell.kandelo-disk"
 
 [[host_tools]]
 name = "cargo"

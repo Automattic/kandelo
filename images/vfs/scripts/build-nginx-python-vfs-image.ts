@@ -1,12 +1,12 @@
 import { installImageSessions } from "./image-session-files";
 /**
  * Build a fully-bootable VFS image for the nginx + Python (wsgiref) Notes
- * API demo. The image starts from shell.vfs.zst, then dinit, the first user
+ * API demo. The image starts from shell.kandelo-disk, then dinit, the first user
  * process, brings up the Python WSGI app on 127.0.0.1:8000 and nginx on
  * :8080 (depends-on chain ensures the app is up first). nginx serves the
  * static app root and reverse-proxies /api/ to the Python app.
  *
- * Produces: apps/browser-demos/public/nginx-python-vfs.vfs.zst
+ * Produces: apps/browser-demos/public/nginx-python-vfs.kandelo-disk
  *
  * Usage: npx tsx images/vfs/scripts/build-nginx-python-vfs-image.ts
  */
@@ -48,7 +48,7 @@ const OUT_FILE = join(
   "apps",
   "browser-demos",
   "public",
-  "nginx-python-vfs.vfs.zst",
+  "nginx-python-vfs.kandelo-disk",
 );
 const DEMO_UID = 1000;
 const DEMO_GID = 1000;
@@ -321,7 +321,7 @@ async function main(): Promise<void> {
   const pythonBytes = new Uint8Array(readFileSync(pythonWasm));
   await buildNginxPythonVfsImage({
     shellImage: shellRoot
-      ? new Uint8Array(readFileSync(join(shellRoot, "shell.vfs.zst")))
+      ? new Uint8Array(readFileSync(join(shellRoot, "shell.kandelo-disk")))
       : undefined,
     nginx: new Uint8Array(
       readFileSync(

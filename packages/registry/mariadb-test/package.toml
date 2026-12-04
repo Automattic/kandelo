@@ -34,7 +34,7 @@ depends_on = [
 # apps/browser-demos/pages/mariadb-test/main.ts (Playwright harness).
 #
 # The page imports this via
-# `@binaries/programs/wasm32/mariadb-test.vfs.zst?url`; the @binaries
+# `@binaries/programs/wasm32/mariadb-test.kandelo-disk?url`; the @binaries
 # resolver in vite.config.ts falls back to local-binaries/ when no
 # released archive exists.
 [source]
@@ -51,4 +51,4 @@ script_path = "packages/registry/mariadb-test/build-mariadb-test.sh"
 
 [[outputs]]
 name = "mariadb-test"
-wasm = "mariadb-test.vfs.zst"
+wasm = "mariadb-test.kandelo-disk"

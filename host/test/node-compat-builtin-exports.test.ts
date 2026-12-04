@@ -54,7 +54,7 @@ function stage(): Uint8Array | Promise<Uint8Array> {
 }
 
 describe("node-compat builtin export completeness", () => {
-  const nodeWasm = tryResolveBinary("programs/spidermonkey-node.wasm");
+  const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   it.runIf(nodeWasm != null && existsSync(nodeWasm!))(
     "the 40-export Claude link surface instantiates on spidermonkey-node",
     async () => {

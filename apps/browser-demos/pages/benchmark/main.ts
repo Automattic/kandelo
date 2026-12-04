@@ -329,9 +329,9 @@ async function runErlangRing(): Promise<Record<string, number>> {
   let erlangVfsUrl: string;
   try {
     erlangVfsUrl = await loadOptionalUrlFrom([
-      "../../public/erlang.vfs.zst",
-      "../../../../local-binaries/programs/wasm32/erlang-vfs.vfs.zst",
-      "../../../../binaries/programs/wasm32/erlang-vfs.vfs.zst",
+      "../../public/erlang.kandelo-disk",
+      "../../../../local-binaries/programs/wasm32/erlang-vfs.kandelo-disk",
+      "../../../../binaries/programs/wasm32/erlang-vfs.kandelo-disk",
     ], "Erlang VFS image", "bash images/vfs/scripts/build-erlang-vfs-image.sh");
   } catch (err) {
     log(`  Skipping erlang-ring: ${(err as Error).message}`);
@@ -473,9 +473,9 @@ async function runWordPress(): Promise<Record<string, number>> {
   log("  Fetching WordPress VFS image...");
   const buildHint = "./run.sh build wp-vfs";
   const wpVfsUrl = await loadOptionalUrlFrom([
-    "../../public/wordpress.vfs.zst",
-    "../../../../local-binaries/programs/wasm32/wordpress.vfs.zst",
-    "../../../../binaries/programs/wasm32/wordpress.vfs.zst",
+    "../../public/wordpress.kandelo-disk",
+    "../../../../local-binaries/programs/wasm32/wordpress.kandelo-disk",
+    "../../../../binaries/programs/wasm32/wordpress.kandelo-disk",
   ], "WordPress VFS image", buildHint);
 
   const vfsResp = await fetch(wpVfsUrl);
@@ -633,13 +633,13 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
 
   const mariadbVfsUrl = await loadOptionalUrlFrom(
     arch === "wasm64" ? [
-      "../../public/mariadb-64.vfs.zst",
-      "../../../../local-binaries/programs/wasm64/mariadb-vfs.vfs.zst",
-      "../../../../binaries/programs/wasm64/mariadb-vfs.vfs.zst",
+      "../../public/mariadb-64.kandelo-disk",
+      "../../../../local-binaries/programs/wasm64/mariadb-vfs.kandelo-disk",
+      "../../../../binaries/programs/wasm64/mariadb-vfs.kandelo-disk",
     ] : [
-      "../../public/mariadb.vfs.zst",
-      "../../../../local-binaries/programs/wasm32/mariadb-vfs.vfs.zst",
-      "../../../../binaries/programs/wasm32/mariadb-vfs.vfs.zst",
+      "../../public/mariadb.kandelo-disk",
+      "../../../../local-binaries/programs/wasm32/mariadb-vfs.kandelo-disk",
+      "../../../../binaries/programs/wasm32/mariadb-vfs.kandelo-disk",
     ],
     `MariaDB VFS image (${arch})`,
     buildHint,
