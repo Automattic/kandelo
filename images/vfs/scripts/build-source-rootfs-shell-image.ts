@@ -836,6 +836,16 @@ export function composeSourceRootfsDemoConfig(
     profiles: composedProfiles,
   };
   validateKandeloDemoConfig(composed);
+  // The other direction: a profile that asks for a display machine must be
+  // pinned too, so a later edit that drops its feature is caught (Task 9
+  // review M7). Adding a GL computer means adding it to the list.
+  const pinned = new Set<string>(SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES);
+  for (const id of Object.keys(composed.profiles ?? {})) {
+    if (resolveDemoRuntime(composed, id).features.includes("kgpu-display") && !pinned.has(id)) {
+      throw new Error(`source-rootfs profile ${id} is a kgpu display machine but is not in `
+        + `SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES; pin it there`);
+    }
+  }
   for (const id of SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES) {
     if (composed.profiles?.[id] === undefined) {
       throw new Error(`source-rootfs demo config has no ${id} profile, a kgpu display machine`);
@@ -867,7 +877,8 @@ export function composeSourceRootfsDemoConfig(
  *
  * WHY a list and not the profiles' own `kgpu-display` feature: the pin
  * exists to catch a profile that lost that feature, which a set derived
- * from it would silently drop. Nor can it come from the packages: the
+ * from it would silently drop. Composition also refuses a `kgpu-display`
+ * profile missing from the list, so a new GL computer cannot skip the pin. Nor can it come from the packages: the
  * ffmpeg-fbdev profile requires the ffmpeg package, which links kandelo-gl
  * for ffplay, yet runs ffmpeg on /dev/fb0 as an ordinary machine.
  */

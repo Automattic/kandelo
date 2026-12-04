@@ -51,6 +51,7 @@ import {
   resolveDemoDockActions,
   resolveDemoInit,
   resolveDemoPresentation,
+  resolveDemoRuntime,
   validateKandeloDemoConfig,
 } from "../../web-libs/kandelo-session/src/demo-config";
 import {
@@ -1390,6 +1391,24 @@ describe("canonical source-rootfs shell", () => {
           .toThrow(`source-rootfs profile ${id} must be a kgpu display machine`);
       }
     }
+  });
+
+  it("pins every composed kgpu display machine, and refuses one left off the pin (Task 9 review M7)", () => {
+    const basePath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json");
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    const composed = parseKandeloDemoConfig(text(composeSourceRootfsDemoConfig(basePath, overlayPath)))!;
+    const displayMachines = Object.keys(composed.profiles ?? {})
+      .filter(id => resolveDemoRuntime(composed, id).features.includes("kgpu-display"));
+    expect([...displayMachines].sort()).toEqual([...SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES].sort());
+    // An eleventh GL computer that nobody pinned (a package-owned base
+    // profile, as sdl2 is) is refused at composition.
+    const base = JSON.parse(readFileSync(basePath, "utf8"));
+    base.profiles["new-gl-computer"] = JSON.parse(JSON.stringify(base.profiles.sdl2));
+    const mutated = join(tempRoot(), "base-unpinned.json");
+    writeFileSync(mutated, JSON.stringify(base));
+    expect(() => composeSourceRootfsDemoConfig(mutated, overlayPath))
+      .toThrow("source-rootfs profile new-gl-computer is a kgpu display machine but is not in "
+        + "SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES");
   });
 
   it("refuses a GL computer that keeps kgpu-display but drops the memory group (Task 5 review m5)", () => {
