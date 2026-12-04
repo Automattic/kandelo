@@ -44,7 +44,7 @@ impl Storage {
         }
         super::super::physical::visit_nonzero(memory,
             controls.address() + layout::ROOT_HEADER_BYTES, image.layout.maximum_pages, |at, entry| {
-                if entry & 0xfffc != 0 || stable && at >= extent { return Err(Errno::EIO); }
+                if entry & 0xfff8 != 0 || stable && at >= extent { return Err(Errno::EIO); }
                 mark(entry >> 16)
             })?;
         for (_, replica) in self.replicas.iter() {

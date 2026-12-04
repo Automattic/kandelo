@@ -354,7 +354,7 @@ impl Storage {
                         continue;
                     }
                     let page = entry >> 16;
-                    if entry & 0xfffc != 0
+                    if entry & 0xfff8 != 0
                         || page == 0
                         || page >= self.maximum_pages
                         || page >= physical_pages

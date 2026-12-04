@@ -162,7 +162,7 @@ fn malformed_or_tail_ptes_keep_the_complete_allocation_at_both_root_capacities()
             let invalid = match corruption {
                 0 => memory.current_pages().unwrap() * PAGE | 3,
                 1 => 3,
-                2 => saved | 4,
+                2 => saved | 8,
                 _ => memory
                     .atomic_load(descriptor.root + layout::ROOT_HEADER_BYTES)
                     .unwrap(),
@@ -204,7 +204,7 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
             let invalid = match corruption {
                 0 => memory.current_pages().unwrap() * PAGE | 3,
                 1 => 3,
-                2 => saved | 4,
+                2 => saved | 8,
                 _ => memory.atomic_load(pte).unwrap(),
             };
             let before = storage.snapshot(&mut memory).unwrap()[5];
