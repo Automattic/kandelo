@@ -104,7 +104,9 @@ unmarked until reviewed. Never truncate unique source or failure evidence.
 
 For nontrivial work:
 
-1. Identify the contract touched.
+1. Start from the user's perspective or from the purpose Kandelo serves as
+   a platform. Identify what people are trying to accomplish or what the
+   platform needs to make possible, then identify the contract involved.
 2. Read the local implementation, the focused agent guide, and the relevant
    reference docs.
 3. Trace root causes through the normal platform path.
