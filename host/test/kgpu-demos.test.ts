@@ -63,6 +63,7 @@ beforeAll(async () => {
       ['/usr/bin/modeset', 'programs/modeset/modeset.wasm', 'programs/modeset/modeset-shared.zip'],
       ['/usr/bin/sdl2', 'programs/sdl2-demo/sdl2.wasm', 'programs/sdl2-demo/sdl2-shared.zip'],
       ['/usr/bin/love', 'programs/love/love.wasm', 'programs/love/love-shared.zip'],
+      ['/usr/bin/ffplay', 'programs/ffmpeg/ffplay.wasm', 'programs/ffmpeg/ffplay-shared.zip'],
     ] as const) {
       const { ordinary, grouped } = packageProgram(ordinaryPath, sharedPath);
       fs.writeFile(guest, ordinary, 0o755);
@@ -302,6 +303,33 @@ describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
         { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
       expect(await within(exit, 60_000, 'love exit after Escape'), detail()).toBe(0);
       expect(m.stdout()).toContain('LOVE_KEYGAME_KEY escape');
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+    }
+  }, 300_000);
+});
+
+describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
+  it('ffplay_testsrc_frames_on_kgpu_display', async () => {
+    // ffplay creates its window hidden and without SDL_WINDOW_OPENGL;
+    // SDL_CreateRenderer then recreates it as an OpenGL window, which on
+    // KMSDRM tears down and rebuilds the GBM and EGL surfaces, a path no
+    // slice 6 demo took (Task 0 correction 7). SDL's GLES2 renderer draws
+    // each frame from YUV planes uploaded as luminance textures.
+    const m = await machine(true);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
+        ['ffplay', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10'],
+        { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+      const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
+      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      // -autoexit ends it after the three-second source.
+      expect(await within(exit, 120_000, 'ffplay exit after its source ends'), detail()).toBe(0);
+      expect(m.stderr(), detail()).not.toMatch(/kandelo-gl: |Couldn't load GLES2 function|Failed to create/);
       expect(m.diagnostics).toEqual([]);
     } finally {
       await m.host.destroy();

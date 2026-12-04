@@ -213,8 +213,10 @@
       },
       "runtime": {
         "features": [
-          "kms"
-        ]
+          "kms",
+          "kgpu-display"
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -autoexit -f lavfi 'testsrc=duration=60:size=320x240:rate=10[out0];sine=duration=60[out1]'"
@@ -557,8 +559,10 @@
       },
       "runtime": {
         "features": [
-          "kms"
-        ]
+          "kms",
+          "kgpu-display"
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -loop 0 /usr/share/big-buck-bunny.mp4"

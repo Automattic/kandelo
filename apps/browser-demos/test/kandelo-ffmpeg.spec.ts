@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "../playwright-test";
+import { modeBox } from "./support/kms-geometry";
 import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -71,7 +72,7 @@ function distinctColors(canvas: Locator): Promise<number> {
  * canvas, whose pixels a page cannot read back, so the screenshot is decoded
  * in the page instead.
  */
-async function testsrcBarColours(page: Page, target: Locator): Promise<number> {
+async function testsrcBarColours(page: Page, target: Pick<Locator, "screenshot">): Promise<number> {
   const png = (await target.screenshot()).toString("base64");
   return page.evaluate(async (b64) => {
     const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob();
@@ -108,7 +109,7 @@ async function testsrcBarColours(page: Page, target: Locator): Promise<number> {
  */
 async function testsrcTopRowRedBlue(
   page: Page,
-  target: Locator,
+  target: Pick<Locator, "screenshot">,
 ): Promise<{ red: number; blue: number }> {
   const png = (await target.screenshot()).toString("base64");
   return page.evaluate(async (b64) => {
@@ -212,9 +213,14 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   // SDL's GLES2 renderer draws through WebGL. A failed renderer leaves the
   // pane on its placeholder, and a renderer whose draws WebGL rejects leaves
   // it black; only drawn video shows testsrc's colour bars.
-  await expect.poll(() => testsrcBarColours(page, canvas),
+  // J12: on a kgpu display machine (slice 7 Task 8) the canvas shows the
+  // display-sized frame with ffplay's mode letterboxed in it, so the
+  // checks read the mode's box at the published geometry, where they read
+  // the canvas when it was the mode.
+  const mode = { screenshot: async () => page.screenshot({ clip: await modeBox(page, canvas) }) };
+  await expect.poll(() => testsrcBarColours(page, mode),
     { timeout: 240_000, intervals: [1_000, 2_000, 5_000] }).toBe(6);
-  const kmsOrder = await testsrcTopRowRedBlue(page, canvas);
+  const kmsOrder = await testsrcTopRowRedBlue(page, mode);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeGreaterThanOrEqual(0);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeLessThan(kmsOrder.blue);
   await canvas.screenshot({ path: test.info().outputPath("ffplay.png") });

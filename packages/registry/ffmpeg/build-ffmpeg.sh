@@ -26,7 +26,14 @@ fi
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# kandelo-gl's libEGL.a and libGLESv2.a in place of the old-stack ones
+# (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 7 ruling J6), so
+# sdl2.pc's -lEGL -lGLESv2 reach only the Rust driver. It needs the
+# resolver's kandelo-gl output, so builds go through the resolver.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl ffmpeg
 
 SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
 SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
@@ -82,6 +89,14 @@ for p in ffmpeg ffprobe ffplay; do
     bash "$HERE/audit-configure.sh" link "$OUT_STAGE/$p.wasm"
 done
 ls -l "$OUT_STAGE"
+# ffplay reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import (ruling H1); the check is positive, so a
+# relink to the old stack fails here. ffmpeg and ffprobe link no SDL
+# video and must have no GPU import at all.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_STAGE/ffplay.wasm"
+for p in ffmpeg ffprobe; do
+    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$OUT_STAGE/$p.wasm"
+done
 
 cd "$REPO_ROOT"
 # ffplay is fork-instrumented. Its instrumented set must come from the

@@ -5301,22 +5301,26 @@ package: translations (the interface is English), regular-expression search,
 international domain names, XBEL bookmark import/export, and brotli or zstd
 content decoding. `elinks -version` lists what is compiled in.
 
-### SDL rendering needs GL, which only the browser host provides
+### SDL rendering needs the kgpu GPU, which only a display machine provides
 
 SDL2 on Kandelo presents video through its KMSDRM backend with the OpenGL ES 2
-renderer, which the browser host bridges to WebGL on the `/dev/dri/card0`
-scanout. The Node host has no GLES renderer: `eglInitialize` fails with
-`eglInitialize: no GLES renderer is available on this host`. SDL2's KMSDRM
-backend implements no window framebuffer, so SDL's software renderer cannot
-present there either. A program that creates an SDL renderer therefore shows
-video only in the browser. On Node, `ffplay` also reports
-`Failed to create window: Can't load EGL/GL library on window creation.` and
-exits as upstream does (status 0). LÖVE reports the same SDL window failure
-and exits with status 1 before executing the game's `main.lua`.
+renderer. The SDL2 playground, LÖVE and `ffplay` link `kandelo-gl`, the Rust
+driver (Rust GPU slices 6 and 7), whose GPU serves only memory-group
+programs on a kgpu display machine: the browser computers that run them, or
+a Node host given a WebGL 2 factory (`kgpuWebGL2Factory`). Anywhere else
+`eglInitialize` fails with the driver's one-line diagnostic
+(`kandelo-gl: eglInitialize: the GPU serves only memory-group programs ...
+(EOPNOTSUPP)`). SDL2's KMSDRM backend implements no window framebuffer, so
+SDL's software renderer cannot present there either. A program that creates
+an SDL renderer therefore shows video only on a display machine. Elsewhere
+`ffplay` also reports `Failed to create window: ...` and exits as upstream
+does (status 0). LÖVE reports the SDL window failure and exits with status
+1 before executing the game's `main.lua`.
 `ffplay -nodisp` still plays audio through SDL's OSS backend to `/dev/dsp`,
 and FFmpeg's own `fbdev` and `oss` outputs work on both hosts. The SDL playground
 also exits 1 at window creation before starting its editor. Its native editor
-logic is tested separately; visual and shader behavior require a browser.
+logic is tested separately; visual and shader behavior require a display
+machine.
 
 Why not a Node software path: it would need either a GL implementation on the
 Node host or a KMSDRM window framebuffer in SDL, and SDL's KMSDRM backend has no
