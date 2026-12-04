@@ -75,7 +75,16 @@ fn entry(memory: &impl Memory, root: u32, address: u64, rights: u32) -> Result<u
     let pte =
         memory.load(root + L::ROOT_HEADER_BYTES + (address / u64::from(L::PAGE_BYTES)) as u32 * 4);
     let frame = pte & 0xffff0000;
+    // Bit 2 marks a copy-on-write alias; bits 3-15 are reserved and a set bit
+    // there is page-table corruption.
+    if pte & 0xfff8 != 0 {
+        return Err(METADATA);
+    }
     if pte & rights != rights || frame == 0 {
+        return Err(PROTECTION);
+    }
+    // A store into an aliased frame must first break the alias (not yet wired).
+    if pte & 4 != 0 && rights & 2 != 0 {
         return Err(PROTECTION);
     }
     if u64::from(frame) + u64::from(L::PAGE_BYTES) > memory.bytes() {
@@ -404,6 +413,25 @@ mod tests {
             ),
             PROTECTION
         );
+    }
+
+    #[test]
+    fn copy_on_write_entries_read_but_refuse_stores_and_reserved_bits_fault() {
+        let mut memory = Bytes::new(8);
+        let root = L::PAGE_BYTES;
+        memory.store(root, 1);
+        let slot = root + L::ROOT_HEADER_BYTES;
+        let frame = 6 * L::PAGE_BYTES;
+        memory.store(slot, frame | 4 | 3);
+        assert_eq!(check(&memory, root, 1, 0, 8, 1), 0);
+        assert_eq!(check(&memory, root, 1, 0, 8, 2), PROTECTION);
+        assert_eq!(check(&memory, root, 1, 0, 8, 3), PROTECTION);
+        assert_eq!(
+            span(&memory, root, 1, 0, 8, 1),
+            (8u64 << 32) | u64::from(frame)
+        );
+        memory.store(slot, frame | 8 | 3);
+        assert_eq!(check(&memory, root, 1, 0, 8, 1), METADATA);
     }
 
     #[test]
