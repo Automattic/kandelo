@@ -382,6 +382,7 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::oss::SNDCTL_DSP_GETCAPS, Out, 4),
     pointer!(crate::oss::SNDCTL_DSP_GETTRIGGER, Out, 4),
     pointer!(crate::oss::SNDCTL_DSP_GETODELAY, Out, 4),
+    pointer!(crate::oss::SNDCTL_DSP_GETPLAYVOL, Out, 4),
     pointer!(TIOCGPTN, Out, 4),
     pointer!(crate::dri::DRM_IOCTL_GET_MAGIC, Out, 4),
     pointer!(
@@ -403,6 +404,7 @@ pub const IOCTL_REQUEST_CONTRACTS: &[IoctlRequestContract] = &[
     pointer!(crate::oss::SOUND_PCM_WRITE_FILTER, InOut, 4),
     pointer!(crate::oss::SNDCTL_DSP_SUBDIVIDE, InOut, 4),
     pointer!(crate::oss::SNDCTL_DSP_SETFRAGMENT, InOut, 4),
+    pointer!(crate::oss::SNDCTL_DSP_SETPLAYVOL, InOut, 4),
     pointer!(crate::dri::DRM_IOCTL_MODE_RMFB, In, 4),
     pointer!(crate::dri::DRM_IOCTL_MODE_DESTROY_DUMB, In, 4),
     pointer!(crate::dri::DRM_IOCTL_MODE_DESTROYPROPBLOB, In, 4),
