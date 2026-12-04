@@ -1,6 +1,9 @@
-//! Fork selects/copies private frames in the kernel. Pointers stay virtual;
-//! shared objects retain the same physical pages and their exact ownership.
+//! Fork aliases unobserved private frames copy-on-write and copies observed
+//! ones in the kernel. Pointers stay virtual; shared objects retain the same
+//! physical pages and their exact ownership.
 use super::*;
+use crate::memory_group::wait_queue;
+use wasm_posix_shared::memory_group::ReceiptRecord;
 
 impl Storage {
     /// Translate one aligned word under the exact live image and page rights.
@@ -151,12 +154,42 @@ impl Storage {
         Ok(())
     }
 
+    /// The receipts of every task of this image that is not stopped. Fork
+    /// needs each one's completion channel, which only ProcessTable knows.
+    pub(crate) fn image_member_receipts(
+        &self,
+        admission: GroupAdmission,
+    ) -> Result<IoBuffer<ReceiptRecord>, Errno> {
+        let image = self
+            .images
+            .get(&self.owned(admission)?.image)
+            .ok_or(Errno::ESRCH)?;
+        let mut members = IoBuffer::try_with_capacity(image.replicas.len())?;
+        for serial in image.replicas.keys() {
+            members.push(self.replicas.get(serial).ok_or(Errno::EIO)?.admission.record());
+        }
+        Ok(members)
+    }
+
+    /// Fork the paused parent. Each private frame nobody observes by its
+    /// physical address is aliased copy-on-write: both tables name it with
+    /// `COPY_ON_WRITE` and its original rights, and it moves from the
+    /// parent's `payload` into `cow_shares` custody. Observed frames (every
+    /// parent task's completion channel, which includes the forking task's
+    /// channel that becomes the child's mailbox, native wait pins and guest
+    /// wait-queue targets) are copied as before, and the parent keeps them
+    /// without the bit. Shared-object frames keep one identity and never
+    /// gain the bit.
+    ///
+    /// `channels` names every member of the parent image exactly once, with
+    /// the virtual address of its completion channel.
     pub(crate) fn prepare_private_fork(
         &mut self,
         memory: &mut impl PhysicalMemory,
         parent: GroupAdmission,
         epoch: u32,
         child: GroupAdmission,
+        channels: &[(ReceiptRecord, u32)],
     ) -> Result<u64, Errno> {
         self.check_new(child)?;
         let receipt = child.record();
@@ -178,8 +211,22 @@ impl Storage {
         if image.mapping.is_some() {
             return Err(Errno::EBUSY);
         }
+        // A task missing from this list would have its channel aliased, and a
+        // later break would strand completion delivery on the old frame.
+        if channels.len() != image.replicas.len()
+            || channels.iter().enumerate().any(|(at, (record, _))| {
+                channels[..at].iter().any(|(seen, _)| seen.serial == record.serial)
+                    || image.replicas.get(&record.serial).is_none()
+                    || self.replicas.get(&record.serial).is_none_or(|member| {
+                        member.admission.record() != *record || member.image != parent_key
+                    })
+            })
+        {
+            return Err(Errno::EINVAL);
+        }
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
         let mut copies = IoBuffer::try_filled(self.maximum_pages as usize, u32::MAX)?;
+        let mut frames = IoBuffer::try_filled(self.maximum_pages as usize, 0u8)?;
         let mut shared = PreparedMap::<u64, u8>::new();
         let mut shared_owners = IoBuffer::try_with_capacity(image.objects.len())?;
         if memory.atomic_compare_exchange(root + layout::ROOT_GROW_LOCK, 0, 1)? != 0 {
@@ -197,7 +244,6 @@ impl Storage {
                 return Err(Errno::EIO);
             }
             let mut entries = IoBuffer::try_filled(extent as usize, 0)?;
-            let mut private_count = 0;
             // The parent barrier and root growth lock stabilize this image's
             // entries. Other images may grow the backing, but cannot publish
             // those new frames in this table while it is locked.
@@ -224,18 +270,83 @@ impl Storage {
                     })
                     .copied();
                 if let Some(id) = object {
+                    // A shared-object frame stays visible to every mapper.
+                    if entry & COPY_ON_WRITE != 0 {
+                        return Err(Errno::EIO);
+                    }
+                    frames[physical as usize] |= SHARED;
                     if !shared.contains_key(&id) {
                         let member = PreparedMapSlot::new_in(&IO_MEMORY, 0)?.finish(id, 0)?;
                         let owner = PreparedMapSlot::new_in(&IO_MEMORY, 0)?.finish(child_key, 0)?;
                         shared.publish_io(member);
                         shared_owners.push((id, owner));
                     }
-                } else if copies[physical as usize] == u32::MAX {
-                    copies[physical as usize] = private_count;
-                    private_count += 1;
+                } else {
+                    frames[physical as usize] |= if entry & COPY_ON_WRITE != 0 {
+                        PRIVATE | MARKED
+                    } else {
+                        PRIVATE | UNMARKED
+                    };
                 }
                 Ok(())
             })?;
+            for page in original.payload.iter().copied() {
+                *frames.get_mut(page as usize).ok_or(Errno::EIO)? |= PAYLOAD;
+            }
+            // Every page a channel spans is observed. Holes and pages past
+            // the extent have no frame to alias.
+            for (_, channel) in channels {
+                let end = channel
+                    .checked_add(wasm_posix_shared::channel::MIN_CHANNEL_SIZE as u32 - 1)
+                    .ok_or(Errno::EFAULT)?;
+                for page in channel / PAGE..=end / PAGE {
+                    if let Some(entry) = entries.get(page as usize).filter(|entry| **entry != 0) {
+                        frames[(entry >> 16) as usize] |= OBSERVED;
+                    }
+                }
+            }
+            let mut observe = |address: u32| {
+                if let Some(frame) = frames.get_mut((address / PAGE) as usize) {
+                    *frame |= OBSERVED;
+                }
+            };
+            for pin in self.pins.values() {
+                observe(pin.address);
+            }
+            wait_queue::visit_pins(memory, |_, _, target| observe(target))?;
+            // Classify before allocating. Custody is exclusive: a frame is in
+            // the parent's payload with no marked entry, or it is in
+            // copy-on-write custody and every entry naming it is marked.
+            let mut private_count = 0;
+            let mut first_aliased = 0;
+            for (frame, flags) in frames.iter_mut().enumerate() {
+                if *flags & PRIVATE == 0 {
+                    continue;
+                }
+                let sharers = self.cow_shares[frame];
+                let held = if sharers == 0 {
+                    *flags & (MARKED | PAYLOAD) == PAYLOAD
+                } else {
+                    *flags & (UNMARKED | PAYLOAD) == 0
+                };
+                if !held || sharers == u32::MAX {
+                    return Err(Errno::EIO);
+                }
+                if *flags & OBSERVED != 0 {
+                    copies[frame] = private_count;
+                    private_count += 1;
+                } else {
+                    *flags |= ALIASED;
+                    first_aliased += usize::from(sharers == 0);
+                }
+            }
+            // Ascending, so cancellation can binary-search it.
+            let mut aliased = IoBuffer::try_with_capacity(first_aliased)?;
+            for (frame, flags) in frames.iter().enumerate() {
+                if flags & ALIASED != 0 && self.cow_shares[frame] == 0 {
+                    aliased.push(frame as u32);
+                }
+            }
             let layout = ImageLayout {
                 initial_pages: extent,
                 ..original.layout
@@ -256,6 +367,7 @@ impl Storage {
                 pause: None,
                 mapping: None,
                 objects: shared,
+                fork: Some(ForkOrigin { parent: parent_key, aliased }),
             };
             next.replicas
                 .publish_io(PreparedMapSlot::new_in(&IO_MEMORY, 0)?.finish(receipt.serial, 0)?);
@@ -278,6 +390,8 @@ impl Storage {
                     pending_completions: 0,
                 },
             )?;
+            // The last fallible allocation. Busy and exhausted outcomes leave
+            // the parent's table, payload and custody counts untouched.
             let allocation = self.pool.as_mut().ok_or(Errno::EAGAIN)?.allocate_image(
                 memory,
                 controls,
@@ -307,29 +421,244 @@ impl Storage {
                     }
                     let physical = entry >> 16;
                     let index = copies[physical as usize];
-                    let page = if index == u32::MAX {
-                        physical
+                    if index != u32::MAX {
+                        image.payload[index as usize] * PAGE | (entry & 3)
+                    } else if frames[physical as usize] & ALIASED != 0 {
+                        physical * PAGE | (entry & 3) | COPY_ON_WRITE
                     } else {
-                        image.payload[index as usize]
-                    };
-                    page * PAGE | (entry & 3)
+                        physical * PAGE | (entry & 3)
+                    }
                 });
                 initialize_unpublished_root(memory, child_root, image.layout, ptes)?;
                 initialize_replica(
                     memory,
                     self.replicas.get(&receipt.serial).unwrap(),
                     child_root,
-                )
+                )?;
+                // Mark the parent last. Entries of a frame already in custody
+                // carry the bit, so only first aliases are stored. A failed
+                // store puts back the entries already marked.
+                for (at, entry) in entries.iter().copied().enumerate() {
+                    if entry == 0
+                        || entry & COPY_ON_WRITE != 0
+                        || frames[(entry >> 16) as usize] & ALIASED == 0
+                    {
+                        continue;
+                    }
+                    let slot = root + layout::ROOT_HEADER_BYTES + at as u32 * 4;
+                    if let Err(error) = memory.atomic_store(slot, entry | COPY_ON_WRITE) {
+                        for (undo, entry) in entries[..at].iter().copied().enumerate() {
+                            if entry != 0
+                                && entry & COPY_ON_WRITE == 0
+                                && frames[(entry >> 16) as usize] & ALIASED != 0
+                            {
+                                let slot = root + layout::ROOT_HEADER_BYTES + undo as u32 * 4;
+                                memory.atomic_store(slot, entry)?;
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+                Ok(())
             })();
             if let Err(error) = initialized {
+                // The child's table can name parent frames it holds no share
+                // in. Containment keeps it charged, and the poisoned owner
+                // refuses every later path that would trust that table.
+                self.poisoned = true;
                 self.contain_image(memory, child_key);
                 return Err(error);
+            }
+            // Infallible from here. Move first aliases into custody and add
+            // the child to frames already shared.
+            self.images
+                .get_mut(&parent_key)
+                .unwrap()
+                .payload
+                .retain(|page| frames[*page as usize] & ALIASED == 0);
+            for (frame, flags) in frames.iter().enumerate() {
+                if flags & ALIASED != 0 {
+                    let sharers = &mut self.cow_shares[frame];
+                    *sharers = if *sharers == 0 { 2 } else { *sharers + 1 };
+                }
             }
             Ok(receipt.serial)
         })();
         memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
         memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1)?;
         prepared
+    }
+
+    /// Plan how an unpublished fork child leaves copy-on-write custody, from
+    /// its own table and before any of its pages is returned.
+    pub(super) fn plan_share_release(
+        &self,
+        memory: &impl PhysicalMemory,
+        child: ImageKey,
+    ) -> Result<ShareRelease, Errno> {
+        let image = self.images.get(&child).ok_or(Errno::ESRCH)?;
+        let Some(origin) = image.fork.as_ref() else {
+            return Ok(ShareRelease { shares: IoBuffer::new(), parent: None });
+        };
+        let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        let mut named = IoBuffer::try_filled(self.maximum_pages as usize, false)?;
+        let mut count = 0;
+        super::super::physical::visit_nonzero(memory, root + layout::ROOT_HEADER_BYTES,
+            image.layout.maximum_pages, |_, entry| {
+            if entry & COPY_ON_WRITE != 0 {
+                let seen = named.get_mut((entry >> 16) as usize).ok_or(Errno::EIO)?;
+                count += usize::from(!*seen);
+                *seen = true;
+            }
+            Ok(())
+        })?;
+        // The parent cannot run or remap while paused, so a count of two is
+        // the parent and this child. Only then is the parent restored.
+        let restorable = self
+            .images
+            .get(&origin.parent)
+            .is_some_and(|parent| parent.pause.is_some() && parent.mapping.is_none());
+        let mut shares = IoBuffer::try_with_capacity(count)?;
+        for (frame, _) in named.iter().enumerate().filter(|(_, named)| **named) {
+            let share = match self.cow_shares[frame] {
+                0 => return Err(Errno::EIO),
+                1 => Share::Free,
+                2 if restorable && origin.aliased.binary_search(&(frame as u32)).is_ok() => {
+                    Share::Restore
+                }
+                sharers => Share::Keep(sharers - 1),
+            };
+            shares.push((frame as u32, share));
+        }
+        Ok(ShareRelease { shares, parent: restorable.then_some(origin.parent) })
+    }
+
+    /// Return `pages` to the pool and apply a planned share release. The
+    /// pool transaction is the only busy outcome, and it precedes every
+    /// change to the parent's table, payload and the custody counts.
+    pub(super) fn release_with_shares(
+        &mut self,
+        memory: &mut impl PhysicalMemory,
+        mut release: ShareRelease,
+        pages: &[u32],
+    ) -> Result<(), Errno> {
+        let parent = release
+            .parent
+            .filter(|_| release.shares.iter().any(|(_, share)| matches!(share, Share::Restore)));
+        let Some(parent) = parent else {
+            self.pool()?.release_checked(memory, pages, |_| Ok(true))?;
+            release.commit(&mut self.cow_shares);
+            return Ok(());
+        };
+        let image = self.images.get(&parent).ok_or(Errno::EIO)?;
+        let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        let maximum = image.layout.maximum_pages;
+        if memory.atomic_compare_exchange(root + layout::ROOT_GROW_LOCK, 0, 1)? != 0 {
+            return Err(Errno::EAGAIN);
+        }
+        let result = (|| {
+            let mut found = IoBuffer::try_filled(release.shares.len(), false)?;
+            let mut slots = IoBuffer::new();
+            super::super::physical::visit_nonzero(memory, root + layout::ROOT_HEADER_BYTES,
+                maximum, |at, entry| {
+                let frame = entry >> 16;
+                if let Ok(index) = release.shares.binary_search_by_key(&frame, |(frame, _)| *frame) {
+                    if matches!(release.shares[index].1, Share::Restore) {
+                        if entry & COPY_ON_WRITE == 0 {
+                            return Err(Errno::EIO);
+                        }
+                        found[index] = true;
+                        slots.try_push((at, entry & !COPY_ON_WRITE))?;
+                    }
+                }
+                Ok(())
+            })?;
+            // Another image is the remaining sharer. It keeps the bit.
+            for (index, (_, share)) in release.shares.iter_mut().enumerate() {
+                if matches!(share, Share::Restore) && !found[index] {
+                    *share = Share::Keep(1);
+                }
+            }
+            let restored = release
+                .shares
+                .iter()
+                .filter(|(_, share)| matches!(share, Share::Restore))
+                .count();
+            self.images
+                .get_mut(&parent)
+                .unwrap()
+                .payload
+                .try_reserve_exact(restored)?;
+            self.pool()?.release_checked(memory, pages, |_| Ok(true))?;
+            for (at, entry) in slots.iter().copied() {
+                if let Err(error) =
+                    memory.atomic_store(root + layout::ROOT_HEADER_BYTES + at * 4, entry)
+                {
+                    // The child's frames are already returned. Nothing can
+                    // re-establish the parent's previous table.
+                    self.poisoned = true;
+                    return Err(error);
+                }
+            }
+            let payload = &mut self.images.get_mut(&parent).unwrap().payload;
+            for (frame, share) in release.shares.iter() {
+                if matches!(share, Share::Restore) {
+                    payload.push(*frame);
+                }
+            }
+            release.commit(&mut self.cow_shares);
+            Ok(())
+        })();
+        memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
+        memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1)?;
+        result
+    }
+}
+
+/// Per-frame classification while preparing a fork.
+const PRIVATE: u8 = 1;
+const SHARED: u8 = 2;
+/// Some parent entry names the frame with `COPY_ON_WRITE`.
+const MARKED: u8 = 4;
+/// Some parent entry names the frame without `COPY_ON_WRITE`.
+const UNMARKED: u8 = 8;
+const PAYLOAD: u8 = 16;
+const OBSERVED: u8 = 32;
+const ALIASED: u8 = 64;
+
+/// What one copy-on-write frame becomes when a fork child is cancelled.
+#[derive(Clone, Copy)]
+pub(super) enum Share {
+    /// Other images still share it; this is the remaining count.
+    Keep(u32),
+    /// The child was the last sharer; the frame returns to the pool.
+    Free,
+    /// This fork first aliased it and only the paused parent remains: clear
+    /// the parent's bit and return the frame to the parent's payload.
+    Restore,
+}
+
+pub(super) struct ShareRelease {
+    /// Ascending by frame.
+    shares: IoBuffer<(u32, Share)>,
+    parent: Option<ImageKey>,
+}
+
+impl ShareRelease {
+    pub(super) fn freed(&self) -> impl Iterator<Item = u32> + '_ {
+        self.shares
+            .iter()
+            .filter(|(_, share)| matches!(share, Share::Free))
+            .map(|(frame, _)| *frame)
+    }
+
+    fn commit(&self, cow_shares: &mut [u32]) {
+        for (frame, share) in self.shares.iter().copied() {
+            cow_shares[frame as usize] = match share {
+                Share::Keep(sharers) => sharers,
+                Share::Free | Share::Restore => 0,
+            };
+        }
     }
 }
 
@@ -362,9 +691,10 @@ fn copy_private_runs(
 
 #[cfg(test)]
 mod tests {
-    use super::super::lifecycle_tests::running;
+    use super::super::lifecycle_tests::{custody, running};
     use super::*;
     use crate::group_memory_change::{Description, Effect};
+    use crate::memory_group::physical::tests::Memory;
     fn pte(memory: &impl PhysicalMemory, root: u32, page: u32) -> u32 {
         memory
             .atomic_load(root + layout::ROOT_HEADER_BYTES + page * 4)
@@ -449,7 +779,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
             .unwrap();
         let copied = storage.descriptor(child).unwrap();
         let channel = 16;
@@ -578,7 +908,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
             .unwrap();
         let copied = storage.descriptor(child).unwrap();
         let first = pte(&memory, copied.root, 0) & 0xffff0000;
@@ -612,84 +942,209 @@ mod tests {
         memory.atomic_store(root.replica + layout::REPLICA_ACK, epoch).unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
-        assert_eq!(storage.prepare_private_fork(&mut memory, parent, epoch, child), Err(Errno::EIO));
+        assert_eq!(storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]), Err(Errno::EIO));
         assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before);
         assert_eq!(storage.descriptor(child), Err(Errno::ESRCH));
         assert_eq!(memory.atomic_load(root.root + layout::ROOT_GROW_LOCK).unwrap(), 0);
     }
 
+    fn allocated(storage: &mut Storage, memory: &mut Memory) -> u32 {
+        storage.pool().unwrap().snapshot(memory).unwrap().allocated_pages
+    }
+
+    fn payload(storage: &Storage, admission: GroupAdmission) -> &[u32] {
+        storage.images.get(&storage.owned(admission).unwrap().image).unwrap().payload.as_slice()
+    }
+
+    fn acknowledged_pause(storage: &mut Storage, memory: &mut Memory, admission: GroupAdmission) -> u32 {
+        let epoch = storage.begin_image_pause(memory, admission).unwrap();
+        let replica = storage.descriptor(admission).unwrap().replica;
+        memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+        epoch
+    }
+
     #[test]
-    fn fork_copies_private_aliases_once_and_preserves_holes_and_prot_none() {
+    fn fork_aliases_private_frames_and_preserves_holes_and_prot_none() {
         let (mut groups, mut storage, mut memory, parent) = running();
         let root = storage.descriptor(parent).unwrap();
         let original = pte(&memory, root.root, 0) & 0xffff0000;
+        let channel = pte(&memory, root.root, 1) & 0xffff0000;
         memory.write(original, b"parent").unwrap();
-        memory
-            .atomic_store(root.root + layout::ROOT_HEADER_BYTES, original)
-            .unwrap();
-        memory
-            .atomic_store(root.root + layout::ROOT_HEADER_BYTES + 4, original | 1)
-            .unwrap();
-        memory.atomic_store(root.root, 3).unwrap();
+        let slot = |page: u32| root.root + layout::ROOT_HEADER_BYTES + page * 4;
+        memory.atomic_store(slot(0), original).unwrap();
+        memory.atomic_store(slot(1), original | 1).unwrap();
+        memory.atomic_store(slot(3), channel | 3).unwrap();
+        memory.atomic_store(root.root, 4).unwrap();
+        // The only task's channel spans page 3 and the absent page 4.
+        let channels = [(parent.record(), 3 * PAGE)];
         let epoch = storage.begin_image_pause(&mut memory, parent).unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
-        let before = storage
-            .pool()
-            .unwrap()
-            .snapshot(&mut memory)
-            .unwrap()
-            .allocated_pages;
+        let unforked = custody(&storage, &memory, parent);
+        let before = allocated(&mut storage, &mut memory);
         assert_eq!(
-            storage.prepare_private_fork(&mut memory, parent, epoch, child),
+            storage.prepare_private_fork(&mut memory, parent, epoch, child, &channels),
             Err(Errno::EAGAIN)
         );
-        assert_eq!(
-            storage
-                .pool()
-                .unwrap()
-                .snapshot(&mut memory)
-                .unwrap()
-                .allocated_pages,
-            before
-        );
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        assert_eq!(custody(&storage, &memory, parent), unforked);
         memory
             .atomic_store(root.replica + layout::REPLICA_ACK, epoch)
             .unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &channels)
             .unwrap();
         let descriptor = storage.descriptor(child).unwrap();
-        let copied = pte(&memory, descriptor.root, 0);
-        assert_ne!(copied, original);
-        assert_eq!(copied & 3, 0);
-        assert_eq!(pte(&memory, descriptor.root, 1), copied | 1);
-        assert_eq!(pte(&memory, descriptor.root, 2), 0);
-        assert_eq!(memory.atomic_load(descriptor.root).unwrap(), 3);
+        // Both images name the one frame, marked, with their original rights.
+        for table in [root.root, descriptor.root] {
+            assert_eq!(pte(&memory, table, 0), original | COPY_ON_WRITE);
+            assert_eq!(pte(&memory, table, 1), original | 1 | COPY_ON_WRITE);
+            assert_eq!(pte(&memory, table, 2), 0);
+        }
+        assert_eq!(memory.atomic_load(descriptor.root).unwrap(), 4);
+        // Two virtual aliases in one image are one sharer.
+        let frame = original / PAGE;
+        assert_eq!(storage.cow_shares[frame as usize], 2);
+        assert!(!payload(&storage, parent).contains(&frame));
+        // The observed channel page is copied and unmarked in both images.
+        let copied = pte(&memory, descriptor.root, 3);
+        assert_ne!(copied & 0xffff0000, channel);
+        assert_eq!(copied & 0xffff, 3);
+        assert_eq!(pte(&memory, root.root, 3), channel | 3);
+        assert_eq!(payload(&storage, child), &[copied >> 16][..]);
         let mut bytes = [0; 6];
-        memory.read(copied & 0xffff0000, &mut bytes).unwrap();
+        memory.read(pte(&memory, descriptor.root, 0) & 0xffff0000, &mut bytes).unwrap();
         assert_eq!(&bytes, b"parent");
-        memory.write(copied & 0xffff0000, b"child!").unwrap();
-        memory.read(original, &mut bytes).unwrap();
-        assert_eq!(&bytes, b"parent");
-        assert_eq!(
-            storage
-                .pool()
-                .unwrap()
-                .snapshot(&mut memory)
-                .unwrap()
-                .allocated_pages,
-            before + 4
-        );
+        // One control page, two scratch pages and the one observed copy.
+        assert_eq!(allocated(&mut storage, &mut memory), before + 4);
         storage.cancel_unpublished(&mut memory, child).unwrap();
-        assert_eq!(
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        assert_eq!(custody(&storage, &memory, parent), unforked);
+    }
+
+    #[test]
+    fn fork_copies_observed_pages() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 6), Ok(2));
+        let thread = groups.prepare_thread(parent, 101).unwrap();
+        storage.prepare_thread(&mut memory, thread).unwrap();
+        groups.start(thread).unwrap();
+        storage.publish(thread).unwrap();
+        let root = storage.descriptor(parent).unwrap().root;
+        let control = storage.descriptor(thread).unwrap().replica;
+        let frame = |memory: &Memory, page| pte(memory, root, page) & 0xffff0000;
+        // A native wait pin on page 5, and the thread parked in the guest
+        // wait queue on page 6.
+        storage
+            .pin_native_observation(&memory, parent, frame(&memory, 5) + 8)
+            .unwrap();
+        let node = layout::WAIT_NODES;
+        for (at, value) in [
+            (control + layout::REPLICA_WAIT_NODE, node),
+            (layout::WAIT_HEADER + 4, node),
+            (layout::WAIT_HEADER + 8, node),
+            (layout::WAIT_HEADER + 16, 1),
+            (node, layout::WAIT_WAITING),
+            (node + 8, frame(&memory, 6) + 4),
+            (node + 12, root),
+            (node + 16, control),
+        ] {
+            memory.atomic_store(at, value).unwrap();
+        }
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
+        // The forking main task's channel spans pages 0-1 and becomes the
+        // child's mailbox. The thread's channel spans pages 2-3.
+        storage
+            .prepare_private_fork(
+                &mut memory,
+                parent,
+                epoch,
+                child,
+                &[(parent.record(), 16), (thread.record(), 2 * PAGE)],
+            )
+            .unwrap();
+        let copied = storage.descriptor(child).unwrap().root;
+        for page in [0, 1, 2, 3, 5, 6] {
+            let (mine, theirs) = (pte(&memory, root, page), pte(&memory, copied, page));
+            assert_eq!((mine & COPY_ON_WRITE, theirs & COPY_ON_WRITE), (0, 0), "page {page}");
+            assert_ne!(mine >> 16, theirs >> 16, "page {page}");
+            assert!(payload(&storage, parent).contains(&(mine >> 16)));
+            assert!(payload(&storage, child).contains(&(theirs >> 16)));
+        }
+        for page in [4, 7] {
+            assert_eq!(pte(&memory, root, page) & COPY_ON_WRITE, COPY_ON_WRITE);
+            assert_eq!(pte(&memory, copied, page), pte(&memory, root, page));
+        }
+        // Completion delivery and the child's mailbox never meet the bit.
+        storage
+            .initialize_fork_channel(&mut memory, child, 16)
+            .unwrap();
+        storage
+            .write_completion_signal(&mut memory, thread, 2 * PAGE, &[0; wasm_posix_shared::channel::SIG_AREA_SIZE])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_fork_needs_every_parent_task_channel_once() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        let thread = groups.prepare_thread(parent, 101).unwrap();
+        storage.prepare_thread(&mut memory, thread).unwrap();
+        groups.start(thread).unwrap();
+        storage.publish(thread).unwrap();
+        let epoch = storage.begin_image_pause(&mut memory, parent).unwrap();
+        for admission in [parent, thread] {
+            let replica = storage.descriptor(admission).unwrap().replica;
+            memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+        }
+        let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
+        let before = allocated(&mut storage, &mut memory);
+        for channels in [
+            &[(parent.record(), 16)][..],
+            &[(parent.record(), 16), (parent.record(), 16)],
+            &[(parent.record(), 16), (child.record(), 16)],
+        ] {
+            assert_eq!(
+                storage.prepare_private_fork(&mut memory, parent, epoch, child, channels),
+                Err(Errno::EINVAL)
+            );
+            assert_eq!(allocated(&mut storage, &mut memory), before);
+        }
+    }
+
+    #[test]
+    fn second_fork_counts_three_sharers() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        let root = storage.descriptor(parent).unwrap().root;
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let unforked = custody(&storage, &memory, parent);
+        let before = allocated(&mut storage, &mut memory);
+        let channels = [(parent.record(), 16)];
+        let frame = pte(&memory, root, 2) >> 16;
+        let mut children = [parent; 2];
+        for (child, pid) in children.iter_mut().zip([101, 102]) {
+            *child = groups.prepare_image(parent.group(), pid, 1).unwrap();
             storage
-                .pool()
-                .unwrap()
-                .snapshot(&mut memory)
-                .unwrap()
-                .allocated_pages,
-            before
-        );
+                .prepare_private_fork(&mut memory, parent, epoch, *child, &channels)
+                .unwrap();
+        }
+        assert_eq!(storage.cow_shares[frame as usize], 3);
+        for admission in [parent, children[0], children[1]] {
+            let table = storage.descriptor(admission).unwrap().root;
+            assert_eq!(pte(&memory, table, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+            assert!(!payload(&storage, admission).contains(&frame));
+        }
+        // The second child joined an existing share: cancelling it leaves the
+        // parent and the first child sharing, with the bit in place.
+        storage.cancel_unpublished(&mut memory, children[1]).unwrap();
+        assert_eq!(storage.cow_shares[frame as usize], 2);
+        assert_eq!(pte(&memory, root, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+        assert!(!payload(&storage, parent).contains(&frame));
+        // The first child made the share. Cancelling it while the parent is
+        // still paused returns every frame to the parent exactly.
+        storage.cancel_unpublished(&mut memory, children[0]).unwrap();
+        assert_eq!(custody(&storage, &memory, parent), unforked);
+        assert_eq!(allocated(&mut storage, &mut memory), before);
     }
 
     #[test]
@@ -728,7 +1183,7 @@ mod tests {
         storage.finish_mapping(&mut memory, parent, 900).unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
             .unwrap();
         let child_root = storage.descriptor(child).unwrap().root;
         assert_eq!(pte(&memory, child_root, 4), pte(&memory, root.root, 4));
@@ -742,5 +1197,55 @@ mod tests {
         let mut bytes = [0; 6];
         memory.read(address, &mut bytes).unwrap();
         assert_eq!(&bytes, b"shared");
+    }
+
+    #[test]
+    fn fork_does_not_mark_a_shared_object_copy_on_write() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        let root = storage.descriptor(parent).unwrap().root;
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let model =
+            crate::memory::GroupSharedMapping::new(parent.record().group, 900, PAGE as usize)
+                .unwrap();
+        let change = Description {
+            token: 900,
+            receipt: parent.record(),
+            effect: Effect::Map {
+                addr: 4 * PAGE as usize,
+                len: PAGE as usize,
+                prot: 3,
+                flags: wasm_posix_shared::mmap::MAP_SHARED | wasm_posix_shared::mmap::MAP_ANONYMOUS,
+            },
+            population_address: 0,
+            population_length: 0,
+            shared_object: 900,
+            shared_length: u64::from(PAGE),
+            shared_offset: 0,
+        };
+        storage
+            .stage_mapping(&mut memory, parent, epoch, change, Some(&model))
+            .unwrap();
+        storage.publish_mapping(&mut memory, parent, 900).unwrap();
+        model
+            .install_physical(storage.mapping_binding(parent, 900).unwrap().unwrap())
+            .unwrap();
+        storage.finish_mapping(&mut memory, parent, 900).unwrap();
+        let before = allocated(&mut storage, &mut memory);
+        let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .unwrap();
+        let child_root = storage.descriptor(child).unwrap().root;
+        let entry = pte(&memory, root, 4);
+        assert_eq!(entry & COPY_ON_WRITE, 0);
+        assert_eq!(pte(&memory, child_root, 4), entry);
+        assert_eq!(storage.cow_shares[(entry >> 16) as usize], 0);
+        // A child write stays visible to the parent and allocates nothing
+        // beyond the child's controls, scratch and two observed copies.
+        memory.write(entry & 0xffff0000, b"sibling").unwrap();
+        let mut bytes = [0; 7];
+        memory.read(pte(&memory, root, 4) & 0xffff0000, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"sibling");
+        assert_eq!(allocated(&mut storage, &mut memory), before + 5);
     }
 }

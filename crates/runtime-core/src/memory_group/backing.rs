@@ -280,17 +280,20 @@ impl MemoryGroups {
         store.initialize_thread_control(&mut HostMemory { resource: store.resource(), host }, root, address, length)
     }
 
+    /// `channels` pairs every live parent task with its completion channel.
     pub fn prepare_storage_fork(&mut self,
         parent: wasm_posix_shared::memory_group::ReceiptRecord,
         child: wasm_posix_shared::memory_group::ReceiptRecord,
-        epoch: u32, host: &mut dyn HostIO,
+        epoch: u32,
+        channels: &[(wasm_posix_shared::memory_group::ReceiptRecord, u32)],
+        host: &mut dyn HostIO,
     ) -> Result<ReplicaDescriptor, Errno> {
         if parent.group != child.group { return Err(Errno::EACCES); }
         let child = self.resolve_receipt(child)?;
         if self.task(child)?.phase != Phase::Prepared { return Err(Errno::EBUSY); }
         let store = self.storage_mut(child.group)?;
         let parent = store.resolve(parent)?;
-        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child)?;
+        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child, channels)?;
         store.descriptor(child)
     }
 
