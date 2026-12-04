@@ -14,6 +14,7 @@ import {
   runCentralizedProgram,
 } from "./centralized-test-helper";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { resolvePackagePrefix } from "./package-prefix";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -206,6 +207,79 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     const env = await run(["LD_LIBRARY_PATH=/nonexistent::/opt/lib"]);
     expect(env.exitCode, `stdout=${env.stdout}\nstderr=${env.stderr}`).toBe(0);
     expect(env.stdout).toContain("bare=2\n");
+  });
+
+  // The libudev that SDL opens: libudev-zero's side module, installed as
+  // /usr/lib/libudev.so.1 (its [[side_modules]] entry), loaded by soname in
+  // an ordinary process, enumerating the kernel's input devices from sysfs
+  // as SDL's udev input does (SDL_udev.c, SDL_UDEV_Scan).
+  // A side module resolves its libc imports against the program's exports:
+  // libc is linked into the program, not shared, so a program that opens
+  // libudev must export every function libudev imports from env (read from
+  // the module, not listed here). Without the exports the load fails with
+  // "Import #8 "env" "calloc": function import requires a callable".
+  const programExportsFor = (sideModule: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(sideModule)))
+    .filter(entry => entry.module === "env" && entry.kind === "function" && !entry.name.startsWith("__wpk_fork_"))
+    .map(entry => entry.name);
+  it("libudev-zero's side module lists the kernel's input devices when opened by soname", { timeout: 300_000 }, async () => {
+    const udev = join(resolvePackagePrefix("libudev-zero"), "lib/libudev.so");
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+
+      typedef void *(*new_fn)(void);
+      typedef void *(*enumerate_new_fn)(void *);
+      typedef int (*match_fn)(void *, const char *);
+      typedef int (*scan_fn)(void *);
+      typedef void *(*entry_fn)(void *);
+      typedef const char *(*name_fn)(void *);
+      typedef void *(*device_fn)(void *, const char *);
+      typedef const char *(*property_fn)(void *, const char *);
+
+      int main(void) {
+        void *lib = dlopen("libudev.so.1", RTLD_NOW);
+        if (!lib) { printf("dlopen: %s\\n", dlerror()); return 1; }
+        new_fn udev_new = (new_fn)dlsym(lib, "udev_new");
+        enumerate_new_fn enumerate_new = (enumerate_new_fn)dlsym(lib, "udev_enumerate_new");
+        match_fn match = (match_fn)dlsym(lib, "udev_enumerate_add_match_subsystem");
+        scan_fn scan = (scan_fn)dlsym(lib, "udev_enumerate_scan_devices");
+        entry_fn first = (entry_fn)dlsym(lib, "udev_enumerate_get_list_entry");
+        entry_fn next = (entry_fn)dlsym(lib, "udev_list_entry_get_next");
+        name_fn entry_name = (name_fn)dlsym(lib, "udev_list_entry_get_name");
+        device_fn from_syspath = (device_fn)dlsym(lib, "udev_device_new_from_syspath");
+        name_fn devnode = (name_fn)dlsym(lib, "udev_device_get_devnode");
+        property_fn property = (property_fn)dlsym(lib, "udev_device_get_property_value");
+        if (!udev_new || !enumerate_new || !match || !scan || !first || !next || !entry_name
+            || !from_syspath || !devnode || !property) { printf("dlsym: %s\\n", dlerror()); return 2; }
+        void *udev = udev_new();
+        void *enumerate = enumerate_new(udev);
+        match(enumerate, "input");
+        scan(enumerate);
+        for (void *entry = first(enumerate); entry; entry = next(entry)) {
+          void *device = from_syspath(udev, entry_name(entry));
+          const char *node = device ? devnode(device) : NULL;
+          if (!node) continue;
+          const char *keyboard = property(device, "ID_INPUT_KEYBOARD");
+          const char *mouse = property(device, "ID_INPUT_MOUSE");
+          printf("%s keyboard=%s mouse=%s\\n", node, keyboard ? keyboard : "-", mouse ? mouse : "-");
+        }
+        return 0;
+      }
+      `,
+      "test-libudev-soname",
+      programExportsFor(udev).map(name => `-Wl,--export=${name}`),
+    );
+    const result = await runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-libudev-soname"],
+      useDefaultRootfs: false,
+      execPrograms: new Map([["/usr/lib/libudev.so.1", udev]]),
+      timeout: 30_000,
+    });
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout, result.stderr).toMatch(/^\/dev\/input\/event0 keyboard=1 /m);
+    expect(result.stdout, result.stderr).toMatch(/^\/dev\/input\/event1 .*mouse=1$/m);
   });
 
   it.skipIf(!hasSysroot64 || !hasCompiler("wasm64posix-cc"))(
