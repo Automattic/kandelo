@@ -64,8 +64,14 @@
 
 set -euo pipefail
 
+shell_name=default
+if [ "${1:-}" = "--changelog" ]; then
+    shell_name=changelog
+    shift
+fi
+
 if [ $# -eq 0 ]; then
-    echo "usage: $0 <command> [args...]" >&2
+    echo "usage: $0 [--changelog] <command> [args...]" >&2
     echo "  e.g.: $0 bash scripts/build-musl.sh" >&2
     echo "        $0 bash                       # interactive pure shell" >&2
     exit 2
@@ -187,6 +193,10 @@ nix_develop=(
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 gcroot_args=()
 gcroot_dir="${KANDELO_DEV_SHELL_PROFILE_DIR:-$repo_root/.nix-dev-shell}"
+if [ "$shell_name" = changelog ]; then
+    nix_develop+=("$repo_root#changelog")
+    gcroot_dir="$gcroot_dir/changelog"
+fi
 if mkdir -p "$gcroot_dir" 2>/dev/null && [ -w "$gcroot_dir" ]; then
     gcroot_args=(--profile "$gcroot_dir/profile")
 fi

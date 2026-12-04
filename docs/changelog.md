@@ -161,7 +161,7 @@ The PR check also rejects empty fragments, unknown categories, invalid names,
 and a stale generated index. Existing fragments are not rewritten by CI.
 
 ```bash
-scripts/dev-shell.sh scripts/changelog check
+scripts/dev-shell.sh --changelog scripts/changelog check
 ```
 
 ## Tools and historical survey
@@ -172,19 +172,24 @@ dependency resolution into `.context/changelog-tools/` on first use:
 - `changelog-builder` 0.10.1 renders fragments using `towncrier.toml`.
 - `git-cliff` 2.14.0 builds an editorial history inventory using `cliff.toml`.
 
-No global Cargo installation or Python package is needed. The wrapper and
-validation use repository-provided Python; rendering and history collection
-use the Rust CLIs. Use the dev shell for all commands. First use needs network
-access to the Cargo registry. `changelog-builder` lacks Towncrier's `create`
-and `check` commands; fragment creation is an ordinary file edit, and
-`scripts/changelog check` provides the repository-specific checks.
+Use `scripts/dev-shell.sh --changelog` for local commands. It provides
+Python, Git, the GitHub CLI, and a native Rust toolchain for the two Cargo
+installs. First use of either Rust CLI needs access to the Cargo registry.
+`changelog-builder` renders the fragments. Create them with an ordinary
+file edit and validate them with `scripts/changelog check`.
+
+GitHub validates fragments, source metadata, and the generated index with
+the runner's Python and Git on every PR. It uses the changelog shell for
+the renderer and publication integration tests when a PR changes
+changelog tooling, its configuration, tests, or workflow inputs. The
+release workflow only needs the runner's Python, Git, and GitHub CLI.
 
 The first update is a curated baseline survey through its pinned source
 commit. It does not invent older releases. Reproduce a history inventory from
 inside the development shell:
 
 ```bash
-scripts/dev-shell.sh bash
+scripts/dev-shell.sh --changelog bash
 scripts/changelog history <commit-or-range> > .context/changelog-history.md
 ```
 
@@ -198,9 +203,9 @@ against current authoritative docs and implementation before publishing.
 From a clean checkout with committed fragments:
 
 ```bash
-scripts/dev-shell.sh scripts/changelog prepare --date 2026-11-15 --preview
-scripts/dev-shell.sh scripts/changelog prepare --date 2026-11-15
-scripts/dev-shell.sh scripts/changelog check
+scripts/dev-shell.sh --changelog scripts/changelog prepare --date 2026-11-15 --preview
+scripts/dev-shell.sh --changelog scripts/changelog prepare --date 2026-11-15
+scripts/dev-shell.sh --changelog scripts/changelog check
 ```
 
 Preview renders in a temporary directory without changing the working tree.

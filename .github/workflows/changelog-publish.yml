@@ -21,7 +21,7 @@ concurrency:
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -30,7 +30,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-nix
       - name: Validate and publish added updates
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,7 +37,7 @@ jobs:
           UPDATE_ID: ${{ inputs.update }}
         run: |
           set -euo pipefail
-          scripts/dev-shell.sh scripts/changelog check
+          python3 scripts/changelog check
           if [[ -n "$UPDATE_ID" ]]; then
             updates=("$UPDATE_ID")
           else
@@ -48,5 +47,5 @@ jobs:
             mapfile -t updates < <(sed -E 's@^changelog/updates/(.*)\.md$@\1@' "$paths_file")
           fi
           for update in "${updates[@]}"; do
-            scripts/dev-shell.sh scripts/changelog publish "$update" --repo "$GITHUB_REPOSITORY"
+            python3 scripts/changelog publish "$update" --repo "$GITHUB_REPOSITORY"
           done

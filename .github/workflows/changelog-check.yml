@@ -12,7 +12,12 @@ on:
       - "towncrier.toml"
       - "cliff.toml"
       - "scripts/changelog*"
+      - "scripts/dev-shell.sh"
       - "tests/changelog/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-nix/**"
       - ".github/workflows/changelog*.yml"
   workflow_dispatch:
 
@@ -21,7 +26,7 @@ permissions:
 
 jobs:
   changelog:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,15 +35,34 @@ jobs:
           # Check the proposed head, not GitHub's synthetic merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-nix
       - name: Validate entries and generated index
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ -n "$PR_BASE" ]]; then
-            scripts/dev-shell.sh scripts/changelog check --base "$PR_BASE" --event "$GITHUB_EVENT_PATH"
+            python3 scripts/changelog check --base "$PR_BASE" --event "$GITHUB_EVENT_PATH"
           else
-            scripts/dev-shell.sh scripts/changelog check
+            python3 scripts/changelog check
           fi
+      - name: Select renderer and publication tests
+        id: tooling
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A fragment check only needs the runner's Python and Git.
+          if [[ -n "$PR_BASE" ]]; then
+            changed=$(git diff --no-renames --name-only "$PR_BASE"...HEAD -- \
+              scripts/changelog scripts/changelog-tool scripts/dev-shell.sh \
+              towncrier.toml cliff.toml tests/changelog \
+              flake.nix flake.lock rust-toolchain.toml \
+              .github/actions/setup-nix '.github/workflows/changelog*.yml')
+            if [[ -z "$changed" ]]; then
+              exit 0
+            fi
+          fi
+          echo 'run=true' >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-nix
+        if: steps.tooling.outputs.run == 'true'
       - name: Verify rendering and publication behavior
-        run: scripts/dev-shell.sh python3 -m unittest discover -s tests/changelog -v
+        if: steps.tooling.outputs.run == 'true'
+        run: scripts/dev-shell.sh --changelog python3 -m unittest discover -s tests/changelog -v

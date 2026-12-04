@@ -15,7 +15,7 @@ concurrency:
 jobs:
   prepare:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
@@ -46,9 +46,13 @@ jobs:
           set -euo pipefail
           update_date=$(date -u +%F)
           update_id=${update_date//-/.}
-          scripts/dev-shell.sh scripts/changelog prepare --date "$update_date"
-          scripts/dev-shell.sh scripts/changelog check
-          scripts/dev-shell.sh python3 -m unittest discover -s tests/changelog -v
+          # The date is passed as $1 to the Bash inside the changelog shell.
+          # shellcheck disable=SC2016
+          scripts/dev-shell.sh --changelog bash -e -c '
+            scripts/changelog prepare --date "$1"
+            scripts/changelog check
+            python3 -m unittest discover -s tests/changelog -v
+          ' prepare-changelog "$update_date"
           echo "id=$update_id" >> "$GITHUB_OUTPUT"
       - name: Open a reviewable update PR
         if: steps.pending.outputs.prepare == 'true'
