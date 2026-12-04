@@ -298,6 +298,12 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         crate::extension_requests::KGPU_V2,
         [desc!(0, InOut, arg!(1), required)]
     ),
+    entry!(
+        // Grouped side-module variant admission: (fd, the library's SHA-256
+        // in, the admitted variant's SHA-256 out).
+        crate::extension_requests::GROUPED_SIDE_MODULE_V1,
+        [desc!(1, In, fixed!(32), required), desc!(2, Out, fixed!(32), required)]
+    ),
 ];
 
 /// The descriptor entry for a channel request: a base syscall first, then an

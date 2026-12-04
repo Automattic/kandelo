@@ -7445,6 +7445,11 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         wasm_posix_shared::extension_requests::KGPU_V2 => {
             channel_kgpu(channel_mut_ptr!(0, u8), a2, a3, KgpuInterface::V2)
         }
+        // Grouped `dlopen`: admit the translated variant read from `fd`
+        // (`runtime_core::side_module_variant`), issued by the process worker.
+        wasm_posix_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
+            kernel_admit_side_module_variant(a1 as i32, channel_const_ptr!(1, u8), channel_mut_ptr!(2, u8))
+        }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
             // SYS_REALPATH: (path, buf, buf_len)
@@ -15024,6 +15029,25 @@ pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
 /// `buf_ptr` is either null or the start of `len` writable bytes of channel
 /// scratch whose extent `channel_mut_ptr!` has already proved at the dispatch
 /// site; this is the same contract every other pointer-taking arm here has.
+/// Extension request `GROUPED_SIDE_MODULE_V1`: admit the side-module
+/// variant open at `fd` as the translation of the library whose SHA-256 is
+/// at `source_ptr`, and write the admitted variant's SHA-256 to `out_ptr`.
+/// Both buffers are 32 bytes, staged by the request's descriptor.
+pub fn kernel_admit_side_module_variant(fd: i32, source_ptr: *const u8, out_ptr: *mut u8) -> i32 {
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let source: [u8; 32] = unsafe { core::slice::from_raw_parts(source_ptr, 32) }.try_into().unwrap();
+    let mut host = WasmHostIO;
+    let result = match crate::side_module_variant::admit_variant(proc, &mut host, fd, &source) {
+        Ok(digest) => {
+            unsafe { core::slice::from_raw_parts_mut(out_ptr, 32) }.copy_from_slice(&digest);
+            0
+        }
+        Err(e) => -(e as i32),
+    };
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result
+}
+
 pub fn kernel_syslog(action: i32, buf_ptr: *mut u8, len: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // `None` means the caller supplied no usable buffer: a negative length,

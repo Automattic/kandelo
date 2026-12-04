@@ -2361,6 +2361,8 @@ export const KIFS_STAT_CERTIFICATE = {
 
 export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = 601 as const;
 
+export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 604 as const;
+
 /* Kernel request serving the kandelo.kgpu.v1 program extension
 * (kernel-host surface; see shared::extension_requests). */
 export const EXTENSION_REQUEST_KGPU_V1 = 602 as const;
@@ -2936,5 +2938,9 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   ],
   603: [
     { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  604: [
+    { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
+    { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
   ],
 };

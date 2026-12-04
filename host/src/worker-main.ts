@@ -63,8 +63,10 @@ import {
   CH_TOTAL_SIZE,
   EXTENSION_REQUEST_KGPU_V1,
   EXTENSION_REQUEST_KGPU_V2,
+  EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
   EXTENSION_REQUEST_KLOG_V1,
   HOST_INTERCEPTED_SYSCALLS,
+  OPEN_FLAGS,
   KGPU_OP_ARG_SIZES,
   KGPU2_OP_ARG_SIZES,
   POSIX_ARG_MAX_BYTES,
@@ -1710,7 +1712,14 @@ export function buildDlopenImports(
     linkerAllocations.delete(allocation.address);
   };
 
-  const readDependencyFile = (path: string, maxBytes = 64 * 1024 * 1024): Uint8Array | null => {
+  /** Read a dependency file through the guest's own syscalls. `open`
+   *  overrides the open flags; `beforeClose` runs on the descriptor after
+   *  the last read, before it is closed (a failure there fails the read). */
+  const readDependencyFile = (
+    path: string,
+    maxBytes = 64 * 1024 * 1024,
+    open?: { flags: number; beforeClose: (fd: number) => void },
+  ): Uint8Array | null => {
     if (path.includes("\0")) {
       throw new Error("dlopen dependency path contains NUL");
     }
@@ -1723,7 +1732,7 @@ export function buildDlopenImports(
       openResult = invokeChannelSyscall(ABI_SYSCALLS.Openat, [
         -100,
         pathAddr,
-        0,
+        open?.flags ?? 0,
         0,
       ]);
     } catch (error) {
@@ -1792,6 +1801,7 @@ export function buildDlopenImports(
           readProcessBytes(memory, chunkAddr, read.result),
         );
       }
+      open?.beforeClose(fd);
     } catch (error) {
       failure = error;
     } finally {
@@ -1955,19 +1965,48 @@ export function buildDlopenImports(
         replica: groupedSideModule.replica,
         growPrivate: (delta: number) => channel.growPrivate(delta),
         resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
-          const digest = Array.from(computeForkModuleTemplateIdSync(ordinary), (byte) =>
-            byte.toString(16).padStart(2, "0")).join("");
+          const source = computeForkModuleTemplateIdSync(ordinary);
+          const digest = Array.from(source, (byte) => byte.toString(16).padStart(2, "0")).join("");
           const path = sharedMemoryProgramPath(digest);
-          const bytes = readDependencyFile(path, 256 * 1024 * 1024);
-          if (!bytes) {
-            // A memory-group process runs only translated code, and the
-            // variant's path is its content address, so the message names
-            // both the path and the tool that produces what belongs there.
-            // libc's dlerror buffer holds 256 bytes.
-            throw new Error(
-              `${libraryName}: no grouped variant at ${path} `
-              + "(wasm32posix-shared-memory --side-module)",
-            );
+          // The boundary comes first and the library last: libc's dlerror
+          // buffer holds 256 bytes, so a long path loses only its tail.
+          const refuse = (reason: string): Error => new Error(
+            `grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) `
+            + `at memory-group/${digest.slice(0, 12)}…: ${reason}: ${libraryName}`,
+          );
+          let admitted: Uint8Array | undefined;
+          let bytes: Uint8Array | null;
+          try {
+            // The kernel decides whether the file read is this library's
+            // variant (runtime_core::side_module_variant); this worker only
+            // reads it and checks it instantiates the bytes admitted.
+            bytes = readDependencyFile(path, 64 * 1024 * 1024, {
+              flags: OPEN_FLAGS.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_CLOEXEC,
+              beforeClose: (fd) => {
+                const buffer = allocateMemory(64, 1);
+                try {
+                  writeProcessBytes(memory, buffer, source);
+                  const { result, errno } = invokeChannelSyscall(
+                    EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1, [fd, buffer, buffer + 32]);
+                  const code = errno || (result < 0 ? -result : 0);
+                  if (code !== 0) throw refuse(`refused (errno ${code})`);
+                  admitted = readProcessBytes(memory, buffer + 32, 32);
+                } finally {
+                  deallocateMemory(buffer, 64);
+                }
+              },
+            });
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("grouped dlopen")) throw error;
+            // Keep the reason short: the path is already named by its address.
+            const message = error instanceof Error ? error.message : String(error);
+            const errno = /errno=(\d+)/.exec(message)?.[1];
+            throw refuse(errno === undefined ? message : `unreadable (errno ${errno})`);
+          }
+          if (!bytes) throw refuse("none installed");
+          const read = computeForkModuleTemplateIdSync(bytes);
+          if (!admitted || read.some((byte, index) => byte !== admitted![index])) {
+            throw refuse("changed while it was read");
           }
           return bytes;
         }),

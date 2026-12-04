@@ -232,12 +232,26 @@ installed at `/usr/libexec/kandelo/memory-group/<sha256>/program.wasm`,
 where the digest is that of the exact bytes `dlopen` read
 (Rust GPU slice 7 Task 9, maintainer ruling on Open decision 3). The
 variant imports the caller's physical memory and replica binding, so it
-shares the process's page table; the content address makes it the
-translation of that library and no other. A library without a variant
-fails `dlopen` before the loader allocates anything, and `dlerror()` names
-the path it looked at and the tool that produces a variant
-(`wasm32posix-shared-memory --side-module`). Ordinary processes load the
-ordinary library unchanged.
+shares the process's page table.
+
+The kernel admits each variant before the loader instantiates it, as exec
+admits a grouped program (`runtime_core::side_module_variant`, extension
+request 604). The process worker opens the content address with
+`O_NOFOLLOW`, reads it, and asks the kernel about the descriptor. The
+kernel refuses it unless every component of the address is reached
+without a symbolic link, the file is a regular file and the one the
+descriptor names, its recorded source digest is the SHA-256 of the bytes
+`dlopen` read, and its grouped layout and ABI are current. It answers the
+digest of the bytes it admitted, and the loader instantiates only bytes
+with that digest. A fresh `dlopen` of bytes that already declare grouped
+memory is refused; such bytes pass only in fork replay, whose archive
+holds the variant the parent was admitted. A library without an admitted
+variant fails `dlopen` before the loader allocates for it, and `dlerror()`
+leads with the boundary and the tool that produces a variant
+(`wasm32posix-shared-memory --side-module`), then a reason, then the
+library. Install a library stamped (`cargo xtask stamp-abi-contract`)
+before translating it: the translator records the stamped bytes' digest.
+Ordinary processes load the ordinary library unchanged.
 
 The package build derives the variants: every `.so` runtime file of a
 program package with a grouped output (ScummVM's engine plugins), and every

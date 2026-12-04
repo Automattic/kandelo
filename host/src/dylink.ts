@@ -111,19 +111,35 @@ function moduleDeclaresGroupedMemory(bytes: Uint8Array): boolean {
   return false;
 }
 
+/** Variant bytes `resolveVariant` returned in this realm: the loader's own
+ *  later steps see them again and must pass them through. */
+const resolvedGroupedVariants = new WeakSet<Uint8Array>();
+
 function groupedSideModuleBytes(
   name: string,
   wasmBytes: Uint8Array,
   options: LoadSharedLibraryOptions,
+  replay: boolean,
 ): Uint8Array {
   if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
   const binding = requireGroupedSideModuleBinding(options, name);
-  // A memory-group process runs only translated code. The variant is found
-  // by the SHA-256 of the exact bytes dlopen read, so it is the translation
-  // of this library and no other; a library without one fails here, before
-  // the loader allocates anything.
-  if (moduleDeclaresGroupedMemory(wasmBytes)) return wasmBytes;
-  return binding.resolveVariant(name, wasmBytes);
+  if (resolvedGroupedVariants.has(wasmBytes)) return wasmBytes;
+  // A memory-group process runs only translated code. The variant is the
+  // one the kernel admitted as the translation of the exact bytes dlopen
+  // read (resolveVariant; runtime_core::side_module_variant); a library
+  // without one fails here, before the loader allocates anything. Bytes
+  // that already declare grouped memory pass only in fork replay, whose
+  // archive holds the variant the parent admitted. A fresh dlopen of
+  // such bytes names no library the kernel could check them against.
+  if (moduleDeclaresGroupedMemory(wasmBytes)) {
+    if (replay) return wasmBytes;
+    throw new Error(
+      `grouped dlopen refuses a module that is already translated; dlopen the library: ${name}`,
+    );
+  }
+  const variant = binding.resolveVariant(name, wasmBytes);
+  resolvedGroupedVariants.add(variant);
+  return variant;
 }
 
 function bindGroupedSideModule(
@@ -1314,7 +1330,7 @@ function* instantiateSharedLibrarySteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
-  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options, replay !== undefined);
   const memory = requireNativeDylinkMemory(options, name);
   const groupedBinding = memory instanceof GroupProcessAddressSpace
     ? options.groupedSideModule
@@ -2599,7 +2615,7 @@ export async function loadSharedLibrary(
   options: LoadSharedLibraryOptions,
   globalVisibility = true,
 ): Promise<LoadedSharedLibrary> {
-  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options, false);
   requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
@@ -2669,7 +2685,7 @@ function* loadSharedLibrarySyncSteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
-  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options, replay !== undefined);
   requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);

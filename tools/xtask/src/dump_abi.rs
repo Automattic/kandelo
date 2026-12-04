@@ -4045,6 +4045,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = {} as const;\n\n",
+        shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     out.push_str(&render_ts_kgpu());
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
     for entry in shared::host_abi::SYSCALL_ARG_DESCRIPTORS
@@ -7838,6 +7840,7 @@ fn extension_requests() -> Value {
         json!(shared::extension_requests::KLOG_V1),
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),

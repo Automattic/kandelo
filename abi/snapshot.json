@@ -1570,6 +1570,7 @@
     ]
   },
   "extension_requests": {
+    "GROUPED_SIDE_MODULE_V1": 604,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
@@ -1609,6 +1610,26 @@
           "size": {
             "argIndex": 1,
             "type": "arg"
+          }
+        }
+      ],
+      "604": [
+        {
+          "argIndex": 1,
+          "direction": "in",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
+          }
+        },
+        {
+          "argIndex": 2,
+          "direction": "out",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
           }
         }
       ]

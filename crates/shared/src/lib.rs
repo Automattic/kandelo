@@ -103,6 +103,14 @@ pub mod extension_requests {
     /// G7). Served beside v1 until slice 8 retires v1.
     pub const KGPU_V2: u32 = 603;
 
+    /// Admit a grouped `dlopen`'s translated side-module variant
+    /// (`runtime_core::side_module_variant`): `(fd, source_sha256[32],
+    /// variant_sha256[32] out)`. The process worker issues it after reading
+    /// the variant from `fd`; the kernel decides whether the file is the
+    /// library's translation at its trusted content address and answers the
+    /// digest of the bytes it admitted.
+    pub const GROUPED_SIDE_MODULE_V1: u32 = 604;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2451,7 +2459,10 @@ pub mod abi {
     ///    and the connector's preferred mode is the kernel's: the host
     ///    reports its display through the `kernel_kms_report_display`
     ///    export, which replaces the `host_kms_mode_info` and
-    ///    `host_kms_connector_mm` imports (slice 7 review I2).
+    ///    `host_kms_connector_mm` imports (slice 7 review I2); and
+    ///    extension request 604 (`GROUPED_SIDE_MODULE_V1`) and its
+    ///    descriptor, with which a grouped `dlopen` has the kernel admit a
+    ///    side module's translated variant (slice 7 Task 9 review I1).
     pub const HOST_ADAPTER_VERSION: u32 = 44;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
