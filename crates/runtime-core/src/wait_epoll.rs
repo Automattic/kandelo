@@ -142,7 +142,9 @@ impl Request {
             const EVENTS_PER_COPY: usize = 64;
             const EVENT_BYTES: usize = size_of::<WasmEpollEvent>();
             // The ready queue has already consumed these events. Reuse a
-            // bounded buffer so copyout cannot lose them to a heap allocation.
+            // bounded buffer so copyout cannot lose them to a heap
+            // allocation. A grouped copy-on-write break still allocates a
+            // frame and can lose them with ENOMEM (see crate::copy_out).
             let mut bytes = [0; EVENTS_PER_COPY * EVENT_BYTES];
             let mut address = self.events;
             for batch in events.chunks(EVENTS_PER_COPY) {

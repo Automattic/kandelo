@@ -70,10 +70,11 @@ export class WorkerChannelIPC {
    *   never aliases, are stored there.
    * - From the CH_PENDING atomic store through the CH_IDLE reset (the
    *   completion wait, its heap-safepoint call and the CH_RETURN/CH_ERRNO
-   *   reads): no store at all to any page other than the channel's, since
-   *   the kernel owns the channel and this request would be refused. The
-   *   heap-safepoint bound is stored only after the reset for this reason;
-   *   host/test/channel-syscall-pending-window.test.ts checks the built glue.
+   *   reads): no store except the CH_IDLE reset itself, not even to the
+   *   channel, since the kernel owns the channel and this request would be
+   *   refused. The heap-safepoint bound is stored only after the reset for
+   *   this reason; host/test/channel-syscall-pending-window.test.ts checks
+   *   the built glue.
    * - After the CH_IDLE reset, while libc copies a completion's data words
    *   into caller buffers and reads the CH_SIG_* record: a copy-on-write
    *   store sends this request first. It writes flags 0, the kernel marks it

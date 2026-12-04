@@ -23,6 +23,11 @@
 //!
 //! A write to a pid other than the bound one is not broken. No current
 //! copy-out writes into another process.
+//!
+//! Because the break runs at write time, a refused break (`ENOMEM`, no free
+//! frame) arrives after the syscall has consumed its input (pipe bytes,
+//! epoll events, a child event, a System V message), as an `EFAULT` on a bad
+//! pointer already does.
 
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
 
