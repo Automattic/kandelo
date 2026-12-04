@@ -407,6 +407,7 @@ impl Storage {
                         *other,
                         &mut peer[..self.maximum_pages as usize],
                         false,
+                        None,
                     )?;
                     if pages.iter().any(|page| peer[*page as usize]) {
                         return Err(Errno::EIO);

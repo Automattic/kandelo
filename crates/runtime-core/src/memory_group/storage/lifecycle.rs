@@ -260,6 +260,13 @@ impl Storage {
         Ok(())
     }
 
+    /// Stop `key` without freeing anything. Its Worker may still read every
+    /// frame its table names until a stop fact proves otherwise, so it keeps
+    /// its copy-on-write shares too: freeing a frame whose count reached zero
+    /// could hand bytes another process writes later to a contained reader.
+    /// An exposed image drops its shares when it is retired after that fact
+    /// (`release_stopped_image`). An unexposed contained image keeps every
+    /// charge, its own pages and its shares alike.
     pub(super) fn contain_image(&mut self, memory: &mut impl PhysicalMemory, key: ImageKey) {
         if let Some(image) = self.images.get_mut(&key) {
             image.source_live = false;

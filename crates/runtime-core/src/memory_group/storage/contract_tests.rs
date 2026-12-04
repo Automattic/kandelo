@@ -44,7 +44,7 @@ fn a_peer_scan_refreshes_the_backing_extent_for_newly_visible_frames() {
     // Model a grow between the first extent read and a later frame observation.
     memory.next_reported_pages.set(Some(first_extent));
     let mut selected = [false; 32];
-    storage.image_pages(&memory, key, &mut selected, false).unwrap();
+    storage.image_pages(&memory, key, &mut selected, false, None).unwrap();
     assert!(selected[payload as usize]);
 }
 
