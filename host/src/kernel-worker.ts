@@ -10,7 +10,7 @@ import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import type { ThreadAllocation } from './thread-allocator';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
-import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
+import { captureProcessRead, processDataView, prepareProcessWrite, readProcessBytes, writeProcessBytes,
   fillProcessBytes, checkProcessWriteRange, processMemoryByteLength, prepareProcessNativeObservationI32, type CapturedProcessRead,
   type ProcessMemorySource } from "./process-memory-views";
 import {
@@ -19076,6 +19076,13 @@ export class CentralizedKernelWorker {
       checkProcessWriteRange(channel.source, write.ptr, write.bytes.byteLength);
     }
     this.#withCopyOnWriteEntry(entry, channel.pid, channel.source, () => {
+      // Break every output's copy-on-write pages before the first write, so
+      // a refused break (no free frame) leaves no partial completion behind.
+      // The kernel Worker's breaks are synchronous kernel calls on this
+      // thread, so no fork can alias a page again between the two passes.
+      for (const write of prepared.outputWrites) {
+        prepareProcessWrite(channel.source, write.ptr, write.bytes.byteLength);
+      }
       for (const write of prepared.outputWrites) {
         writeProcessBytes(channel.source, write.ptr, write.bytes);
       }
