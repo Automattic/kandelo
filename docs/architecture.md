@@ -2538,16 +2538,67 @@ flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
 launches with the same executable identity share one in-flight compilation.
 
-On top of that a bounded retention window keeps recently launched modules
-strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
-seconds after its most recent launch, least recently launched evicted first.
-Modules larger than the bound (Quickshell at 75 MB, Waybar at 51 MB,
-qtgallery at 23 MB) are never retained past their last user. The window exists
-because weak references alone lose short-lived programs to the garbage
-collector between runs: a shell running coreutils `ls` 20 times compiled
-coreutils 10–13 times with weak references only, and once with the window
-(Node 24, measured). The bound keeps the retained code small next to the
-2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
+On top of that a bounded retention window keeps recently used modules
+strongly referenced, each for 30 seconds after its most recent use, in two
+pools evicted least recently used first. A use is a launch, or the end of a
+process running the module: both hosts report each process exit and each
+exec replacement to `WasmModuleCache.released`, so the window measures idle
+time and a program that runs longer than 30 seconds is still retained after
+it ends.
+
+| Pool | Holds | Bound |
+|---|---|---|
+| small | modules of at most 16 MiB | 16 MiB of Wasm bytes in total |
+| large | modules over 16 MiB (the guest `ldc2` at 26 MB, Waybar at 51 MB, Quickshell at 75 MB, the guest `clang` at 110 MB) launched at least twice within the window | 128 MiB of Wasm bytes in total |
+
+A module evicts only modules from its own pool, so one large program never
+pushes out the short programs a shell reuses, and many small programs never
+fill the large budget. A large module joins its pool at its second launch of
+the same executable identity (one archive extent, or one unchanged VFS file
+version); a launch without kernel provenance has an identity of its own and
+never repeats. Until then the cache remembers only its key, so a big
+application run once does not hold engine code after it exits. Once it has
+joined, each later launch or exit re-admits it, even when its window closed
+while a long run was still using it. The cache remembers at most 64 keys
+of each kind. A module over 128 MiB is never retained past its last user.
+
+The small pool exists because weak references alone lose short-lived
+programs to the garbage collector between runs: a shell running coreutils
+`ls` 20 times compiled coreutils 10–13 times with weak references only, and
+once with the window (Node 24, measured).
+
+The large pool exists for big programs a build runs again and again, such as
+a compiler driven by `make` or `dub`. With weak references alone the garbage
+collector drops such a module soon after each run, so every launch compiles
+it again. Measured on 2026-11-26 with Playwright's Chromium, Firefox and
+WebKit, one page per engine: the guest C compiler (`wasm32posix-cc` running
+the 110 MB guest `clang`) compiled a small C file six times back to back and
+twice more after 20 seconds idle.
+
+| Engine | Per launch, weak references only | Per launch, large pool (third launch on) | Engine compiles, weak only / large pool |
+|---|---|---|---|
+| Chromium | 1,140–1,195 ms | 645–683 ms | 12 / 5 |
+| Firefox | 879–1,594 ms | 826–969 ms | 10 / 4 |
+| WebKit | 2,549–2,938 ms | 2,434–2,522 ms | 9 / 3 |
+
+The engine compile counts cover the whole page, including `ldc2` runs before
+the C compiles. The guest `ldc2` (26 MB) gained little in the same runs: its
+module mostly survived between back-to-back launches anyway. With `clang`
+retained, the 128 MiB budget has no room for `ldc2` as well, so the least
+recently used of the two is evicted. These are single runs per engine on one
+Apple silicon Mac.
+
+Its cost is the retained engine code of at most 128 MiB of Wasm for 30
+seconds after the last use, next to SpiderMonkey's 2 GiB code arena. That
+is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
+ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
+keeps a Node kernel worker alive.
+
+A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
+`clang` (110 MB) and `ldc2` (26 MB) together, so a build that alternates
+between them evicts one at each switch. A larger budget would keep both at
+the cost of more retained engine code. Changing the default needs its own
+measurement, including engine memory on WebKit.
 
 **Cost.** A verified archive launch hashes only the small identity record
 for cache and fork-template lookup. The kernel still verifies the archive
