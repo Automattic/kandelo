@@ -101,7 +101,7 @@ pub(super) struct Cli {
     pub(super) side_modules: String,
 
     /// Diagnosis: print which analysis decided the instrumented set
-    /// (`source\t<closure|builtin|facts>`), then the set and its
+    /// (`source\t<closure|builtin|facts|no-fork-entry>`), then the set and its
     /// boundaries as `A\t<name>` and `B\t<name>` rows. Emits no output
     /// file.
     #[arg(long, hide = true, conflicts_with = "output")]

@@ -290,6 +290,14 @@ See [optimization around instrumentation](../fork-instrumentation.md#optimizatio
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
 
+For an executable that can `dlopen`, the instrumented set also depends on
+what it assumes about loaded libraries (`--side-modules`). Before accepting
+a large instrumented set, read
+[which analysis runs](../fork-instrumentation.md#fork-sinks-and-compiler-facts)
+and check `--sink-report`'s `source` line. A program that can `dlopen` but
+never forks (for example a compiler that launches tools with `posix_spawn`)
+reports `no-fork-entry` and needs no instrumented functions.
+
 When investigating or changing fork optimization order, use
 `xtask audit-fork-optimization` to compare the current recipe and candidate
 orders from the same linked Wasm and toolchain. Compare whether compiler

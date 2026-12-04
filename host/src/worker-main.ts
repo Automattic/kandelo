@@ -25,8 +25,7 @@ import {
   getTableEntry,
   tableLength,
   type GroupedSideModuleBinding,
-  FORK_CAP_DYLINK_MAIN,
-  forkInstrumentRoleAvailable,
+  dylinkActivationOwnerRole,
   parseDylinkSection,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
@@ -764,6 +763,8 @@ interface ProcessDylinkActivationOwnerOptions {
     typedReferenceProvider: ForkGcCodecProvider,
   ) => void;
   readonly isForkChild: boolean;
+  /** See `DylinkForkActivationOwner.processForks`. */
+  readonly processForks: boolean;
   readonly invokeProcessFork: () => number;
   readonly label: string;
 }
@@ -817,6 +818,7 @@ function createProcessDylinkActivationOwner(
   };
 
   return {
+    processForks: options.processForks,
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -3452,9 +3454,10 @@ export async function centralizedWorkerMain(
     // and reject stale legacy fork artifacts before they can run.
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       forkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     // Fork state — captured by kernel_fork closure
     let forkResult = 0;
@@ -4030,8 +4033,9 @@ export async function centralizedWorkerMain(
         return 0; // ignored during unwind
       };
 
-      const dylinkForkActivationOwner = hasDylinkForkRole
+      const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -4079,7 +4083,7 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         dylinkForkActivationOwner,
-        hasDylinkForkRole
+        dylinkOwnerRole
           ? undefined
           : `pid=${pid}: main artifact lacks the dylink fork role capability`,
         processForkUnwindTag,
@@ -5745,9 +5749,10 @@ export async function centralizedThreadWorkerMain(
       );
     }
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       threadForkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     let forkBufAddr = 0;
     const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
@@ -6063,11 +6068,12 @@ export async function centralizedThreadWorkerMain(
     const threadCppExceptionTag = createCppExceptionTag(ptrWidth);
     const threadForkUnwindTag = createForkUnwindTag();
     const replicaActivationOwner =
-      hasDylinkForkRole &&
+      dylinkOwnerRole &&
       threadProcessContinuation &&
       threadActivationRegistry &&
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -6107,7 +6113,7 @@ export async function centralizedThreadWorkerMain(
       threadLongjmpTag,
       threadCppExceptionTag,
       replicaActivationOwner,
-      hasDylinkForkRole
+      dylinkOwnerRole
         ? undefined
         : `pid=${pid} tid=${tid}: main artifact lacks the dylink fork role capability`,
       threadForkUnwindTag,

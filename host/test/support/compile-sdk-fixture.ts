@@ -3,6 +3,9 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeHostScratchTempRoot } from "../centralized-test-helper";
+import { stampFixtureAbiContract } from "./stamp-abi-contract";
+
+export { stampFixtureAbiContract };
 
 interface FixtureOptions {
   forkInstrument?: boolean;
@@ -11,16 +14,6 @@ interface FixtureOptions {
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-/** Apply the same ABI digest as the normal package and fixture builders. */
-export function stampFixtureAbiContract(programPath: string): void {
-  const configured = process.env.WASM_POSIX_XTASK_BIN;
-  const target = configured ? undefined
-    : execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
-  execFileSync(configured ?? "cargo", [
-    ...(configured ? [] : ["run", "-p", "xtask", "--target", target!, "--quiet", "--"]),
-    "stamp-abi-contract", programPath,
-  ], { cwd: root, stdio: "pipe" });
-}
 
 /** Build and stamp a test-owned guest using the current SDK and ABI contract. */
 export function compileSdkFixture(
