@@ -160,25 +160,17 @@ class ImportTests(unittest.TestCase):
                 return game.subprocess.CompletedProcess(argv, 0, 'nes\n', '')
             (metadata / 'scummvm.ini').write_text('[known-game]\ngameid=known\npath=' + str(root) + '\ndescription=Known title\n')
             return game.subprocess.CompletedProcess(argv, 0, '', '')
-        choices = game.detect(root, metadata, run, available=lambda _path: True, prefer=[])
-        # The plugin engine first (Task 4 review I3): it renders on the
-        # shell, DOS and retro computers, which are not display machines.
+        choices = game.detect(root, metadata, run, available=lambda _path: True, display_machine=True)
+        # ScummVM links the kgpu driver: on a kgpu display machine its
+        # terminal asks for the KMS display, which starts it grouped.
         self.assertEqual([c['argv'][0] for c in choices],
                          ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
-        self.assertEqual([c['display'] for c in choices], ['framebuffer'] * 3)
+        self.assertEqual([c['display'] for c in choices], ['framebuffer', 'framebuffer', 'kms'])
         self.assertEqual(calls[1][0], '/usr/libexec/scummvm')
-        # Without it, the static engine.
+        # Elsewhere the SCUMM game is left out; other content still imports.
         calls.clear()
-        static = game.detect(root, metadata, run, available=lambda path: not path.endswith('/scummvm'), prefer=[])
-        self.assertEqual(static[-1]['argv'][0], '/usr/bin/scummvm-static')
-        self.assertEqual(calls[1][0], '/usr/libexec/scummvm-static')
-        # A profile that prefers the static engine gets it with both
-        # installed, on the KMS display (slice 6 review I3).
-        calls.clear()
-        preferred = game.detect(root, metadata, run, available=lambda _path: True, prefer=['scummvm-static'])
-        self.assertEqual(preferred[-1]['argv'][0], '/usr/bin/scummvm-static')
-        self.assertEqual(preferred[-1]['display'], 'kms')
-        self.assertEqual(calls[1][0], '/usr/libexec/scummvm-static')
+        elsewhere = game.detect(root, metadata, run, available=lambda _path: True, display_machine=False)
+        self.assertEqual([c['argv'][0] for c in elsewhere], ['/usr/bin/dos-play', '/usr/bin/retro-run'])
         self.assertIn('--identify', calls[0])
         self.assertIn('--recursive', calls[1])
         self.assertEqual(choices[-1]['argv'][-1], 'known-game')
@@ -213,7 +205,7 @@ class ImportTests(unittest.TestCase):
         source = self.archive([('PLAY.EXE', mz())])
         choices = [{'label': 'DOS', 'argv': argv, 'choice': False, 'display': 'framebuffer'},
                    {'label': 'ROM', 'argv': ['retro-run', '/a'], 'choice': False, 'display': 'framebuffer'}]
-        static = {'label': 'ScummVM: x', 'argv': ['/usr/bin/scummvm-static', 'x'], 'choice': False, 'display': 'kms'}
+        scumm = {'label': 'ScummVM: x', 'argv': ['/usr/bin/scummvm', 'x'], 'choice': False, 'display': 'kms'}
         with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'):
             with patch.object(game, 'detect', return_value=choices), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
@@ -223,31 +215,62 @@ class ImportTests(unittest.TestCase):
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
                 self.assertEqual(request.call_args.args[1], 'framebuffer')
                 self.assertEqual(game.shlex.split(request.call_args.args[0]), ['dos-play', argv[1]])
-            # The static engine's terminal asks for the KMS display, which a
-            # display machine starts grouped.
-            with patch.object(game, 'detect', return_value=[static]), patch.object(game, 'request_terminal', return_value=True) as request:
+            # ScummVM's terminal asks for the KMS display, which a display
+            # machine starts grouped.
+            with patch.object(game, 'detect', return_value=[scumm]), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
-                self.assertEqual(request.call_args.args, ('scummvm-static x', 'kms'))
+                self.assertEqual(request.call_args.args, ('scummvm x', 'kms'))
 
     def test_missing_page_terminal_is_a_refusal_not_a_crash(self):
         with patch.object(game.subprocess, 'run', side_effect=FileNotFoundError):
             self.assertFalse(game.request_terminal('dos-play /a', 'framebuffer'))
 
-    def test_the_booted_profile_names_the_preferred_engines(self):
+    def test_scumm_game_on_ordinary_machine_is_unavailable(self):
+        root, metadata = self.root / 'files', self.root / 'metadata'
+        root.mkdir(); metadata.mkdir()
+        (root / 'QUEEN.1C').write_bytes(b'scumm data')
+        def run(argv, **kwargs):
+            (metadata / 'scummvm.ini').write_text('[queen]\ngameid=queen\npath=' + str(root) + '\n')
+            return game.subprocess.CompletedProcess(argv, 0, '', '')
+        # Refused before any launch, with the boundary named.
+        with self.assertRaises(game.ImportRejected) as refused:
+            game.detect(root, metadata, run, available=lambda _path: True, display_machine=False)
+        self.assertIn('kgpu display machine', str(refused.exception))
+        self.assertIn('Rust GPU slice 8', str(refused.exception))
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'kgpu_display_machine', return_value=False), \
+                patch.object(game, 'installed_command', return_value=True), \
+                patch.object(game.subprocess, 'run', side_effect=run), \
+                patch.object(game, 'request_terminal') as request:
+            with self.assertRaises(game.ImportRejected):
+                game.main(['play', str(root)])
+            request.assert_not_called()
+
+    def test_scumm_drop_on_display_machine_uses_plugin_engine(self):
+        root, metadata = self.root / 'files', self.root / 'metadata'
+        root.mkdir(); metadata.mkdir()
+        def run(argv, **kwargs):
+            (metadata / 'scummvm.ini').write_text('[queen]\ngameid=queen\npath=' + str(root) + '\n')
+            return game.subprocess.CompletedProcess(argv, 0, '', '')
+        choices = game.detect(root, metadata, run, available=lambda _path: True, display_machine=True)
+        self.assertEqual([(c['argv'][0], c['argv'][-1], c['display']) for c in choices],
+                         [('/usr/bin/scummvm', 'queen', 'kms')])
+
+    def test_the_booted_profile_says_whether_it_is_a_kgpu_display_machine(self):
         config, profile = self.root / 'demo.json', self.root / 'profile'
-        config.write_text('{"version": 1, "profiles": {"shell": {}, "scummvm": {"exchange": '
-                          '{"label": "Load game data", "prefer": ["scummvm-static"]}}}}')
-        # No recorded profile (the Node host, an older image): no preference.
-        self.assertEqual(game.preferred_engines(config, profile), [])
+        config.write_text('{"version": 1, "profiles": {"shell": {"runtime": {"features": ["vt"]}}, '
+                          '"scummvm": {"runtime": {"features": ["kms", "kgpu-display"]}}}}')
+        # No recorded profile (the Node host, an older image): not one.
+        self.assertFalse(game.kgpu_display_machine(config, profile))
         profile.write_text('scummvm\n')
-        self.assertEqual(game.preferred_engines(config, profile), ['scummvm-static'])
+        self.assertTrue(game.kgpu_display_machine(config, profile))
         profile.write_text('shell\n')
-        self.assertEqual(game.preferred_engines(config, profile), [])
+        self.assertFalse(game.kgpu_display_machine(config, profile))
         # A profile the image does not have is a broken machine, not a
         # reason to guess.
         profile.write_text('missing\n')
         with self.assertRaises(game.ImportRejected):
-            game.preferred_engines(config, profile)
+            game.kgpu_display_machine(config, profile)
 
     def test_directory_detection_reuses_one_metadata_directory(self):
         games = self.root / 'games'

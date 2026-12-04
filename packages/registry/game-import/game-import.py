@@ -17,16 +17,19 @@ import zlib
 DEMO_CONFIG = Path('/etc/kandelo/demo.json')
 # The session records the booted profile here (KANDELO_MACHINE_PROFILE_PATH
 # in web-libs/kandelo-session/src/demo-config.ts). Absent on the Node host,
-# which boots no profile: then no profile prefers anything.
+# which boots no profile: then the machine is not a kgpu display machine.
 MACHINE_PROFILE = Path('/run/kandelo/profile')
-SCUMMVM_ENGINES = ('scummvm', 'scummvm-static')
-# The display each engine draws on, as a terminal request names it. The
-# static engine links the kgpu driver, which draws only on a kgpu display
-# machine's KMS display, in a memory group; naming kms is what makes the
-# page start it grouped there (Rust GPU slice 6 ruling H6). The plugin
-# engine is an old-stack program: it asks for the framebuffer view, as
-# before, and the page shows its KMS pane once it takes the display.
-ENGINE_DISPLAY = {'scummvm': 'framebuffer', 'scummvm-static': 'kms'}
+# ScummVM links the kgpu driver, so it draws only on a kgpu display
+# machine's KMS display, in a memory group; naming kms in the terminal
+# request is what makes the page start it grouped there (Rust GPU slice 6
+# ruling H6, slice 7 Task 9).
+SCUMMVM = 'scummvm'
+SCUMMVM_DISPLAY = 'kms'
+# Until Rust GPU slice 8 makes every computer a kgpu display machine, a
+# SCUMM game found on any other computer is refused with this reason.
+SCUMMVM_NEEDS_DISPLAY_MACHINE = ('ScummVM games run on a kgpu display machine, such as the ScummVM '
+                                 'computer; this computer is not one until every computer becomes one '
+                                 '(Rust GPU slice 8)')
 
 MAX_ENTRIES = 1024
 MAX_DEPTH = 16
@@ -234,31 +237,32 @@ def installed_command(path):
     return os.access(path, os.X_OK)
 
 
-def preferred_engines(config=DEMO_CONFIG, profile=MACHINE_PROFILE):
-    """The commands the booted profile's image metadata asks handlers to
-    start first (`exchange.prefer` in /etc/kandelo/demo.json)."""
+def kgpu_display_machine(config=DEMO_CONFIG, profile=MACHINE_PROFILE):
+    """Whether the booted profile is a kgpu display machine (`kgpu-display`
+    in its runtime features in /etc/kandelo/demo.json). The guest cannot
+    tell one without attempting GL, so the image says."""
     try:
         profile_id = profile.read_text(encoding='utf-8').strip()
     except FileNotFoundError:
-        return []
+        return False
     try:
         document = json.loads(config.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return []
+        return False
     # The page validated this file when it booted the machine; anything
     # unexpected here is a broken image, so it fails the import loudly.
     profiles = document.get('profiles') if isinstance(document, dict) else None
     entry = profiles.get(profile_id) if isinstance(profiles, dict) else None
     if entry is None:
         raise ImportRejected(f'{config} has no profile {profile_id!r}, which {profile} names')
-    exchange = entry.get('exchange') if isinstance(entry, dict) else None
-    prefer = exchange.get('prefer', []) if isinstance(exchange, dict) else []
-    if not isinstance(prefer, list) or not all(isinstance(name, str) for name in prefer):
-        raise ImportRejected(f'profiles.{profile_id}.exchange.prefer in {config} is not a list of names')
-    return prefer
+    runtime = entry.get('runtime') if isinstance(entry, dict) else None
+    features = runtime.get('features', []) if isinstance(runtime, dict) else []
+    if not isinstance(features, list) or not all(isinstance(name, str) for name in features):
+        raise ImportRejected(f'profiles.{profile_id}.runtime.features in {config} is not a list of names')
+    return 'kgpu-display' in features
 
 
-def detect(root, metadata, run=subprocess.run, available=installed_command, prefer=None):
+def detect(root, metadata, run=subprocess.run, available=installed_command, display_machine=None):
     candidates = []
     has_dos = available('/usr/bin/dos-play')
     has_rom = available('/usr/bin/retro-run')
@@ -280,31 +284,18 @@ def detect(root, metadata, run=subprocess.run, available=installed_command, pref
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    # The plugin engine comes first by default: it is an ordinary old-stack
-    # program and renders on every computer that is not a kgpu display
-    # machine. The static engine (Rust GPU slice 6 ruling H7) draws only on
-    # a display machine, and the guest cannot tell one without attempting
-    # GL. The image says instead: the ScummVM computer's profile prefers
-    # `scummvm-static` (`exchange.prefer`), so a game dropped there runs on
-    # the engine that draws there. Every other computer keeps the plugin
-    # engine, and an image without it offers the static one.
-    if prefer is None:
-        prefer = preferred_engines()
-    order = [name for name in prefer if name in SCUMMVM_ENGINES]
-    order += [name for name in SCUMMVM_ENGINES if name not in order]
-    engine = next((name for name in order
-                   if available('/usr/libexec/' + name) and available('/usr/bin/' + name)), None)
-    if engine is None:
+    if not (available('/usr/libexec/' + SCUMMVM) and available('/usr/bin/' + SCUMMVM)):
         return candidates
     config = metadata / 'scummvm.ini'
     # Detection is a non-graphical engine command. The interactive wrapper
     # publishes a running-game PID file, which a probe must not replace.
-    result = run(['/usr/libexec/' + engine, '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
+    result = run(['/usr/libexec/' + SCUMMVM, '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
                  capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise ImportRejected('ScummVM detection failed: ' + result.stderr[-500:])
     parser = configparser.ConfigParser(interpolation=None, strict=True)
     parser.read(config, encoding='utf-8')
+    games = []
     for target in parser.sections():
         section = parser[target]
         if target == 'scummvm' or 'gameid' not in section or 'path' not in section:
@@ -312,10 +303,19 @@ def detect(root, metadata, run=subprocess.run, available=installed_command, pref
         resolved = Path(section['path']).resolve()
         if not resolved.is_relative_to(root.resolve()):
             raise ImportRejected('ScummVM target escapes the imported game directory')
-        candidates.append({'label': 'ScummVM: ' + section.get('description', target),
-                           'argv': ['/usr/bin/' + engine, '--config=' + str(config), target], 'choice': False,
-                           'display': ENGINE_DISPLAY[engine]})
-    return candidates
+        games.append({'label': 'ScummVM: ' + section.get('description', target),
+                      'argv': ['/usr/bin/' + SCUMMVM, '--config=' + str(config), target], 'choice': False,
+                      'display': SCUMMVM_DISPLAY})
+    if games:
+        if display_machine is None:
+            display_machine = kgpu_display_machine()
+        if not display_machine:
+            # Detection is not graphical, so it ran; starting a game would
+            # need GL this computer cannot give. Other content still imports.
+            if not candidates:
+                raise ImportRejected(SCUMMVM_NEEDS_DISPLAY_MACHINE)
+            return candidates
+    return candidates + games
 
 
 def stage_import(source, parent):

@@ -265,7 +265,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
 // Task 2b Step 3, bounded: Freeciv and ScummVM are too large to drive on
 // the WebGL 2 double in useful time, so each runs only until SDL's swapped
 // frame is scanned out, on the worktree's partial shell image
-// (`./run.sh partial shell freeciv-browser-bundle scummvm-static`), which
+// (`./run.sh partial shell freeciv-browser-bundle scummvm`), which
 // has their wrappers, data and grouped outputs where the composer puts
 // them. Launched as a profile's command is: bash, grouped, execs the
 // wrapper, which execs the engine in the same group. The machine is then
@@ -281,7 +281,7 @@ const partialDir = join(root, 'local-binaries/partial');
 const partial: { file: string; sha256: string; packages: string[] } | null =
   existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
 const without = (pkg: string) => !partial?.packages.includes(pkg);
-const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm-static (developer-local; CI does not run it)';
+const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm (developer-local; CI does not run it)';
 describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
   it('love_first_swap_on_kgpu_display', async () => {
     const m = await machine(true);
@@ -344,7 +344,7 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
   }, 300_000);
 });
 
-describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
+describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin ScummVM since slice 7 Task 9)', () => {
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';
     const diagnostics: string[] = [];
@@ -392,8 +392,8 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
     await firstSwap('/usr/bin/freeciv');
   }, 360_000);
 
-  it.skipIf(without('scummvm-static'))(`scummvm_static_reaches_its_first_swap${without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
-    await firstSwap('/usr/bin/scummvm-static');
+  it.skipIf(without('scummvm'))(`scummvm_reaches_its_first_swap${without('scummvm') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
+    await firstSwap('/usr/bin/scummvm');
   }, 360_000);
 });
 
@@ -448,9 +448,10 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
   }, 480_000);
 });
 
-// D6-1 and D6-2 (slice 6 Task 5 re-check): the grouped scummvm-static
-// exec under a small kernel heap. Its SDK group image is a 34.6 MB
-// DEFLATE member of a lazy archive; reading it under kernelMaxPages 1280
+// D6-1 and D6-2 (slice 6 Task 5 re-check): a grouped ScummVM exec under
+// a small kernel heap. Found on the static engine, whose SDK group image
+// was a 34.6 MB DEFLATE member of a lazy archive; the plugin engine's
+// (slice 7 Task 9) is of the same order; reading it under kernelMaxPages 1280
 // or 2048 cannot fit the kernel heap. (At 1024 pages this partial image
 // does not load at all: the kernel refuses it with ENOMEM, as its
 // metadata passes the 8 MiB rootfs budget, so no exec is reached.) The
@@ -463,8 +464,8 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
 // Gated on the partial image like the first-swap cases above.
 describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', () => {
   for (const kernelMaxPages of [1280, 2048]) {
-    const skipNote = without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : '';
-    it.skipIf(without('scummvm-static'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${skipNote}`, async () => {
+    const skipNote = without('scummvm') ? ` (${PARTIAL_COMMAND})` : '';
+    it.skipIf(without('scummvm'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${skipNote}`, async () => {
       let stdout = '', stderr = '';
       const diagnostics: string[] = [];
       const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
@@ -482,8 +483,8 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
           executionBackend: 'memory-group', uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
           stdin: new Uint8Array() });
         const detail = () => JSON.stringify({ stdout, stderr, diagnostics });
-        const code = await within((await spawn('exec /usr/bin/scummvm-static')).exit, 120_000, 'the exec failure');
-        expect(stderr, detail()).toMatch(/\/usr\/libexec\/scummvm-static: Out of memory\n/);
+        const code = await within((await spawn('exec /usr/bin/scummvm')).exit, 120_000, 'the exec failure');
+        expect(stderr, detail()).toMatch(/\/usr\/libexec\/scummvm: Out of memory\n/);
         expect(code, detail()).toBe(126);
         expect(diagnostics.join('\n'), detail()).not.toMatch(/unreachable|Invalid argument/);
         stdout = '';

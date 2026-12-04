@@ -683,7 +683,7 @@ describe("canonical source-rootfs shell", () => {
         "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
         "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
         // The ScummVM computer runs the static engine (ruling H7).
-        "scummvm-static", "curl", "unzip", "python-browser-bundle",
+        "scummvm", "curl", "unzip", "python-browser-bundle",
       ]),
       outFile: join(root, "graphical-partial.vfs.zst"),
       sourceDateEpoch: "0",
@@ -700,8 +700,8 @@ describe("canonical source-rootfs shell", () => {
     // A request names the display its command draws on (slice 6 review
     // I3): kms for a kgpu program, which a display machine starts grouped.
     const script = text(readVfsFile(fs, pageTerminal));
-    expect(pageTerminalRequest(root, script, ["--display=kms", "--title", "Imported games", "scummvm-static x"]))
-      .toEqual({ version: 1, command: "scummvm-static x", title: "Imported games", display: "kms" });
+    expect(pageTerminalRequest(root, script, ["--display=kms", "--title", "Imported games", "scummvm x"]))
+      .toEqual({ version: 1, command: "scummvm x", title: "Imported games", display: "kms" });
     expect(pageTerminalRequest(root, script, ["--display", "fbdoom"]))
       .toEqual({ version: 1, command: "fbdoom", title: "fbdoom", display: "framebuffer" });
     expect(pageTerminalRequest(root, script, ["ls"])).toEqual({ version: 1, command: "ls", title: "ls" });
@@ -709,8 +709,9 @@ describe("canonical source-rootfs shell", () => {
     expect(Object.keys(config.profiles!)).toEqual(expect.arrayContaining([
       "freeciv", "scummvm", "modeset", "sdl2",
     ]));
-    // The ScummVM computer's importer starts the engine that draws there.
-    expect(config.profiles!.scummvm?.exchange?.prefer).toEqual(["scummvm-static"]);
+    // The ScummVM computer runs the plugin engine, which draws on its kgpu
+    // display machine (slice 7 Task 9).
+    expect(config.profiles!.scummvm?.init?.shellCommand).toBe("/usr/bin/scummvm");
     expect(config.profiles!.cage).toBeUndefined();
     expect(config.profiles!.sway?.runtime?.executionBackend).toBe("memory-group");
     expect(config.profiles!.labwc).toBeUndefined();

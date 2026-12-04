@@ -413,7 +413,7 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
   const canvas = sinkCanvas(page);
   await waitForSwayFootPrompt(page, canvas, 1, 180_000);
   await canvas.focus();
-  await typePhysicalText(page, "swaymsg 'workspace 2; exec /usr/bin/scummvm-static'\n", { delay: 40 });
+  await typePhysicalText(page, "swaymsg 'workspace 2; exec /usr/bin/scummvm'\n", { delay: 40 });
   const g = await kmsGeometry(page);
   const middle = () => modePixels(page, canvas, g.mode.width / 2 - 8, g.mode.height / 2 - 8, 16, 16);
   await expect.poll(async () => wallpaperBlue(await middle()), { timeout: 60_000, message: "workspace 2 is shown" }).toBe(true);

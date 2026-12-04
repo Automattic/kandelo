@@ -17,8 +17,8 @@ describe("parseTerminalRequest", () => {
       .toEqual({ command: "retro-run ~/roms/x.nes", title: "x.nes" });
     expect(parseTerminalRequest(bytes({ version: 1, command: "fbdoom", title: "DOOM", display: "framebuffer" })))
       .toEqual({ command: "fbdoom", title: "DOOM", display: "framebuffer" });
-    expect(parseTerminalRequest(bytes({ version: 1, command: "scummvm-static x", title: "x", display: "kms" })))
-      .toEqual({ command: "scummvm-static x", title: "x", display: "kms" });
+    expect(parseTerminalRequest(bytes({ version: 1, command: "scummvm x", title: "x", display: "kms" })))
+      .toEqual({ command: "scummvm x", title: "x", display: "kms" });
   });
 
   it.each([

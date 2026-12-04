@@ -35004,11 +35004,12 @@ libs = ["lib/libF3b.a"]
     }
 
     /// Packages outside kandelo-gl's dependents, measured in both tests
-    /// below: the SDL library the moved programs share, and the desktop
-    /// programs that stay on the old stack until slice 7.
-    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "sway", "foot", "scummvm"];
-    /// The packages slice 6 moves to kandelo-gl (ruling H1).
-    const KANDELO_GL_DEPENDENTS: &[&str] = &["graphics-cts-kgpu", "modeset", "sdl2-demo", "freeciv", "scummvm-static"];
+    /// below: the SDL library the moved programs share, and Foot, which
+    /// links no GL.
+    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "foot"];
+    /// The packages slice 6 moves to kandelo-gl (ruling H1), and those slice
+    /// 7 moves: Sway (Task 2) and the plugin ScummVM (Task 9).
+    const KANDELO_GL_DEPENDENTS: &[&str] = &["graphics-cts-kgpu", "modeset", "sdl2-demo", "freeciv", "sway", "scummvm"];
 
     #[test]
     fn sysroot_key_unchanged() {
@@ -35075,23 +35076,20 @@ libs = ["lib/libF3b.a"]
     }
 
     #[test]
-    fn scummvm_key_unchanged() {
-        // Rust GPU slice 6, ruling H7: scummvm-static moves to kandelo-gl
-        // in its own wrapper, and the plugin scummvm package, which shares
-        // ../scummvm/build-scummvm.sh, stays an old-stack program. Edits to
-        // the wrapper, the helper and the driver re-key scummvm-static and
-        // leave the plugin package's key where it was.
-        let tmp = checkout_copy_for_key_measurement("s6-scummvm-key");
+    fn scummvm_rekeys_on_its_gl_inputs() {
+        // Rust GPU slice 7 Task 9: the plugin scummvm package links
+        // kandelo-gl through the shared helper, so the recipe, the helper
+        // and the driver each re-key it.
+        let tmp = checkout_copy_for_key_measurement("s7-scummvm-key");
         let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
-        let packages = ["scummvm", "scummvm-static"];
+        let packages = ["scummvm"];
         let mut before = keys_in(&tmp, &packages);
-        for path in ["packages/registry/scummvm-static/build-scummvm-static.sh", "scripts/kandelo-gl-sysroot.sh",
+        for path in ["packages/registry/scummvm/build-scummvm.sh", "scripts/kandelo-gl-sysroot.sh",
             "crates/kandelo-gl/src/lib.rs"]
         {
             append_to(&tmp.join(path), "\n");
             let after = keys_in(&tmp, &packages);
-            assert_eq!(before["scummvm"], after["scummvm"], "the plugin scummvm package re-keyed on {path}");
-            assert_ne!(before["scummvm-static"], after["scummvm-static"], "scummvm-static did not re-key on {path}");
+            assert_ne!(before["scummvm"], after["scummvm"], "scummvm did not re-key on {path}");
             before = after;
         }
         drop(_repo_root);

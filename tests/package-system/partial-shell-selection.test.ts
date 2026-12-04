@@ -63,8 +63,7 @@ describe("shell selection", () => {
   it("names the runtime helpers a named package's activity still needs", () => {
     const result = filterDemoConfigForSelection(
       trackedShellConfig(),
-      // The ScummVM computer runs the static engine (slice 6 ruling H7).
-      partialShellSelection([...BASE, "scummvm-static"]),
+      partialShellSelection([...BASE, "scummvm"]),
     );
     expect(result.included).not.toContain("scummvm");
     expect(result.excluded).toContainEqual({ profile: "scummvm", missing: ["curl", "unzip", "python-browser-bundle"] });

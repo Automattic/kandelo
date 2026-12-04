@@ -16,7 +16,6 @@ import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,
   resolveDemoDockActions,
-  resolveDemoExchange,
   resolveDemoInit,
   resolveDemoRuntime,
   validateKandeloDemoConfig,
@@ -337,11 +336,11 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/quake",
     command: "/usr/bin/quake",
   },
-  // Grouped dlopen fails, so the ScummVM computer runs the static engine
-  // (ruling H7); the plugin scummvm stays an ordinary old-stack program.
+  // ScummVM runs grouped on kgpu; its engine plugins load through their
+  // grouped variants (slice 7 Task 9).
   scummvm: {
-    executable: "/usr/bin/scummvm-static",
-    command: "/usr/bin/scummvm-static",
+    executable: "/usr/bin/scummvm",
+    command: "/usr/bin/scummvm",
     executionBackend: "memory-group",
   },
   "ffmpeg-fbdev": {
@@ -549,7 +548,7 @@ const GAME_EXCHANGE_RULES: ReadonlyArray<{
  * which the engine does not ignore (SDL turns it into a normal quit), and
  * waits for it, so the shell prompt returns only once the display is free.
  */
-function scummvmLaunchScript(program: "scummvm" | "scummvm-static"): string {
+function scummvmLaunchScript(program: "scummvm"): string {
   return `#!/bin/sh
 set -e
 GAMES=/var/games/scummvm
@@ -593,8 +592,7 @@ const SCUMMVM_LAUNCH_SCRIPT = scummvmLaunchScript("scummvm");
 const SCUMMVM_FREEWARE_CATALOG_SOURCE = fileURLToPath(
   new URL("../../../packages/registry/shell/scummvm-freeware-games.json", import.meta.url),
 );
-// The ScummVM computer's dock actions run the static engine (ruling H7).
-const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-static-play";
+const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-play";
 /** The dock action whose menu lists the catalog. */
 const SCUMMVM_FREEWARE_MENU_ACTION = "freeware";
 
@@ -737,7 +735,7 @@ function scummvmPlayCatalogTsv(catalog: ScummvmFreewareCatalog): string {
 }
 
 /**
- * `/usr/bin/scummvm-static-play GAME`, the ScummVM machine's dock actions:
+ * `/usr/bin/scummvm-play GAME`, the ScummVM machine's dock actions:
  * fetch a catalog game, verify it, unpack it, and start it. `--list` prints
  * the catalog, so the same games are a command away in the terminal.
  *
@@ -933,35 +931,6 @@ function requireOwnedDemoCommands(
       throw new Error(
         `source-rootfs demo profile ${profileId} does not own executable ${expected.executable}`,
       );
-    }
-  }
-}
-
-/**
- * A profile's `exchange.prefer` names programs its machine's exchange
- * handlers start first (the ScummVM computer's game importer reads it). A
- * name no selected package installs in /usr/bin would steer nothing, so the
- * image refuses it, as it refuses a demo command it does not own.
- */
-function requirePreferredExchangePrograms(
-  fs: KandeloImageFs,
-  demoBytes: Uint8Array,
-  includedProfiles: ReadonlySet<string>,
-): void {
-  const config = parseKandeloDemoConfig(decodeUtf8(demoBytes, "composed demo config"));
-  if (config === null) throw new Error("composed demo config has an unsupported version");
-  for (const profileId of includedProfiles) {
-    for (const name of resolveDemoExchange(config, profileId)?.prefer ?? []) {
-      const executable = `/usr/bin/${name}`;
-      let stat;
-      try {
-        stat = fs.stat(executable);
-      } catch (error) {
-        throw new Error(`source-rootfs demo profile ${profileId} prefers ${name}, which no selected package installs`, { cause: error });
-      }
-      if ((stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE || (stat.mode & EXECUTE_BITS) === 0) {
-        throw new Error(`source-rootfs demo profile ${profileId} prefers ${name}, and ${executable} is not an executable file`);
-      }
     }
   }
 }
@@ -1806,7 +1775,7 @@ export async function buildSourceRootfsShellImage(
   // wrapper, scummvm-play and its catalog are eager. Game data is either the
   // user's own upload or a freeware game scummvm-play fetches; both land in
   // /var/games/scummvm; the image account owns that mutable game directory.
-  for (const program of ["scummvm", "scummvm-static"] as const) {
+  for (const program of ["scummvm"] as const) {
     if (!includes(program)) continue;
     writeVfsBinary(
       fs,
@@ -1895,7 +1864,7 @@ export async function buildSourceRootfsShellImage(
     ["/var/games/quake", "tyrquake"],
     ["/var/games/quake/id1", "tyrquake"],
     ["/var/games/doom", "fbdoom"],
-    ["/var/games/scummvm", includes("scummvm") ? "scummvm" : "scummvm-static"],
+    ["/var/games/scummvm", "scummvm"],
   ] as const) {
     if (!includes(owner)) continue;
     fs.chown(path, 1000, 1000);
@@ -1906,7 +1875,6 @@ export async function buildSourceRootfsShellImage(
   // Bind its extra profiles to executable bytes so a metadata-only edit cannot
   // advertise a demo that boots successfully but never launches its workload.
   requireOwnedDemoCommands(fs, demo, includedProfiles);
-  requirePreferredExchangePrograms(fs, demo, includedProfiles);
   if (includedProfiles.has("scummvm")) requireScummvmFreewareMenu(demo, scummvmCatalog);
   ensureDirRecursive(fs, "/etc/kandelo");
   writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);

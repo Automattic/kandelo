@@ -371,11 +371,11 @@ describe("display_launches_are_grouped", () => {
     expect(spawnFromVfs.mock.calls[2]![2]).not.toMatchObject({ executionBackend: "memory-group" });
     // A dock restart replaces that ordinary shell with a grouped program,
     // and the shell it replaced does not come back on its own.
-    await host.startMachineProgram("/usr/bin/scummvm-static-play mystery-house", { executionBackend: "memory-group" });
+    await host.startMachineProgram("/usr/bin/scummvm-play mystery-house", { executionBackend: "memory-group" });
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);
     expect(spawnFromVfs.mock.calls[3]![2]).toMatchObject({ executionBackend: "memory-group" });
     expect(host.terminalExecutionBackend()).toBe("memory-group");
-    expect(writes()).toContain("exec /usr/bin/scummvm-static-play mystery-house || exit $?\n");
+    expect(writes()).toContain("exec /usr/bin/scummvm-play mystery-house || exit $?\n");
     exits[1]!(143);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);

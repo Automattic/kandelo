@@ -449,13 +449,14 @@ export const SHELL_LAZY_BINARY_SPECS = [
     vfsPath: "/usr/share/scummvm/fonts.dat", symlinks: [],
     mode: 0o644,
   },
-  // Explicit static variant; separate paths let both package forms coexist.
-  { id: "scummvm-static", resolverPath: "programs/scummvm-static/scummvm-static.wasm", vfsPath: "/usr/libexec/scummvm-static", symlinks: [] },
-  ...["scummremastered.zip", "scummmodern.zip", "scummclassic.zip", "gui-icons.dat", "fonts.dat"].map(file => ({
-    id: `scummvm-static-data-${file}`, dependency: "scummvm-static",
-    resolverPath: `programs/scummvm-static/share/scummvm-static/${file}`,
-    vfsPath: `/usr/share/scummvm-static/${file}`, symlinks: [],
-  })),
+  // The engine data files the packaged engines read at startup.
+  ...["drascula.dat", "lure.dat", "queen.tbl", "sky.cpt", "got.gfx", "got.aud", "macgui.dat", "classicmacfonts.dat"]
+    .map(file => ({
+      id: `scummvm-engine-data-${file}`, dependency: "scummvm",
+      resolverPath: `programs/scummvm/share/scummvm/${file}`,
+      vfsPath: `/usr/share/scummvm/${file}`, symlinks: [],
+      mode: 0o644,
+    })),
 
   // ScummVM's engine plugins (the package's lib/scummvm runtime files).
   // ScummVM dlopen()s only the engine a game needs, so each is its own lazy

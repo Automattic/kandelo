@@ -98,8 +98,7 @@ test("dock launches and replaces local activities without signalling or changing
 
 // Since Rust GPU slice 6 ScummVM and Freeciv are kgpu-display profiles,
 // whose Activities start only on a kgpu display machine (ruling H6), so
-// this runs on the ScummVM computer rather than a shell computer. The
-// ScummVM computer runs scummvm-static (ruling H7).
+// this runs on the ScummVM computer rather than a shell computer.
 test("ScummVM can replace its game and hand graphics to Freeciv on the same computer", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
   const errors: string[] = [];

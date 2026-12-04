@@ -266,14 +266,14 @@
       }
     },
     "scummvm": {
-      "requires": ["scummvm-static", "curl", "unzip", "python-browser-bundle"],
+      "requires": ["scummvm", "curl", "unzip", "python-browser-bundle"],
       "identity": {
         "title": "ScummVM",
         "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped game, which ScummVM's detection identifies and starts.",
         "accent": "#c46a3c",
         "glyph": "G",
         "packages": [
-          "scummvm-static@local",
+          "scummvm@local",
           "bash@local",
           "coreutils@local"
         ]
@@ -287,7 +287,7 @@
         "executionBackend": "memory-group"
       },
       "init": {
-        "shellCommand": "/usr/bin/scummvm-static"
+        "shellCommand": "/usr/bin/scummvm"
       },
       "presentation": {
         "bootPrimary": "syslog",
@@ -305,157 +305,157 @@
               "id": "steel-sky",
               "label": "Beneath a Steel Sky",
               "detail": "69 MB",
-              "restart": "/usr/bin/scummvm-static-play steel-sky"
+              "restart": "/usr/bin/scummvm-play steel-sky"
             },
             {
               "id": "drascula",
               "label": "Dráscula: The Vampire Strikes Back",
               "detail": "33 MB",
-              "restart": "/usr/bin/scummvm-static-play drascula"
+              "restart": "/usr/bin/scummvm-play drascula"
             },
             {
               "id": "dreamweb",
               "label": "DreamWeb",
               "detail": "10 MB",
-              "restart": "/usr/bin/scummvm-static-play dreamweb"
+              "restart": "/usr/bin/scummvm-play dreamweb"
             },
             {
               "id": "fotaq",
               "label": "Flight of the Amazon Queen",
               "detail": "34 MB",
-              "restart": "/usr/bin/scummvm-static-play fotaq"
+              "restart": "/usr/bin/scummvm-play fotaq"
             },
             {
               "id": "god-of-thunder",
               "label": "God of Thunder",
               "detail": "1 MB",
-              "restart": "/usr/bin/scummvm-static-play god-of-thunder"
+              "restart": "/usr/bin/scummvm-play god-of-thunder"
             },
             {
               "id": "griffon",
               "label": "The Griffon Legend",
               "detail": "10 MB",
-              "restart": "/usr/bin/scummvm-static-play griffon"
+              "restart": "/usr/bin/scummvm-play griffon"
             },
             {
               "id": "lure",
               "label": "Lure of the Temptress",
               "detail": "6 MB",
-              "restart": "/usr/bin/scummvm-static-play lure"
+              "restart": "/usr/bin/scummvm-play lure"
             },
             {
               "id": "mystery-house",
               "label": "Hi-Res Adventure #1: Mystery House",
               "detail": "59 KB",
-              "restart": "/usr/bin/scummvm-static-play mystery-house"
+              "restart": "/usr/bin/scummvm-play mystery-house"
             },
             {
               "id": "nippon-safes",
               "label": "Nippon Safes, Inc.",
               "detail": "2 MB",
-              "restart": "/usr/bin/scummvm-static-play nippon-safes"
+              "restart": "/usr/bin/scummvm-play nippon-safes"
             },
             {
               "id": "sfinx",
               "label": "Sfinx",
               "detail": "17 MB",
-              "restart": "/usr/bin/scummvm-static-play sfinx"
+              "restart": "/usr/bin/scummvm-play sfinx"
             },
             {
               "id": "soltys",
               "label": "Sołtys",
               "detail": "3 MB",
-              "restart": "/usr/bin/scummvm-static-play soltys"
+              "restart": "/usr/bin/scummvm-play soltys"
             },
             {
               "id": "above-the-waves",
               "label": "Above the Waves",
               "detail": "30 MB",
-              "restart": "/usr/bin/scummvm-static-play above-the-waves"
+              "restart": "/usr/bin/scummvm-play above-the-waves"
             },
             {
               "id": "cubert-badbone",
               "label": "Cubert Badbone, P.I.",
               "detail": "11 MB",
-              "restart": "/usr/bin/scummvm-static-play cubert-badbone"
+              "restart": "/usr/bin/scummvm-play cubert-badbone"
             },
             {
               "id": "frasse",
               "label": "Frasse and the Peas of Kejick",
               "detail": "13 MB",
-              "restart": "/usr/bin/scummvm-static-play frasse"
+              "restart": "/usr/bin/scummvm-play frasse"
             },
             {
               "id": "full-moon",
               "label": "Full Moon",
               "detail": "73 MB",
-              "restart": "/usr/bin/scummvm-static-play full-moon"
+              "restart": "/usr/bin/scummvm-play full-moon"
             },
             {
               "id": "the-interview",
               "label": "The Interview",
               "detail": "2 MB",
-              "restart": "/usr/bin/scummvm-static-play the-interview"
+              "restart": "/usr/bin/scummvm-play the-interview"
             },
             {
               "id": "leptons-quest",
               "label": "Lepton's Quest",
               "detail": "71 MB",
-              "restart": "/usr/bin/scummvm-static-play leptons-quest"
+              "restart": "/usr/bin/scummvm-play leptons-quest"
             },
             {
               "id": "life-flashes-by",
               "label": "Life Flashes By",
               "detail": "160 MB",
-              "restart": "/usr/bin/scummvm-static-play life-flashes-by"
+              "restart": "/usr/bin/scummvm-play life-flashes-by"
             },
             {
               "id": "mandy-christmas",
               "label": "Mandy Christmas Adventure",
               "detail": "4 MB",
-              "restart": "/usr/bin/scummvm-static-play mandy-christmas"
+              "restart": "/usr/bin/scummvm-play mandy-christmas"
             },
             {
               "id": "nathans-second-chance",
               "label": "Nathan's Second Chance",
               "detail": "8 MB",
-              "restart": "/usr/bin/scummvm-static-play nathans-second-chance"
+              "restart": "/usr/bin/scummvm-play nathans-second-chance"
             },
             {
               "id": "out-of-order",
               "label": "Out of Order",
               "detail": "11 MB",
-              "restart": "/usr/bin/scummvm-static-play out-of-order"
+              "restart": "/usr/bin/scummvm-play out-of-order"
             },
             {
               "id": "robins-rescue",
               "label": "Robin's Rescue",
               "detail": "14 MB",
-              "restart": "/usr/bin/scummvm-static-play robins-rescue"
+              "restart": "/usr/bin/scummvm-play robins-rescue"
             },
             {
               "id": "sam-and-max-flintlocked",
               "label": "Sam and Max Flintlocked",
               "detail": "14 MB",
-              "restart": "/usr/bin/scummvm-static-play sam-and-max-flintlocked"
+              "restart": "/usr/bin/scummvm-play sam-and-max-flintlocked"
             },
             {
               "id": "cruise-ship",
               "label": "The Game That Takes Place on a Cruise Ship",
               "detail": "20 MB",
-              "restart": "/usr/bin/scummvm-static-play cruise-ship"
+              "restart": "/usr/bin/scummvm-play cruise-ship"
             },
             {
               "id": "tremendous-corporation",
               "label": "The Secret of Tremendous Corporation",
               "detail": "35 MB",
-              "restart": "/usr/bin/scummvm-static-play tremendous-corporation"
+              "restart": "/usr/bin/scummvm-play tremendous-corporation"
             },
             {
               "id": "wage-collection",
               "label": "World Builder (WAGE) game collection",
               "detail": "93 MB",
-              "restart": "/usr/bin/scummvm-static-play wage-collection"
+              "restart": "/usr/bin/scummvm-play wage-collection"
             },
             {
               "id": "broken-sword-25",
@@ -470,7 +470,7 @@
           ]
         }
       ],
-      "exchange": {"label": "Load game data", "accept": [".zip"], "prefer": ["scummvm-static"]}
+      "exchange": {"label": "Load game data", "accept": [".zip"]}
     },
     "love": {
       "requires": ["love"],
@@ -635,7 +635,7 @@
       },
       "guide": {
         "title": "Cage",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. "
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. "
       },
       "activity": {
         "category": "demos"
@@ -682,7 +682,7 @@
       },
       "guide": {
         "title": "Sway",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {
@@ -731,7 +731,7 @@
       },
       "guide": {
         "title": "Sway with SFWBar",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {

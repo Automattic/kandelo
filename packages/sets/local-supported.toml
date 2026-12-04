@@ -988,10 +988,6 @@ name = "scummvm"
 class = "user-software"
 
 [[packages]]
-name = "scummvm-static"
-class = "user-software"
-
-[[packages]]
 name = "scummvm-docs"
 class = "browser-product"
 

@@ -44,7 +44,7 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     for (const executionBackend of ['ordinary', 'memory-group'] as const) {
     stdout = ''; stderr = '';
     const child = await host.spawnFromVfs('/bin/sh', ['sh', '-c', [
-      'for p in /usr/bin/cage /usr/bin/foot /usr/bin/sway /usr/bin/sfwbar /usr/bin/freeciv /usr/bin/scummvm-static; do',
+      'for p in /usr/bin/cage /usr/bin/foot /usr/bin/sway /usr/bin/sfwbar /usr/bin/freeciv /usr/bin/scummvm; do',
       '  test -x "$p" || exit 17;',
       'done;',
       "printf 'shared-desktop-node-startup PASS\\n' > /tmp/desktop-startup-proof;",

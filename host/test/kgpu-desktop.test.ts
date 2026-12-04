@@ -660,7 +660,7 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
 const partialDir = join(root, 'local-binaries/partial');
 const partial: { file: string; sha256: string; packages: string[] } | null =
   existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
-const PARTIAL_PACKAGES = ['sway', 'foot', 'scummvm-static'];
+const PARTIAL_PACKAGES = ['sway', 'foot', 'scummvm'];
 const withoutPartial = PARTIAL_PACKAGES.some(pkg => !partial?.packages.includes(pkg));
 const PARTIAL_NOTE = withoutPartial ? ` (needs ./run.sh partial shell ${PARTIAL_PACKAGES.join(' ')}; developer-local, CI does not run it)` : '';
 describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
@@ -682,7 +682,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       const clientStart = Date.now();
       const commitsBefore = Atomics.load(m.stats, COMMITS);
       const importsBefore = ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE);
-      const client = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm-static'],
+      const client = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm'],
         { ...user, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -707,7 +707,7 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // The total is not compared with the count before the client came:
       // Sway lays Foot out again afterwards, and its new buffers and its
       // title text are new objects of Sway's own.
-      const engine = (await m.host.enumProcs()).find(p => p.comm === 'scummvm-static' && p.pid !== client.pid);
+      const engine = (await m.host.enumProcs()).find(p => p.comm === 'scummvm' && p.pid !== client.pid);
       expect(engine, m.detail()).toBeDefined();
       const killedAt = Date.now();
       expect(await m.host.signalProcess(engine!.pid, SIGKILL)).toBe(true);

@@ -10,7 +10,7 @@
 //! infallible allocation that hits the ceiling aborts this test binary, the
 //! native image of the kernel trap.
 //!
-//! The defect this pins (D6-1): exec of the grouped `scummvm-static` read
+//! The defect this pins (D6-1): exec of the grouped static ScummVM (since retired) read
 //! its SDK group image, a 34.6 MB DEFLATE member of a lazy archive, through
 //! `kernel_exec_target_read`. Under a small kernel cap the member's
 //! inflation (`zip::extract`) and then its copy into the inode both

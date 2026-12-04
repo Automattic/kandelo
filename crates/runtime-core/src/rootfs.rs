@@ -4957,7 +4957,7 @@ where
 /// WHY a move and not a copy: once the inode holds the bytes, the cached
 /// copy serves nothing the inode does not, so keeping both doubled the
 /// kernel memory a materialized member costs (two 34.6 MB copies for a
-/// grouped `scummvm-static` image). The copy was also an infallible
+/// grouped static ScummVM image, since retired). The copy was also an infallible
 /// allocation, and in the kernel an allocation that cannot be served traps
 /// the whole instance instead of failing the read with `ENOMEM`. A member
 /// still shared elsewhere (never the case in the single-threaded kernel,
