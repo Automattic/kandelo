@@ -2416,6 +2416,7 @@ export function buildDlopenImports(
         scratch: groupedSideModule.scratch,
         replica: groupedSideModule.replica,
         growPrivate: (delta: number) => channel.growPrivate(delta),
+        breakCopyOnWrite: (address: number) => channel.breakCopyOnWrite(address),
         resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
           const source = computeForkModuleTemplateIdSync(ordinary);
           const digest = Array.from(source, (byte) => byte.toString(16).padStart(2, "0")).join("");

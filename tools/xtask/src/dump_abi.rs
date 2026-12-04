@@ -4053,6 +4053,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str(&format!("export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = {} as const;\n\n",
         shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     out.push_str(&render_ts_kgpu());
+    out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1 = {} as const;\n\n",
+        shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
@@ -7515,6 +7517,7 @@ fn extension_requests() -> Value {
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
     requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
+    requests.insert("MEMORY_GROUP_BREAK_COW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
     requests.insert(

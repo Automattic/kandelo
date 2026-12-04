@@ -19,15 +19,19 @@ function fixture() {
 }
 function leb(value: number): number[] { const out: number[] = []; do { const byte = value & 127; value >>>= 7; out.push(byte | (value ? 128 : 0)); } while (value); return out; }
 const text = (value: string): number[] => { const bytes = [...new TextEncoder().encode(value)]; return [...leb(bytes.length), ...bytes]; };
-function artifact(patch: object = {}, start = false): ArrayBuffer {
+const COW_IMPORT: [string, string] = [G.MEMORY_GROUP_COW_MODULE, G.MEMORY_GROUP_COW_IMPORT];
+function artifact(patch: object = {}, start = false, kernelImports: readonly (readonly [string, string])[] = [COW_IMPORT]): ArrayBuffer {
   const metadata = { version: 3, layout: 3, threadAttach: 2, cooperativeStop: 3, executionBarrier: 1, orderedWaitQueue: 2, kernelGrowth: 1,
-    initialPages: 1, maximumPages: 16, accessProfile: 'outlined', sourceSha256: '0'.repeat(64), helpersSha256: '1'.repeat(64), ...patch };
+    kernelCopyOnWrite: 1, initialPages: 1, maximumPages: 16, accessProfile: 'outlined', sourceSha256: '0'.repeat(64), helpersSha256: '1'.repeat(64), ...patch };
   const bytes = [0,97,115,109,1,0,0,0];
   const section = (id: number, body: number[]) => bytes.push(id, ...leb(body.length), ...body);
   section(1, [start ? 2 : 1,0x60,1,0x7f,1,0x7f,...(start ? [0x60,0,0] : [])]);
-  section(2, [2,...text(G.MEMORY_GROUP_MODULE),...text('memory'),2,3,1,32,
-    ...text(G.MEMORY_GROUP_GROWTH_MODULE),...text(G.MEMORY_GROUP_GROWTH_IMPORT),0,0]);
-  if (start) { section(3,[1,1]); section(8,[1]); section(10,[1,2,0,0x0b]); }
+  // Every kernel request is a function of type 0, (i32) -> i32.
+  section(2, [2 + kernelImports.length,...text(G.MEMORY_GROUP_MODULE),...text('memory'),2,3,1,32,
+    ...text(G.MEMORY_GROUP_GROWTH_MODULE),...text(G.MEMORY_GROUP_GROWTH_IMPORT),0,0,
+    ...kernelImports.flatMap(([module, name]) => [...text(module),...text(name),0,0])]);
+  // The start function follows the growth and kernel imports.
+  if (start) { section(3,[1,1]); section(8,[1 + kernelImports.length]); section(10,[1,2,0,0x0b]); }
   section(0,[...text(G.MEMORY_GROUP_SECTION), ...new TextEncoder().encode(JSON.stringify(metadata))]);
   return Uint8Array.from(bytes).buffer;
 }
@@ -168,7 +172,8 @@ describe('normal grouped Worker initialization', () => {
     await vi.advanceTimersByTimeAsync(5); await refusal;
     expect(terminate).not.toHaveBeenCalled(); f.close();
   });
-  it.each([{ layout: 2 }, { threadAttach: 1 }, { maximumPages: 1 }, { accessProfile: 'research' }])('refuses incompatible executable metadata %j', patch => {
+  it.each([{ layout: 2 }, { threadAttach: 1 }, { maximumPages: 1 }, { accessProfile: 'research' },
+    { kernelCopyOnWrite: undefined }, { kernelCopyOnWrite: 2 }])('refuses incompatible executable metadata %j', patch => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact(patch);
     expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('Incompatible');
     runtime.detach(); f.close();
@@ -223,6 +228,29 @@ describe('normal grouped Worker initialization', () => {
     }, runtime);
     expect(events).toHaveLength(1); expect(events[0].type).toBe('error');
     expect(events[0].message).toContain('defer its start'); runtime.detach(); f.close();
+  });
+  it('admits the exact copy-on-write import and binds it to the kernel channel', () => {
+    const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact();
+    const module = new WebAssembly.Module(bytes);
+    expect(WebAssembly.Module.imports(module)).toContainEqual({ module: G.MEMORY_GROUP_COW_MODULE, name: G.MEMORY_GROUP_COW_IMPORT, kind: 'function' });
+    expect(describeWasmArtifactPolicyFailures(bytes, { supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS })).toEqual([]);
+    runtime.validate(module, bytes, 100, 100);
+    const imports = runtime.imports({}, 4096) as Record<string, Record<string, unknown>>;
+    expect(typeof imports[G.MEMORY_GROUP_COW_MODULE]![G.MEMORY_GROUP_COW_IMPORT]).toBe('function');
+    runtime.detach(); f.close();
+  });
+  // Signature policy judges each import present; the Worker's admission
+  // also requires the one exact import, so an old artifact cannot start.
+  it.each([
+    ['missing', [], false],
+    ['another name', [[G.MEMORY_GROUP_COW_MODULE, 'unknown']], true],
+    ['an extra unknown name', [COW_IMPORT, [G.MEMORY_GROUP_COW_MODULE, 'unknown']], true],
+    ['duplicated', [COW_IMPORT, COW_IMPORT], true],
+  ] as const)('refuses a grouped program whose copy-on-write import is %s', (_case, kernelImports, policyRefuses) => {
+    const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact({}, false, kernelImports);
+    expect(describeWasmArtifactPolicyFailures(bytes, { supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS }).length > 0).toBe(policyRefuses);
+    expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('copy-on-write');
+    runtime.detach(); f.close();
   });
   it('keeps ordinary artifact refusal and admits only the explicit grouped extension policy', () => {
     const bytes = artifact();

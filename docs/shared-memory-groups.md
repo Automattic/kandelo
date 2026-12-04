@@ -159,11 +159,14 @@ The normal SDK currently emits the required memory namespace
 `kandelo.memory-group.v3`, custom section `kandelo.memory-group`, and executable
 metadata `version: 3`, `layout: 3`. Its additional metadata requires
 `threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 1` and
-`orderedWaitQueue: 2` and `kernelGrowth: 1`. The required function namespace
-`kandelo.memory-group-growth.v1` exports
+`orderedWaitQueue: 2`, `kernelGrowth: 1` and `kernelCopyOnWrite: 1`. The
+required function namespace `kandelo.memory-group-growth.v1` exports
 `__kandelo_memory_group_grow_v1(i32) -> i32`: an unsigned page delta returns
-the old virtual page count or -1 on allocation refusal. A grouped artifact
-without this exact import is rejected. These identities come from
+the old virtual page count or -1 on allocation refusal. The required namespace
+`kandelo.memory-group-cow.v1` exports
+`__kandelo_memory_group_break_cow_v1(i32) -> i32`: a virtual address on a
+copy-on-write page returns the physical address of a private frame or -1 on
+refusal. A grouped artifact without either exact import is rejected. These identities come from
 `crates/program-abi/src/program_extensions.rs` and the normal SDK translator;
 readers must validate them, rather than infer compatibility from a report title.
 Program ABI 56, host adapter 40, kernel group protocol 1 and mapping-description
