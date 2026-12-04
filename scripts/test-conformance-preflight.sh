@@ -30,7 +30,7 @@ check_runner() {
     mkdir -p "$root/tests/sortix/os-test-local/malloc"
     touch "$root/tests/sortix/os-test-local/malloc/local.c"
     touch "$root/sysroot/lib/libc.a" "$root/local-binaries/kandelo_image_module32.wasm"
-    touch "$root/host/wasm/"{kernel.wasm,rootfs.vfs.zst}
+    touch "$root/host/wasm/"{kernel.wasm,rootfs.kandelo-disk}
     touch "$root/examples/echo.c"
     mkdir -p "$root/target/fixture/release" "$root/sysroot64/lib"
     touch "$root/sysroot64/lib/libc.a"
@@ -41,11 +41,11 @@ check_runner() {
 #!/usr/bin/env bash
 case "$1" in
     --check-candidates) shift; location="host/wasm/${1##*/}" ;;
-    --browser-rootfs) location="host/wasm/rootfs.vfs.zst" ;;
+    --browser-rootfs) location="host/wasm/rootfs.kandelo-disk" ;;
     *) location="host/wasm/$1" ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
-if [[ "$location" == *rootfs.vfs.zst || "$location" == *kernel.wasm || "$location" == *ruby.wasm || "$location" == *exec-child.wasm ]]; then
+if [[ "$location" == *rootfs.kandelo-disk || "$location" == *kernel.wasm || "$location" == *ruby.wasm || "$location" == *exec-child.wasm ]]; then
     [ -f "$root/$location" ] || exit 1
 fi
 printf '%s\n' "$root/$location"
@@ -90,24 +90,24 @@ case "${0##*/}" in
     node)
         case "$*" in *check-conformance-rootfs.ts*) exit 0 ;; esac
         if [ "$FIXTURE_CASE" = late-rootfs ]; then
-            rm -f host/wasm/rootfs.vfs.zst
+            rm -f host/wasm/rootfs.kandelo-disk
             if [ -n "${KANDELO_RUNNER_SETUP_ERROR_FILE:-}" ]; then
-                echo 'Missing rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.' > "$KANDELO_RUNNER_SETUP_ERROR_FILE"
+                echo 'Missing rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.' > "$KANDELO_RUNNER_SETUP_ERROR_FILE"
             fi
         fi
-        if [ ! -f host/wasm/rootfs.vfs.zst ]; then
-            echo 'Binary not found: rootfs.vfs.zst' >&2
+        if [ ! -f host/wasm/rootfs.kandelo-disk ]; then
+            echo 'Binary not found: rootfs.kandelo-disk' >&2
             exit 1
         fi
         ;;
     npx)
         if [ "$FIXTURE_CASE" = late-rootfs ]; then
-            rm -f host/wasm/rootfs.vfs.zst
-            echo 'SETUP ERROR: missing rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.' >&2
+            rm -f host/wasm/rootfs.kandelo-disk
+            echo 'SETUP ERROR: missing rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.' >&2
             exit 2
         fi
-        if [ ! -f host/wasm/rootfs.vfs.zst ]; then
-            echo 'Error: missing rootfs.vfs.zst' >&2
+        if [ ! -f host/wasm/rootfs.kandelo-disk ]; then
+            echo 'Error: missing rootfs.kandelo-disk' >&2
             exit 1
         fi
         for arg in "$@"; do
@@ -128,8 +128,8 @@ SH
 
     case "$missing" in
         rootfs)
-            rm "$root/host/wasm/rootfs.vfs.zst"
-            expected='rootfs.vfs.zst'
+            rm "$root/host/wasm/rootfs.kandelo-disk"
+            expected='rootfs.kandelo-disk'
             remedy='scripts/build-rootfs.sh'
             ;;
         kernel)

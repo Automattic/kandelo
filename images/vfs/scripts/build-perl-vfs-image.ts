@@ -2,7 +2,7 @@
  * Build a pre-built VFS image containing Perl 5.40.3 stdlib for the
  * browser demo.
  *
- * Produces: apps/browser-demos/public/perl.vfs.zst, or the path given as
+ * Produces: apps/browser-demos/public/perl.kandelo-disk, or the path given as
  * the first argument (a resolver build passes one under its work root).
  *
  * Usage: npx tsx images/vfs/scripts/build-perl-vfs-image.ts [output]
@@ -27,7 +27,7 @@ const REPO_ROOT = join(SCRIPT_DIR, "..", "..", "..");
 // + extract the upstream tarball. The directory layout matches:
 // `bash packages/registry/perl/build-perl.sh` extracts into perl-src/.
 const LEGACY_SRC = join(REPO_ROOT, "packages", "registry", "perl", "perl-src");
-const OUT_FILE = join(REPO_ROOT, "apps", "browser-demos", "public", "perl.vfs.zst");
+const OUT_FILE = join(REPO_ROOT, "apps", "browser-demos", "public", "perl.kandelo-disk");
 
 // Target prefix in the VFS (matches Perl's compiled-in privlib)
 const PRIVLIB = "/usr/lib/perl5/5.40.3";

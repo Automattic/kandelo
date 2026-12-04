@@ -128,8 +128,8 @@ function controller(machine: SessionMachine | null, api: SessionSignalling, pair
 }
 
 test("a shared link names the machine and the session, never scripts or other state", () => {
-  const link = sessionLink("https://kandelo.test/app/?vfs=https://images.test/doom.vfs.zst&profile=doom&debug=1#k1=script", "abcdefghijklmnopqrstuvwxyz", "LAN party");
-  assert.equal(link, "https://kandelo.test/app/?vfs=https%3A%2F%2Fimages.test%2Fdoom.vfs.zst&profile=doom&network=abcdefghijklmnopqrstuvwxyz&networkName=LAN+party");
+  const link = sessionLink("https://kandelo.test/app/?vfs=https://images.test/doom.kandelo-disk&profile=doom&debug=1#k1=script", "abcdefghijklmnopqrstuvwxyz", "LAN party");
+  assert.equal(link, "https://kandelo.test/app/?vfs=https%3A%2F%2Fimages.test%2Fdoom.kandelo-disk&profile=doom&network=abcdefghijklmnopqrstuvwxyz&networkName=LAN+party");
   // A page that runs the default machine names none.
   assert.equal(sessionLink("https://kandelo.test/app/", "abcdefghijklmnopqrstuvwxyz", "LAN party"),
     "https://kandelo.test/app/?network=abcdefghijklmnopqrstuvwxyz&networkName=LAN+party");

@@ -429,7 +429,8 @@ function validateCandidateVfs(value: unknown): ProtectedCandidateVfsSource {
     url.password !== "" ||
     url.search !== "" ||
     url.hash !== "" ||
-    !url.pathname.endsWith(`/${productId}/product.vfs.zst`)
+    !["product.kandelo-disk", "product.vfs.zst"].some(name =>
+      url.pathname.endsWith(`/${productId}/${name}`))
   ) {
     throw new Error("candidate VFS does not use its protected local URL");
   }

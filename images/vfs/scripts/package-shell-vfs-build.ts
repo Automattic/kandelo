@@ -117,7 +117,7 @@ export function resolvePolicyBoundVfsWasmArtifact(
 export async function loadShellBaseFileSystem(
   maxByteLength: number,
 ): Promise<KandeloImageFs> {
-  const shellImagePath = resolveVfsArtifact("programs/shell.vfs.zst", "shell");
+  const shellImagePath = resolveVfsArtifact("programs/shell.kandelo-disk", "shell");
   return loadShellBaseFileSystemFromImage(
     new Uint8Array(readFileSync(shellImagePath)),
     maxByteLength,

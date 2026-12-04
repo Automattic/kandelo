@@ -29,7 +29,7 @@ const item = {
   title: "Bar",
   packages: [],
   bootCommand: ["/bin/login"],
-  vfsImageUrl: "https://example.test/bar.vfs.zst",
+  vfsImageUrl: "https://example.test/bar.kandelo-disk",
 } as unknown as GalleryItem;
 
 const decoded = async (url: string) => {

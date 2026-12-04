@@ -88,40 +88,40 @@ export const OPTIONAL_URLS = {
   ...import.meta.glob("../../../../packages/registry/mariadb/mariadb-install-64/share/mysql/mysql_system_tables_data.sql", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/erlang-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm32/erlang-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/erlang-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm32/erlang-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../public/erlang.vfs.zst", {
+  ...import.meta.glob("../../public/erlang.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/wordpress.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm32/wordpress.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/wordpress.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm32/wordpress.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../public/wordpress.vfs.zst", {
+  ...import.meta.glob("../../public/wordpress.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../public/mariadb.vfs.zst", {
+  ...import.meta.glob("../../public/mariadb.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../public/mariadb-64.vfs.zst", {
+  ...import.meta.glob("../../public/mariadb-64.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../local-binaries/programs/wasm64/mariadb-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm64/mariadb-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm64/mariadb-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm64/mariadb-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
 } as Record<string, () => Promise<string>>;

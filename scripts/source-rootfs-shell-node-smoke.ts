@@ -239,7 +239,7 @@ function parseArgs(args: string[]): {
 function usage(): never {
   throw new Error(
     "usage: npx tsx scripts/source-rootfs-shell-node-smoke.ts " +
-      "--image <shell.vfs.zst> --kernel <kernel.wasm> " +
+      "--image <shell.kandelo-disk> --kernel <kernel.wasm> " +
       "--experimental-terminal-session <experimental-terminal-session.json> " +
       "--demo-config <demo.json> --demo-profile-overlay <profiles.json>",
   );

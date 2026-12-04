@@ -14,7 +14,7 @@ test("offline program compatibility owns a production fixture instead of borrowi
   const spec = "/checkout/apps/browser-demos/test/program-compatibility.spec.ts";
   assert.equal(playwrightTestIgnoreForEnvironment({}).some(pattern => pattern.test(spec)), true);
   assert.equal(playwrightTestIgnoreForEnvironment({
-    KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL: "http://127.0.0.1:57413/program-compatibility.vfs",
+    KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL: "http://127.0.0.1:57413/program-compatibility.kandelo-disk",
   }).some(pattern => pattern.test(spec)), false);
 });
 

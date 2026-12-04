@@ -20,7 +20,7 @@ import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 //    mandoc-browser-bundle bash-docs ...`), when its selection includes the
 //    man viewer. Lazy archives resolve through the Node host's repository
 //    resolver, as a developer's shell would.
-//  - the canonical source-only `shell.vfs.zst`, with every docs archive it
+//  - the canonical source-only `shell.kandelo-disk`, with every docs archive it
 //    declares bound offline via `rootfsLazyAssets`, so the test never
 //    touches the network and fails loudly if recorded archive integrity
 //    drifts from the bytes on disk.
@@ -62,7 +62,7 @@ const MAN_ASSETS = existsSync(join(sourceOnlyProgramsDir, MAN_INDEX))
 
 const shellImagePath = usePartial
   ? join(partialDir, partialManifest!.file)
-  : join(sourceOnlyProgramsDir, "shell.vfs.zst");
+  : join(sourceOnlyProgramsDir, "shell.kandelo-disk");
 const available =
   kernelPath !== null &&
   existsSync(shellImagePath) &&

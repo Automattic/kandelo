@@ -26,28 +26,28 @@ import type {
 import type { Plugin } from "vite";
 
 describe("normal binary mirror URL globs", () => {
-  const specifier = "../../local-binaries/programs/wasm32/lamp.vfs.zst";
+  const specifier = "../../local-binaries/programs/wasm32/lamp.kandelo-disk";
   const code = `export const images = import.meta.glob(${JSON.stringify(specifier)}, `
     + '{ query: "?url", import: "default" });';
 
   it("asks the binary authority even when the authored mirror is absent", () => {
     const requests: string[] = [];
     const rewritten = rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: (relPath) => {
         requests.push(relPath);
         return `@binaries/${relPath}?url`;
       },
     });
-    expect(requests).toEqual(["programs/wasm32/lamp.vfs.zst"]);
+    expect(requests).toEqual(["programs/wasm32/lamp.kandelo-disk"]);
     expect(rewritten).toContain(JSON.stringify(specifier));
-    expect(rewritten).toContain('import("@binaries/programs/wasm32/lamp.vfs.zst?url")');
+    expect(rewritten).toContain('import("@binaries/programs/wasm32/lamp.kandelo-disk?url")');
     expect(rewritten).not.toContain("import.meta.glob");
   });
 
   it("distinguishes an absent asset from a rejected provenance check", () => {
     const options = {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: () => null,
     };
     expect(rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", options))
@@ -61,12 +61,12 @@ describe("normal binary mirror URL globs", () => {
 
   it("defers development import analysis until the optional loader is called", () => {
     const rewritten = rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: (relPath) => `/@id/@binaries/${relPath}?url`,
       deferDevImportAnalysis: true,
     });
     expect(rewritten).toContain(
-      '((id)=>import(/* @vite-ignore */ id))("/@id/@binaries/programs/wasm32/lamp.vfs.zst?url")',
+      '((id)=>import(/* @vite-ignore */ id))("/@id/@binaries/programs/wasm32/lamp.kandelo-disk?url")',
     );
   });
 });
@@ -168,7 +168,7 @@ describe("SourceOnly Vite asset snapshots", () => {
   it("rewrites an exact mirror glob when only SourceOnly owns the artifact", () => {
     const relPath = "programs/wasm32/optional/demo.wasm";
     const specifier = "../../../../local-binaries/programs/wasm32/optional/demo.wasm";
-    const poisonedFallback = "../../public/poison.vfs.zst";
+    const poisonedFallback = "../../public/poison.kandelo-disk";
     const session: SourceOnlyBinarySnapshotSession = {
       snapshots(paths) {
         return paths.map((path) =>
@@ -236,7 +236,7 @@ describe("SourceOnly Vite asset snapshots", () => {
         "ambient.zip",
         "ambient.wasm",
         "ambient.vfs",
-        "ambient.vfs.zst",
+        "ambient.kandelo-disk",
         "ambient.sql",
         "ambient.data.json",
         "extensionless-output",
@@ -252,7 +252,7 @@ describe("SourceOnly Vite asset snapshots", () => {
         "ambient.zip",
         "ambient.wasm",
         "ambient.vfs",
-        "ambient.vfs.zst",
+        "ambient.kandelo-disk",
         "ambient.sql",
         "ambient.data.json",
         "extensionless-output",

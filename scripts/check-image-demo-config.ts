@@ -5,7 +5,7 @@
  *
  * This file also implements the BAKED-EQUALS-TRACKED comparison: for every
  * single-source image, the `/etc/kandelo/demo.json` baked into the built
- * `.vfs`/`.vfs.zst` artifact must be byte-for-byte identical to its tracked
+ * `.vfs`/`.kandelo-disk` artifact must be byte-for-byte identical to its tracked
  * source. That needs `KandeloImageFs.loadImage` from images/vfs/lib, which is
  * TypeScript — this file used to be a plain `.mjs` invoked with bare `node`
  * specifically so it could not import TypeScript, which is why the
@@ -170,18 +170,18 @@ export const COMPOSED_TRACKED_SOURCES = new Set<string>([
  * rather than a silent skip — see the "not classified" check below.
  */
 export const SINGLE_SOURCE_IMAGE_ARTIFACTS: Record<string, string> = {
-  "packages/registry/web-stack-vfs/demo.json": "programs/wasm32/web-stack-vfs.vfs.zst",
+  "packages/registry/web-stack-vfs/demo.json": "programs/wasm32/web-stack-vfs.kandelo-disk",
   "packages/registry/wordpress-family-vfs/demo.json":
-    "programs/wasm32/wordpress-family-vfs.vfs.zst",
-  "packages/registry/redis-vfs/redis-demo.json": "programs/wasm32/redis-vfs.vfs.zst",
-  "packages/registry/nginx/nginx-demo.json": "programs/wasm32/nginx-vfs.vfs.zst",
-  "packages/registry/nginx/nginx-php-demo.json": "programs/wasm32/nginx-php-vfs.vfs.zst",
+    "programs/wasm32/wordpress-family-vfs.kandelo-disk",
+  "packages/registry/redis-vfs/redis-demo.json": "programs/wasm32/redis-vfs.kandelo-disk",
+  "packages/registry/nginx/nginx-demo.json": "programs/wasm32/nginx-vfs.kandelo-disk",
+  "packages/registry/nginx/nginx-php-demo.json": "programs/wasm32/nginx-php-vfs.kandelo-disk",
   "packages/registry/nginx-python-vfs/nginx-python-demo.json":
-    "programs/wasm32/nginx-python-vfs.vfs.zst",
-  "packages/registry/wordpress/wordpress-demo.json": "programs/wasm32/wordpress.vfs.zst",
-  "packages/registry/wordpress/lamp-demo.json": "programs/wasm32/lamp.vfs.zst",
-  "packages/registry/ruby/ruby-todo-demo.json": "programs/wasm32/ruby-todo-vfs.vfs.zst",
-  "packages/registry/python-vfs/python-demo.json": "programs/wasm32/python.vfs.zst",
+    "programs/wasm32/nginx-python-vfs.kandelo-disk",
+  "packages/registry/wordpress/wordpress-demo.json": "programs/wasm32/wordpress.kandelo-disk",
+  "packages/registry/wordpress/lamp-demo.json": "programs/wasm32/lamp.kandelo-disk",
+  "packages/registry/ruby/ruby-todo-demo.json": "programs/wasm32/ruby-todo-vfs.kandelo-disk",
+  "packages/registry/python-vfs/python-demo.json": "programs/wasm32/python.kandelo-disk",
 };
 
 const O_RDONLY = 0;
@@ -221,7 +221,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 /**
  * Read a built image artifact's raw bytes, or return `null` when the image
  * has not been built. Never throws for "not built" — a fresh worktree has
- * zero `.vfs.zst` files and this check must skip cleanly there, not fail.
+ * zero `.kandelo-disk` files and this check must skip cleanly there, not fail.
  *
  * `sourceOnlyBinaryRoot() !== null` mirrors exactly how the rest of the
  * platform decides which artifact tier is live
@@ -296,7 +296,7 @@ export function checkBakedEqualsTracked(
       report.skippedNotBuilt.push(relPath);
       continue;
     }
-    // `loadImage` decodes a `.vfs.zst` itself and authenticates the image's
+    // `loadImage` decodes a `.kandelo-disk` itself and authenticates the image's
     // cohort seals before any read, like the reader the builders use.
     const fs = KandeloImageFs.create();
     fs.loadImage(imageBytes);

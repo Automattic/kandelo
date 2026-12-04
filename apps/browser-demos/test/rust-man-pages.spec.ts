@@ -18,7 +18,7 @@ if (!available && process.env.KANDELO_REQUIRE_RUST_MANUALS === "1") {
 test("Rust manuals render through the installed shell man command", async ({ page }) => {
   test.skip(!available, "Requires the partial Rust manuals shell");
   test.setTimeout(240_000);
-  await page.goto("/?vfs=%2F%40kandelo-partial%2Fimage.vfs.zst&profile=shell");
+  await page.goto("/?vfs=%2F%40kandelo-partial%2Fimage.kandelo-disk&profile=shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute(
     "data-status", "running", { timeout: 180_000 },
   );

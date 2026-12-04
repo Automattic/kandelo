@@ -43,4 +43,4 @@ script_path = "packages/registry/rootfs/build-rootfs-package.sh"
 
 [[outputs]]
 name = "rootfs"
-wasm = "rootfs.vfs.zst"
+wasm = "rootfs.kandelo-disk"

@@ -70,7 +70,7 @@ it("copies large random blocks with canonical shell dd as uid 1000", async () =>
   const coreutils = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/coreutils/coreutils.wasm")));
   let output = "";
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.vfs.zst"))),
+    rootfsImage: new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))),
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",

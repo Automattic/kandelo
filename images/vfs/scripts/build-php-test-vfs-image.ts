@@ -424,15 +424,15 @@ async function main(): Promise<void> {
   const intlPath = runtime?.closureHostPaths.get("php/intl.so") ??
     [...extensionDirectories].reverse().map((dir) => join(dir, "intl.so"))
       .find((path) => existsSync(path));
-  const rootfsPath = process.env.ROOTFS_VFS ?? tryResolveBinary("rootfs.vfs.zst") ??
-    tryResolveBinary("programs/rootfs.vfs.zst") ?? join(repositoryRoot, "host/wasm/rootfs.vfs.zst");
+  const rootfsPath = process.env.ROOTFS_VFS ?? tryResolveBinary("rootfs.kandelo-disk") ??
+    tryResolveBinary("programs/rootfs.kandelo-disk") ?? join(repositoryRoot, "host/wasm/rootfs.kandelo-disk");
   const sourceRoot = process.env.PHP_SOURCE_DIR ?? ensureSourceExtract(
     "php",
     repositoryRoot,
     existsSync(localSource) ? localSource : undefined,
   );
   const outputPath = process.env.PHP_TEST_VFS_OUT ??
-    join(repositoryRoot, "apps/browser-demos/public/php-test.vfs.zst");
+    join(repositoryRoot, "apps/browser-demos/public/php-test.kandelo-disk");
   const maximumBytes = Number(process.env.PHP_TEST_VFS_MAX_BYTES ?? DEFAULT_FS_MAX_BYTES);
   const fingerprint = phpTestVfsFingerprint({
     sourceRoot,

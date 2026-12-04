@@ -100,7 +100,7 @@ is_expected_fail() {
 check_prereqs() {
     local missing=0
 
-    if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.vfs.zst >/dev/null; then
+    if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
         echo "ERROR: MariaDB test VFS image not found. Run: ./run.sh build mariadb-test" >&2
         missing=1
     fi

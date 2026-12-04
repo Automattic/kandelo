@@ -1,6 +1,7 @@
 import type { BootDescriptor, GalleryItem } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { encodeBootDescriptor, HARD_CAPS } from "../../../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../../../web-libs/kandelo-session/src/boot-inputs";
+import { isLocalVfsImage } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { descriptorFromGalleryItem } from "../gallery-descriptor";
 import { ToolError } from "./contract";
 
@@ -24,6 +25,7 @@ export async function buildLaunchLink(
   startupScript: string | undefined,
 ): Promise<LaunchLink> {
   let descriptor = item ? descriptorFromGalleryItem(item, current) : current;
+  if (isLocalVfsImage(descriptor)) throw new ToolError("UNAVAILABLE", "This disk image is stored on this device. Export the disk image to share it.");
   if (item) descriptor = { ...descriptor, boot: { ...descriptor.boot, inputs: undefined, parameters: undefined } };
   if (startupScript !== undefined) descriptor = await withStartupScript(descriptor, startupScript);
   const url = new URL(itemUrl);

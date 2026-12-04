@@ -19,7 +19,7 @@ let images: ArrayBuffer[];
 window.prepareProgramBenchmark = async count => {
   [kernel, ...images] = await Promise.all([
     load("./kernel.wasm"),
-    ...Array.from({ length: count }, (_, index) => load(`./image-${index}.vfs`)),
+    ...Array.from({ length: count }, (_, index) => load(`./image-${index}.kandelo-disk`)),
   ]);
 };
 window.runProgramBenchmark = (round, index, variant, workload) =>

@@ -103,7 +103,9 @@
     },
     "./wasm": "./wasm/kernel.wasm",
     "./kernel.wasm": "./wasm/kernel.wasm",
-    "./rootfs.vfs.zst": "./wasm/rootfs.vfs.zst",
+    "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",
+    "./rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
+    "./wasm/rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
     "./wasm/*": "./wasm/*",
     "./package.json": "./package.json"
   },

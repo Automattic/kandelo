@@ -313,7 +313,7 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
     }
 }
 
-/// Return content for dynamic files that cannot be owned by rootfs.vfs.zst.
+/// Return content for dynamic files that cannot be owned by rootfs.kandelo-disk.
 ///
 /// Static `/etc` policy and data, including OpenSSL configuration and trust
 /// roots, belong to the mounted image. `/etc/mtab` is the exception because it

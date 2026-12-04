@@ -43,7 +43,7 @@
 //!       then diff their `programs/` subtrees. Exits non-zero if the build
 //!       is not reproducible, so a scheduled run flags the gap.
 //!
-//! VFS image packages (`*.vfs.zst`, e.g. `nginx-php-vfs`) are programs-tree
+//! VFS image packages (`*.kandelo-disk`, e.g. `nginx-php-vfs`) are programs-tree
 //! outputs like any other and are compared byte-for-byte. When one differs,
 //! both modes also decode the two images and name the files inside that
 //! differ (`vfs_image_describe::explain_image_difference`), because the
@@ -422,9 +422,9 @@ fn run_build_twice(args: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Build outputs that are Kandelo VFS images (`<name>.vfs` / `<name>.vfs.zst`).
+/// Build outputs that are Kandelo VFS images (`<name>.vfs` / `<name>.kandelo-disk`).
 fn is_vfs_image(rel: &str) -> bool {
-    rel.ends_with(".vfs.zst") || rel.ends_with(".vfs")
+    rel.ends_with(".kandelo-disk") || rel.ends_with(".vfs") || rel.ends_with(".vfs.zst")
 }
 
 /// For each differing file, point at the exact `diffoscope` invocation (and
@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn vfs_images_are_recognised_by_extension() {
-        assert!(is_vfs_image("programs/wasm32/nginx-php.vfs.zst"));
+        assert!(is_vfs_image("programs/wasm32/nginx-php.kandelo-disk"));
         assert!(is_vfs_image("programs/wasm32/rootfs.vfs"));
         assert!(!is_vfs_image("programs/wasm32/nginx.wasm"));
     }

@@ -24,13 +24,13 @@ Check:
 - the URL is `http` or `https`;
 - the file is reachable without authentication;
 - the host allows cross-origin fetches from the Kandelo page;
-- the image is a valid `.vfs` or `.vfs.zst`;
+- the image is a valid `.vfs` or `.kandelo-disk`;
 - the image ABI matches the running Kandelo ABI if it contains Wasm programs.
 
 Inspect locally:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./my-machine.vfs.zst --metadata
+node tools/mkrootfs/bin/mkrootfs.mjs inspect ./my-machine.kandelo-disk --metadata
 ```
 
 ## External Gallery Entry Does Not Appear

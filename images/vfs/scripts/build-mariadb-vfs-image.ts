@@ -12,8 +12,8 @@ import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binarie
  * dependency on the matching bootstrap and brings up only that tree.
  *
  * Two target architectures are supported:
- *   bash build-mariadb-vfs-image.sh           → public/mariadb.vfs.zst    (wasm32)
- *   bash build-mariadb-vfs-image.sh --wasm64  → public/mariadb-64.vfs.zst (wasm64)
+ *   bash build-mariadb-vfs-image.sh           → public/mariadb.kandelo-disk    (wasm32)
+ *   bash build-mariadb-vfs-image.sh --wasm64  → public/mariadb-64.kandelo-disk (wasm64)
  *
  * A non-flag argument overrides the output path (a resolver build passes
  * one under its work root).
@@ -291,7 +291,7 @@ async function main(): Promise<void> {
       ? resolve(outputArgument)
       : join(
         repositoryRoot,
-        `apps/browser-demos/public/${useWasm64 ? "mariadb-64" : "mariadb"}.vfs.zst`,
+        `apps/browser-demos/public/${useWasm64 ? "mariadb-64" : "mariadb"}.kandelo-disk`,
       ),
   });
 }

@@ -120,7 +120,7 @@ cp /path/to/wasm-fork-instrument.wasm "$workspace/wasm-fork-instrument"
 chmod +x "$workspace/wasm-fork-instrument"
 npx tsx scripts/guest-build.ts \
   --kernel target/wasm32-unknown-unknown/release/kandelo_kernel.wasm \
-  --image /path/to/kandelo-build-image.vfs.zst \
+  --image /path/to/kandelo-build-image.kandelo-disk \
   --workspace "$workspace" --input "/opt/zig=$PWD/.scratch/guest-zig" \
   --env ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache --source-date-epoch 0 \
   --timeout-ms 900000 -- /bin/bash -ec \
@@ -140,10 +140,10 @@ optional fifth argument.
 
 ```bash
 npx tsx sdk/zig/guest/prepare-smoke-image.ts \
-  /path/to/kandelo-build-image.vfs.zst .scratch/guest-zig \
-  /path/to/wasm-fork-instrument.wasm .scratch/guest-zig-smoke.vfs
-zstd -1 -f .scratch/guest-zig-smoke.vfs
-KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.vfs.zst" \
+  /path/to/kandelo-build-image.kandelo-disk .scratch/guest-zig \
+  /path/to/wasm-fork-instrument.wasm .scratch/guest-zig-smoke-raw.kandelo-disk
+zstd -1 -f .scratch/guest-zig-smoke-raw.kandelo-disk -o .scratch/guest-zig-smoke.kandelo-disk
+KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.kandelo-disk" \
   npx --prefix apps/browser-demos playwright test \
   -c sdk/zig/guest/playwright.config.ts --project=chromium
 ```

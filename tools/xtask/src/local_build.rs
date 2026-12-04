@@ -421,7 +421,7 @@ pub(crate) struct BootstrapStep {
 /// resolution models, so nothing rebuilds it as a side effect of building a
 /// package node; `sdk` itself only checks that `sysroot`'s toolchain wrappers
 /// resolve, so it must run after `sysroot`); `rootfs` must follow `engine`
-/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.vfs.zst` image
+/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.kandelo-disk` image
 /// from packages the engine step just built) and precede `host-dist` (the
 /// TypeScript host build should see a fresh rootfs image, even though it
 /// does not currently read it at build time); `host-dist` must follow
@@ -1500,7 +1500,7 @@ pub(crate) fn expected_source_only_cache_key(
 /// directly or transitively — i.e. everything cleaning `node` invalidates.
 /// The returned set always includes `node` itself.
 ///
-/// This replaces the hand-written "also invalidated shell.vfs.zst" warnings
+/// This replaces the hand-written "also invalidated shell.kandelo-disk" warnings
 /// `run.sh`'s old `clean_target` hardcoded per package: the dependency graph
 /// already knows which products embed a given package (e.g. `nethack` is
 /// pulled in by `nethack-browser-bundle`, which `shell` depends on, which the
