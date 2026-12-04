@@ -1220,7 +1220,8 @@ describe("canonical source-rootfs shell", () => {
       shellCommand: "/usr/bin/love /usr/share/love/examples/pong",
     });
     const loveProfile = demo!.profiles!.love;
-    expect(loveProfile.runtime?.features).toEqual(["kms", "evdev-input"]);
+    // A kgpu display machine since slice 7 Task 7: LÖVE links kandelo-gl.
+    expect(loveProfile.runtime?.features).toEqual(["kms", "kgpu-display", "evdev-input"]);
     // SDL now uses the shared KMS cursor rather than a browser pointer.
     expect(loveProfile.presentation?.hostPointer).toBeUndefined();
     expect(loveProfile.dockActions).toEqual([{
@@ -1369,7 +1370,7 @@ describe("canonical source-rootfs shell", () => {
     expect(composed).toBe(`${JSON.stringify(base, null, 2)}\n`);
   });
 
-  it("pins the four GL computers to kgpu display machines (Task 4 review m6)", () => {
+  it("pins the GL computers to kgpu display machines (Task 4 review m6; slice 7 review I4)", () => {
     const root = tempRoot();
     const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
     for (const id of SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES) {
@@ -1414,7 +1415,7 @@ describe("canonical source-rootfs shell", () => {
         checked++;
       }
     }
-    // sdl2 from the base, and the three overlay profiles.
+    // sdl2 from the base, and the overlay profiles.
     expect(checked).toBe(SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES.length);
   });
 

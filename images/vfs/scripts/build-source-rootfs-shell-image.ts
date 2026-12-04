@@ -861,12 +861,21 @@ export function composeSourceRootfsDemoConfig(
 
 /**
  * The shell image's kgpu display machines (Rust GPU slice 6 rulings H3,
- * H6): their programs link kandelo-gl, which draws only on a display
- * machine, so composition refuses a profile here that does not ask for one
- * or does not launch grouped (Task 4 review m6). sdl2's profile is in the
- * package-owned base, the others in the image overlay; both are checked.
+ * H6; slice 7 J2 and J6): their programs link kandelo-gl, which draws only
+ * on a display machine, so composition refuses a profile here that does not
+ * ask for one or does not launch grouped (Task 4 review m6). sdl2's profile
+ * is in the package-owned base, the others in the image overlay; both are
+ * checked.
+ *
+ * WHY a list and not the profiles' own `kgpu-display` feature: the pin
+ * exists to catch a profile that lost that feature, which a set derived
+ * from it would silently drop. Nor can it come from the packages: the
+ * ffmpeg-fbdev profile requires the ffmpeg package, which links kandelo-gl
+ * for ffplay, yet runs ffmpeg on /dev/fb0 as an ordinary machine.
  */
-export const SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES = ["freeciv", "modeset", "scummvm", "sdl2"] as const;
+export const SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES = [
+  "freeciv", "modeset", "scummvm", "sdl2", "love", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
+] as const;
 
 /**
  * The composed demo config filtered to `selection`, as the bytes to bake.
