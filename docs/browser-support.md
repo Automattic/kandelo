@@ -843,8 +843,8 @@ and not the page canvas transferred into the GPU worker: such a canvas
 dies with its worker, and the display must survive a GPU-worker restart.
 On such a machine `attachKmsCanvas` and `kmsAttachBitmapRelay` throw, and
 old-stack GL is refused. Every other machine keeps the kernel worker's
-presenters. The choice is per machine until slice 8 makes every machine a
-display machine ([architecture](architecture.md#the-presenter-and-the-display-sink)).
+presenters. The choice is per machine
+([architecture](architecture.md#the-presenter-and-the-display-sink)).
 
 Engines: the relay, the presenter's formats and pacing were measured on
 Firefox 155, WebKit 26.6 and Chromium 153 in Playwright

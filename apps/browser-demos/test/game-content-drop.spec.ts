@@ -103,8 +103,8 @@ test("unknown ZIPs stay ordinary downloads and unsafe members are refused @slow"
 });
 
 // ScummVM links the kgpu driver, so it draws only on a kgpu display machine
-// (Rust GPU slice 7 Task 9). On the shell computer, which is not one until
-// slice 8, ScummVM's own detection still identifies the game, and the drop
+// (Rust GPU slice 7 Task 9). On the shell computer, which is not one,
+// ScummVM's own detection still identifies the game, and the drop
 // is then refused before anything starts, with the boundary named; the
 // original is saved, as for any refused import.
 test("a SCUMM game dropped on a computer that is not a kgpu display machine is refused with the boundary @slow", async ({ page, request }) => {
