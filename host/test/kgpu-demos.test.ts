@@ -31,6 +31,7 @@ import { NodeKernelHost } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
+import { resolvePackagePrefix } from './package-prefix';
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
@@ -71,6 +72,17 @@ beforeAll(async () => {
       ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf('/')));
       fs.writeFile(variant, grouped, 0o755);
     }
+    // SDL opens libudev.so.1 to find its input devices (the sdl2 package's
+    // runtime_libraries): libudev-zero's side module where the composer
+    // installs it, and its grouped variant at the library's content address
+    // (images/vfs/scripts/runtime-side-modules.ts).
+    const udev = join(resolvePackagePrefix('libudev-zero'), 'lib');
+    const library = new Uint8Array(readFileSync(join(udev, 'libudev.so')));
+    ensureDirRecursive(fs, '/usr/lib');
+    fs.writeFile('/usr/lib/libudev.so.1', library, 0o755);
+    const udevVariant = sharedMemoryProgramPath(sha256(library));
+    ensureDirRecursive(fs, udevVariant.slice(0, udevVariant.lastIndexOf('/')));
+    fs.writeFile(udevVariant, new Uint8Array(readFileSync(join(udev, 'libudev-shared.wasm'))), 0o755);
     // A LÖVE game that names its third drawn frame and each key it reads,
     // and quits on Escape (slice 7 Task 7).
     ensureDirRecursive(fs, '/usr/share/love-keygame');
@@ -368,25 +380,37 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
   }, 300_000);
 });
 
-describe('ffplay keys (slice 7 round 5)', () => {
-  it('ffplay_quits_on_q_from_evdev', async () => {
-    const m = await machine(true, {});
-    try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
-        ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
-        { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
-      const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
-      await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
-      const KEY_Q = 16;
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-      m.host.injectInputEventBatch([
-        { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
-      expect(await within(exit, 60_000, 'ffplay exit after q'), detail()).toBe(0);
-    } finally {
-      await m.host.destroy();
-    }
-  }, 300_000);
+// ffplay sets no SDL_EVDEV_DEVICES: SDL finds the kernel's keyboard through
+// libudev (sdl2 is built with udev and opens libudev.so.1); a group member
+// loads the library's grouped variant. A launcher that still names the
+// devices gets the same keys: a udev SDL does not read the variable. (An
+// ordinary process cannot start GL on a kgpu display, ruling H2; the
+// browser ffmpeg spec covers ordinary ffplay on the shell's KMS pane.)
+describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
+  for (const [name, extra] of [
+    ['ffplay_quits_on_q_from_evdev', []],
+    ['ffplay_quits_on_q_with_explicit_sdl_evdev_devices', ['SDL_EVDEV_DEVICES=2:/dev/input/event0,1:/dev/input/event1']],
+  ] as const) {
+    it(name, async () => {
+      const m = await machine(true, {});
+      try {
+        const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
+          ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
+          { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp', ...extra] });
+        const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
+        expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+        await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
+        const KEY_Q = 16;
+        m.host.injectInputEventBatch([
+          { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        m.host.injectInputEventBatch([
+          { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        expect(await within(exit, 60_000, 'ffplay exit after q'), detail()).toBe(0);
+      } finally {
+        await m.host.destroy();
+      }
+    }, 300_000);
+  }
 });
 
 describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin ScummVM since slice 7 Task 9)', () => {
