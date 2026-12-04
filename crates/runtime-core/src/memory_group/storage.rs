@@ -536,7 +536,7 @@ impl Storage {
             return Err(Errno::EAGAIN);
         }
         match release {
-            Some(release) => self.release_with_shares(memory, release, &pages)?,
+            Some(release) => self.release_with_shares(memory, release, &pages, |_| Ok(true))?,
             None => self.pool()?.release_checked(memory, &pages, |_| Ok(true))?,
         }
         self.replicas.remove(&admission.record().serial);

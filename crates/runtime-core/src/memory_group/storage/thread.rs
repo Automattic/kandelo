@@ -194,11 +194,14 @@ impl Storage {
                 return Err(Errno::EAGAIN);
             }
         }
+        // The slot stays mapped for its next thread, so the image keeps
+        // naming each frame and keeps any copy-on-write share in it. A slot
+        // page fork aliased is still a writable slot page.
         let end = ((u64::from(address) + u64::from(length)) / u64::from(PAGE)) as u32;
         for at in address / PAGE..end {
             let entry = memory.atomic_load(root + layout::ROOT_HEADER_BYTES + at * 4)?;
             let page = entry >> 16;
-            if entry & 0xffff != 3
+            if entry & 0xffff & !COPY_ON_WRITE != 3
                 || page == 0
                 || page >= self.maximum_pages
                 || page >= memory.current_pages()?
@@ -591,5 +594,49 @@ mod tests {
             ),
             Err(Errno::EINVAL)
         );
+    }
+
+    #[test]
+    fn thread_stack_release_over_copy_on_write_pages() {
+        let (mut groups, mut storage, mut memory, root) = controls();
+        let thread = thread(&mut groups, &mut storage, &mut memory, root);
+        let table = storage.descriptor(root).unwrap().root + layout::ROOT_HEADER_BYTES;
+        // The thread's channel covers the slot's last two pages, which fork
+        // copies. The first two are aliased copy-on-write.
+        let channel = ADDRESS + 2 * PAGE + 16;
+        let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+        for admission in [root, thread] {
+            let replica = storage.descriptor(admission).unwrap().replica;
+            memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+        }
+        let child = groups.prepare_image(root.group(), 102, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, root, epoch, child,
+                &[(root.record(), 16), (thread.record(), channel)])
+            .unwrap();
+        groups.start(child).unwrap();
+        storage.publish(child).unwrap();
+        storage.resume_image(&mut memory, root, epoch).unwrap();
+        let slot = ADDRESS / PAGE..(ADDRESS + LENGTH) / PAGE;
+        let entries: alloc::vec::Vec<u32> =
+            slot.clone().map(|page| memory.atomic_load(table + page * 4).unwrap()).collect();
+        assert_eq!(entries[0] & COPY_ON_WRITE, COPY_ON_WRITE);
+        assert_eq!(entries[1] & COPY_ON_WRITE, COPY_ON_WRITE);
+        assert_eq!(entries[2] & COPY_ON_WRITE, 0);
+        // The thread exits. Its slot stays mapped for reuse, so the image
+        // still names every slot frame: release returns only the scratch
+        // and drops no share.
+        storage.note_quiescent(&mut memory, thread).unwrap();
+        let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
+        storage
+            .release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || Ok(()))
+            .unwrap();
+        assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before - 2);
+        for (page, entry) in slot.zip(&entries) {
+            assert_eq!(memory.atomic_load(table + page * 4).unwrap(), *entry);
+            if entry & COPY_ON_WRITE != 0 {
+                assert_eq!(storage.cow_shares[(entry >> 16) as usize], 2);
+            }
+        }
     }
 }
