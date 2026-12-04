@@ -48,6 +48,7 @@ host/test/channel-listener-reclamation.test.ts	source-only
 host/test/channel-listener-scheduling.test.ts	source-only
 host/test/channel-request-validation.test.ts	prepared-product
 host/test/channel-scalar-contract.test.ts	source-only
+host/test/channel-syscall-pending-window.test.ts	prepared-product
 host/test/child-process-guest.test.ts	prepared-product
 host/test/chown-sentinel.test.ts	prepared-product
 host/test/clang-in-guest.test.ts	prepared-product
