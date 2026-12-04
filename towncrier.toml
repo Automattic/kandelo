@@ -27,6 +27,10 @@ directory = "correctness"
 name = "Correctness"
 
 [[tool.towncrier.type]]
+directory = "performance"
+name = "Performance"
+
+[[tool.towncrier.type]]
 directory = "completeness"
 name = "POSIX Completeness"
 
