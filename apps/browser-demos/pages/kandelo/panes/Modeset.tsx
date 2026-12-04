@@ -234,8 +234,9 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         handleRef.current?.sendMouseEvent(dx, dy, bts);
       },
     };
-    // The mode the pointer math must map into, from the stats slots
-    // (`kmsPointerGeometry`). Do NOT read `canvas.width` here: after
+    // The mode the pointer math must map into (`pointerGeometry`): on a
+    // kgpu display machine the shown frame's own geometry, elsewhere the
+    // stats slots'. Do NOT read `canvas.width` here: after
     // `transferControlToOffscreen()` the placeholder's width/height
     // reflect whatever bitmap the worker last committed — under the
     // webgl2-scanout presenter that's the DISPLAY size, not the
@@ -244,13 +245,11 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     // Before the first frame there is no valid input coordinate space,
     // even if layout emits pointerenter.
     const fbDims = () => {
-      const s = handleRef.current?.stats;
-      const geometry = s ? kmsPointerGeometry(s) : null;
+      const geometry = handleRef.current?.pointerGeometry() ?? null;
       return geometry ? { w: geometry.mode.width, h: geometry.mode.height } : null;
     };
     const toCanvasCoords = (clientX: number, clientY: number) => {
-      const s = handleRef.current?.stats;
-      const geometry = s ? kmsPointerGeometry(s) : null;
+      const geometry = handleRef.current?.pointerGeometry() ?? null;
       if (!geometry) return null;
       // The frame keeps its aspect inside the element (CSS
       // `object-fit: contain` or the presenter's own viewport), and the

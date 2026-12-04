@@ -252,6 +252,43 @@ describe("sink_attached_once_per_canvas", () => {
     channel.port1.close();
   });
 
+  // Slice 7 round 4: a pointer is aimed at what the user sees, so it maps
+  // through the shown frame's geometry, not the stats slots, which the GPU
+  // worker writes for the next frame before the sink shows it.
+  it("maps the pointer through the shown frame's mode, not the newer stats", () => {
+    const batches: Array<Array<{ code: number; value: number; ev_type: number }>> = [];
+    const kernel = { ...kgpuKernel(), injectInputEventBatch: vi.fn((records: any[]) => { batches.push(records); }) };
+    const channel = new MessageChannel();
+    const host = new LiveKernelHost();
+    let handle: ReturnType<LiveKernelHost["attachKmsDisplay"]>;
+    withResizeObserver(() => {
+      host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+      handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1, { displayViewport: {} as HTMLElement })!;
+    });
+    // Before any frame is shown there is no coordinate space.
+    expect(handle!.pointerGeometry()).toBeNull();
+    handle!.sendPointerAbs(10, 10, 0);
+    expect(batches).toHaveLength(0);
+    const onFrame = (sink.attach.mock.calls.at(-1)![2] as { onFrame: (frame: unknown) => void }).onFrame;
+    // Shown: a 960x540 mode letterboxed in a 960x600 frame.
+    onFrame({ sequence: 0, width: 960, height: 600, mode: [960, 540], viewport: [0, 30, 960, 540],
+      shown: true, drawUs: 0, relayMs: 0 });
+    // The worker has already relayed the next frame: a 1280x720 mode.
+    const stats = handle!.stats;
+    for (const [slot, value] of [[2, 1280], [3, 800], [10, 1280], [11, 720], [12, 0], [13, 40], [14, 1280], [15, 720]]) {
+      Atomics.store(stats, slot!, value!);
+    }
+    expect(handle!.pointerGeometry()).toEqual({
+      frame: { width: 960, height: 600 }, mode: { width: 960, height: 540 }, viewport: { x: 0, y: 30, width: 960, height: 540 },
+    });
+    // The shown mode's last pixel is the device's maximum, not three quarters of it.
+    handle!.sendPointerAbs(959, 539, 0);
+    const abs = batches.at(-1)!.filter(record => record.ev_type === 0x03).map(record => record.value);
+    expect(abs).toEqual([65535, 65535]);
+    host.detachKernel();
+    channel.port1.close();
+  });
+
   // Review 9b M1: a scale change invalidates the pane's size, but an answer
   // still in flight from the previous scale carried the newest sequence
   // number, so it settled the waiter a launch registers right after, with

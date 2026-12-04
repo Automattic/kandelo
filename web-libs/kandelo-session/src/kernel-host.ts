@@ -785,6 +785,13 @@ export interface KmsDisplayHandle {
    *  kernel lacks evdev injection or no scanout has been published yet.
    *  Positions are confined to the scanout's valid pixel indices. */
   sendPointerAbs(x: number, y: number, buttons: number): void;
+  /** The geometry a page point maps through to a mode pixel, or null
+   *  before the first frame: on a kgpu display machine the shown frame's
+   *  own (`onFrameShown`), so a pointer lands where the user sees the
+   *  mode, even while a resized frame is still on its way; elsewhere the
+   *  stats slots', which there describe the frame the presenter drew.
+   *  `sendPointerAbs` scales into the same geometry's mode. */
+  pointerGeometry(): KmsPointerGeometry | null;
   /** A kgpu display machine's pane only (absent elsewhere): call
    *  `listener` with the frame the canvas shows, in the task that shows
    *  it, and whenever `settled` changes. Returns the unsubscribe. */
@@ -3917,9 +3924,21 @@ export class LiveKernelHost implements KernelHost {
     const SYN_REPORT = 0x00, ABS_X = 0x00, ABS_Y = 0x01;
     const BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112;
     let prevButtons = 0;
+    // Slice 7 round 4: pointers mapped through the stats slots, which the
+    // GPU worker writes when it relays a frame, a few ms before the sink
+    // shows it; during a resize a click was aimed through the next frame's
+    // geometry while the user saw the previous one.
+    const pointerGeometry = (): KmsPointerGeometry | null => {
+      if (kind !== "kgpu") return kmsPointerGeometry(stats);
+      const geometry = this.kmsShownFrames.get(crtcId)?.geometry;
+      return geometry
+        ? { frame: { ...geometry.frame }, mode: { ...geometry.mode }, viewport: { ...geometry.viewport } }
+        : null;
+    };
     const handle: KmsDisplayHandle = {
       crtcId,
       stats,
+      pointerGeometry,
       ...(kind === "kgpu" ? {
         onFrameShown: (listener: (shown: KmsShownFrame) => void) => {
           const shown = this.kmsShownFrames.get(crtcId);
@@ -3938,8 +3957,9 @@ export class LiveKernelHost implements KernelHost {
         const injectBatch = kernel.injectInputEventBatch;
         if (!injectBatch && !inject) return;
         // The device range spans the mode, which on a kgpu display machine
-        // is not the display-sized frame (slots 10-15, Rust's letterbox).
-        const geometry = kmsPointerGeometry(stats);
+        // is not the display-sized frame (Rust's letterbox), and is the
+        // mode of the frame the caller mapped the point through.
+        const geometry = pointerGeometry();
         if (!geometry || !Number.isFinite(x) || !Number.isFinite(y)) return;
         const { width, height } = geometry.mode;
         // Layout can send pointerenter before the first scanout. Never
