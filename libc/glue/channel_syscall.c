@@ -1744,13 +1744,6 @@ restart_wait_syscall:
      * travels in the header via CH_REQUEST_FLAG_OPAQUE_RECORD (written below),
      * never via a data-buffer magic, which a fork child or reused channel slot
      * could inherit stale. */
-    /* Grouped copy-on-write: from here until CH_PENDING is published, the
-     * channel is IDLE but holds a half-written request. Nothing in this
-     * window may store to a copy-on-write page. Such a store would make the
-     * translated helper send request 603 (kandelo.memory-group-cow.v1) on
-     * this same channel, which overwrites CH_SYSCALL, the args and the
-     * flags written here. Only channel words, which fork never aliases, are
-     * stored in this window. */
     *(int32_t *)(uintptr_t)(base + CH_SYSCALL) = (int32_t)n;
     *(int64_t *)(uintptr_t)(base + CH_ARGS + 0 * CH_ARG_SIZE) = (int64_t)a1;
     *(int64_t *)(uintptr_t)(base + CH_ARGS + 1 * CH_ARG_SIZE) = (int64_t)a2;
@@ -1849,17 +1842,7 @@ restart_wait_syscall:
     result = (long)*(int64_t *)(uintptr_t)(base + CH_RETURN);
     err = *(int32_t *)(uintptr_t)(base + CH_ERRNO);
 
-    /* Reset status to IDLE for next syscall.
-     *
-     * Grouped copy-on-write: the unmarshalling below and the caller may
-     * store to a copy-on-write page before the signal record (CH_SIG_*) and
-     * the record-path data words are read. That store sends request 603 on
-     * this channel. It cannot clobber them: 603 carries request flags 0,
-     * the kernel marks it REQUEST_FLAG_DEFER_SIGNAL_DELIVERY so no signal
-     * is prepared, and its publication leaves the signal area and CH_DATA
-     * untouched (crates/runtime-core/src/group_completion.rs). 603 writes
-     * only CH_SYSCALL, the args, CH_REQUEST_FLAGS, CH_RETURN and CH_ERRNO,
-     * all of which were read above. */
+    /* Reset status to IDLE for next syscall */
     __c11_atomic_store((_Atomic int32_t *)(uintptr_t)(base + CH_STATUS),
                        CH_IDLE, __ATOMIC_SEQ_CST);
 
