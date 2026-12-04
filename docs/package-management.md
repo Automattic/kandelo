@@ -1645,13 +1645,6 @@ than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
-For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
-directory below `.scratch`. The rootfs wrapper accepts the resolver's
-private work and output directories when both are below that cache's
-canonical `source-only-v1/compiled` directory. The two destinations must
-remain disjoint. This also supports `./run.sh partial shell` with an
-isolated cache in the checkout.
-
 The resolver also supplies `WASM_POSIX_INSTALL_OUTPUT_METADATA`, a JSON array
 of Rust-selected program output declarations for this exact package. Sealed
 `install_local_binary` calls use it without Cargo, verify the package name and

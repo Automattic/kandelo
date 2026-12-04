@@ -680,53 +680,6 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     },
   );
 
-  it("builds rootfs under the checkout's isolated SourceOnly cache", () => {
-    const scratch = join(repoRoot, ".scratch");
-    mkdirSync(scratch, { recursive: true });
-    const cacheBase = mkdtempSync(join(scratch, "rootfs-local-cache-"));
-    scratchRoots.push(cacheBase);
-    const compiled = join(cacheBase, "source-only-v1", "compiled");
-    const output = join(compiled, "output");
-    const work = join(compiled, "work");
-    for (const directory of [output, work]) mkdirSync(directory, { recursive: true });
-    const fixture = makeRootfsBuildFixture();
-    const dependency = join(fixture.scratch, "dependency");
-    writeArtifact(dependency, "fixture.wasm", "fixture-bytes");
-    const wrapper = join(repoRoot, "packages/registry/rootfs/build-rootfs-package.sh");
-    const env = { ...fixture.commonEnv,
-      WASM_POSIX_RESOLUTION_POLICY: "source-only-v1",
-      WASM_POSIX_SOURCE_ONLY_CACHE_ROOT: cacheBase,
-      WASM_POSIX_BINARY_CACHE_ROOT: compiled,
-      WASM_POSIX_DEP_FIXTURE_DIR: dependency,
-      WASM_POSIX_DEP_OUT_DIR: output,
-      WASM_POSIX_DEP_WORK_DIR: work,
-    };
-    const outsideCache = join(cacheBase, "outside-compiled-cache");
-    mkdirSync(outsideCache);
-    const rejected = spawnSync("bash", [wrapper], {
-      cwd: repoRoot, encoding: "utf8", env: { ...env, WASM_POSIX_DEP_WORK_DIR: outsideCache },
-    });
-    expect(rejected.status).toBe(2);
-    expect(readdirSync(output)).toEqual([]);
-    expect(readdirSync(outsideCache)).toEqual([]);
-    const aliasedCache = join(cacheBase, "shadow");
-    mkdirSync(join(aliasedCache, "source-only-v1"), { recursive: true });
-    symlinkSync(compiled, join(aliasedCache, "source-only-v1", "compiled"));
-    const linked = spawnSync("bash", [wrapper], {
-      cwd: repoRoot, encoding: "utf8", env: { ...env,
-        WASM_POSIX_SOURCE_ONLY_CACHE_ROOT: aliasedCache,
-        WASM_POSIX_BINARY_CACHE_ROOT: join(aliasedCache, "source-only-v1", "compiled"),
-      },
-    });
-    expect(linked.status).toBe(2);
-    expect(readdirSync(output)).toEqual([]);
-
-    const result = spawnSync("bash", [wrapper], { cwd: repoRoot, encoding: "utf8", env });
-    expect(result.status, result.stderr).toBe(0);
-    expect(deferredInImage(join(output, "rootfs.vfs.zst"), "/usr/bin/fixture")).toBe(true);
-    expect(readFileSync(join(work, "rootfs-packages.MANIFEST"), "utf8")).toContain("/usr/bin/fixture");
-  });
-
   it("uses only the explicitly selected artifact tree", () => {
     const scratch = makeScratch();
     const unique = `manifest-provenance-${process.pid}-${Date.now()}`;
