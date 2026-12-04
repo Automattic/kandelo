@@ -58,7 +58,20 @@ export class WorkerChannelIPC {
    * the frame and rewrites this image's entries; the result is the physical
    * address for the virtual one, or -1 when Rust refused (`ENOMEM`: no free
    * frame; `EFAULT`: the page lost its read rights). The guest helper traps
-   * on -1. Any other errno is a transport failure and throws. */
+   * on -1. Any other errno is a transport failure and throws.
+   *
+   * Channel invariants. This request reuses the caller's own channel, so it
+   * is safe only where the channel holds nothing still unread:
+   * - libc resets IDLE before it copies a completion's data words into
+   *   caller buffers and reads the CH_SIG_* record. A copy-on-write store
+   *   there sends this request first. It writes flags 0, the kernel marks it
+   *   REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, and its publication leaves the
+   *   signal area and CH_DATA untouched, so the prior record survives.
+   * - While libc writes a request's header with the channel still IDLE
+   *   (before PENDING), no store may reach a copy-on-write page; this
+   *   request would overwrite that header. Only channel words, which fork
+   *   never aliases, are stored there.
+   * A host caller with this channel PENDING or COMPLETE is refused below. */
   breakCopyOnWrite(address: number): number {
     if (!(this.source instanceof GroupProcessAddressSpace)) throw Error('Copy-on-write breaks require their admitted channel');
     // The helper asks only from guest code, never while this channel already
