@@ -28,9 +28,11 @@ in the application launcher. The six entries use the same executable and
 lazy game archive. The runtime detects `WAYLAND_DISPLAY` or a compositor
 socket in `XDG_RUNTIME_DIR` (default `/tmp`); `SDL_VIDEODRIVER=wayland`
 explicitly requests this backend and initialization failures are reported.
-Outside a desktop session, SDL2 selects its KMSDRM backend. This build has
-no udev, so the launcher supplies SDL's supported `SDL_EVDEV_DEVICES` list for
-`/dev/input/event{0,1}`. LÖVE's upstream SDL mouse module is compiled unchanged;
+Outside a desktop session, SDL2 selects its KMSDRM backend. SDL finds the
+kernel's keyboard and pointer through udev (`libudev.so.1`, see the `sdl2`
+README). The launcher still sets `SDL_EVDEV_DEVICES` for
+`/dev/input/event{0,1}`, from when SDL was built without udev; a udev SDL
+does not read it. LÖVE's upstream SDL mouse module is compiled unchanged;
 SDL reads `EVIOCGABS` bounds and maps absolute device units to window pixels.
 The launcher no longer reads evdev coordinates or owns a separate KMS surface.
 Ctrl+W closes the focused game through Wayland's ordinary window-close event.

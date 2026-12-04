@@ -14,10 +14,18 @@ A Wayland window whose GL renderer cannot start (for example, kandelo-gl's
 fix, which SDL2 has not released yet, so the program reports the failure
 instead of aborting in libwayland. [SDL2 Wayland window patch](patches/0014-wayland-destroy-window-without-window-data.patch)
 
-Kandelo has no udev, so the package is built with `--disable-libudev`.
-Upstream SDL then finds no keyboard or pointer unless `SDL_EVDEV_DEVICES`
-lists them. The port scans `/dev/input/event*` instead and classifies each
-device from its `EVIOCGBIT` capabilities with SDL's own classifier, so a
-program started on a KMS display without a launcher (ffplay, for example)
-reads the kernel's keyboard and pointer. An explicit `SDL_EVDEV_DEVICES`
-still takes precedence. [SDL2 evdev scan patch](patches/0015-scan-evdev-devices-without-udev.patch)
+SDL finds its keyboard and pointer through libudev, as on a Linux desktop:
+the package is built with `--enable-libudev` against
+[libudev-zero](../libudev-zero/package.toml), which reads the kernel's
+`/sys/class/input` devices and watches the uevent netlink socket. SDL has
+no static udev binding; it opens `libudev.so.1` with `SDL_LoadObject`
+(dlopen) when its evdev input starts. sdl2 lists libudev-zero in
+`runtime_libraries`, so every image with an SDL program installs
+`/usr/lib/libudev.so.1` and its grouped variant ("Run-time side modules"
+in docs/package-management.md), and `dlopen` finds it on the default
+library search path. A program started on a KMS display without a
+launcher (ffplay, for example) reads the kernel's keyboard and pointer.
+With udev, SDL does not read `SDL_EVDEV_DEVICES`; launchers that still set
+it (ScummVM, Freeciv, LOVE, the SDL2 playground) get their devices through
+udev. If `libudev.so.1` cannot be loaded, SDL's evdev input does not start
+and the program gets no keys: that is the real boundary, not a fallback.

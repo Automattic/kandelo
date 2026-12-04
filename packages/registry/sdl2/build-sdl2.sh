@@ -41,6 +41,16 @@ LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOM
 # resolver stages for us; libgbm is a sysroot library scripts/
 # build-dri-stubs.sh builds, so it is read from the sysroot directly.
 LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?WASM_POSIX_DEP_LIBDRM_DIR must name the staged libdrm prefix (resolve sdl2 through cargo xtask build-deps)}"
+# SDL finds its input devices through libudev (src/core/linux/SDL_udev.c):
+# it enumerates the kernel's /sys/class/input devices and watches the
+# uevent netlink socket for hotplug. SDL has no static udev binding: it
+# compiles against libudev.h and opens libudev.so.1 at run time with
+# SDL_LoadObject. libudev-zero provides both, the header here and the side
+# module an image installs as /usr/lib/libudev.so.1 (sdl2's
+# runtime_libraries). Without udev, SDL's evdev input reads only the
+# devices SDL_EVDEV_DEVICES lists, and a program whose launcher sets none
+# (ffplay) gets no keys.
+LIBUDEV_PREFIX="${WASM_POSIX_DEP_LIBUDEV_ZERO_DIR:?WASM_POSIX_DEP_LIBUDEV_ZERO_DIR must name the staged libudev-zero prefix (resolve sdl2 through cargo xtask build-deps)}"
 
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
@@ -97,9 +107,6 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-sh
 # Upstream's fix for Wayland_DestroyWindow on a window with no data, which a
 # failed GL renderer start reaches (patch header).
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0014-wayland-destroy-window-without-window-data.patch"
-# Without udev, SDL finds the kernel's input devices by their capabilities
-# instead of needing SDL_EVDEV_DEVICES from every launcher (patch header).
-patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0015-scan-evdev-devices-without-udev.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
@@ -166,8 +173,9 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
 # SDL_LoadObject itself is real (--enable-loadso, backed by dlopen):
 # programs such as ScummVM load their own plugins through it. The SDK
 # links its dynamic loader into any program that calls dlopen, with or
-# without -ldl. The dynamic API is off (patch 0010), so a program gets the
-# loader only when it calls SDL_LoadObject.
+# without -ldl. The dynamic API is off (patch 0010). SDL's udev support
+# (--enable-libudev) opens libudev.so.1 through SDL_LoadObject, so every
+# SDL video program links the loader: the measured cost is in the README.
 #
 # --disable-video-vulkan: Kandelo has no Vulkan driver or loader. With
 # Vulkan on, the KMSDRM and Wayland backends each carry a
@@ -223,7 +231,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --disable-sensor \
         --disable-power \
         --enable-loadso \
-        --disable-libudev \
+        --enable-libudev \
         --disable-dbus \
         --disable-ime \
         --disable-ibus \
@@ -232,7 +240,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         CC="$CC" CXX="$CXX" AR="$AR" RANLIB="$RANLIB" \
         NM="$NM" STRIP="$STRIP" \
         CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1 -DSDL_DSP_INTERRUPTIBLE_PLAYBACK=1" \
-        CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
+        CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm -I$LIBUDEV_PREFIX/include" \
         LDFLAGS="-L$LIBDRM_PREFIX/lib -L$WASM_POSIX_SYSROOT/lib" \
         ac_cv_func_sysctlbyname=no \
         ac_cv_func_elf_aux_info=no \
@@ -329,7 +337,7 @@ test -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
 # library that links but cannot open a window. Fail the build instead.
 for feature in SDL_VIDEO_DRIVER_KMSDRM SDL_VIDEO_DRIVER_WAYLAND \
     SDL_VIDEO_OPENGL_ES2 SDL_VIDEO_OPENGL_EGL SDL_INPUT_LINUXEV \
-    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2; do
+    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2 HAVE_LIBUDEV_H; do
     grep -q "^#define $feature 1" "$INSTALL_DIR/include/SDL2/SDL_config.h" || {
         echo "ERROR: configure did not enable $feature" >&2
         exit 1
@@ -341,4 +349,4 @@ if grep -q "^#define SDL_RENDER_DISABLED 1" "$INSTALL_DIR/include/SDL2/SDL_confi
     echo "ERROR: SDL's render subsystem is disabled" >&2
     exit 1
 fi
-echo "==> SDL2 static package complete (KMSDRM + Wayland video, evdev input, OSS audio)"
+echo "==> SDL2 static package complete (KMSDRM + Wayland video, udev + evdev input, OSS audio)"
