@@ -237,8 +237,9 @@ delivers.
 - `## Validation`. State which checks ran, what they showed, and which
   relevant checks did not run.
 
-When omitting a changelog fragment, add a `## Changelog` section after
-Validation. Put `Changelog: none <reason>` on its own line in that section.
+When omitting a changelog fragment, put the note at the end of the PR
+description. Use the format in the changelog workflow. Add a
+`## Changelog` heading if the note needs a section of its own.
 
 A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its
