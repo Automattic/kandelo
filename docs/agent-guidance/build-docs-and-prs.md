@@ -173,10 +173,8 @@ For substantial additions, nominate a highlight in the fragment's optional
 `headline` and `highlight` front matter; update preparation collects those
 nominations automatically. Keep availability, limits, and evidence explicit.
 Use one primary category per outcome; breaking entries need migration
-instructions and limits. For internal maintenance, explain
-`Changelog: none <reason>` in the PR body. Follow the
-[changelog workflow](../changelog.md) for filenames, categories, validation,
-dated updates, and publishing. Edit
+instructions and limits. Follow the [changelog workflow](../changelog.md)
+for filenames, categories, validation, dated updates, and publishing. Edit
 canonical update files rather than the generated root `CHANGELOG.md`.
 
 PR titles and commit subjects must begin with a concise purpose prefix in the
@@ -238,6 +236,9 @@ delivers.
   help the reader find the relevant code.
 - `## Validation`. State which checks ran, what they showed, and which
   relevant checks did not run.
+
+When omitting a changelog fragment, add a `## Changelog` section after
+Validation. Put `Changelog: none <reason>` on its own line in that section.
 
 A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its
