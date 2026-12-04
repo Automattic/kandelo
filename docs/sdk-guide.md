@@ -429,9 +429,13 @@ for the manifest declarations and the resolver's handoff.
 Run the instrumenter on the executable and on every plugin a
 fork-instrumented process loads so the host can restore its side-module
 boundaries. This applies even to plugins that never call `fork`.
-An executable that can both load plugins and start pthreads also needs
-instrumentation. That link retains the continuation support that keeps
-the Workers' indirect tables consistent.
+An executable that can load plugins is instrumented even without `fork`:
+each pthread Worker has its own function table, and the instrumenter's
+table barriers bring a Worker's table up to date before it calls through
+a pointer into a plugin another thread loaded. Without `fork` no function
+is made resumable, and that program loads instrumented and uninstrumented
+plugins alike. It refuses a plugin that imports `fork`: link the
+executable with `-ldl` if its plugins may fork.
 
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and

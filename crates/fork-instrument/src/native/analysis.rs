@@ -65,20 +65,46 @@ pub fn analyze<'a>(
             dlopen_contract: None,
         },
     };
-    if participates
-        && options.sinks
-        && !side_module
-        && options.entry_import == "kernel.kernel_fork"
-        && analysis.decision.entry_imports.len() == 1
+    if participates && options.sinks && !side_module && options.entry_import == "kernel.kernel_fork"
     {
-        refine(&mut analysis, options, limits).with_context(|| {
-            format!(
-                "planning fork sinks using temporary directory {}",
-                tempfile::env::temp_dir().display()
-            )
-        })?;
+        if analysis.decision.entry_imports.len() == 1 {
+            refine(&mut analysis, options, limits).with_context(|| {
+                format!(
+                    "planning fork sinks using temporary directory {}",
+                    tempfile::env::temp_dir().display()
+                )
+            })?;
+        } else if analysis.decision.entry_imports.is_empty()
+            && options.side_modules == SideModules::TracedEntries
+        {
+            no_fork_entry(&mut analysis);
+        }
     }
     Ok(analysis)
+}
+
+/// A main program that can dlopen but never imports the fork entry.
+///
+/// WHY: no main-program function can fork. A side module could only fork
+/// through its own `env.fork` import, which the hosts coordinate only for a
+/// main program with the dynamic-linker fork role
+/// (`WPK_FORK_CAP_DYLINK_MAIN`). That role requires the fork entry, so the
+/// hosts refuse such side modules at dlopen and no main-program frame is
+/// ever on a fork path. The module still participates so historical loader
+/// imports are rewritten.
+fn no_fork_entry(analysis: &mut Analysis<'_>) {
+    let imported = analysis.scan.imported_functions;
+    analysis
+        .reaching
+        .activations
+        .retain(|function| *function < imported);
+    analysis
+        .reaching
+        .control_reachable
+        .retain(|function| *function < imported);
+    analysis.reaching.tail_sites.clear();
+    analysis.boundaries.clear();
+    analysis.decision.source = PlanSource::NoForkEntry;
 }
 
 fn refine(analysis: &mut Analysis<'_>, options: &Options, limits: AnalysisLimits) -> Result<()> {

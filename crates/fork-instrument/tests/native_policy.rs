@@ -67,6 +67,81 @@ fn loader_only_modules_freeze_the_generated_boundary_and_nonforking_inputs_stay_
 }
 
 #[test]
+fn dlopen_main_without_a_fork_entry_instruments_nothing_under_traced_entries() {
+    // WHY: no main-program function can fork, and the hosts coordinate a side
+    // module's fork only in a main program with the fork entry, so no
+    // main-program frame can be on a fork path.
+    let input = wat::parse_str(
+        r#"(module
+        (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+        (table 1 funcref)
+        (type $callback (func (result i32)))
+        (func $root (export "root") (result i32)
+          i32.const 16 i32.const 8 call $load
+          i32.const 0 call_indirect (type $callback)
+          i32.add))"#,
+    )
+    .unwrap();
+    let analysis = native::analyze(&input, &Options::default(), Default::default()).unwrap();
+    assert!(analysis.decision.participates && analysis.decision.dynamic_linker);
+    assert_eq!(analysis.decision.source, PlanSource::NoForkEntry);
+    assert!(
+        analysis
+            .reaching
+            .activations
+            .iter()
+            .all(|function| *function < 1)
+    );
+    assert!(!analysis.reaching.control_reachable.contains(&1));
+    assert!(analysis.decision.dlopen_contract.is_none());
+    let output = native::instrument(&input, &Options::default(), Default::default()).unwrap();
+    let bytes = output.bytes.bytes();
+    wasmparser::Validator::new_with_features(features())
+        .validate_all(bytes)
+        .unwrap();
+    // The historical loader import is still rewritten, and the artifact never
+    // claims the dynamic-linker fork role.
+    let imports: Vec<String> = wasmparser::Parser::new(0)
+        .parse_all(bytes)
+        .filter_map(Result::ok)
+        .filter_map(|payload| match payload {
+            wasmparser::Payload::ImportSection(section) => Some(section),
+            _ => None,
+        })
+        .flat_map(|section| section.into_imports())
+        .map(|import| {
+            let import = import.unwrap();
+            format!("{}.{}", import.module, import.name)
+        })
+        .collect();
+    assert!(
+        !imports.iter().any(|name| name == "env.__wasm_dlopen"),
+        "{imports:?}"
+    );
+    let capabilities = wasmparser::Parser::new(0)
+        .parse_all(bytes)
+        .filter_map(Result::ok)
+        .find_map(|payload| match payload {
+            wasmparser::Payload::CustomSection(section)
+                if section.name() == "kandelo.wpk_fork.capabilities" =>
+            {
+                Some(section.data().to_vec())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(capabilities[1] & 0x02, 0, "{capabilities:?}");
+
+    let all = Options {
+        side_modules: fork_instrument::SideModules::AssumeAllEntriesForkReturning,
+        ..Default::default()
+    };
+    let analysis = native::analyze(&input, &all, Default::default()).unwrap();
+    assert_eq!(analysis.decision.source, PlanSource::Closure);
+    assert!(analysis.reaching.activations.contains(&1));
+}
+
+#[test]
 fn side_modules_get_exact_current_abi_identity_and_reject_stale_markers() {
     let current = wasm_posix_program_abi::ABI_VERSION;
     for version in [None, Some(current), Some(current - 1)] {
