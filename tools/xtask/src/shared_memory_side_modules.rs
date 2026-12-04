@@ -131,6 +131,16 @@ pub(super) fn finalize(
         }
         let source_path =
             validate_declared_artifact(target, root, artifact, "side module", "not produced", true)?;
+        // The variant names the digest of the exact bytes dlopen reads, and
+        // the SDK translator stamps the ABI contract onto its input before
+        // translating. Stamp the installed module the same way first
+        // (idempotent; a contract from another ABI is refused), so the
+        // installed bytes are the ones the variant names.
+        let digest = crate::local_abi_identity::local_abi_contract_digest(
+            &crate::repo_root(),
+            wasm_posix_shared::ABI_VERSION,
+        )?;
+        crate::stamp_abi_contract::stamp_one(&source_path, &digest)?;
         let source = std::fs::read(&source_path)
             .map_err(|error| format!("read side module {artifact}: {error}"))?;
         let destination = match target.kind {
