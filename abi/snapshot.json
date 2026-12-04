@@ -8554,10 +8554,12 @@
       "bounds": -1,
       "busy": -4,
       "metadata": -3,
-      "module": "kandelo.host-memory.v2",
+      "module": "kandelo.host-memory.v3",
+      "noMemory": -6,
+      "private": 4,
       "protection": -2,
       "publicationFailed": -5,
-      "version": 2
+      "version": 3
     },
     "capability_admission": 1,
     "completion": {

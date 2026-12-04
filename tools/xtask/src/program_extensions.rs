@@ -130,6 +130,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("HOST_ACCESS_METADATA", wasm_posix_shared::group_access::METADATA),
         ("HOST_ACCESS_BUSY", wasm_posix_shared::group_access::BUSY),
         ("HOST_ACCESS_PUBLICATION_FAILED", wasm_posix_shared::group_access::PUBLICATION_FAILED),
+        ("HOST_ACCESS_NO_MEMORY", wasm_posix_shared::group_access::NO_MEMORY),
+        ("HOST_ACCESS_PRIVATE", wasm_posix_shared::group_access::PRIVATE as i32),
     ] {
         ts.push_str(&format!("export const MEMORY_GROUP_{name} = {value} as const;\n"));
     }
@@ -522,7 +524,7 @@ fn foreign_access_module() -> Result<String, String> {
                 let entry = entry.map_err(|error| error.to_string())?;
                 match entry.ty {
                     TypeRef::Memory(memory) if entry.module == "env" && entry.name == "memory" && memory.shared && !memory.memory64 && memory.initial == 0 && memory.maximum == Some(65536) => {},
-                    TypeRef::Func(_) if entry.module == wasm_posix_shared::group_access::MODULE && entry.name == "publish" => {},
+                    TypeRef::Func(_) if entry.module == wasm_posix_shared::group_access::MODULE && matches!(entry.name, "publish" | "break_copy_on_write") => {},
                     _ => return Err("unexpected SDK access helper import".into()),
                 }
             },
