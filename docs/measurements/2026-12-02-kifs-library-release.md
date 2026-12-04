@@ -451,3 +451,33 @@ The [published fixture patch](2026-12-03-kifs-application-fixtures.diff) has SHA
 `1647fa8b511f2c579d595d264fc0aab18b1b12e4a8c2e2d1bfa1bf913448c50a`.
 The archived patch used during measurement has the same changes and a
 space on otherwise empty context lines.
+
+## Kandelo disk integration
+
+The integration at `b075357b9279` removed the disposable journal option
+and the abandoned single-flush benchmark code. The saved Library tests
+now exercise checkpoint quota refusal, an interrupted activation write,
+and a lost activation acknowledgement. They verify the predecessor redo
+bytes, reopen the expected generation, and retry checkpointing.
+
+The canonical `kernel` and `platform-rootfs` products were built with
+`xtask local-build run` and a private resolver cache outside the
+checkout. The ABI snapshot and supported-program baseline passed.
+The serial runtime suite passed 4,215 unit, six positioned, and
+33 journal tests with two unit tests ignored. The rebuilt host passed
+type checking.
+
+Eleven Node cases passed using `test/persistent-image-writer.test.ts`
+and `test/kifs-v3-guest.test.ts` filtered by
+`journaled Library|boots a Kandelo disk`. Both a positioned classic
+volume and a journaled Library computer exported a bootable Kandelo disk.
+The latter preserved the value visible at export after the source changed.
+Six OPFS cases passed across Chromium, Firefox, and WebKit using the
+saved-media commands above.
+
+| Integration artifact | SHA-256 |
+| --- | --- |
+| `kernel.wasm` | `86f649e86e9614ae4ef7be5d4359d12fcc2fb1857b74a34cbf4cf10977946184` |
+| `programs/wasm32/rootfs.kandelo-disk` | `82b729d36244d5c9f9a53679fb39c2e24835d0a99a55952e935ddf7a2fc8b64f` |
+| `kifs-capacity.wasm` | `7d99f28c2926bdba30d9ff116ed393153003bde6025700af182c53b92f76c942` |
+| `host/dist/node-kernel-worker-entry.js` | `1c2449c3798f5bfb576a19b74c9d0641864be92977c5c942b3f96572bfaa8849` |
