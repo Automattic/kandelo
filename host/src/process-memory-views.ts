@@ -43,6 +43,12 @@ export function borrowOrCopyProcessBytes(memory: ProcessMemorySource, address: n
   const buffer = nativeBuffer(memory); range(address, length, buffer.byteLength);
   return { bytes: new Uint8Array(buffer, address, length), borrowed: true };
 }
+/** Make a range writable before a batch of writes: break its grouped
+ * copy-on-write pages, or bounds-check native memory. Writes nothing. */
+export function prepareProcessWrite(memory: ProcessMemorySource, address: number, length: number): void {
+  if (memory instanceof GroupProcessAddressSpace) memory.breakForWrite(address, length);
+  else range(address, length, nativeBuffer(memory).byteLength);
+}
 export function writeProcessBytes(memory: ProcessMemorySource, address: number, source: Uint8Array): void {
   if (memory instanceof GroupProcessAddressSpace) { memory.writeBytes(address, source); return; }
   const buffer = nativeBuffer(memory); range(address, source.byteLength, buffer.byteLength);

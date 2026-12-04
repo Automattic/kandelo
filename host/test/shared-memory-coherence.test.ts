@@ -16,6 +16,8 @@ import {
 } from "../src/kernel-worker";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import { WasmPosixKernel } from "../src/kernel";
+import * as G from "../src/generated/program-extensions";
+import { GroupProcessAddressSpace } from "../src/process-address-space";
 import {
   createKernelSharedMappingStub,
   SYSV_MIRROR_EXPORT_NAMES,
@@ -682,6 +684,54 @@ describe("kernel-owned shared-mapping boundary failures", () => {
       expect(Atomics.load(channel.i32View, CH_STATUS / 4)).toBe(CHANNEL_STATUS_COMPLETE);
       expect(relisten).toHaveBeenCalledExactlyOnceWith(channel);
     } finally { error.mockRestore(); }
+  });
+});
+
+describe("grouped completion outputs", () => {
+  const PAGE = 65536;
+  it("breaks every output page before writing any, so a refused break writes nothing", () => {
+    // Pages 1 and 2 are copy-on-write aliases of frames 5 and 6. The kernel
+    // breaks page 1 into frame 9 and has no frame left for page 2.
+    const process = new WebAssembly.Memory({ initial: 16, maximum: 16, shared: true });
+    const words = new Uint32Array(process.buffer), bytes = new Uint8Array(process.buffer);
+    const root = PAGE, pte = root / 4 + G.MEMORY_GROUP_ROOT_HEADER_BYTES / 4;
+    words[root / 4] = 3;
+    words[pte] = 4 * PAGE | 3;
+    words[pte + 1] = 5 * PAGE | 4 | 3;
+    words[pte + 2] = 6 * PAGE | 4 | 3;
+    const source = new GroupProcessAddressSpace({ memory: process, root, maximumPages: 16, assertLive: () => {} });
+    const breaks: number[] = [];
+    const kw = createCentralizedKernelWorkerTestDouble();
+    installKernelWorkerTestScratch(kw as unknown as Record<string, unknown>,
+      new WebAssembly.Memory({ initial: 2, maximum: 2 }), 128, 4, {
+        kernelExports: {
+          kernel_memory_group_break_cow: (_pid: number, address: number) => {
+            breaks.push(address);
+            if (address >= 2 * PAGE) return -12n;
+            bytes.copyWithin(9 * PAGE, 5 * PAGE, 6 * PAGE);
+            words[pte + 1] = 9 * PAGE | 3;
+            return BigInt(9 * PAGE + address % PAGE);
+          },
+        },
+        kernelExportNames: ["kernel_memory_group_break_cow"],
+      });
+    const channel = { pid: 7, memory: process, source, channelOffset: 0 };
+    const prepared = {
+      kind: "marshalled",
+      outputWrites: [
+        { ptr: PAGE + 8, bytes: new Uint8Array([0x11]) },
+        { ptr: 2 * PAGE + 8, bytes: new Uint8Array([0x22]) },
+      ],
+      retVal: 2, errVal: 0, materialized: false, relistenRequested: false,
+    };
+    expect(() => (kw as any).materializePreparedChannelCompletion(channel, prepared))
+      .toThrow(expect.objectContaining({ reason: "nomem" }));
+    expect(breaks).toEqual([PAGE, 2 * PAGE]);
+    // The first output's page is private now, but holds no output byte.
+    expect(words[pte + 1]).toBe(9 * PAGE | 3);
+    expect([bytes[9 * PAGE + 8], bytes[5 * PAGE + 8], bytes[6 * PAGE + 8]]).toEqual([0, 0, 0]);
+    expect(prepared.materialized).toBe(false);
+    expect(prepared.outputWrites).toHaveLength(2);
   });
 });
 
