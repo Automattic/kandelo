@@ -208,9 +208,22 @@ A PR description explains what is changing in Kandelo and why the change
 matters to users or maintainers. Write for a developer who has not followed
 the work. Keep the title and description short, plain, and specific.
 
+Before drafting, describe the change from the user's perspective or in
+terms of the purpose Kandelo serves as a platform. Start with what people
+are trying to accomplish or what the platform needs to make possible.
+Explain how the change advances that purpose. For a batch, explain what
+the changes accomplish together.
+
+For example, someone opening a terminal should be able to keep typing in
+another window. Terminal startup and desktop input share the kernel Worker.
+Reusing an unchanged executable's validation result reduces launch work on
+that shared Worker. Measure input latency to establish whether the desktop
+responds sooner.
+
 **Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
 the PR delivers. A reader scanning the history should understand what became
-possible, correct, or more reliable.
+possible, correct, or more reliable, or what part of that outcome this PR
+delivers.
 
 **Description.** Use these headings in order.
 
