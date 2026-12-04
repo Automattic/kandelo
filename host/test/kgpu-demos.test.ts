@@ -108,7 +108,7 @@ interface Machine {
 /** A Node machine with a memory group and the WebGL 2 double; `display`
  * makes it a kgpu display machine whose presenter relays to a port this
  * test acknowledges, as `attachKgpuDisplaySink` does. */
-async function machine(display: boolean): Promise<Machine> {
+async function machine(display: boolean, options: { kernelMaxPages?: number } = { kernelMaxPages: 1024 }): Promise<Machine> {
   let stdout = '', stderr = '';
   const diagnostics: string[] = [], sinkFrames: number[] = [];
   let port: NodeMessagePort | undefined, sinkClosed: Promise<void> | null = null;
@@ -123,7 +123,7 @@ async function machine(display: boolean): Promise<Machine> {
     channel.port2.unref();
   }
   const host = new NodeKernelHost({
-    rootfsImage, maxPages: 16384, kernelMaxPages: 1024,
+    rootfsImage, maxPages: 16384, ...options,
     experimentalMemoryGroup: { maximumPages: 16384 },
     kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
     ...(display ? { kgpuDisplay: { port: port as unknown as MessagePort } } : {}),
@@ -317,16 +317,23 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
     // KMSDRM tears down and rebuilds the GBM and EGL surfaces, a path no
     // slice 6 demo took (Task 0 correction 7). SDL's GLES2 renderer draws
     // each frame from YUV planes uploaded as luminance textures.
-    const m = await machine(true);
+    // ffplay's grouped image (about 24 MB of code) does not bind in the
+    // 64 MiB kernel heap the smaller demos run with: the kernel refuses it
+    // with ENOMEM (slice 6 D6-1). The host's default heap, which the
+    // Freeciv and ScummVM first-swap cases use too, takes it.
+    const m = await machine(true, {});
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
-        ['ffplay', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10'],
+        ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10'],
         { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
       expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
       await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
       expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      // SDL_CreateRenderer chose its GLES2 renderer, the one that recreates
+      // the window as an OpenGL window (Task 0 correction 7).
+      expect(m.stderr(), detail()).toContain('Initialized opengles2 renderer.');
       // -autoexit ends it after the three-second source.
       expect(await within(exit, 120_000, 'ffplay exit after its source ends'), detail()).toBe(0);
       expect(m.stderr(), detail()).not.toMatch(/kandelo-gl: |Couldn't load GLES2 function|Failed to create/);

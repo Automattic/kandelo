@@ -530,3 +530,23 @@ save file appears in the guest), changes the game's text, loads the save
 (`.context/s7t6b/ff-mh-play-9.log`). ADL refuses a save before the game
 starts ("This game cannot be saved at this time"), so the case first
 leaves the intro and starts the game.
+
+## Slice 7 Tasks 7 and 8: LÖVE and ffplay on kgpu (2026-12-03)
+
+Partial `shell` image with `love` and `ffmpeg` on kandelo-gl. Retained
+evidence: `.context/s7t6b/`.
+
+| Run | Engine | Result |
+|---|---|---|
+| `kandelo-love.spec.ts` (six games, pointer, audio, SNKRX) | Firefox | 4 of 4, after `GL_OES_texture_npot` (BYTEPATH) and the dock follow-state fix |
+| `host/test/kgpu-demos.test.ts` (incl. LÖVE and ffplay first swaps) | Node | 11 of 11 |
+| `kandelo-ffmpeg.spec.ts` (incl. Big Buck Bunny 60 s) | Firefox | 4 pass, 1 skipped (Omarchy) |
+| `kandelo-ffmpeg.spec.ts` (incl. Big Buck Bunny 60 s) | WebKit | 4 pass, 1 skipped (Omarchy) |
+
+Big Buck Bunny on the `ffmpeg-video` computer presented 34 to 50 frames
+in every 2 s window for 60 s (the clip is 24 fps), changed the picture in
+every 6 s window and carried sound in every 10 s window, on both engines.
+ffplay's `SDL_CreateRenderer` takes SDL's GLES2 renderer ("Initialized
+opengles2 renderer."), which recreates its window as an OpenGL window.
+Its grouped image does not bind in a 64 MiB kernel heap (ENOMEM, slice 6
+D6-1); the Node case runs with the host's default heap.

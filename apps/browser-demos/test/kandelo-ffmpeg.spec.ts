@@ -217,6 +217,10 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   // display-sized frame with ffplay's mode letterboxed in it, so the
   // checks read the mode's box at the published geometry, where they read
   // the canvas when it was the mode.
+  // The surface controls name the GPU worker's presenter (J12: kgpu where
+  // they named the kernel worker's webgl2-gl).
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
   const mode = { screenshot: async () => page.screenshot({ clip: await modeBox(page, canvas) }) };
   await expect.poll(() => testsrcBarColours(page, mode),
     { timeout: 240_000, intervals: [1_000, 2_000, 5_000] }).toBe(6);
@@ -224,6 +228,79 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeGreaterThanOrEqual(0);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeLessThan(kmsOrder.blue);
   await canvas.screenshot({ path: test.info().outputPath("ffplay.png") });
+});
+
+// Rust GPU slice 7 Task 8: a person plays the Big Buck Bunny clip. The
+// ffmpeg-video computer is a kgpu display machine; ffplay decodes the MP4,
+// draws each frame with SDL's GLES2 renderer on kandelo-gl and plays its
+// sound through /dev/dsp. For 60 s every 2 s window must present new
+// frames, every 6 s window must change the picture, and every 10 s window
+// must carry sound. The sound is measured by an analyser on the machine's
+// PCM output; the shared fixture keeps the speakers silent. @slow: the clip
+// is fetched from GitHub through the proxy.
+test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a stall @slow", async ({ page }) => {
+  test.setTimeout(600_000);
+  await page.addInitScript(() => {
+    const connect = AudioWorkletNode.prototype.connect;
+    const probe = { lastSignalAt: 0 };
+    (window as Window & { bbbAudio?: typeof probe }).bbbAudio = probe;
+    Object.defineProperty(AudioWorkletNode.prototype, "connect", {
+      configurable: true,
+      value: function (this: AudioWorkletNode, ...args: unknown[]) {
+        const result = Reflect.apply(connect, this, args);
+        if (args[0] instanceof AudioDestinationNode) {
+          const analyser = this.context.createAnalyser();
+          this.connect(analyser);
+          const samples = new Float32Array(analyser.fftSize);
+          window.setInterval(() => {
+            analyser.getFloatTimeDomainData(samples);
+            if (samples.some((sample) => Math.abs(sample) > 0.001)) probe.lastSignalAt = performance.now();
+          }, 50);
+        }
+        return result;
+      },
+    });
+  });
+  await openShellImageProfile(page, "ffmpeg-video");
+  const canvas = displayCanvas(page);
+  await expect(canvas).toBeVisible({ timeout: 300_000 });
+  await canvas.click(); // the audio-autoplay gesture
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+  const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const presents = async () => Number(await surface.getAttribute("data-kms-present-count"));
+  await expect.poll(presents, { timeout: 300_000 }).toBeGreaterThan(30);
+  await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
+    { timeout: 60_000 });
+  const lastSignal = () => page.evaluate(() =>
+    (window as Window & { bbbAudio?: { lastSignalAt: number } }).bbbAudio?.lastSignalAt ?? 0);
+  await expect.poll(lastSignal, { timeout: 60_000 }).toBeGreaterThan(0);
+
+  const picture = async () => page.screenshot({ clip: await modeBox(page, canvas) });
+  const record: { second: number; presents: number; changed?: boolean; sound?: boolean }[] = [];
+  let lastPresents = await presents();
+  let lastPicture = await picture();
+  const start = Date.now();
+  for (let second = 2; second <= 60; second += 2) {
+    await page.waitForTimeout(Math.max(0, start + second * 1000 - Date.now()));
+    const now = await presents();
+    const row: (typeof record)[number] = { second, presents: now - lastPresents };
+    lastPresents = now;
+    if (second % 6 === 0) {
+      const next = await picture();
+      row.changed = !next.equals(lastPicture);
+      lastPicture = next;
+    }
+    if (second % 10 === 0) {
+      row.sound = await page.evaluate(() => performance.now()
+        - ((window as Window & { bbbAudio?: { lastSignalAt: number } }).bbbAudio?.lastSignalAt ?? 0)) < 10_000;
+    }
+    record.push(row);
+  }
+  console.log(`Big Buck Bunny 60 s: ${JSON.stringify(record)}`);
+  const stalls = record.filter((row) => row.presents <= 0 || row.changed === false || row.sound === false);
+  expect(stalls, JSON.stringify(record)).toEqual([]);
+  await canvas.screenshot({ path: test.info().outputPath("big-buck-bunny.png") });
 });
 
 test.describe("in the Omarchy desktop", () => {
