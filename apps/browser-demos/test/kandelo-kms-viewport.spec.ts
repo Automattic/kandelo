@@ -129,6 +129,21 @@ for (const density of [1, 2])
                     const box = await modeBox(page);
                     expect(box.width).toBeGreaterThan(0);
                     expect(box.height).toBeGreaterThan(0);
+                    // The display fits the Graphics viewport with the mode's aspect
+                    // (9c review M2): the mode box is centred in the viewport region
+                    // and fills one of its axes, within a pixel. A canvas left at an
+                    // older CSS size fails here even though aims and samples, which
+                    // go through the same geometry, would still agree.
+                    const region = await page.getByRole('region', { name: 'Graphics viewport' }).evaluate(el => {
+                        const r = el.getBoundingClientRect();
+                        return { x: r.x + el.clientLeft, y: r.y + el.clientTop, width: el.clientWidth, height: el.clientHeight };
+                    });
+                    const fit = { box, region, mode };
+                    expect(Math.abs(box.width / box.height - mode.width / mode.height), JSON.stringify(fit)).toBeLessThan(0.01);
+                    expect(Math.min(Math.abs(box.width - region.width), Math.abs(box.height - region.height)), JSON.stringify(fit)).toBeLessThanOrEqual(1);
+                    expect(box.width <= region.width + 1 && box.height <= region.height + 1, JSON.stringify(fit)).toBe(true);
+                    expect(Math.abs(box.x + box.width / 2 - (region.x + region.width / 2)), JSON.stringify(fit)).toBeLessThanOrEqual(1);
+                    expect(Math.abs(box.y + box.height / 2 - (region.y + region.height / 2)), JSON.stringify(fit)).toBeLessThanOrEqual(1);
                     const target = { x: mode.width * .35, y: mode.height * .70 };
                     // Read the square while the pointer is elsewhere, then move it in.
                     const away = await toClient(mode.width * .8, mode.height * .2);
@@ -137,9 +152,10 @@ for (const density of [1, 2])
                     // a first Chromium run read the square as all zeros while the pane
                     // already published the frame's geometry (Freeciv redraws only on
                     // damage; the cursor's motion composites the next frame). Wait for
-                    // painted pixels, not a delay.
+                    // painted pixels, not a delay: colour, not alpha, since an opaque
+                    // black frame is the state being waited out (9c review M2).
                     let before: number[] = [];
-                    await expect.poll(async () => (before = await cursorSquare(target)).some(value => value !== 0), { timeout: 15000 }).toBe(true);
+                    await expect.poll(async () => (before = await cursorSquare(target)).filter((_, index) => index % 4 !== 3).some(value => value > 16), { timeout: 15000 }).toBe(true);
                     const point = await toClient(target.x, target.y);
                     await page.mouse.move(point.x, point.y);
                     let tip: { x: number; y: number } | null = null;
