@@ -141,6 +141,50 @@ bool IsAwaitedFrame(JSContext* cx, JS::HandleObject frame, bool* result) {
   *result = false;
   return !cause || JS_StringEqualsLiteral(cx, cause, "await", result);
 }
+
+bool ReadPromiseCombinator(JSContext* cx, JS::HandleObject frame,
+                          JS::SavedPromiseCombinator* combinator) {
+  auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
+  if (JS::GetSavedFramePromiseCombinator(cx, principals, frame, combinator,
+                                        kVisible) == JS::SavedFrameResult::Ok) {
+    return true;
+  }
+  JS_ReportErrorASCII(cx, "Captured frame is not visible in this realm");
+  return false;
+}
+
+const char* PromiseCombinatorName(JS::SavedPromiseCombinatorKind kind) {
+  using Kind = JS::SavedPromiseCombinatorKind;
+  switch (kind) {
+    case Kind::None: return nullptr;
+    case Kind::All: return "all";
+    case Kind::AllSettled: return "allSettled";
+    case Kind::Any: return "any";
+  }
+  MOZ_CRASH("Invalid saved Promise combinator");
+}
+
+bool SiteIsPromiseAll(JSContext* cx, unsigned argc, JS::Value* vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject frame(cx, Frame(cx, args.thisv()));
+  JS::SavedPromiseCombinator combinator;
+  if (!frame || !ReadPromiseCombinator(cx, frame, &combinator)) return false;
+  args.rval().setBoolean(combinator.kind == JS::SavedPromiseCombinatorKind::All);
+  return true;
+}
+
+bool SitePromiseIndex(JSContext* cx, unsigned argc, JS::Value* vp) {
+  auto args = JS::CallArgsFromVp(argc, vp);
+  JS::RootedObject frame(cx, Frame(cx, args.thisv()));
+  JS::SavedPromiseCombinator combinator;
+  if (!frame || !ReadPromiseCombinator(cx, frame, &combinator)) return false;
+  if (combinator.kind == JS::SavedPromiseCombinatorKind::None)
+    args.rval().setNull();
+  else
+    args.rval().setNumber(combinator.index);
+  return true;
+}
+
 bool SiteIsAsync(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject frame(cx, Frame(cx, args.thisv()));
@@ -357,6 +401,18 @@ bool SiteMethodName(JSContext* cx, unsigned argc, JS::Value* vp) {
 }
 
 JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject site) {
+  JS::SavedPromiseCombinator combinator;
+  if (!ReadPromiseCombinator(cx, frame, &combinator)) return nullptr;
+  if (const char* name = PromiseCombinatorName(combinator.kind)) {
+    js::JSStringBuilder text(cx);
+    if (!text.append("async Promise.") || !text.append(name, std::strlen(name)) ||
+        !text.append(" (index ") ||
+        !js::NumberValueToStringBuilder(JS::NumberValue(combinator.index), text) ||
+        !text.append(')')) {
+      return nullptr;
+    }
+    return text.finishString();
+  }
   auto* principals = JS::GetRealmPrincipals(JS::GetCurrentRealmOrNull(cx));
   JS::RootedString name(cx), file(cx);
   uint32_t line, column;
@@ -393,6 +449,18 @@ bool SiteFieldCall(JSContext* cx, unsigned argc, JS::Value* vp, SiteField field)
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject frame(cx, Frame(cx, args.thisv()));
   if (!frame) return false;
+  JS::SavedPromiseCombinator combinator;
+  if (!ReadPromiseCombinator(cx, frame, &combinator)) return false;
+  if (const char* name = PromiseCombinatorName(combinator.kind)) {
+    if (field == FunctionName) {
+      JSString* text = JS_NewStringCopyZ(cx, name);
+      if (!text) return false;
+      args.rval().setString(text);
+    } else {
+      args.rval().setNull();
+    }
+    return true;
+  }
   if (field == Filename) {
     // SavedFrame.source prefers sourceURL. Keep the actual original filename
     // separately rather than silently aliasing two distinct native fields.
@@ -749,7 +817,7 @@ JSObject* CreateErrorStackState(JSContext* cx) {
       JS_FN("getEvalOrigin", MissingSite, 0, 0), JS_FN("isToplevel", MissingSite, 0, 0),
       JS_FN("isEval", MissingSite, 0, 0), JS_FN("isNative", MissingSite, 0, 0),
       JS_FN("isConstructor", MissingSite, 0, 0), JS_FN("isAsync", SiteIsAsync, 0, 0),
-      JS_FN("isPromiseAll", MissingSite, 0, 0), JS_FN("getPromiseIndex", MissingSite, 0, 0),
+      JS_FN("isPromiseAll", SiteIsPromiseAll, 0, 0), JS_FN("getPromiseIndex", SitePromiseIndex, 0, 0),
       JS_FS_END};
   if (!JS_DefineFunctions(cx, sitePrototype, methods)) return nullptr;
   JS::SetReservedSlot(state, SitePrototype, JS::ObjectValue(*sitePrototype));

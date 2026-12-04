@@ -331,6 +331,7 @@ void Isolate::Initialize(Isolate* isolate,const CreateParams& params){
       if(RegisterNativeEngineState(data.state)){
         data.registered=true;
         data.cx->embedderFrameMetadataCapture=CaptureNativeFrameMetadata;
+        data.cx->embedderIndexedPromiseFrames = true;
         InitializeNativeCodeGeneration(*data.state);
         JS::SetOutOfMemoryCallback(data.cx,NativeEngineOutOfMemory,isolate);
         initialized=!data.cppHeap||data.cppHeap->AttachToIsolate(isolate);
