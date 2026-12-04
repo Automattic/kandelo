@@ -17,6 +17,10 @@ scripts/dev-shell.sh ./run.sh setup
 scripts/dev-shell.sh bash
 ```
 
+For a focused check, use `scripts/dev-shell.sh --shell NAME <command>` with
+a named shell from `flake.nix`. The changelog checks use this option to
+select their native tooling independently of the Kandelo SDK.
+
 `./run.sh setup` checks both musl sysroots against their source and
 toolchain inputs and recorded installed core outputs. It rebuilds missing,
 stale, or altered cores through `scripts/build-musl.sh --ensure`, using
@@ -158,6 +162,22 @@ A stale `local-binaries/kernel.wasm` silently runs OLD kernel code in
 Vitest/conformance, so rebuild with `./run.sh setup` after any kernel Rust edit.
 
 ## Documentation And PRs
+
+Include a `changelog.d/` fragment with meaningful user or contributor changes.
+Lead with what someone can do or which problem is fixed; explain significant
+capabilities with concrete examples and a next step. During update review,
+choose a descriptive title and a few reader-relevant highlights. Give each
+distinct experience its own clear opening in language a junior developer
+can follow. Follow the editorial guidance in the changelog workflow below.
+For substantial additions, nominate a highlight in the fragment's optional
+`headline` and `highlight` front matter; update preparation collects those
+nominations automatically. Keep availability, limits, and evidence explicit.
+Use one primary category per outcome; breaking entries need migration
+instructions and limits. For internal maintenance, explain
+`Changelog: none <reason>` in the PR body. Follow the
+[changelog workflow](../changelog.md) for filenames, categories, validation,
+dated updates, and publishing. Edit
+canonical update files rather than the generated root `CHANGELOG.md`.
 
 PR titles and commit subjects must begin with a concise purpose prefix in the
 form `Area: Purpose`. Use the primary contract or capability affected, not a

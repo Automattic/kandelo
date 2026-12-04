@@ -64,8 +64,18 @@
 
 set -euo pipefail
 
+shell_name=default
+if [ "${1:-}" = "--shell" ]; then
+    shell_name="${2:-}"
+    if [[ ! "$shell_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+        echo "dev-shell.sh: --shell requires a local devShell name." >&2
+        exit 2
+    fi
+    shift 2
+fi
+
 if [ $# -eq 0 ]; then
-    echo "usage: $0 <command> [args...]" >&2
+    echo "usage: $0 [--shell NAME] <command> [args...]" >&2
     echo "  e.g.: $0 bash scripts/build-musl.sh" >&2
     echo "        $0 bash                       # interactive pure shell" >&2
     exit 2
@@ -187,6 +197,10 @@ nix_develop=(
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 gcroot_args=()
 gcroot_dir="${KANDELO_DEV_SHELL_PROFILE_DIR:-$repo_root/.nix-dev-shell}"
+if [ "$shell_name" != default ]; then
+    nix_develop+=("$repo_root#$shell_name")
+    gcroot_dir="$gcroot_dir/$shell_name"
+fi
 if mkdir -p "$gcroot_dir" 2>/dev/null && [ -w "$gcroot_dir" ]; then
     gcroot_args=(--profile "$gcroot_dir/profile")
 fi

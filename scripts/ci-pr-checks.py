@@ -18,9 +18,25 @@ SELF_PATHS = {
     "scripts/ci-pr-check.sh",
     "scripts/test-ci-pr-checks.py",
 }
+CHANGELOG_TOOL_PATHS = {
+    ".github/workflows/changelog-check.yml",
+    ".github/workflows/changelog-prepare.yml",
+    ".github/workflows/changelog-publish.yml",
+    ".github/workflows/targeted-pr-checks.yml",
+    "cliff.toml",
+    "flake.lock",
+    "flake.nix",
+    "rust-toolchain.toml",
+    "scripts/changelog",
+    "scripts/changelog-tool",
+    "scripts/ci-pr-check.sh",
+    "scripts/dev-shell.sh",
+    "towncrier.toml",
+}
 
 CHECK_NAMES = {
     "browser-unit": "Run browser app unit tests",
+    "changelog": "Verify changelog rendering and publication",
     "docs": "Build the documentation site",
     "host": "Type-check the JavaScript host",
     "package-inputs": "Validate package TOML",
@@ -60,8 +76,12 @@ def select(paths):
         selected = set()
         if path in SELF_PATHS:
             selected.add(("selector", ""))
-        if path.startswith("docs-site/"):
+        if path == "CHANGELOG.md" or path.startswith("docs-site/"):
             selected.add(("docs", ""))
+        if path in CHANGELOG_TOOL_PATHS or path.startswith(
+            ("tests/changelog/", ".github/actions/setup-nix/")
+        ):
+            selected.add(("changelog", ""))
         if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
                 and (ROOT / path).is_file()):
             selected.add(("workflow", path))
