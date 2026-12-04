@@ -25,8 +25,8 @@ MACHINE_PROFILE = Path('/run/kandelo/profile')
 # ruling H6, slice 7 Task 9).
 SCUMMVM = 'scummvm'
 SCUMMVM_DISPLAY = 'kms'
-# Until Rust GPU slice 8 makes every computer a kgpu display machine, a
-# SCUMM game found on any other computer is refused with this reason.
+# A SCUMM game found on a computer that is not a kgpu display machine is
+# refused with this reason.
 # Shown to the person who dropped the game. ScummVM draws through the GPU
 # driver, which only a kgpu display machine provides (Rust GPU slice 7); the
 # words name what they can do instead.
@@ -474,8 +474,16 @@ def main(argv):
                 os.execv('/usr/libexec/kandelo/exchange-save', ['exchange-save', str(source)])
             # Preserve the established raw-ROM import path and replacement
             # semantics. ZIPs and mixed DOS/ROM batches use the shared picker.
-            if not had_zip and all(c['argv'][0] == '/usr/bin/retro-run' and 'unavailable' not in c
-                                   for c in candidates):
+            # A SCUMM game this computer cannot start does not change that
+            # path for the ROMs beside it (Review 9b M6): the loader runs as
+            # it did before such games were listed, and the reason is logged.
+            startable = [c for c in candidates if 'unavailable' not in c]
+            if not had_zip and startable and all(c['argv'][0] == '/usr/bin/retro-run'
+                                                 for c in startable):
+                for skipped in candidates:
+                    if 'unavailable' in skipped:
+                        print('game-play: not starting ' + skipped['label'] + ': '
+                              + skipped['unavailable'], file=sys.stderr, flush=True)
                 shutil.rmtree(stage)
                 os.execv('/usr/libexec/kandelo/retro-load-rom', ['retro-load-rom', str(source)])
             direct = len(candidates) == 1 and not candidates[0]['choice'] and 'unavailable' not in candidates[0]

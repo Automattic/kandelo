@@ -1914,10 +1914,13 @@ detected, the launcher is stopped, and a terminal opens running
 (`kandelo-page-terminal --display=kms`), so the display machine starts it
 grouped. On any other computer a drop holding only a SCUMM game is
 refused before anything starts, with a reason in the user's terms (the
-computer lacks GPU graphics; drop the game on the ScummVM computer). Every
-computer becomes a kgpu display machine in Rust GPU slice 8. In a drop that
-also holds DOS or console content, the game picker still lists the SCUMM
-game, marked "cannot start here", and choosing it shows the same reason.
+computer lacks GPU graphics; drop the game on the ScummVM computer). In a
+drop that also holds DOS content, or that is a ZIP, the game picker lists
+the SCUMM game too, marked "cannot start here", and choosing it shows the
+same reason; a single DOS game beside it therefore opens the picker rather
+than starting at once. Raw console ROMs dropped beside it (no ZIP, no DOS
+game) still go to the raw-ROM loader, with its replacement semantics, and
+the importer logs why the SCUMM game did not start.
 **Load game data** in the display's dock sends a zip through the same
 importer; the browser tests drive it only with an archive that is not a
 game (saved to Downloads, launcher left running), not with a game. Adding

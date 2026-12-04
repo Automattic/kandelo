@@ -277,6 +277,36 @@ class ImportTests(unittest.TestCase):
             self.assertIsNone(request.call_args.args[1])
             self.assertTrue(request.call_args.args[0].startswith('game-play '))
 
+    def test_raw_roms_beside_a_scumm_game_keep_the_rom_loader(self):
+        # Review 9b M6: a raw ROM dropped with a SCUMM game on a computer
+        # that cannot start the game goes to the raw-ROM loader, as it did
+        # before the game was listed; the reason is logged.
+        rom = {'label': 'ROM (nes): a.nes', 'argv': ['/usr/bin/retro-run', '/a.nes'], 'choice': False,
+               'display': 'framebuffer'}
+        scumm = {'label': 'ScummVM: Queen', 'argv': ['/usr/bin/scummvm', 'queen'], 'choice': False,
+                 'display': 'kms', 'unavailable': game.SCUMMVM_NEEDS_DISPLAY_MACHINE}
+        source = self.root / 'drop'
+        source.mkdir()
+        (source / 'a.nes').write_bytes(b'NES\x1a' + bytes(32))
+        (source / 'QUEEN.1C').write_bytes(b'scumm data')
+        log = io.StringIO()
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'detect', return_value=[rom, scumm]), \
+                patch.object(game.os, 'execv', side_effect=SystemExit(0)) as execv, \
+                patch.object(game, 'request_terminal', side_effect=AssertionError('no picker')), \
+                contextlib.redirect_stderr(log):
+            with self.assertRaises(SystemExit):
+                game.main(['exchange', str(source)])
+        self.assertEqual(execv.call_args.args[0], '/usr/libexec/kandelo/retro-load-rom')
+        self.assertEqual(execv.call_args.args[1], ['retro-load-rom', str(source)])
+        self.assertIn('not starting ScummVM: Queen: ' + game.SCUMMVM_NEEDS_DISPLAY_MACHINE, log.getvalue())
+        # Alone, the unstartable game never reaches the ROM loader.
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'detect', return_value=[scumm]), \
+                patch.object(game.os, 'execv', side_effect=AssertionError('no loader')), \
+                patch.object(game, 'request_terminal', return_value=True):
+            self.assertEqual(game.main(['exchange', str(source)]), 0)
+
     def test_scumm_drop_on_display_machine_uses_plugin_engine(self):
         root, metadata = self.root / 'files', self.root / 'metadata'
         root.mkdir(); metadata.mkdir()
