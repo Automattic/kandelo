@@ -45,7 +45,7 @@ wasm32posix-cargo build --release                # just build
 The wrapper assembles the private sysroot (including the prebuilt
 `std`) on first use, selects the target by name, sets the `RUSTC`
 wrapper and the musl-time64 env var, and fork-instruments any output
-that uses fork (e.g. `std::process`). The manual flow below is what it automates.
+that uses fork (e.g. a `std::process` command that needs `pre_exec`). The manual flow below is what it automates.
 
 ## Building a full-`std` program (bin crate)
 
@@ -122,6 +122,19 @@ even though Kandelo implements descriptor duplication. Non-Kandelo wasm32
 targets retain that fallback. The patch participates in the sysroot input
 digest and package cache identity. `std-boundaries` exercises descriptor
 lifetimes, shared offsets and positioned I/O through the ordinary SDK.
+
+`std::process::Command` starts children with Kandelo's `posix_spawn`, which
+creates them without fork. Upstream std only does that on a fixed list of
+targets; the patch adds Kandelo. A command that sets `PATH` for a bare program
+name is resolved against the child's `PATH`, as `execvp` would after fork.
+Commands that `posix_spawn` cannot express (`pre_exec`, `uid`, `gid`, `groups`,
+`chroot`) still fork, so a program that uses `std::process` still imports
+`kernel_fork` and is fork-instrumented. Building std and the program with
+`--cfg kandelo_spawn_only` removes that fallback: those commands then fail
+with `ErrorKind::Unsupported`, and the program needs no fork instrumentation.
+The `rustc` package builds the compilers that way. `programs/rust/spawn-demo`
+checks both builds on Node (`host/test/rust-std-spawn.test.ts`) and in
+browsers (`apps/browser-demos/test/rust-std-spawn.spec.ts`).
 
 ### Diagnose the first failing crate
 

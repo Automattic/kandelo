@@ -53,6 +53,24 @@ manifest.write_text(updated)
 PY
 }
 
+# Usage: kandelo_package_rust_guest_env REPO WORK
+# Export the compiler flags and private Cargo home of every guest Rust build.
+# A package that builds a second Kandelo std (rustc ships one) calls this
+# directly, before kandelo_package_rust_build_env writes the Cargo config.
+kandelo_package_rust_guest_env() {
+    local repo="$1" work="$2" guest_flags
+    # Apply to std as well as the application. Panic locations and crate
+    # metadata otherwise embed the resolver's random work directory, making
+    # two builds of one cache key disagree. Encoded flags preserve spaces.
+    printf -v guest_flags '%s\037%s\037%s' \
+        '--cap-lints=warn' \
+        "--remap-path-prefix=$repo=/kandelo/source" \
+        "--remap-path-prefix=$work=/kandelo/build"
+    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\037'}$guest_flags"
+    export CARGO_HOME="$work/guest-cargo-home"
+    mkdir -p "$CARGO_HOME"
+}
+
 kandelo_package_rust_build_env() {
     local repo="$1" src="$2" work="$3" patches="$4"
     # Keep path dependencies below the application's workspace. Cargo hashes
@@ -60,18 +78,8 @@ kandelo_package_rust_build_env() {
     # remaps source locations.
     local rust_dir="$src/.kandelo-rust" patched="$src/.kandelo-patched-crates"
     local fork_libc version config vendor patch entry crate
-    # Apply to std as well as the application. Panic locations and crate
-    # metadata otherwise embed the resolver's random work directory, making
-    # two builds of one cache key disagree. Encoded flags preserve spaces.
-    local guest_flags
-    printf -v guest_flags '%s\037%s\037%s' \
-        '--cap-lints=warn' \
-        "--remap-path-prefix=$repo=/kandelo/source" \
-        "--remap-path-prefix=$work=/kandelo/build"
-    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\037'}$guest_flags"
+    kandelo_package_rust_guest_env "$repo" "$work"
     kandelo_package_rust_prepare_workspace "$src" || return
-    export CARGO_HOME="$work/guest-cargo-home"
-    mkdir -p "$CARGO_HOME"
     KANDELO_RUST_DIR="$rust_dir" bash "$repo/scripts/build-rust-sysroot.sh" || return
     fork_libc="$rust_dir/sysroot/libc-kandelo"
     version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$fork_libc/Cargo.toml" | head -n1)"
