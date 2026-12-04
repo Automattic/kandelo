@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
 #
-# Build libudev-zero (libudev.a) for wasm32-posix-kernel.
+# Build libudev-zero for wasm32-posix-kernel: the static libudev.a and
+# the side module libudev.so.
 #
 # Builds through upstream's meson build with the SDK cross file
 # (sdk/meson/wasm32posix.ini), which selects static libraries. The
 # library reads /sys and the uevent netlink socket at run time; it has
 # no build-time dependencies.
+#
+# Two builds, two consumers. libinput, wlroots, cage, sway and
+# wayland-demo link the static archive. SDL loads libudev at run time
+# (SDL_udev.c opens libudev.so.1 with SDL_LoadObject; SDL has no static
+# binding), so the package also ships a side module, linked from a
+# second, position-independent build of the same sources. The resolver
+# derives its grouped variant (lib/libudev-shared.wasm), and an image
+# installs both where a program declares libudev-zero as a run-time
+# dependency (docs/package-management.md, "Run-time side modules").
 #
 # Honors the dep-resolver build-script contract (see
 # docs/package-management.md). When invoked via
@@ -31,6 +41,7 @@ LIBUDEV_ZERO_VERSION="$WASM_POSIX_DEP_VERSION"
 INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$SCRIPT_DIR/libudev-zero-install}"
 
 BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libudev-zero-build"
+PIC_BUILD_DIR="$KANDELO_PACKAGE_WORK_DIR/libudev-zero-pic-build"
 CROSS_FILE="$REPO_ROOT/sdk/meson/wasm32posix.ini"
 
 if ! command -v wasm32posix-cc &>/dev/null; then
@@ -43,7 +54,7 @@ echo "==> Staging verified libudev-zero $LIBUDEV_ZERO_VERSION source..."
 kandelo_package_stage_primary_source libudev-zero "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
 
 # Fresh build dir each run — meson bakes --prefix into the build tree.
-rm -rf "$BUILD_DIR"
+rm -rf "$BUILD_DIR" "$PIC_BUILD_DIR"
 # The resolver-created output directory is itself publication authority, so
 # a recipe must populate that inode rather than delete and recreate it.
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
@@ -75,7 +86,36 @@ ninja -C "$BUILD_DIR"
 echo "==> Installing to $INSTALL_DIR..."
 meson install -C "$BUILD_DIR" --no-rebuild
 
-for output in lib/libudev.a include/libudev.h lib/pkgconfig/libudev.pc; do
+# The side module. Meson's shared_library link passes -soname and a
+# version script, which wasm-ld does not take for a side module, so the
+# PIC build stays a static archive (b_staticpic makes its objects
+# position independent) and the SDK links it -shared, whole, exporting
+# every udev_* function as upstream's libudev.sym does.
+echo "==> Building libudev-zero's position-independent objects..."
+meson setup "$PIC_BUILD_DIR" "$SRC_DIR" \
+    --cross-file "$CROSS_FILE" \
+    --prefix "$INSTALL_DIR" \
+    --libdir lib \
+    -Dbuildtype=plain \
+    -Doptimization=2 \
+    -Ddefault_library=static \
+    -Db_staticpic=true \
+    -Dsymbol-versioning=disabled \
+    -Dusb-ids-path=/usr/share/hwdata/usb.ids
+ninja -C "$PIC_BUILD_DIR"
+
+echo "==> Linking the libudev.so side module..."
+wasm32posix-cc -shared \
+    -Wl,--whole-archive "$PIC_BUILD_DIR/libudev.a" -Wl,--no-whole-archive \
+    -o "$PIC_BUILD_DIR/libudev.raw.so"
+# A side module is fork-instrumented like an executable, so a process
+# that forks while SDL's udev monitor is open forks through it.
+bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
+    "$PIC_BUILD_DIR/libudev.raw.so" -o "$PIC_BUILD_DIR/libudev.so"
+(cd "$REPO_ROOT" && cargo xtask stamp-abi-contract "$PIC_BUILD_DIR/libudev.so")
+install -m644 "$PIC_BUILD_DIR/libudev.so" "$INSTALL_DIR/lib/libudev.so"
+
+for output in lib/libudev.a lib/libudev.so include/libudev.h lib/pkgconfig/libudev.pc; do
     if [ ! -f "$INSTALL_DIR/$output" ]; then
         echo "ERROR: Build failed — output not found at $INSTALL_DIR/$output" >&2
         exit 1
@@ -83,4 +123,4 @@ for output in lib/libudev.a include/libudev.h lib/pkgconfig/libudev.pc; do
 done
 
 echo "==> libudev-zero $LIBUDEV_ZERO_VERSION build complete!"
-ls -lh "$INSTALL_DIR/lib/libudev.a"
+ls -lh "$INSTALL_DIR/lib/libudev.a" "$INSTALL_DIR/lib/libudev.so"

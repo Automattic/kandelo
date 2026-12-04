@@ -3,11 +3,17 @@
 
 kind = "library"
 
-# Daemonless libudev (libudev.a). A real upstream libudev that reads
-# device state straight from /sys (uevent files, subsystem symlinks) and
-# watches the NETLINK_KOBJECT_UEVENT socket, with no udevd. Built through
-# upstream's meson build with the SDK cross file. pkg-config name
-# `libudev`, version 251, as upstream declares.
+# Daemonless libudev. A real upstream libudev that reads device state
+# straight from /sys (uevent files, subsystem symlinks) and watches the
+# NETLINK_KOBJECT_UEVENT socket, with no udevd. Built through upstream's
+# meson build with the SDK cross file. pkg-config name `libudev`,
+# version 251, as upstream declares.
+#
+# Two forms: libudev.a for programs that link it (libinput, wlroots), and
+# the side module libudev.so for programs that load it at run time (SDL).
+# An image installs the side module as /usr/lib/libudev.so.1, its
+# upstream soname, beside its grouped variant, when a program in the
+# image declares libudev-zero in `runtime_libraries`.
 name = "libudev-zero"
 version = "1.0.5"
 kernel_abi = 48
@@ -35,6 +41,11 @@ url = "https://github.com/illiliti/libudev-zero/blob/1.0.5/LICENSE"
 script_path = "packages/registry/libudev-zero/build-libudev-zero.sh"
 
 [outputs]
-libs = ["lib/libudev.a"]
+libs = ["lib/libudev.a", "lib/libudev.so"]
 headers = ["include/libudev.h"]
 pkgconfig = ["lib/pkgconfig/libudev.pc"]
+
+# SDL opens libudev by its upstream soname.
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
