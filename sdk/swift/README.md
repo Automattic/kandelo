@@ -42,12 +42,19 @@ and change no code generation or runtime behavior:
    cross-compiled, they now find SwiftShims in the target's resource
    directory instead of also importing the build compiler's copy.
 
-The compiler running inside Kandelo also needs
-`llvm-project-swift-6.4.2-kandelo.patch` (LLVM's `Error.h` uses `errno`
-without including `<cerrno>`, which matters when Swift imports it as a
-Clang module) and the guest clang package's
-`packages/registry/clang/patches/0004-wasm-path-statvfs.patch`, applied to
-Swift's `llvm-project` checkout.
+The compiler running inside Kandelo also needs three patches applied to
+Swift's `llvm-project` checkout:
+
+- `llvm-project-swift-6.4.2-kandelo.patch`: LLVM's `Error.h` uses `errno`
+  without including `<cerrno>`, which matters when Swift imports it as a
+  Clang module.
+- `llvm-project-swift-6.4.2-kandelo-spawn.patch`: LLVM starts child
+  processes with `posix_spawn` only. Its fork fallback, for detached
+  processes and memory limits, is otherwise the compiler's only fork path,
+  and it would make most of `swift-frontend` resumable at fork. The D SDK
+  carries the same change for LDC's LLVM.
+- The guest clang package's
+  `packages/registry/clang/patches/0004-wasm-path-statvfs.patch`.
 
 Two parts of the target contract live in Kandelo instead of the patches:
 
@@ -156,13 +163,17 @@ with the guest `wasm32posix-cc` and run it.
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/swift/test/guest-swift.ts \
     "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" \
     "$work_dir/swift-frontend.wasm" "$work_dir/swift-usr.zip"
-KANDELO_SWIFT_GUEST_DIR="$work_dir" KANDELO_SDK_ZIP="$kandelo_sdk_zip" \
+cd apps/browser-demos
+../../scripts/dev-shell.sh env KANDELO_SWIFT_GUEST_DIR="$work_dir" \
+    KANDELO_SDK_ZIP="$kandelo_sdk_zip" \
     KANDELO_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" \
-    scripts/dev-shell.sh npx playwright test test/swift-in-guest.spec.ts
+    npx playwright test test/swift-in-guest.spec.ts
 ```
 
-The browser test uses a persistent root filesystem by default;
-`KANDELO_SWIFT_EPHEMERAL=1` runs it on an ephemeral one.
+The dev shell does not pass its caller's environment through, so the test's
+inputs go through `env` inside it. The browser test uses a persistent root
+filesystem by default; `KANDELO_SWIFT_EPHEMERAL=1`, set the same way, runs
+it on an ephemeral one.
 
 Status: the guest compiles, links and runs `test/posix.swift` on Node.js
 and in Chromium, Firefox and WebKit, on ephemeral and persistent root
@@ -170,21 +181,23 @@ filesystems. Times with an ephemeral root filesystem:
 
 | Host | Compile | Link | Run |
 |---|---|---|---|
-| Node.js | 5.4 s | 16.2 s | 0.2 s |
-| Chromium | 4.8 s | 12.7 s | 0.1 s |
-| Firefox | 5.9 s | 18.7 s | 0.1 s |
-| WebKit | 17.3 s | 49.9 s | 0.1 s |
+| Node.js | 5.3 s | 16.3 s | 0.2 s |
+| Chromium | 4.9 s | 13.7 s | 0.1 s |
+| Firefox | 4.9 s | 20.4 s | 0.2 s |
+| WebKit | 7.0 s | 46.7 s | 0.1 s |
 
 Limits:
 
-- Fork instrumentation of `swift-frontend.wasm` (1.2 GB as linked, of which
-  1.15 GB is compiler facts; 163 MB instrumented) exceeds
-  `wasm-fork-instrument`'s 1 GiB module metadata ceiling
-  (`MODULE_METADATA_BYTES` in `crates/fork-instrument/src/limits.rs`): its
-  activation support catalog covers 355,804 functions. The results above
-  used an instrumenter built with a 4 GiB ceiling, passed as
-  `WASM_POSIX_FORK_INSTRUMENT`, and `BINARYEN_CORES=1` for the final
-  `wasm-opt` on macOS. Instrumentation takes about 40 minutes.
+- `swift-frontend.wasm` imports no fork entry, but it can `dlopen`, so
+  `wasm-fork-instrument` keeps every function whose calls may reach a
+  loaded library resumable, in case that library forks: 92,408 of its
+  112,478 functions. The instrumenter's compiler-facts analysis runs only for
+  modules that import `kernel_fork`, so a module that can `dlopen` and does
+  not fork gets this full closure (see the analysis table in
+  `docs/fork-instrumentation.md`). Instrumentation takes about 30 seconds
+  and grows the module from 93 MB to 155 MB. The final `wasm-opt -Os`
+  shrinks it to 142 MB and takes about 28 minutes. On macOS it fails with
+  `SIGBUS` unless run with `BINARYEN_CORES=1`.
 - On a persistent root filesystem, linking needs the kernel change
   "Kernel: Persist large mapping publications in batches". Without it,
   `wasm-ld`'s 46 MB output mapping exhausts the kernel's I/O budget, and
