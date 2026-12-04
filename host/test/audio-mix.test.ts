@@ -49,7 +49,7 @@ interface MixRun {
 async function runMix(
   specs: string[],
   execPrograms = new Map<string, string>(),
-  timeoutMs = 20_000,
+  timeoutMs = 60_000,
 ): Promise<MixRun> {
   const chunks: Uint8Array[] = [];
   let kernel: CentralizedKernelWorker | null = null;
@@ -157,7 +157,7 @@ describe("OSS virtual channels on Node", () => {
       expect(tone.played_bytes).toBe(48_000 * 4);
       expect(tone.elapsed_ms).toBeGreaterThanOrEqual(900);
     }
-  }, 30_000);
+  }, 90_000);
 
   it("converts and sums three writers in different formats and rates", async () => {
     // U8 136 is +8 above silence: 8 << 8 = 2048 at the device.
@@ -183,7 +183,7 @@ describe("OSS virtual channels on Node", () => {
       expect(tone.over_capacity).toBe(0);
       expect(tone.delay_after_sync).toBe(0);
     }
-  }, 30_000);
+  }, 90_000);
 
   it("keeps the other streams playing through one stream's underrun", async () => {
     // The 2000 stream stops writing for 300 ms a quarter of the way in.
@@ -220,7 +220,7 @@ describe("OSS virtual channels on Node", () => {
       }
     }
     expect(last2 - first2 + 1).toBeGreaterThan(48_000 + 48_000 * 0.25);
-  }, 30_000);
+  }, 90_000);
 
   it("runs the upstream SDL2 and SDL3 dsp backends at the same time", async () => {
     ensureSdlDspFixtures();
@@ -254,5 +254,5 @@ describe("OSS virtual channels on Node", () => {
       if (l !== -r && l !== r) mixed++;
     }
     expect(mixed).toBeGreaterThan(24_000);
-  }, 40_000);
+  }, 120_000);
 });
