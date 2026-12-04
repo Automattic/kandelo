@@ -139,7 +139,14 @@ export function useDockActions(
               setError(`${action.label}: ${progress.status ?? "the command exited"}`);
               return;
             }
-            setFollowing({ label: action.label, progress });
+            // Every chunk of terminal output arrives here; most leave the
+            // progress as it was. Keeping the same state then skips a
+            // render, and with it the dock controls' hand-off to the
+            // parent, which otherwise ran once per chunk: a restart's burst
+            // of output made React report a nested update loop.
+            setFollowing((previous) => previous !== null && previous.label === action.label
+              && previous.progress.status === progress.status && previous.progress.percent === progress.percent
+              ? previous : { label: action.label, progress });
           }, terminalPath);
           // Following can end while attachPty is still in flight (a frame
           // arrived, or the pane unmounted); the command is still written.
