@@ -18,6 +18,8 @@ The normal browser build already strips unused exports from terminal Worker entr
 
 Local retained evidence: desktop-bundled-browser-2 and desktop-bundled-debug-browser-5 fail after ready; bundled-worker-envelope-1.json records the message sequence; desktop-bundled-browser-6 passes all functional desktop cases plus Chromium/WebKit recovery, and desktop-bundled-pressure-firefox-7 passes Firefox recovery. These integrated results alone were not confirmation. The standalone reproduction imports no Kandelo code: three attempts each reproduce on WebKit 26.6 and do not reproduce on Chromium 153.0.8010.12 or Firefox 155.0. See retained desktop-worker-entry-reduction-3.log. The earlier reduction-2 run returned an unusable verdict object; it is retained as inconclusive, not counted as a pass.
 
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's WebKit 27.2 (build `webkit-2388`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Safari must also stop reproducing before the status changes.
+
 ## Why this is not a Kandelo defect
 
 The reduction contains only a module Worker, a dynamic import that imports the Worker entry helper, and a post-readiness probe. No Wasm, shared memory, Kandelo runtime, package, or bundler code is involved. The entry initializes before posting ready, yet the handler receiving the subsequent probe has fresh state only on WebKit. A terminal Worker without this graph is the control.

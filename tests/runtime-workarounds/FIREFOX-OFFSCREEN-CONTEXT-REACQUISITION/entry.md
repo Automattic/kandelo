@@ -49,6 +49,8 @@ baseline, not a released fix for Firefox 159. Sender collection was not
 established on Firefox and is not claimed as the cause. Application
 validation receipts should be retained alongside subsequent observations.
 
+On 2026-12-04 the suite repro reproduced on Playwright 1.65.2's Firefox 159.0 (build `firefox-1572`), macOS, in two runs, although the Firefox 155 record says it did not.
+
 ## Why this is not a Kandelo defect
 
 The standalone probe uses only browser canvas, worker and messaging APIs.

@@ -40,6 +40,8 @@ the original source. Every positive and negative control retained its expected
 result on all three engines. These are development builds; released browsers,
 Linux and Windows have not been checked.
 
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's Firefox 159.0 (build `firefox-1572`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Firefox must also stop reproducing before the status changes.
+
 ## Why this is not a Kandelo defect
 
 The standalone source fails through WebGL without the Kandelo translator.
