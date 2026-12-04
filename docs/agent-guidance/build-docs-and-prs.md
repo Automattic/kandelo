@@ -184,10 +184,9 @@ commits as well.
 
 ### PR Titles And Descriptions
 
-Write PR titles and descriptions for a junior developer who has not followed
-the work. Keep them short, plain, and specific: a reviewer should understand
-the change in under a minute. A long description is not more rigorous; it is
-harder to review.
+A PR description explains what is changing in Kandelo and why the change
+matters to the system. Write for a developer who has not followed the work.
+Keep the title and description short, plain, and specific.
 
 **Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
 the PR delivers. A reader scanning the history should understand what became
@@ -195,21 +194,21 @@ possible, correct, or more reliable.
 
 **Description.** Use these headings in order.
 
-- `## Purpose`. State what a user, program, or maintainer should be able to
-  do or rely on and why it matters. Describe where current behavior falls
-  short or what new need the PR serves. Close with the specific outcome
-  this PR will deliver. If it advances a larger goal, name the part it
-  achieves.
+- `## Purpose`. Name the system capability, guarantee, or goal the change
+  serves and why it matters to the people or programs that depend on it.
+  Describe where current behavior falls short or what new need has arisen.
+  Close with the specific outcome this PR will deliver. If it advances a
+  larger goal, name the part it achieves.
 - `## Approach`. Explain what the patch does and how it delivers the
-  intended outcome. Include the implementation decisions, tradeoffs, or
-  compatibility limits a reviewer needs to judge the approach. Name files
-  when they help the reviewer find the relevant code.
+  intended outcome. Include the decisions, tradeoffs, or compatibility
+  limits that explain why the change takes this form. Name files when they
+  help the reader find the relevant code.
 - `## Validation`. State which checks ran, what they showed, and which
   relevant checks did not run.
 
 A sentence or two per section can be enough. Add headings for details that
-reviewers need to find quickly. Before posting, check that a reviewer can
-connect the purpose to the approach and tell what to look for in the diff.
+readers need to find quickly. Before posting, read the description on its
+own and check that it explains the change and the system need it serves.
 
 For example, a PR that declares missing image build inputs could read as
 follows.
