@@ -1342,11 +1342,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // The ceiling stays unchanged; allocated payload pages remain budgeted.
   groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
     kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, false,
-    (pid, status, generation) => {
-      ptyByPid.delete(pid);
-      post({ type: "exit", pid, status, generation });
-      ownedJobs.detached(pid);
-    },
+    (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
     (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }),
     isJavaScriptCoreUserAgent(navigator.userAgent) ? msg.config.experimentalMemoryGroup.maximumPages : 1);
   if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();

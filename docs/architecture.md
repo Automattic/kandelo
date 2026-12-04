@@ -2412,8 +2412,8 @@ Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
 Node and browser workers attach the host's PTY output forwarding before an
 ordinary or grouped process starts. When a child inherits a PTY slave across
 fork, its writes reach the same master as the parent's writes. The kernel
-owns the descriptor and PTY buffers. The host forwards master bytes and
-retires its output registration after reaping the host-owned process.
+owns the descriptor and PTY buffers, and the host forwards bytes from the
+master.
 
 ### Activity terminal ownership
 

@@ -11619,16 +11619,14 @@ export class CentralizedKernelWorker {
       this.stopPolling();
     }
 
-    this.#forgetProcessPty(pid);
-    return true;
-  }
-
-  #forgetProcessPty(pid: number): void {
+    // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
-    if (ptyIdx === undefined) return;
-    this.ptyIndexByPid.delete(pid);
-    this.activePtyIndices.delete(ptyIdx);
-    this.ptyOutputCallbacks.delete(ptyIdx);
+    if (ptyIdx !== undefined) {
+      this.ptyIndexByPid.delete(pid);
+      this.activePtyIndices.delete(ptyIdx);
+      this.ptyOutputCallbacks.delete(ptyIdx);
+    }
+    return true;
   }
 
   /**
@@ -33163,7 +33161,6 @@ export class CentralizedKernelWorker {
       `host-owned process reap pid=${pid}`,
       (entry) => {
         result = reapHostOwnedExitedProcessFromKernel(entry.instance, pid);
-        if (result !== "guest-owned") this.#forgetProcessPty(pid);
         return undefined;
       },
     );

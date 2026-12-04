@@ -1414,11 +1414,7 @@ async function handleInit(msg: InitMessage) {
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
   groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
     kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, true,
-    (pid, status) => {
-      ptyByPid.delete(pid);
-      reportProcessExit(pid, status);
-      ownedJobs.detached(pid);
-    },
+    (pid, status, generation) => { reportProcessExit(pid, status); ownedJobs.detached(pid); },
     (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
   const finishTransport = (standalone = false) => {
     const rootfsResourceLimits = finalizeRootfsTransport?.(standalone);
