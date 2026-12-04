@@ -429,7 +429,7 @@ pub(super) fn extend_dependency_inputs(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use wasm_posix_shared::program_extensions::{memory_group_growth_v1 as growth, memory_group_v3 as g};
 
@@ -458,7 +458,7 @@ libs = ["lib/libplugin.so"]
 
     /// The smallest module `read_layout` admits, naming `source` as its
     /// ordinary library.
-    fn variant_naming(source: &[u8]) -> Vec<u8> {
+    pub(in crate::build_deps) fn variant_naming(source: &[u8]) -> Vec<u8> {
         let declaration = serde_json::json!({
             "version": g::VERSION, "layout": g::LAYOUT, "threadAttach": 2,
             "cooperativeStop": 3, "executionBarrier": 1, "orderedWaitQueue": 2,

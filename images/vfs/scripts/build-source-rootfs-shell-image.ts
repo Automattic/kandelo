@@ -3,6 +3,7 @@ import { SCUMMVM_PLAY_CATALOG, scummvmPlayScript } from "./scummvm-play-script";
 export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
 import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
+import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from './runtime-side-modules';
 /** Compose the canonical browser shell from resolver-owned package outputs. */
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -121,6 +122,8 @@ export interface SourceRootfsShellInputs {
   resolveArtifact: ShellLazyArchiveResolver;
   resolveOriginal?: ProgramOriginalResolver;
   sharedMemoryOutputs?: readonly SharedMemoryOutput[];
+  /** Library side modules the image's programs load (runtime-side-modules.ts). */
+  runtimeSideModules?: readonly RuntimeSideModule[];
   sourceDateEpoch?: string;
   /**
    * Which shell packages the image carries. Absent is the canonical shell
@@ -1890,6 +1893,9 @@ export async function buildSourceRootfsShellImage(
   ensureDirRecursive(fs, "/etc/kandelo");
   writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);
 
+  // Library side modules that the image's programs dlopen by name (SDL's
+  // libudev.so.1), with their grouped variants, from the resolver handoff.
+  installRuntimeSideModules(fs, inputs.runtimeSideModules ?? runtimeSideModulesFromEnvironment(process.env));
   // WHY: this composer serializes directly for its size gate; enforce the
   // same layout contract as saveImage before publishing deferred archives.
   assertKandeloFilesystemLayout(fs);

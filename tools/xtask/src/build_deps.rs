@@ -49,6 +49,8 @@
 mod shared_memory_outputs;
 #[path = "shared_memory_side_modules.rs"]
 mod shared_memory_side_modules;
+#[path = "runtime_side_modules.rs"]
+mod runtime_side_modules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -7486,6 +7488,9 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b"|");
                 }
             }
+            // Run-time libraries and installed side-module names change
+            // the images built from this package (runtime_side_modules.rs).
+            runtime_side_modules::hash_declarations(target, &mut h);
             // Declared fictions change what the SDK links into every
             // program the build produces. The reason is free text and, like
             // comments, determines nothing.
@@ -14902,6 +14907,7 @@ fn build_into_cache(
     };
     let dependency_shared_memory_inputs = shared_memory_outputs::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_shared_memory_inputs = shared_memory_side_modules::extend_dependency_inputs(dependency_shared_memory_inputs, target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_runtime_side_modules = runtime_side_modules::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_original_inputs = write_dependency_original_inputs(target, registry, &dependency_paths,
         arch, abi_version, policy, &work.recipe_work)?;
 
@@ -14961,6 +14967,8 @@ fn build_into_cache(
         cmd.env("WASM_POSIX_DEP_PKG_CONFIG_PATH", pkgconfig_path);
         cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
         if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
+        if let Some(path) = &dependency_runtime_side_modules { cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", path); }
         // A package's declared fictions reach every SDK link of its build;
         // a package without one must not inherit a caller's selection.
         match fiction_selections(target, repo_root)? {

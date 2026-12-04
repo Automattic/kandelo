@@ -959,6 +959,45 @@ grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
   at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
   (the Node bundle does).
 
+**Run-time side modules.** A program that opens a library by name at run
+time needs the library's side module in its image. Nothing in the program's
+own outputs names it, and the package that does the loading is often a static
+library linked into the program (sdl2 into ffplay), so two declarations say
+it (`tools/xtask/src/runtime_side_modules.rs`):
+
+```toml
+# libudev-zero/package.toml: where an image installs the side module.
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"          # a .so of [outputs].libs
+guest_path = "/usr/lib/libudev.so.1" # the name programs open
+
+# sdl2/package.toml: the libraries its programs load at run time.
+depends_on = ["libudev-zero@1.0.5", ...]
+runtime_libraries = ["libudev-zero@1.0.5"]
+```
+
+Each `runtime_libraries` entry must also be in `depends_on`, and must name a
+library with `[[side_modules]]`, which in turn needs its grouped variants.
+For an image recipe, the resolver walks the image's dependency closure and
+hands it every side module that a package in the closure lists, through
+`WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
+private work directory: the library's guest path, and the library file and
+its variant from the library's validated cache entry, each with its size and
+SHA-256. The shell composer installs the library at its guest path and the
+variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+library install it once, and different bytes at one path are refused. A
+static link is not a run-time load: libinput links libudev.a and lists
+nothing, so a compositor image carries no `libudev.so.1` on its account.
+A partial image's closure holds only its selected programs, so it carries
+only what they load. Both declarations enter the declaring package's cache
+key. The installed files are eager: library outputs are not in the
+package-mirror projection that serves `kandelo-lazy:` members, so there is no
+lazy URL for them yet.
+
 The resolver stamps each side module's ABI contract first (idempotently), so
 the installed bytes are the ones the variant names, then runs
 `wasm32posix-shared-memory --side-module` and validates a single

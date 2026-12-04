@@ -77,6 +77,7 @@ import {
 
 import { prepareSharedMemorySdkFixture, fixtureDigest, type SdkImageFixture } from "./support/shared-memory-sdk-fixture";
 import { installSharedMemoryOutputs, loadSharedMemoryOutputs, type SharedMemoryOutput } from "../../images/vfs/scripts/shared-memory-outputs";
+import { installRuntimeSideModules, loadRuntimeSideModules, type RuntimeSideModule } from "../../images/vfs/scripts/runtime-side-modules";
 import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 let sdkFixture: SdkImageFixture;
 beforeAll(() => {
@@ -1941,5 +1942,56 @@ describe("producer-owned shared-memory image outputs", () => {
       expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("archive");
       expect(() => installSharedMemoryOutputs(fs, [output, { ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("Conflicting");
     } finally { fs.reset(); }
+  });
+});
+
+// A library side module that a program loads by name (SDL's libudev.so.1):
+// the resolver hands its library file and grouped variant to the image
+// (tools/xtask/src/runtime_side_modules.rs), and the composer installs the
+// library at its declared path and the variant at the library's content
+// address, where a memory-group process's loader finds it.
+describe("run-time library side modules", () => {
+  function handoff() {
+    const root = realpathSync(tempRoot());
+    const library = new TextEncoder().encode("\0asm library bytes");
+    const variant = new TextEncoder().encode("\0asm grouped variant bytes");
+    writeFileSync(join(root, "libudev.so"), library);
+    writeFileSync(join(root, "libudev-shared.wasm"), variant);
+    const module: RuntimeSideModule = { packageName: "libudev-zero", guestPath: "/usr/lib/libudev.so.1",
+      library: { path: join(root, "libudev.so"), bytes: library.length, sha256: fixtureDigest(library) },
+      variant: { path: join(root, "libudev-shared.wasm"), bytes: variant.length, sha256: fixtureDigest(variant) } };
+    const metadata = { schema: 1, kind: "kandelo-dependency-runtime-side-modules", consumerPackage: "shell", modules: [module] };
+    const path = join(root, "runtime-side-modules.json");
+    writeFileSync(path, JSON.stringify(metadata));
+    return { module, metadata, path, library, variant };
+  }
+  it("installs the library at its path and its variant at the library's content address", () => {
+    const { module, path, library, variant } = handoff();
+    const fs = KandeloImageFs.create();
+    try {
+      const modules = loadRuntimeSideModules(path, "shell");
+      // Two programs that load one library install it once.
+      expect(installRuntimeSideModules(fs, [...modules, ...modules])).toBe(1);
+      expect(fs.readFile("/usr/lib/libudev.so.1")).toEqual(library);
+      expect(fs.stat("/usr/lib/libudev.so.1").mode & 0o777).toBe(0o755);
+      const variantPath = sharedMemoryProgramPath(module.library.sha256);
+      expect(variantPath).toBe(`/usr/libexec/kandelo/memory-group/${module.library.sha256}/program.wasm`);
+      expect(fs.readFile(variantPath)).toEqual(variant);
+    } finally { fs.reset(); }
+  });
+  it("refuses a changed file, another library at the same path, and malformed handoffs", () => {
+    const { module, metadata, path } = handoff();
+    const fs = KandeloImageFs.create();
+    try {
+      expect(() => installRuntimeSideModules(fs, [{ ...module, variant: { ...module.variant, sha256: "0".repeat(64) } }])).toThrow("changed");
+      expect(() => installRuntimeSideModules(fs, [module, { ...module, library: { ...module.library, sha256: "1".repeat(64) } }])).toThrow("Conflicting");
+    } finally { fs.reset(); }
+    expect(() => loadRuntimeSideModules(path, "another-consumer")).toThrow();
+    for (const guestPath of ["usr/lib/libudev.so.1", "/usr/lib/../libudev.so.1", "/usr/lib/"]) {
+      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], guestPath }] }));
+      expect(() => loadRuntimeSideModules(path, "shell"), guestPath).toThrow();
+    }
+    writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], extra: true }] }));
+    expect(() => loadRuntimeSideModules(path, "shell")).toThrow();
   });
 });

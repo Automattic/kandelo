@@ -175,6 +175,23 @@ fn default_runtime_file_mode() -> u32 {
     0o644
 }
 
+/// One `[[side_modules]]` entry of a library: a side module of its
+/// `[outputs].libs` that an image installs, at `guest_path`, for programs
+/// that load it at run time.
+///
+/// A Wasm side module carries no soname, so the library says which name
+/// a program's `dlopen` asks for (`/usr/lib/libudev.so.1`). An image
+/// installs it, with its grouped variant at its content address, when a
+/// package that a program in the image is built from lists the library in
+/// `runtime_libraries` (docs/package-management.md, "Run-time side
+/// modules").
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SideModuleInstall {
+    pub artifact: String,
+    pub guest_path: String,
+}
+
 /// One `[[fictions]]` entry: a declared fiction this program's links select.
 ///
 /// A fiction is behaviour Kandelo cannot provide truthfully and reports as
@@ -486,6 +503,17 @@ pub struct DepsManifest {
     /// review test can surface it: an opt-out is a recorded boundary, not a
     /// silent default.
     pub shared_memory_opt_out_reason: Option<String>,
+
+    /// Libraries whose side modules the programs built from this package
+    /// load at run time (`runtime_libraries = ["libudev-zero@1.0.5"]`). Each
+    /// is also a `depends_on` entry. An image installs the listed library's
+    /// `[[side_modules]]` when this package is in the dependency closure of
+    /// the image (`runtime_side_modules.rs`).
+    pub runtime_libraries: Vec<DepRef>,
+
+    /// `[[side_modules]]` of a library: where an image installs each side
+    /// module. Empty for programs and sources.
+    pub side_modules: Vec<SideModuleInstall>,
 }
 
 /// The declared output path of a library side module's grouped variant:
@@ -1424,6 +1452,10 @@ struct Raw {
     kernel_abi: Option<u32>,
     #[serde(default)]
     shared_memory: Option<RawSharedMemory>,
+    #[serde(default)]
+    runtime_libraries: Vec<String>,
+    #[serde(default)]
+    side_modules: Vec<SideModuleInstall>,
 }
 
 /// Default `outputs` value when the key is absent: an empty table.
@@ -1823,6 +1855,27 @@ impl DepsManifest {
             }
         }
 
+        // `runtime_libraries`: each is a dependency too, so the resolver
+        // builds it before this package and it is in every consumer's
+        // closure. That it is a library declaring `[[side_modules]]` is
+        // checked where the registry is at hand (runtime_side_modules.rs).
+        let runtime_libraries: Vec<DepRef> = raw
+            .runtime_libraries
+            .iter()
+            .map(|s| DepRef::parse(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, library) in runtime_libraries.iter().enumerate() {
+            if !depends_on.iter().any(|dependency| dependency.name == library.name && dependency.version == library.version) {
+                return Err(format!(
+                    "runtime_libraries[{index}] {}@{} is not also in depends_on",
+                    library.name, library.version
+                ));
+            }
+            if runtime_libraries[..index].iter().any(|earlier| earlier.name == library.name) {
+                return Err(format!("runtime_libraries lists {} twice", library.name));
+            }
+        }
+
         // `[[host_tools]]` validation — runs on every manifest kind.
         // Constraint syntax validation lands in C.8; here we only
         // check that strings are non-empty, that probe.args (when
@@ -2085,6 +2138,30 @@ impl DepsManifest {
             }
         };
 
+        // `[[side_modules]]`: a library's installed name for a side module
+        // of its own `[outputs].libs`.
+        let side_modules = raw.side_modules;
+        if !matches!(raw.kind, ManifestKind::Library) && !side_modules.is_empty() {
+            return Err("[[side_modules]] is allowed only for kind = \"library\"".into());
+        }
+        for (index, side_module) in side_modules.iter().enumerate() {
+            if !side_module.artifact.ends_with(".so") || !outputs.libs.contains(&side_module.artifact) {
+                return Err(format!(
+                    "[[side_modules]][{index}].artifact {:?} must be a .so listed in [outputs].libs",
+                    side_module.artifact
+                ));
+            }
+            validate_runtime_guest_path(&side_module.guest_path, &format!("[[side_modules]][{index}].guest_path"))?;
+            for earlier in &side_modules[..index] {
+                if earlier.artifact == side_module.artifact || file_paths_conflict(&earlier.guest_path, &side_module.guest_path) {
+                    return Err(format!(
+                        "[[side_modules]][{index}] repeats or conflicts with an earlier entry ({:?} at {:?})",
+                        side_module.artifact, side_module.guest_path
+                    ));
+                }
+            }
+        }
+
         // Grouped variants of side modules (shared_memory_side_modules.rs).
         // A memory-group process loads only a side module whose translated
         // variant is installed at its content address, so a package derives
@@ -2106,6 +2183,11 @@ impl DepsManifest {
             }
         };
         let opted_out = shared_memory_opt_out_reason.is_some();
+        if opted_out && !side_modules.is_empty() {
+            // An image installs a side module for ordinary and grouped
+            // processes alike, so it needs the grouped variant.
+            return Err("[[side_modules]] needs grouped side-module variants; remove the [shared_memory] opt-out".into());
+        }
         let shared_memory_side_modules: Vec<String> = if opted_out {
             Vec::new()
         } else {
@@ -2276,6 +2358,8 @@ impl DepsManifest {
             kernel_abi: raw.kernel_abi,
             shared_memory_side_modules,
             shared_memory_opt_out_reason,
+            runtime_libraries,
+            side_modules,
         })
     }
 
@@ -3763,6 +3847,75 @@ libs = ["lib/libplugin.so", "lib/libplugin.a"]
         let manifest = DepsManifest::parse(&opted_out, PathBuf::from("/x")).unwrap();
         assert!(manifest.shared_memory_side_modules.is_empty());
         assert_eq!(manifest.shared_memory_opt_out_reason.as_deref(), Some("loaded only by ordinary programs"));
+    }
+
+    #[test]
+    fn libraries_name_their_installed_side_modules() {
+        let text = r#"
+kind = "library"
+name = "libudev-zero"
+version = "1.0.5"
+depends_on = []
+
+[source]
+url = "https://example.test/libudev-zero-1.0.5.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "ISC"
+
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(manifest.side_modules, [SideModuleInstall {
+            artifact: "lib/libudev.so".into(), guest_path: "/usr/lib/libudev.so.1".into() }]);
+        for (bad, expected) in [
+            ("artifact = \"lib/libudev.so\"", "artifact = \"lib/libudev.a\""),
+            ("artifact = \"lib/libudev.so\"", "artifact = \"lib/other.so\""),
+            ("guest_path = \"/usr/lib/libudev.so.1\"", "guest_path = \"usr/lib/libudev.so.1\""),
+        ] {
+            let text = text.replace(bad, expected);
+            assert!(DepsManifest::parse(&text, PathBuf::from("/x")).is_err(), "{expected}");
+        }
+        let twice = format!("{text}\n[[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.0\"\n");
+        assert!(DepsManifest::parse(&twice, PathBuf::from("/x")).unwrap_err().contains("repeats or conflicts"));
+        let opted_out = format!("{text}\n[shared_memory]\nside_module_variants = false\nreason = \"ordinary only\"\n");
+        assert!(DepsManifest::parse(&opted_out, PathBuf::from("/x")).unwrap_err().contains("needs grouped side-module variants"));
+    }
+
+    #[test]
+    fn runtime_libraries_are_dependencies_too() {
+        let text = r#"
+kind = "library"
+name = "sdl2"
+version = "2.32.10"
+depends_on = ["libudev-zero@1.0.5"]
+runtime_libraries = ["libudev-zero@1.0.5"]
+
+[source]
+url = "https://example.test/sdl2.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "Zlib"
+
+[outputs]
+libs = ["lib/libSDL2.a"]
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(manifest.runtime_libraries.iter().map(|d| format!("{}@{}", d.name, d.version)).collect::<Vec<_>>(),
+            ["libudev-zero@1.0.5"]);
+        let missing = text.replace("depends_on = [\"libudev-zero@1.0.5\"]", "depends_on = []");
+        assert!(DepsManifest::parse(&missing, PathBuf::from("/x")).unwrap_err().contains("not also in depends_on"));
+        let other_version = text.replace("runtime_libraries = [\"libudev-zero@1.0.5\"]", "runtime_libraries = [\"libudev-zero@1.0.4\"]");
+        assert!(DepsManifest::parse(&other_version, PathBuf::from("/x")).is_err());
+        let side = text.replace("[outputs]", "[[side_modules]]\nartifact = \"lib/libSDL2.so\"\nguest_path = \"/usr/lib/libSDL2.so\"\n\n[outputs]");
+        assert!(DepsManifest::parse(&side, PathBuf::from("/x")).is_err());
     }
 
     /// Every `[shared_memory]` opt-out in the registry is recorded for
