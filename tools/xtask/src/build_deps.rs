@@ -13441,6 +13441,11 @@ fn validate_source_only_cache_artifacts_from_receipt(
                 require_source_only_receipt_entry(target, receipt, relative, "files", true)?;
                 validate_source_only_side_file_imports(root, receipt, relative)?;
             }
+            for artifact in &target.shared_memory_side_modules {
+                let variant = crate::pkg_manifest::library_side_module_variant_path(artifact);
+                require_source_only_receipt_entry(target, receipt, &variant, SIDE_MODULE_VARIANT_LABEL, true)?;
+            }
+            shared_memory_side_modules::validate_library(target, &root.path)?;
         }
         ManifestKind::Program => {
             for output in &target.program_outputs {
@@ -16446,6 +16451,10 @@ fn required_exports_for_program_output(
     }
 }
 
+/// The `validate_declared_artifact` label of a library side module's
+/// grouped variant.
+const SIDE_MODULE_VARIANT_LABEL: &str = "side-module variant";
+
 fn validate_declared_artifact(
     target: &DepsManifest,
     root: &Path,
@@ -16498,7 +16507,14 @@ fn validate_declared_artifact(
             rel
         ));
     }
-    if metadata.is_file() && label != "wasm" && (rel.ends_with(".wasm") || rel.ends_with(".so")) {
+    // A side-module variant imports the grouped memory namespace that the
+    // ordinary import policy refuses; `shared_memory_side_modules` admits it
+    // through its grouped layout instead.
+    if metadata.is_file()
+        && label != "wasm"
+        && label != SIDE_MODULE_VARIANT_LABEL
+        && (rel.ends_with(".wasm") || rel.ends_with(".so"))
+    {
         let bytes =
             std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
         validate_side_file_import_bytes(&bytes, rel)?;
@@ -17495,6 +17511,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17640,6 +17657,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, out_dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {

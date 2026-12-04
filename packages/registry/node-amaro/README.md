@@ -25,9 +25,9 @@ Node loads `/usr/lib/libnode-amaro.so` on the first actual transform, using
 ordinary guest `dlopen`/`dlsym`. A grouped process cannot instantiate that
 ordinary module against the group's physical memory. The package resolver
 derives the library's grouped variant (`wasm32posix-shared-memory
---side-module`, after stamping it) at
-`libexec/kandelo/memory-group/<sha256>/program.wasm` in this package's tree,
-and the node archive publishes it at that content address. A grouped `dlopen`
+--side-module`, after stamping it) as the declared output
+`lib/libnode-amaro-shared.wasm`, and the node archive publishes it at
+`/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`. A grouped `dlopen`
 loads it after the kernel admits it as the translation of these exact bytes
 ([shared-memory groups](../../../docs/shared-memory-groups.md#side-modules)). It retains the library's code through process
 retirement so Rust TLS destructors and Worker callbacks cannot outlive it.

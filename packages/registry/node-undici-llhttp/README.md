@@ -6,10 +6,11 @@ namespaces original identifiers; parser algorithms and callback settings stay
 unchanged. The sole public entrypoint exposes a versioned private C ABI.
 
 Node loads this library lazily through ordinary guest dlopen. The package
-resolver derives its grouped variant at
-`libexec/kandelo/memory-group/<sha256>/program.wasm` in this package's tree. A
-grouped Node process loads that translation, addressed by the SHA-256 of the
-stamped library bytes and admitted by the kernel, instead of instantiating this
+resolver derives its grouped variant as the declared output
+`lib/libnode-undici-llhttp-shared.wasm`, which the node archive installs at
+`/usr/libexec/kandelo/memory-group/<sha256>/program.wasm`. A grouped Node
+process loads that translation, addressed by the SHA-256 of the stamped
+library bytes and admitted by the kernel, instead of instantiating this
 module against a private linear memory. Its private owner
 traces callback/realm/buffer edges with Node’s cppgc lifetime methods and releases
 parser allocations before the Environment disappears. Library code remains

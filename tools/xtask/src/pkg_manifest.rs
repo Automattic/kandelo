@@ -477,8 +477,21 @@ pub struct DepsManifest {
     /// `[outputs].libs`, and the `[[runtime_files]]` of a program that has a
     /// grouped output (`shared_memory_from`). Empty when `[shared_memory]`
     /// opts out. A program's variants are also listed in `program_outputs`,
-    /// as derived ZIP outputs.
+    /// as derived ZIP outputs; a library's are derived declared outputs at
+    /// `library_side_module_variant_path`.
     pub shared_memory_side_modules: Vec<String>,
+
+}
+
+/// The declared output path of a library side module's grouped variant:
+/// `lib/libfoo.so` -> `lib/libfoo-shared.wasm`, beside the library. It is a
+/// fixed path the manifest derives, so the resolver validates, receipts and
+/// caches it like any declared output; a consumer that installs the library
+/// installs this file at `/usr/libexec/kandelo/memory-group/<sha256 of the
+/// library>/program.wasm`.
+pub fn library_side_module_variant_path(artifact: &str) -> String {
+    let stem = artifact.strip_suffix(".so").unwrap_or(artifact);
+    format!("{stem}-shared.wasm")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2104,6 +2117,15 @@ impl DepsManifest {
                 return Err("grouped side-module variants support only wasm32; opt out with [shared_memory]".into());
             }
         }
+        if matches!(raw.kind, ManifestKind::Library) {
+            for artifact in &shared_memory_side_modules {
+                let variant = library_side_module_variant_path(artifact);
+                let declared = outputs.libs.iter().chain(&outputs.headers).chain(&outputs.pkgconfig).chain(&outputs.files);
+                if declared.clone().any(|path| *path == variant || variant.starts_with(&format!("{}/", path.trim_end_matches('/')))) {
+                    return Err(format!("the grouped variant of side module {artifact:?} ({variant}) collides with a declared output"));
+                }
+            }
+        }
         if matches!(raw.kind, ManifestKind::Program) {
             for artifact in &shared_memory_side_modules {
                 let stem = artifact.strip_suffix(".so").unwrap();
@@ -3716,6 +3738,16 @@ libs = ["lib/libplugin.so", "lib/libplugin.a"]
         let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
         assert_eq!(manifest.shared_memory_side_modules, ["lib/libplugin.so"]);
         assert!(manifest.program_outputs.is_empty());
+        assert_eq!(library_side_module_variant_path("lib/libplugin.so"), "lib/libplugin-shared.wasm");
+        // A derived variant never shadows a declared output, a file or a
+        // directory of headers.
+        for clash in [
+            "libs = [\"lib/libplugin.so\", \"lib/libplugin-shared.wasm\"]",
+            "libs = [\"lib/libplugin.so\"]\nheaders = [\"lib\"]",
+        ] {
+            let text = text.replace("libs = [\"lib/libplugin.so\", \"lib/libplugin.a\"]", clash);
+            assert!(DepsManifest::parse(&text, PathBuf::from("/x")).unwrap_err().contains("collides with a declared output"), "{clash}");
+        }
     }
 
     fn program_manifest(name: &str, outputs_section: &str) -> DepsManifest {

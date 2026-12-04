@@ -54,7 +54,7 @@ TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     "$NODE_BIN" "$TSX_CLI" \
     "$REPO_ROOT/images/vfs/scripts/build-node-zip.ts" \
     "$node_wasm" "$SOURCE_DIR/deps/npm" "$AMARO_DIR/lib/libnode-amaro.so" "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$archive" \
-    "$AMARO_DIR/libexec/kandelo/memory-group" "$UNDICI_DIR/libexec/kandelo/memory-group"
+    "$AMARO_DIR/lib/libnode-amaro-shared.wasm" "$UNDICI_DIR/lib/libnode-undici-llhttp-shared.wasm"
 
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled

@@ -13,9 +13,11 @@
 //!   `program.wasm`, the same shape as a `shared_memory_from` output), so the
 //!   resolver receipts and mirrors it, and the image installs it as a lazy
 //!   archive at the content address.
-//! - A library's variant is written at its content address in the package
-//!   tree, `libexec/kandelo/memory-group/<sha256>/program.wasm`, where a
-//!   consumer that installs the library copies it from.
+//! - A library's variant is the declared output the loader derives beside
+//!   it (`lib/libfoo.so` -> `lib/libfoo-shared.wasm`,
+//!   `pkg_manifest::library_side_module_variant_path`), validated on fresh
+//!   outputs, cache admission and receipt validation. A consumer that
+//!   installs the library installs it at the content address.
 //!
 //! WHY a module of its own: `shared_memory_outputs.rs` is a cache-key input of
 //! every package with a grouped executable, and side-module variants concern
@@ -24,7 +26,6 @@ use super::*;
 use std::io::{Cursor, Read, Write};
 
 const MAX_SIDE_MODULE_BYTES: u64 = 512 * 1024 * 1024;
-const LIBRARY_VARIANT_ROOT: &str = "libexec/kandelo/memory-group";
 
 pub(super) fn enabled(target: &DepsManifest) -> bool {
     !target.shared_memory_side_modules.is_empty()
@@ -145,10 +146,7 @@ pub(super) fn finalize(
             .map_err(|error| format!("read side module {artifact}: {error}"))?;
         let destination = match target.kind {
             ManifestKind::Program => root.join(&program_output(target, artifact)?.wasm),
-            _ => root
-                .join(LIBRARY_VARIANT_ROOT)
-                .join(sha256_hex(&source))
-                .join("program.wasm"),
+            _ => root.join(crate::pkg_manifest::library_side_module_variant_path(artifact)),
         };
         if !path_entry_exists(&destination)? {
             ensure_generation_member_parent(root, &destination)?;
@@ -244,6 +242,32 @@ pub(super) fn validate(
     validate_variant(target, artifact, source.bytes(), &archive_path)
 }
 
+/// Validate every library side module's declared variant (fresh outputs,
+/// cache admission and receipt validation): a regular file at the derived
+/// path whose layout names the SHA-256 of the library beside it.
+pub(super) fn validate_library(target: &DepsManifest, root: &Path) -> Result<(), String> {
+    if target.kind != ManifestKind::Library {
+        return Ok(());
+    }
+    for artifact in &target.shared_memory_side_modules {
+        let source_path =
+            validate_declared_artifact(target, root, artifact, "side module", "missing", true)?;
+        let (source, _) =
+            fork_instrument::artifact_io::MappedArtifact::read(&source_path, MAX_SIDE_MODULE_BYTES)
+                .map_err(|error| format!("read side module: {error}"))?;
+        let variant_path = validate_declared_artifact(
+            target,
+            root,
+            &crate::pkg_manifest::library_side_module_variant_path(artifact),
+            SIDE_MODULE_VARIANT_LABEL,
+            "missing",
+            true,
+        )?;
+        validate_variant(target, artifact, source.bytes(), &variant_path)?;
+    }
+    Ok(())
+}
+
 fn validate_variant(
     target: &DepsManifest,
     artifact: &str,
@@ -272,10 +296,6 @@ fn validate_variant(
         entry.read_to_end(&mut program).map_err(|error| error.to_string())?;
         program
     } else {
-        let expected = Path::new(LIBRARY_VARIANT_ROOT).join(sha256_hex(source)).join("program.wasm");
-        if !variant_path.ends_with(&expected) {
-            return Err(format!("{artifact}: variant is not at its content address {}", expected.display()));
-        }
         variant_bytes.bytes().to_vec()
     };
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
@@ -384,4 +404,88 @@ pub(super) fn extend_dependency_inputs(
             .map_err(|error| error.to_string())?;
     }
     Ok(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_posix_shared::program_extensions::{memory_group_growth_v1 as growth, memory_group_v3 as g};
+
+    fn library_manifest() -> DepsManifest {
+        DepsManifest::parse(
+            r#"
+kind = "library"
+name = "plugin"
+version = "1.0"
+depends_on = []
+
+[source]
+url = "https://example.test/plugin-1.0.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "TestLicense"
+
+[outputs]
+libs = ["lib/libplugin.so"]
+"#,
+            PathBuf::from("/x"),
+        )
+        .unwrap()
+    }
+
+    /// The smallest module `read_layout` admits, naming `source` as its
+    /// ordinary library.
+    fn variant_naming(source: &[u8]) -> Vec<u8> {
+        let declaration = serde_json::json!({
+            "version": g::VERSION, "layout": g::LAYOUT, "threadAttach": 2,
+            "cooperativeStop": 3, "executionBarrier": 1, "orderedWaitQueue": 2,
+            "kernelGrowth": growth::VERSION, "initialPages": 1, "maximumPages": 16,
+            "accessProfile": "outlined", "sourceSha256": sha256_hex(source),
+            "helpersSha256": "0".repeat(64),
+        })
+        .to_string()
+        .replace('"', "\\\"");
+        wat::parse_str(format!(
+            r#"(module
+                (import "{}" "{}" (memory 1 65536 shared))
+                (import "{}" "{}" (func))
+                (@custom "{}" "{declaration}"))"#,
+            g::MODULE,
+            g::IMPORT,
+            growth::MODULE,
+            growth::IMPORT,
+            g::SECTION
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn library_variants_are_declared_outputs_validated_against_their_library() {
+        let manifest = library_manifest();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let library = wat::parse_str("(module)").unwrap();
+        std::fs::write(root.join("lib/libplugin.so"), &library).unwrap();
+        let variant = root.join("lib/libplugin-shared.wasm");
+
+        let missing = validate_library(&manifest, root).unwrap_err();
+        assert!(missing.contains("side-module variant") && missing.contains("missing"), "{missing}");
+
+        std::fs::write(&variant, variant_naming(&library)).unwrap();
+        validate_library(&manifest, root).unwrap();
+
+        // A variant of another library (a stale or planted file) is refused.
+        std::fs::write(&variant, variant_naming(b"another library")).unwrap();
+        let stale = validate_library(&manifest, root).unwrap_err();
+        assert!(stale.contains("source identity differs"), "{stale}");
+
+        // The variant is never taken through a link.
+        std::fs::remove_file(&variant).unwrap();
+        std::fs::write(root.join("elsewhere.wasm"), variant_naming(&library)).unwrap();
+        std::os::unix::fs::symlink("../elsewhere.wasm", &variant).unwrap();
+        let linked = validate_library(&manifest, root).unwrap_err();
+        assert!(linked.contains("must not be a symlink"), "{linked}");
+    }
 }

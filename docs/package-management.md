@@ -951,10 +951,13 @@ grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
   receipted, mirrored and validated like any output and reaches image
   recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
   keyed by the SHA-256 of the installed library;
-- a library derives one for each `.so` in `[outputs].libs`, written at
-  `libexec/kandelo/memory-group/<sha256>/program.wasm` in its package tree,
-  where a bundle that installs the library copies it from (the Node bundle
-  does).
+- a library derives one for each `.so` in `[outputs].libs`, as a declared
+  output beside it (`lib/libfoo.so` → `lib/libfoo-shared.wasm`). Fresh
+  builds, cache admission and complete receipts validate it like any
+  declared output, and also require its layout to name the SHA-256 of the
+  library beside it. A bundle that installs the library installs the variant
+  at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+  (the Node bundle does).
 
 The resolver stamps each side module's ABI contract first (idempotently), so
 the installed bytes are the ones the variant names, then runs
