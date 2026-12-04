@@ -1,3 +1,4 @@
+import { WasmModuleCache } from "../src/wasm-module-cache";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { describe, expect, it, vi } from "vitest";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../src/deferred-worker-handle";
@@ -863,6 +864,7 @@ function actualCloneRetirementControl(
   const deps = {
     processes, threadWorkers, threadedProcessPids: new Set(), threadModuleCache: new Map([[pid, {}]]),
     kernelWorker: {
+      wasmModules: new WasmModuleCache(),
       isExecHandoffActive: () => false, isProcessExecutionActive: () => true,
       attachThreadChannel() {}, getKernelAbiVersion: () => 56, getKernelAbiContractDigest: () => "source-control",
       startProcessWorkerWhenRunnable(_pid: number, _memory: WebAssembly.Memory, launch: () => void, stop: () => void) {

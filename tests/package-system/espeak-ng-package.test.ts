@@ -115,10 +115,11 @@ describe("espeak-ng package contract", () => {
   it("builds the archive deterministically so the cache key follows the data", () => {
     const build = source("packages/registry/espeak-ng/build-espeak-ng.sh");
 
-    // Deflated at a fixed level since the speech data became a lazy archive
-    // (#1561). Determinism comes from that fixed level with the pinned
-    // dev-shell zlib, sorted members, and a fixed timestamp and mode.
-    expect(build).toContain("compression=zipfile.ZIP_DEFLATED, compresslevel=9");
+    // The voice archive uses a fixed Zstandard level, member order,
+    // timestamp and mode so rebuilding the same inputs yields the same ZIP.
+    expect(build).toContain("compression=zipfile.ZIP_ZSTANDARD, compresslevel=9");
+    expect(build).toContain("info.compress_type = zipfile.ZIP_ZSTANDARD");
+    expect(build).toContain("info.compress_level = 9");
     expect(build).toContain("strict_timestamps=True");
     expect(build).toContain("info.external_attr = (stat.S_IFREG | 0o644) << 16");
     expect(build).toContain("timestamp = (1980, 1, 1, 0, 0, 0)");

@@ -27639,7 +27639,14 @@ spdx = "TestLicense"
                 std::fs::write(path.join("fixture"), format!("{input}\n")).unwrap();
             } else {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, format!("{input}\n")).unwrap();
+                // These fixtures use shell recipes with no real SDK driver,
+                // but the resolver still runs the driver's preparation step.
+                let contents = if *input == "scripts/build-kandelo-cc.sh" {
+                    "#!/usr/bin/env bash\nexit 0\n".to_owned()
+                } else {
+                    format!("{input}\n")
+                };
+                std::fs::write(path, contents).unwrap();
             }
         }
     }
@@ -37802,7 +37809,10 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             let registry = Registry {
                 roots: vec![registry_root],
             };
-            let target = registry.load("spawnConsumer").unwrap();
+            let mut target = registry.load("spawnConsumer").unwrap();
+            // This shell recipe has no SDK tools. With PATH empty, the
+            // missing Bash must fail at recipe launch after staging.
+            target.build.toolchain = PackageToolchain::None;
             let opts = source_only_test_opts(&base, &compiled);
             let error = ensure_built(&target, &registry, TEST_ARCH, current_abi_version(), &opts)
                 .unwrap_err();

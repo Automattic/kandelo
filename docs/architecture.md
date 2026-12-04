@@ -3468,10 +3468,11 @@ Aggregate recovery and whole-process memory acceptance remain unfinished, so
 this is not yet general production persistent POSIX storage. Browser sessions use
 an OPFS `FileSystemSyncAccessHandle` in the kernel worker;
 its exclusive handle provides the single-writer lease and is closed on destroy.
-Node sessions use an absolute journal path and a sibling `.lock` directory;
-concurrent Node sessions fail closed, and a crash may require manual removal
-of a stale lock after confirming no writer remains. Journal paths must be
-private; neither adapter protects against an external writer. Offsets must
+Node sessions use an absolute journal path and an exclusive SQLite transaction
+on a sibling `.lock` file. Concurrent Node sessions fail closed. Closing the
+connection or exiting the process releases the lock, and the lock file stays
+in place for future sessions. Keep journal paths private because both adapters
+assume exclusive access by Kandelo. Offsets must
 fit JavaScript's safe-integer range. Nonpersistent boots still materialize
 source bytes. Journal-tail maps are admitted separately from namespace state;
 indexed checkpoints do not retain a location for every changed block in RAM.

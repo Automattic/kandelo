@@ -276,8 +276,9 @@ until the next mount. Logical reclamation makes space reusable inside the
 filesystem. Compaction recovers physical space in the backing file.
 On the standalone mount, opening a deferred file reads its declaration from the
 authenticated tree. The shared Rust reader verifies declared file or archive
-digests, streams ZIP members, and serves ordinary reads and private file
-mappings. A mismatch returns `EIO`. Host adapter version 9 carries the
+digests and serves ordinary reads and private file mappings. Archive
+descriptors in the mounted volume select ZIP members or standalone Zstandard
+files. A mismatch returns `EIO`. Host adapter version 9 carries the
 resource length with the positioned read, so the first fetch can use bounded
 disk staging without enumerating the volume's deferred files at boot.
 

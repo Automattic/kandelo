@@ -3262,6 +3262,8 @@ captures:
 - `host_adapter` — Rust-owned boot manifest metadata consumed by host
   adapters: manifest layout, host adapter protocol version, required
   worker feature bits, and required/optional kernel exports.
+  Export requirements are compared by name. Reordering the lists preserves
+  compatibility.
 - `process_memory_layout` — Rust-owned process memory layout metadata:
   Wasm page size, default process memory settings, main control pages,
   pthread slot page offsets, and the process-wasm thread-slot declaration

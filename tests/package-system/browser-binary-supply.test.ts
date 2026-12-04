@@ -44,7 +44,7 @@ describe("browser binary supply", () => {
 
   it("selects the Node runner's declared package artifact", () => {
     const binaries = nodeRunnerDemands(repoRoot).map((demand) => demand.binary);
-    expect(binaries).not.toContain("programs/wasm32/spidermonkey-node.wasm");
+    expect(binaries).not.toContain("programs/wasm32/spidermonkey-node/spidermonkey-node.wasm");
     expect(binaries).toContain("programs/wasm32/node.wasm");
     expect(binaries).not.toContain("programs/wasm32/echo.wasm");
     expect(hostProgramDemands(repoRoot).map((demand) => demand.binary)).toEqual(
