@@ -167,10 +167,14 @@ class ImportTests(unittest.TestCase):
                          ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
         self.assertEqual([c['display'] for c in choices], ['framebuffer', 'framebuffer', 'kms'])
         self.assertEqual(calls[1][0], '/usr/libexec/scummvm')
-        # Elsewhere the SCUMM game is left out; other content still imports.
+        # Elsewhere the SCUMM game stays listed, marked with the reason it
+        # cannot start; other content still imports.
         calls.clear()
         elsewhere = game.detect(root, metadata, run, available=lambda _path: True, display_machine=False)
-        self.assertEqual([c['argv'][0] for c in elsewhere], ['/usr/bin/dos-play', '/usr/bin/retro-run'])
+        self.assertEqual([c['argv'][0] for c in elsewhere],
+                         ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
+        self.assertEqual([c.get('unavailable') for c in elsewhere],
+                         [None, None, game.SCUMMVM_NEEDS_DISPLAY_MACHINE])
         self.assertIn('--identify', calls[0])
         self.assertIn('--recursive', calls[1])
         self.assertEqual(choices[-1]['argv'][-1], 'known-game')
@@ -235,8 +239,10 @@ class ImportTests(unittest.TestCase):
         # Refused before any launch, with the boundary named.
         with self.assertRaises(game.ImportRejected) as refused:
             game.detect(root, metadata, run, available=lambda _path: True, display_machine=False)
-        self.assertIn('kgpu display machine', str(refused.exception))
-        self.assertIn('Rust GPU slice 8', str(refused.exception))
+        # In the user's terms: what is missing and where the game plays.
+        self.assertEqual(str(refused.exception), game.SCUMMVM_NEEDS_DISPLAY_MACHINE)
+        self.assertIn('ScummVM computer', str(refused.exception))
+        self.assertNotRegex(str(refused.exception), 'kgpu|slice')
         with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
                 patch.object(game, 'kgpu_display_machine', return_value=False), \
                 patch.object(game, 'installed_command', return_value=True), \
@@ -245,6 +251,31 @@ class ImportTests(unittest.TestCase):
             with self.assertRaises(game.ImportRejected):
                 game.main(['play', str(root)])
             request.assert_not_called()
+
+    def test_mixed_drop_lists_the_scumm_game_it_cannot_start(self):
+        rom = {'label': 'ROM (nes): a.nes', 'argv': ['/usr/bin/retro-run', '/a.nes'], 'choice': False,
+               'display': 'framebuffer'}
+        scumm = {'label': 'ScummVM: Queen', 'argv': ['/usr/bin/scummvm', 'queen'], 'choice': False,
+                 'display': 'kms', 'unavailable': game.SCUMMVM_NEEDS_DISPLAY_MACHINE}
+        class Tty(io.StringIO):
+            def isatty(self): return True
+        # Choosing the game the computer cannot start explains why and asks
+        # again; the ROM still starts.
+        shown = io.StringIO()
+        with patch.object(game.sys, 'stdin', Tty('2\n1\n')), contextlib.redirect_stdout(shown):
+            self.assertEqual(game.choose([rom, scumm]), rom)
+        self.assertIn('2. ScummVM: Queen (cannot start here)', shown.getvalue())
+        self.assertIn(game.SCUMMVM_NEEDS_DISPLAY_MACHINE + '.', shown.getvalue())
+        # The drop opens the picker, not the raw-ROM loader, so the game is
+        # not silently dropped.
+        source = self.archive([('a.nes', b'NES\x1a' + bytes(32))])
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'detect', return_value=[rom, scumm]), \
+                patch.object(game.os, 'execv', side_effect=AssertionError('no direct loader')), \
+                patch.object(game, 'request_terminal', return_value=True) as request:
+            self.assertEqual(game.main(['exchange', str(source)]), 0)
+            self.assertIsNone(request.call_args.args[1])
+            self.assertTrue(request.call_args.args[0].startswith('game-play '))
 
     def test_scumm_drop_on_display_machine_uses_plugin_engine(self):
         root, metadata = self.root / 'files', self.root / 'metadata'

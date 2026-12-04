@@ -27,9 +27,11 @@ SCUMMVM = 'scummvm'
 SCUMMVM_DISPLAY = 'kms'
 # Until Rust GPU slice 8 makes every computer a kgpu display machine, a
 # SCUMM game found on any other computer is refused with this reason.
-SCUMMVM_NEEDS_DISPLAY_MACHINE = ('ScummVM games run on a kgpu display machine, such as the ScummVM '
-                                 'computer; this computer is not one until every computer becomes one '
-                                 '(Rust GPU slice 8)')
+# Shown to the person who dropped the game. ScummVM draws through the GPU
+# driver, which only a kgpu display machine provides (Rust GPU slice 7); the
+# words name what they can do instead.
+SCUMMVM_NEEDS_DISPLAY_MACHINE = ('ScummVM games need GPU graphics, which this computer does not have yet; '
+                                 'drop the game on the ScummVM computer to play it')
 
 MAX_ENTRIES = 1024
 MAX_DEPTH = 16
@@ -311,10 +313,14 @@ def detect(root, metadata, run=subprocess.run, available=installed_command, disp
             display_machine = kgpu_display_machine()
         if not display_machine:
             # Detection is not graphical, so it ran; starting a game would
-            # need GL this computer cannot give. Other content still imports.
+            # need GL this computer cannot give. Alone, the drop is refused
+            # with the reason. Beside other content, the games stay listed
+            # with the reason, so the picker says why they cannot start
+            # instead of leaving them out.
             if not candidates:
                 raise ImportRejected(SCUMMVM_NEEDS_DISPLAY_MACHINE)
-            return candidates
+            for game in games:
+                game['unavailable'] = SCUMMVM_NEEDS_DISPLAY_MACHINE
     return candidates + games
 
 
@@ -382,12 +388,12 @@ def status(batch, value):
 
 
 def choose(candidates):
-    if len(candidates) == 1 and not candidates[0]['choice']:
+    if len(candidates) == 1 and not candidates[0]['choice'] and 'unavailable' not in candidates[0]:
         return candidates[0]
     print('Choose a game or runtime (0 cancels):')
     for index, candidate in enumerate(candidates, 1):
         label = ''.join(c if ord(c) >= 32 and ord(c) != 127 else '?' for c in candidate['label'])
-        print(f"  {index}. {label}")
+        print(f"  {index}. {label}" + (' (cannot start here)' if 'unavailable' in candidate else ''))
     if not sys.stdin.isatty():
         raise ImportRejected('a terminal is required to choose among games')
     while True:
@@ -398,7 +404,11 @@ def choose(candidates):
         if response == '0':
             return None
         if response.isdecimal() and 1 <= int(response) <= len(candidates):
-            return candidates[int(response) - 1]
+            selected = candidates[int(response) - 1]
+            if 'unavailable' in selected:
+                print(selected['unavailable'] + '.')
+                continue
+            return selected
         print('Enter a listed number, or 0 to cancel.')
 
 
@@ -464,10 +474,11 @@ def main(argv):
                 os.execv('/usr/libexec/kandelo/exchange-save', ['exchange-save', str(source)])
             # Preserve the established raw-ROM import path and replacement
             # semantics. ZIPs and mixed DOS/ROM batches use the shared picker.
-            if not had_zip and all(c['argv'][0] == '/usr/bin/retro-run' for c in candidates):
+            if not had_zip and all(c['argv'][0] == '/usr/bin/retro-run' and 'unavailable' not in c
+                                   for c in candidates):
                 shutil.rmtree(stage)
                 os.execv('/usr/libexec/kandelo/retro-load-rom', ['retro-load-rom', str(source)])
-            direct = len(candidates) == 1 and not candidates[0]['choice']
+            direct = len(candidates) == 1 and not candidates[0]['choice'] and 'unavailable' not in candidates[0]
             command = command_for(candidates[0]) if direct else 'game-play ' + shlex.quote(str(root))
             # A picker needs a visible terminal before it owns a display.
             # Only the selected game requests replacement of a display owner.

@@ -1912,11 +1912,16 @@ kgpu display machine: it reads the booted profile's runtime features from
 detected, the launcher is stopped, and a terminal opens running
 `scummvm` on the game; its request names the KMS display
 (`kandelo-page-terminal --display=kms`), so the display machine starts it
-grouped. On any other computer a SCUMM game is refused before anything
-starts, with a reason naming the boundary: every computer becomes a kgpu
-display machine in Rust GPU slice 8. Other content in the same drop still
-imports. **Load game data** in the display's dock sends the zip the same
-way. Adding a game from inside ScummVM's own launcher was not tried.
+grouped. On any other computer a drop holding only a SCUMM game is
+refused before anything starts, with a reason in the user's terms (the
+computer lacks GPU graphics; drop the game on the ScummVM computer). Every
+computer becomes a kgpu display machine in Rust GPU slice 8. In a drop that
+also holds DOS or console content, the game picker still lists the SCUMM
+game, marked "cannot start here", and choosing it shows the same reason.
+**Load game data** in the display's dock sends a zip through the same
+importer; the browser tests drive it only with an archive that is not a
+game (saved to Downloads, launcher left running), not with a game. Adding
+a game from inside ScummVM's own launcher was not tried.
 
 Each of the package's engines is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
 also a lazy file: the SCUMM engine (with its `scumm-7-8` sub-engine) plus

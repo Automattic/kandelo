@@ -117,7 +117,7 @@ test("a SCUMM game dropped on a computer that is not a kgpu display machine is r
   await boot(page);
   await drop(page, "mystery.zip", archive);
   await expect.poll(() => batchStatus(page), { timeout: 240_000 })
-    .toMatch(/^failed: game import: ScummVM games run on a kgpu display machine.*Rust GPU slice 8.*\(saved original\)/);
+    .toMatch(/^failed: game import: ScummVM games need GPU graphics, which this computer does not have yet; drop the game on the ScummVM computer to play it.*\(saved original\)/);
   // Nothing took the display.
   expect(Number(await page.locator(".kmodeset-surface").first().getAttribute("data-kms-owner-pid") ?? 0)).toBe(0);
 });
