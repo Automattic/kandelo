@@ -278,6 +278,16 @@ impl ProcessTable {
         store.retain_completion(admission)?;
         // The next PENDING publication consumes the prior signal record.
         // Host ACK alone cannot prove that the guest already read it.
+        // One exception: libc resets IDLE before it copies out the data
+        // words and reads the record, and a store there to a copy-on-write
+        // page publishes request 603 first. That request has flags 0 and
+        // REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, so no signal is prepared and
+        // its publication writes neither the signal area nor the data
+        // words; the prior record survives for libc to read. An
+        // extension request that wrote either would corrupt that record.
+        // libc must also never store to a copy-on-write page while it
+        // writes a request's header with the channel still IDLE (see
+        // libc/glue/channel_syscall.c).
         binding.signal = None;
         binding.signal_written = false;
         let automatic = invalid || binding.process_exit || binding.exec_retired;
