@@ -260,7 +260,7 @@ mod tests {
         let thread_replica = storage.descriptor(thread).unwrap().replica;
         memory.atomic_store(thread_replica + layout::REPLICA_ACK, epoch).unwrap();
         let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
-        storage.prepare_private_fork(&mut memory, parent, epoch, child).unwrap();
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16), (thread.record(), 16)]).unwrap();
         storage.resume_image(&mut memory, parent, epoch).unwrap();
         assert_eq!(pages(&storage, &memory, 102, 1), before);
         assert_eq!(storage.grow_private(&mut memory, parent, 1), Ok(2));

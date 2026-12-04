@@ -84,6 +84,14 @@ struct Image {
     pause: Option<u32>,
     mapping: Option<crate::IoBox<mapping::Mapping>>,
     objects: PreparedMap<u64, u8>,
+    fork: Option<ForkOrigin>,
+}
+/// An unpublished fork child records the paused parent and the frames its
+/// preparation first moved into copy-on-write custody. Cancelling the child
+/// returns exactly those frames to the parent. Publication drops the record.
+struct ForkOrigin {
+    parent: ImageKey,
+    aliased: IoBuffer<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum References { Unbound, Bound, Detaching, Detached }
@@ -147,6 +155,11 @@ pub(crate) struct Storage {
     objects: PreparedMap<u64, SharedObject>,
     operations: PreparedMap<u64, operation::ImageOperation>,
     next_operation: u64,
+    /// Copy-on-write custody, indexed by physical page: the number of images
+    /// whose table names the frame with `COPY_ON_WRITE` set, counted once per
+    /// image however many of its virtual pages alias it. `0` means the frame
+    /// is not copy-on-write. A frame in custody is in no image's `payload`.
+    cow_shares: IoBuffer<u32>,
 }
 
 impl Storage {
@@ -209,6 +222,7 @@ impl Storage {
             objects: PreparedMap::new(),
             operations: PreparedMap::new(),
             next_operation: 1,
+            cow_shares: IoBuffer::try_filled(maximum_pages as usize, 0)?,
         })
     }
 
@@ -292,6 +306,7 @@ impl Storage {
             pause: None,
             mapping: None,
             objects: PreparedMap::new(),
+            fork: None,
         };
         image
             .replicas
@@ -447,7 +462,11 @@ impl Storage {
             .get_mut(&admission.record().serial)
             .unwrap()
             .exposure = Exposure::Exposed;
-        self.images.get_mut(&key).unwrap().exposed = true;
+        let image = self.images.get_mut(&key).unwrap();
+        image.exposed = true;
+        // Exposure ends unpublished rollback, and with it the exact parent
+        // restoration a cancelled fork would perform.
+        image.fork = None;
         Ok(descriptor)
     }
 
@@ -473,8 +492,16 @@ impl Storage {
         }
         let controls = image.allocation.ok_or(Errno::EIO)?.controls;
         let scratch = replica.scratch.ok_or(Errno::EIO)?;
+        // A fork child also leaves copy-on-write custody. Frames it was the
+        // last sharer of are returned with its own pages.
+        let release = if root {
+            Some(self.plan_share_release(memory, key)?)
+        } else {
+            None
+        };
+        let freed = release.as_ref().map_or(0, |release| release.freed().count());
         let length = if root {
-            image.payload.len() + controls.pages as usize
+            image.payload.len() + controls.pages as usize + freed
         } else {
             0
         } + scratch.pages as usize;
@@ -488,6 +515,11 @@ impl Storage {
         for page in scratch.first..scratch.first + scratch.pages {
             pages.push(page);
         }
+        if let Some(release) = &release {
+            for page in release.freed() {
+                pages.push(page);
+            }
+        }
         pages.sort_unstable();
         if self
             .pins
@@ -496,7 +528,10 @@ impl Storage {
         {
             return Err(Errno::EAGAIN);
         }
-        self.pool()?.release_checked(memory, &pages, |_| Ok(true))?;
+        match release {
+            Some(release) => self.release_with_shares(memory, release, &pages)?,
+            None => self.pool()?.release_checked(memory, &pages, |_| Ok(true))?,
+        }
         self.replicas.remove(&admission.record().serial);
         if root {
             for id in self.images.get(&key).unwrap().objects.keys() {

@@ -108,6 +108,13 @@ impl Storage {
                     owned[page as usize] = false;
                 }
             }
+            // A frame in copy-on-write custody belongs to no single image.
+            // Peers still name it, so it is neither returned nor an overlap.
+            for (page, sharers) in self.cow_shares.iter().enumerate() {
+                if *sharers != 0 {
+                    owned[page] = false;
+                }
+            }
 
             for (other, _) in self.images.iter() {
                 if *other == key {

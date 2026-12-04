@@ -31,6 +31,25 @@ pub(super) fn running() -> (MemoryGroups, Storage, Memory, GroupAdmission) {
     (groups, storage, memory, admission)
 }
 
+/// An image's extent and whole table, its sorted payload, and every
+/// copy-on-write custody count: the state a failed or cancelled fork must
+/// leave exactly as it found it.
+pub(super) fn custody(
+    storage: &Storage,
+    memory: &Memory,
+    admission: GroupAdmission,
+) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    let image = storage.images.get(&storage.owned(admission).unwrap().image).unwrap();
+    let root = image.allocation.unwrap().controls.address();
+    let table = core::iter::once(root)
+        .chain((0..image.layout.maximum_pages).map(|page| root + layout::ROOT_HEADER_BYTES + page * 4))
+        .map(|address| memory.atomic_load(address).unwrap())
+        .collect();
+    let mut payload = image.payload.as_slice().to_vec();
+    payload.sort_unstable();
+    (table, payload, storage.cow_shares.as_slice().to_vec())
+}
+
 #[test]
 fn terminal_fence_does_not_authorize_worker_reference_disposal() {
     let (_groups, mut storage, mut memory, admission) = running();
