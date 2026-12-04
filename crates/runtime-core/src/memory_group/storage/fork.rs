@@ -95,6 +95,8 @@ impl Storage {
     ///
     /// A refusal changes no entry or count and returns every charge. Only a
     /// table that cannot be put back after a failed store poisons this owner.
+    /// A poisoned owner refuses every break with `EIO`. Corruption found
+    /// under the lock (`EIO`) contains the image, as growth does.
     pub(crate) fn break_copy_on_write(&mut self, memory: &mut impl PhysicalMemory,
         admission: GroupAdmission, address: u32,
     ) -> Result<u32, Errno> {
@@ -188,8 +190,14 @@ impl Storage {
             self.cow_shares[frame as usize] = sharers - 1;
             Ok(target * PAGE + address % PAGE)
         })();
-        memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
-        memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1)?;
+        // Like growth: corruption, or a root lock that cannot be released,
+        // contains the image instead of letting its threads run on it.
+        let unlocked = memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)
+            .and_then(|()| memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1).map(|_| ()));
+        if unlocked.is_err() || result == Err(Errno::EIO) {
+            self.contain_image(memory, key);
+        }
+        unlocked?;
         result
     }
 
@@ -1891,19 +1899,41 @@ mod tests {
         let held = custody(&storage, &memory, child);
         assert_eq!(storage.break_copy_on_write(&mut memory, child, 2 * PAGE), Err(Errno::EFAULT));
         assert_eq!(custody(&storage, &memory, child), held);
-        // A marked frame with no custody count is corruption.
-        let entry = pte(&memory, mine, 0);
-        memory.atomic_store(slot(mine, 0), entry | COPY_ON_WRITE).unwrap();
-        let held = custody(&storage, &memory, parent);
-        assert_eq!(storage.break_copy_on_write(&mut memory, parent, 0), Err(Errno::EIO));
-        assert_eq!(custody(&storage, &memory, parent), held);
-        assert_eq!(memory.atomic_load(mine + layout::ROOT_GROW_LOCK), Ok(0));
-        memory.atomic_store(slot(mine, 0), entry).unwrap();
         // A busy root lock is retryable.
         memory.atomic_store(mine + layout::ROOT_GROW_LOCK, 1).unwrap();
         assert_eq!(storage.break_copy_on_write(&mut memory, parent, 2 * PAGE), Err(Errno::EAGAIN));
         memory.atomic_store(mine + layout::ROOT_GROW_LOCK, 0).unwrap();
         assert_eq!(pte(&memory, mine, 2) & COPY_ON_WRITE, COPY_ON_WRITE);
+    }
+
+    #[test]
+    fn a_corrupt_break_contains_the_image_and_a_poisoned_owner_refuses_every_break() {
+        let (_groups, mut storage, mut memory, parent, child) = forked(false);
+        let mine = table(&storage, parent);
+        let slot = mine + layout::ROOT_HEADER_BYTES;
+        // A marked frame with no custody count is corruption. Like growth,
+        // the break contains the image instead of letting it run on.
+        let entry = pte(&memory, mine, 0);
+        memory.atomic_store(slot, entry | COPY_ON_WRITE).unwrap();
+        let held = custody(&storage, &memory, parent);
+        assert_eq!(storage.break_copy_on_write(&mut memory, parent, 0), Err(Errno::EIO));
+        assert_eq!(custody(&storage, &memory, parent), held);
+        assert_eq!(memory.atomic_load(mine + layout::ROOT_GROW_LOCK), Ok(0));
+        assert_eq!(memory.atomic_load(mine + layout::ROOT_RUN), Ok(0));
+        assert_eq!(storage.descriptor(parent), Err(Errno::EIO));
+        assert_eq!(storage.break_copy_on_write(&mut memory, parent, 2 * PAGE), Err(Errno::EFAULT));
+        // The child is another image and keeps running.
+        let theirs = table(&storage, child);
+        assert_ne!(memory.atomic_load(theirs + layout::ROOT_RUN), Ok(0));
+        // A poisoned owner refuses every break, with no change.
+        storage.poisoned = true;
+        let before = pte(&memory, theirs, 2);
+        assert_eq!(storage.break_copy_on_write(&mut memory, child, 2 * PAGE), Err(Errno::EIO));
+        assert_eq!(
+            storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4),
+            Err(Errno::EIO)
+        );
+        assert_eq!(pte(&memory, theirs, 2), before);
     }
 
     #[test]
