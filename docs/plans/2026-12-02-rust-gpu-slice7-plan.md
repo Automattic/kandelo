@@ -551,7 +551,9 @@ pub unsafe extern "C" fn eglCreatePlatformPixmapSurfaceEXT(dpy: Handle, cfg: Han
 
 ### Task 9: The plugin ScummVM engine and SCUMM imports (Open decision 3)
 
-With the default, (b):
+**Maintainer ruling (2026-12-03): alternative (a), grouped side modules in general, replaces the default (b) below.** The task as run (brief `task-9-brief.md` in the slice ledger): the loader drops the two-name allow-list and loads any side module through its content-addressed translated variant, failing before allocation without one; the package resolver derives the variants (`tools/xtask/src/shared_memory_side_modules.rs`); the plugin `scummvm` links `kandelo-gl` and runs grouped on the ScummVM computer, its dock, SCUMM drops and the desktops; SCUMM drops on computers that are not display machines are refused with the boundary named until slice 8; `scummvm-static` is deleted. The text below is the superseded default.
+
+The superseded default, (b):
 
 **Files:**
 - `packages/registry/game-import` (the SCUMM handler), `web-libs/kandelo-session/src/image-activities.ts` and `terminal-request.ts`;
@@ -735,7 +737,7 @@ pub fn read_replay(bytes: &[u8]) -> Result<Replay, ReplayError>; // ReplayError:
    - *Default:* expose it for ES 2.0 contexts in this slice. wlroots detects a lost context only through it, so without it a kgpu reset leaves Sway and Cage black until the computer restarts.
    - This revisits slice 5 Open decision 4: it adds `GL_CONTEXT_LOST_KHR` after a loss.
    - *Alternative:* keep EXT only, and document that desktops need a restart after a GPU reset.
-3. **The plugin ScummVM engine and SCUMM imports on ordinary computers.** The plugin build cannot run in a group (side modules), so it cannot use kgpu.
+3. **The plugin ScummVM engine and SCUMM imports on ordinary computers.** *Ruled 2026-12-03: alternative (a).* The plugin build cannot run in a group (side modules), so it cannot use kgpu.
    - *Default (b):* SCUMM games go to `scummvm-static` on kgpu display machines. On computers that are not display machines (Shell, DOS, retro) the drop is unavailable, with a reason that names the boundary, until slice 8 makes every machine a display machine. The plugin package stays unused in the image, and slice 8 decides its removal. The gap exists only on the integration branch, which merges after slice 8.
    - *Alternatives:*
      - (a) side-module support in memory groups, which is shared-memory platform work and needs its own plan;
