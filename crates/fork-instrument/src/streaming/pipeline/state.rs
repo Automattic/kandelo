@@ -7,7 +7,42 @@ pub(super) struct ModuleState {
     pub tables: NativeTableState,
     pub rewrites: FrozenStateRewrites,
     pub entry_points: NativeModuleState,
+    /// Tables whose reads (`call_indirect`, `table.get`, `table.size`)
+    /// reconcile first. See `guarded_tables`.
+    pub guarded: BTreeSet<u32>,
 }
+
+/// The synchronized tables whose reads need a reconcile barrier.
+///
+/// WHY: each pthread Worker has its own copy of a table, and a barrier
+/// brings it up to date before a read could reach a slot another thread
+/// mapped (docs/fork-instrumentation.md, "Fork sinks and compiler facts").
+/// An executable with no resumable function cannot fork, and one that does
+/// not import `kernel.kernel_clone` cannot start a thread. Such a program
+/// runs on one Worker for its whole life, and the loader writes that
+/// Worker's table directly when it maps a module, so its reads need no
+/// barrier. Each barrier costs an indirect call two helper calls and an
+/// atomic load. Table writes keep their markers either way. A side module
+/// cannot know whether its process starts threads, so all of its
+/// synchronized tables stay guarded.
+fn guarded_tables(
+    scan: &Scan<'_>,
+    side_module: bool,
+    resumable: bool,
+    synchronized: BTreeSet<u32>,
+) -> BTreeSet<u32> {
+    let starts_threads = scan
+        .functions
+        .iter()
+        .filter_map(|f| f.import.as_ref())
+        .any(|(module, name)| module == "kernel" && name == "kernel_clone");
+    if side_module || resumable || starts_threads {
+        synchronized
+    } else {
+        BTreeSet::new()
+    }
+}
+
 impl ModuleState {
     #[allow(clippy::too_many_arguments)]
     pub fn plan(
@@ -18,6 +53,8 @@ impl ModuleState {
         module: &mut ModuleDeclarationBuilder<'_, '_>,
         cursor: &mut Cursor,
         limits: PipelineLimits,
+        side_module: bool,
+        resumable: bool,
     ) -> Result<Self> {
         let imports = runtime.imports_plan().clone();
         let bootstrap = ModuleBootstrapPlan::discover(scan, limits.bootstrap)?.freeze(
@@ -52,9 +89,10 @@ impl ModuleState {
             limits.tables,
         )?;
         cursor.advance(tables.declarations())?;
+        let guarded = guarded_tables(scan, side_module, resumable, tables.synchronized_tables());
         let rewrites = StateRewrites::discover(
             scan,
-            tables.synchronized_tables(),
+            guarded.clone(),
             None,
             limits.state_rewrite_work,
         )?
@@ -88,6 +126,7 @@ impl ModuleState {
             tables,
             rewrites,
             entry_points,
+            guarded,
         })
     }
     pub fn declarations(&self) -> [&FrozenDeclarations; 5] {

@@ -142,6 +142,71 @@ fn dlopen_main_without_a_fork_entry_instruments_nothing_under_traced_entries() {
 }
 
 #[test]
+fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
+    // WHY: each pthread Worker has its own table, so a program that can start
+    // threads reconciles before every indirect call. A single-threaded
+    // program has one table, which the loader writes directly, and should
+    // not pay for the barrier.
+    let program = |threads: &str| {
+        wat::parse_str(format!(
+            r#"(module
+            (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+            {threads}
+            (table 1 funcref)
+            (export "__indirect_function_table" (table 0))
+            (type $callback (func (result i32)))
+            (func $root (export "root") (result i32)
+              i32.const 16 i32.const 8 call $load
+              i32.const 0 call_indirect (type $callback)
+              i32.add))"#
+        ))
+        .unwrap()
+    };
+    // Whether the exported root still performs its own call_indirect. A
+    // guarded call goes through a generated helper that reconciles first.
+    let root_calls_indirect_directly = |input: &[u8]| {
+        let output = native::instrument(input, &Options::default(), Default::default()).unwrap();
+        let bytes = output.bytes.bytes();
+        wasmparser::Validator::new_with_features(features())
+            .validate_all(bytes)
+            .unwrap();
+        let mut imported = 0;
+        let mut root = None;
+        let mut bodies = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+            match payload.unwrap() {
+                wasmparser::Payload::ImportSection(section) => {
+                    for import in section.into_imports() {
+                        if matches!(import.unwrap().ty, wasmparser::TypeRef::Func(_)) {
+                            imported += 1;
+                        }
+                    }
+                }
+                wasmparser::Payload::ExportSection(section) => {
+                    for export in section {
+                        let export = export.unwrap();
+                        if export.name == "root" {
+                            root = Some(export.index);
+                        }
+                    }
+                }
+                wasmparser::Payload::CodeSectionEntry(body) => bodies.push(body),
+                _ => {}
+            }
+        }
+        let body = &bodies[(root.unwrap() - imported) as usize];
+        body.get_operators_reader()
+            .unwrap()
+            .into_iter()
+            .any(|op| matches!(op.unwrap(), wasmparser::Operator::CallIndirect { .. }))
+    };
+    assert!(root_calls_indirect_directly(&program("")));
+    assert!(!root_calls_indirect_directly(&program(
+        r#"(import "kernel" "kernel_clone" (func))"#
+    )));
+}
+
+#[test]
 fn side_modules_get_exact_current_abi_identity_and_reject_stale_markers() {
     let current = wasm_posix_program_abi::ABI_VERSION;
     for version in [None, Some(current), Some(current - 1)] {
