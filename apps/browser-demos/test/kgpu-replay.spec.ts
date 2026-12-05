@@ -111,7 +111,11 @@ for (const entry of manifest.replays) {
       const started = performance.now();
       const done = new Promise<{ type: string; message?: string; frames?: number;
         frame?: { bitmap: ImageBitmap | null; width: number; height: number } | null }>((resolve, reject) => {
-        channel.port1.onmessage = event => resolve(event.data);
+        // The replay's readbacks (a program's glReadPixels) come on the
+        // same port, as they would to KgpuHost; only the result ends it.
+        channel.port1.onmessage = event => {
+          if (/^kandelo\.kgpu\.replay-(done|failed)\.v1$/.test(String(event.data?.type))) resolve(event.data);
+        };
         worker.onerror = event => reject(new Error(`GPU worker error: ${event.message}`));
       });
       worker.postMessage({ type: GPU_REPLAY_INIT, executorUrl: `/@fs${out}/executor.wasm`, replay, port: channel.port2 },

@@ -8158,6 +8158,22 @@ executor drives a `Backend`. It uses the WebGL 2 backend through
 `cargo test` uses a recording backend, and a host without a renderer uses
 a null backend, which refuses context creation with `-19` (`ENODEV`).
 
+**Regression replays (test-only, Rust GPU slice 7 J8).** A spec can have
+the first GPU worker capture everything its executor consumes, from the
+worker's start: each record with its stream and the completions it
+answered at once, each flush, poll and vblank, and the guest bytes each one
+read (`GpuWorkerInit.capture`, set only through a development build's spec
+hook). The executor decides every captured byte and the shell only copies
+them (`ge_capture`, the `capture_write` and `capture_copy` imports;
+`host/src/kgpu/replay-capture.ts`). A packed replay
+(`tests/graphics/replays/`, format in `crates/gpu-executor/src/replay.rs`)
+runs through a fresh executor in a GPU worker with no kernel
+(`GPU_REPLAY_INIT`, `ge_replay_feed`): every record must answer as it did
+when recorded and every recorded frame must be drawn, and the presenter's
+last frame is compared with an image reviewed for that engine. A replay
+recorded at another stream, protocol or shell interface version is refused
+before it runs. The shell interface is 14 from this change.
+
 ### Retirement on GPU completion
 
 A submission retires when the GPU has finished it, so a kernel wait, and

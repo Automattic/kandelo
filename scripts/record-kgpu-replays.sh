@@ -58,6 +58,22 @@ bash "$REPO_ROOT/crates/gpu-executor/build-wasm.sh" --verify-fresh \
 cargo build -q -p kandelo-gpu-executor --features replay-tool --bin kgpu-replay --target "$HOST"
 PACK="$REPO_ROOT/target/$HOST/debug/kgpu-replay"
 
+# The specs run against this worktree's partial image, as
+# `./run.sh browser --partial` serves it: every activity it carries opens
+# the partial image through the dev server's partial route.
+PORT="${KANDELO_PLAYWRIGHT_PORT:-5519}"
+test -f "$REPO_ROOT/local-binaries/partial/partial.json" \
+  || { echo "no partial image: run ./run.sh partial shell ... first (tests/graphics/replays/README.md)" >&2; exit 1; }
+node --input-type=module - "$REPO_ROOT/local-binaries/partial/partial.json" "$PORT" >"$RUN/machine-urls.json" <<'JS'
+import { readFileSync } from "node:fs";
+const [manifest, port] = process.argv.slice(2);
+const { activities } = JSON.parse(readFileSync(manifest, "utf8"));
+console.log(JSON.stringify(Object.fromEntries(activities.map(p =>
+  [p, `http://127.0.0.1:${port}/?profile=${p}&vfs=/@kandelo-partial/image.vfs.zst`])), null, 1));
+JS
+export KANDELO_PLAYWRIGHT_PORT="$PORT"
+export KANDELO_TEST_PARTIAL_LIBRARY_MANIFEST="$REPO_ROOT/local-binaries/partial/partial.json"
+export KANDELO_TEST_MACHINE_URLS="$RUN/machine-urls.json"
 export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
 export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
 export KANDELO_KGPU_CAPTURE_DIR="$RUN/captures"

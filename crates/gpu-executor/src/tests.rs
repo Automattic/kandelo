@@ -6056,3 +6056,88 @@ fn replay_fails_when_a_record_answers_otherwise() {
     assert_eq!(frames, vec![1, 2]);
     assert_eq!(replayer.finish(), Ok(2));
 }
+
+/// The committed replays (tests/graphics/replays/, slice 7 Task 11): each
+/// decodes, and plans and runs against the recording backend to its named
+/// present with no fault and every recorded answer and frame matched. The
+/// files are zstd-compressed; the dev shell's `zstd` decompresses them, as
+/// a Rust zstd crate would add a Cargo.lock entry that re-keys the kernel
+/// and every kandelo-gl program.
+mod committed {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/graphics/replays")
+    }
+
+    fn manifest() -> std::string::String {
+        std::fs::read_to_string(dir().join("manifest.json")).expect("tests/graphics/replays/manifest.json")
+    }
+
+    fn plan(name: &str) {
+        let file = dir().join(format!("{name}.kgr.zst"));
+        let out = Command::new("zstd").args(["-dc", "--long=27"]).arg(&file).output()
+            .unwrap_or_else(|e| panic!("run zstd (the dev shell provides it): {e}"));
+        assert!(out.status.success(), "zstd -d {}: {}", file.display(), std::string::String::from_utf8_lossy(&out.stderr));
+        let bytes = out.stdout;
+        let header = ReplayHeader::decode(&bytes).unwrap();
+        header.check_versions().unwrap_or_else(|e| panic!("{name}: {e}"));
+        let manifest = manifest();
+        assert!(manifest.contains(&format!("\"present\": {}", header.present)), "{name}: the manifest names another present");
+        let mut exec = recording();
+        let mut replayer = Replayer::new();
+        let mut frames = 0;
+        for piece in bytes.chunks(1 << 20) {
+            let mut step = replayer.feed(&mut exec, piece).unwrap_or_else(|f| panic!("{name}: {f}"));
+            loop {
+                // The recording backend keeps every call; a long replay
+                // needs none of them.
+                exec.backend_mut().calls.clear();
+                match step {
+                    crate::replay::Step::Frame(_) => {
+                        frames += 1;
+                        step = replayer.feed(&mut exec, &[]).unwrap_or_else(|f| panic!("{name}: {f}"));
+                    }
+                    _ => break,
+                }
+            }
+        }
+        assert_eq!(replayer.finish(), Ok(u64::from(header.present)), "{name}");
+        assert!(frames >= 1, "{name}: no frame drawn");
+    }
+
+    macro_rules! replays {
+        ($($test:ident => $name:literal),* $(,)?) => {
+            $(#[test] fn $test() { plan($name); })*
+            const NAMES: &[&str] = &[$($name),*];
+        };
+    }
+
+    replays! {
+        replay_cage_foot_plans_without_fault => "cage-foot",
+        replay_ffplay_test_pattern_plans_without_fault => "ffplay-test-pattern",
+        replay_freeciv_early_map_plans_without_fault => "freeciv-early-map",
+        replay_freeciv_main_menu_plans_without_fault => "freeciv-main-menu",
+        replay_love_pong_plans_without_fault => "love-pong",
+        replay_modeset_frame_plans_without_fault => "modeset-frame",
+        replay_scummvm_launcher_plans_without_fault => "scummvm-launcher",
+        replay_sdl2_default_shader_plans_without_fault => "sdl2-default-shader",
+        replay_sway_two_foots_plans_without_fault => "sway-two-foots",
+    }
+
+    #[test]
+    fn replay_manifest_names_exactly_the_tested_replays() {
+        let manifest = manifest();
+        let named: Vec<&str> = manifest.match_indices("\"name\": \"").map(|(at, m)| {
+            let rest = &manifest[at + m.len()..];
+            &rest[..rest.find('"').unwrap()]
+        }).collect();
+        let mut tested = NAMES.to_vec();
+        tested.sort_unstable();
+        let mut named = named;
+        named.sort_unstable();
+        assert_eq!(named, tested, "every committed replay needs its replay_<name>_plans_without_fault test");
+    }
+}
