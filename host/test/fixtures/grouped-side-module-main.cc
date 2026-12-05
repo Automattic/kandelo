@@ -193,12 +193,65 @@ void *fork_thread(void *argument) {
   forking->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
   return nullptr;
 }
+
+// A pthread loads the module and uses it; the thread then exits.
+struct LoaderThread {
+  const char *path;
+  void *handle = nullptr;
+  const SideApi *api = nullptr;
+  int count = 0;
+  int initial = 0;
+  int after = 0;
+  int callback = 0;
+};
+
+void *loader_thread(void *argument) {
+  auto *loader = static_cast<LoaderThread *>(argument);
+  loader->api = open_side(loader->path, &loader->handle);
+  if (!loader->api) return nullptr;
+  loader->count = loader->api->count();
+  loader->initial = loader->api->tls_get();
+  loader->api->tls_set(41);
+  loader->after = loader->api->tls_get();
+  loader->callback = loader->api->call_back(twice, 5);
+  return nullptr;
+}
+
+// argv[3] "thread-load": the module is first loaded by a pthread, which
+// calls it and exits; then the main thread and a second pthread call it,
+// and the main thread closes it.
+int thread_load(const char *path) {
+  LoaderThread loader;
+  loader.path = path;
+  pthread_t loader_id;
+  if (pthread_create(&loader_id, nullptr, loader_thread, &loader) != 0) return 7;
+  if (pthread_join(loader_id, nullptr) != 0) return 7;
+  if (!loader.api) return 3;
+  printf("thread-load loader count=%d tls=%d->%d callback=%d\n", loader.count, loader.initial,
+         loader.after, loader.callback);
+  const SideApi *api = loader.api;
+  Shape *circle = api->make_circle(2);
+  printf("thread-load main count=%d tls=%d callback=%d circle=%d/%s\n", api->count(), api->tls_get(),
+         api->call_back(twice, 6), circle->area(), circle->label());
+  delete circle;
+  api->tls_set(43);
+  ThreadResult second = {api, 42, 0, 0};
+  pthread_t second_id;
+  if (pthread_create(&second_id, nullptr, tls_thread, &second) != 0) return 7;
+  if (pthread_join(second_id, nullptr) != 0) return 7;
+  printf("thread-load second tls=%d->%d count=%d main=%d\n", second.initial, second.after, api->count(),
+         api->tls_get());
+  printf("thread-load dlclose %d\n", dlclose(loader.handle));
+  printf("grouped-side-module PASS\n");
+  return 0;
+}
 }  // namespace
 
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
   setvbuf(stdout, nullptr, _IONBF, 0);
   void *handle = nullptr;
+  if (argc > 3 && strcmp(argv[3], "thread-load") == 0) return thread_load(argv[1]);
   if (argc > 3 && strcmp(argv[3], "sample") == 0) {
     char byte;
     // Read the library as libc's dlopen does, so the first sample already

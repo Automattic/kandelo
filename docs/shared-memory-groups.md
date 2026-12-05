@@ -352,8 +352,9 @@ defined in a side module is per thread on both backends when the main
 thread loads the module: each other thread gets its own block, freed at
 thread exit and `dlclose`, and a child forked from a thread keeps that
 thread's values and block (its `dlclose` frees it, and `dlsym` of a
-thread-local symbol names it). A module loaded on a pthread is not covered:
-that load currently faults (`docs/posix-status.md`). One
+thread-local symbol names it). A module a pthread loads serves the main
+thread and later pthreads, each with its own block, and the main thread
+can close it (`pthread_dlopen_serves_every_thread`). One
 difference remains, recorded as an expected failure: in a grouped process,
 a child forked from a pthread runs but its stdout line does not arrive. A C++ side module
 with a catch handler links its own unwinder, because the Wasm unwinder's

@@ -1838,8 +1838,8 @@ keeps that thread's values; the child's loader then adopts that block as
 its own (`adoptForkingThreadTls`), so the child's `dlclose` unmaps it and a
 `dlsym` of a thread-local symbol names the forking thread's object. The
 export-info flag that marks a thread-local export is LLVM's
-`WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads; a
-module loaded on a pthread is not covered (below). C++ exceptions and longjmp use one
+`WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads and for one a pthread loads
+(below). C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
@@ -1905,12 +1905,13 @@ no JavaScript reference is structured-cloned from the process worker. Each
 pthread owns a local dynamic-linker replica. Under the process archive lock it
 compares a shared generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
-journal. The same mechanism is meant to support `dlopen`/`dlsym` from a
-pthread, but that is unverified: a module a pthread loads ends the process
-with a fault after that thread's first call into it (slice 7 round 4,
-found on both loaders; open, on its own branch). Fork from a pthread after
-the main thread loaded a module is tested; the fork child reconstructs only
-the calling thread but receives the process module/table recipe state. The
+journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
+from a pthread after dynamic loading, both tested on both backends
+(`host/test/grouped-side-modules.test.ts`, `pthread_dlopen_serves_every_thread`:
+a pthread loads and calls a module and exits, then the main thread and a
+second pthread call it with their own thread-local blocks and the main
+thread closes it); the fork child reconstructs only the calling thread but
+receives the process module/table recipe state. The
 generation fast path avoids reparsing or reinstantiating unchanged state.
 
 Fork and non-forking spawn copy each process's descriptor-table shell while

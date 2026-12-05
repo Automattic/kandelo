@@ -177,7 +177,7 @@ afterAll(() => { if (build) rmSync(build, { recursive: true, force: true }); });
 /** The fixture's line for a grouped dlopen the loader refused. */
 const refusal = (path: string): string => `no-variant side module activation failed: ${path}\n`;
 
-async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT) {
+async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
   const host = new NodeKernelHost({
     rootfsImage: await image, maxPages: 16384,
@@ -187,7 +187,7 @@ async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST
   });
   try {
     await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
-    const { exit } = await host.spawnFromVfs(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second],
+    const { exit } = await host.spawnFromVfs(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
       { executionBackend });
     const status = await exit;
     return { status, stdout, stderr, groupUsage: await host.getMemoryGroupUsage() };
@@ -237,8 +237,8 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
   // (`threadLocalStorage: "fresh"` in host/src/dylink.ts): threads started
   // before and after the main thread's dlopen. A thread's exit and dlclose
   // unmap the blocks, and a fork from a thread keeps that thread's values
-  // and block. A module loaded on a pthread is not covered (the load faults;
-  // separate work), so the main thread's block for one is untested.
+  // and block. A module a pthread loads, with the main thread's block for
+  // it, is pthread_dlopen_serves_every_thread below.
   it('side_module_thread_local_is_per_thread', async () => {
     for (const backend of ['ordinary', 'memory-group'] as const) {
       const result = await run(backend);
@@ -287,6 +287,25 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     // instead of counting an earlier death as the expected failure.
     if (!grouped.stdout.includes('tls-fork status=0 main=11\n')) return;
     expect(grouped.stdout).toMatch(/tls-fork child=500 dlsym=[01] dlclose=0 mapped=1->0\n/);
+  }, 300_000);
+
+  // A module a pthread loads serves every thread: the loader calls it,
+  // exits, and the main thread and a later pthread call it with their own
+  // thread-local blocks; then the main thread closes it (slice 7 C1).
+  it('pthread_dlopen_serves_every_thread', async () => {
+    for (const backend of ['ordinary', 'memory-group'] as const) {
+      const result = await run(backend, GUEST_NO_VARIANT, 'thread-load');
+      const detail = `${backend}: ${JSON.stringify(result)}`;
+      expect(result.status, detail).toBe(0);
+      expect(result.stdout, detail).toBe([
+        'thread-load loader count=1 tls=7->41 callback=11',
+        'thread-load main count=2 tls=7 callback=13 circle=12/circle',
+        'thread-load second tls=7->42 count=3 main=43',
+        'thread-load dlclose 0',
+        'grouped-side-module PASS',
+        '',
+      ].join('\n'));
+    }
   }, 300_000);
 
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
