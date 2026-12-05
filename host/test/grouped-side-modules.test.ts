@@ -59,6 +59,34 @@ const exportsOf = (path: string) => new Set(WebAssembly.Module.exports(new WebAs
   .map(entry => entry.name));
 
 let build: string, image: Uint8Array;
+
+/** `bytes` (a Wasm module) without its custom sections named `name`. */
+function withoutCustomSection(bytes: Uint8Array, name: string): Uint8Array {
+  const leb = (at: number): [number, number] => {
+    let value = 0, shift = 0, offset = at;
+    for (;;) {
+      const byte = bytes[offset++]!;
+      value += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+      if (!(byte & 0x80)) return [value, offset];
+    }
+  };
+  const kept: Uint8Array[] = [bytes.subarray(0, 8)];
+  let offset = 8, removed = 0;
+  while (offset < bytes.length) {
+    const start = offset;
+    const id = bytes[offset++]!;
+    const [size, payload] = leb(offset);
+    offset = payload + size;
+    if (id === 0) {
+      const [length, text] = leb(payload);
+      if (new TextDecoder().decode(bytes.subarray(text, text + length)) === name) { removed++; continue; }
+    }
+    kept.push(bytes.subarray(start, offset));
+  }
+  if (!removed) throw new Error(`no ${name} section to remove`);
+  return Buffer.concat(kept);
+}
 const GUEST_MAIN = '/usr/bin/grouped-side-module';
 const GUEST_LIB = '/usr/lib/libgrouped-side.so';
 const GUEST_NO_VARIANT = '/usr/lib/libno-variant.so';
@@ -67,6 +95,7 @@ const GUEST_PLANTED = '/usr/lib/libplanted.so';
 const GUEST_SYMLINKED = '/usr/lib/libsymlinked.so';
 const GUEST_SYMLINKED_DIR = '/usr/lib/libsymlinked-dir.so';
 const GUEST_PRE_GROUPED = '/usr/lib/libpre-grouped.so';
+const GUEST_NO_DYLINK_VARIANT = '/usr/lib/libno-dylink-variant.so';
 /** The unstamped library's digest differs from its variant's recorded
  *  source digest: the review's gap, measured here, not assumed. */
 let unstampedGap: { library: string; recorded: string } | undefined;
@@ -103,6 +132,9 @@ beforeAll(() => {
   const planted = cLibrary('libplanted', 2);
   const symlinked = cLibrary('libsymlinked', 3);
   const symlinkedDir = cLibrary('libsymlinked-dir', 4);
+  const noDylinkVariant = cLibrary('libno-dylink-variant', 5);
+  execFileSync(translate, ['--side-module', noDylinkVariant, '-o', `${noDylinkVariant}.grouped`],
+    { cwd: root, stdio: 'pipe' });
   for (const path of [symlinked, symlinkedDir]) {
     execFileSync(translate, ['--side-module', path, '-o', `${path}.grouped`], { cwd: root, stdio: 'pipe' });
   }
@@ -167,6 +199,12 @@ beforeAll(() => {
     fs.writeFile('/usr/lib/variant-dir/program.wasm', read(`${symlinkedDir}.grouped`), 0o755);
     const dirLink = sharedMemoryProgramPath(sha256(dirBytes));
     fs.symlink('/usr/lib/variant-dir', dirLink.slice(0, dirLink.lastIndexOf('/')));
+    // The library's own variant without its dylink.0 section: the right
+    // source digest, layout and ABI, so only the kernel's dylink.0
+    // requirement can refuse it, as it refuses a program's grouped image
+    // (review 9h M8).
+    install(GUEST_NO_DYLINK_VARIANT, noDylinkVariant,
+      withoutCustomSection(read(`${noDylinkVariant}.grouped`), 'dylink.0'));
     // Bytes that already declare grouped memory, under a library's name.
     fs.writeFile(GUEST_PRE_GROUPED, read(`${library}.grouped`), 0o755);
     image = fs.saveImage();
@@ -251,7 +289,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       // dlclose unmapped that block (round 5, C4).
       expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
-      expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
+      expect(result.stdout, detail).toContain('tls-late main=21 t=7->300 dlsym=1\n');
       expect(result.stdout, detail).toContain('tls-dlclose own=1 dlclose=0 mapped=1->0\n');
       // The cost of a thread's own block: one 64 KiB mapping (a Wasm page)
       // per thread per TLS-bearing module (review M4).
@@ -267,6 +305,9 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       const result = await run(backend);
       const detail = `${backend}: ${JSON.stringify(result)}`;
       expect(result.stdout, detail).toContain('tls-dlsym main=1 thread=1\n');
+      // A thread started before the dlopen, whose first use of the module
+      // is the dlsym (review 9h M9).
+      expect(result.stdout, detail).toMatch(/^tls-late .* dlsym=1$/m);
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
       expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
     }
@@ -404,6 +445,19 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     // inspection (a program has no dylink.0), before any variant lookup.
     expect(grouped.stdout).toContain(`no-variant side module inspection failed: ${GUEST_MAIN}\n`);
     expect(grouped.stdout).toContain('grouped-side-module PASS\n');
+  }, 300_000);
+
+  // The kernel's dylink.0 requirement end to end (review 9h M8): the
+  // library itself is a side module, so the guest's inspection passes and
+  // the grouped load reaches variant admission, where a variant without
+  // dylink.0 is refused (ENOEXEC, 8). The ordinary process never reads the
+  // variant and loads the library.
+  it('grouped_dlopen_refuses_a_variant_without_dylink', async () => {
+    const ordinary = await run('ordinary', GUEST_NO_DYLINK_VARIANT);
+    expect(ordinary.stdout, JSON.stringify(ordinary)).toContain('no-variant loaded\n');
+    const grouped = await run('memory-group', GUEST_NO_DYLINK_VARIANT);
+    expect(grouped.status, JSON.stringify(grouped)).toBe(0);
+    expect(grouped.stdout, JSON.stringify(grouped)).toContain(refusal(GUEST_NO_DYLINK_VARIANT, 'refused (errno 8)'));
   }, 300_000);
 
   it('grouped_dlopen_refuses_bytes_that_are_already_translated', async () => {

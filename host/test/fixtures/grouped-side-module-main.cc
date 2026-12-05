@@ -98,13 +98,19 @@ long mapped_bytes() {
   return total;
 }
 
-// A thread that starts before the module is loaded, then uses it.
+// A thread that starts before the module is loaded, then uses it. Its
+// first use is a dlsym of a thread-local symbol, before any call into the
+// module, so the loader must answer this thread's block for a module this
+// thread has not yet called (review 9h M9).
 struct LateThread {
   pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
   pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
   const SideApi *api = nullptr;
+  void *handle = nullptr;
+  void *main_address = nullptr;
   int initial = 0;
   int after = 0;
+  int named = 0;
 };
 
 void *late_thread(void *argument) {
@@ -113,9 +119,12 @@ void *late_thread(void *argument) {
   while (!late->api) pthread_cond_wait(&late->ready, &late->lock);
   const SideApi *api = late->api;
   pthread_mutex_unlock(&late->lock);
+  void *exported = dlsym(late->handle, "side_tls_exported");
   late->initial = api->tls_get();
   api->tls_set(300);
   late->after = api->tls_get();
+  late->named = exported != nullptr && exported == api->exported_tls_address() &&
+                exported != late->main_address;
   return nullptr;
 }
 
@@ -412,11 +421,13 @@ int main(int argc, char **argv) {
   printf("reopen count=%d tls=%d\n", api->count(), api->tls_get());
   api->tls_set(21);
   pthread_mutex_lock(&late.lock);
+  late.handle = handle;
+  late.main_address = dlsym(handle, "side_tls_exported");
   late.api = api;
   pthread_cond_signal(&late.ready);
   pthread_mutex_unlock(&late.lock);
   pthread_join(late_id, nullptr);
-  printf("tls-late main=%d t=%d->%d\n", api->tls_get(), late.initial, late.after);
+  printf("tls-late main=%d t=%d->%d dlsym=%d\n", api->tls_get(), late.initial, late.after, late.named);
 
   // dlclose unmaps a block another thread holds: that thread's view
   // drops the module, and its block with it.

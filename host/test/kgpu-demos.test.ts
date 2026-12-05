@@ -383,14 +383,16 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
 // ffplay sets no SDL_EVDEV_DEVICES: SDL finds the kernel's keyboard through
 // libudev (sdl2 is built with udev and opens libudev.so.1); a group member
 // loads the library's grouped variant. The launchers no longer set the
-// variable; the second case keeps one run that does, to show that a udev
-// SDL ignores it and the keys still arrive. (An
+// variable. The second case sets it to name only a keyboard that does not
+// exist: an SDL that honoured it (SDL_evdev.c reads it only when built
+// without udev) would open no keyboard and q would never arrive, so the
+// keys arriving show that SDL found the device through libudev. (An
 // ordinary process cannot start GL on a kgpu display, ruling H2; the
 // browser ffmpeg spec covers ordinary ffplay on the shell's KMS pane.)
 describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
   for (const [name, extra] of [
     ['ffplay_quits_on_q_from_evdev', []],
-    ['ffplay_quits_on_q_with_explicit_sdl_evdev_devices', ['SDL_EVDEV_DEVICES=2:/dev/input/event0,1:/dev/input/event1']],
+    ['ffplay_ignores_an_sdl_evdev_devices_list_naming_no_real_keyboard', ['SDL_EVDEV_DEVICES=2:/dev/input/event99']],
   ] as const) {
     it(name, async () => {
       const m = await machine(true, {});
