@@ -48,6 +48,8 @@ performance improvement is claimed or measured.
   the unchanged blue-pixel assertion, including independent sibling state,
   canonical writes, mipmap/reimport, native failure and final cleanup.
 
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's Chromium 159.0.8154.6 (build `chromium-1255`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Chrome must also stop reproducing before the status changes.
+
 ## Why this is not a Kandelo defect
 
 `repro/repro.html` imports no Kandelo code. It allocates two ordinary WebGL

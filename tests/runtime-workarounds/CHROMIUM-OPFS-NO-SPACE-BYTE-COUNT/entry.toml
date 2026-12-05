@@ -20,3 +20,12 @@ reproduced = true
 date = 2026-11-27
 source = "manual"
 released = false
+
+[[observed]]
+runtime = "chromium"
+version = "159.0.8154.6"
+os = "macos"
+reproduced = false
+date = 2026-12-04
+source = "suite"
+released = false

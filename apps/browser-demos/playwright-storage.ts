@@ -9,7 +9,7 @@ const storageKey = "KANDELO_PLAYWRIGHT_STORAGE_ROOT";
 const rootPrefix = "kandelo-playwright-storage-";
 const writableName = /^FileSystemWritableStream[A-Za-z0-9]{6}$/;
 
-export function browserStorageHome(browser: "firefox" | "webkit"): string {
+export function browserStorageHome(browser: "webkit"): string {
   let root = process.env[storageKey];
   if (root === undefined) {
     root = mkdtempSync(join(tmpdir(), rootPrefix));

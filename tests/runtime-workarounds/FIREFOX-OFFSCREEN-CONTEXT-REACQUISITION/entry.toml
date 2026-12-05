@@ -30,6 +30,15 @@ date = 2026-10-29
 source = "suite"
 released = false
 
+[[observed]]
+runtime = "firefox"
+version = "159.0"
+os = "macos"
+reproduced = true
+date = 2026-12-04
+source = "suite"
+released = false
+
 [[sites_without_tags]]
 path = "host/src/webgl/canvas-context.ts"
 note = "Weak canvas-keyed acquisition cache; recorded here because task agent instructions prohibit adding inline code comments."

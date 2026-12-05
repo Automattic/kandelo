@@ -18,7 +18,7 @@
 //   compiled natively and through the host path.
 // Writes <out-dir>/<engine>.json and prints a summary. Exits nonzero when the
 // host path regresses a case the native path got right.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
@@ -199,8 +199,6 @@ if (sources) for (const f of readdirSync(sources).filter(f => f.endsWith(".glsl"
 let regressions = 0;
 for (const engine of engines) {
   const options = { headless: true };
-  if (engine === "firefox" && process.platform === "darwin")
-    options.env = { ...process.env, CFFIXED_USER_HOME: mkdtempSync(join(tmpdir(), "essl3-check-firefox-")) };
   const browser = await playwright[engine].launch(options);
   const report = { engine, version: browser.version() };
   try {
