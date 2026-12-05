@@ -5,6 +5,7 @@ import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
 import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 async function openInternals(page: Page) {
   await setInternalsOpen(page, true);
@@ -37,6 +38,7 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
       return Reflect.apply(post, this, [message, ...rest]);
     };
   });
+  await armReplayCapture(page);
   await gotoMachineOrSkip(page, "sdl2");
 
   await openInternals(page);
@@ -66,6 +68,7 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
     firstPresent ??= count;
     return count > firstPresent;
   }, { timeout: 90_000, message: "actual KMS owner and advancing presented frames" }).toBe(true);
+  await markReplayCapture(page, "sdl2-default-shader");
 
   /* Wait for the app's FIRST presented frame before sampling anything.
    * "running /usr/bin/sdl2" only means the process launched: between that and

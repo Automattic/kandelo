@@ -546,6 +546,24 @@ pub trait Backend {
     /// framebuffer, every pixel of it) and take it for the sink in the
     /// same call; `Ok(true)` if a frame was taken.
     fn present(&mut self, present: &Present) -> Result<bool, i32>;
+
+    /// Regression replays (slice 7 J8, `crate::replay`), test-only: the
+    /// shell moves bytes, Rust decides which. Append `bytes` of executor
+    /// memory to the capture.
+    fn capture_write(&mut self, _bytes: &[u8]) {}
+    /// Append the group backing's bytes at `extent` to the capture (zero
+    /// bytes for any part outside the backing, so the capture's framing
+    /// holds).
+    fn capture_copy(&mut self, _extent: &Extent) {}
+    /// A replay's backing of `bytes` zero bytes, which then stands for the
+    /// memory group's (every extent a replay names is inside it).
+    fn replay_backing(&mut self, _bytes: u64) -> Result<(), i32> {
+        Err(-(Errno::ENOTSUP as i32))
+    }
+    /// Write `bytes` at `at` of the replay's backing.
+    fn replay_poke(&mut self, _at: u64, _bytes: &[u8]) -> Result<(), i32> {
+        Err(-(Errno::ENOTSUP as i32))
+    }
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -1178,6 +1196,8 @@ pub struct RecordingBackend {
     /// Each `run_checked` answer, with `calls.len()` when it came.
     pub checked: Vec<(usize, bool)>,
     pub diags: Vec<alloc::string::String>,
+    /// What `capture_write` and `capture_copy` appended (from `guest`).
+    pub capture: Vec<u8>,
 }
 
 impl RecordingBackend {
@@ -1217,6 +1237,7 @@ impl RecordingBackend {
             releases: Vec::new(),
             checked: Vec::new(),
             diags: Vec::new(),
+            capture: Vec::new(),
         }
     }
 
@@ -1247,6 +1268,25 @@ impl Default for RecordingBackend {
 }
 
 impl Backend for RecordingBackend {
+    fn capture_write(&mut self, bytes: &[u8]) {
+        self.capture.extend_from_slice(bytes);
+    }
+    fn capture_copy(&mut self, e: &Extent) {
+        let start = self.capture.len();
+        self.capture.resize(start + e.len as usize, 0);
+        let from = (e.offset as usize).min(self.guest.len());
+        let to = (e.offset as usize + e.len as usize).min(self.guest.len());
+        self.capture[start..start + (to - from)].copy_from_slice(&self.guest[from..to]);
+    }
+    fn replay_backing(&mut self, bytes: u64) -> Result<(), i32> {
+        self.guest = alloc::vec![0; usize::try_from(bytes).map_err(|_| -(Errno::ENOMEM as i32))?];
+        Ok(())
+    }
+    fn replay_poke(&mut self, at: u64, bytes: &[u8]) -> Result<(), i32> {
+        let at = at as usize;
+        self.guest.get_mut(at..at + bytes.len()).ok_or(-(Errno::EFAULT as i32))?.copy_from_slice(bytes);
+        Ok(())
+    }
     fn create_context(&mut self, context: u32) -> Result<(), i32> {
         self.record(Call::CreateContext { context })?;
         self.create_context_result

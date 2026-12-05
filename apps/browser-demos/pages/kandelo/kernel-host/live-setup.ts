@@ -2641,16 +2641,23 @@ async function bootProfile(
  * Off in normal use: only a development build reads it (a production build
  * drops this code), and nothing but a spec's init script sets it.
  */
-function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter: number } } | Record<string, never> {
+function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter?: number; capture?: string } } | Record<string, never> {
   if (!import.meta.env.DEV) return {};
-  const hooks = (globalThis as { __kandeloSpecGpuTestHooks?: { loseContextAfter?: unknown } })
+  const hooks = (globalThis as { __kandeloSpecGpuTestHooks?: { loseContextAfter?: unknown; capture?: unknown } })
     .__kandeloSpecGpuTestHooks;
   if (hooks === undefined) return {};
   const after = hooks.loseContextAfter;
-  if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 1) {
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after) || after < 1)) {
     throw new Error("__kandeloSpecGpuTestHooks.loseContextAfter must be a positive integer");
   }
-  return { gpuTestHooks: { loseContextAfter: after } };
+  // A regression replay's recording (slice 7 J8,
+  // scripts/record-kgpu-replays.sh): the GPU worker captures what its
+  // executor consumes to this BroadcastChannel.
+  const capture = hooks.capture;
+  if (capture !== undefined && (typeof capture !== "string" || !/^[\w.-]{1,64}$/.test(capture))) {
+    throw new Error("__kandeloSpecGpuTestHooks.capture must be a channel name");
+  }
+  return { gpuTestHooks: { ...(after === undefined ? {} : { loseContextAfter: after }), ...(capture === undefined ? {} : { capture }) } };
 }
 
 /**

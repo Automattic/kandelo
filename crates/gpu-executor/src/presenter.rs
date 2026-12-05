@@ -31,6 +31,8 @@
 use crate::backend::{Backend, CursorImage, Present, PresentCursor, PresentSource, letterbox};
 use crate::scanout::ScanoutDecode;
 use crate::{Executor, Scanout};
+use alloc::vec::Vec;
+use wasm_posix_shared::kgpu::Extent;
 
 /// What the presenter remembers between vblanks.
 #[derive(Debug, Default)]
@@ -103,6 +105,20 @@ impl<B: Backend> Executor<B> {
         let present = Present { source, src: frame_src, mode, cursor, gamma: self.display.gamma.is_some(), display, viewport };
         self.issued();
         let drawn = self.device_run(|exec| -> Result<bool, i32> {
+            if exec.capturing {
+                // The planes this vblank uploads, as a replay must find
+                // them (slice 7 J8): read now, at the upload.
+                let mut reads: Vec<Extent> = Vec::new();
+                if let (Some(PresentCursor { image: CursorImage::Cpu, .. }), Some(c)) = (present.cursor, exec.display.cursor.as_ref())
+                    && let Scanout::Cpu { extents, .. } = &c.image
+                {
+                    reads.extend_from_slice(extents);
+                }
+                if let (PresentSource::Cpu(_), Some(Scanout::Cpu { extents, .. })) = (present.source, exec.display.scanout.as_ref()) {
+                    reads.extend_from_slice(extents);
+                }
+                reads.iter().for_each(|e| exec.capture_data(e));
+            }
             if exec.presenter.gamma_dirty {
                 exec.backend.gamma_upload(exec.display.gamma.as_deref())?;
             }

@@ -422,7 +422,10 @@ export class KgpuHost {
       // every worker (to reach the kernel's restart limit).
       ...(this.#options.testHooks === undefined
         || (this.#stats.workersStarted !== 1 && this.#options.testHooks.everyWorker !== true)
-        ? {} : { testHooks: this.#options.testHooks }),
+        ? {} : {
+          testHooks: this.#options.testHooks,
+          ...(this.#options.testHooks.capture === undefined ? {} : { capture: { channel: this.#options.testHooks.capture } }),
+        }),
     };
     try {
       handle.postMessage(init, [channel.port2]);

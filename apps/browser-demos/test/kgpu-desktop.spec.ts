@@ -17,6 +17,7 @@ import { typePhysicalText } from "./support/physical-typing";
 import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
 import { isLauncher, painted } from "./support/scummvm-paint";
 import { gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers } from "./support/gpu-worker-probe";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 const controls = (page: Page) => page.locator(".kdemo-surface-controls").filter({ hasText: "flips" }).first();
 const presents = async (page: Page) => Number(await kmsSurface(page).getAttribute("data-kms-present-count") ?? 0);
@@ -111,6 +112,7 @@ test("cage is a kgpu display machine: Foot draws, takes keys, and the switch ret
   test.setTimeout(600_000);
   const seen = watch(page);
   await installGpuWorkerProbe(page);
+  await armReplayCapture(page);
   await gotoMachine(page, "cage");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
@@ -123,6 +125,7 @@ test("cage is a kgpu display machine: Foot draws, takes keys, and the switch ret
     await typePhysicalText(page, "echo kgpu-cage\n", { delay: 40 });
     return differing(before, await modePixels(page, canvas, 0, 0, Math.min(400, g.mode.width), Math.min(120, g.mode.height)));
   }, { timeout: 120_000, intervals: [2_000] }).toBeGreaterThan(50);
+  await markReplayCapture(page, "cage-foot");
   expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
   await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);
@@ -132,6 +135,7 @@ test("sway is a kgpu display machine: two Foots tile, and a click aimed through 
   test.setTimeout(900_000);
   const seen = watch(page);
   await installGpuWorkerProbe(page);
+  await armReplayCapture(page);
   await gotoMachine(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
@@ -163,6 +167,7 @@ test("sway is a kgpu display machine: two Foots tile, and a click aimed through 
   const at = await modePixelToClient(page, canvas, Math.round(g.mode.width / 4), Math.round(g.mode.height / 2));
   await page.mouse.click(at.x, at.y);
   await expect.poll(leftTitleFocused, { timeout: 30_000 }).toBe(true);
+  await markReplayCapture(page, "sway-two-foots");
   expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
   await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);

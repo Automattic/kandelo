@@ -18,8 +18,18 @@ required-features = ["standalone"]
 test = false
 bench = false
 
+# The regression-replay packer (slice 7 J8): scripts/record-kgpu-replays.sh
+# runs it natively to turn a browser capture into a committed replay.
+[[bin]]
+name = "kgpu-replay"
+path = "src/bin/kgpu-replay.rs"
+required-features = ["replay-tool"]
+test = false
+bench = false
+
 [features]
 standalone = ["dep:dlmalloc"]
+replay-tool = []
 
 [dependencies]
 kgpu-stream = { path = "../kgpu-stream" }

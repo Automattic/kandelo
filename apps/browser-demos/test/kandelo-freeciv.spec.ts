@@ -4,6 +4,7 @@ import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
 import { writeFileSync } from "node:fs";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
 import { canvasPosition, kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 const running = (page: Page) => expect(page.locator(".kdock-status-text"))
   .toHaveAttribute("data-status", "running", { timeout: 180_000 });
@@ -414,6 +415,7 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
   // Why: this portable canvas render gate must cover every supported engine.
   test.setTimeout(240_000);
   console.log("Resolving and booting the Freeciv machine");
+  await armReplayCapture(page);
   await gotoDefaultMachine(page, "freeciv");
   console.log(`Boot URL: ${page.url()}`);
   writeFileSync(test.info().outputPath("freeciv-current-demo-url.txt"), page.url());
@@ -421,6 +423,7 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
     .toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await showGame(page);
   await waitForMainMenu(page);
+  await markReplayCapture(page, "freeciv-main-menu");
   await page.screenshot({ path: test.info().outputPath("freeciv-main-menu.png") });
   // The presented frame reproduces Freeciv's own main-page art. The theme's
   // themes/gui-sdl2/human/intro.png (640 x 480) darkens its middle third
@@ -1627,6 +1630,7 @@ for (const density of [1, 2]) {
         // Why: ordinary main-menu Quit is portable; retain the active-game scope.
         test.skip(inGame && browserName !== "chromium", "graphical lifecycle targets Chromium");
         test.setTimeout(180_000);
+        if (inGame && density === 1) await armReplayCapture(page);
         await gotoMachine(page, "freeciv");
         await running(page);
         await showGame(page);
@@ -1645,6 +1649,7 @@ for (const density of [1, 2]) {
           await expect.poll(async () => (await page.screenshot({ clip: {
             x: box.x + 40, y: box.y + 60, width: 40, height: 30,
           } })).byteLength, { timeout: 30_000 }).toBeLessThan(300);
+          if (density === 1) await markReplayCapture(page, "freeciv-early-map");
           // Open the visible game menu: Escape can first cancel a unit
           // action. Terrain can also satisfy a single warm-pixel check.
           await clickMode(page, { position: await nativePosition(page, 16, 16) });

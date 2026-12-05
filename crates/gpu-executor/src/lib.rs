@@ -242,6 +242,7 @@ extern crate alloc;
 pub mod backend;
 mod images;
 mod presenter;
+pub mod replay;
 pub mod scanout;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
@@ -1474,7 +1475,10 @@ struct Run {
 /// 13: stream version 23 (slice 6 Task 8, red, red-green and half-float
 /// EGLImages): `texture_keep` takes the internal format, and its format
 /// and type are WebGL 2's, as `texture_image`'s are.
-pub const GE_INTERFACE_VERSION: u32 = 13;
+/// 14: regression replays (slice 7 Task 11, ruling J8): `ge_capture`,
+/// `ge_replay_feed`, `ge_replay_finish` and `ge_replay_message`; imports `capture_write`,
+/// `capture_copy`, `replay_backing` and `replay_poke` (`replay.rs`).
+pub const GE_INTERFACE_VERSION: u32 = 14;
 
 /// A texture image description (a pair, `type_` nonzero) in WebGL 2's
 /// spelling: the internal format to give it, and the format and type it is
@@ -1645,6 +1649,9 @@ pub struct Executor<B: Backend> {
     gl_images: BTreeMap<u32, images::GlImage>,
     offers: Vec<images::Offer>,
     next_image_key: u32,
+    /// Capturing for a regression replay (slice 7 J8, `replay.rs`):
+    /// test-only, off unless the shell starts it.
+    capturing: bool,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -1679,6 +1686,7 @@ impl<B: Backend> Executor<B> {
             gl_images: BTreeMap::new(),
             offers: Vec::new(),
             next_image_key: 1,
+            capturing: false,
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
         }
@@ -1798,7 +1806,14 @@ impl<B: Backend> Executor<B> {
                 DisplayOp::Clock { on, .. } => self.display.clock = on,
             }
         }
+        let drawn = self.presenter.frames;
         self.present_frame(display, sink_ready);
+        if self.capturing {
+            self.capture_record(&replay::ReplayRecord::Vblank { time_us, display, sink_ready });
+            if self.presenter.frames != drawn {
+                self.capture_record(&replay::ReplayRecord::Present { frame: self.presenter.frames });
+            }
+        }
         Completion {
             kind: CompletionKind::Vblank,
             context: DISPLAY_CRTC,
@@ -2276,6 +2291,9 @@ impl<B: Backend> Executor<B> {
     /// End a pump's batch (module docs): fence the submits run since the
     /// last flush, or retire them at once after a synchronous readback.
     pub fn flush(&mut self) {
+        if self.capturing {
+            self.capture_record(&replay::ReplayRecord::Flush);
+        }
         if self.device_fault {
             return;
         }
@@ -2315,6 +2333,9 @@ impl<B: Backend> Executor<B> {
     /// batch whose fence has signaled, oldest batch first, and the
     /// `ContextLost` answers of a lost renderer.
     pub fn poll(&mut self, max: usize) -> Vec<Completion> {
+        if self.capturing {
+            self.capture_record(&replay::ReplayRecord::Poll { max: u32::try_from(max).unwrap_or(u32::MAX) });
+        }
         if !self.device_fault {
             // A context run left open (no flush since) ends first.
             self.end_run();

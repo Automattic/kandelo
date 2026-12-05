@@ -239,7 +239,7 @@ export interface InitMessage {
      * context creation answers ENODEV. */
     gpuExecutorUrl?: string;
     /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
-    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean };
+    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
     /** `BrowserKernelOptions.gpuDisplay` was given: a kgpu display machine. */
     gpuDisplay?: boolean;
     /** Its `port` (transferred): where the presenter's frames go (Task 8b). */

@@ -2,6 +2,7 @@ import { test } from "./support/persistent-page";
 import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { kmsGeometry, modePixelToClient, modePixels, sinkCanvas } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 /** Sample the actually presented canvas, including OffscreenCanvas scanout. */
 async function fluidPixels(page: Page, canvas: Locator): Promise<number[]> {
@@ -39,6 +40,7 @@ function changedPixels(before: number[], after: number[]): number {
 test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ page }) => {
   test.setTimeout(300_000);
 
+  await armReplayCapture(page);
   await gotoMachineOrSkip(page, "modeset");
 
   const modesetControls = page
@@ -90,6 +92,7 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
     .poll(async () => changedPixels(first, await fluidPixels(page, canvas)),
       { timeout: 60_000, intervals: [1_000, 2_000, 5_000] })
     .toBeGreaterThan(16);
+  await markReplayCapture(page, "modeset-frame");
 });
 
 // Play-through (Rust GPU slice 7 Task 6): a person resizes the browser

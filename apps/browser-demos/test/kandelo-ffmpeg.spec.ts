@@ -13,6 +13,7 @@ import {
   VfsProductImageMissing,
 } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 /**
  * FFmpeg in browser machines: the shell image carries ffmpeg, ffprobe and
@@ -207,6 +208,7 @@ test("ffmpeg draws into the framebuffer pane", async ({ page }) => {
 
 test("ffplay shows video in the KMS pane", async ({ page }) => {
   test.setTimeout(600_000);
+  await armReplayCapture(page);
   await openShellImageProfile(page, "ffplay");
   const canvas = displayCanvas(page);
   await expect(canvas).toBeVisible({ timeout: 300_000 });
@@ -228,6 +230,7 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   const kmsOrder = await testsrcTopRowRedBlue(page, mode);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeGreaterThanOrEqual(0);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeLessThan(kmsOrder.blue);
+  await markReplayCapture(page, "ffplay-test-pattern");
   await canvas.screenshot({ path: test.info().outputPath("ffplay.png") });
 });
 

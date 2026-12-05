@@ -130,10 +130,12 @@ export interface BrowserKernelOptions {
   /**
    * Browser specs only: hooks the kgpu GPU worker runs
    * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
-   * number of records, in every worker with `everyWorker`. Not for
+   * number of records, in every worker with `everyWorker`, or capturing
+   * what the executor consumes for a regression replay to the
+   * BroadcastChannel `capture` names (`kgpu/replay-capture.ts`). Not for
    * embedders.
    */
-  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean };
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
   /**
    * Make this a kgpu display machine (Rust GPU slice 5 ruling G1): GPU
    * buffers are kgpu buffers the GPU worker stores, old-stack GL is

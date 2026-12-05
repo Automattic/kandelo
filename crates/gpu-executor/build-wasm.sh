@@ -18,7 +18,7 @@ test "$#" = 0
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock; do
+for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending ge_vblank ge_clock ge_capture ge_replay_feed ge_replay_finish ge_replay_message; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo build --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -55,6 +55,7 @@ const backend = {
   image_create: "function", image_destroy: "function", texture_from_image: "function",
   renderbuffer_from_image: "function", texture_orphan: "function", texture_keep: "function",
   scanout_upload: "function", cursor_upload: "function", gamma_upload: "function", present: "function",
+  capture_write: "function", capture_copy: "function", replay_backing: "function", replay_poke: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();
@@ -70,7 +71,7 @@ for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backe
 // wasm-ld always exports the two layout globals; nothing else may appear.
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name)
   .filter((n) => n !== "__data_end" && n !== "__heap_base").sort();
-const expected = ["ge_alloc", "ge_clock", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_vblank", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_capture", "ge_clock", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_replay_feed", "ge_replay_finish", "ge_replay_message", "ge_vblank", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }

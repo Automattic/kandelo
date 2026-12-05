@@ -73,7 +73,10 @@ import {
   GPU_WORKER_FAILED,
   GPU_WORKER_INIT,
   GPU_WORKER_READY,
+  GPU_REPLAY_INIT,
   KGPU_READBACK,
+  type GpuReplayInit,
+  type KgpuReplayResult,
   type GpuWorkerInit,
   type GpuWorkerReport,
   type KgpuReadback,
@@ -83,6 +86,7 @@ import {
   type KgpuFrameMessage,
 } from "./protocol.ts";
 import { RecordAssembler, streamExtents } from "./records.ts";
+import { CaptureSink, ReplayBacking } from "./replay-capture.ts";
 import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } from "./webgl2-backend.ts";
 
 const F = KGPU_RECORD_FIELDS;
@@ -108,7 +112,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 13;
+const GE_INTERFACE_VERSION = 14;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -126,6 +130,11 @@ interface ExecutorExports {
   ge_pending(): number;
   ge_vblank(timeUs: bigint, displayWidth: number, displayHeight: number, sinkReady: number, outPtr: number, cap: number): number;
   ge_clock(): number;
+  /** Regression replays (slice 7 J8), test-only: `replay-capture.ts`. */
+  ge_capture(on: number): void;
+  ge_replay_feed(ptr: number, len: number): number;
+  ge_replay_finish(): number;
+  ge_replay_message(outPtr: number, cap: number): number;
 }
 
 function validInit(message: unknown): message is GpuWorkerInit {
@@ -136,6 +145,7 @@ function validInit(message: unknown): message is GpuWorkerInit {
     && !!m.port && typeof (m.port as MessagePort).postMessage === "function"
     && (m.renderer === "webgl2" || m.renderer === "null")
     && (m.display === undefined || typeof m.display === "boolean")
+    && (m.capture === undefined || typeof m.capture?.channel === "string")
     && (m.executorBytes instanceof ArrayBuffer || typeof m.executorUrl === "string");
 }
 
@@ -209,6 +219,8 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
     shell.attach(instance.exports as unknown as ExecutorExports);
     if (lostBeforeStart || backend.isLost()) throw new Error(RENDERER_LOST);
+    // Specs only (slice 7 J8): capture from the worker's first record.
+    if (init.capture) shell.startCapture(init.capture.channel);
     init.port.onmessage = (event: MessageEvent) => shell.message(event.data);
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
@@ -217,6 +229,49 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     shell.pump();
   } catch (error) {
     fail(error);
+  }
+}
+
+/** Regression replays (slice 7 J8; `GpuReplayInit`): run one replay
+ * through a fresh executor on this worker's WebGL 2 renderer, with no
+ * kernel, and post the presenter's last frame (or the failure) on the
+ * init's port. Test-only. */
+export async function startGpuReplay(message: GpuReplayInit): Promise<void> {
+  const port = message.port;
+  const failed = (error: unknown) => {
+    const result: KgpuReplayResult = {
+      type: "kandelo.kgpu.replay-failed.v1",
+      message: String(error instanceof Error ? error.message : error).slice(0, 4096),
+    };
+    port.postMessage(result);
+  };
+  try {
+    if (!(message.replay instanceof ArrayBuffer)) throw new Error("replay init carries no replay bytes");
+    // A display machine's shell with no kernel: its rings stay empty and
+    // its group backing is the replay's (`ReplayBacking`).
+    const init: GpuWorkerInit = {
+      type: GPU_WORKER_INIT,
+      groupMemory: new WebAssembly.Memory({ initial: 0, maximum: 0 }),
+      submissions: ByteRing.create().buffer,
+      completions: ByteRing.create().buffer,
+      port,
+      renderer: "webgl2",
+      display: true,
+      ...(message.webgl2Factory === undefined ? {} : { webgl2Factory: message.webgl2Factory }),
+    };
+    let lost = false;
+    const { backend } = await openRenderer(init, () => { lost = true; });
+    const bytes = message.executorBytes ?? await (await fetch(message.executorUrl!)).arrayBuffer();
+    const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
+    const shell = new GpuShell(init, backend, memory, failed);
+    const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
+    shell.attach(instance.exports as unknown as ExecutorExports);
+    if (lost) throw new Error(RENDERER_LOST);
+    const { frame, frames } = await shell.replay(new Uint8Array(message.replay));
+    const result: KgpuReplayResult = { type: "kandelo.kgpu.replay-done.v1", frames, frame };
+    port.postMessage(result, frame?.bitmap ? [frame.bitmap] : []);
+  } catch (error) {
+    failed(error);
   }
 }
 
@@ -268,6 +323,10 @@ export class GpuShell {
    * worker loses its WebGL context on purpose, and how. */
   #loseAfter = -1;
   #loseContext: (() => void) | null = null;
+  /** Regression replays only (`replay-capture.ts`): the capture being
+   * written, or the backing a replay stands in for the group's. */
+  #capture: CaptureSink | null = null;
+  #replayBacking: ReplayBacking | null = null;
 
   // Plain fields, not parameter properties: Node's type stripping cannot
   // emit those.
@@ -512,6 +571,24 @@ export class GpuShell {
         mode: [mw >>> 0, mh >>> 0], cursor: cursor >>> 0, cursorBo: cursorBo >>> 0, cursorRect: [cx, cy, cw >>> 0, ch >>> 0],
         gamma: gamma !== 0, display: [dw >>> 0, dh >>> 0], viewport: [vx >>> 0, vy >>> 0, vw >>> 0, vh >>> 0],
       }),
+      // Regression replays (slice 7 J8): bytes only, in the order and at
+      // the places the executor names (`replay-capture.ts`).
+      capture_write: (ptr: number, len: number) => {
+        const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof bytes === "number" || !this.#capture) throw new Error("kgpu: capture bytes with no capture");
+        this.#capture.write(bytes);
+      },
+      capture_copy: (offset: bigint, len: number) => {
+        if (!this.#capture) throw new Error("kgpu: capture bytes with no capture");
+        this.#capture.copy(new Uint8Array(this.#groupBuffer()), Number(BigInt.asUintN(64, offset)), len >>> 0);
+      },
+      replay_backing: (bytes: bigint) =>
+        this.#replayBacking ? this.#replayBacking.resize(Number(BigInt.asUintN(64, bytes))) : -EINVAL,
+      replay_poke: (at: bigint, ptr: number, len: number) => {
+        const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof bytes === "number") return bytes;
+        return this.#replayBacking ? this.#replayBacking.poke(Number(BigInt.asUintN(64, at)), bytes) : -EINVAL;
+      },
       diag: (ptr: number, len: number) => {
         // The executor's own memory: a failure is an executor defect.
         const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);
@@ -521,13 +598,82 @@ export class GpuShell {
     };
   }
 
+  /** The memory group's backing, or a replay's stand-in for it. */
+  #groupBuffer(): ArrayBufferLike {
+    return (this.#replayBacking?.memory ?? this.init.groupMemory).buffer;
+  }
+
+  /** Specs only (slice 7 J8): capture everything the executor consumes
+   * from now on; each mark on the channel names the last frame drawn as a
+   * present the capture may be packed at. */
+  startCapture(channel: string): void {
+    this.#capture = new CaptureSink(channel, () => this.#enter(() => {
+      this.#exports!.ge_capture(2);
+      this.#capture!.marked();
+    }));
+    this.#exports!.ge_capture(1);
+  }
+
+  /** Regression replays (slice 7 J8): feed `replay` to this fresh
+   * executor, which runs it (crates/gpu-executor `Replayer`), and resolve
+   * with the presenter's last frame once it reaches its named present.
+   * The shell moves bytes and takes frames; a failure rejects with the
+   * executor's message. */
+  async replay(replay: Uint8Array): Promise<{ frame: KgpuFrameMessage | null; frames: number }> {
+    const exports = this.#exports!;
+    this.#replayBacking = new ReplayBacking();
+    const piece = 1 << 20;
+    const feed = exports.ge_alloc(piece);
+    const message = exports.ge_alloc(4096);
+    if (!feed || !message) throw new Error("executor could not allocate the replay's buffers");
+    const fail = () => {
+      const n = exports.ge_replay_message(message, 4096);
+      return new Error(n > 0 ? DECODER.decode(new Uint8Array(this.memory.buffer, message, n).slice()) : "replay failed");
+    };
+    let last: KgpuFrameMessage | null = null;
+    let frames = 0;
+    const take = () => {
+      const frame = this.backend.takeFrame();
+      if (!frame) return;
+      last?.bitmap?.close();
+      frames++;
+      last = {
+        type: KGPU_FRAME, sequence: frames, bitmap: frame.bitmap, width: frame.width, height: frame.height,
+        mode: frame.mode, viewport: frame.viewport, drawUs: 0, capturedAt: performance.timeOrigin + performance.now(),
+      };
+    };
+    let at = 0;
+    for (;;) {
+      if (this.#rendererLost || this.backend.isLost()) throw new Error(RENDERER_LOST);
+      const n = Math.min(piece, replay.byteLength - at);
+      new Uint8Array(this.memory.buffer, feed, n).set(replay.subarray(at, at + n));
+      at += n;
+      let status = exports.ge_replay_feed(feed, n);
+      while (status === 1) {
+        take();
+        // Let the renderer breathe between frames.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        status = exports.ge_replay_feed(feed, 0);
+      }
+      if (status === 2) {
+        take();
+        return { frame: last, frames };
+      }
+      if (status !== 0) throw fail();
+      if (at === replay.byteLength) {
+        if (exports.ge_replay_finish() !== 2) throw fail();
+        return { frame: last, frames };
+      }
+    }
+  }
+
   /** The extent table at `extentsPtr` of executor memory: each extent
    * checked against the group backing, or a negative errno. */
   #extents(extentsPtr: number, count: number): { offset: number; length: number }[] | number {
     if (count > KGPU_MAX_EXTENTS) return -EINVAL;
     if (extentsPtr + count * KGPU_EXTENT_SIZE > this.memory.buffer.byteLength) return -EFAULT;
     const table = new DataView(this.memory.buffer, extentsPtr, count * KGPU_EXTENT_SIZE);
-    const groupBytes = this.init.groupMemory.buffer.byteLength;
+    const groupBytes = this.#groupBuffer().byteLength;
     const extents: { offset: number; length: number }[] = [];
     for (let i = 0; i < count; i++) {
       const offset = Number(table.getBigUint64(i * KGPU_EXTENT_SIZE + F.extent.offset, true));
@@ -556,7 +702,7 @@ export class GpuShell {
       this.#staging.set(which, staging);
     }
     const out = staging.subarray(0, total);
-    const group = new Uint8Array(this.init.groupMemory.buffer);
+    const group = new Uint8Array(this.#groupBuffer());
     // Each extent's start within the BO's bytes, for the row lookup.
     let at = 0;
     const starts = extents.map(e => { const start = at; at += e.length; return start; });
@@ -602,7 +748,7 @@ export class GpuShell {
     if (typeof extents === "number") return extents;
     const total = extents.reduce((sum, e) => sum + e.length, 0);
     if (total > MAX_READBACK_BYTES) return -ENOMEM;
-    const group = new Uint8Array(this.init.groupMemory.buffer);
+    const group = new Uint8Array(this.#groupBuffer());
     const bytes = new Uint8Array(total);
     let at = 0;
     for (const { offset, length } of extents) {
@@ -1007,7 +1153,7 @@ export class GpuShell {
    * the executor refuses its length mismatch as a fault of that context. */
   #copyStream(record: Uint8Array): number {
     const extents = streamExtents(record);
-    const group = new Uint8Array(this.init.groupMemory.buffer);
+    const group = new Uint8Array(this.#groupBuffer());
     let total = 0;
     for (const { offset, length } of extents) {
       if (offset + length > group.byteLength) return 0;
@@ -1032,6 +1178,7 @@ const scope = globalThis as unknown as {
 };
 if (scope.WorkerGlobalScope !== undefined && typeof scope.addEventListener === "function") {
   scope.addEventListener("message", (event) => {
-    void startGpuWorker(event.data, (report) => scope.postMessage!(report));
+    if ((event.data as { type?: unknown } | null)?.type === GPU_REPLAY_INIT) void startGpuReplay(event.data as GpuReplayInit);
+    else void startGpuWorker(event.data, (report) => scope.postMessage!(report));
   }, { once: true });
 }

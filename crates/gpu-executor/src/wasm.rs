@@ -43,6 +43,21 @@ const _: () = assert!(core::mem::size_of::<Extent>() == EXTENT_SIZE);
 
 #[link(wasm_import_module = "kgpu_backend")]
 unsafe extern "C" {
+    /// Regression replays (slice 7 J8, `crate::replay`), test-only: append
+    /// `len` bytes of executor memory to the capture.
+    #[link_name = "capture_write"]
+    fn import_capture_write(ptr: u32, len: u32);
+    /// Append `len` bytes of the group backing at `offset` to the capture.
+    #[link_name = "capture_copy"]
+    fn import_capture_copy(offset: u64, len: u32);
+    /// Make the replay's backing `bytes` zero bytes, standing for the
+    /// memory group's: 0, or a negative errno.
+    #[link_name = "replay_backing"]
+    fn import_replay_backing(bytes: u64) -> i32;
+    /// Copy `len` bytes of executor memory at `ptr` to `at` of the replay's
+    /// backing: 0, or a negative errno.
+    #[link_name = "replay_poke"]
+    fn import_replay_poke(at: u64, ptr: u32, len: u32) -> i32;
     #[link_name = "create_context"]
     fn import_create_context(context: u32) -> i32;
     #[link_name = "destroy_context"]
@@ -745,6 +760,18 @@ impl Backend for ImportBackend {
         let (ptr, len) = lut.map_or((0, 0), |lut| (lut.as_ptr() as u32, lut.len() as u32));
         status(unsafe { import_gamma_upload(ptr, len) })
     }
+    fn capture_write(&mut self, bytes: &[u8]) {
+        unsafe { import_capture_write(bytes.as_ptr() as u32, bytes.len() as u32) }
+    }
+    fn capture_copy(&mut self, e: &Extent) {
+        unsafe { import_capture_copy(e.offset, e.len) }
+    }
+    fn replay_backing(&mut self, bytes: u64) -> Result<(), i32> {
+        status(unsafe { import_replay_backing(bytes) })
+    }
+    fn replay_poke(&mut self, at: u64, bytes: &[u8]) -> Result<(), i32> {
+        status(unsafe { import_replay_poke(at, bytes.as_ptr() as u32, bytes.len() as u32) })
+    }
     fn present(&mut self, p: &crate::backend::Present) -> Result<bool, i32> {
         use crate::backend::{CursorImage, PresentSource};
         let (source, arg) = match p.source {
@@ -885,12 +912,10 @@ pub extern "C" fn ge_handle(
         return EFAULT;
     };
     let executor = unsafe { &mut *EXECUTOR.0.get() };
-    let own = executor.handle_record(record, stream);
+    let done = executor.handle(record, stream);
     if executor.device_faulted() {
         return DEVICE_FAULT;
     }
-    let mut done = executor.take_immediate();
-    done.extend(own);
     // SAFETY: `inside_allocation` proved `out_cap` bytes at `out_ptr`.
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, out_cap as usize) };
     match crate::encode_completions(out, &done) {
@@ -975,4 +1000,77 @@ pub extern "C" fn ge_clock() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_pending() -> u32 {
     unsafe { &*EXECUTOR.0.get() }.pending()
+}
+
+/// The replay being fed (`ge_replay_feed`), and the last failure's message.
+static REPLAYER: Global<Option<crate::replay::Replayer>> = Global(UnsafeCell::new(None));
+static REPLAY_MESSAGE: Global<alloc::string::String> = Global(UnsafeCell::new(alloc::string::String::new()));
+
+/// Regression replays (slice 7 J8), test-only. `op` 1 starts capturing
+/// what the executor consumes (the shell's `capture_*` imports receive
+/// it); 2 names the last frame drawn as a present the capture may be
+/// packed at, and keeps capturing; 0 ends the capture there.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_capture(op: u32) {
+    let executor = unsafe { &mut *EXECUTOR.0.get() };
+    match op {
+        1 if !executor.capturing() => executor.capture_start(),
+        2 => executor.capture_mark(),
+        0 => executor.capture_end(),
+        _ => {}
+    }
+}
+
+/// Feed the next `len` bytes of a replay (`crate::replay::Replayer`) to
+/// this fresh executor, from `ptr` inside a live allocation: 0 when every
+/// whole record has run (feed more), 1 when the presenter drew a recorded
+/// frame (the shell takes it, then feeds again, with no bytes if none are
+/// left), 2 at the named present, `-EFAULT` for a bad range, or -1 on a
+/// failure whose message `ge_replay_message` copies out.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_replay_feed(ptr: u32, len: u32) -> i32 {
+    let Some(bytes) = region(ptr, len) else { return EFAULT };
+    let executor = unsafe { &mut *EXECUTOR.0.get() };
+    let replayer = unsafe { &mut *REPLAYER.0.get() }.get_or_insert_with(crate::replay::Replayer::new);
+    let message = unsafe { &mut *REPLAY_MESSAGE.0.get() };
+    match replayer.feed(executor, bytes) {
+        Ok(crate::replay::Step::More) => 0,
+        Ok(crate::replay::Step::Frame(_)) => 1,
+        Ok(crate::replay::Step::End(_)) => 2,
+        Err(fault) => {
+            *message = fault.0;
+            -1
+        }
+    }
+}
+
+/// The shell has fed every byte of the replay: 2 if it reached its named
+/// present, else -1 with the reason for `ge_replay_message`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_replay_finish() -> i32 {
+    let replayer = unsafe { &mut *REPLAYER.0.get() }.get_or_insert_with(crate::replay::Replayer::new);
+    match replayer.finish() {
+        Ok(_) => 2,
+        Err(fault) => {
+            *unsafe { &mut *REPLAY_MESSAGE.0.get() } = fault.0;
+            -1
+        }
+    }
+}
+
+/// Copy the last replay failure's UTF-8 message to `out_ptr` (at most
+/// `cap` bytes, inside a live allocation); returns the bytes written.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_replay_message(out_ptr: u32, cap: u32) -> i32 {
+    let message = unsafe { &*REPLAY_MESSAGE.0.get() };
+    let n = message.len().min(cap as usize) as u32;
+    if n == 0 {
+        return 0;
+    }
+    if !inside_allocation(out_ptr, n) {
+        return EFAULT;
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, n as usize) };
+    out.copy_from_slice(&message.as_bytes()[..n as usize]);
+    n as i32
 }

@@ -5837,3 +5837,222 @@ fn fbo_flip_after_preflushed_next_frame() {
     assert_eq!(done.iter().map(|c| c.seqno).max(), Some(11));
     assert!(!exec.device_faulted());
 }
+
+// --- Regression replays (slice 7 Task 11, ruling J8) ---
+
+use crate::replay::{
+    ReplayError, ReplayHeader, ReplayRecord, Replayer, decode_record, pack, read_replay, replay_all, write_replay,
+    REPLAY_HEADER_SIZE,
+};
+
+/// A guest backing whose every byte is nonzero and position-dependent.
+fn patterned_guest(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8 + 1).collect()
+}
+
+/// The bytes `extents` name in `guest`, in order.
+fn bytes_at(guest: &[u8], extents: &[Extent]) -> Vec<u8> {
+    extents.iter().flat_map(|e| guest[e.offset as usize..e.offset as usize + e.len as usize].iter().copied()).collect()
+}
+
+/// Calls equal up to where their extents point: what they read must be
+/// the same bytes.
+fn assert_same_calls(a: &[Call], ga: &[u8], b: &[Call], gb: &[u8]) {
+    assert_eq!(a.len(), b.len(), "call counts differ:\n{a:?}\n{b:?}");
+    for (x, y) in a.iter().zip(b) {
+        match (x, y) {
+            (Call::TextureImage { context: c1, image: i1, src: s1 }, Call::TextureImage { context: c2, image: i2, src: s2 }) => {
+                assert_eq!((c1, i1), (c2, i2));
+                assert_eq!(s1.as_deref().map(|s| bytes_at(ga, s)), s2.as_deref().map(|s| bytes_at(gb, s)));
+            }
+            (Call::ScanoutUpload { extents: e1, decode: d1, rect: r1, pitch: p1, offset: o1 },
+                Call::ScanoutUpload { extents: e2, decode: d2, rect: r2, pitch: p2, offset: o2 }) => {
+                assert_eq!((d1, r1, p1, o1), (d2, r2, p2, o2));
+                assert_eq!(bytes_at(ga, e1), bytes_at(gb, e2));
+            }
+            _ => assert_eq!(x, y),
+        }
+    }
+}
+
+/// Capture a short session on the recording backend: a context, a texture
+/// uploaded twice from the same unchanged bytes, a CPU scanout presented
+/// at two vblanks with the plane changed between them. Returns the
+/// capture, the calls the backend saw (from the session's start) and the
+/// guest backing as the last vblank left it.
+fn captured_session() -> (Vec<u8>, Vec<Call>, Vec<u8>) {
+    let mut exec = recording();
+    exec.backend_mut().guest = patterned_guest(0x30000);
+    exec.capture_start();
+    assert_eq!(exec.handle(&control(SubmissionKind::ContextCreate, 7), &[]),
+        vec![completion(CompletionKind::ContextReady, 7, 0, 0)]);
+    let src = [ext(0x3000, 40), ext(0x9000, 64)];
+    let first = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image(5, tex::TEXTURE_2D, 3, 5, 0)).unwrap();
+    });
+    let again = stream(7, |e| e.texture_image(&image(5, tex::TEXTURE_2D, 3, 5, 0)).unwrap());
+    for (seqno, s) in [(1, &first), (2, &again)] {
+        assert_eq!(exec.handle(&submit(7, seqno, s.len(), &[(KGPU_ACCESS_READ, &src)]), s), vec![]);
+        exec.flush();
+        exec.poll(64);
+    }
+    let plane = [ext(0x20000, 64)];
+    exec.handle(&display_record_cpu(1, cpu_scanout(crate::scanout::fourcc::XRGB8888, 4, 4), &plane), &[]);
+    exec.vblank(100, [0, 0], true);
+    // The plane changes; a CPU scanout is read again at each vblank.
+    exec.backend_mut().guest[0x20010] ^= 0xff;
+    exec.vblank(116, [0, 0], true);
+    assert_eq!(exec.frames_presented(), 2);
+    // Work after the named present is not part of the replay.
+    exec.handle(&control(SubmissionKind::ContextDestroy, 7), &[]);
+    exec.capture_end();
+    let capture = exec.backend().capture.clone();
+    let calls = exec.backend().calls.clone();
+    let guest = exec.backend().guest.clone();
+    (capture, calls, guest)
+}
+
+#[test]
+fn replay_roundtrip() {
+    let header = ReplayHeader { present: 3, backing: 4096, compact: true, program_sha256: [9; 32], ..ReplayHeader::current() };
+    let completions = [0x11u8; 32];
+    let records = [
+        ReplayRecord::Data { at: 16, bytes: &[1, 2, 3] },
+        ReplayRecord::Handle { record: &[4; 36], stream: &[5; 7], completions: &completions },
+        ReplayRecord::Flush,
+        ReplayRecord::Poll { max: 64 },
+        ReplayRecord::Vblank { time_us: 1 << 40, display: [640, 480], sink_ready: true },
+        ReplayRecord::Present { frame: 3 },
+        ReplayRecord::End { frame: 3 },
+    ];
+    let mut bytes = Vec::new();
+    write_replay(&header, &records, &mut bytes).unwrap();
+    let replay = read_replay(&bytes).unwrap();
+    assert_eq!(replay.header, header);
+    assert_eq!(replay.records, records);
+    // Every prefix is a partial record, never a different one.
+    let first = &bytes[REPLAY_HEADER_SIZE..];
+    for cut in 0..20 {
+        assert_eq!(decode_record(&first[..cut]).unwrap(), None);
+    }
+}
+
+#[test]
+fn replay_capture_packs_and_replays_to_the_same_calls() {
+    let (capture, calls, guest) = captured_session();
+    let replay = pack(&capture, [7; 32]).unwrap();
+    let packed = read_replay(&replay).unwrap();
+    assert!(packed.header.compact);
+    assert_eq!(packed.header.present, 2);
+    assert_eq!(packed.header.program_sha256, [7; 32]);
+    // The compact backing holds the two upload ranges and the plane, and a
+    // scratch range for the stream extents nothing read.
+    let stream_len = packed.records.iter().find_map(|r| match r {
+        ReplayRecord::Handle { stream, .. } if !stream.is_empty() => Some(stream.len() as u64),
+        _ => None,
+    }).unwrap();
+    assert_eq!(packed.header.backing, 40 + 64 + 64 + stream_len);
+    // The second upload of unchanged bytes adds no data; the changed plane
+    // adds only its changed byte.
+    let data: Vec<usize> = packed.records.iter().filter_map(|r| match r {
+        ReplayRecord::Data { bytes, .. } => Some(bytes.len()),
+        _ => None,
+    }).collect();
+    assert_eq!(data, vec![40, 64, 64, 1]);
+    // The replay ends on the named present: the destroy after it is gone.
+    assert_eq!(packed.records.last(), Some(&ReplayRecord::End { frame: 2 }));
+    assert!(!packed.records.iter().any(|r| matches!(r, ReplayRecord::Handle { record, .. }
+        if decode_submission(record).unwrap().header.kind == SubmissionKind::ContextDestroy)));
+
+    let mut exec = recording();
+    assert_eq!(replay_all(&mut exec, &replay), Ok(2));
+    let until_present = calls.iter().rposition(|c| matches!(c, Call::Present(_))).unwrap() + 1;
+    // The first vblank read the plane before it changed; compare it with
+    // the bytes it had then.
+    let mut before = guest.clone();
+    before[0x20010] ^= 0xff;
+    let first_upload = calls.iter().position(|c| matches!(c, Call::ScanoutUpload { .. })).unwrap();
+    let replayed = &exec.backend().calls;
+    let replayed_first = replayed.iter().position(|c| matches!(c, Call::ScanoutUpload { .. })).unwrap();
+    assert_eq!(first_upload, replayed_first);
+    // The replay's backing ends as the capture's last reads left it.
+    let mut replay_guest_first = exec.backend().guest.clone();
+    if let Call::ScanoutUpload { extents, .. } = &replayed[replayed_first] {
+        let at = extents[0].offset as usize + 0x10;
+        replay_guest_first[at] ^= 0xff;
+    }
+    assert_same_calls(&calls[..=first_upload], &before, &replayed[..=replayed_first], &replay_guest_first);
+    assert_same_calls(&calls[first_upload + 1..until_present], &guest, &replayed[replayed_first + 1..], &exec.backend().guest);
+}
+
+#[test]
+fn replay_version_mismatch_fails_loudly() {
+    let (capture, _, _) = captured_session();
+    let mut replay = pack(&capture, [0; 32]).unwrap();
+    let old = kgpu_stream::KGPU_STREAM_VERSION - 1;
+    replay[10..12].copy_from_slice(&old.to_le_bytes());
+    let message = format!(
+        "replay recorded at stream version {old}; this executor is {}; re-record with `scripts/record-kgpu-replays.sh`",
+        kgpu_stream::KGPU_STREAM_VERSION
+    );
+    let err = read_replay(&replay).unwrap_err();
+    assert!(matches!(err, ReplayError::Version { what: "stream", .. }));
+    assert_eq!(format!("{err}"), message);
+    // The driver refuses before anything runs.
+    let mut exec = recording();
+    assert_eq!(replay_all(&mut exec, &replay).unwrap_err().0, message);
+    assert!(exec.backend().calls.is_empty());
+    // The shell interface is named the same way.
+    let mut replay = pack(&capture, [0; 32]).unwrap();
+    replay[14..16].copy_from_slice(&(GE_INTERFACE_VERSION as u16 + 1).to_le_bytes());
+    assert!(format!("{}", read_replay(&replay).unwrap_err()).starts_with("replay recorded at GPU worker shell interface version"));
+}
+
+#[test]
+fn replay_without_named_present_fails() {
+    let (capture, _, _) = captured_session();
+    // A capture with no End (the worker died, or the capture was never
+    // stopped) cannot be packed.
+    let end = capture.len() - 16;
+    assert_eq!(decode_record(&capture[end..]).unwrap().unwrap().0, ReplayRecord::End { frame: 2 });
+    assert_eq!(pack(&capture[..end], [0; 32]), Err(ReplayError::NoPresent { frame: 0 }));
+    // An End naming a frame the capture never drew.
+    let mut later = capture.clone();
+    later[end + 8..end + 16].copy_from_slice(&3u64.to_le_bytes());
+    assert_eq!(pack(&later, [0; 32]), Err(ReplayError::NoPresent { frame: 3 }));
+    // A replay cut before its End fails, naming the present it missed.
+    let replay = pack(&capture, [0; 32]).unwrap();
+    let cut = &replay[..replay.len() - 16];
+    let mut exec = recording();
+    let err = replay_all(&mut exec, cut).unwrap_err().0;
+    assert!(err.contains("before its named present (frame 2)"), "{err}");
+    // A raw capture is not a replay.
+    let mut exec = recording();
+    assert_eq!(replay_all(&mut exec, &capture).unwrap_err(), ReplayError::NotCompact.into());
+}
+
+#[test]
+fn replay_fails_when_a_record_answers_otherwise() {
+    // A renderer that refuses the context the capture's renderer accepted:
+    // the replay names the record and both answers instead of drawing.
+    let (capture, _, _) = captured_session();
+    let replay = pack(&capture, [0; 32]).unwrap();
+    let mut exec = recording();
+    exec.backend_mut().create_context_result = Err(ENODEV);
+    let err = replay_all(&mut exec, &replay).unwrap_err().0;
+    assert!(err.starts_with("replay record ") && err.contains("ContextLost") && err.contains("ContextReady"), "{err}");
+    // A replay fed in small pieces reaches the same end.
+    let mut exec = recording();
+    let mut replayer = Replayer::new();
+    let mut frames = Vec::new();
+    for piece in replay.chunks(7) {
+        let mut step = replayer.feed(&mut exec, piece).unwrap();
+        while let crate::replay::Step::Frame(f) = step {
+            frames.push(f);
+            step = replayer.feed(&mut exec, &[]).unwrap();
+        }
+    }
+    assert_eq!(frames, vec![1, 2]);
+    assert_eq!(replayer.finish(), Ok(2));
+}

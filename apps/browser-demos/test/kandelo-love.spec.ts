@@ -6,6 +6,7 @@ import { gotoMachine } from "./support/kandelo-machine";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../web-libs/kandelo-session/src/kernel-host";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 const games = [
   ["pong", "Pong"], ["snake", "Snake"], ["breakout", "Breakout"],
@@ -75,6 +76,7 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     }
   });
   await installAudioProbe(page);
+  await armReplayCapture(page);
   await gotoMachine(page, "love");
   await page.bringToFront();
   await showDemo(page);
@@ -132,6 +134,7 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     // Sustained flips prove the guest is running its loop after startup.
     const before = await flips(page);
     await expect.poll(() => flips(page), { timeout: 30_000 }).toBeGreaterThan(before + 5);
+    if (index === 0) await markReplayCapture(page, "love-pong");
     if (id === "bytepath") {
       // The completed intro draws a gold input prompt and an orange command
       // list in the lower console. Earlier boot text can also be gold.

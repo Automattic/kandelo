@@ -19,6 +19,8 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { gotoApp, gotoMachineOrSkip, waitForMachineBootInput } from "./support/kandelo-machine";
 import { kmsGeometry, modePixelToClient, modePixels, sinkCanvas } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture, recordingReplays } from "./support/kgpu-replay-capture";
+import { isLauncher, painted } from "./support/scummvm-paint";
 
 /** The [[runtime_files]] packages/registry/scummvm/package.toml declares. */
 const RUNTIME_FILE_NAMES = [
@@ -188,7 +190,12 @@ test.beforeEach(() => {
 
 test("the packaged GUI data reaches the guest and the guest owns the pointer", async ({ page }) => {
   test.setTimeout(300_000);
+  await armReplayCapture(page);
   const canvas = await bootScummvm(page);
+  if (recordingReplays) {
+    await expect.poll(async () => isLauncher(await painted(page)), { timeout: 120_000, intervals: [2_000] }).toBe(true);
+    await markReplayCapture(page, "scummvm-launcher");
+  }
 
   // ScummVM draws its own cursor, so the browser must not draw a second one.
   await expect(canvas).toHaveCSS("cursor", "none");

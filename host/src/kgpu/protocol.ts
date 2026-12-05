@@ -89,8 +89,38 @@ export interface GpuWorkerInit {
    * every worker, not only the first, so each restarted worker loses its
    * context too and the kernel's restart limit is reached (slice 6 Task 5).
    * The host reads it; the worker ignores it. */
-  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean; stalledFrames?: boolean; everyWorker?: boolean };
+  testHooks?: {
+    loseContextAfter?: number; stopVblanks?: boolean; stalledFrames?: boolean; everyWorker?: boolean;
+    /** The BroadcastChannel a capture goes to: `KgpuHost` passes it to
+     * the first worker as `capture`. */
+    capture?: string;
+  };
+  /** Browser specs only (Rust GPU slice 7 J8, `replay-capture.ts`): the
+   * executor captures everything it consumes from the worker's start, for
+   * a regression replay, posting the bytes on this BroadcastChannel until
+   * the spec stops it there. Off in production: only a development
+   * build's spec hook sets it, through `testHooks.capture`. */
+  capture?: { channel: string };
 }
+
+/** Regression replays (slice 7 J8): start a GPU worker with no kernel that
+ * feeds `replay` (a decompressed `kgpu-replay` v1 file) to a fresh
+ * executor and posts `KgpuReplayResult` on `port`. Test-only. */
+export const GPU_REPLAY_INIT = "kandelo.kgpu.replay-init.v1" as const;
+
+export interface GpuReplayInit {
+  type: typeof GPU_REPLAY_INIT;
+  executorBytes?: ArrayBuffer;
+  executorUrl?: string;
+  replay: ArrayBuffer;
+  port: MessagePort;
+  /** Node only, as `GpuWorkerInit.webgl2Factory`. */
+  webgl2Factory?: string;
+}
+
+export type KgpuReplayResult =
+  | { type: "kandelo.kgpu.replay-done.v1"; frames: number; frame: KgpuFrameMessage | null }
+  | { type: "kandelo.kgpu.replay-failed.v1"; message: string };
 
 export type GpuWorkerReport =
   | { type: "kandelo.kgpu.worker-ready.v1" }
