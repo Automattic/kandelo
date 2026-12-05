@@ -2004,8 +2004,17 @@ export function buildDlopenImports(
         const output = guestRange(readField(2), readField(3), "guest module metadata");
         const bytes = readProcessBytes(memory, source.offset, source.length);
         const metadata = parseDylinkSection(bytes);
-        if (!metadata || metadata.tlsExports.size ||
-            metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
+        // A module that exports thread-local symbols loads: the host gives
+        // each thread its own block (DynamicLinker's per-thread TLS), so its
+        // own thread_local accesses are per thread. Only naming such a
+        // symbol from outside is refused, by the guest index (kind 3:
+        // dlsym answers "invalid side symbol index", and a GOT.mem import
+        // of one fails to bind), since the index has no per-thread base.
+        // WHY not refused here: this check never fired until the dylink
+        // export-info TLS flag was read correctly (0x100, not 0x01), and
+        // refusing would reject every C++ module with an exported
+        // thread_local that loaded before.
+        if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
         const compiled = new WebAssembly.Module(bytes);
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");

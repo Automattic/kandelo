@@ -185,7 +185,11 @@ describe("grouped loader metadata", () => {
   it("maps a guest-selected grouped library through its installed variant", () => {
     const bytes = withCustomSection(GROUPED_NODE_SIDE_MODULE, "kandelo.dynsym.v1",
       Uint8Array.of(75, 68, 83, 49, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
-    const resolveVariant = vi.fn(() => withGroupedDeclaration(bytes));
+    const missing = "/usr/lib/libmissing.so";
+    const resolveVariant = vi.fn((name: string) => {
+      if (name === missing) throw new Error(`${name}: no grouped variant`);
+      return withGroupedDeclaration(bytes);
+    });
     const { source, support, page, syscalls } = groupedImports({ resolveVariant }, true);
     const map = support.extensionImports[LOADER_MODULE]![LOADER_IMPORT] as
       (packet: number, length: number, action: number) => number;
@@ -213,14 +217,16 @@ describe("grouped loader metadata", () => {
     expect(call(LOADER_RETIRE, [record, 0, 0, 0])).toBe(0);
     expect(support.readForkState().libraries).toHaveLength(0);
 
-    const unauthorized = "/usr/lib/not-approved.so";
-    writeProcessBytes(source, pathname, new TextEncoder().encode(unauthorized + "\0"));
+    // Any library loads through its installed variant (no name list); one
+    // without a variant is refused before anything is mapped.
+    writeProcessBytes(source, pathname, new TextEncoder().encode(missing + "\0"));
     view.setUint32(record + 16, 2, true);
-    view.setUint32(record + 20, unauthorized.length, true);
+    view.setUint32(record + 20, missing.length, true);
     const syscallCount = syscalls.length;
     const rejected = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
     expect(rejected > 0 ? call(LOADER_ADVANCE, [rejected, 0, 0, 0]) : rejected).toBeLessThan(0);
-    expect(resolveVariant).toHaveBeenCalledTimes(1);
+    expect(resolveVariant).toHaveBeenCalledTimes(2);
+    expect(resolveVariant).toHaveBeenLastCalledWith(missing, bytes);
     expect(syscalls).toHaveLength(syscallCount);
   });
 });
