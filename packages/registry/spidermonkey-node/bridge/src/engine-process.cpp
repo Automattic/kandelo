@@ -62,6 +62,7 @@ bool ApplyEngineOption(std::string_view input){
         "  --[no-]freeze-flags-after-init\n"
         "  --[no-]abort-on-uncaught-exception\n"
         "  --[no-]expose-gc (synchronous full gc() only)\n"
+        "  --no-concurrent-array-buffer-sweeping (already synchronous)\n"
         "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n",
         JS_GetImplementationVersion());
     return true;
@@ -85,7 +86,11 @@ bool ApplyEngineOption(std::string_view input){
   // This runtime constructs a fresh heap, so there are no restored tables to
   // rehash. Actual snapshot creation/restoration remains explicitly rejected.
   const bool freshHeapRehash=option=="--rehash-snapshot"||option=="--no-rehash-snapshot";
-  if(!source&&!freeze&&!memory&&!abort&&!expose&&!importAttributes&&!freshHeapRehash)return false;
+  // Collected array-buffer stores are released by the synchronous gc() before
+  // it returns. Accept only the request to keep that; do not claim a
+  // concurrent sweeper exists.
+  const bool synchronousArrayBufferSweep=bridge::IsDisabledConcurrentArrayBufferSweeping(input);
+  if(!source&&!freeze&&!memory&&!abort&&!expose&&!importAttributes&&!freshHeapRehash&&!synchronousArrayBufferSweep)return false;
   CHECK(!process.flagsFrozen);
   if(abort)process.abortOnUncaught.store(option=="--abort-on-uncaught-exception",std::memory_order_release);
   if(expose)process.exposeGc.store(option=="--expose-gc",std::memory_order_release);
