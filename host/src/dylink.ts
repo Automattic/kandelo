@@ -53,6 +53,15 @@ import {
 } from "./wasm-module-reflection";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
+// The SDK's stack guard shares the executable's Wasm globals and trampoline,
+// just as a side module shares its stack pointer.
+export const SIDE_STACK_GUARD_IMPORTS: ReadonlySet<string> = new Set([
+  "__stack_limit",
+  "__stack_base",
+  "__stack_check_suspend",
+  "__kandelo_stack_overflow",
+]);
+
 const GROUPED_SECTION_NAME = new TextEncoder().encode(MEMORY_GROUP_SECTION);
 /** Installed Node libraries whose grouped variants share the caller's page table. */
 const APPROVED_GROUPED_SIDE_MODULES = new Set([
@@ -951,6 +960,8 @@ export interface LoadSharedLibraryOptions {
   table: WebAssembly.Table;
   /** Stack pointer global (shared across all modules) */
   stackPointer: WebAssembly.Global;
+  /** Executable exports that back the side module's stack guard. */
+  stackGuardExports?: WebAssembly.Exports;
   /** Current heap pointer — updated after allocation when no allocator is supplied */
   heapPointer?: { value: number };
   /** Allocate side-module linear-memory data in the process address space */
@@ -2073,7 +2084,12 @@ function* instantiateSharedLibrarySteps(
               }
               break;
             default:
-              if (
+              if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
+                const exported = options.stackGuardExports?.[prop];
+                if (typeof exported === "function" || exported instanceof WebAssembly.Global) {
+                  value = exported;
+                }
+              } else if (
                 preparedActivation
                 && Object.hasOwn(preparedActivation.env, prop)
               ) {
@@ -2108,6 +2124,9 @@ function* instantiateSharedLibrarySteps(
           if (["memory", "__indirect_function_table", "__memory_base",
                "__table_base", "__stack_pointer", "__c_longjmp",
                "__cpp_exception"].includes(prop)) return true;
+          if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
+            return Object.hasOwn(options.stackGuardExports ?? {}, prop);
+          }
           if (
             preparedActivation
             && Object.hasOwn(preparedActivation.env, prop)

@@ -31,6 +31,7 @@ import {
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
   requireLongjmpTag,
+  SIDE_STACK_GUARD_IMPORTS,
   type DylinkForkActivationOwner,
   type DylinkForkState,
   type GuestLocalFunctionBinding,
@@ -1926,7 +1927,8 @@ export function buildDlopenImports(
     const bindings: { name: string; kind: number }[] = [];
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
-          name !== "fork" && !name.startsWith("__wpk_fork_")) {
+          name !== "fork" && !name.startsWith("__wpk_fork_") &&
+          !SIDE_STACK_GUARD_IMPORTS.has(name)) {
         bindings.push({ name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
         bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
@@ -2088,6 +2090,7 @@ export function buildDlopenImports(
       "__c_longjmp",
       "__cpp_exception",
       FORK_UNWIND_TAG_IMPORT_NAME,
+      ...SIDE_STACK_GUARD_IMPORTS,
     ]);
     const globalSymbols = new Map<string, Function | WebAssembly.Global>();
     const globalSymbolOwners = new Map<string, string | undefined>();
@@ -2122,6 +2125,7 @@ export function buildDlopenImports(
       memory,
       table,
       stackPointer: sp,
+      stackGuardExports: inst?.exports,
       allocateMemory,
       deallocateMemory,
       describeMemoryAllocation,
