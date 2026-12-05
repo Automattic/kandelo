@@ -152,6 +152,16 @@ impl NativeTableState {
     pub fn synchronized_tables(&self) -> BTreeSet<u32> {
         self.tables.iter().map(|table| table.source).collect()
     }
+    /// In-place barrier for synchronized-table reads; see `InlineTableGuard`.
+    pub fn inline_guard(&self) -> InlineTableGuard {
+        InlineTableGuard {
+            generation_address: self.host.generation,
+            memory: self.memory,
+            wasm32: self.pointer == ValType::I32,
+            last_generation: self.last_generation,
+            reconcile: self.host.reconcile,
+        }
+    }
     pub fn markers(&self) -> BTreeMap<u32, TableMarkers> {
         self.tables
             .iter()

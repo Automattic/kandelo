@@ -162,22 +162,28 @@ fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
         ))
         .unwrap()
     };
-    // Whether the exported root still performs its own call_indirect. A
-    // guarded call goes through a generated helper that reconciles first.
-    let root_calls_indirect_directly = |input: &[u8]| {
+    // The bytes of the inline guard directly before root's call_indirect, or
+    // None when the call is not guarded. See `InlineTableGuard`.
+    let root_guard_bytes = |input: &[u8]| -> Option<usize> {
+        use wasmparser::Operator as O;
         let output = native::instrument(input, &Options::default(), Default::default()).unwrap();
         let bytes = output.bytes.bytes();
         wasmparser::Validator::new_with_features(features())
             .validate_all(bytes)
             .unwrap();
         let mut imported = 0;
+        let mut reconcile = None;
         let mut root = None;
         let mut bodies = Vec::new();
         for payload in wasmparser::Parser::new(0).parse_all(bytes) {
             match payload.unwrap() {
                 wasmparser::Payload::ImportSection(section) => {
                     for import in section.into_imports() {
-                        if matches!(import.unwrap().ty, wasmparser::TypeRef::Func(_)) {
+                        let import = import.unwrap();
+                        if matches!(import.ty, wasmparser::TypeRef::Func(_)) {
+                            if import.name == "__wpk_fork_module_state_table_reconcile" {
+                                reconcile = Some(imported);
+                            }
                             imported += 1;
                         }
                     }
@@ -195,15 +201,49 @@ fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
             }
         }
         let body = &bodies[(root.unwrap() - imported) as usize];
-        body.get_operators_reader()
+        let ops = body
+            .get_operators_reader()
             .unwrap()
-            .into_iter()
-            .any(|op| matches!(op.unwrap(), wasmparser::Operator::CallIndirect { .. }))
+            .into_iter_with_offsets()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        let call = ops
+            .iter()
+            .position(|(op, _)| matches!(op, O::CallIndirect { .. }))
+            .expect("root keeps its call_indirect");
+        if call < 9 {
+            return None;
+        }
+        let guard = &ops[call - 9..call];
+        let shape = matches!(
+            guard.iter().map(|(op, _)| op).collect::<Vec<_>>()[..],
+            [
+                O::GlobalGet { .. },
+                O::I32WrapI64,
+                O::I64Load { .. },
+                O::GlobalGet { .. },
+                O::I64Ne,
+                O::If { .. },
+                O::Call { .. },
+                O::GlobalSet { .. },
+                O::End,
+            ]
+        );
+        if !shape {
+            return None;
+        }
+        assert!(
+            matches!(guard[6].0, O::Call { function_index } if Some(function_index) == reconcile),
+            "the slow path calls the host reconcile import directly"
+        );
+        Some(ops[call].1 - guard[0].1)
     };
-    assert!(root_calls_indirect_directly(&program("")));
-    assert!(!root_calls_indirect_directly(&program(
-        r#"(import "kernel" "kernel_clone" (func))"#
-    )));
+    assert_eq!(root_guard_bytes(&program("")), None);
+    // With every index below 128, each guarded site costs 16 bytes on wasm32.
+    assert_eq!(
+        root_guard_bytes(&program(r#"(import "kernel" "kernel_clone" (func))"#)),
+        Some(16)
+    );
 }
 
 #[test]
