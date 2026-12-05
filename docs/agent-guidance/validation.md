@@ -423,6 +423,15 @@ Conductor preserves `.context/` on archive, so browser storage belongs in
 `.scratch/`. Existing registered roots under `.context/` remain releasable.
 This does not redirect Darwin-managed staging files described above.
 
+`rm -rf .scratch` must always work. macOS adds a `group:everyone deny delete`
+access control entry to each standard directory it creates in a home, such as
+`Documents`, `Downloads` and `Library`, and `rm -rf` then reports
+`Permission denied` on directories you own. A run-owned home creates those
+directories itself, because macOS leaves an existing directory unchanged. Do
+the same for any new home placed under `.scratch/`. A root from an older run
+can still hold the entry; clear it first:
+`chmod -R -N .scratch && rm -rf .scratch`.
+
 `npm run test:unit` includes the cleanup safety tests. On macOS, run
 `npx playwright test test/playwright-storage.spec.ts --project=webkit` to
 check real OPFS writes and strict reopen in the isolated home. That regression

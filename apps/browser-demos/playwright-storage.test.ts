@@ -27,6 +27,21 @@ test("the browser home lives in one owned root and is removed with it", async ()
   }
 });
 
+test("a home already holds the directories macOS would protect from deletion", { skip: process.platform !== "darwin" }, async () => {
+  const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+  delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+  try {
+    const home = browserStorageHome("webkit");
+    assert.deepEqual(readdirSync(home).sort(), ["Documents", "Downloads", "Library"]);
+    assert.deepEqual(readdirSync(join(home, "Library")), ["Application Support"]);
+  } finally {
+    const root = ownedBrowserStorageRoot();
+    if (root !== undefined) await removeBrowserStorageRoot(root);
+    if (previous === undefined) delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+    else process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT = previous;
+  }
+});
+
 test("cleanup refuses unowned paths", async () => {
   await assert.rejects(removeBrowserStorageRoot(tmpdir()), /another runner/);
 });

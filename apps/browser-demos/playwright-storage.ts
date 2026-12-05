@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 
 const storageKey = "KANDELO_PLAYWRIGHT_STORAGE_ROOT";
 const rootPrefix = "kandelo-playwright-storage-";
+const protectedDirectories = ["Documents", "Downloads", "Library/Application Support"];
 const writableName = /^FileSystemWritableStream[A-Za-z0-9]{6}$/;
 
 export function browserStorageHome(browser: "webkit"): string {
@@ -19,6 +20,11 @@ export function browserStorageHome(browser: "webkit"): string {
   validateStorageRoot(root);
   const home = join(root, browser);
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  // macOS adds a "deny delete" entry to each standard directory it creates in
+  // a home, so rm -rf fails on it. It leaves an existing directory unchanged.
+  if (process.platform === "darwin") {
+    for (const directory of protectedDirectories) mkdirSync(join(home, directory), { recursive: true, mode: 0o700 });
+  }
   return home;
 }
 
