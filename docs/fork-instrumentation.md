@@ -2474,10 +2474,16 @@ A main program that can dlopen but has no fork entry needs no analysis
 under the default `traced-entries`: no function in it can fork, and the
 hosts refuse a side module that imports `env.fork` into it. So no
 main-program frame can be on a fork path, and the instrumenter makes no
-function resumable. It still emits the table barriers and module state:
-each pthread Worker has its own function table, and the barriers reconcile
-it before an indirect call can reach a function another thread mapped. It
-also rewrites historical loader imports and records the fork metadata.
+function resumable. It still emits module state, which owns the
+activations of fork-instrumented side modules, and in a program that
+imports `kernel.kernel_clone` it emits the table barriers too: each
+pthread Worker has its own function table, and the barriers reconcile it
+before an indirect call can reach a function another thread mapped. A
+program that cannot start threads runs on one Worker, whose table the
+loader writes directly, so its indirect calls get no barrier. Each
+barrier adds a helper call and an atomic load to an indirect call; that
+cost 9-17% on a `qsort` benchmark across Node and the three browsers.
+It also rewrites historical loader imports and records the fork metadata.
 The package installer's `auto` policy therefore instruments every
 executable that imports the module mapper, with or without the fork
 entry. The hosts refuse every mapping in an uninstrumented program that
