@@ -3163,8 +3163,8 @@ export class CentralizedKernelWorker {
 
   /** Rust's answer to "did this EAGAIN stop after bounded work?" (crate::syscall_yield). */
   #takeSyscallYieldRequest(entry: KernelWorkerEntryContext): boolean {
-    const take = this.#kernelInstanceForEntry(entry).exports.kernel_take_syscall_yield_request as () => number;
-    return take() === 1;
+    const take = this.#kernelInstanceForEntry(entry).exports.kernel_take_syscall_yield_request as (() => number) | undefined;
+    return take?.() === 1;
   }
 
   /**
