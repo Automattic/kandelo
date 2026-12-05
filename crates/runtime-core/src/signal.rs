@@ -51,6 +51,63 @@ impl SignalAction {
     }
 }
 
+const SA_ONSTACK: u32 = 0x08000000;
+const SA_NODEFER: u32 = 0x40000000;
+const SA_RESETHAND: u32 = 0x80000000;
+const SS_ONSTACK: u32 = 1;
+
+/// One task's alternate stack. A nested handler that didn't switch stacks
+/// must not clear SS_ONSTACK when it returns.
+#[derive(Debug, Clone, Default)]
+pub struct AlternateSignalStack {
+    pub sp: u64,
+    pub size: u64,
+    active_handler_depth: Option<u32>,
+}
+
+impl AlternateSignalStack {
+    pub fn flags(&self) -> u32 {
+        if self.sp == 0 {
+            crate::process_wire::SIGALTSTACK_SS_DISABLE
+        } else if self.active_handler_depth.is_some() {
+            SS_ONSTACK
+        } else {
+            0
+        }
+    }
+
+    pub fn replace(&mut self, stack: crate::process_wire::NativeSigaltstack) {
+        if stack.flags & crate::process_wire::SIGALTSTACK_SS_DISABLE != 0 {
+            *self = Self::default();
+        } else {
+            self.sp = stack.sp;
+            self.size = stack.size;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_handler_depth.is_some()
+    }
+
+    fn can_enter(&self) -> bool {
+        self.sp != 0 && self.size != 0 && !self.is_active()
+    }
+
+    fn enter(&mut self, handler_depth: u32, flags: u32) -> (u64, u64) {
+        if flags & SA_ONSTACK == 0 || !self.can_enter() {
+            return (0, 0);
+        }
+        self.active_handler_depth = Some(handler_depth);
+        (self.sp, self.size)
+    }
+
+    pub fn leave_handler(&mut self, handler_depth: u32) {
+        if self.active_handler_depth == Some(handler_depth) {
+            self.active_handler_depth = None;
+        }
+    }
+}
+
 /// Default action for each signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultAction {
@@ -335,6 +392,62 @@ pub fn dequeue_signal_for(proc: &mut Process, tid: u32, signum: u32) -> (u32, u6
     (signum, info.si_value_bits, info.si_code, word_1, word_2)
 }
 
+fn prepare_caught_signal(
+    proc: &mut Process,
+    tid: u32,
+    action: SignalAction,
+    mut record: crate::process_wire::SignalDeliveryRecord,
+) -> crate::process_wire::SignalDeliveryRecord {
+    let signum = record.signum;
+    if action.flags & SA_RESETHAND != 0 {
+        let _ = proc.signals.set_action(signum, SignalAction::default());
+    }
+    let defer = action.flags & SA_NODEFER == 0;
+    record.old_mask = proc.install_handler_mask_with_defer(tid, action.mask, signum, defer);
+    let depth = proc.caught_handler_depth_for(tid);
+    (record.alt_sp, record.alt_size) = proc
+        .thread_signals_mut(tid)
+        .expect("caught signal has a live task")
+        .alt_stack
+        .enter(depth, action.flags);
+    record
+}
+
+/// Synchronous stack faults belong to the calling task and have priority over
+/// pending asynchronous signals. Fix the disposition and alternate stack
+/// under the kernel lock, then hand the record to the normal completion.
+pub fn request_stack_fault(
+    proc: &mut Process,
+    locks: &mut crate::lock::AdvisoryLockManager,
+    host: &mut dyn HostIO,
+    tid: u32,
+    addr: u64,
+    may_catch: bool,
+) {
+    use wasm_posix_shared::signal::SIGSEGV;
+
+    let action = proc.signals.get_action(SIGSEGV);
+    if let SignalHandler::Handler(handler) = action.handler {
+        if may_catch
+            && action.flags & SA_ONSTACK != 0
+            && proc.blocked_for(tid) & sig_bit(SIGSEGV) == 0
+            && proc.thread_signals(tid).is_some_and(|state| state.alt_stack.can_enter())
+        {
+            let record = prepare_caught_signal(proc, tid, action, crate::process_wire::SignalDeliveryRecord {
+                signum: SIGSEGV, handler, flags: action.flags,
+                si_code: 1, // SEGV_MAPERR
+                siginfo_word_1: addr as i32,
+                siginfo_word_2: (addr >> 32) as i32,
+                si_value_bits: 0, old_mask: 0, alt_sp: 0, alt_size: 0,
+            });
+            proc.thread_signals_mut(tid).expect("stack fault has a live task")
+                .stack_fault = Some(record);
+            return;
+        }
+    }
+    crate::syscalls::sys_exit_by_signal_with_locks(proc, locks, host, SIGSEGV);
+}
+
 /// Prepare one caught signal for an exact live task. The caller owns the
 /// returned value and its destination; no host scratch or publication policy
 /// participates in selecting the signal or applying its default action.
@@ -345,6 +458,9 @@ pub fn dequeue_caught_signal_for_task(
     tid: u32,
 ) -> Result<Option<crate::process_wire::SignalDeliveryRecord>, Errno> {
     if !proc.is_live_explicit_tid(tid) { return Err(Errno::ESRCH); }
+    if let Some(record) = proc.thread_signals_mut(tid).and_then(|state| state.stack_fault.take()) {
+        return Ok(Some(record));
+    }
     loop {
         let Some(signum) = proc.next_deliverable_signal(tid) else { return Ok(None); };
         let action = proc.signals.get_action(signum);
@@ -358,25 +474,11 @@ pub fn dequeue_caught_signal_for_task(
                     dequeue_signal_for(proc, tid, signum);
                 crate::dri::forget_vblank_waits(proc, tid);
                 crate::dri::syncobj::forget_task(proc.pid, tid);
-                // Preserve the current ppoll/pselect/sigsuspend mask across
-                // restart. Its pre-wait mask stays with the actual Rust wait.
-                let old_mask = proc.install_caught_handler_mask_for(tid, action.mask, signum);
-                const SA_ONSTACK: u32 = 0x08000000;
-                const SS_ONSTACK: u32 = 1;
-                const SS_DISABLE: u32 = 2;
-                let mut switch_to_alt_stack = false;
-                if action.flags & SA_ONSTACK != 0 && proc.alt_stack_flags & SS_DISABLE == 0
-                    && proc.alt_stack_sp != 0 {
-                    switch_to_alt_stack = proc.alt_stack_depth == 0;
-                    proc.alt_stack_depth += 1;
-                    proc.alt_stack_flags |= SS_ONSTACK;
-                }
-                return Ok(Some(crate::process_wire::SignalDeliveryRecord {
-                    signum, handler, flags: action.flags, si_value_bits, old_mask,
+                return Ok(Some(prepare_caught_signal(proc, tid, action, crate::process_wire::SignalDeliveryRecord {
+                    signum, handler, flags: action.flags, si_value_bits, old_mask: 0,
                     si_code, siginfo_word_1, siginfo_word_2,
-                    alt_sp: if switch_to_alt_stack { proc.alt_stack_sp } else { 0 },
-                    alt_size: if switch_to_alt_stack { proc.alt_stack_size } else { 0 },
-                }));
+                    alt_sp: 0, alt_size: 0,
+                })));
             }
             SignalHandler::Default => {
                 let _ = dequeue_signal_for(proc, tid, signum);
@@ -584,6 +686,8 @@ fn remove_timer_info(pending: &mut u64, queue: &mut VecDeque<RtSigEntry>, timer_
 /// and its own `pending` / `rt_queue` for directed deliveries.
 #[derive(Debug, Clone)]
 pub struct PerThreadSignalState {
+    pub alt_stack: AlternateSignalStack,
+    pub stack_fault: Option<crate::process_wire::SignalDeliveryRecord>,
     pub readiness_generation: u64,
     /// Bitmask of signals currently blocked by this thread.
     pub blocked: u64,
@@ -629,6 +733,8 @@ pub struct SignalMaskWaitContext {
 impl PerThreadSignalState {
     pub fn new() -> Self {
         PerThreadSignalState {
+            alt_stack: AlternateSignalStack::default(),
+            stack_fault: None,
             readiness_generation: 0,
             blocked: 0,
             pending: 0,
@@ -1771,5 +1877,87 @@ mod tests {
             .unwrap();
         state.blocked = 0;
         assert_eq!(state.deliverable(), 0);
+    }
+
+    fn stack_fault_process(pid: u32, flags: u32, alt: bool) -> crate::process::Process {
+        let mut proc = crate::process::Process::new(pid);
+        proc.signals.set_action(SIGSEGV, SignalAction {
+            handler: SignalHandler::Handler(7), flags, mask: sig_bit(SIGUSR1),
+        }).unwrap();
+        if alt {
+            proc.thread_signals_mut(pid).unwrap().alt_stack.replace(
+                crate::process_wire::NativeSigaltstack { sp: 0x10000, flags: 0, size: 0x4000 });
+        }
+        proc
+    }
+
+    fn raise_stack_fault(proc: &mut crate::process::Process, may_catch: bool) {
+        let mut locks = crate::lock::AdvisoryLockManager::new();
+        let mut host = crate::process::test_host::NoopHost;
+        let tid = proc.pid;
+        request_stack_fault(proc, &mut locks, &mut host, tid, 0xfff0, may_catch);
+    }
+
+    #[test]
+    fn a_stack_fault_runs_an_onstack_handler_on_the_tasks_alternate_stack() {
+        let mut proc = stack_fault_process(60, SA_ONSTACK | 4 /* SA_SIGINFO */, true);
+        assert!(proc.raise_signal(SIGUSR2));
+        raise_stack_fault(&mut proc, true);
+
+        // The synchronous fault comes before the pending asynchronous signal.
+        let record = dequeue_caught_signal_for_task(&mut proc, &mut crate::lock::AdvisoryLockManager::new(), &mut crate::process::test_host::NoopHost, 60).unwrap().unwrap();
+        assert_eq!((record.signum, record.handler, record.si_code), (SIGSEGV, 7, 1));
+        assert_eq!((record.siginfo_word_1, record.siginfo_word_2), (0xfff0, 0));
+        assert_eq!((record.alt_sp, record.alt_size), (0x10000, 0x4000));
+        assert_eq!(proc.blocked_for(60), sig_bit(SIGSEGV) | sig_bit(SIGUSR1));
+        let alt = &proc.thread_signals(60).unwrap().alt_stack;
+        assert_eq!(alt.flags(), SS_ONSTACK);
+
+        // siglongjmp retires the handler through rt_sigreturn.
+        assert!(proc.return_from_caught_handler_for(60));
+        assert_eq!(proc.thread_signals(60).unwrap().alt_stack.flags(), 0);
+        assert!(proc.signals.is_pending(SIGUSR2));
+    }
+
+    #[test]
+    fn a_stack_fault_that_cannot_reach_a_new_frame_kills_with_sigsegv() {
+        use crate::process::ProcessState;
+
+        let killed = |mut proc: crate::process::Process, may_catch: bool| {
+            raise_stack_fault(&mut proc, may_catch);
+            assert_eq!((proc.state, proc.exit_signal), (ProcessState::Exited, SIGSEGV));
+        };
+        // A handler without SA_ONSTACK would need the exhausted stack.
+        killed(stack_fault_process(61, 0, true), true);
+        // SA_ONSTACK without an alternate stack.
+        killed(stack_fault_process(62, SA_ONSTACK, false), true);
+        // The alternate stack is already in use by another handler.
+        let mut busy = stack_fault_process(63, SA_ONSTACK, true);
+        busy.thread_signals_mut(63).unwrap().alt_stack.enter(1, SA_ONSTACK);
+        killed(busy, true);
+        // A blocked synchronous fault cannot be deferred.
+        let mut blocked = stack_fault_process(64, SA_ONSTACK, true);
+        blocked.signals.blocked = sig_bit(SIGSEGV);
+        killed(blocked, true);
+        // The handler returned, so the trampoline asks for the default action.
+        killed(stack_fault_process(65, SA_ONSTACK, true), false);
+        // Default and ignored dispositions both terminate a synchronous fault.
+        let mut ignored = crate::process::Process::new(66);
+        ignored.signals.set_handler(SIGSEGV, SignalHandler::Ignore).unwrap();
+        killed(ignored, true);
+        killed(crate::process::Process::new(67), true);
+    }
+
+    #[test]
+    fn caught_signals_honor_sa_resethand_and_sa_nodefer() {
+        let mut proc = crate::process::Process::new(68);
+        proc.signals.set_action(SIGUSR1, SignalAction {
+            handler: SignalHandler::Handler(9), flags: SA_RESETHAND | SA_NODEFER, mask: 0,
+        }).unwrap();
+        assert!(proc.raise_signal(SIGUSR1));
+        let record = dequeue_caught_signal_for_task(&mut proc, &mut crate::lock::AdvisoryLockManager::new(), &mut crate::process::test_host::NoopHost, 68).unwrap().unwrap();
+        assert_eq!(record.handler, 9);
+        assert_eq!(proc.signals.get_handler(SIGUSR1), SignalHandler::Default);
+        assert_eq!(proc.blocked_for(68), 0);
     }
 }

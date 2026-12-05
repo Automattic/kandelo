@@ -78,6 +78,10 @@ done
 # flags. The plugin leaves the code unchanged.
 CALLTYPES_PLUGIN="$(bash "$REPO_ROOT/scripts/calltypes-plugin.sh" "$CC")"
 CALLTYPES_FLAGS="-Xclang -fsanitize=cfi-icall -Xclang -fsanitize-trap=cfi-icall -Xclang -flto-unit -Xclang -fwhole-program-vtables -Xclang -load -Xclang $CALLTYPES_PLUGIN -Xclang -add-plugin -Xclang kandelo-fncasts -fpass-plugin=$CALLTYPES_PLUGIN"
+# Clang's -mno-red-zone is x86-only. The cc1 flag gives each function the
+# noredzone attribute, so a wasm leaf moves __stack_pointer before writing
+# its frame and the SDK's linear-memory stack check sees that frame.
+RED_ZONE_FLAGS="-Xclang -disable-red-zone"
 
 source "$REPO_ROOT/scripts/musl-build-state.sh"
 INPUT_HASH="$(kandelo_musl_input_hash "$REPO_ROOT" "$ARCH" "$CC" "$CALLTYPES_PLUGIN")"
@@ -340,6 +344,8 @@ weak _Noreturn void __kandelo_thrd_entry(int (*start)(void *), void *arg)
 \t__kandelo_run_thrd(start, arg);
 }
 
+extern void __kandelo_note_thread_stack(void);
+
 static int start(void *p)
 {""",
     ),
@@ -350,6 +356,14 @@ static int start(void *p)
     (
         "\t__pthread_exit((void *)(uintptr_t)start(args->start_arg));\n",
         "\t__kandelo_thrd_entry(start, args->start_arg);\n",
+    ),
+    (
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\tint state = args->control;",
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint state = args->control;",
+    ),
+    (
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
     ),
 ]
 for upstream, kandelo in replacements:
@@ -381,7 +395,7 @@ prefix = $SYSROOT
 CC = $CC --target=$TARGET
 AR = $AR
 RANLIB = $RANLIB
-CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -fno-trapping-math -fvisibility=default $CALLTYPES_FLAGS
+CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false $RED_ZONE_FLAGS -fno-trapping-math -fvisibility=default $CALLTYPES_FLAGS
 CFLAGS_AUTO =
 LDFLAGS_AUTO =
 LIBCC =
@@ -440,7 +454,7 @@ make install
 # overlay was copied into "$MUSL_DIR" (the cwd) in step 1, and musl's own
 # make already compiles every other object by its relative path.
 echo "==> Building __main_void wrapper..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS -c \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS -c \
     "src/env/__main_void.c" \
     -o "$SYSROOT/lib/__main_void.o"
 "$AR" rcs "$SYSROOT/lib/libc.a" "$SYSROOT/lib/__main_void.o"
@@ -448,7 +462,7 @@ echo "==> Building __main_void wrapper..."
 # The void main() adapter is a SEPARATE archive member so it is pulled only
 # when __main_void is undefined (a non-standard `void main()`), keeping its
 # void-typed `main` reference out of every int-main program's link.
-"$CC" --target=$TARGET -O2 -c \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS -c \
     "$OVERLAY_DIR/src/env/__main_void_adapter.c" \
     -o "$SYSROOT/lib/__main_void_adapter.o"
 "$AR" rcs "$SYSROOT/lib/libc.a" "$SYSROOT/lib/__main_void_adapter.o"
@@ -457,7 +471,7 @@ echo "==> Building __main_void wrapper..."
 # 7. Build setjmp runtime (requires -fwasm-exceptions for __builtin_wasm_throw)
 # ---------------------------------------------------------------
 echo "==> Building setjmp runtime..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -fwasm-exceptions -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/setjmp/$SETJMP_DIR/rt.c" \
@@ -468,7 +482,7 @@ echo "==> Building setjmp runtime..."
 # 8. Build sigsetjmp helpers and add to libc.a
 # ---------------------------------------------------------------
 echo "==> Building sigsetjmp helpers..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/signal/$SIGSETJMP_DIR/sigsetjmp.c" \
@@ -483,7 +497,7 @@ echo "==> Building sigsetjmp helpers..."
 # always-compiled Fibers) opt in with -lkandelo-ucontext-unsupported; see
 # the source for why these abort instead of returning an error.
 echo "==> Building opt-in ucontext stand-ins..."
-"$CC" --target=$TARGET -O2 \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "$REPO_ROOT/libc/glue/ucontext_unsupported.c" \
@@ -504,7 +518,7 @@ rm -f "$SYSROOT/lib/ucontext_unsupported.o"
 # mprotect() from the SDK driver instead of the second member.
 echo "==> Building opt-in mprotect..."
 for member in kandelo_mprotect_policy kandelo_mprotect; do
-    "$CC" --target=$TARGET -O2 \
+    "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
         -matomics -mbulk-memory \
         -I"$SYSROOT/include" \
         -c "$REPO_ROOT/libc/glue/$member.c" \
@@ -526,7 +540,7 @@ echo "==> Building kernel-owned device resource runtime..."
 # path would give one shared cache key different bytes in different worktrees.
 mkdir -p src/kandelo
 cp "$REPO_ROOT/libc/glue/drm_owned.c" "$REPO_ROOT/libc/glue/drm_owned.h" src/kandelo/
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/kandelo/drm_owned.c" \
