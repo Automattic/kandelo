@@ -2106,7 +2106,7 @@ impl Registry {
         let dir = path
             .parent()
             .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
-        DepsManifest::load_with_overlay(dir)
+        load_registry_manifest(dir)
     }
 
     /// Walk every registry root non-recursively (one level deep —
@@ -2133,7 +2133,7 @@ impl Registry {
                 // replace only binary fetch metadata. Using the base manifest
                 // parser here would silently project revision 1 identities
                 // for packages whose published revision is newer.
-                let m = DepsManifest::load_with_overlay(&path)
+                let m = load_registry_manifest(&path)
                     .map_err(|e| format!("{}: {e}", toml.display()))?;
                 let directory_name =
                     path.file_name()
@@ -9346,10 +9346,40 @@ thread_local! {
     static BUILD_INPUT_HASH_MEMO: std::cell::RefCell<
         Option<std::collections::HashMap<PathBuf, [u8; 32]>>,
     > = const { std::cell::RefCell::new(None) };
+
+    /// Registry manifests already parsed in the current projection pass,
+    /// by package directory; `None` outside one. See [`BuildInputHashPass`].
+    static REGISTRY_MANIFEST_MEMO: std::cell::RefCell<
+        Option<std::collections::HashMap<PathBuf, DepsManifest>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// Load a registry package directory's manifest with its `build.toml`
+/// overlay, reusing the copy already parsed in the current
+/// [`BuildInputHashPass`].
+///
+/// WHY: a projection pass loads a package's manifest again for every
+/// dependency edge that reaches it, and parsing validates each host-tool
+/// probe by compiling its regex. On the full registry those repeated parses
+/// were close to half of every program-index freshness proof.
+fn load_registry_manifest(dir: &Path) -> Result<DepsManifest, String> {
+    if let Some(manifest) = REGISTRY_MANIFEST_MEMO
+        .with(|memo| memo.borrow().as_ref().and_then(|memo| memo.get(dir).cloned()))
+    {
+        return Ok(manifest);
+    }
+    let manifest = DepsManifest::load_with_overlay(dir)?;
+    REGISTRY_MANIFEST_MEMO.with(|memo| {
+        if let Some(memo) = memo.borrow_mut().as_mut() {
+            memo.insert(dir.to_path_buf(), manifest.clone());
+        }
+    });
+    Ok(manifest)
 }
 
 /// Scope inside which [`hash_build_input`] reuses a digest it already
-/// computed for the same path.
+/// computed for the same path, and [`load_registry_manifest`] reuses a
+/// manifest it already parsed from the same package directory.
 ///
 /// WHY: one program-package projection pass recomputes every package's cache
 /// key, and each key recursively recomputes its dependencies' keys. On the
@@ -9361,8 +9391,8 @@ thread_local! {
 /// The scope is deliberately one pass, not the whole projection:
 /// [`program_package_index_for_root_with`] computes the projection twice and
 /// compares the results to catch a registry changing underneath it. A memo
-/// spanning both passes would replay first-pass digests into the second and
-/// make that comparison unable to fail for an edited build input.
+/// spanning both passes would replay first-pass results into the second and
+/// make that comparison unable to fail for an edited build input or manifest.
 struct BuildInputHashPass {
     outermost: bool,
 }
@@ -9378,6 +9408,10 @@ impl BuildInputHashPass {
                 false
             }
         });
+        if outermost {
+            REGISTRY_MANIFEST_MEMO
+                .with(|memo| *memo.borrow_mut() = Some(std::collections::HashMap::new()));
+        }
         Self { outermost }
     }
 }
@@ -9386,6 +9420,7 @@ impl Drop for BuildInputHashPass {
     fn drop(&mut self) {
         if self.outermost {
             BUILD_INPUT_HASH_MEMO.with(|memo| *memo.borrow_mut() = None);
+            REGISTRY_MANIFEST_MEMO.with(|memo| *memo.borrow_mut() = None);
         }
     }
 }
@@ -23884,6 +23919,31 @@ wasm = "changing-command.wasm"
             hash_build_input(&input).unwrap(),
             first,
             "outside a pass every call reads the file",
+        );
+    }
+
+    #[test]
+    fn registry_manifest_memo_is_scoped_to_one_pass() {
+        let root = tempdir("registry-manifest-memo-scope");
+        write(&root, "dependency", "1.0.0", &[]);
+        let registry = Registry {
+            roots: vec![root.clone()],
+        };
+        let (first, second_in_pass, walked_in_pass) = {
+            let _pass = BuildInputHashPass::enter();
+            let first = registry.load("dependency").unwrap().version;
+            write(&root, "dependency", "2.0.0", &[]);
+            let second = registry.load("dependency").unwrap().version;
+            let walked = registry.walk_all().unwrap().remove(0).1.version;
+            (first, second, walked)
+        };
+        assert_eq!(first, "1.0.0");
+        assert_eq!(second_in_pass, "1.0.0", "a pass reuses the manifest it parsed");
+        assert_eq!(walked_in_pass, "1.0.0", "walk_all shares the pass's manifests");
+        assert_eq!(
+            registry.load("dependency").unwrap().version,
+            "2.0.0",
+            "outside a pass every load reads the file",
         );
     }
 
