@@ -2417,6 +2417,14 @@ pub extern "C" fn kernel_rootfs_take_compaction_request() -> u32 {
     u32::from(crate::rootfs::take_compaction_request())
 }
 
+/// 1 when the syscall that just failed with `EAGAIN` stopped after its work
+/// budget rather than blocking: the host re-runs it on its next turn,
+/// whatever the descriptor's `O_NONBLOCK`. Clears the request.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_take_syscall_yield_request() -> u32 {
+    u32::from(crate::syscall_yield::take_request())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_set_io_budget_bytes(limit: u32) -> i32 {
     match crate::rootfs::set_io_budget_bytes(limit as usize) {
@@ -6344,6 +6352,8 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // a tail request behind. Only this attempt's EAGAIN may ask the host to
     // compact; otherwise an unrelated pipe/socket EAGAIN could inherit it.
     let _ = crate::rootfs::take_compaction_request();
+    // Likewise, only this attempt's EAGAIN may be a bounded-work yield.
+    let _ = crate::syscall_yield::take_request();
 
     if offset == 0 || allocation_capacity < MIN_CHANNEL_SIZE {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();

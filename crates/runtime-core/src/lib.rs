@@ -106,6 +106,7 @@ pub mod pty;
 pub mod rootfs;
 mod rootfs_image;
 mod verified_read_cache;
+pub mod syscall_yield;
 pub mod scratch_alloc;
 pub mod sdef;
 pub mod seal;

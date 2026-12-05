@@ -2401,6 +2401,8 @@ interface PendingGroupFork extends PendingGroupImageOperation {
 
 interface BlockingRetryDisposition extends FrozenCancellationPointIdentity {
   readonly persistenceBackpressure?: boolean;
+  /** The kernel yielded after bounded work; retry whatever O_NONBLOCK says. */
+  readonly kernelYield?: boolean;
   /** Request-local flags such as MSG_DONTWAIT forbid a host-owned park. */
   readonly retryForbiddenByCallFlags: boolean;
   /** Exact first-attempt descriptor policy; never re-resolve after fd reuse. */
@@ -3157,6 +3159,34 @@ export class CentralizedKernelWorker {
   #takeRootfsCompactionRequest(entry: KernelWorkerEntryContext): boolean {
     const take = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_take_compaction_request as (() => number) | undefined;
     return take?.() === 1 && this.#rootfsCompactionHandler !== null;
+  }
+
+  /** Rust's answer to "did this EAGAIN stop after bounded work?" (crate::syscall_yield). */
+  #takeSyscallYieldRequest(entry: KernelWorkerEntryContext): boolean {
+    const take = this.#kernelInstanceForEntry(entry).exports.kernel_take_syscall_yield_request as () => number;
+    return take() === 1;
+  }
+
+  /**
+   * Re-run a syscall that yielded after its kernel work budget, on the next
+   * worker turn. WHY: the kernel Worker also runs every other process's
+   * syscalls and the audio relay; yielding lets them run between steps of a
+   * long operation, such as verifying a large file on its first read. The
+   * fallback retry timer would add 10 ms per step instead. Registered like a
+   * poll retry, so signals, cancellation and teardown retire it normally.
+   */
+  #retryYieldedSyscall(channel: ChannelInfo, entry: KernelWorkerEntryContext): void {
+    const pending = { ...this.#cancellationPointIdentity(channel), timer: null, channel, pipeIndices: [] };
+    this.pendingPollRetries.set(channel, pending);
+    entry.deferProtocolEffect(() => {
+      this.#registerImmediate(() => {
+        if (this.pendingPollRetries.get(channel) !== pending) return;
+        this.pendingPollRetries.delete(channel);
+        if (!this.isRegisteredChannel(channel) || this.#kernelFatalError !== null) return;
+        this.retrySyscall(channel);
+      });
+      return undefined;
+    });
   }
 
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
@@ -18019,6 +18049,7 @@ export class CentralizedKernelWorker {
               entry,
               plannedDispatch.retryForbiddenByCallFlags,
               errVal === EAGAIN && this.#takeRootfsCompactionRequest(entry),
+              errVal === EAGAIN && this.#takeSyscallYieldRequest(entry),
             )
           : undefined;
       const deliveredSignal = this.#dequeueSignalForDelivery(
@@ -18087,7 +18118,11 @@ export class CentralizedKernelWorker {
               entry,
             )
           ) return;
-          if (retryDisposition.retryForbiddenByCallFlags && !retryDisposition.persistenceBackpressure) {
+          if (
+            retryDisposition.retryForbiddenByCallFlags
+            && !retryDisposition.persistenceBackpressure
+            && !retryDisposition.kernelYield
+          ) {
             // The first pass created a stable Rust pin before returning
             // EAGAIN. Complete through the normal boundary so that exact pin
             // is released even though the request's immutable flags forbid
@@ -18116,6 +18151,7 @@ export class CentralizedKernelWorker {
           deliveredSignal,
           undefined,
           retryDisposition?.persistenceBackpressure === true,
+          retryDisposition?.kernelYield === true,
         );
         return;
       }
@@ -22049,10 +22085,12 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     retryForbiddenByCallFlags: boolean,
     persistenceBackpressure = false,
+    kernelYield = false,
   ): BlockingRetryDisposition {
     const cancellationIdentity = {
       ...this.#cancellationPointIdentity(channel),
       persistenceBackpressure,
+      kernelYield,
     };
     if (retryForbiddenByCallFlags) {
       return {
@@ -22149,6 +22187,7 @@ export class CentralizedKernelWorker {
     deliveredSignal = 0,
     effectiveReadinessTimeoutMs?: number,
     persistenceBackpressure = false,
+    kernelYield = false,
   ): void {
     const testHook = this.#scratchBoundaryTestHooks?.handleBlockingRetry;
     if (testHook) {
@@ -22366,11 +22405,13 @@ export class CentralizedKernelWorker {
         `syscall ${syscallNr} retry has no frozen blocking disposition`,
       );
     }
-    // Maintenance may wait even for O_NONBLOCK regular-file transfers. Keep
-    // the original policy, though: a later retry may block on a pipe/socket
-    // instead, in which case its public EAGAIN must still complete immediately.
+    // Maintenance and bounded-work yields may wait even for O_NONBLOCK
+    // regular-file transfers. Keep the original policy, though: a later retry
+    // may block on a pipe/socket instead, in which case its public EAGAIN must
+    // still complete immediately.
     if (
       !persistenceBackpressure
+      && !kernelYield
       && (retryDisposition?.retryForbiddenByCallFlags || retryDisposition?.fdWasNonblocking)
     ) {
       this.completeChannel(
@@ -22441,6 +22482,10 @@ export class CentralizedKernelWorker {
     // parks in the kernel, which answers the same.
     if (persistenceBackpressure) {
       this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
+      return;
+    }
+    if (kernelYield) {
+      this.#retryYieldedSyscall(channel, entry);
       return;
     }
 
@@ -23537,9 +23582,10 @@ export class CentralizedKernelWorker {
     }
     const persistenceBackpressure = result.errVal === EAGAIN
       && this.#takeRootfsCompactionRequest(entry);
+    const kernelYield = result.errVal === EAGAIN && this.#takeSyscallYieldRequest(entry);
     const disposition = replaySnapshot ?? (result.errVal === EAGAIN
       ? this.#captureBlockingRetryDisposition(channel, syscallNr, origArgs, entry,
-          vectorRequestForbidsEagainRetry(syscallNr, origArgs), persistenceBackpressure)
+          vectorRequestForbidsEagainRetry(syscallNr, origArgs), persistenceBackpressure, kernelYield)
       : undefined);
     const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry,
       result.retVal > 0 || (disposition?.applicableSocketTimeoutMs ?? 0) > 0);
@@ -23553,7 +23599,7 @@ export class CentralizedKernelWorker {
         }, entry)) return;
       }
       this.handleBlockingRetry(channel, syscallNr, origArgs, [], entry,
-        replaySnapshot !== undefined, deliveredSignal, undefined, persistenceBackpressure);
+        replaySnapshot !== undefined, deliveredSignal, undefined, persistenceBackpressure, kernelYield);
       return;
     }
     if ((this.sharedMmapBackings?.size ?? 0) > 0) {

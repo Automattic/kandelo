@@ -20,9 +20,30 @@ struct CachedChunk {
     bytes: IoBuffer<u8>,
 }
 
+/// A whole-file verification that stopped when its syscall's work budget ran
+/// out (see `crate::syscall_yield`), or while a fetch was pending. The next
+/// read of the same file resumes from `offset` instead of starting over.
+pub(crate) struct PartialIndex {
+    pub(crate) key: u64,
+    pub(crate) digest: [u8; 32],
+    pub(crate) size: u64,
+    /// Bytes hashed so far, always a whole number of chunks.
+    pub(crate) offset: u64,
+    /// Whole-file digest state over `[0, offset)`.
+    pub(crate) hasher: Sha256,
+    /// Digests of the chunks in `[0, offset)`.
+    pub(crate) hashes: IoBuffer<[u8; 32]>,
+}
+
+/// Files whose verification may be in progress at once. More than one, so
+/// processes taking turns on different large files do not discard each
+/// other's progress.
+const MAX_PARTIAL: usize = 4;
+
 pub(crate) struct VerifiedReadCache {
     files: IoBuffer<VerifiedFile>,
     chunks: IoBuffer<CachedChunk>,
+    partial: IoBuffer<PartialIndex>,
 }
 
 impl VerifiedReadCache {
@@ -30,6 +51,7 @@ impl VerifiedReadCache {
         Self {
             files: IoBuffer::new(),
             chunks: IoBuffer::new(),
+            partial: IoBuffer::new(),
         }
     }
 
@@ -37,17 +59,59 @@ impl VerifiedReadCache {
         self.files
             .iter()
             .map(|file| file.chunks.capacity() * 32)
+            .chain(self.partial.iter().map(|partial| partial.hashes.capacity() * 32))
             .sum()
     }
 
     pub(crate) fn invalidate(&mut self, key: u64) {
         self.files.retain(|file| file.key != key);
         self.chunks.retain(|chunk| chunk.key != key);
+        self.partial.retain(|partial| partial.key != key);
     }
 
     pub(crate) fn retain_file(&mut self, key: Option<u64>) {
         self.chunks.clear();
         self.files.retain(|file| Some(file.key) == key);
+        self.partial.retain(|partial| Some(partial.key) == key);
+    }
+
+    /// Drop the least recently used table: a verified file first, then an
+    /// unfinished verification.
+    fn evict_one(&mut self) -> Result<(), Errno> {
+        if let Some(file) = self.files.first() {
+            let key = file.key;
+            self.invalidate(key);
+        } else if !self.partial.is_empty() {
+            self.partial.remove(0);
+        } else {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    /// Take the unfinished verification of this exact file version, if any.
+    pub(crate) fn take_partial(&mut self, key: u64, digest: [u8; 32], size: u64) -> Option<PartialIndex> {
+        let index = self.partial.iter().position(|partial| {
+            partial.key == key && partial.digest == digest && partial.size == size
+        })?;
+        Some(self.partial.remove(index))
+    }
+
+    /// Keep an unfinished verification for the next read. Gives it back when
+    /// there is no room, so the caller can finish instead of losing progress.
+    pub(crate) fn save_partial(&mut self, partial: PartialIndex) -> Result<(), PartialIndex> {
+        self.partial.retain(|other| other.key != partial.key);
+        if self.partial.capacity() == 0 {
+            match allocate_buffer(MAX_PARTIAL) {
+                Ok(buffer) => self.partial = buffer,
+                Err(_) => return Err(partial),
+            }
+        }
+        if self.partial.len() == MAX_PARTIAL {
+            self.partial.remove(0);
+        }
+        self.partial.push(partial);
+        Ok(())
     }
 
     pub(crate) fn prepare(&mut self, key: u64, size: u64) -> Result<Option<IoBuffer<[u8; 32]>>, Errno> {
@@ -59,14 +123,13 @@ impl VerifiedReadCache {
         let count = count as usize;
         let needed = count * 32;
         while self.files.len() >= MAX_FILES || self.table_bytes() + needed > MAX_TABLE_BYTES {
-            let key = self.files.first().ok_or(Errno::EIO)?.key;
-            self.invalidate(key);
+            self.evict_one()?;
         }
         loop {
             match allocate_buffer(count) {
                 Ok(hashes) => return Ok(Some(hashes)),
-                Err(Errno::ENOMEM) if !self.files.is_empty() => {
-                    self.invalidate(self.files[0].key);
+                Err(Errno::ENOMEM) if !self.files.is_empty() || !self.partial.is_empty() => {
+                    self.evict_one()?;
                 }
                 Err(Errno::ENOMEM) => return Ok(None),
                 Err(error) => return Err(error),
@@ -105,8 +168,7 @@ impl VerifiedReadCache {
         while self.files.len() >= MAX_FILES
             || self.table_bytes() + chunks.capacity() * 32 > MAX_TABLE_BYTES
         {
-            let key = self.files.first().ok_or(Errno::EIO)?.key;
-            self.invalidate(key);
+            self.evict_one()?;
         }
         if self.files.capacity() == 0 { self.files = allocate_buffer(MAX_FILES)?; }
         self.files.push(VerifiedFile {

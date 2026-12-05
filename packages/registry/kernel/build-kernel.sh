@@ -137,6 +137,7 @@ wasm_require_exports "$OUT" \
     kernel_spawn_exec_target_prepare_handle \
     kernel_spawn_process \
     kernel_take_process_timer_cleanup \
+    kernel_take_syscall_yield_request \
     kernel_tcp_connection_id \
     kernel_thread_exit \
     kernel_thread_has_deliverable \

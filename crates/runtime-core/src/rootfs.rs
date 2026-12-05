@@ -5877,28 +5877,64 @@ fn allocate_verified_chunk(plan: &VerifiedFileRead, length: usize) -> Result<cra
     result
 }
 
+/// Verification work one guest read may do before it yields
+/// ([`crate::syscall_yield`]): one chunk, a few milliseconds of hashing and
+/// decoding. The first read of a large file otherwise verified the whole file
+/// in one kernel entry, which kept every other process (and the audio relay)
+/// waiting for up to hundreds of milliseconds.
+pub const VERIFIED_READ_BUDGET_BYTES: u64 = crate::verified_read_cache::CHUNK_BYTES as u64;
+
+/// Build the file's chunk table, verifying the whole file against its digest.
+/// Resumes an unfinished verification of the same file version, and saves
+/// progress when a fetch is pending or the syscall's work budget runs out.
 fn index_verified_read<F>(plan: &VerifiedFileRead, byte_source: &mut F) -> Result<bool, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let Some(mut hashes) = ROOTFS.with(|state| state.read_cache(plan).prepare(plan.key, plan.size))? else {
-        return Ok(false);
+    use crate::verified_read_cache::PartialIndex;
+    let resumed = ROOTFS.with(|state| state.read_cache(plan).take_partial(plan.key, plan.digest, plan.size));
+    let mut progress = match resumed {
+        Some(progress) => progress,
+        None => {
+            let Some(hashes) = ROOTFS.with(|state| state.read_cache(plan).prepare(plan.key, plan.size))? else {
+                return Ok(false);
+            };
+            PartialIndex { key: plan.key, digest: plan.digest, size: plan.size, offset: 0, hasher: Sha256::new(), hashes }
+        }
     };
-    let mut scratch = allocate_verified_chunk(plan, crate::verified_read_cache::CHUNK_BYTES)?;
-    let mut hasher = Sha256::new();
-    let mut offset = 0;
-    while offset < plan.size {
+    let mut scratch = match allocate_verified_chunk(plan, crate::verified_read_cache::CHUNK_BYTES) {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            let _ = ROOTFS.with(|state| state.read_cache(plan).save_partial(progress));
+            return Err(error);
+        }
+    };
+    while progress.offset < plan.size {
+        let offset = progress.offset;
         let count = (plan.size - offset).min(scratch.len() as u64) as usize;
         if let Err(error) = read_verified_source(plan, offset, &mut scratch[..count], byte_source) {
-            if error != Errno::EAGAIN {
+            if error == Errno::EAGAIN {
+                // A pending fetch, or a nested read that yielded: keep the
+                // chunks already verified for the retry.
+                let _ = ROOTFS.with(|state| state.read_cache(plan).save_partial(progress));
+            } else {
                 invalidate_verified_read(plan, byte_source);
             }
             return Err(error);
         }
-        hasher.update(&scratch[..count]);
-        hashes.push(Sha256::digest(&scratch[..count]).into());
-        offset += count as u64;
+        progress.hasher.update(&scratch[..count]);
+        progress.hashes.push(Sha256::digest(&scratch[..count]).into());
+        progress.offset += count as u64;
+        if progress.offset < plan.size && crate::syscall_yield::spend(count as u64) {
+            match ROOTFS.with(|state| state.read_cache(plan).save_partial(progress)) {
+                Ok(()) => return Err(crate::syscall_yield::request()),
+                // Nowhere to keep the progress: finish now rather than
+                // restart from the beginning on every retry.
+                Err(kept) => progress = kept,
+            }
+        }
     }
+    let PartialIndex { hasher, hashes, .. } = progress;
     if plan.digest != crate::sdef::DIGEST_NONE && hasher.finalize()[..] != plan.digest {
         invalidate_verified_read(plan, byte_source);
         return Err(Errno::EIO);
@@ -9143,6 +9179,7 @@ mod tests {
                 spin_loop();
             }
             reset();
+            crate::syscall_yield::reset_for_test();
             set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
             set_now(1_000, 0);
             TestGuard
@@ -15788,6 +15825,163 @@ mod tests {
         let n = read(h, 0, &mut buf, &mut good).expect("the right bytes are accepted");
         assert_eq!(&buf[..n], real);
         release_handle(h);
+    }
+
+    /// Mount a positioned image holding one deferred file of `content`'s
+    /// length and digest at `/verified`, so reads take the verified path.
+    fn mount_verified_deferred(content: &[u8]) {
+        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+        let uri = blob_uri(123);
+        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
+            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
+            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
+        }, Some(35)).unwrap();
+        writer.declare_deferred_section().unwrap();
+        writer.create_deferred_file(writer.root(), b"verified", 0o600, content.len() as u64, 0,
+            b"", &uri, &crate::sdef::digest_of(content), b"").unwrap();
+        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
+        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
+            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
+        }).unwrap();
+        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
+        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))),
+            Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+    }
+
+    /// A transport for `mount_verified_deferred` serving `served`, counting bytes.
+    fn counted_deferred_source<'a>(
+        served: &'a [u8],
+        total: &'a core::cell::Cell<usize>,
+    ) -> impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno> + 'a {
+        move |request, bytes| match request {
+            ByteReq::Deferred { offset, .. } => {
+                let start = (offset as usize).min(served.len());
+                let count = bytes.len().min(served.len() - start);
+                bytes[..count].copy_from_slice(&served[start..start + count]);
+                total.set(total.get() + count);
+                Ok(count)
+            }
+            ByteReq::DiscardDeferred { .. } => Ok(0),
+            _ => Err(Errno::EIO),
+        }
+    }
+
+    /// Read inside a bounded syscall scope, as `sys_read` does, re-running the
+    /// read after each yield as the host does. Returns the result and yields.
+    fn bounded_read_until_done(
+        handle: i64,
+        offset: i64,
+        buf: &mut [u8],
+        source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    ) -> (Result<usize, Errno>, usize) {
+        let mut yields = 0;
+        loop {
+            match crate::syscall_yield::bounded(VERIFIED_READ_BUDGET_BYTES, || read(handle, offset, buf, &mut *source)) {
+                Err(Errno::EAGAIN) => {
+                    assert!(crate::syscall_yield::take_request(), "a yield records its request");
+                    yields += 1;
+                    assert!(yields < 16, "verification makes progress on every step");
+                }
+                result => {
+                    assert!(!crate::syscall_yield::take_request());
+                    return (result, yields);
+                }
+            }
+        }
+    }
+
+    /// The first read of a large verified file used to hash the whole file in
+    /// one call. Inside a bounded syscall it verifies one budget's worth,
+    /// yields with EAGAIN, and resumes where it stopped: each step fetches
+    /// only new bytes, and the result is the same verified read.
+    #[test]
+    fn a_bounded_first_read_verifies_in_steps_and_resumes_where_it_stopped() {
+        let _guard = TestGuard::acquire();
+        let chunk = crate::verified_read_cache::CHUNK_BYTES;
+        let real: Vec<u8> = (0..chunk * 7 / 2).map(|i| (i * 31 % 251) as u8).collect();
+        mount_verified_deferred(&real);
+        let total = core::cell::Cell::new(0usize);
+        let mut source = counted_deferred_source(&real, &total);
+        let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
+        let offset = 3 * chunk;
+        let mut buf = vec![0u8; 4096];
+        let (result, yields) = bounded_read_until_done(handle, offset as i64, &mut buf, &mut source);
+        let n = result.expect("the verified bytes are served");
+        assert_eq!(&buf[..n], &real[offset..offset + n]);
+        assert_eq!(yields, 3, "one chunk per step, then the final partial chunk");
+        // Verification fetched each byte once; the served chunk once more.
+        assert_eq!(total.get(), real.len() + chunk / 2);
+
+        // Outside a bounded syscall (exec, mapping faults) nothing yields.
+        let key = lstat(b"/verified").unwrap().st_ino;
+        ROOTFS.with(|state| state.verified_reads.invalidate(key));
+        assert_eq!(read(handle, offset as i64, &mut buf, &mut source), Ok(n));
+        assert_eq!(&buf[..n], &real[offset..offset + n]);
+        assert!(!crate::syscall_yield::take_request());
+        release_handle(handle);
+    }
+
+    /// A lazy-archive member verifies the archive and then the member, both
+    /// within one syscall's budget. A yield in the nested archive
+    /// verification keeps the member's progress, and neither starts over.
+    #[test]
+    fn a_bounded_archive_member_read_yields_through_both_verifications() {
+        use crate::kandelo_image_fs::BlockSource;
+        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+        let _guard = TestGuard::acquire();
+        let size = 6 * crate::verified_read_cache::CHUNK_BYTES;
+        let source = crate::zip_stream::fixtures::Archive::new(b"large", size as u32, None);
+        let mut archive_bytes = vec![0; source.len() as usize];
+        source.read_exact_at(0, &mut archive_bytes).unwrap();
+        let member = vec![86u8; size];
+        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
+            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
+            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
+        }, Some(35)).unwrap();
+        writer.declare_deferred_section().unwrap();
+        writer.declare_lazy_archive(7, source.len(), &archive_uri(7), &crate::sdef::digest_of(&archive_bytes), b"").unwrap();
+        writer.create_deferred_file(writer.root(), b"verified", 0o600, size as u64, 7,
+            b"large", b"", &crate::sdef::digest_of(&member), b"").unwrap();
+        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
+        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
+            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
+        }).unwrap();
+        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
+        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))),
+            Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        let total = core::cell::Cell::new(0usize);
+        let mut transport = counted_deferred_source(&archive_bytes, &total);
+        let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
+        let mut bytes = [0; 100];
+        let (result, yields) = bounded_read_until_done(handle, size as i64 - 100, &mut bytes, &mut transport);
+        assert_eq!(result, Ok(100));
+        assert_eq!(bytes, [86; 100]);
+        assert!(yields >= 10, "both verifications ran in steps: {yields}");
+        // Without resumption each yield would start over; with it, the
+        // archive is fetched a small constant number of times.
+        assert!(total.get() <= 4 * archive_bytes.len(), "{} of {}", total.get(), archive_bytes.len());
+        release_handle(handle);
+    }
+
+    /// A forged byte in a chunk verified in an earlier step is still caught:
+    /// the whole-file digest spans every step.
+    #[test]
+    fn a_bounded_read_still_refuses_a_file_whose_bytes_fail_their_digest() {
+        let _guard = TestGuard::acquire();
+        let chunk = crate::verified_read_cache::CHUNK_BYTES;
+        let real = vec![5u8; chunk * 2 + 10];
+        let mut forged = real.clone();
+        forged[7] = 6;
+        mount_verified_deferred(&real);
+        let total = core::cell::Cell::new(0usize);
+        let mut source = counted_deferred_source(&forged, &total);
+        let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
+        let mut buf = [0xaa_u8; 16];
+        let (result, yields) = bounded_read_until_done(handle, 0, &mut buf, &mut source);
+        assert_eq!(result, Err(Errno::EIO));
+        assert_eq!(yields, 2);
+        assert_eq!(buf, [0xaa; 16]);
+        release_handle(handle);
     }
 
     /// Two DIFFERENT members of the SAME archive: the whole-archive fetch is

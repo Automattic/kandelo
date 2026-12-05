@@ -2525,7 +2525,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 48,
+      "required_host_adapter_version": 49,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2765,6 +2765,7 @@
       "kernel_spawn_exec_target_prepare_handle",
       "kernel_spawn_process",
       "kernel_take_process_timer_cleanup",
+      "kernel_take_syscall_yield_request",
       "kernel_tcp_connection_id",
       "kernel_thread_exit",
       "kernel_thread_has_deliverable",
@@ -2778,7 +2779,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 48,
+    "version": 49,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5695,6 +5696,11 @@
     {
       "kind": "func",
       "name": "kernel_take_pty_readiness_changed",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_take_syscall_yield_request",
       "signature": "() -> (i32)"
     },
     {

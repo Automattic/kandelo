@@ -2425,7 +2425,9 @@ pub mod abi {
     /// 46: resolve deferred asset URLs while writing a portable disk image.
     /// 47: carry guest peer credentials on external TCP connection requests.
     /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
-    pub const HOST_ADAPTER_VERSION: u32 = 48;
+    /// 49: re-run a syscall that yielded after bounded work
+    ///     (`kernel_take_syscall_yield_request`).
+    pub const HOST_ADAPTER_VERSION: u32 = 49;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2711,6 +2713,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),
         HostAdapterKernelExport::required("kernel_spawn_process"),
         HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
+        HostAdapterKernelExport::required("kernel_take_syscall_yield_request"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_has_deliverable"),

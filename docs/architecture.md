@@ -4542,6 +4542,23 @@ not met a throughput acceptance gate. Rejecting a shared URI clears every
 dependent verification proof so prefetch must wait for replacement transport
 bytes.
 
+A guest `read` or `pread` verifies at most one 1 MiB chunk per kernel entry
+(`crate::syscall_yield`). Whole-file verification of a large file used to run
+inside the first read's single entry, which held the shared kernel Worker,
+and with it every other process's syscalls and the audio relay, for 150 to
+400 ms per file in browser measurements. When the budget runs out, Rust keeps
+the whole-file SHA-256 state, the chunk table so far and the offset (for up
+to four files per cache), records a yield request and fails the attempt with
+an internal `EAGAIN`. The worker consumes the request through
+`kernel_take_syscall_yield_request` and re-runs the same syscall on its next
+turn, whatever the descriptor's `O_NONBLOCK`, so other queued work runs
+between steps. The guest sees one read; a signal can interrupt it with
+`EINTR` before any byte is returned, as for any other wait. The whole-file
+digest still covers every step, and nothing is exposed before it matches. A
+lazy-archive member's nested archive verification shares the same budget.
+Kernel work outside a guest read (exec, mapping faults, host reads of `/`)
+remains unbounded.
+
 Persistent archive reads do not retain a whole ZIP or decoded member. Rust
 authenticates raw archive bytes before interpreting their directory, using a
 separate verified-read cache with the same 8 MiB hash-table / 64-object and

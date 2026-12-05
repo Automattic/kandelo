@@ -16,6 +16,19 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Bounded syscall work
+
+Host-adapter 49 adds the required `kernel_take_syscall_yield_request`
+export. A guest read that stopped after its kernel work budget (the first
+read of a large verified file) fails its attempt with an internal `EAGAIN`
+and records the request; the host re-runs the same syscall on its next turn
+instead of applying the descriptor's nonblocking policy or the fallback retry
+timer. The kernel clears the request at the start of every channel syscall,
+like the compaction request, so only that attempt's `EAGAIN` can carry it.
+An older host would treat the yield as an ordinary `EAGAIN`, returning it to
+a nonblocking reader, so rebuild the kernel and host together. Program ABI 56
+and its digest are unchanged; the guest sees one read.
+
 ## Guest TCP peer identity
 
 Host-adapter 47 adds the guest process ID and effective user and group IDs

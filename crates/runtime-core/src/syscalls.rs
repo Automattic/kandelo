@@ -7506,13 +7506,15 @@ pub fn sys_read(
             if crate::rootfs::is_rootfs_file_handle(host_handle) {
                 let current_offset =
                     proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.offset();
-                let n = crate::rootfs::read(host_handle, current_offset, buf, |req, b| match req {
-                    crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-                    crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                        host.discard_deferred(&uri);
-                        Ok(0)
-                    }
-                    crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+                let n = crate::syscall_yield::bounded(crate::rootfs::VERIFIED_READ_BUDGET_BYTES, || {
+                    crate::rootfs::read(host_handle, current_offset, buf, |req, b| match req {
+                        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
+                        crate::rootfs::ByteReq::DiscardDeferred { uri } => {
+                            host.discard_deferred(&uri);
+                            Ok(0)
+                        }
+                        crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+                    })
                 })?;
                 let new_offset = checked_host_cursor_advance(current_offset, buf.len(), n)?;
                 proc.ofd_table
@@ -8415,13 +8417,15 @@ pub fn sys_pread(
 
     // In-kernel rootfs overlay: positioned read; base-file bytes via the byte source.
     if crate::rootfs::is_rootfs_file_handle(host_handle) {
-        return crate::rootfs::read(host_handle, offset, buf, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+        return crate::syscall_yield::bounded(crate::rootfs::VERIFIED_READ_BUDGET_BYTES, || {
+            crate::rootfs::read(host_handle, offset, buf, |req, b| match req {
+                crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
+                crate::rootfs::ByteReq::DiscardDeferred { uri } => {
+                    host.discard_deferred(&uri);
+                    Ok(0)
+                }
+                crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
+            })
         });
     }
 
