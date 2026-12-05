@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use wasm_encoder::{FuncType, Function, Instruction, reencode::Reencode};
 use wasmparser::{Operator, Parser, Payload, ValType};
 
+mod guards;
+use guards::GuardAction;
+pub use guards::GuardPlan;
+
 #[derive(Clone, Copy, Debug)]
 pub struct TableMarkers {
     /// `(first: i64, count: i64) -> ()`, after a successful mutation.
@@ -22,9 +26,10 @@ pub struct DropBit {
     pub mask: u32,
 }
 
-/// The table barrier emitted in place before every read of a synchronized
-/// table: `call_indirect`, `return_call_indirect`, `table.get` and
-/// `table.size`. Each pthread Worker owns a separate copy of the table, so
+/// The table barrier emitted in place before reads of a synchronized table:
+/// `call_indirect`, `return_call_indirect`, `table.get` and `table.size`.
+/// Functions never resumed mid-body skip it where `guards.rs` proves an
+/// earlier guard already covers the index. Each pthread Worker owns a separate copy of the table, so
 /// the reader first compares the process-wide table generation with the last
 /// generation this Worker applied:
 ///
@@ -413,6 +418,14 @@ impl FrozenStateRewrites {
         Key::from_op(source, &self.synchronized, self.resume_table).is_some_and(Key::reads)
     }
 
+    /// Decide which inline guards a body that is never resumed mid-way can
+    /// skip or move in front of a loop. See `guards.rs`.
+    pub fn plan_guards(&self, body: &FunctionIr<'_>) -> GuardPlan {
+        guards::plan(&body.instructions, body.locals.len(), &|op| {
+            Key::from_op(op, &self.synchronized, self.resume_table).filter(|k| k.reads())
+        })
+    }
+
     /// Compose with constructor and continuation hooks. Branch depths and
     /// locals in `operation` already name their final physical destinations.
     pub fn emit_source(
@@ -435,7 +448,25 @@ impl FrozenStateRewrites {
         output: &mut Function,
         limit: usize,
     ) -> Result<std::ops::Range<usize>> {
+        self.emit_planned_source_range(source, operation, output, limit, None)
+    }
+
+    /// As `emit_source_range`, applying `plan` from `plan_guards` for the
+    /// same body. Without a plan every synchronized-table read is guarded.
+    pub(crate) fn emit_planned_source_range(
+        &self,
+        source: &SourceInstruction<'_>,
+        operation: Instruction<'_>,
+        output: &mut Function,
+        limit: usize,
+        plan: Option<&GuardPlan>,
+    ) -> Result<std::ops::Range<usize>> {
         let op = &source.operation;
+        let action = plan.and_then(|plan| plan.action(source.point.offset));
+        if action == Some(GuardAction::Hoist) {
+            self.hooks.guard.emit(output);
+        }
+        let guard = self.guards(op) && action != Some(GuardAction::Skip);
         let range = if matches!(
             op,
             Operator::CallIndirect { .. } | Operator::ReturnCallIndirect { .. }
@@ -443,14 +474,16 @@ impl FrozenStateRewrites {
         {
             // The continuation/tail plan already selected its transport.
             // Retain that route rather than replacing it with a raw call.
-            if self.guards(op) {
+            if guard {
                 self.hooks.guard.emit(output);
             }
             let start = output.byte_len();
             output.instruction(&operation);
             start..output.byte_len()
         } else if self.guards(op) {
-            self.hooks.guard.emit(output);
+            if guard {
+                self.hooks.guard.emit(output);
+            }
             let start = output.byte_len();
             output.instruction(&operation);
             start..output.byte_len()
