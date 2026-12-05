@@ -58,6 +58,7 @@ const PROBES: Record<string, string> = {
   rustc: "/usr/libexec/rustc --version",
   "kandelo-rustc": '. /etc/profile.d/rust.sh; test "$RUST_LIBC_UNSTABLE_MUSL_V1_2_3" = 1; rustc --print sysroot',
   "dosbox-pure": "dosbox-pure --info; dos-play --list",
+  php: "php -n -d extension=gd.so -r 'if (!extension_loaded(\"gd\")) exit(1); echo \"php-gd-ok\", PHP_EOL;'",
   // Reads the kernel's own message ring and writes to the system log. `-r`
   // keeps the <pri> prefix, which is the part only the kernel can supply: the
   // ring always holds the boot records written when / was loaded, so a
@@ -243,6 +244,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toContain("CPU: x86 interpreter");
         expect(stdout).toContain("keen1");
       }
+      if (manifest!.packages.includes("php")) {
+        expect(stdout).toContain("php-gd-ok");
+        expect(lazy.some((event) => event.startsWith("complete ") && event.endsWith("/php/gd.so"))).toBe(true);
+      }
     } finally {
       await host.destroy().catch(() => {});
     }
@@ -256,6 +261,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     };
     if (!manifest!.selection.includes("ffmpeg")) expect(absent("/usr/bin/ffmpeg")).toBe(true);
     if (!manifest!.selection.includes("scummvm")) expect(absent("/usr/bin/scummvm")).toBe(true);
+    if (!manifest!.selection.includes("php")) expect(absent("/usr/lib/php/extensions/gd.so")).toBe(true);
     if (!manifest!.selection.includes("flang-browser-bundle")) {
       expect(absent("/usr/bin/flang")).toBe(true);
     }

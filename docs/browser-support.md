@@ -4046,8 +4046,10 @@ Its executable stays lazy until first use, including for commands such as
 `printf '%s\n' '{"answer":42}' | jq '.answer'`.
 PHP 8.5.13's CLI is also a lazy executable at `/usr/bin/php` (with a
 `/bin/php` alias). Running `php -r 'echo 6 * 7, PHP_EOL;'` fetches it on
-first use. PHP 8.5 includes OPcache in the executable; caching stays disabled
-by default. The PHP-FPM images explicitly enable its file-cache-only mode
+first use. The shell also carries GD as a lazy PHP extension at
+`/usr/lib/php/extensions/gd.so`. Run `php -d extension=gd.so --ri gd` to see
+its PNG and JPEG support. PHP 8.5 includes OPcache in the executable, with
+caching disabled by default. The PHP-FPM images explicitly enable its file-cache-only mode
 because cross-process shared-memory caching remains unsupported.
 Their cache tree is owned by the PHP-FPM worker account (`nobody`), so
 workers can update prewarmed entries and cache new scripts. CLI caching
