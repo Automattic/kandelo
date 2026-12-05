@@ -294,7 +294,7 @@ shares the process's page table.
 
 The kernel admits each variant before the loader instantiates it, as exec
 admits a grouped program (`runtime_core::side_module_variant`, extension
-request 604). The process worker opens the content address with
+request 606). The process worker opens the content address with
 `O_NOFOLLOW`, reads it, and asks the kernel about the descriptor. The
 kernel refuses it unless every component of the address is reached
 without a symbolic link, the file is a regular file and the one the

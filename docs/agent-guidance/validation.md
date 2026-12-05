@@ -384,9 +384,10 @@ WebKit runner, a new nonpersistent context can reject even
 `navigator.storage.getDirectory()` with an `UnknownError`; a subsequent
 cleanup request can then stall. Diagnose the fixture's storage access before
 attributing that failure to filesystem recovery or masking it with retries.
-Firefox retains a separate home directory: macOS privacy
-protection can reject traversal of its standard user directories, even in
-an isolated home. Do not bypass those protections with a blanket sweeper.
+Firefox and Chromium launch with the user's real home directory.
+Playwright 1.65 and later bundle Firefox 159, which no longer needs a
+substitute home to start on macOS 27 without Full Disk Access
+([microsoft/playwright#42768](https://github.com/microsoft/playwright/issues/42768)).
 
 WebKit also creates `FileSystemWritableStream*` staging copies in the macOS
 temporary directory's
@@ -421,6 +422,15 @@ removing the worktree removes these roots even if teardown was skipped.
 Conductor preserves `.context/` on archive, so browser storage belongs in
 `.scratch/`. Existing registered roots under `.context/` remain releasable.
 This does not redirect Darwin-managed staging files described above.
+
+`rm -rf .scratch` must always work. macOS adds a `group:everyone deny delete`
+access control entry to each standard directory it creates in a home, such as
+`Documents`, `Downloads` and `Library`, and `rm -rf` then reports
+`Permission denied` on directories you own. A run-owned home creates those
+directories itself, because macOS leaves an existing directory unchanged. Do
+the same for any new home placed under `.scratch/`. A root from an older run
+can still hold the entry; clear it first:
+`chmod -R -N .scratch && rm -rf .scratch`.
 
 `npm run test:unit` includes the cleanup safety tests. On macOS, run
 `npx playwright test test/playwright-storage.spec.ts --project=webkit` to

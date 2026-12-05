@@ -1571,11 +1571,12 @@
     ]
   },
   "extension_requests": {
-    "GROUPED_SIDE_MODULE_V1": 605,
+    "GROUPED_SIDE_MODULE_V1": 606,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
+    "STACK_FAULT_V1": 603,
     "descriptors": {
       "600": [
         {
@@ -1611,17 +1612,7 @@
           }
         }
       ],
-      "603": [
-        {
-          "argIndex": 0,
-          "direction": "inout",
-          "required": true,
-          "size": {
-            "argIndex": 1,
-            "type": "arg"
-          }
-        }
-      ],
+      "603": [],
       "604": [
         {
           "argIndex": 0,
@@ -1634,6 +1625,17 @@
         }
       ],
       "605": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "606": [
         {
           "argIndex": 1,
           "direction": "in",
@@ -2566,7 +2568,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 48,
+      "required_host_adapter_version": 49,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2827,7 +2829,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 48,
+    "version": 49,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

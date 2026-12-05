@@ -1356,10 +1356,8 @@ fn commit_exec_state_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
-    proc.alt_stack_sp = 0;
-    proc.alt_stack_flags = 2; // SS_DISABLE
-    proc.alt_stack_size = 0;
-    proc.alt_stack_depth = 0;
+    proc.main_thread_signals.alt_stack = Default::default();
+    proc.main_thread_signals.stack_fault = None;
     for timer_id in 0..proc.posix_timers.len() as u32 {
         proc.remove_posix_timer_notification(timer_id);
     }

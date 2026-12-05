@@ -6,6 +6,7 @@ __kandelo_klogctl_v1
 __kandelo_map_module_v1
 __kandelo_psync_v1
 __kandelo_stack_capture_v1
+__kandelo_stack_fault_v1
 __kandelo_stat_cache_v1
 __wasm_dlclose
 __wasm_dlerror

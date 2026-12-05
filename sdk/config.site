@@ -262,7 +262,8 @@ make_cv_synchronous_posix_spawn=${make_cv_synchronous_posix_spawn=yes}
 make_cv_sys_gnu_glob=${make_cv_sys_gnu_glob=no}
 sed_cv_fopen_rt=${sed_cv_fopen_rt=yes}
 sed_cv_libcp_needed=${sed_cv_libcp_needed=no}
-sv_cv_sigaltstack=${sv_cv_sigaltstack=no}
+sv_cv_sigaltstack=${sv_cv_sigaltstack=yes}
+sv_cv_sigaltstack_low_base=${sv_cv_sigaltstack_low_base=yes}
 texinfo_cv_sys_iconv_converts_euc_cn=${texinfo_cv_sys_iconv_converts_euc_cn=no}
 utils_cv_brain_16_bit_supported=${utils_cv_brain_16_bit_supported=no}
 utils_cv_ieee_16_bit_supported=${utils_cv_ieee_16_bit_supported=no}

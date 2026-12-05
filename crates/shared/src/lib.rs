@@ -96,15 +96,18 @@ pub mod extension_requests {
     /// Ordinary channel request negotiated by kandelo.psync.v1.
     pub const PSYNC_V1: u32 = 602;
 
+    /// Synchronous linear-memory stack fault from a stackless guest import.
+    pub const STACK_FAULT_V1: u32 = 603;
+
     /// `kandelo.kgpu.v1`: GPU context, submit and wait ops. One InOut
     /// argument struct staged by the kernel; the op number is the request's
     /// second argument.
-    pub const KGPU_V1: u32 = 603;
+    pub const KGPU_V1: u32 = 604;
 
     /// `kandelo.kgpu.v2`: v1's ops with 24-byte buffer entries that may name
     /// a BO, plus context status and fence export (Rust GPU slice 5, ruling
     /// G7). Served beside v1 until slice 8 retires v1.
-    pub const KGPU_V2: u32 = 604;
+    pub const KGPU_V2: u32 = 605;
 
     /// Admit a grouped `dlopen`'s translated side-module variant
     /// (`runtime_core::side_module_variant`): `(fd, source_sha256[32],
@@ -112,7 +115,7 @@ pub mod extension_requests {
     /// the variant from `fd`; the kernel decides whether the file is the
     /// library's translation at its trusted content address and answers the
     /// digest of the bytes it admitted.
-    pub const GROUPED_SIDE_MODULE_V1: u32 = 605;
+    pub const GROUPED_SIDE_MODULE_V1: u32 = 606;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -1902,6 +1905,7 @@ pub mod signal {
     pub const SIGBUS: u32 = 7;
     pub const SIGFPE: u32 = 8;
     pub const SIGKILL: u32 = 9;
+    pub const SIGSEGV: u32 = 11;
     pub const SIGUSR1: u32 = 10;
     pub const SIGUSR2: u32 = 12;
     pub const SIGPIPE: u32 = 13;
@@ -2469,12 +2473,15 @@ pub mod abi {
     /// 45: publish the admitted executable's content identity.
     /// 46: resolve deferred asset URLs while writing a portable disk image.
     /// 47: carry guest peer credentials on external TCP connection requests.
-    /// 48: develop's 47 combined with the Rust GPU branch's kgpu contracts.
+    /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
+    /// 49: develop's 48 combined with the Rust GPU branch's kgpu contracts.
     ///    That branch numbered them 42 and 43 before merging develop's 42,
-    ///    then 44 before merging develop's 43-47; none of those branch-only
-    ///    numbers was released, and 42-47 keep develop's meanings. Develop's
-    ///    `PSYNC_V1` kept request 602, so the branch's requests moved up one
-    ///    (kgpu.v1 603, kgpu.v2 604, grouped side module 605). The contracts:
+    ///    then 44 before merging develop's 43-47, then 48 before merging
+    ///    develop's 48; none of those branch-only numbers was released, and
+    ///    42-48 keep develop's meanings. Develop's `PSYNC_V1` kept request
+    ///    602 and `STACK_FAULT_V1` request 603, so the branch's requests
+    ///    moved above them (kgpu.v1 604, kgpu.v2 605, grouped side module
+    ///    606). The contracts:
     ///    the kgpu.v1 extension request, plus the kgpu host adapter
     ///    boundary: the `host_kgpu_kick` import and the `kernel_kgpu_drain`,
     ///    `kernel_kgpu_complete`, `kernel_kgpu_set_renderer`,
@@ -2485,7 +2492,7 @@ pub mod abi {
     ///    and the BO, display and vblank record kinds; submits retire on
     ///    GPU completion; the GPU worker never writes guest memory, and
     ///    each completion's `aux` counts the readbacks the kernel worker
-    ///    writes first; the kgpu.v2 extension request (604) and its
+    ///    writes first; the kgpu.v2 extension request (605) and its
     ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
     ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
     ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
@@ -2503,10 +2510,10 @@ pub mod abi {
     ///    reports its display through the `kernel_kms_report_display`
     ///    export, which replaces the `host_kms_mode_info` and
     ///    `host_kms_connector_mm` imports (slice 7 review I2); and
-    ///    extension request 605 (`GROUPED_SIDE_MODULE_V1`) and its
+    ///    extension request 606 (`GROUPED_SIDE_MODULE_V1`) and its
     ///    descriptor, with which a grouped `dlopen` has the kernel admit a
     ///    side module's translated variant (slice 7 Task 9 review I1).
-    pub const HOST_ADAPTER_VERSION: u32 = 48;
+    pub const HOST_ADAPTER_VERSION: u32 = 49;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

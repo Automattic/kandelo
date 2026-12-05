@@ -16,22 +16,25 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
-## Integrated kgpu contracts after develop's adapter 47
+## Integrated kgpu contracts after develop's adapter 48
 
-Host-adapter 48 combines develop's adapters 43 through 47 (below) with the
+Host-adapter 49 combines develop's adapters 43 through 48 (below) with the
 Rust GPU branch's kgpu and grouped side-module contracts: the
 `kandelo.kgpu.v1` request and kgpu host boundary, slice 5's kgpu protocol
 2, `kandelo.kgpu.v2` request and display, BO and watchdog exports, slice
-7's `kernel_kms_report_display` export, and the `GROUPED_SIDE_MODULE_V1`
-request. Before it merged develop's 43 through 47, that branch carried
-those contracts as 44 (and, before an earlier develop merge, as 42 and
-43). None of those branch-only numbers was released: 42 through 47 keep
-develop's meanings. Develop's `kandelo.psync.v1` request kept 602, so the
-branch's extension requests moved up by one: `KGPU_V1` is 603, `KGPU_V2`
-604 and `GROUPED_SIDE_MODULE_V1` 605. The combined kernel and host require
-the fresh matching version 48. Program ABI 56 and its digest are
-unchanged; the request numbers are kernel-host surface, and the process
-worker, not program code, issues them.
+7's `kernel_kms_report_display` export, the `GROUPED_SIDE_MODULE_V1`
+request, and the kernel's copy of a thread-fork child's loader words
+(`fork_loader_control_words_wasm32`). Before it merged develop's 48, that
+branch carried those contracts as 48; before develop's 43 through 47, as
+44; and before an earlier develop merge, as 42 and 43. None of those
+branch-only numbers was released: 42 through 48 keep develop's meanings.
+Develop's `kandelo.psync.v1` request kept 602 and its
+`kandelo.stack-fault.v1` request 603, so the branch's extension requests
+moved above them: `KGPU_V1` is 604, `KGPU_V2` 605 and
+`GROUPED_SIDE_MODULE_V1` 606. The combined kernel and host require the
+fresh matching version 49. Program ABI 56 and its digest are unchanged;
+the request numbers are kernel-host surface, and the process worker, not
+program code, issues them.
 
 ## Guest TCP peer identity
 
@@ -49,6 +52,23 @@ count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
 arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
 kernel would refuse the unclamped count, so rebuild the kernel and host
 together. Program ABI 56 and its digest are unchanged.
+
+## Synchronous stack-fault request
+
+Host-adapter 48 transports extension request 603, the channel request behind
+the `kandelo.stack-fault.v1` program extension (see
+[program-extensions.md](program-extensions.md#stack-fault-version-1)). A
+program whose linear-memory stack check fails calls that import with no shadow
+frame. Rust decides, under the kernel lock, whether the faulting task can run
+its `SIGSEGV` handler on its alternate stack; otherwise it records death by
+`SIGSEGV` through the ordinary signal-exit path. An older kernel answers
+request 603 with `ENOSYS`, so rebuild the kernel and host together. Program
+ABI 56 and its digest are unchanged: old programs import none of this, and a
+new program declares the extension explicitly.
+
+The per-task alternate stack moved from `Process` into
+`PerThreadSignalState`. POSIX gives each thread its own `sigaltstack`, and the
+overflow decision needs the faulting task's own stack and `SS_ONSTACK` state.
 
 ## Positioned root filesystem
 
@@ -451,16 +471,17 @@ served beside `kandelo.kgpu.v1`, not a change to v1: a v2 program imports
 `kandelo.kgpu.v2.__kandelo_kgpu_v2`, which a host that does not serve it
 refuses before instantiation. The process worker forwards it as kernel-host
 request `extension_requests::KGPU_V2` (603 on the branch, 604 after the
-2026-12-04 develop merge), whose descriptor is in the
+2026-12-04 develop merge, 605 after the 2026-12-05 one), whose descriptor is in the
 `extension_requests` section. Every program-surface section stays
 byte-identical, so the program digest is unchanged and `ABI_VERSION` stays
 56. The request, its descriptor, and `kernel_kgpu_reset` now answering a
 restart delay are kernel-host changes. Slice 5 bumped
 `HOST_ADAPTER_VERSION` once for all of its kernel-host changes, because
 the slice's parts merge together. The branch numbered that bump 43; the
-merge with develop's adapter 42 carried it as 44, and the merge with
-develop's adapter 47 carries it as 48 (see "Integrated kgpu contracts
-after develop's adapter 47" above).
+merge with develop's adapter 42 carried it as 44, the merge with
+develop's adapter 47 as 48, and the merge with develop's adapter 48
+carries it as 49 (see "Integrated kgpu contracts after develop's adapter
+48" above).
 
 `__kandelo_kgpu_v2` is kept out of `libc/glue/kandelo-link-imports.txt`
 (`linkAllowance: false` in `abi/program-extensions.json`): that file is a
@@ -474,7 +495,8 @@ fork-instrumented program packages rebuild once; no other package does.
 Slice 5 Task 5 implements op 6 (fence export) in the kernel. The op, its
 struct and the request were defined in Task 4, and no record kind, import,
 export or descriptor changed, so `HOST_ADAPTER_VERSION` (43 on the branch,
-44 after the first develop merge, 48 after the second), protocol 2 and
+44 after the first develop merge, 48 after the second, 49 after the
+third), protocol 2 and
 the GPU shell interface 4 are unchanged. v2's wire contract is recorded in
 the kgpu2 entry's `wire` map of `abi/program-extensions.json`
 (`cargo xtask program-extensions --check` fails on any change to it).
@@ -482,7 +504,7 @@ the kgpu2 entry's `wire` map of `abi/program-extensions.json`
 Slice 5 Task 6 implements v2's BO entries. Their guest layout
 (`KgpuBufferV2`) was defined and recorded in Task 4, so the `wire` map and
 the program digest are unchanged. The kernel-host side changed and extends
-slice 5's `HOST_ADAPTER_VERSION` bump (43 on the branch, then 44, now 48): the `kernel_kgpu_set_display` export, and BO
+slice 5's `HOST_ADAPTER_VERSION` bump (43 on the branch, then 44 and 48, now 49): the `kernel_kgpu_set_display` export, and BO
 records whose payloads are `BoCreatePayload` (16 bytes) and
 `BoDestroyPayload` (8 bytes; the codec now lets `BoDestroy` carry a
 payload). Ruling F17's GPU hang watchdog adds the `kernel_kgpu_watchdog`
@@ -497,18 +519,19 @@ image's maximum mode, the physical size, and whether the size is a
 reference grid), and Rust derives the mode and the physical size. The
 `host_kms_mode_info` and `host_kms_connector_mm` imports are removed.
 These are kernel-host changes that extend the same `HOST_ADAPTER_VERSION`
-history line (slice 7 ruling J10), 44 on the branch and 48 after the
-2026-12-04 develop merge. The program digest and `ABI_VERSION` 56 are unchanged.
+history line (slice 7 ruling J10), 44 on the branch, 48 after the
+2026-12-04 develop merge and 49 after the 2026-12-05 one. The program digest and `ABI_VERSION` 56 are unchanged.
 
-Slice 7 Task 9's review (I1) adds extension request 605 (604 on the branch before develop's
-`PSYNC_V1` took 602),
+Slice 7 Task 9's review (I1) adds extension request 606 (604 on the
+branch before develop's `PSYNC_V1` took 602, and 605 before develop's
+`STACK_FAULT_V1` took 603),
 `GROUPED_SIDE_MODULE_V1`, and its descriptor (`fd`, a 32-byte In digest, a
 32-byte Out digest): a grouped `dlopen` has the kernel admit a side
 module's translated variant (`runtime_core::side_module_variant`). It is a
-kernel-host request like 600-604, so it extends the same history line (48).
-Request 605 is reachable from guest code: the process worker issues it on
+kernel-host request like 600-605, so it extends the same history line (49).
+Request 606 is reachable from guest code: the process worker issues it on
 the thread's syscall channel, which is guest memory, so the kernel cannot
-tell the worker's request from a raw `syscall(605, ...)`. That is
+tell the worker's request from a raw `syscall(606, ...)`. That is
 harmless by construction. The request only reads a file the caller
 already holds open, at a root-owned content address it could hash
 itself, and answers that file's SHA-256 or an errno. The kernel streams

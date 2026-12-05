@@ -72,6 +72,7 @@ import {
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
   EXTENSION_REQUEST_PSYNC_V1,
+  EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
   OPEN_FLAGS,
   KGPU_OP_ARG_SIZES,
@@ -203,6 +204,8 @@ import {
   PSYNC_REQUEST_OFFSET,
   PSYNC_VERSION,
   PSYNC_VERSION_OFFSET,
+  STACK_FAULT_IMPORT,
+  STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
   STAT_CACHE_IMPORT,
@@ -1257,7 +1260,7 @@ export function buildDlopenImports(
     return errno !== 0 ? -errno : result;
   };
   // `kandelo.kgpu.v1`: the kernel owns the GPU device, so the import is
-  // request 603 on this worker's own channel, staged by the kernel through
+  // request 604 on this worker's own channel, staged by the kernel through
   // the request's InOut descriptor like klog's buffer. The size check here
   // is not a policy decision (the kernel re-checks every op): it bounds what
   // the host stages for an arg-sized descriptor to the op's struct (R11).
@@ -1274,7 +1277,7 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
-  // `kandelo.kgpu.v2`: the same device through request 604, with v2's op
+  // `kandelo.kgpu.v2`: the same device through request 605, with v2's op
   // set and sizes (ruling G7); the kernel decides every op.
   const kgpu2Import = (arg: number | bigint, size: number, op: number): number => {
     if (!Object.hasOwn(KGPU2_OP_ARG_SIZES, op) || KGPU2_OP_ARG_SIZES[op] !== size) {
@@ -1316,6 +1319,16 @@ export function buildDlopenImports(
         : () => 0,
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [STACK_FAULT_MODULE]: {
+      [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
+        // This caller has a stackless signal trampoline ready to consume the
+        // completion record immediately. Other host imports defer delivery.
+        const { errno } = invokeChannelSyscall(EXTENSION_REQUEST_STACK_FAULT_V1, [
+          BigInt.asUintN(ptrWidth * 8, BigInt(address)), mayCatch, reserved,
+        ], false);
+        return -errno;
+      },
+    },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
@@ -1576,6 +1589,7 @@ export function buildDlopenImports(
   const invokeChannelSyscall = (
     syscall: number,
     args: readonly (number | bigint)[],
+    deferSignals = true,
   ): { result: number; errno: number } => {
     const view = processDataView(memory);
     const base = channelOffset;
@@ -1587,7 +1601,8 @@ export function buildDlopenImports(
         true,
       );
     }
-    markDeferredSignalDelivery(view, base);
+    if (deferSignals) markDeferredSignalDelivery(view, base);
+    else clearDeferredSignalDelivery(view, base);
     channel.publishAndWait();
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const errno = view.getUint32(base + CH_ERRNO, true);

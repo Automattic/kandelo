@@ -129,11 +129,11 @@ mod wasm_api_source_guards {
     /// `ProcessTable::kgpu_request`, whose tests in `runtime_core::dri::kgpu`
     /// model the host transport (including the EAGAIN re-execution of a
     /// submission that meets a full outbox). This guard pins the glue those
-    /// tests rely on: requests 602 and 603 reach that one entry with the staged
+    /// tests rely on: requests 604 and 605 reach that one entry with the staged
     /// argument, `size` and `op`; its outcome is reported like every other
     /// park; and the kgpu settle runs in both drains that decide parks.
     #[test]
-    fn kgpu_request_602_reaches_the_tested_device_entry() {
+    fn kgpu_requests_reach_the_tested_device_entry() {
         let source = include_str!("wasm_api.rs");
         for (number, interface) in [("KGPU_V1", "V1"), ("KGPU_V2", "V2")] {
             let arm = alloc::format!(

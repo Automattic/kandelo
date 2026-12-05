@@ -1996,7 +1996,7 @@ impl ProcessTable {
         caller_tid: u32,
         mode: wasm_posix_shared::fork_contract::Mode,
     ) -> Result<u32, Errno> {
-        let (serialized_parent, caller_blocked, mut dri_mappings, memory_group) = {
+        let (serialized_parent, caller_blocked, caller_alt_stack, caller_handler_depth, mut dri_mappings, memory_group) = {
             let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
             if parent.prepared_exec_targets.has_retiring() {
                 return Err(Errno::EBUSY);
@@ -2038,6 +2038,8 @@ impl ProcessTable {
             (
                 serialize_fork_state_with_growing_buffer(parent)?,
                 parent.blocked_for(caller_tid),
+                parent.thread_signals(caller_tid).ok_or(Errno::ESRCH)?.alt_stack.clone(),
+                parent.caught_handler_depth_for(caller_tid),
                 mappings,
                 memory_group,
             )
@@ -2088,6 +2090,8 @@ impl ProcessTable {
         // the mask of the task that called fork rather than the process
         // leader's mask.
         child.signals.blocked = caller_blocked;
+        child.main_thread_signals.alt_stack = caller_alt_stack;
+        child.caught_handler_depth = caller_handler_depth;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;

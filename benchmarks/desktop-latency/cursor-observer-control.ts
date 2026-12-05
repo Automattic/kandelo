@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -24,11 +24,8 @@ for (const engine of engines) for (const mode of ['dom', 'offscreen'] as const) 
   let server: any, browser: any, context: any, page: any, observer: WindowObserver | undefined, closed = false;
   const sourceErrors: string[] = [];
   try {
-    const profile = mkdtempSync(join(dir, 'profile-'));
-    // Match the browser gate's test-launcher profile isolation on macOS.
     server = await pw[engine].launchServer({ headless: !native,
-      ...(engine === 'chromium' ? { channel: 'chromium' } : {}),
-      ...(engine === 'firefox' ? { env: { ...process.env, CFFIXED_USER_HOME: profile } } : {}) });
+      ...(engine === 'chromium' ? { channel: 'chromium' } : {}) });
     browser = await pw[engine].connect(server.wsEndpoint());
     context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
     page = await context.newPage(); page.on('pageerror', (e: Error) => sourceErrors.push(e.message));

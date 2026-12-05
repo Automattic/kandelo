@@ -288,6 +288,8 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
             desc!(4, In, kernel_dereferenced!(), nullable),
         ]
     ),
+    // The fault address is diagnostic data, never a pointer to dereference.
+    entry!(crate::extension_requests::STACK_FAULT_V1, []),
     entry!(
         // kgpu op argument: one InOut struct whose length is the import's
         // `size`. The process worker's import answers -22 before issuing the

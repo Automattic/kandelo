@@ -6,7 +6,7 @@ use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, kgpu_v1 as kgpu, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v1 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
-    loader_v1 as loader, psync_v1 as psync,
+    loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -25,6 +25,7 @@ pub const IMPLEMENTED: &[&str] = &[
     loader::MODULE,
     psync::MODULE,
     stat_cache::MODULE,
+    stack_fault::MODULE,
 ];
 
 /// Read the psync declaration from an executable that already passed

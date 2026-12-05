@@ -95,6 +95,41 @@ diagnostic strings only: no source file is opened or fetched by capture or
 resolution. Worker memory and guest views are neither transferred to a
 persistent browser realm nor retained across an asynchronous operation.
 
+## Stack fault version 1
+
+Module `kandelo.stack-fault.v1` supplies `__kandelo_stack_fault_v1`:
+
+```text
+(address: pointer, may_catch: i32, reserved: i32) -> i32
+```
+
+libc's `__kandelo_stack_overflow` trampoline is the only caller. The SDK's
+link-time pass calls that trampoline when a new `__stack_pointer` would leave
+the thread's `[__stack_limit, __stack_base]` window, before the assignment
+commits. The trampoline has no shadow frame, so the call needs no stack.
+
+The host sends channel request 603 with the rejected pointer, and does not
+defer signal delivery for it. The kernel, for the calling task only:
+
+- with `may_catch` 1, a caught `SIGSEGV` disposition with `SA_ONSTACK`,
+  `SIGSEGV` unblocked, and an enabled alternate stack that is not already in
+  use, prepares a `SIGSEGV` delivery record (`si_code` `SEGV_MAPERR`,
+  `si_addr` the rejected pointer) ahead of any pending signal, marks the
+  alternate stack in use, applies `sa_mask`, `SA_NODEFER` and
+  `SA_RESETHAND`, and returns 0;
+- otherwise terminates the process with `SIGSEGV`. This is the outcome Linux
+  produces when it cannot push a signal frame: no alternate stack, a handler
+  without `SA_ONSTACK`, a blocked or ignored `SIGSEGV`, or an alternate stack
+  that is already in use.
+
+On 0 the trampoline reads the record's alternate stack from the channel,
+moves the window and `__stack_pointer` to it, and runs the ordinary libc
+signal dispatcher. The handler may leave with `siglongjmp`, which retires the
+handler frame and clears `SS_ONSTACK`. If the handler returns, the faulting
+assignment would fail again, so the trampoline calls the import with
+`may_catch` 0 and the process dies with `SIGSEGV`. `reserved` must be 0.
+A non-zero result is a negative errno and the trampoline traps.
+
 ## Kernel log version 1
 
 Module `kandelo.klog.v1` supplies `__kandelo_klogctl_v1`:
@@ -166,15 +201,15 @@ base identity.
 
 **How the call reaches the kernel.** The process worker, on Node and in
 browsers, serves the import by issuing kernel-host request
-`extension_requests::KGPU_V1` (603) on the calling thread's own channel.
+`extension_requests::KGPU_V1` (604) on the calling thread's own channel.
 The kernel stages the argument through that request's descriptor in
 `host_abi::EXTENSION_REQUEST_DESCRIPTORS`, so no argument bytes pass
 through host code. The request number and descriptor are kernel-host
-surface, versioned by `HOST_ADAPTER_VERSION` (48), not by the program
+surface, versioned by `HOST_ADAPTER_VERSION` (49), not by the program
 digest.
 
 **Bounded staging.** The descriptor sizes its buffer from `size`. Before
-issuing 603, the import answers `-22` unless `op` is 1 to 4 and `size` is
+issuing 604, the import answers `-22` unless `op` is 1 to 4 and `size` is
 that op's struct size, read from `KGPU_OP_ARG_SIZES`, which `dump-abi`
 generates from `wasm_posix_shared::kgpu` into `host/src/generated/abi.ts`.
 The host therefore never stages more than the largest op struct. The
@@ -356,8 +391,8 @@ package, so a header there would re-key them all. Slice 8 moves it.
   process's `-1`, and a nonzero `flags` `-22`.
 
 **Request.** The process worker serves the import with kernel-host request
-`extension_requests::KGPU_V2` (604) and an InOut descriptor sized by
-`size`, as v1's 603. It answers `-22` before issuing the request unless
+`extension_requests::KGPU_V2` (605) and an InOut descriptor sized by
+`size`, as v1's 604. It answers `-22` before issuing the request unless
 `size` is the op's struct size in `KGPU2_OP_ARG_SIZES` (generated into
 `host/src/generated/abi.ts`). Both requests reach the one kernel device:
 a v1 program and a v2 program share its contexts' rules, sequence

@@ -583,6 +583,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "stack-check",
  "stacker",
  "tempfile",
  "walrus",
@@ -971,6 +972,7 @@ version = "0.1.0"
 dependencies = [
  "fork-instrument",
  "sha2",
+ "stack-check",
  "wasm-artifact",
  "wat",
 ]
@@ -1600,6 +1602,15 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stack-check"
+version = "0.1.0"
+dependencies = [
+ "wasm-encoder 0.247.0",
+ "wasmparser 0.247.0",
+ "wat",
+]
 
 [[package]]
 name = "stacker"

@@ -26,6 +26,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo
 
 [dependencies]
 sha2 = "0.10"
+stack-check = { path = "../stack-check" }
 wasm-artifact = { path = "../wasm-artifact" }
 
 [dev-dependencies]

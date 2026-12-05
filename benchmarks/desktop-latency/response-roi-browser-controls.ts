@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync,writeFileSync,mkdtempSync} from 'node:fs';
+import {mkdirSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -16,8 +16,8 @@ const config=decisionConfiguration('independent-browser-golden','fresh-trial',be
 const match=(r:WindowRaster,configuration:any=config,legacy=false)=>JSON.parse(execFileSync(binary,[],{input:JSON.stringify({[legacy?'configuration':'decision']:configuration,...r,bgra:Buffer.from(r.bgra).toString('base64')})+'\n',encoding:'utf8',maxBuffer:1_000_000}));
 const results:any[]=[];
 for(const engine of ['chromium','firefox','webkit'] as const){
- const dir=join(out,engine);mkdirSync(dir);const home=mkdtempSync(join(dir,'home-'));
- const browser=await pw[engine].launch({headless:true,...(engine==='chromium'?{channel:'chromium'}:{}),...(engine==='firefox'?{env:{...process.env,CFFIXED_USER_HOME:home}}:{})});
+ const dir=join(out,engine);mkdirSync(dir);
+ const browser=await pw[engine].launch({headless:true,...(engine==='chromium'?{channel:'chromium'}:{})});
  try{for(const mode of ['dom','offscreen'] as const){
   const caseDir=join(dir,mode);mkdirSync(caseDir);const context=await browser.newContext({viewport:{width:800,height:600},deviceScaleFactor:1});
   try{

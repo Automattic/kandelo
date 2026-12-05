@@ -129,7 +129,7 @@
     "prepack": "npm run build && bash ../scripts/prepare-host-package.sh"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.3.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",

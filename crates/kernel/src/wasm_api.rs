@@ -7556,6 +7556,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
         }
         wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
+        wasm_posix_shared::extension_requests::STACK_FAULT_V1 => {
+            let (_gkl, proc, locks) = unsafe { get_process_and_advisory_locks() };
+            let tid = syscalls::current_tid_for_process(proc);
+            crate::signal::request_stack_fault(proc, locks, &mut WasmHostIO, tid, args[0] as u64, a2 == 1);
+            0
+        }
         // `kandelo.kgpu.v1` (`__kandelo_kgpu_v1(arg, size, op)`), issued by
         // the process worker on the calling thread's own channel. The kernel
         // stages `arg` through the request's InOut descriptor, sized by
@@ -8633,15 +8639,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
 
         // SYS_RT_SIGRETURN: signal handler return — clean up alt stack state
         208 => {
-            let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+            let (_gkl, proc, _) = unsafe { get_process_and_advisory_locks() };
             proc.return_from_caught_handler_for(syscalls::current_tid_for_process(proc));
-            if proc.alt_stack_depth > 0 {
-                proc.alt_stack_depth -= 1;
-                if proc.alt_stack_depth == 0 {
-                    const SS_ONSTACK: u32 = 1;
-                    proc.alt_stack_flags &= !SS_ONSTACK;
-                }
-            }
             0
         }
 
@@ -12149,7 +12148,7 @@ pub fn kernel_sigaltstack(
     process_pointer_width: i64,
 ) -> i32 {
     use crate::process_wire::{
-        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel, SIGALTSTACK_SS_DISABLE,
+        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel,
     };
 
     let model = match ProcessDataModel::from_width(process_pointer_width) {
@@ -12158,12 +12157,13 @@ pub fn kernel_sigaltstack(
     };
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
 
+    let tid = syscalls::current_tid_for_process(proc);
+    let alt_stack = &mut proc.thread_signals_mut(tid).expect("sigaltstack has a live task").alt_stack;
     let new_stack = if ss_ptr.is_null() {
         None
     } else {
         // POSIX: cannot modify alt stack while executing on it (SS_ONSTACK)
-        const SS_ONSTACK: u32 = 1;
-        if proc.alt_stack_flags & SS_ONSTACK != 0 {
+        if alt_stack.is_active() {
             return -(Errno::EPERM as i32);
         }
         // WHY: the host proved this exact record fits the kernel-owned scratch
@@ -12183,9 +12183,9 @@ pub fn kernel_sigaltstack(
 
     if !oss_ptr.is_null() {
         let old_stack = NativeSigaltstack {
-            sp: proc.alt_stack_sp,
-            flags: proc.alt_stack_flags,
-            size: proc.alt_stack_size,
+            sp: alt_stack.sp,
+            flags: alt_stack.flags(),
+            size: alt_stack.size,
         };
         let mut encoded = alloc::vec![0; model.sigaltstack_size()];
         if let Err(error) = crate::process_wire::write_sigaltstack(&mut encoded, old_stack, model) {
@@ -12198,15 +12198,7 @@ pub fn kernel_sigaltstack(
     }
 
     if let Some(stack) = new_stack {
-        if stack.flags & SIGALTSTACK_SS_DISABLE != 0 {
-            proc.alt_stack_sp = 0;
-            proc.alt_stack_flags = SIGALTSTACK_SS_DISABLE;
-            proc.alt_stack_size = 0;
-        } else {
-            proc.alt_stack_sp = stack.sp;
-            proc.alt_stack_flags = stack.flags;
-            proc.alt_stack_size = stack.size;
-        }
+        alt_stack.replace(stack);
     }
 
     let mut host = WasmHostIO;

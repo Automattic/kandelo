@@ -75,6 +75,22 @@ pub(super) fn run(
         native::validate(artifact.bytes())
             .context("validating output before atomic publication")?;
     }
+    // Body-only: libc already defined the guard symbols. Adding an import
+    // here would shift the indices fork instrumentation just recorded.
+    match stack_check::guard_stack_pointer(artifact.bytes(), false) {
+        Ok(Some(guarded)) => {
+            artifact = MappedArtifact::snapshot(
+                std::io::Cursor::new(guarded),
+                settings.output_bytes,
+            )
+            .context("capturing shadow-stack guard output")?;
+            native::validate(artifact.bytes()).context("validating shadow-stack guard")?;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            return Err(anyhow::anyhow!(error).context("shadow-stack guard"));
+        }
+    }
     if let Some(original) = settings.original {
         artifact = attach_original_reference(&artifact, original, settings.output_bytes)?;
     }

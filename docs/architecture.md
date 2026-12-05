@@ -8090,8 +8090,8 @@ Programs reach kgpu through the required import
 `kandelo.kgpu.v1.__kandelo_kgpu_v1(arg, size, op) -> i32`, not through
 ioctls, so the frozen ABI-56 base program surface is unchanged. The four
 ops are create context, destroy context, submit and wait. The process
-worker serves the import with kernel-host request 603
-(`HOST_ADAPTER_VERSION` 48). It returns a non-negative result or a
+worker serves the import with kernel-host request 604
+(`HOST_ADAPTER_VERSION` 49). It returns a non-negative result or a
 negative errno and never sets `errno`. A task outside a memory group gets
 `-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,

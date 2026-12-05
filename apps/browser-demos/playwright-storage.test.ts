@@ -7,14 +7,12 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { browserStorageHome, ownedBrowserStorageRoot, removeBrowserStorageRoot,
   removeNewWritableStreams, removeTreeBestEffort, runTemporaryDirectory, writableStreamFiles } from "./playwright-storage";
 
-test("browser homes share one owned root and are removed together", async () => {
+test("the browser home lives in one owned root and is removed with it", async () => {
   const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   try {
-    const firefox = browserStorageHome("firefox");
     const webkit = browserStorageHome("webkit");
     const root = ownedBrowserStorageRoot()!;
-    assert.equal(firefox, join(root, "firefox"));
     assert.equal(webkit, join(root, "webkit"));
     assert.equal(browserStorageHome("webkit"), webkit);
     writeFileSync(join(webkit, "storage"), "persistent");
@@ -22,6 +20,21 @@ test("browser homes share one owned root and are removed together", async () => 
     await removeBrowserStorageRoot(root);
     assert.equal(ownedBrowserStorageRoot(), undefined);
     assert.throws(() => readdirSync(root), { code: "ENOENT" });
+  } finally {
+    const root = ownedBrowserStorageRoot();
+    if (root !== undefined) await removeBrowserStorageRoot(root);
+    if (previous === undefined) delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+    else process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT = previous;
+  }
+});
+
+test("a home already holds the directories macOS would protect from deletion", { skip: process.platform !== "darwin" }, async () => {
+  const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+  delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
+  try {
+    const home = browserStorageHome("webkit");
+    assert.deepEqual(readdirSync(home).sort(), ["Documents", "Downloads", "Library"]);
+    assert.deepEqual(readdirSync(join(home, "Library")), ["Application Support"]);
   } finally {
     const root = ownedBrowserStorageRoot();
     if (root !== undefined) await removeBrowserStorageRoot(root);

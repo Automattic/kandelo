@@ -813,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 48 as const;
+export const HOST_ADAPTER_VERSION = 49 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -2380,11 +2380,11 @@ export const KIFS_STAT_CERTIFICATE = {
 
 export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = 601 as const;
 
-export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 605 as const;
+export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 606 as const;
 
 /* Kernel request serving the kandelo.kgpu.v1 program extension
 * (kernel-host surface; see shared::extension_requests). */
-export const EXTENSION_REQUEST_KGPU_V1 = 603 as const;
+export const EXTENSION_REQUEST_KGPU_V1 = 604 as const;
 
 /* The argument struct size each kgpu op requires (shared::kgpu::op_arg_size).
 * The import answers -22 for any other op or size before issuing the
@@ -2398,7 +2398,7 @@ export const KGPU_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze
 
 /* Kernel request serving the kandelo.kgpu.v2 program extension
 * (kernel-host surface; see shared::extension_requests). */
-export const EXTENSION_REQUEST_KGPU_V2 = 604 as const;
+export const EXTENSION_REQUEST_KGPU_V2 = 605 as const;
 
 /* The argument struct size each kgpu.v2 op requires
 * (shared::kgpu::op_arg_size_v2), as KGPU_OP_ARG_SIZES for v1. */
@@ -2454,6 +2454,8 @@ export const KGPU_RECORD_FIELDS = {
 } as const;
 
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
+
+export const EXTENSION_REQUEST_STACK_FAULT_V1 = 603 as const;
 
 export function kernelRetryResultIsFinal(request: number): boolean {
   return request === 200 || request === 207 || request === 121 || request === 10 || request === 602;
@@ -2963,12 +2965,14 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
     { argIndex: 4, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
   ],
   603: [
-    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
   604: [
     { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
   605: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  606: [
     { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
     { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
   ],

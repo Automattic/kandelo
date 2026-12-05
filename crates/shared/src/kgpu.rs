@@ -1106,7 +1106,7 @@ mod tests {
         assert_eq!(KgpuBufferV2::memory(4, 8, KGPU_ACCESS_READ),
             KgpuBufferV2 { addr: 4, len: 8, access: KGPU_ACCESS_READ, fd: -1, handle: 0 });
         assert_eq!((KGPU_RESET_NONE, KGPU_RESET_GUILTY, KGPU_RESET_INNOCENT, KGPU_RESET_UNKNOWN), (0, 1, 2, 3));
-        assert_eq!(crate::extension_requests::KGPU_V2, 604);
+        assert_eq!(crate::extension_requests::KGPU_V2, 605);
         let d = crate::host_abi::request_arg_descriptor(crate::extension_requests::KGPU_V2)
             .expect("descriptor for KGPU_V2");
         assert_eq!(d.args.len(), 1);
@@ -1120,7 +1120,7 @@ mod tests {
         assert_eq!(KGPU_OP_CONTEXT_DESTROY, 2);
         assert_eq!(KGPU_OP_SUBMIT, 3);
         assert_eq!(KGPU_OP_WAIT, 4);
-        assert_eq!(crate::extension_requests::KGPU_V1, 603);
+        assert_eq!(crate::extension_requests::KGPU_V1, 604);
         // The kernel stages the guest argument itself: one InOut buffer
         // sized by the import's `size` argument, which the kernel then
         // requires to equal the op's struct size (at most KgpuSubmit).

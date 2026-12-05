@@ -11,8 +11,6 @@
 //    of 300 additively blended draws, each batch ended by a 1-pixel readPixels, native samplerCube on a cube
 //    map vs the translation on the six-layer 2D array. Firefox and WebKit
 //    coarsen performance.now() to 1 ms, so draws are timed in batches.
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +86,6 @@ const page = await esbuild.build({ stdin: { contents: `
 
 for (const engine of engines) {
   const options = { headless: true };
-  if (engine === "firefox" && process.platform === "darwin") options.env = { ...process.env, CFFIXED_USER_HOME: mkdtempSync(join(tmpdir(), "cube-bench-ff-")) };
   const browser = await playwright[engine].launch(options);
   const p = await browser.newPage();
   await p.setContent("<!doctype html><body></body>");
