@@ -51,7 +51,8 @@ test("the installed linux-run package boots on first use and runs the shell demo
     await expect(linuxCredits.getByRole("link", { name, exact: true })).toBeVisible();
   }
   if (production) {
-    const sources = linuxCredits.getByRole("link", { name: "Linux support source code and licenses" });
+    const notices = credits.locator("section", { hasText: "Third-party license notices" });
+    const sources = notices.getByRole("link", { name: "Linux support source code and licenses" });
     await expect(sources).toHaveAttribute("href", releasePath + "source/");
     const index = await page.request.get(releasePath + "source/");
     expect(index.ok()).toBe(true);

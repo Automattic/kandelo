@@ -4,7 +4,12 @@
 // the same list the docs site's Credits page renders.
 
 import * as React from "react";
-import { CREDITS, CREDITS_DEVELOPER, LINUX_RUN_CREDITS } from "../../../../../web-libs/kandelo-session/src/credits";
+import {
+  CREDITS,
+  CREDITS_DEVELOPER,
+  LINUX_RUN_CREDITS,
+  THIRD_PARTY_LICENSE_NOTICES,
+} from "../../../../../web-libs/kandelo-session/src/credits";
 import { linuxRunSources } from "../kernel-host/linux-run-assets";
 import { useKernelHost, useStatus } from "../kernel-host/react";
 import { useDialogDismiss } from "./use-dialog-dismiss";
@@ -25,7 +30,7 @@ export const CreditsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     );
     return () => { current = false; };
   }, [host, status]);
-  const sections = hasLinuxRun ? [...CREDITS, LINUX_RUN_CREDITS] : CREDITS;
+  const sections = [...CREDITS, ...(hasLinuxRun ? [LINUX_RUN_CREDITS] : []), THIRD_PARTY_LICENSE_NOTICES];
   const { close, ...dismiss } = useDialogDismiss(dialog, onClose);
   React.useEffect(() => {
     const element = dialog.current;
@@ -55,7 +60,7 @@ export const CreditsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             </React.Fragment>
           ))}
         </dl>
-        {section === LINUX_RUN_CREDITS && linuxRunSources &&
+        {section === THIRD_PARTY_LICENSE_NOTICES && hasLinuxRun && linuxRunSources &&
           <p><a href={linuxRunSources} target="_blank" rel="noopener noreferrer">Linux support source code and licenses</a></p>}
       </section>
     ))}
