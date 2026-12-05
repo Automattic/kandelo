@@ -1432,15 +1432,25 @@ export interface SourceOnlyBinarySnapshot {
 }
 
 /**
- * A receipt authority parsed once and pinned for one consumer lifetime.
- * Every later capture remains bound to that in-memory authority even if a
- * producer atomically replaces the aggregate pathname.
+ * A receipt authority parsed once and reused while it stays current. Each
+ * batch of captures is validated against one in-memory authority, so a batch
+ * never mixes two generations. When a producer replaces the aggregate (a
+ * partial or local build rewrites the projection and its members), the next
+ * batch reads the new authority: a long-lived consumer such as the dev
+ * server then serves the new members instead of failing every rebuilt one
+ * as "member size is A, expected B" until it restarts.
  */
 export interface SourceOnlyBinarySnapshotSession {
   snapshots(
     relPaths: readonly string[],
     maxTotalBytes: number,
   ): Array<SourceOnlyBinarySnapshot | null>;
+  /**
+   * The identity of the authority the next batch will read (re-checked on
+   * each call). It changes when the producer replaced the aggregate, so a
+   * consumer that retains captures knows to drop them.
+   */
+  authority?(): string;
 }
 
 function sourceOnlyPolicyEnabled(): boolean {
@@ -2164,9 +2174,35 @@ export function createSourceOnlyBinarySnapshotSession():
       "Source-only binary snapshots require source-only-v1 resolution",
     );
   }
-  const loaded = readSourceOnlyProjection();
+  // The aggregate's file identity. A producer replaces it atomically
+  // (a new inode) or rewrites it (a new size or mtime); either changes this.
+  const projectionPath = join(
+    sourceOnlyBinaryRoot()!,
+    SOURCE_ONLY_PROJECTION_REL_PATH,
+  );
+  const fileIdentity = (): string => {
+    const metadata = statSync(projectionPath, { bigint: true });
+    return `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeNs}:${metadata.ctimeNs}`;
+  };
+  let identity = fileIdentity();
+  let loaded = readSourceOnlyProjection();
+  const current = (): LoadedSourceOnlyProjection => {
+    const now = fileIdentity();
+    if (now !== identity) {
+      // Read after the stat: if the file changes again in between, the
+      // next call sees a newer identity and reads once more.
+      loaded = readSourceOnlyProjection();
+      identity = now;
+    }
+    return loaded;
+  };
   return {
+    authority() {
+      current();
+      return identity;
+    },
     snapshots(relPaths, maxTotalBytes) {
+      const loaded = current();
       if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0) {
         throw new Error(
           `SourceOnly snapshot total-byte limit must be a non-negative safe integer: ${maxTotalBytes}`,

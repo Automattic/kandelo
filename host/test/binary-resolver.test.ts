@@ -3621,6 +3621,7 @@ guest_path = "/usr/lib/libudev.so.1"
       mirrorPath: `${name}/${member.sourceArtifact}`,
       guestPath: "/usr/lib/libudev.so.1",
       mode: 0o755,
+      sideModule: true as const,
     })));
     for (const root of [localBinariesDir(), binariesDir()]) {
       cleanupDirs.add(join(root, "programs", "wasm32", name));
@@ -3631,8 +3632,9 @@ guest_path = "/usr/lib/libudev.so.1"
     );
     mkdirSync(libraryRoot, { recursive: true });
     cleanupDirs.add(libraryRoot);
-    // The variant is named `.wasm` but is a side module, not an
-    // executable: the executable-program policy does not judge it (round 8).
+    // The variant is named `.wasm` but is a declared side module
+    // (`sideModule`), not an executable: the executable-program policy does
+    // not judge it (round 8; review 9h M7).
     const targets = members.map((member) => realpathSync(
       linkClosureMember(binariesDir(), member, libraryRoot,
         member.relPath.endsWith(".wasm") ? groupedSideModuleWasm() : member.relPath),

@@ -4462,10 +4462,17 @@ closure. It does not fall back to `local-binaries`, fetched/indexed binaries,
 the ordinary compiled cache, or an installed host package.
 
 SourceOnly materializations are regular files and may be replaced by a later
-producer run. Vite therefore parses one aggregate authority for its lifetime,
-captures its authored kernel, rootfs, and program request batch against that
-generation, and copies the verified bytes into a private immutable temporary
-directory. The complete retained set is limited to 512 MiB before allocation.
+producer run. Vite therefore captures its authored kernel, rootfs, and program
+request batch against one parsed aggregate authority, and copies the verified
+bytes into a private immutable temporary directory. The complete retained set
+is limited to 512 MiB before allocation. Before each capture it checks the
+authority's file identity (device, inode, size, mtime, ctime): when a partial
+or local build has replaced the projection, the next request parses the new
+authority, drops the old generation's retained members, and invalidates their
+Vite modules, so a running dev server serves the rebuilt members instead of
+failing each one as "member size is A, expected B" until it restarts. A batch
+never mixes two generations, and content-addressed URLs already handed out
+keep serving the bytes they named.
 Development streams those snapshots from a content-addressed virtual endpoint;
 production emits the same snapshots as normal Rollup assets. Exact optional
 mirror globs are rewritten through that boundary, while package-output and
