@@ -27,7 +27,10 @@
 //! every `GOT.mem` except the module's own `__dso_handle`. `env` globals,
 //! tables, tags and memory are the loader's own (`__memory_base`,
 //! `__stack_pointer`, ...), and a symbol the module exports itself resolves
-//! to the module. WHY one rule: this list once kept `GOT.mem __dso_handle`,
+//! to the module. The SDK's shadow-stack guard imports
+//! (`loader_v1::PROGRAM_EXPORTS`) are no binding rows (the loader takes
+//! them from the program's exports), but the program must still export
+//! them, so they are on the list too. WHY one rule: this list once kept `GOT.mem __dso_handle`,
 //! which every C++ side module imports and the loader never binds, so the
 //! check would have failed every correct program that loads one.
 use std::collections::BTreeSet;
@@ -51,7 +54,9 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
                     let import = import.map_err(|error| error.to_string())?;
                     let function = matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_));
                     let global = matches!(import.ty, TypeRef::Global(_));
-                    if loader_v1::program_binding(import.module, import.name, function, global).is_some() {
+                    if loader_v1::program_binding(import.module, import.name, function, global).is_some()
+                        || (import.module == "env" && loader_v1::PROGRAM_EXPORTS.contains(&import.name))
+                    {
                         needed.insert(import.name.to_string());
                     }
                 }
@@ -209,6 +214,52 @@ mod tests {
         assert_eq!(program_binding("GOT.mem", "stderr", false, true), Some(BIND_DATA));
         assert_eq!(program_binding("GOT.mem", "__dso_handle", false, true), None);
         assert_eq!(program_binding("other", "f", true, false), None);
+        assert_eq!(program_binding("env", "__kandelo_stack_overflow", true, false), None);
+    }
+
+    /// The SDK's shadow-stack guard adds exactly `PROGRAM_EXPORTS` to a
+    /// side module that adjusts its stack, and a program must export each:
+    /// the loader takes them from its exports, since its dynamic symbol
+    /// index leaves `__kandelo_` names out. Before, the guard's trampoline
+    /// was a binding row that never resolved, and every guarded side
+    /// module failed to load ("unresolved side module binding:
+    /// __kandelo_stack_overflow").
+    #[test]
+    fn a_guarded_side_module_needs_the_stack_guard_from_the_program() {
+        let side_module = wat::parse_str(
+            r#"(module
+                (@custom "dylink.0" "")
+                (import "env" "memory" (memory 1))
+                (import "env" "__stack_pointer" (global (mut i32)))
+                (import "env" "puts" (func $puts (param i32) (result i32)))
+                (func (export "f") (local i32)
+                    global.get 0
+                    i32.const 16
+                    i32.sub
+                    global.set 0))"#,
+        )
+        .unwrap();
+        let guarded = stack_check::guard_stack_pointer(&side_module, true).unwrap().unwrap();
+        let mut added = Vec::new();
+        for payload in Parser::new(0).parse_all(&guarded) {
+            if let Payload::ImportSection(section) = payload.unwrap() {
+                for import in section.into_imports() {
+                    let import = import.unwrap();
+                    if import.module == "env"
+                        && !["memory", "__stack_pointer", "puts"].contains(&import.name)
+                    {
+                        added.push(import.name.to_string());
+                    }
+                }
+            }
+        }
+        added.sort();
+        assert_eq!(added, loader_v1::PROGRAM_EXPORTS);
+        let mut expected: Vec<String> =
+            loader_v1::PROGRAM_EXPORTS.iter().map(|name| name.to_string()).collect();
+        expected.push("puts".into());
+        expected.sort();
+        assert_eq!(program_symbols(&guarded).unwrap(), expected);
     }
 
     #[test]

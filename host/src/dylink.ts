@@ -13,6 +13,7 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
   MEMORY_GROUP_IMPORT,
@@ -2147,6 +2148,13 @@ function* instantiateSharedLibrarySteps(
                 // ownership between the loader and coordinator. Missing
                 // activation imports fail before the side module executes.
                 value = undefined;
+              } else if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) {
+                // loader_v1::PROGRAM_EXPORTS, the SDK's shadow-stack guard:
+                // always the program's own export from this thread's
+                // instance (its own stack window), never a binding row (the
+                // program's symbol index leaves `__kandelo_` names out) or
+                // another module's definition.
+                value = options.globalSymbols.get(prop);
               } else if (guestBindings) {
                 value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
               } else {
@@ -2177,6 +2185,7 @@ function* instantiateSharedLibrarySteps(
             hasCompleteForkInstrumentation
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
+          if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) return options.globalSymbols.has(prop);
           if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);

@@ -730,7 +730,12 @@ __stack_base]`, the assignment is not committed and the thread receives
 `SIGSEGV` before any store through the bad pointer. A handler installed with
 `SA_ONSTACK` runs on the alternate stack and may `siglongjmp` out. Without
 one, the process dies with `SIGSEGV`, the same outcome Linux produces when it
-cannot push a signal frame. Each pthread has its own window. The engine's
+cannot push a signal frame. Each pthread has its own window. A side module
+(`-shared`) gets the same check: it imports `__stack_limit`, `__stack_base`,
+`__stack_check_suspend` and `__kandelo_stack_overflow` from `env`, and the
+loader takes them from the program's exports on the calling thread
+(`loader_v1::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
+program's dynamic symbol index, which leaves `__kandelo_` names out. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 

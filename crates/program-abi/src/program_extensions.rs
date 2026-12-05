@@ -184,11 +184,24 @@ pub mod loader_v1 {
     /// handle (C++ `__cxa_atexit` registrations name it), which is the
     /// module's memory base, never a program symbol.
     pub const LOADER_DATA: &[&str] = &["__dso_handle"];
+    /// `env` imports the loader takes from the program's own exports, not
+    /// through a binding row: the SDK's shadow-stack guard
+    /// (crates/stack-check), which adds them to every side module that
+    /// adjusts its shadow stack. Every SDK executable exports them
+    /// (kandelo-cc's link flags), and each thread's own instance supplies
+    /// its own stack window. WHY not binding rows: the program's dynamic
+    /// symbol index (sdk/lld patch) leaves `__kandelo_` names out as
+    /// private platform hooks and lists no globals, so a row for
+    /// `__kandelo_stack_overflow` never resolved and every guarded side
+    /// module failed to load ("unresolved side module binding").
+    pub const PROGRAM_EXPORTS: &[&str] =
+        &["__kandelo_stack_overflow", "__stack_base", "__stack_check_suspend", "__stack_limit"];
 
     /// How the loader binds a side module's import from the program that
     /// maps it: the binding row INSPECT answers, or `None` when the
     /// loader, the activation or the engine supplies it (memory, table,
-    /// `__memory_base`, ...). The one definition of which imports a
+    /// `__memory_base`, ...) or the loader takes it from the program's
+    /// exports (`PROGRAM_EXPORTS`). The one definition of which imports a
     /// program must provide: the host's INSPECT reads the same constants
     /// (generated into `host/src/generated/program-extensions.ts`), and
     /// the build's export check (`xtask side-module-imports`) calls this.
@@ -196,7 +209,8 @@ pub mod loader_v1 {
         match module {
             "env" if function
                 && !ACTIVATION_FUNCTIONS.contains(&name)
-                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX) => Some(BIND_DIRECT),
+                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX)
+                && !PROGRAM_EXPORTS.contains(&name) => Some(BIND_DIRECT),
             "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
             "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
             _ => None,

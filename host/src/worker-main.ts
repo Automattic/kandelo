@@ -185,6 +185,7 @@ import {
   LOADER_ADVANCE,
   LOADER_BIND_DATA,
   LOADER_DATA,
+  LOADER_PROGRAM_EXPORTS,
   LOADER_BIND_DIRECT,
   LOADER_BIND_FUNCTION_POINTER,
   LOADER_BIND_WEAK,
@@ -2006,7 +2007,8 @@ export function buildDlopenImports(
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
           !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
-          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX)) {
+          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
+          !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
         bindings.push({ name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
         bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });

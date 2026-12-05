@@ -51,6 +51,7 @@ export const ABI56_LOADER_IMPORTS = ["__wasm_dlclose", "__wasm_dlerror", "__wasm
 export const LOADER_ACTIVATION_FUNCTIONS = ["fork"] as const;
 export const LOADER_ACTIVATION_FUNCTION_PREFIX = "__wpk_fork_" as const;
 export const LOADER_DATA = ["__dso_handle"] as const;
+export const LOADER_PROGRAM_EXPORTS = ["__kandelo_stack_overflow", "__stack_base", "__stack_check_suspend", "__stack_limit"] as const;
 export const LOADER_INSPECT = 1 as const;
 export const LOADER_MAP = 2 as const;
 export const LOADER_ADVANCE = 3 as const;
