@@ -195,6 +195,44 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
     .toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
 });
 
+// The maintainer's own case (slice 7 round 8): a person types an SDL
+// program's command in the terminal of a kgpu display machine (not a Wayland
+// session), and its keys arrive. The playground's launcher sets no
+// SDL_EVDEV_DEVICES, so SDL finds the keyboard through libudev
+// (/usr/lib/libudev.so.1, a lazy file the page fetches on first read). The
+// shell the first Escape hands back is ordinary, so the program starts
+// grouped through a display terminal, as the Freeciv relaunch case does.
+test("an SDL program started from the terminal reads its keys through udev", async ({ page }) => {
+  test.setTimeout(240_000);
+  await gotoMachineOrSkip(page, "sdl2");
+  const display = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const canvas = display.locator(".kmodeset-canvas").first();
+  const presents = async () => Number(await display.getAttribute("data-kms-present-count"));
+  const terminalButton = page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true });
+  await expect(canvas).toBeVisible({ timeout: 90_000 });
+  await expect.poll(presents, { timeout: 90_000 }).toBeGreaterThan(0);
+  const firstOwner = await display.getAttribute("data-kms-owner-pid");
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(terminalButton).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  const terminal = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows");
+  await expect.poll(() => terminal.innerText(), { timeout: 30_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+
+  await page.keyboard.insertText("kandelo-page-terminal --display=kms /usr/bin/sdl2");
+  await page.keyboard.press("Enter");
+  await expect(canvas).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => display.getAttribute("data-kms-owner-pid"), { timeout: 60_000 }).not.toBe(firstOwner);
+  const started = await presents();
+  await expect.poll(presents, { timeout: 60_000 }).toBeGreaterThan(started);
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(terminalButton).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  await expect.poll(() => terminal.innerText(), { timeout: 30_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+  await page.keyboard.insertText('printf "TERMINAL_SDL2_EXIT=%s\\n" "$?"');
+  await page.keyboard.press("Enter");
+  await expect.poll(() => terminal.innerText()).toMatch(/^TERMINAL_SDL2_EXIT=0$/m);
+});
+
 test("KMS primary scanout stays opaque between shader page flips and vblank", async ({ page }) => {
   test.setTimeout(180_000);
   await gotoMachineOrSkip(page, "sdl2");
@@ -436,7 +474,9 @@ test("shader presets switch while the playground's audio plays", async ({ page }
   // The case must then fail at that switch. Index 2 reloads plasma, whose
   // palette cycles (9c review M8): the case must not take the cycling for
   // a switch.
-  const samePresetIndex = Number(process.env.KANDELO_SDL2_PERTURB_SAME_PRESET ?? "-1");
+  // An empty variable is unset (a wrapper that forwards it unset must not
+  // select switch 0).
+  const samePresetIndex = Number(process.env.KANDELO_SDL2_PERTURB_SAME_PRESET || "-1");
   await canvas.focus();
   let previous = await frames();
   let current = "";
