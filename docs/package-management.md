@@ -1058,6 +1058,13 @@ which the binary resolver accepts as a fetched generation and
 generations. The direct local tier (`local-binaries/programs/`) holds
 program generations only; a local build serves a library's side modules
 from the source-only projection.
+The binary resolver's executable-program policy (an entry point, the ABI
+export, only the program extensions every backend supports) judges program
+outputs named `.wasm`, never a runtime-file member: a side module has no
+`_start`, and a grouped variant imports the memory-group extensions only a
+grouped Worker supplies. The loader that maps a side module judges it there
+(inspection at `dlopen`; the variant's identity, layout and ABI in
+runtime-core's side-module variant admission).
 
 A side module takes its libc, and anything else it does not define, from the
 program that loads it: each function it imports from `env` and each symbol it

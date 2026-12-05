@@ -381,6 +381,8 @@ interface ProgramPackageClosureMember {
   sourceArtifact: string;
   cacheKey: string;
   forkInstrumentation: "auto" | "disabled" | null;
+  /** A declared run-time file, not a program output (artifactPolicyApplies). */
+  runtimeFile: boolean;
   originalWasm?: string;
   projectionIdentity: string;
 }
@@ -1379,6 +1381,8 @@ interface SourceOnlyProjectionMember {
   sha256: string;
   forkInstrumentation: "auto" | "disabled" | null;
   associatedOriginal: boolean;
+  /** A declared run-time file, not a program output (artifactPolicyApplies). */
+  runtimeFile: boolean;
 }
 
 function originalCompanionRelPath(packageName: string, arch: string, cacheKey: string, artifact: string): string {
@@ -1903,6 +1907,7 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
         ...memberRecord,
         forkInstrumentation: null,
         associatedOriginal: false,
+        runtimeFile: false,
       };
       members.push(member);
     }
@@ -2010,6 +2015,7 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
           member.forkInstrumentation = !expected.associatedOriginal && expected.declaration.kind === "output"
             ? expected.declaration.forkInstrumentation ?? null
             : null;
+          member.runtimeFile = !expected.associatedOriginal && expected.declaration.kind === "runtime-file";
           return false;
         })
       ) {
@@ -2048,7 +2054,7 @@ function validateSourceOnlyMember(
         `member size is ${before.size}, expected ${member.size}`,
       );
     }
-    const inspectArtifactBytes = !member.associatedOriginal && (
+    const inspectArtifactBytes = !member.associatedOriginal && !member.runtimeFile && (
       member.mirrorPath.endsWith(".wasm")
       || member.mirrorPath.endsWith(".vfs")
       || member.mirrorPath.endsWith(".vfs.zst")
@@ -2091,6 +2097,7 @@ function validateSourceOnlyMember(
         retainedBytes,
         member.mirrorPath,
         member.forkInstrumentation,
+        member.runtimeFile,
       )
     ) {
       throw new Error("member is rejected by artifact policy");
@@ -2764,6 +2771,7 @@ function closureForProjection(
       forkInstrumentation: member.kind === "output"
         ? member.forkInstrumentation ?? null
         : null,
+      runtimeFile: member.kind === "runtime-file",
       ...(member.originalWasm === undefined ? {} : { originalWasm: member.originalWasm }),
       projectionIdentity,
     }),
@@ -3135,6 +3143,7 @@ export function resolveDirectProgramPackageArtifact(
             pinned,
             member.relPath,
             member.forkInstrumentation,
+            member.runtimeFile,
           )
         ) {
           throw new Error("member is rejected by artifact policy");
@@ -3230,8 +3239,9 @@ function hasWasmArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): boolean {
-  if (!relPath.endsWith(".wasm")) return false;
+  if (!artifactPolicyApplies(relPath, runtimeFile)) return false;
   try {
     return hasWasmArtifactPolicyFailuresForBytes(
       readFileSync(path),
@@ -3245,12 +3255,31 @@ function hasWasmArtifactPolicyFailures(
   }
 }
 
+/**
+ * Whether the executable-program artifact policy judges `relPath`.
+ *
+ * It judges a program output named `.wasm`: an executable needs its entry
+ * point and ABI export, and may require only the program extensions every
+ * backend supports. A package's declared run-time file is not an executable
+ * even when its name ends in `.wasm`: a library's side module and its grouped
+ * variant (`[[side_modules]]`, such as libudev-zero's `libudev-shared.wasm`)
+ * have no `_start`, and the variant requires the memory-group extensions only
+ * a grouped Worker supplies. The loader that maps a side module judges it
+ * there (inspection at dlopen; a variant's identity, layout and ABI in
+ * runtime-core's side-module variant admission), as for a run-time file named
+ * `.so`, which this policy never read.
+ */
+function artifactPolicyApplies(relPath: string, runtimeFile: boolean): boolean {
+  return relPath.endsWith(".wasm") && !runtimeFile;
+}
+
 function hasWasmArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): boolean {
-  if (!relPath.endsWith(".wasm")) return false;
+  if (!artifactPolicyApplies(relPath, runtimeFile)) return false;
   try {
     const programBytes = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(programBytes).set(bytes);
@@ -3283,11 +3312,13 @@ function hasBinaryArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): boolean {
   return hasWasmArtifactPolicyFailures(
     path,
     relPath,
     capturedForkInstrumentation,
+    runtimeFile,
   );
 }
 
@@ -3295,11 +3326,13 @@ function hasBinaryArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): boolean {
   return hasWasmArtifactPolicyFailuresForBytes(
     bytes,
     relPath,
     capturedForkInstrumentation,
+    runtimeFile,
   );
 }
 
@@ -3307,6 +3340,7 @@ function chooseBinaryCandidate(
   candidates: string[],
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): string | null {
   const existing = candidates.filter(pathEntryExists);
   if (existing.length === 0) return null;
@@ -3318,6 +3352,7 @@ function chooseBinaryCandidate(
           candidate,
           relPath,
           capturedForkInstrumentation,
+          runtimeFile,
         );
     } catch {
       return false;
@@ -3329,6 +3364,7 @@ function pinScalarCandidate(
   candidate: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  runtimeFile = false,
 ): string {
   try {
     const metadata = lstatSync(candidate);
@@ -3340,6 +3376,7 @@ function pinScalarCandidate(
         pinned,
         relPath,
         capturedForkInstrumentation,
+        runtimeFile,
       )
     ) {
       throw new Error("canonical target is not an accepted regular file");
@@ -4231,6 +4268,7 @@ function tryResolveBinarySetFromTiers(
         candidates,
         relPath,
         closureMembers?.[index]?.forkInstrumentation,
+        closureMembers?.[index]?.runtimeFile,
       );
       if (candidate) {
         selected.push(candidate);
@@ -4254,6 +4292,7 @@ function tryResolveBinarySetFromTiers(
             path,
             relPaths[index]!,
             closureMembers[index]!.forkInstrumentation,
+            closureMembers[index]!.runtimeFile,
           )
             ? [relPaths[index]!]
             : []
@@ -4273,6 +4312,7 @@ function tryResolveBinarySetFromTiers(
           path,
           relPaths[index]!,
           closureMembers?.[index]?.forkInstrumentation,
+          closureMembers?.[index]?.runtimeFile,
         )
       );
     }
