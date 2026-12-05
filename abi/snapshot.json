@@ -1573,6 +1573,7 @@
   "extension_requests": {
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
+    "MEMORY_GROUP_BREAK_COW_V1": 604,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
     "STACK_FAULT_V1": 603,
@@ -2525,7 +2526,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 48,
+      "required_host_adapter_version": 49,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2613,6 +2614,7 @@
       "kernel_group_root_control",
       "kernel_handle_channel_record_complete",
       "kernel_initial_group_exec_target_admit",
+      "kernel_memory_group_break_cow",
       "kernel_memory_group_capabilities",
       "kernel_memory_group_configure",
       "kernel_memory_group_create",
@@ -2778,7 +2780,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 48,
+    "version": 49,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4831,6 +4833,11 @@
       "kind": "func",
       "name": "kernel_mark_process_signaled",
       "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_break_cow",
+      "signature": "(i32,i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -8681,10 +8688,12 @@
       "bounds": -1,
       "busy": -4,
       "metadata": -3,
-      "module": "kandelo.host-memory.v2",
+      "module": "kandelo.host-memory.v3",
+      "noMemory": -6,
+      "private": 4,
       "protection": -2,
       "publicationFailed": -5,
-      "version": 2
+      "version": 3
     },
     "capability_admission": 1,
     "completion": {

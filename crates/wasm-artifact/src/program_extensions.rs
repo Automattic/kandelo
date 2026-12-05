@@ -4,7 +4,7 @@ use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, klog_v1 as klog, stack_v1 as stack,
-    memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
+    GROUPED_KERNEL_IMPORTS, stat_cache_v1 as stat_cache,
     loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
@@ -67,16 +67,19 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
             }
             continue;
         }
-        if import.module == growth::MODULE && supported.contains(&growth::MODULE) {
+        // Growth and copy-on-write: each module has one (i32) -> i32 function.
+        if let Some(&(module, name)) = GROUPED_KERNEL_IMPORTS.iter()
+            .find(|(module, _)| import.module == *module && supported.contains(module))
+        {
             let matches: Vec<_> = facts.function_import_entries.iter()
-                .filter(|entry| entry.module == growth::MODULE && entry.name == growth::IMPORT).collect();
-            if import.name != growth::IMPORT || import.kind != DescriptorKind::Function
+                .filter(|entry| entry.module == module && entry.name == name).collect();
+            if import.name != name || import.kind != DescriptorKind::Function
                 || facts.memory_pointer_widths.as_slice() != [4] || matches.len() != 1
                 || matches.iter().any(|entry| entry.params.len() != 1 || entry.results.len() != 1
                     || entry.params[0].code != 0x7f || entry.params[0].heap_type.is_some() || entry.params[0].shared
                     || entry.results[0].code != 0x7f || entry.results[0].heap_type.is_some() || entry.results[0].shared)
             {
-                failures.push(format!("incompatible grouped growth import {}.{}", import.module, import.name));
+                failures.push(format!("incompatible grouped kernel import {}.{}", import.module, import.name));
             }
             continue;
         }

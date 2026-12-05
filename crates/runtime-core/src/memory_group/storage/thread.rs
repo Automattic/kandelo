@@ -40,25 +40,32 @@ impl Storage {
     /// The ProcessTable MM supplies this exact task's reserved virtual slot.
     /// Preflight every private frame before the first store. No host allocator
     /// chooses the slot or charges a second pthread quota.
-    pub(crate) fn initialize_thread_control(&self, memory: &mut impl PhysicalMemory,
+    ///
+    /// A slot page aliased at fork is broken first, so the new thread's
+    /// controls never land in a frame another image still names. A break
+    /// that fails partway leaves the pages already broken private.
+    pub(crate) fn initialize_thread_control(&mut self, memory: &mut impl PhysicalMemory,
         root: GroupAdmission, address: u32, length: u32,
     ) -> Result<(), Errno> {
-        let key = self.owned(root)?.image;
-        let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
-        if !image.source_live || !image.exposed || image.stopping || image.pause.is_some() {
-            return Err(Errno::EAGAIN);
-        }
         const PAGES: usize = wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT as usize;
-        if address % PAGE != 0 || length != PAGES as u32 * PAGE { return Err(Errno::EINVAL); }
-        let table = image.allocation.ok_or(Errno::EIO)?.controls.address();
-        let extent = memory.atomic_load(table)?;
-        if extent > image.layout.maximum_pages { return Err(Errno::EIO); }
-        if u64::from(address) + u64::from(length) > u64::from(extent) * u64::from(PAGE) {
-            return Err(Errno::EFAULT);
+        let table = self.thread_control_table(memory, root, address, length)?;
+        let physical_pages = memory.current_pages()?;
+        let slot = address / PAGE..address / PAGE + PAGES as u32;
+        for virtual_page in slot.clone() {
+            let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + virtual_page * 4)?;
+            if pte & 3 != 3 || pte >> 16 == 0 || pte >> 16 >= physical_pages { return Err(Errno::EFAULT); }
         }
+        for virtual_page in slot.clone() {
+            let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + virtual_page * 4)?;
+            if pte & COPY_ON_WRITE != 0 {
+                self.break_copy_on_write(memory, root, virtual_page * PAGE)?;
+            }
+        }
+        let table = self.thread_control_table(memory, root, address, length)?;
+        let image = self.images.get(&self.owned(root)?.image).ok_or(Errno::ESRCH)?;
         let physical_pages = memory.current_pages()?;
         let mut targets = [0u32; PAGES];
-        for (index, virtual_page) in (address / PAGE..address / PAGE + PAGES as u32).enumerate() {
+        for (index, virtual_page) in slot.enumerate() {
             let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + virtual_page * 4)?;
             let frame = pte >> 16;
             if pte & 3 != 3 || frame == 0 || frame >= physical_pages { return Err(Errno::EFAULT); }
@@ -67,6 +74,27 @@ impl Storage {
         }
         for frame in targets { memory.fill(frame * PAGE, PAGE, 0)?; }
         Ok(())
+    }
+
+    /// The root table of an image that may initialize the thread-control
+    /// slot at `address`, after checking the slot's shape and extent.
+    fn thread_control_table(&self, memory: &impl PhysicalMemory,
+        root: GroupAdmission, address: u32, length: u32,
+    ) -> Result<u32, Errno> {
+        let key = self.owned(root)?.image;
+        let image = self.images.get(&key).ok_or(Errno::ESRCH)?;
+        if !image.source_live || !image.exposed || image.stopping || image.pause.is_some() {
+            return Err(Errno::EAGAIN);
+        }
+        const PAGES: u32 = wasm_posix_shared::process_memory::PAGES_PER_THREAD_SLOT;
+        if address % PAGE != 0 || length != PAGES * PAGE { return Err(Errno::EINVAL); }
+        let table = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        let extent = memory.atomic_load(table)?;
+        if extent > image.layout.maximum_pages { return Err(Errno::EIO); }
+        if u64::from(address) + u64::from(length) > u64::from(extent) * u64::from(PAGE) {
+            return Err(Errno::EFAULT);
+        }
+        Ok(table)
     }
 
     pub(crate) fn release_stopped_thread(
@@ -166,11 +194,14 @@ impl Storage {
                 return Err(Errno::EAGAIN);
             }
         }
+        // The slot stays mapped for its next thread, so the image keeps
+        // naming each frame and keeps any copy-on-write share in it. A slot
+        // page fork aliased is still a writable slot page.
         let end = ((u64::from(address) + u64::from(length)) / u64::from(PAGE)) as u32;
         for at in address / PAGE..end {
             let entry = memory.atomic_load(root + layout::ROOT_HEADER_BYTES + at * 4)?;
             let page = entry >> 16;
-            if entry & 0xffff != 3
+            if entry & 0xffff & !COPY_ON_WRITE != 3
                 || page == 0
                 || page >= self.maximum_pages
                 || page >= memory.current_pages()?
@@ -225,7 +256,7 @@ mod tests {
     const LENGTH: u32 = 4 * PAGE;
     #[test]
     fn initialization_clears_virtual_controls_without_touching_a_permuted_neighbor() {
-        let (_groups, storage, mut memory, root) = controls();
+        let (_groups, mut storage, mut memory, root) = controls();
         let table = storage.descriptor(root).unwrap().root + layout::ROOT_HEADER_BYTES;
         for frame in storage.images.get(&storage.owned(root).unwrap().image).unwrap().payload.iter() {
             memory.fill(*frame * PAGE, PAGE, 0xa7).unwrap();
@@ -250,7 +281,7 @@ mod tests {
     #[test]
     fn initialization_preflights_the_last_page_before_clearing_any_control() {
         for corrupt in [1, 2] {
-            let (_groups, storage, mut memory, root) = controls();
+            let (_groups, mut storage, mut memory, root) = controls();
             let table = storage.descriptor(root).unwrap().root + layout::ROOT_HEADER_BYTES;
             let first = memory.atomic_load(table + ADDRESS / PAGE * 4).unwrap();
             let last = memory.atomic_load(table + ((ADDRESS + LENGTH) / PAGE - 1) * 4).unwrap();
@@ -262,6 +293,56 @@ mod tests {
             let mut bytes = [0; 16];
             memory.read(first & 0xffff0000, &mut bytes).unwrap();
             assert_eq!(bytes, [0xa7; 16]);
+        }
+    }
+
+    #[test]
+    fn initialization_breaks_a_slot_aliased_at_fork() {
+        let (mut groups, mut storage, mut memory, root) = controls();
+        let table = |storage: &Storage, admission| {
+            storage.descriptor(admission).unwrap().root + layout::ROOT_HEADER_BYTES
+        };
+        let pages = ADDRESS / PAGE..(ADDRESS + LENGTH) / PAGE;
+        let frames: alloc::vec::Vec<u32> = pages
+            .clone()
+            .map(|page| memory.atomic_load(table(&storage, root) + page * 4).unwrap() >> 16)
+            .collect();
+        for frame in &frames {
+            memory.fill(frame * PAGE, PAGE, 0xa7).unwrap();
+        }
+        let descriptor = storage.descriptor(root).unwrap();
+        let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+        memory.atomic_store(descriptor.replica + layout::REPLICA_ACK, epoch).unwrap();
+        let child = groups.prepare_image(root.group(), 102, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, root, epoch, child, &[(root.record(), 16)])
+            .unwrap();
+        groups.start(child).unwrap();
+        storage.publish(child).unwrap();
+        storage.resume_image(&mut memory, root, epoch).unwrap();
+        for (page, frame) in pages.clone().zip(&frames) {
+            let entry = memory.atomic_load(table(&storage, child) + page * 4).unwrap();
+            assert_eq!(entry, frame * PAGE | 3 | COPY_ON_WRITE);
+        }
+        storage.initialize_thread_control(&mut memory, child, ADDRESS, LENGTH).unwrap();
+        let mut bytes = [0; 16];
+        for (page, frame) in pages.clone().zip(&frames) {
+            let entry = memory.atomic_load(table(&storage, child) + page * 4).unwrap();
+            assert_eq!(entry & 0xffff, 3);
+            memory.read(entry & 0xffff0000, &mut bytes).unwrap();
+            assert_eq!(bytes, [0; 16]);
+            // The parent still reads its bytes from the frame it keeps.
+            memory.read(frame * PAGE, &mut bytes).unwrap();
+            assert_eq!(bytes, [0xa7; 16]);
+            assert_eq!(storage.cow_shares[*frame as usize], 1);
+        }
+        // The parent is now the sole sharer and takes each frame in place.
+        let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
+        storage.initialize_thread_control(&mut memory, root, ADDRESS, LENGTH).unwrap();
+        assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before);
+        for (page, frame) in pages.zip(&frames) {
+            assert_eq!(memory.atomic_load(table(&storage, root) + page * 4).unwrap(), frame * PAGE | 3);
+            assert_eq!(storage.cow_shares[*frame as usize], 0);
         }
     }
 
@@ -508,5 +589,49 @@ mod tests {
             ),
             Err(Errno::EINVAL)
         );
+    }
+
+    #[test]
+    fn thread_stack_release_over_copy_on_write_pages() {
+        let (mut groups, mut storage, mut memory, root) = controls();
+        let thread = thread(&mut groups, &mut storage, &mut memory, root);
+        let table = storage.descriptor(root).unwrap().root + layout::ROOT_HEADER_BYTES;
+        // The thread's channel covers the slot's last two pages, which fork
+        // copies. The first two are aliased copy-on-write.
+        let channel = ADDRESS + 2 * PAGE + 16;
+        let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+        for admission in [root, thread] {
+            let replica = storage.descriptor(admission).unwrap().replica;
+            memory.atomic_store(replica + layout::REPLICA_ACK, epoch).unwrap();
+        }
+        let child = groups.prepare_image(root.group(), 102, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, root, epoch, child,
+                &[(root.record(), 16), (thread.record(), channel)])
+            .unwrap();
+        groups.start(child).unwrap();
+        storage.publish(child).unwrap();
+        storage.resume_image(&mut memory, root, epoch).unwrap();
+        let slot = ADDRESS / PAGE..(ADDRESS + LENGTH) / PAGE;
+        let entries: alloc::vec::Vec<u32> =
+            slot.clone().map(|page| memory.atomic_load(table + page * 4).unwrap()).collect();
+        assert_eq!(entries[0] & COPY_ON_WRITE, COPY_ON_WRITE);
+        assert_eq!(entries[1] & COPY_ON_WRITE, COPY_ON_WRITE);
+        assert_eq!(entries[2] & COPY_ON_WRITE, 0);
+        // The thread exits. Its slot stays mapped for reuse, so the image
+        // still names every slot frame: release returns only the scratch
+        // and drops no share.
+        storage.note_quiescent(&mut memory, thread).unwrap();
+        let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
+        storage
+            .release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || Ok(()))
+            .unwrap();
+        assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before - 2);
+        for (page, entry) in slot.zip(&entries) {
+            assert_eq!(memory.atomic_load(table + page * 4).unwrap(), *entry);
+            if entry & COPY_ON_WRITE != 0 {
+                assert_eq!(storage.cow_shares[(entry >> 16) as usize], 2);
+            }
+        }
     }
 }

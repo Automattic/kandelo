@@ -737,6 +737,156 @@ mod tests {
         f.process.table.acknowledge_group_channel_completion(f.parent, ordinary.token).unwrap();
     }
 
+    #[test]
+    fn grouped_completion_breaks_copy_on_write_and_reports_refusal() {
+        use crate::group_completion::Effect as F;
+        use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let channel = f.process.table.group_task_channel(f.parent).unwrap();
+        f.process.table.bind_group_completion_channel(f.parent, channel).unwrap();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        fn entry<H: HostIO>(f: &Fixture<H>, root: u32, page: u32) -> u32 {
+            f.host.group_memory_atomic_load(f.resource, root + G::ROOT_HEADER_BYTES + page * 4).unwrap()
+        }
+        // fork() aliased the parent's untouched writable private pages.
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let mut shared = (0..extent)
+            .filter(|page| entry(&f, root, *page) & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3);
+        let (first, second) = (shared.next().unwrap(), shared.next().unwrap());
+        fn request<H: HostIO>(f: &mut Fixture<H>, channel: u32, address: u32) -> [u32; 3] {
+            for (offset, value) in [(CH::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
+                (CH::SYSCALL_OFFSET, wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1),
+                (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, address), (CH::ARGS_OFFSET + 4, 0)] {
+                clone_word(f, channel + offset as u32, Some(value));
+            }
+            let call = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
+            assert!(matches!(f.process.table.dispatch_group_channel_request(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
+            let result = [CH::RETURN_OFFSET, CH::RETURN_OFFSET + 4, CH::ERRNO_OFFSET]
+                .map(|offset| clone_word(f, channel + offset as u32, None));
+            f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
+            clone_word(f, channel + CH::STATUS_OFFSET as u32, Some(wasm_posix_shared::ChannelStatus::Idle as u32));
+            result
+        }
+        // The answer is the physical address of a private copy, and the
+        // parent's entry now names it without the bit.
+        let old = entry(&f, root, first);
+        let [low, high, errno] = request(&mut f, channel, first * 65536 + 8);
+        assert_eq!((high, errno), (0, 0));
+        assert_eq!(low % 65536, 8);
+        assert_eq!(entry(&f, root, first), low & 0xffff0000 | 3);
+        assert_ne!(low >> 16, old >> 16);
+        // Exhaust the frame pool, then ask for a copy that needs a frame.
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let mut memory = HostMemory { resource: store.resource(), host: &mut f.host };
+        let mut delta = 1024;
+        while delta > 0 {
+            if store.grow_private(&mut memory, admission, delta).is_err() { delta /= 2; }
+        }
+        let held = entry(&f, root, second);
+        let refused = request(&mut f, channel, second * 65536);
+        assert_eq!(refused, [u32::MAX, u32::MAX, Errno::ENOMEM as u32]);
+        assert_eq!(entry(&f, root, second), held);
+        assert_eq!(held & COPY_ON_WRITE, COPY_ON_WRITE);
+    }
+
+    /// A kernel copy-out into a forked grouped process breaks every aliased
+    /// page it spans, in the kernel, before it asks the host to write.
+    #[test]
+    fn kernel_copy_out_breaks_aliased_pages_before_the_host_write() {
+        use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        fn pte<H: HostIO>(f: &Fixture<H>, root: u32, page: u32) -> u32 {
+            f.host.group_memory_atomic_load(f.resource, root + G::ROOT_HEADER_BYTES + page * 4).unwrap()
+        }
+        macro_rules! entry { ($f:expr, $page:expr) => { pte(&$f, root, $page) }; }
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let page = (1..extent)
+            .find(|page| [page - 1, *page].iter().all(|at| entry!(f, *at) & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3))
+            .unwrap();
+        let before = [entry!(f, page - 1), entry!(f, page)];
+        // Eight bytes across the boundary between two aliased pages. The
+        // fixture host has no process byte import, so the write itself fails
+        // after the breaks.
+        let result = f.process.table.write_process_bytes(&mut f.host, f.parent.pid,
+            u64::from(page * 65536 - 4), &[7; 8]);
+        assert_eq!(result, Err(Errno::EFAULT));
+        for (at, old) in [page - 1, page].into_iter().zip(before) {
+            let now = entry!(f, at);
+            assert_eq!(now & (COPY_ON_WRITE | 3), 3);
+            assert_ne!(now >> 16, old >> 16);
+        }
+        // Pages outside the range keep their alias.
+        if let Some(other) = (0..extent).find(|at| *at + 1 < page - 1 && entry!(f, *at) & COPY_ON_WRITE != 0) {
+            assert_eq!(entry!(f, other) & COPY_ON_WRITE, COPY_ON_WRITE);
+        }
+        // A pid with no grouped image breaks nothing.
+        assert_eq!(f.process.table.break_process_copy_on_write(&mut f.host, 9999, 0, 8), Ok(()));
+    }
+
+    /// libc resets its channel to IDLE and only then copies a completion's
+    /// data words into caller buffers and reads the signal record. A store
+    /// there to a copy-on-write page asks for MEMORY_GROUP_BREAK_COW_V1 on the same
+    /// channel. That nested request must leave the prior record intact.
+    #[test]
+    fn copy_on_write_break_keeps_the_prior_signal_record_and_data() {
+        use crate::group_completion::Effect as F;
+        use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let channel = f.process.table.group_task_channel(f.parent).unwrap();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let page = (0..extent)
+            .find(|page| {
+                let entry = f.host.group_memory_atomic_load(f.resource,
+                    root + G::ROOT_HEADER_BYTES + page * 4).unwrap();
+                entry & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3
+            })
+            .unwrap();
+        // An ordinary request completes with a caught signal pending.
+        let process = f.process.table.get_mut(f.parent.pid).unwrap();
+        process.signals.set_action(10, crate::signal::SignalAction {
+            handler: crate::signal::SignalHandler::Handler(37), flags: 0, mask: 0,
+        }).unwrap();
+        assert!(process.raise_for_thread(f.parent.tid, 10));
+        let ordinary = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+        f.process.table.complete_group_channel_request(f.parent, ordinary.token, 0, 0).unwrap();
+        assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, ordinary.token, &mut f.host).unwrap(), F::Published { .. }));
+        let record = |f: &mut Fixture<_>| -> alloc::vec::Vec<u32> {
+            (0..CH::SIG_AREA_SIZE as u32 / 4)
+                .map(|word| channel + CH::SIG_BASE as u32 + word * 4)
+                .chain([channel + CH::DATA_OFFSET as u32, channel + CH::DATA_OFFSET as u32 + 4])
+                .map(|address| clone_word(f, address, None))
+                .collect()
+        };
+        let published = record(&mut f);
+        assert_eq!(clone_word(&mut f, channel + CH::SIG_SIGNUM as u32, None), 10);
+        assert_eq!(published[published.len() - 2..], [37, 91]);
+        // libc set IDLE and the host acknowledged the completion (capture
+        // refuses a new request until it does). Before libc read the
+        // record, a store to a copy-on-write page sent MEMORY_GROUP_BREAK_COW_V1.
+        clone_word(&mut f, channel + CH::STATUS_OFFSET as u32, Some(wasm_posix_shared::ChannelStatus::Idle as u32));
+        f.process.table.acknowledge_group_channel_completion(f.parent, ordinary.token).unwrap();
+        assert_eq!(record(&mut f), published);
+        for (offset, value) in [(CH::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
+            (CH::SYSCALL_OFFSET, wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1),
+            (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, page * 65536), (CH::ARGS_OFFSET + 4, 0)] {
+            clone_word(&mut f, channel + offset as u32, Some(value));
+        }
+        let call = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
+        assert!(matches!(f.process.table.dispatch_group_channel_request(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
+        assert_eq!(clone_word(&mut f, channel + CH::ERRNO_OFFSET as u32, None), 0);
+        assert_eq!(record(&mut f), published);
+        f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
+        assert_eq!(record(&mut f), published);
+    }
+
     fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
         let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
         store.completion_count(admission).unwrap()
@@ -3030,5 +3180,9 @@ mod tests {
         assert_eq!(transferred.value, i64::from(f.child.pid));
         assert_eq!(transferred.flags & flags::DELIVER, 0);
         assert!(f.process.table.get(f.child.pid).is_some());
+    }
+    mod copy_out {
+        use super::*;
+        include!("fork_launch_copy_out_tests.rs");
     }
 }

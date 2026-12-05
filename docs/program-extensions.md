@@ -365,7 +365,7 @@ The host-to-kernel request, argument descriptors and image registration are
 adapter-versioned. A program discovers the request number from the packet.
 The ABI-56 program digest does not include any of these adapter details.
 
-## Shared-memory execution and private growth
+## Shared-memory execution, private growth and copy-on-write
 
 A grouped executable requires the shared memory import
 `kandelo.memory-group.v3.memory` and the function import
@@ -389,5 +389,31 @@ refuse these required interfaces. The kernel-host transport is request 601,
 versioned with the host adapter rather than the program digest.
 
 This grows a process's private virtual memory. Resizing shared objects remains
-a follow-up. See [shared-memory groups](shared-memory-groups.md) for the
+a follow-up.
+
+A grouped executable also requires the function import
+`kandelo.memory-group-cow.v1.__kandelo_memory_group_break_cow_v1`:
+
+```text
+(virtual_address: i32) -> i32
+```
+
+Grouped fork shares each untouched private page between parent and child,
+marked by bit 2 of its page-table entry. A store, an atomic read-modify-write,
+an atomic wait or a notify on such a page first calls this import with the
+virtual address. The actual kernel gives the page a frame that only the
+calling image names, copying it if another image still shares the frame, and
+rewrites every entry of the caller's table that names it. The result is the
+physical address for the virtual one. It is -1 when the kernel refuses: the
+channel errno is `ENOMEM` when no frame is free, or `EFAULT` when the page lost
+its read rights. The translated program then traps, and no entry or byte has
+changed. Reads, including atomic loads, never call it. The copy keeps the
+page's rights, so a wait on a read-only page breaks it too. The program
+re-reads its entry after the call and asks again if a sibling thread's fork
+aliased the frame meanwhile.
+
+The normal SDK translator adds the exact import and `kernelCopyOnWrite: 1`
+metadata; grouped admission refuses an artifact without both. The kernel-host
+transport is request 604, versioned with the host adapter. Caught signals stay
+pending, as for growth. See [shared-memory groups](shared-memory-groups.md) for the
 complete executable, ownership and preview limits.

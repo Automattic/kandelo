@@ -396,7 +396,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 };
                 let rc = host.proc_write_bytes(pid, pointer, mode_bytes);
                 if rc < 0 {
-                    return Err(Errno::EFAULT);
+                    return Err(crate::copy_out::copy_out_error(rc));
                 }
             }
             if let Some(pointer) = encoders_ptr {

@@ -98,6 +98,13 @@ pub mod extension_requests {
     /// Synchronous linear-memory stack fault from a stackless guest import.
     pub const STACK_FAULT_V1: u32 = 603;
 
+    /// Grouped SDK copy-on-write break, handled by the actual completion
+    /// owner like `MEMORY_GROUP_GROW_V1`. One virtual address in the caller's
+    /// own image; the kernel gives that page a frame only this image names.
+    /// The Wasm result is the physical address, or -1 with `ENOMEM` (no frame)
+    /// or `EFAULT` (no read rights) in the errno word.
+    pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 604;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2425,7 +2432,9 @@ pub mod abi {
     /// 46: resolve deferred asset URLs while writing a portable disk image.
     /// 47: carry guest peer credentials on external TCP connection requests.
     /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
-    pub const HOST_ADAPTER_VERSION: u32 = 48;
+    /// 49: break grouped copy-on-write pages through extension request
+    ///     `MEMORY_GROUP_BREAK_COW_V1` (604).
+    pub const HOST_ADAPTER_VERSION: u32 = 49;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2635,6 +2644,7 @@ pub mod abi {
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::optional("kernel_memory_group_break_cow"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_configure"),
         HostAdapterKernelExport::optional("kernel_memory_group_create"),

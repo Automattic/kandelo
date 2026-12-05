@@ -347,6 +347,19 @@
       "version": 1
     },
     {
+      "kind": "function",
+      "module": "kandelo.memory-group-cow.v1",
+      "name": "__kandelo_memory_group_break_cow_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "status": "required by the opt-in grouped SDK; physical address of a private frame or -1",
+      "version": 1
+    },
+    {
       "initialPages": 1,
       "kind": "memory",
       "maximumPages": 65536,

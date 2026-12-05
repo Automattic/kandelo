@@ -15,6 +15,8 @@ import {
 import {
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
+  MEMORY_GROUP_COW_IMPORT,
+  MEMORY_GROUP_COW_MODULE,
   MEMORY_GROUP_IMPORT,
   MEMORY_GROUP_MODULE,
   MEMORY_GROUP_SECTION,
@@ -71,6 +73,7 @@ export interface GroupedSideModuleBinding {
 
 interface ResolvedGroupedSideModule extends GroupedSideModuleBinding {
   readonly growPrivate: (delta: number) => number;
+  readonly breakCopyOnWrite: (address: number) => number;
   readonly resolveVariant: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
 }
 
@@ -1397,6 +1400,7 @@ function* instantiateSharedLibrarySteps(
   if (groupedBinding) {
     supportedExtensions.add(MEMORY_GROUP_MODULE);
     supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
+    supportedExtensions.add(MEMORY_GROUP_COW_MODULE);
   }
   const extensionFailures = describeProgramExtensionFailures(
     moduleImports, functionImports, [options.ptrWidth ?? 4],
@@ -2141,6 +2145,9 @@ function* instantiateSharedLibrarySteps(
       imports[MEMORY_GROUP_MODULE] = { [MEMORY_GROUP_IMPORT]: groupedBinding.memory };
       imports[MEMORY_GROUP_GROWTH_MODULE] = {
         [MEMORY_GROUP_GROWTH_IMPORT]: (delta: number) => groupedBinding.growPrivate(delta),
+      };
+      imports[MEMORY_GROUP_COW_MODULE] = {
+        [MEMORY_GROUP_COW_IMPORT]: (address: number) => groupedBinding.breakCopyOnWrite(address),
       };
     }
 
