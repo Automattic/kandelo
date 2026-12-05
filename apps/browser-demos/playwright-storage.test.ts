@@ -31,7 +31,7 @@ test("a home already holds the directories macOS would protect from deletion", {
   const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   try {
-    const home = browserStorageHome("firefox");
+    const home = browserStorageHome("webkit");
     assert.deepEqual(readdirSync(home).sort(), ["Documents", "Downloads", "Library"]);
     assert.deepEqual(readdirSync(join(home, "Library")), ["Application Support"]);
   } finally {
