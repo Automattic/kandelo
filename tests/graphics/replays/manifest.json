@@ -83,18 +83,18 @@
     {
       "name": "modeset-frame",
       "file": "modeset-frame.kgr.zst",
-      "fileSha256": "4c8cd46e50492d52fc7623a566258005262ab93750da917b75826ea211d76762",
-      "fileBytes": 11876,
+      "fileSha256": "7db5a4e0945b6aef6db1028586dfc46b3e073b531a72973bc7532635029b52b6",
+      "fileBytes": 10322,
       "capturedOn": "firefox",
       "spec": "test/kandelo-modeset.spec.ts",
       "program": "modeset/modeset-shared.zip",
-      "programSha256": "e5ea12642475aaaba87885c58f69b386088ddb08ce1713f65d4aa18ac147215a",
+      "programSha256": "fa7dfb3caad9644a28e439eb1c85527b38c6cb27863d04ff23570364b67f5628",
       "stream": 23,
       "protocol": 2,
       "shellInterface": 14,
-      "present": 177,
+      "present": 151,
       "backing": 47782,
-      "replayBytes": 2905548
+      "replayBytes": 2207100
     },
     {
       "name": "scummvm-launcher",
@@ -115,18 +115,18 @@
     {
       "name": "sdl2-default-shader",
       "file": "sdl2-default-shader.kgr.zst",
-      "fileSha256": "188c4394db9589bfbba6d54913641bb785a8af1a28e92c89065a4b6a6de66a3c",
-      "fileBytes": 31677,
+      "fileSha256": "890f9cff54223d33395f15f1e6dd4afde1b673f87bf6d010aa9c3da68639b3a4",
+      "fileBytes": 66093,
       "capturedOn": "firefox",
       "spec": "test/kandelo-sdl2.spec.ts",
       "program": "sdl2-demo/sdl2-shared.zip",
-      "programSha256": "1ce06fb9f9076d510b8292e2a7340260a9d084d3b0bf3385e44b741d53a54f64",
+      "programSha256": "e9939e6489ecbae2c329753da83e72ea5a6c30bcfa13debdb67e8542f83751e7",
       "stream": 23,
       "protocol": 2,
       "shellInterface": 14,
-      "present": 44,
-      "backing": 245933,
-      "replayBytes": 4330748
+      "present": 482,
+      "backing": 246493,
+      "replayBytes": 35136020
     },
     {
       "name": "sway-two-foots",

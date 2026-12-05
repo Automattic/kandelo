@@ -5,7 +5,7 @@ import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
 import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
-import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
+import { armReplayCapture, markReplayCapture, recordingReplays } from "./support/kgpu-replay-capture";
 
 async function openInternals(page: Page) {
   await setInternalsOpen(page, true);
@@ -62,13 +62,25 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
     presents: Number(elements[0]?.getAttribute("data-kms-present-count")),
   }));
   let firstPresent: number | undefined;
+  let firstPresentAt = 0;
   await expect.poll(async () => {
     const { owner, presents: count } = await kmsState();
     if (!(owner > 0 && count > 0)) return false;
-    firstPresent ??= count;
+    if (firstPresent === undefined) { firstPresent = count; firstPresentAt = Date.now(); }
     return count > firstPresent;
   }, { timeout: 90_000, message: "actual KMS owner and advancing presented frames" }).toBe(true);
-  await markReplayCapture(page, "sdl2-default-shader");
+  if (recordingReplays) {
+    // The replay ends on the playground's steady layout: the boot splash
+    // (SPLASH_MS, 2.6 s of the program's own clock from its first frame,
+    // programs/sdl2/main.c) has faded and the editor shows its mode badge.
+    // With capture on, Firefox drew the splash's last frames 3.5 s after
+    // the first present (the first re-recording), so wait 8 s and then
+    // for another 60 presents.
+    await page.waitForTimeout(Math.max(0, firstPresentAt + 8_000 - Date.now()));
+    const settled = (await kmsState()).presents;
+    await expect.poll(async () => (await kmsState()).presents, { timeout: 60_000 }).toBeGreaterThan(settled + 60);
+    await markReplayCapture(page, "sdl2-default-shader");
+  }
 
   /* Wait for the app's FIRST presented frame before sampling anything.
    * "running /usr/bin/sdl2" only means the process launched: between that and
