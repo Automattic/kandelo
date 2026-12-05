@@ -727,6 +727,10 @@ pub fn preflight_close(handle: i64) -> Result<(), Errno> {
 /// Account audio-clock progress: update every stream's played position,
 /// wake the descriptors whose state changed, and advance the mix.
 pub fn reconcile() -> i32 {
+    reconcile_and(true)
+}
+
+fn reconcile_and(mix: bool) -> i32 {
     let now = effective_consumer();
     let previous = unsafe { &mut *LAST_RECONCILED_CONSUMER.0.get() };
     let advanced = now > *previous;
@@ -736,7 +740,12 @@ pub fn reconcile() -> i32 {
             return;
         }
         let changed = mixer.observe_clock(clock());
-        run_mixer(mixer, LEAD_FLOOR_FRAMES);
+        if mix {
+            run_mixer(mixer, LEAD_FLOOR_FRAMES);
+        } else {
+            release_finished_orphans(mixer);
+            publish_device_state(mixer);
+        }
         for (i, v) in mixer.voices() {
             if changed & (1 << i) != 0 || (advanced && v.state == VoiceState::Draining) {
                 if let Some(owner) = v.owner {
@@ -815,7 +824,9 @@ pub fn clock_update(requested_frames: u32) -> u32 {
         publish_consumer(effective_consumer() + consumed_frames * frame);
     }
     TRANSPORT.control.wake_seq.fetch_add(1, Ordering::AcqRel);
-    reconcile();
+    // Mixing again now could refill the ring slots this update just consumed
+    // before the host reads them. The next update premixes instead.
+    reconcile_and(false);
     consumed_frames as u32
 }
 
@@ -1324,6 +1335,27 @@ mod tests {
             ticks += 1;
             assert!(ticks < 4_000, "sync stuck: delay {:?} pending {}", output_delay(h), pending_bytes());
         }
+    }
+
+    #[test]
+    fn sync_waits_for_the_frame_the_converter_holds() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        write(h, &frames(&[(7, 7); 10]), false).unwrap();
+        let mut heard = Vec::new();
+        let mut ticks = 0;
+        while sync(h) == Err(Errno::EAGAIN) {
+            heard.extend(tick(4));
+            ticks += 1;
+            assert!(ticks < 100);
+        }
+        // Every converted frame reached the clock before SYNC returned.
+        assert_eq!(pending_bytes(), 0);
+        assert_eq!(heard.len() / 2, (10 * 48_000 + 44_099) / 44_100);
+        assert!(heard.iter().all(|s| *s == 7));
+        assert_eq!(output_delay(h).unwrap(), 0);
     }
 
     #[test]

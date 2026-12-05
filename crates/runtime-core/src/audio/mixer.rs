@@ -203,6 +203,12 @@ impl Converter {
         !self.primed || (self.phase >= ONE && !self.has_b)
     }
 
+    /// Input frames taken from the ring but not yet emitted at all: the
+    /// following interpolation frame, when loaded.
+    fn held_frames(&self) -> u64 {
+        u64::from(self.has_b)
+    }
+
     /// Device frames renderable from the converter's frames and the queued
     /// input without waiting for more data. Exact for the non-flushing case,
     /// which the mixer relies on so that its target never runs a playing
@@ -395,22 +401,30 @@ impl Voice {
         }
     }
 
-    /// Bytes written but not yet played (OSS `GETODELAY`).
+    /// Bytes written but not yet played (OSS `GETODELAY`), including a frame
+    /// the converter holds for interpolation.
     pub fn delay_bytes(&self, consumer: u64) -> u64 {
-        self.ring.producer - self.played_bytes(consumer)
+        let held = self.conv.held_frames() * u64::from(self.fmt.frame_bytes());
+        (self.ring.producer - self.played_bytes(consumer)).saturating_add(held).min(self.ring.producer)
     }
 
     /// Bytes that may be written now without exceeding the configured buffer.
+    /// Mixed-but-unplayed bytes still count against it, so mixing ahead never
+    /// deepens the program's buffer. A frame the converter has taken counts as
+    /// consumed, as a sound card's feeder would: otherwise a program that waits
+    /// for its whole buffer to be free would wait for data it has not written.
     pub fn free_bytes(&self, consumer: u64) -> u64 {
-        let delay = self.delay_bytes(consumer);
-        let by_delay = u64::from(self.capacity()).saturating_sub(delay);
+        let pending = self.ring.producer - self.played_bytes(consumer);
+        let by_delay = u64::from(self.capacity()).saturating_sub(pending);
         let by_ring = self.ring.capacity() as u64 - self.ring.queued();
         by_delay.min(by_ring)
     }
 
-    /// Whether every written byte has been played by the audio clock.
+    /// Whether every written byte has been mixed and played by the audio clock.
     pub fn drained(&self, consumer: u64) -> bool {
-        self.delay_bytes(consumer) == 0
+        self.fully_mixed()
+            && self.mixed_until.is_none_or(|end| end <= consumer)
+            && self.played_bytes(consumer) == self.ring.producer - self.ring.queued()
     }
 
     /// Whether no queued byte remains to be mixed (it may still be playing).

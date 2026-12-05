@@ -46,11 +46,7 @@ interface MixRun {
   drained: boolean;
 }
 
-async function runMix(
-  specs: string[],
-  execPrograms = new Map<string, string>(),
-  timeoutMs = 60_000,
-): Promise<MixRun> {
+async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
   const chunks: Uint8Array[] = [];
   let kernel: CentralizedKernelWorker | null = null;
   let driver: NodePcmDriver | null = null;
@@ -62,7 +58,6 @@ async function runMix(
       argv: ["dsp_mix_test", "multi", ...specs],
       env: ["SDL_AUDIODRIVER=dsp"],
       timeout: timeoutMs,
-      execPrograms,
       io: new NodePlatformIO(),
       onStarted: () => { startedAt = performance.now(); },
       onKernelReady: async (ready) => {
@@ -224,13 +219,12 @@ describe("OSS virtual channels on Node", () => {
 
   it("runs the upstream SDL2 and SDL3 dsp backends at the same time", async () => {
     ensureSdlDspFixtures();
-    const run = await runMix(
-      ["/usr/bin/sdl2-dsp-test", "/usr/bin/sdl3-dsp-test"],
-      new Map([
-        ["/usr/bin/sdl2-dsp-test", resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm")],
-        ["/usr/bin/sdl3-dsp-test", resolveBinary("programs/sdl-dsp-test/sdl3-dsp-test.wasm")],
-      ]),
-    );
+    // This host serves the host filesystem to the guest, so each child
+    // execs the fixture by its host path.
+    const run = await runMix([
+      resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm"),
+      resolveBinary("programs/sdl-dsp-test/sdl3-dsp-test.wasm"),
+    ]);
     expect(run.exitCode, `${run.stdout}\n${run.stderr}`).toBe(0);
     const reports = run.stdout
       .split("\n")
