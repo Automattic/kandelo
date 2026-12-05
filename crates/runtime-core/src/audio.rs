@@ -1359,6 +1359,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_stops_writing_plays_its_last_frame_and_reaches_zero_delay() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        // Two bursts with a gap between them, and no SYNC: the program just
+        // stops writing, as SDL2 does before it polls GETODELAY to zero.
+        let mut heard = Vec::new();
+        write(h, &frames(&[(9, 9); 100]), false).unwrap();
+        for _ in 0..20 {
+            heard.extend(tick(64));
+        }
+        write(h, &frames(&[(9, 9); 100]), false).unwrap();
+        for _ in 0..20 {
+            heard.extend(tick(64));
+        }
+        assert_eq!(output_delay(h).unwrap(), 0);
+        let played = heard.iter().filter(|s| **s == 9).count() / 2;
+        // Each burst plays every input frame, its held last frame included:
+        // ceil(100 * 48000 / 44100) frames, none dropped at the gap.
+        assert!((216..=218).contains(&played), "{played}");
+    }
+
+    #[test]
     fn one_streams_underrun_does_not_silence_the_others() {
         let _guard = lock();
         claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();

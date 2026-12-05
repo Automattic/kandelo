@@ -6439,7 +6439,10 @@ its optional observer after the update returns.
 
 `SYNC` and explicit close complete only when the voice's converter has emitted
 every frame it took (with a non-48 kHz stream it holds one input frame for
-interpolation) and the clock has played them. Free space counts that held
+interpolation) and the clock has played them. A running stream that simply
+stops writing plays out that held frame once the clock's floor reaches the
+end of its data, so its `GETODELAY` reaches zero, and a later write continues
+from the held frame: an underrun gap drops nothing the program wrote. Free space counts that held
 frame as consumed, so a program that waits for its whole buffer to be free
 before writing again still makes progress.
 

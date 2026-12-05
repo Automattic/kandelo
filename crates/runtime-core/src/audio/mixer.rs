@@ -487,6 +487,25 @@ impl Voice {
         self.conv.available(&self.ring, self.fmt, self.flushing())
     }
 
+    /// Whether this voice plays out the frame its converter holds when mixed
+    /// from `position`: when draining, or when the clock's floor has
+    /// overtaken everything it can render without more data. A program that
+    /// stops writing then hears its last sample, as on a sound card, and its
+    /// delay reaches zero.
+    fn flushes_at(&self, position: u64, floor: u64) -> bool {
+        self.flushing() || (self.state == VoiceState::Running && position + self.available() < floor)
+    }
+
+    /// Device position this voice can reach from `position` before it needs
+    /// more data, including a held tail that the floor makes it play out.
+    fn horizon(&self, position: u64, floor: u64) -> u64 {
+        if self.flushes_at(position, floor) {
+            position + self.conv.available(&self.ring, self.fmt, true)
+        } else {
+            position + self.available()
+        }
+    }
+
     fn note_underrun(&mut self) {
         if !self.underrun_active {
             self.underrun_active = true;
@@ -665,7 +684,8 @@ impl Mixer {
         let mut report = MixReport::default();
         let limit = consumer + capacity;
         loop {
-            let target = self.target(consumer + floor.max(LEAD_FLOOR_FRAMES), position).min(limit);
+            let floor = consumer + floor.max(LEAD_FLOOR_FRAMES);
+            let target = self.target(floor, position).min(limit);
             if target <= position {
                 break;
             }
@@ -675,12 +695,9 @@ impl Mixer {
                 if v.state == VoiceState::Stopped {
                     continue;
                 }
-                let flush = v.flushing();
-                if v.mixed_until.is_some_and(|end| end < position) {
-                    // A gap: this voice resumes after silence. Start its
-                    // interpolation fresh instead of sliding across the gap.
-                    v.conv.reset();
-                }
+                // After a gap the converter resumes from the frames it holds:
+                // nothing the program wrote is dropped.
+                let flush = v.flushes_at(position, floor);
                 let bytes_start = v.ring.consumer;
                 let rendered = v.conv.render(&mut v.ring, v.fmt, &mut acc[..2 * frames], flush);
                 if rendered != 0 {
@@ -710,7 +727,7 @@ impl Mixer {
         let mut shortest = u64::MAX;
         let mut longest = producer;
         for (_, v) in self.voices() {
-            let horizon = producer + v.available();
+            let horizon = v.horizon(producer, floor);
             longest = longest.max(horizon);
             if v.state == VoiceState::Running && !v.underrun_active {
                 shortest = shortest.min(horizon);
