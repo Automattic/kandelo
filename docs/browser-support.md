@@ -864,9 +864,10 @@ speaker and microphone settings are never changed by the test policy.
 
 - The kernel exposes a playback-only OSS `/dev/dsp` frontend over its generic
   PCM stream core. Applications may write U8, signed 16-bit little-endian, or
-  signed 16-bit big-endian mono/stereo PCM at 8–192 kHz. The worklet converts
-  those PCM concepts to the browser output format; Web Audio types are not
-  exposed to guests.
+  signed 16-bit big-endian mono/stereo PCM at 8–192 kHz. The kernel converts
+  every stream to its 48 kHz stereo S16 device stream; the worklet converts
+  that to the browser output format. Web Audio types are not exposed to
+  guests.
 - The queue is bounded and backpressured. It defaults to four 1024-byte
   fragments (4096 active bytes), within a fixed 65,664-byte transport
   allocation (128-byte control header plus 65,536-byte ring).
@@ -960,15 +961,17 @@ speaker and microphone settings are never changed by the test policy.
   device after discarding only the tail that can no longer be played. A fatal
   failure during an orphan drain likewise discards the unplayable tail and
   releases ownership instead of wedging subsequent opens.
-- The one physical device is exclusive by OFD. `dup()` and inherited
-  descriptors share it; another `open()` gets `EBUSY`. Explicit final close
-  drains. Exit or `CLOEXEC` leaves any queued tail as an orphan drain and keeps
-  the device busy until the worklet reaches it. `RESET` is the explicit way to
-  discard a tail. A caught signal can interrupt a blocked write, drain, or
+- Each `open()` gets its own virtual channel, so several programs play at
+  once; `dup()` and inherited descriptors share one channel. The kernel
+  converts and mixes the channels into one 48 kHz stereo S16 device stream,
+  the only stream the worklet sees. Up to 16 channels may be open; the 17th
+  `open()` gets `EBUSY`. Explicit final close drains that channel only. Exit
+  or `CLOEXEC` leaves any queued tail playing as an orphan, which never keeps
+  the device busy: once mixed, its channel is released, even while the page's
+  audio has not started. `RESET` is the explicit way to discard a tail. A caught signal can interrupt a blocked write, drain, or
   explicit close; write and drain honor `SA_RESTART`, while interrupted close
   leaves the fd valid for the caller to retry.
-- Capture, duplex, `mmap`, OSS mixer devices, and kernel multi-client mixing
-  are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
+- Capture, duplex, `mmap` and OSS `/dev/mixer` devices are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
   `ENOTSUP`, so browser software does not discover a fake recording device.
 
 Node uses the same transport and state transitions. Its default headless sink

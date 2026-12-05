@@ -1906,7 +1906,8 @@ Descriptor-backing arenas retain ordinary I/O credit for their actual slot
 capacity, including free slots. A new value is published only after fallible
 arena preparation; eventfd, timerfd, signalfd, memfd, epoll, procfs, synthetic
 regular-file and PCM creation propagate refusal through their prepared
-descriptor. PCM backing admission precedes the exclusive transport claim.
+descriptor. PCM backing admission happens after a mixer voice is reserved;
+a refused backing releases that voice.
 An arena slot remains occupied while a shared mapping pins its value after the
 final descriptor closes, and cannot alias a newly created object until final
 unpin. Payload credit follows that same lifetime, independently of retained
@@ -6265,36 +6266,63 @@ Audio model.
                  |
           OSS /dev/dsp frontend
                  |
-        Kandelo PCM stream core
-   format + geometry + monotonic cursors
+   Kandelo PCM core: one voice per open
+   format + geometry + volume + position
                  |
+     Rust mixer: convert, sum, clip
+                 |
+   48 kHz stereo S16 device stream in the
        shared bounded PCM transport
           /                    \
  Browser AudioWorklet      Node clocked sink
 ```
 
-The PCM core owns requested and actual format, sample rate and channel count;
-fragment geometry; 64-bit monotonic producer, consumer, and discard positions;
-started, stopped, and draining state; reset generation; underrun count; and
-write/drain waiters. The OSS frontend translates fixed-width `soundcard.h`
-arguments into that model. No Web Audio concept appears in the guest ABI.
-Configuration fields are published under a configuring flag and become visible
-as one generation. Finishing a drain also advances the generation, so host
-resamplers reset their phase before the next logical playback stream.
+Every `open()` of `/dev/dsp` gets its own virtual channel (a *voice*,
+`crates/runtime-core/src/audio/mixer.rs`), as FreeBSD's vchans do. A voice
+owns its requested and actual format, sample rate and channel count; fragment
+geometry and a bounded ring of exactly that capacity in its own format;
+played position; started, stopped and draining state;
+reset generation; underrun count; and its write/drain waiters. To its program
+it behaves like an exclusive device. The OSS frontend translates fixed-width
+`soundcard.h` arguments into that model. No Web Audio concept appears in the
+guest ABI.
 
-There is one physical/default playback device and, initially, one exclusive
-stream. Ownership belongs to the open file description (OFD): `dup()` and
-descriptors inherited through `fork()` share the stream, while a distinct
-`open()` returns `EBUSY`. A surviving non-`CLOEXEC` descriptor keeps the same
-stream across `exec`. There is no kernel mixer, routing policy, capture stream,
-or concatenation of data from unrelated writers.
+Ownership belongs to the open file description (OFD): `dup()` and descriptors
+inherited through `fork()` share one voice, and a surviving non-`CLOEXEC`
+descriptor keeps it across `exec`. A distinct `open()` gets a distinct voice.
+At most 16 voices exist (FreeBSD's default `hw.snd.maxautovchans`); the next
+`open()` returns `EBUSY`. There is no capture stream or routing policy.
+
+The Rust mixer converts each voice to one fixed **device stream** (48 kHz,
+stereo, signed 16-bit) with linear interpolation in 32.32 fixed point, sums
+in 32 bits and saturates. A 48 kHz stereo
+S16 voice passes through bit for bit. The device stream is the only thing the
+transport carries, so hosts stay transports and the same Rust runs on Node,
+the browser and Wasmtime. Its configuration is published, under a configuring
+flag as one generation, only when the device goes from closed to open; it
+never changes while anything plays.
+
+The mix commits eagerly up to the shortest horizon among running voices, so
+every committed frame holds real data from every running voice and a lone
+voice keeps the latency and stall tolerance it had with an exclusive device.
+The audio clock also advances the mix: each reconcile keeps at least 256
+frames (5.33 ms) mixed ahead, and a clock that takes more (Node's paced sink,
+the legacy pull) first mixes what it takes. A running voice with nothing
+queued when the floor reaches it plays silence for its gap and records one
+underrun episode; the others keep playing, and while it underruns it no
+longer bounds the eager mix. Nothing is mixed past the last frame any voice
+has, so an idle device underruns truthfully. A voice opened mid-playback
+starts where the already-mixed audio ends. See
+[the design record](superpowers/specs/2026-12-04-oss-virtual-channels-design.md).
 
 The transport reserves one 64 KiB PCM ring plus a 128-byte fixed-width control
-header in the kernel's shared Wasm memory: 65,664 bytes total. The active queue is latency-sized:
-four 1024-byte fragments (4096 bytes) by default, and `SETFRAGMENT` may select
-another geometry up to the 64 KiB physical bound. At the default 48 kHz,
-stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. The
-Node's sink receives a descriptor for this same memory. Browser presentation
+header in the kernel's shared Wasm memory: 65,664 bytes total. Each voice's
+queue is latency-sized: four 1024-byte fragments (4096 bytes) by default, and
+`SETFRAGMENT` may select another geometry up to 64 KiB. At the default 48 kHz,
+stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. A
+voice's delay and free space count its mixed-but-unplayed frames, so mixing
+ahead never deepens a program's buffer. Node's sink receives a descriptor for
+this same memory. Browser presentation
 uses an independent bounded mirror with the same absolute cursors and queue
 capacity, as described below. Browser-engine Float32 render buffers are
 transient.
@@ -6317,13 +6345,16 @@ monotonic cursors and wakes writers, poll waiters, and drain waiters. Running
 out of queued frames is an underrun and produces silence; it does not move the
 producer or overwrite old frames.
 
-An explicit final `close()` drains to the audio clock before releasing the
-exclusive device. `SNDCTL_DSP_RESET` is the explicit discard operation for an
-application that does not want to drain. Exit, `CLOEXEC`, and forced teardown
-cannot keep a syscall alive, so a queued tail becomes an orphan drain: the
-device remains exclusive until the host consumes that tail, then releases
-automatically. This prevents a final buffer from being truncated or joined to
-the next opener's stream. Caught signals interrupt a blocked write, `SYNC`, or
+An explicit final `close()` drains that voice to the audio clock; other voices
+keep playing. `SNDCTL_DSP_RESET` is the explicit discard operation for an
+application that does not want to drain; mixed frames are discarded from the
+device queue only when no other voice has audio there. Exit, `CLOEXEC`, and
+forced teardown cannot keep a syscall alive, so a queued tail becomes an
+orphan: it keeps playing, but it never holds the device. Once the whole tail
+is mixed into the device ring the voice is released, even while the audio
+clock is stopped (a page whose audio never started), and when all voices are
+taken the oldest orphan gives up its unmixed bytes before an `open()` fails.
+Caught signals interrupt a blocked write, `SYNC`, or
 explicit final close through the ordinary `EINTR` path. `SA_RESTART` restarts
 write and `SYNC`; an interrupted close leaves the descriptor valid for an
 explicit caller retry.
@@ -6400,15 +6431,33 @@ reproducible worklet hang class, not proof of the cause of an application
 checkpoint's missing acknowledgement.
 Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
 for headless execution, so callbacks cannot run at CPU speed. Its running tick
-follows the negotiated fragment duration, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle.
+follows the device stream's 256-frame period, preserves fractional-frame drift,
+and falls back to 10 ms polling while idle. Each clock update first lets the
+mixer supply the frames it is about to take, then consumes; it does not mix
+again until the next update, so the sink reads exactly the consumed bytes for
+its optional observer after the update returns.
+
+`SYNC` and explicit close complete only when the voice's converter has emitted
+every frame it took (with a non-48 kHz stream it holds one input frame for
+interpolation) and the clock has played them. A running stream that simply
+stops writing plays out that held frame once the clock's floor reaches the
+end of its data, so its `GETODELAY` reaches zero. A write that arrives while
+the frame is still held continues from it. The held frame is mixed only while
+the device still has audio queued ahead of the clock, so it directly follows
+the audio before it. If the device has already run dry, for example because
+the kernel was busy past the queued audio, the mixer drops the frame and
+counts it as played. Mixed on its own after silence, one frame would be a
+click, and the AudioWorklet would count the silence after it as a second
+underrun. Free space counts the held frame as consumed, so a program that
+waits for its whole buffer to be free before writing again still makes
+progress.
 
 A permanent sink failure is distinct from recoverable browser suspension. The
 host latches a shared fatal flag and wakes the kernel: writes and drains fail
 with `EIO`, polling reports `POLLERR`, and final close discards the unplayable
-tail, releases ownership, and returns `EIO`. If the failure arrives after an
+tail, releases the voice, and returns `EIO`. If the failure arrives after an
 implicit close has orphaned a tail, reconciliation discards that unplayable
-tail and releases ownership; no descriptor remains to receive `EIO`. A
+tail and releases the voice; no descriptor remains to receive `EIO`. A
 suspended or interrupted `AudioContext` does not set that flag; it stops the
 consumer clock and applies normal queue backpressure until resume.
 
