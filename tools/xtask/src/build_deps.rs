@@ -10086,6 +10086,14 @@ pub(crate) fn source_only_skip_receipt_if_clean_with_use(
     let receipt = read_source_only_cache_receipt(&canonical, &cache_key_sha256)
         .ok()
         .flatten()?;
+    // The receipt must list every member the manifest projects now. One
+    // written before the projection grew (a library that declared
+    // `[[side_modules]]` before libraries projected them) lists fewer, under
+    // the same cache key; skipping it would leave those members out of the
+    // mirror. Not clean, so the node runs and projects them.
+    if !receipt_covers_projection(target, &receipt) {
+        return None;
+    }
     // Each projected member must be the exact bytes this receipt materialized,
     // not just a file at its path. Size and mode are not enough: artifacts embed
     // their fixed-length cache key, so a mirror left by an earlier cache key is
@@ -10104,6 +10112,25 @@ pub(crate) fn source_only_skip_receipt_if_clean_with_use(
         crate::cache_gc::touch_generation_last_used(&canonical, &cache_key_sha256);
     }
     Some(receipt)
+}
+
+/// Whether `receipt` records a projected member for every program output
+/// and mirrored runtime file `target` declares
+/// (`DepsManifest::mirror_runtime_files`).
+fn receipt_covers_projection(target: &DepsManifest, receipt: &PackageNodeReceiptV1) -> bool {
+    if !target.projects_to_program_mirror() {
+        return true;
+    }
+    let recorded: BTreeSet<&str> = receipt
+        .materialized_members
+        .iter()
+        .map(|member| member.source_artifact.as_str())
+        .collect();
+    target.program_outputs.iter().all(|output| recorded.contains(output.wasm.as_str()))
+        && target
+            .mirror_runtime_files()
+            .iter()
+            .all(|file| recorded.contains(file.artifact.as_str()))
 }
 
 /// Whether `path` is a regular (non-symlink) file with the member's recorded
@@ -38981,6 +39008,18 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
         let index_members = program_projection_members(&manifest).unwrap();
         assert!(index_members.iter().all(|member| member.kind == "runtime-file"
             && member.guest_path.as_deref() == Some("/usr/lib/libudev.so.1")));
+        // A receipt written before libraries projected their side modules
+        // lists none: a cached node with it is not clean, so it runs and
+        // projects them; the receipt this projection writes is.
+        let mut receipt = PackageNodeReceiptV1 {
+            manifest_sha256: "1".repeat(64),
+            cache_key_sha256: "0".repeat(64),
+            cache_receipt_sha256: "2".repeat(64),
+            materialized_members: Vec::new(),
+        };
+        assert!(!receipt_covers_projection(&manifest, &receipt));
+        receipt.materialized_members = members.clone();
+        assert!(receipt_covers_projection(&manifest, &receipt));
 
         fs::write(
             package.join("package.toml"),
