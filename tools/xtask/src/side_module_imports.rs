@@ -106,12 +106,21 @@ pub(crate) fn missing_exports(program: &[u8], needed: &BTreeSet<String>) -> Resu
 
 /// Whether `program` can load side modules: it imports the dynamic loader
 /// the SDK links into a program that calls `dlopen` (libc/glue/dlopen.c).
+/// Current SDK links import the process-owned loader's mapping transport
+/// (`kandelo.loader.v1`); an ABI 56 program built before it imports the
+/// host loader's `env.__wasm_dlopen*` functions. WHY both: the check must
+/// not go quiet when the loader's import changes. It did once: written
+/// against `env.__wasm_dlopen` alone, it passed every program after the
+/// process-owned loader replaced that import (slice 7 round 8).
 pub(crate) fn loads_side_modules(program: &[u8]) -> Result<bool, String> {
+    use wasm_posix_shared::program_extensions::{loader_v1, ABI56_LOADER_IMPORTS};
     for payload in Parser::new(0).parse_all(program) {
         if let Payload::ImportSection(section) = payload.map_err(|error| error.to_string())? {
             for import in section.into_imports() {
                 let import = import.map_err(|error| error.to_string())?;
-                if import.module == "env" && import.name == "__wasm_dlopen" {
+                if (import.module == loader_v1::MODULE && import.name == loader_v1::IMPORT)
+                    || (import.module == "env" && ABI56_LOADER_IMPORTS.contains(&import.name))
+                {
                     return Ok(true);
                 }
             }
@@ -181,5 +190,16 @@ mod tests {
         let needed: BTreeSet<String> = ["calloc", "free"].map(str::to_owned).into();
         assert_eq!(missing_exports(&program, &needed).unwrap(), ["free"]);
         assert!(!loads_side_modules(&wat::parse_str("(module)").unwrap()).unwrap());
+    }
+
+    #[test]
+    fn a_program_with_the_process_owned_loader_can_load() {
+        let program = wat::parse_str(
+            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func)))"#,
+        )
+        .unwrap();
+        assert!(loads_side_modules(&program).unwrap());
+        let other = wat::parse_str(r#"(module (import "kandelo.loader.v1" "other" (func)))"#).unwrap();
+        assert!(!loads_side_modules(&other).unwrap());
     }
 }
