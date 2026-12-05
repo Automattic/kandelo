@@ -65,6 +65,20 @@ than 64 bytes, matching the pinned native Node release. Passing
 `--js-immutable-arraybuffer` enables the immutable ArrayBuffer operations in
 Node realms. The option is off by default.
 
+Six of Node's bundled libraries are built by their own packages from the
+same Node source and GYP targets: [`node-openssl`](../node-openssl/README.md),
+[`node-icu`](../node-icu/README.md), [`node-cares`](../node-cares/README.md),
+[`node-brotli`](../node-brotli/README.md), [`node-nghttp2`](../node-nghttp2/README.md)
+and [`node-simdjson`](../node-simdjson/README.md).
+Node links them through its `--shared-*` and `--with-intl=system-icu`
+options, so about 1,700 of their compile units, plus ICU's host data tools,
+stay cached when the engine or bridge changes. As in Linux distribution
+builds, `process.config` reports them as shared, and Node's tests take their shared-OpenSSL branches. SQLite,
+Ada, zstd and zlib stay inside this recipe: Node's options for sharing them
+would skip upstream tests, stop tracking zstd memory, or change
+`process.versions.zlib` (Node's bundled header adds a commit suffix that
+`zlibVersion()` lacks).
+
 Node's bundled OpenSSL uses `no-secure-memory`, like the
 [standalone OpenSSL package](../openssl/README.md#no-secure-heap). WebAssembly
 linear memory cannot enforce the secure heap's guard pages. Node reports the

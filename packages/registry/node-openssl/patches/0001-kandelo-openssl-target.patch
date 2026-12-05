@@ -1,14 +1,22 @@
-# Kandelo patch rationale (O24)
+# Kandelo patch rationale (O24, OpenSSL part)
+# @suggest-upstream
 #
-# Node crypto/TLS and DNS need real Kandelo provider targets and original
-# provider generators. Keep honest pthread/dlfcn/Wasm settings, not Linux or
+# Purpose: give Node's bundled OpenSSL a real kandelo-wasm32 target and let
+# Node's original no-assembly generators produce its configuration.
+# Reason: OpenSSL's Configure and Node's generate_gypi.pl know only their
+# listed platforms. Without a target entry, Node's OpenSSL cannot be
+# configured for Kandelo at all.
+# Justification: keep honest pthread/dlfcn/Wasm settings, not Linux or
 # ELF/Darwin settings. Each generator adjustment has a separate reason:
 # no-docs must control the otherwise unconditional doc directory; no-asm
 # must not require NASM/GAS checks; a pinned source archive has no .git to
 # clean. Keep the existing stock options and original generators rather than
-# add recipe substitutions. Provider behavior still requires qualification.
+# add recipe substitutions.
+# Exit: drop when upstream OpenSSL and Node carry a Wasm POSIX
+# target and no-asm generation without assembler checks.
 #
-# Source-only review/cleanup; no build or runtime qualification is claimed.
+# Moved unchanged from spidermonkey-node's 0004-kandelo-provider-targets.patch
+# when Node's OpenSSL became this separately cached package.
 
 --- /dev/null
 +++ b/deps/openssl/openssl/Configurations/50-kandelo.conf
@@ -156,16 +164,3 @@
  # include "./archs/linux-elf/%%-$asmdir-%%/include/%%-$incdir-%%/%%-$name-%%.h"
  #elif defined(OPENSSL_LINUX) && defined(__ILP32__)
  # include "./archs/linux-x32/%%-$asmdir-%%/include/%%-$incdir-%%/%%-$name-%%.h"
---- a/deps/cares/cares.gyp
-+++ b/deps/cares/cares.gyp
-@@ -217,6 +217,10 @@
-             '--std=gnu11'
-           ],
-         }],
-+        [ 'OS=="kandelo"', {
-+          'include_dirs': [ 'config/kandelo' ],
-+          'sources': [ 'config/kandelo/ares_config.h' ]
-+        }],
-         [ 'OS=="linux"', {
-           'include_dirs': [ 'config/linux' ],
-           'sources': [ 'config/linux/ares_config.h' ]

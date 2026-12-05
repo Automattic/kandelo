@@ -7,7 +7,7 @@ The Kandelo build of Node.js 26.13.0 configures its bundled OpenSSL with
 Key material that OpenSSL would place in a guarded arena therefore uses the
 ordinary guest heap. This applies to the installed `node` and
 `spidermonkey-node` commands on the Node.js host, Chromium, Firefox and WebKit.
-See the [bundled provider configuration](prepare-native-providers.py) and the
+See the [bundled OpenSSL configuration](../node-openssl/prepare-openssl-target.py) and the
 [OpenSSL package's description of the lost protections](../openssl/SECURITY.md).
 
 By default Node emits no secure-heap warning. To observe the fallback, run

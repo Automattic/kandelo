@@ -35,6 +35,30 @@ name = "node-libffi"
 class = "platform"
 
 [[packages]]
+name = "node-openssl"
+class = "platform"
+
+[[packages]]
+name = "node-icu"
+class = "platform"
+
+[[packages]]
+name = "node-cares"
+class = "platform"
+
+[[packages]]
+name = "node-brotli"
+class = "platform"
+
+[[packages]]
+name = "node-nghttp2"
+class = "platform"
+
+[[packages]]
+name = "node-simdjson"
+class = "platform"
+
+[[packages]]
 name = "node-amaro"
 class = "platform"
 
