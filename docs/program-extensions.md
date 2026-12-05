@@ -166,15 +166,15 @@ base identity.
 
 **How the call reaches the kernel.** The process worker, on Node and in
 browsers, serves the import by issuing kernel-host request
-`extension_requests::KGPU_V1` (602) on the calling thread's own channel.
+`extension_requests::KGPU_V1` (603) on the calling thread's own channel.
 The kernel stages the argument through that request's descriptor in
 `host_abi::EXTENSION_REQUEST_DESCRIPTORS`, so no argument bytes pass
 through host code. The request number and descriptor are kernel-host
-surface, versioned by `HOST_ADAPTER_VERSION` (44), not by the program
+surface, versioned by `HOST_ADAPTER_VERSION` (48), not by the program
 digest.
 
 **Bounded staging.** The descriptor sizes its buffer from `size`. Before
-issuing 602, the import answers `-22` unless `op` is 1 to 4 and `size` is
+issuing 603, the import answers `-22` unless `op` is 1 to 4 and `size` is
 that op's struct size, read from `KGPU_OP_ARG_SIZES`, which `dump-abi`
 generates from `wasm_posix_shared::kgpu` into `host/src/generated/abi.ts`.
 The host therefore never stages more than the largest op struct. The
@@ -356,8 +356,8 @@ package, so a header there would re-key them all. Slice 8 moves it.
   process's `-1`, and a nonzero `flags` `-22`.
 
 **Request.** The process worker serves the import with kernel-host request
-`extension_requests::KGPU_V2` (603) and an InOut descriptor sized by
-`size`, as v1's 602. It answers `-22` before issuing the request unless
+`extension_requests::KGPU_V2` (604) and an InOut descriptor sized by
+`size`, as v1's 603. It answers `-22` before issuing the request unless
 `size` is the op's struct size in `KGPU2_OP_ARG_SIZES` (generated into
 `host/src/generated/abi.ts`). Both requests reach the one kernel device:
 a v1 program and a v2 program share its contexts' rules, sequence
@@ -428,6 +428,34 @@ program-digest input.
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).
 
+## Side module mapping version 1
+
+An executable that can open a named side module declares
+`kandelo.loader.v1.__kandelo_map_module_v1`. Its arguments are a pointer
+to a request in process memory, a byte length and an action. Its result
+is an i32. Four pointer-width words form each request.
+
+| Action | Request words | Result |
+| --- | --- | --- |
+| Inspect | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
+| Map | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
+| Advance | Token and three output words | Positive table slot to call, zero when finished, or negative error |
+| Retire | Guest mapping record and three reserved words | Zero on retirement or negative error |
+
+Inspection returns the module's needed names, import rows and symbol
+index in one transfer. Libc selects providers and builds a binding
+vector before calling Map. The stable record contains addresses for
+the binding and dependency vectors, their counts and the nonzero
+mapping generation. Libc calls initializer slots from Wasm. Advance
+returns the memory and table bases and tracks the table high-water
+mark across Workers. Retire releases the process-selected mapping
+after libc has applied its lifetime rules and called finalizers.
+
+The extension preserves the base program ABI. The runtime still
+recognizes artifacts using the ABI-56 host loader imports. SDK links
+refuse those imports in new executables. Artifacts may declare one
+loader interface. The host rejects mixed interfaces before execution.
+
 ## Stat cache version 1
 
 Module `kandelo.stat-cache.v1` supplies `__kandelo_stat_cache_v1`:
@@ -458,6 +486,140 @@ The SDK adds this import to memory32 programs that link the syscall glue.
 Those builds require a host that declares this extension. Existing
 ABI-56 programs keep their original admission and syscall behavior.
 The extension does not change the filesystem disk format.
+
+## Process-shared POSIX synchronization version 1
+
+Module `kandelo.psync.v1` supplies `__kandelo_psync_v1`:
+
+```text
+(info: pointer, capacity: i32, flags: i32) -> i32
+```
+
+The pointer is i32 for memory32 and i64 for memory64. The process worker
+serves negotiation synchronously. With zero flags and at least 12 bytes of
+capacity, it writes the following little-endian packet and returns 12.
+Nonzero flags return `-22`, insufficient capacity returns `-105`, and an
+unusable pointer returns `-14`. Errors leave the output buffer untouched.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u32 | Four bytes `KSYN` |
+| 4 | u32 | Version 1 |
+| 8 | u32 | Kernel request number for this host adapter |
+
+Libc caches the negotiation result in the executable's memory. A fork copies
+that cache and an exec starts with a fresh cache. Linking `sem_init`,
+`sem_open`, `pthread_spin_init`, or a pthread `*attr_setpshared` function
+pulls in the required import, even if the caller chooses private mode at
+runtime. The operation paths use weak references. An executable that
+only operates on a process-shared object created by another image must
+also opt in by linking one of these functions. Existing ABI-56 binaries
+keep their original imports and legacy requests.
+
+For a retained executable, the kernel takes the declaration from the bytes
+it commits, including a prepared group image. The replacement's reservation
+must succeed before exec retires the outgoing image. For fresh launches from
+host-supplied modules, the host reports the import before the worker runs.
+
+The negotiated request uses the calling thread's ordinary syscall channel
+and receives `(operation: u32, object: pointer, initial: u32, clock: u32,
+deadline: pointer, reserved: 0)`. Libc supplies the value recorded at init,
+including on later calls, which lets a file-backed object start fresh when
+the kernel table is empty. Pass zero for clock and deadline when they are
+unused. The deadline points to an ABI timespec and is absolute in the
+specified clock. The kernel resolves the address to a memory-object key
+and never decodes musl's `sem_t`.
+
+| Operation | Code | Successful result | Operation-specific errors |
+|---|---:|---|---|
+| `SEM_INIT` | 1 | 0 | `EINVAL` for an invalid value, `EBUSY` with waiters |
+| `SEM_DESTROY` | 2 | 0 | `EBUSY` with waiters |
+| `SEM_WAIT` | 3 | 0 | `EINTR` after a handler without `SA_RESTART` |
+| `SEM_TRYWAIT` | 4 | 0 | `EAGAIN` when a permit is unavailable |
+| `SEM_TIMEDWAIT` | 5 | 0 | `EINTR` after a handler without `SA_RESTART`, `ETIMEDOUT` at the deadline, `EINVAL` for an invalid clock or timespec |
+| `SEM_POST` | 6 | 0 | `EOVERFLOW` at `SEM_VALUE_MAX` |
+| `SEM_GETVALUE` | 7 | Current count | |
+
+Errors are returned as negative errnos. `EINVAL` also covers a misaligned
+address or a missing object in non-file memory. An inaccessible address
+returns `EFAULT`. The kernel returns `ENOMEM` when object or wait admission
+is exhausted. It returns `ENOSYS` for an unknown operation or a request
+from an image that did not declare the import. The usual cancellation-point
+glue handles semaphore cancellation. Both host adapters publish completions
+through the existing wait queue transport and treat trywait's `EAGAIN` as
+a final result.
+
+Pthread operations use those same six slots as
+`(operation, object, attributes, clock, payload, reserved)`. The clock
+and attributes are u32 and the payload is a pointer. Unused slots are
+zero. Mutex attributes use the low two bits for normal (0), recursive
+(1) or error-checking (2), with bit 2 set for robust. Cond operations
+pass the condition's initial clock as attributes, barrier operations
+pass the participant count, and rwlock and spin operations pass zero.
+
+| Operation | Code | Clock and payload | Operation-specific errors or results |
+|---|---:|---|---|
+| `MUTEX_INIT` | 0x10 | | `EBUSY` |
+| `MUTEX_DESTROY` | 0x11 | | `EBUSY` |
+| `MUTEX_LOCK` | 0x12 | Clock and optional timespec pointer | `EDEADLK`, `EAGAIN`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_TRYLOCK` | 0x13 | | `EBUSY`, `EAGAIN`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_UNLOCK` | 0x14 | | `EPERM` |
+| `MUTEX_CONSISTENT` | 0x15 | | `EPERM`, `EINVAL` |
+| `COND_INIT` | 0x20 | | `EBUSY` |
+| `COND_DESTROY` | 0x21 | | `EBUSY` |
+| `COND_WAIT` | 0x22 | Clock or 0xffffffff, condition input packet | `EPERM`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `COND_SIGNAL` | 0x23 | | |
+| `COND_BROADCAST` | 0x24 | | |
+| `COND_SEQUENCE` | 0x25 | Pointer to an eight-byte output buffer | Writes the current notification sequence |
+| `COND_WAIT_PRIVATE` | 0x26 | Clock or 0xffffffff, private-mutex condition input packet | `ETIMEDOUT`, internal `EINTR` |
+| `RWLOCK_INIT` | 0x30 | | `EBUSY` |
+| `RWLOCK_DESTROY` | 0x31 | | `EBUSY` |
+| `RWLOCK_RDLOCK` | 0x32 | Clock and optional timespec pointer | `EAGAIN`, `ETIMEDOUT` |
+| `RWLOCK_TRYRDLOCK` | 0x33 | | `EBUSY`, `EAGAIN` |
+| `RWLOCK_WRLOCK` | 0x34 | Clock and optional timespec pointer | `ETIMEDOUT` |
+| `RWLOCK_TRYWRLOCK` | 0x35 | | `EBUSY` |
+| `RWLOCK_UNLOCK` | 0x36 | | `EPERM` |
+| `BARRIER_INIT` | 0x40 | | `EBUSY` |
+| `BARRIER_DESTROY` | 0x41 | | `EBUSY` |
+| `BARRIER_WAIT` | 0x42 | | Returns 1 for the last arrival in a round |
+| `SPIN_INIT` | 0x50 | | `EBUSY` |
+| `SPIN_DESTROY` | 0x51 | | `EBUSY` |
+| `SPIN_LOCK` | 0x52 | | |
+| `SPIN_TRYLOCK` | 0x53 | | `EBUSY` |
+| `SPIN_UNLOCK` | 0x54 | | `EPERM` |
+
+The condition input packet holds three little-endian u64 fields. The
+mutex pointer is at byte 0, its attributes at byte 8 and the optional
+timespec pointer at byte 16. Narrow guest pointers are zero-extended.
+Clock 0xffffffff selects the condition's stored clock. A zero timespec
+pointer requests an untimed wait. Deadlines use `CLOCK_REALTIME` (0)
+or `CLOCK_MONOTONIC` (1) and are converted once per park to the kernel's
+monotonic clock.
+
+A caller waiting on a shared condition with a private mutex reads the
+condition sequence with `COND_SEQUENCE` while it holds the mutex.
+The kernel writes a little-endian u64. Libc releases the mutex and sends
+`COND_WAIT_PRIVATE` with two little-endian u64 fields. Byte 0 holds the
+observed sequence, and byte 8 holds the zero-extended optional
+timespec pointer. The clock and deadline rules are the same as for
+`COND_WAIT`. If the sequence has changed, the wait returns immediately.
+Otherwise the comparison and park are one kernel operation. Signal and
+broadcast advance the sequence and wake registered waiters in the same
+kernel entry. Libc reacquires the private mutex before returning or
+acting on cancellation.
+
+Pthread operations return zero on success except for the last barrier
+arrival, which libc translates to `PTHREAD_BARRIER_SERIAL_THREAD`.
+`EOWNERDEAD` (130) indicates acquisition of a robust mutex and
+`ENOTRECOVERABLE` (131) indicates failure to acquire it. Condition waits
+use the cancellation-point transport and delay cancellation until mutex
+reacquisition. The kernel may report an internal interruption to libc
+to run a signal handler and resume a pthread operation. Pthread callers
+do not receive `EINTR` from these operations.
+
+The host-to-kernel request, argument descriptors and image registration are
+adapter-versioned. A program discovers the request number from the packet.
+The ABI-56 program digest does not include any of these adapter details.
 
 ## Shared-memory execution and private growth
 

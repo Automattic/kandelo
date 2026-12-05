@@ -572,6 +572,14 @@ name = "kandelo-exchange-docs"
 class = "browser-product"
 
 [[packages]]
+name = "linux-run"
+class = "browser-product"
+
+[[packages]]
+name = "linux-run-docs"
+class = "browser-product"
+
+[[packages]]
 name = "kandelo-sdk"
 class = "test-support"
 

@@ -255,28 +255,27 @@ describe("mkrootfs build — happy paths", () => {
     }
   });
 
-  it("compresses the artifact when -o names a .vfs.zst output", () => {
-    // WHY: `.vfs.zst` is how every other VFS product declares a compressed
-    // artifact, and the canonical rootfs ships through this CLI. Publishing it
-    // raw made it the one product downloaded uncompressed — 16 MiB on the wire
-    // for ~1.3 MiB of content.
+  it("builds and edits compressed disks while honoring legacy .vfs.zst output names", () => {
     const fixture = join(here, "fixtures", "basic");
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-zst-"));
-    const plain = join(tmp, "rootfs.vfs");
-    const compressed = join(tmp, "rootfs.vfs.zst");
+    const plain = join(tmp, "raw.kandelo-disk");
+    const compressed = join(tmp, "rootfs.kandelo-disk");
+    const legacy = join(tmp, "rootfs.vfs.zst");
     try {
-      for (const out of [plain, compressed]) {
+      for (const out of [plain, compressed, legacy]) {
         const r = run(
           "build",
           join(fixture, "MANIFEST"),
           join(fixture, "rootfs"),
           "-o", out,
           "--repo-root", fixture,
+          ...(out === compressed ? ["--compress"] : []),
         );
         expect(r.status, r.stderr).toBe(0);
       }
 
       const compressedBytes = new Uint8Array(readFileSync(compressed));
+      expect(readFileSync(legacy)).toEqual(readFileSync(compressed));
       // zstd frame magic, little-endian on the wire.
       expect(Array.from(compressedBytes.subarray(0, 4))).toEqual([
         0x28, 0xb5, 0x2f, 0xfd,
@@ -290,6 +289,11 @@ describe("mkrootfs build — happy paths", () => {
       for (const path of ["/", "/etc", "/etc/passwd", "/usr/bin/sh"]) {
         expect(() => fromZst.lstat(path), path).not.toThrow();
       }
+      const edit = run("add", compressed, "/opt", "--dir");
+      expect(edit.status, edit.stderr).toBe(0);
+      const edited = readFileSync(compressed);
+      expect(edited.subarray(0, 4)).toEqual(Buffer.from(compressedBytes.subarray(0, 4)));
+      expect(readBack(edited).lstat("/opt")).toBeDefined();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

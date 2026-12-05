@@ -2,7 +2,7 @@ import { installImageSessions } from "./image-session-files";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 /**
  * Build a fully-bootable VFS image for the WordPress + MariaDB (LAMP)
- * browser demo. The image starts from shell.vfs.zst, then dinit, the first
+ * browser demo. The image starts from shell.kandelo-disk, then dinit, the first
  * user process, brings up the full stack:
  *
  *   mariadb           (process)  — starts from a build-time-initialized /var/lib/mysql
@@ -77,7 +77,7 @@ const BROWSER_DIR = join(REPO_ROOT, "apps", "browser-demos");
 // source tarball, so we extract them on demand the same way
 // build-mariadb-vfs-image.ts does.
 const MARIADB_LEGACY_INSTALL = join(REPO_ROOT, "packages", "registry", "mariadb", "mariadb-install");
-const OUT_FILE = join(BROWSER_DIR, "public", "lamp.vfs.zst");
+const OUT_FILE = join(BROWSER_DIR, "public", "lamp.kandelo-disk");
 const PHP_FPM_WORKERS = 6;
 const MARIADB_SOCKET_PATH = "/run/mysqld/mysql.sock";
 const LAMP_IMAGE_MAX_BYTES = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES;
@@ -549,7 +549,7 @@ async function main(): Promise<void> {
   await buildLampVfsImage({
     shellImage: shellRoot === undefined
       ? undefined
-      : new Uint8Array(readFileSync(join(shellRoot, "shell.vfs.zst"))),
+      : new Uint8Array(readFileSync(join(shellRoot, "shell.kandelo-disk"))),
     wordpressDirectory: resolveWordPressCoreSource(REPO_ROOT),
     mariadbSystemTablesDirectory: resolveLampSystemTablesDirectory(mariadbRoot),
     mariadbd,

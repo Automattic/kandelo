@@ -566,7 +566,7 @@ fn validate_output(output: &str) -> Result<(), String> {
         || output.len() > 255
         || output.contains(['/', '\\', '\0'])
         || matches!(output, "." | "..")
-        || !(output.ends_with(".vfs") || output.ends_with(".vfs.zst"))
+        || !(output.ends_with(".kandelo-disk") || output.ends_with(".vfs") || output.ends_with(".vfs.zst"))
     {
         return Err(format!("product output is not an ABI-neutral VFS filename: {output:?}"));
     }

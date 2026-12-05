@@ -8,7 +8,8 @@ import {
 
 test("recognizes source and Vite-built shell VFS image URLs", () => {
   const accepted = [
-    "/shell.vfs.zst",
+    "/shell.kandelo-disk",
+    "https://example.test/assets/shell-BrtFEJTw.kandelo-disk?download=1#fragment",
     "https://example.test/assets/shell.vfs-BrtFEJTw.zst",
     "https://example.test/assets/shell.vfs-BrtFEJTw.zst?download=1#fragment",
   ];
@@ -20,11 +21,11 @@ test("recognizes source and Vite-built shell VFS image URLs", () => {
 
 test("rejects other artifacts and shell-like filename suffixes", () => {
   const rejected = [
-    "/assets/node-vfs.vfs.zst",
+    "/assets/node-vfs.kandelo-disk",
     "/assets/not-shell.vfs-BrtFEJTw.zst",
-    "/assets/shell-debug.vfs.zst",
+    "/assets/shell-debug.kandelo-disk",
     "/assets/shell-debug.vfs-BrtFEJTw.zst",
-    "/assets/shell.vfs.zst.backup",
+    "/assets/shell.kandelo-disk.backup",
     "/assets/shell.vfs-BrtFEJTw.zip",
     "/assets/shell.vfs-.zst",
     "https://[invalid",
@@ -39,8 +40,9 @@ test("recognizes all source and Vite-built VFS asset shapes", () => {
   const accepted = [
     "/assets/node.vfs",
     "/assets/node.vfs-BrtFEJTw",
-    "/assets/node.vfs.zst",
+    "/assets/node.kandelo-disk",
     "/assets/node.vfs-BrtFEJTw.zst",
+    "/assets/lamp-cjaijlcm.kandelo-disk?download=1",
     "/assets/lamp.vfs-cjaijlcm.zst.vfs.zst?download=1",
   ];
 
@@ -50,8 +52,8 @@ test("recognizes all source and Vite-built VFS asset shapes", () => {
 
   const rejected = [
     "/assets/node-vfs.wasm",
-    "/assets/node.vfs.zst.backup",
-    "/assets/.vfs.zst",
+    "/assets/node.kandelo-disk.backup",
+    "/assets/.kandelo-disk",
     "https://[invalid",
   ];
 

@@ -18,6 +18,7 @@ import {
 import type {
   BootDescriptor,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { countUsage } from "../app/usage-events";
 
 export interface ShareDialogProps {
   /**
@@ -142,8 +143,11 @@ export const SharePanel: React.FC<SharePanelProps> = ({
   const tier = classifyTier(url.length);
   const tierPct = url.length === 0 ? 0 : Math.min(100, (url.length / (8 * 1024)) * 100);
 
+  const countLink = (action: "copy" | "open") =>
+    countUsage("share.link", { action, tier, script: script.trim() ? "yes" : "no" });
   const copy = () => {
     if (!url) return;
+    countLink("copy");
     if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(url);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
@@ -229,7 +233,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
           <div style={{ flex: 1 }} />
           <button
             className="kshare-btn"
-            onClick={() => url && window.open(url, "_blank")}
+            onClick={() => { if (!url) return; countLink("open"); window.open(url, "_blank"); }}
             disabled={!url}
           >
             <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" strokeWidth="1.5">

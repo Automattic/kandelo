@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build kandelo-sdk.vfs.zst. packages/registry/kandelo-sdk/build-kandelo-sdk.sh
+# Build kandelo-sdk.kandelo-disk. packages/registry/kandelo-sdk/build-kandelo-sdk.sh
 # is the supported caller; it sets every input this builder requires:
 #   WASM_POSIX_SYSROOT      a sysroot staged by stage-sdk-sysroot.sh (the
 #                           checkout's shared sysroot/ is refused)

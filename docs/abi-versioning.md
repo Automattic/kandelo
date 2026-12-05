@@ -16,18 +16,39 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
-## Integrated deferred-transfer and kgpu contracts
+## Integrated kgpu contracts after develop's adapter 47
 
-Host-adapter 44 combines develop's adapter 42 (the positioned root
-filesystem below) with the Rust GPU branch's kgpu contracts: the
-`kandelo.kgpu.v1` request and kgpu host boundary, and slice 5's kgpu
-protocol 2, `kandelo.kgpu.v2` request 603 and display, BO and watchdog
-exports. Before it merged develop, that branch had numbered those
-contracts 42 and 43. Neither branch-only number was merged; 42 keeps
-develop's meaning, and 43 names no merged contract. The combined kernel
-and host require the fresh matching version 44. Program ABI 56 and its
-digest are unchanged, and develop's `kandelo.stat-cache.v1` extension
-is served beside both kgpu extensions.
+Host-adapter 48 combines develop's adapters 43 through 47 (below) with the
+Rust GPU branch's kgpu and grouped side-module contracts: the
+`kandelo.kgpu.v1` request and kgpu host boundary, slice 5's kgpu protocol
+2, `kandelo.kgpu.v2` request and display, BO and watchdog exports, slice
+7's `kernel_kms_report_display` export, and the `GROUPED_SIDE_MODULE_V1`
+request. Before it merged develop's 43 through 47, that branch carried
+those contracts as 44 (and, before an earlier develop merge, as 42 and
+43). None of those branch-only numbers was released: 42 through 47 keep
+develop's meanings. Develop's `kandelo.psync.v1` request kept 602, so the
+branch's extension requests moved up by one: `KGPU_V1` is 603, `KGPU_V2`
+604 and `GROUPED_SIDE_MODULE_V1` 605. The combined kernel and host require
+the fresh matching version 48. Program ABI 56 and its digest are
+unchanged; the request numbers are kernel-host surface, and the process
+worker, not program code, issues them.
+
+## Guest TCP peer identity
+
+Host-adapter 47 adds the guest process ID and effective user and group IDs
+to the `host_net_connect` and `host_net_connect_from` imports. The host uses
+those scalars to identify new connections to embedder services. Rebuild the
+kernel and host together. Existing programs continue to use program ABI 56.
+
+## Caller-sized getgroups capacity
+
+Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
+still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
+from the shared descriptor's result bound. Before, the host rewrote a larger
+count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
+arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
+kernel would refuse the unclamped count, so rebuild the kernel and host
+together. Program ABI 56 and its digest are unchanged.
 
 ## Positioned root filesystem
 
@@ -48,6 +69,14 @@ Grouped-memory programs use the ordinary stat syscall.
 `kernel_rootfs_compact_kifs_v3()` writes a verified compact snapshot of
 the quiescent volume through the positioned target storage imports. It
 returns zero or a negative errno.
+
+## Kernel-owned SysV detach
+
+Host-adapter 43 sends `shmdt` through the ordinary syscall channel. Rust
+publishes and detaches the surviving fragments, including after a partial
+unmap or fixed replacement. The old host sequence unmaps the original
+contiguous range and could remove replacement mappings. The kernel and host
+must be rebuilt together. Program ABI 56 and its digest stay unchanged.
 
 ## Integrated grouped and ordinary host contracts
 
@@ -398,21 +427,40 @@ unchanged. The kernel now answers 304 with `ENOSYS` rather than the old
 fake success. Together these are kernel-host changes, so
 `HOST_ADAPTER_VERSION` advances from 5 to 6.
 
+### Process-shared POSIX synchronization extension
+
+`kandelo.psync.v1` uses a required Wasm import to negotiate the request
+for process-shared POSIX synchronization. Libc sends operations over the
+ordinary syscall channel so signals and cancellation follow the same rules
+as other blocking syscalls. Opt-in occurs at link time. A newly linked
+binary that uses a shared-capable initializer may require the extension
+even if it selects private mode at runtime.
+
+Direct-image admission, the request descriptor and the final
+`EAGAIN` classification are kernel-host surface. They advance
+`HOST_ADAPTER_VERSION` from 43 to 44. The base ABI remains 56 with the same
+program-contract digest and requests 400–414. Exec installs admission from
+the committed executable. The pthread operations use the same descriptor,
+admission and completion transport, so they require no further adapter bump.
+See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
+
 ### The `kandelo.kgpu.v2` extension (Rust GPU slice 5)
 
 `kandelo.kgpu.v2` is a new [program extension](program-extensions.md#gpu-command-submission-version-2),
 served beside `kandelo.kgpu.v1`, not a change to v1: a v2 program imports
 `kandelo.kgpu.v2.__kandelo_kgpu_v2`, which a host that does not serve it
 refuses before instantiation. The process worker forwards it as kernel-host
-request `extension_requests::KGPU_V2` (603), whose descriptor is in the
+request `extension_requests::KGPU_V2` (603 on the branch, 604 after the
+2026-12-04 develop merge), whose descriptor is in the
 `extension_requests` section. Every program-surface section stays
 byte-identical, so the program digest is unchanged and `ABI_VERSION` stays
 56. The request, its descriptor, and `kernel_kgpu_reset` now answering a
 restart delay are kernel-host changes. Slice 5 bumped
 `HOST_ADAPTER_VERSION` once for all of its kernel-host changes, because
 the slice's parts merge together. The branch numbered that bump 43; the
-merge with develop's adapter 42 carries it as 44 (see "Integrated
-deferred-transfer and kgpu contracts" above).
+merge with develop's adapter 42 carried it as 44, and the merge with
+develop's adapter 47 carries it as 48 (see "Integrated kgpu contracts
+after develop's adapter 47" above).
 
 `__kandelo_kgpu_v2` is kept out of `libc/glue/kandelo-link-imports.txt`
 (`linkAllowance: false` in `abi/program-extensions.json`): that file is a
@@ -426,7 +474,7 @@ fork-instrumented program packages rebuild once; no other package does.
 Slice 5 Task 5 implements op 6 (fence export) in the kernel. The op, its
 struct and the request were defined in Task 4, and no record kind, import,
 export or descriptor changed, so `HOST_ADAPTER_VERSION` (43 on the branch,
-44 after the develop merge), protocol 2 and
+44 after the first develop merge, 48 after the second), protocol 2 and
 the GPU shell interface 4 are unchanged. v2's wire contract is recorded in
 the kgpu2 entry's `wire` map of `abi/program-extensions.json`
 (`cargo xtask program-extensions --check` fails on any change to it).
@@ -434,7 +482,7 @@ the kgpu2 entry's `wire` map of `abi/program-extensions.json`
 Slice 5 Task 6 implements v2's BO entries. Their guest layout
 (`KgpuBufferV2`) was defined and recorded in Task 4, so the `wire` map and
 the program digest are unchanged. The kernel-host side changed and extends
-slice 5's `HOST_ADAPTER_VERSION` bump (43 on the branch, now 44): the `kernel_kgpu_set_display` export, and BO
+slice 5's `HOST_ADAPTER_VERSION` bump (43 on the branch, then 44, now 48): the `kernel_kgpu_set_display` export, and BO
 records whose payloads are `BoCreatePayload` (16 bytes) and
 `BoDestroyPayload` (8 bytes; the codec now lets `BoDestroy` carry a
 payload). Ruling F17's GPU hang watchdog adds the `kernel_kgpu_watchdog`
@@ -449,17 +497,18 @@ image's maximum mode, the physical size, and whether the size is a
 reference grid), and Rust derives the mode and the physical size. The
 `host_kms_mode_info` and `host_kms_connector_mm` imports are removed.
 These are kernel-host changes that extend the same `HOST_ADAPTER_VERSION`
-44 history line (slice 7 ruling J10), which is renumbered at the batch
-merge. The program digest and `ABI_VERSION` 56 are unchanged.
+history line (slice 7 ruling J10), 44 on the branch and 48 after the
+2026-12-04 develop merge. The program digest and `ABI_VERSION` 56 are unchanged.
 
-Slice 7 Task 9's review (I1) adds extension request 604,
+Slice 7 Task 9's review (I1) adds extension request 605 (604 on the branch before develop's
+`PSYNC_V1` took 602),
 `GROUPED_SIDE_MODULE_V1`, and its descriptor (`fd`, a 32-byte In digest, a
 32-byte Out digest): a grouped `dlopen` has the kernel admit a side
 module's translated variant (`runtime_core::side_module_variant`). It is a
-kernel-host request like 600-603, so it extends the same 44 history line.
-Request 604 is reachable from guest code: the process worker issues it on
+kernel-host request like 600-604, so it extends the same history line (48).
+Request 605 is reachable from guest code: the process worker issues it on
 the thread's syscall channel, which is guest memory, so the kernel cannot
-tell the worker's request from a raw `syscall(604, ...)`. That is
+tell the worker's request from a raw `syscall(605, ...)`. That is
 harmless by construction. The request only reads a file the caller
 already holds open, at a root-owned content address it could hash
 itself, and answers that file's SHA-256 or an errno. The kernel streams
@@ -471,8 +520,8 @@ never kernel heap that a Wasm memory cannot give back: at most
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
-digested. The ABI-56 libc overlay issues process-shared pthread requests
-400–414 (`libc/musl-overlay/src/thread/wasm32posix/pthread_*.c`), but the
+digested. Earlier ABI-56 libc builds issue process-shared pthread requests
+400–414, but the
 digested `syscalls` section does not list them. Adding them there would
 change the ABI-56 program digest and refuse every existing program. That
 would turn a missing record into a mass rebuild.
@@ -486,9 +535,8 @@ would turn a missing record into a mass rebuild.
 - **checked:** `dump-abi --check` regenerates it from its source and
   fails on drift. Its producer also verifies the record against the code
   that uses it. `program_legacy_requests` comes from
-  `shared::legacy_pshared`, which the kernel's dispatch arms use. The
-  producer also checks it against the overlay's `#define SYS_PSHARED_*`
-  lines;
+  `shared::legacy_pshared`, which the kernel's dispatch arms use. The frozen cohort exercises
+  older binaries against those request numbers;
 - **not hashed:** `local_abi_identity` leaves it out of the program
   digest, so recording it keeps every existing program valid;
 - **frozen:** its first appearance is additive. Any later change to it
@@ -2172,6 +2220,20 @@ validates the format and identity before mounting it. An adapter requesting
 this explicit boot mode refuses an older kernel that lacks the entry. Existing
 adapters and program binaries keep their existing interfaces.
 
+The optional `kernel_rootfs_mount_kifs_v3_journaled(initialize, id0 … id7)`
+mounts a transaction-journal checkpoint. Slot 0 holds the frozen
+KIFS v3 checkpoint. Slot 2 holds its redo file for the lifetime of the
+mount. Mode 1 initializes an empty redo file. Mode 0 requires an
+existing redo file bound to that exact checkpoint. The entry uses the
+existing positioned imports and adds no guest ABI surface.
+
+`kernel_rootfs_initialize_saved_kifs_journal(id0 … id7)` checks an
+inactive checkpoint in slot 0 and initializes the redo file in slot 2.
+It leaves the mounted filesystem in place. After publication, the
+normal journal mount reopens the prepared files. For the codec's
+verified-source reply, flag bit 0 describes the predecessor's checksum
+and bit 1 indicates that the selected seal requires redo revision 2.
+
 The optional scalar `kernel_rootfs_format_version()` reports the mounted
 KIFS format version. It returns zero when the root has no mounted KIFS
 image or volume. Hosts can omit the display when the export is absent.
@@ -3225,6 +3287,13 @@ no export the host requires and no import the kernel requires changed.
 
 Shared-memory image mutations use Rust-issued, exact-task operation tokens through the group storage action protocol. The kernel serializes mapping, fork and pthread-control reservations per execution image; cancellation can remove a queued operation without admitting its successor ahead of earlier live work. A pause must carry the ready operation token whenever that image has queued work. Outstanding operations prevent reclamation. The host retains only completion wake subscriptions for this queue. New actions and the strengthened pause contract require host adapter 28; program ABI 56 and its frozen baseline remain unchanged.
 
+### Host adapter 46: Portable disk image export
+
+Live portable image export adds `host_resolve_export_lazy_url`. The host
+resolves addresses with the source image's transport configuration and
+returns a bounded URL for the Rust image writer. The guest program ABI stays
+at 56.
+
 ## The snapshot
 
 `abi/snapshot.json` is generated by `cargo xtask dump-abi` from the
@@ -3290,6 +3359,8 @@ captures:
 - `host_adapter` — Rust-owned boot manifest metadata consumed by host
   adapters: manifest layout, host adapter protocol version, required
   worker feature bits, and required/optional kernel exports.
+  Export requirements are compared by name. Reordering the lists preserves
+  compatibility.
 - `process_memory_layout` — Rust-owned process memory layout metadata:
   Wasm page size, default process memory settings, main control pages,
   pthread slot page offsets, and the process-wasm thread-slot declaration

@@ -93,15 +93,18 @@ pub mod extension_requests {
     /// image, root or physical frame. The Wasm result is old pages or -1.
     pub const MEMORY_GROUP_GROW_V1: u32 = 601;
 
+    /// Ordinary channel request negotiated by kandelo.psync.v1.
+    pub const PSYNC_V1: u32 = 602;
+
     /// `kandelo.kgpu.v1`: GPU context, submit and wait ops. One InOut
     /// argument struct staged by the kernel; the op number is the request's
     /// second argument.
-    pub const KGPU_V1: u32 = 602;
+    pub const KGPU_V1: u32 = 603;
 
     /// `kandelo.kgpu.v2`: v1's ops with 24-byte buffer entries that may name
     /// a BO, plus context status and fence export (Rust GPU slice 5, ruling
     /// G7). Served beside v1 until slice 8 retires v1.
-    pub const KGPU_V2: u32 = 603;
+    pub const KGPU_V2: u32 = 604;
 
     /// Admit a grouped `dlopen`'s translated side-module variant
     /// (`runtime_core::side_module_variant`): `(fd, source_sha256[32],
@@ -109,7 +112,7 @@ pub mod extension_requests {
     /// the variant from `fd`; the kernel decides whether the file is the
     /// library's translation at its trusted content address and answers the
     /// digest of the bytes it admitted.
-    pub const GROUPED_SIDE_MODULE_V1: u32 = 604;
+    pub const GROUPED_SIDE_MODULE_V1: u32 = 605;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -1076,6 +1079,8 @@ pub enum Errno {
     EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
+    EOWNERDEAD = program_extensions::psync_v1::ERRNO_EOWNERDEAD,
+    ENOTRECOVERABLE = program_extensions::psync_v1::ERRNO_ENOTRECOVERABLE,
 }
 
 impl Errno {
@@ -1154,6 +1159,8 @@ impl Errno {
             113 => Some(Errno::EHOSTUNREACH),
             114 => Some(Errno::EALREADY),
             115 => Some(Errno::EINPROGRESS),
+            130 => Some(Errno::EOWNERDEAD),
+            131 => Some(Errno::ENOTRECOVERABLE),
             _ => None,
         }
     }
@@ -2427,11 +2434,17 @@ pub mod abi {
     /// 40: integrate kernel-owned epoll waits with those group contracts.
     /// 41: carry the engine-observed indirect-call trap in a signal exit.
     /// 42: publish a kernel-owned transfer bound for the deferred byte import.
-    /// 43: not a merged epoch. Before it merged develop's 42, the Rust GPU
-    ///    branch numbered its own kgpu contracts 42 (kgpu.v1) and 43 (slice
-    ///    5); both are carried by 44, and neither branch-only number names a
-    ///    released kernel-host contract.
-    /// 44: develop's 42 combined with the Rust GPU branch's kgpu contracts:
+    /// 43: detach fragmented SysV attachments through the ordinary channel.
+    /// 44: register and transport the negotiated process-shared POSIX requests.
+    /// 45: publish the admitted executable's content identity.
+    /// 46: resolve deferred asset URLs while writing a portable disk image.
+    /// 47: carry guest peer credentials on external TCP connection requests.
+    /// 48: develop's 47 combined with the Rust GPU branch's kgpu contracts.
+    ///    That branch numbered them 42 and 43 before merging develop's 42,
+    ///    then 44 before merging develop's 43-47; none of those branch-only
+    ///    numbers was released, and 42-47 keep develop's meanings. Develop's
+    ///    `PSYNC_V1` kept request 602, so the branch's requests moved up one
+    ///    (kgpu.v1 603, kgpu.v2 604, grouped side module 605). The contracts:
     ///    the kgpu.v1 extension request, plus the kgpu host adapter
     ///    boundary: the `host_kgpu_kick` import and the `kernel_kgpu_drain`,
     ///    `kernel_kgpu_complete`, `kernel_kgpu_set_renderer`,
@@ -2442,7 +2455,7 @@ pub mod abi {
     ///    and the BO, display and vblank record kinds; submits retire on
     ///    GPU completion; the GPU worker never writes guest memory, and
     ///    each completion's `aux` counts the readbacks the kernel worker
-    ///    writes first; the kgpu.v2 extension request (603) and its
+    ///    writes first; the kgpu.v2 extension request (604) and its
     ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
     ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
     ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
@@ -2460,10 +2473,10 @@ pub mod abi {
     ///    reports its display through the `kernel_kms_report_display`
     ///    export, which replaces the `host_kms_mode_info` and
     ///    `host_kms_connector_mm` imports (slice 7 review I2); and
-    ///    extension request 604 (`GROUPED_SIDE_MODULE_V1`) and its
+    ///    extension request 605 (`GROUPED_SIDE_MODULE_V1`) and its
     ///    descriptor, with which a grouped `dlopen` has the kernel admit a
     ///    side module's translated variant (slice 7 Task 9 review I1).
-    pub const HOST_ADAPTER_VERSION: u32 = 44;
+    pub const HOST_ADAPTER_VERSION: u32 = 48;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2618,6 +2631,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_commit"),
         HostAdapterKernelExport::required("kernel_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
+        HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
         HostAdapterKernelExport::required("kernel_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
@@ -2718,6 +2732,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
+        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
@@ -2726,13 +2741,20 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
         HostAdapterKernelExport::required("kernel_rootfs_deferred_transfer_size_address"),
+        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
         HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
         HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),

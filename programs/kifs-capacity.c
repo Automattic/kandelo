@@ -256,6 +256,21 @@ static void profile_io(const char *mode)
                     memcmp(actual, expected, sizeof(actual)) == 0, "profile verify stream");
         }
         require(close(fd) == 0, "profile close read stream");
+    } else if (!strcmp(mode, "profile-stream-single")) {
+        // 2026-11-30: Submit the same 2 MiB stream in one guest call to
+        // exercise the journal's atomic admission across frame boundaries.
+        const size_t width = 65536, count = 32;
+        unsigned char *bytes = calloc(count, width);
+        require(bytes != NULL, "allocate profile stream");
+        for (size_t i = 0; i < count; ++i)
+            bytes[i * width] = i;
+        start = monotonic_ns();
+        int fd = create("profile-stream-data");
+        require(fd >= 0 && write(fd, bytes, count * width) == (ssize_t)(count * width) &&
+                close(fd) == 0, "profile single stream write");
+        printf("profile-ns %" PRIu64 "\n", monotonic_ns() - start);
+        free(bytes);
+        return;
     } else if (!strcmp(mode, "profile-stream")) {
         static unsigned char block[65536];
         int fd = create("profile-stream-data");
@@ -285,6 +300,105 @@ static void expect_watch_event(int watcher, unsigned kind, const char *name)
     size_t length = strlen(name);
     require(read(watcher, event, sizeof(event)) == (ssize_t)(length + 1) &&
         event[0] == kind && !memcmp(&event[1], name, length), "read directory watch event");
+}
+
+enum { repeat_entries = 512, repeat_writes = 513, repeat_bytes = 17, repeat_seed = 4096 };
+
+static void repeat_io(const char *action, const char *mode)
+{
+    enum { overwrite_mode, append_mode, burst_mode, spread_mode, write_modes };
+    static const char *const names[write_modes] = { "overwrite", "append", "burst", "spread" };
+    size_t length = strcspn(mode, "-");
+    const int watched = !strcmp(mode + length, "-watched");
+    require(mode[length] == '\0' || watched, "repeated write watch mode");
+    unsigned selected = overwrite_mode;
+    while (selected < write_modes
+            && (strlen(names[selected]) != length || memcmp(names[selected], mode, length)))
+        ++selected;
+    require(selected < write_modes, "repeated write mode");
+    const int spread = selected == spread_mode;
+    const int append = selected == append_mode;
+    const int burst = selected == burst_mode;
+    char path[32];
+    if (!strcmp(action, "repeat-seed")) {
+        require(mkdir("repeat-io", 0700) == 0 && chdir("repeat-io") == 0, "seed repeated write directory");
+        for (unsigned i = 0; i < (spread ? repeat_entries : 1); ++i) {
+            name(path, i);
+            int fd = create(path);
+            require(fd >= 0, "seed repeated write file");
+            if (!spread && !append) {
+                char initial[repeat_seed];
+                memset(initial, 's', sizeof(initial));
+                require(write(fd, initial, sizeof(initial)) == sizeof(initial), "seed overwrite block");
+            }
+            require(close(fd) == 0, "close repeated write seed");
+        }
+        int dir = open(".", O_DIRECTORY | O_RDONLY);
+        require(dir >= 0 && fsync(dir) == 0 && close(dir) == 0, "sync repeated write seed");
+        return;
+    }
+    require(chdir("repeat-io") == 0, "enter repeated write directory");
+    if (!strcmp(action, "repeat-verify")) {
+        for (unsigned i = 0; i < (spread ? repeat_entries : 1); ++i) {
+            name(path, i);
+            int fd = open(path, O_RDONLY);
+            require(fd >= 0, "open repeated write result");
+            char bytes[repeat_writes * repeat_bytes];
+            size_t expected = spread ? 1 : append ? sizeof(bytes) : repeat_seed;
+            require(read(fd, bytes, sizeof(bytes)) == (ssize_t)expected, "verify repeated write size");
+            for (size_t j = 0; j < expected; ++j) {
+                char value = spread ? 'b' : append ? (char)(j / repeat_bytes) :
+                    j >= 23 && j < 23 + repeat_bytes ? (char)(repeat_writes - 1) : 's';
+                require(bytes[j] == value, "verify repeated write contents");
+            }
+            require(close(fd) == 0 && unlink(path) == 0, "remove repeated write result");
+        }
+        require(chdir("..") == 0 && rmdir("repeat-io") == 0, "remove repeated write directory");
+        return;
+    }
+    require(!strcmp(action, "repeat-io"), "repeated write action");
+    int watcher = -1;
+    if (watched) {
+        int dir = open(".", O_DIRECTORY | O_RDONLY);
+        watcher = open("/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK);
+        require(dir >= 0 && watcher >= 0, "open repeated write watch");
+        unsigned char selector[] = { dir, dir >> 8, dir >> 16, dir >> 24 };
+        require(write(watcher, selector, sizeof(selector)) == sizeof(selector) && close(dir) == 0,
+                "bind repeated write watch");
+    }
+    name(path, 0);
+    int fd = spread ? -1 : open(path, O_RDWR | (append ? O_APPEND : 0));
+    require(spread || fd >= 0, "open repeated write target");
+    uint64_t sync_ns = 0;
+    uint64_t start = monotonic_ns();
+    for (unsigned i = 0; i < repeat_writes; ++i) {
+        if (spread) {
+            name(path, i ? i - 1 : 0);
+            int target = open(path, O_RDWR);
+            require(target >= 0 && write(target, i ? "b" : "a", 1) == 1 && close(target) == 0,
+                    "write existing entry");
+            expect_watch_event(watcher, 2, path);
+            continue;
+        }
+        char bytes[repeat_bytes];
+        memset(bytes, i, sizeof(bytes));
+        ssize_t count = append ? write(fd, bytes, sizeof(bytes)) : pwrite(fd, bytes, sizeof(bytes), 23);
+        require(count == sizeof(bytes), "repeated write");
+        expect_watch_event(watcher, 2, path);
+        if (burst && ((i + 1) % 64 == 0 || i + 1 == repeat_writes)) {
+            uint64_t syncing = monotonic_ns();
+            require(fsync(fd) == 0, "sync write burst");
+            sync_ns += monotonic_ns() - syncing;
+        }
+    }
+    uint64_t elapsed = monotonic_ns() - start;
+    require(fd < 0 || close(fd) == 0, "close repeated write file");
+    if (watcher >= 0) {
+        char empty[256];
+        require(read(watcher, empty, sizeof(empty)) < 0 && errno == EAGAIN && close(watcher) == 0,
+                "drain repeated write watch");
+    }
+    printf("repeated-write-ns %" PRIu64 " %" PRIu64 "\n", elapsed, sync_ns);
 }
 
 static void watch_io(int watched)
@@ -396,6 +510,40 @@ static void compare_io(void)
         created - start, found - created, written - found, read_done - written, removed - read_done);
 }
 
+static void sustain_journal(int write_rounds)
+{
+    enum { rounds = 46, width = 224 * 1024 };
+    static unsigned char data[width];
+    int fd = open("sustained-journal-data", write_rounds ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY, 0640);
+    require(fd >= 0, "open journal rollover file");
+    if (write_rounds) {
+        require(link("sustained-journal-data", "sustained-journal-link") == 0, "link journal rollover file");
+        for (unsigned round = 0; round < rounds; ++round) {
+            memset(data, round, sizeof(data));
+            size_t offset = 0;
+            while (offset < sizeof(data)) {
+                ssize_t count = pwrite(fd, data + offset, sizeof(data) - offset, (off_t)offset);
+                require(count > 0, "write across journal rollover");
+                offset += (size_t)count;
+            }
+            require(fsync(fd) == 0, "sync across journal rollover");
+        }
+    }
+    struct stat inode, alias;
+    require(fstat(fd, &inode) == 0 && stat("sustained-journal-link", &alias) == 0 &&
+            inode.st_ino == alias.st_ino && inode.st_nlink == 2 && inode.st_size == width,
+            "verify journal rollover identity and link");
+    size_t offset = 0;
+    while (offset < sizeof(data)) {
+        ssize_t count = read(fd, data + offset, sizeof(data) - offset);
+        require(count > 0, "read journal rollover data");
+        offset += (size_t)count;
+    }
+    for (size_t i = 0; i < sizeof(data); ++i) require(data[i] == rounds - 1, "verify journal rollover bytes");
+    require(close(fd) == 0, "close journal rollover file");
+    printf("journal rollover inode=%" PRIu64 " links=2 bytes=%u\n", (uint64_t)inode.st_ino, width);
+}
+
 int main(int argc, char **argv)
 {
     require(argc >= 3 && chdir(argv[2]) == 0, "open workload parent");
@@ -405,6 +553,10 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[1], "seed-stat")) {
         seed_stat();
+        return 0;
+    }
+    if (argc == 3 && (!strcmp(argv[1], "sustain-journal") || !strcmp(argv[1], "verify-journal"))) {
+        sustain_journal(!strcmp(argv[1], "sustain-journal"));
         return 0;
     }
     if (argc == 6 && !strcmp(argv[1], "warm-stat")) {
@@ -428,6 +580,10 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "profile-unlink")) {
             require(unlink("profile-stream-data") == 0 && chdir("..") == 0 && rmdir("capacity-test") == 0, "clean profile");
         }
+        return 0;
+    }
+    if (argc == 4 && !strncmp(argv[1], "repeat-", 7)) {
+        repeat_io(argv[1], argv[3]);
         return 0;
     }
     require(mkdir("capacity-test", 0700) == 0 && chdir("capacity-test") == 0, "create workload directory");

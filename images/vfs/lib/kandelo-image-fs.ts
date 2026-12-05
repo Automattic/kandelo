@@ -1149,6 +1149,35 @@ export class KandeloImageFs {
     return archiveId;
   }
 
+  /** Register one compressed file using the same verified transport as an archive. */
+  registerLazyZstdFile(args: {
+    path: string;
+    url: string;
+    size: number;
+    mode: number;
+    integrity: { sha256: string; bytes: number };
+  }): number {
+    if (!args.url.endsWith(".zst")) {
+      throw new Error("A standalone Zstandard asset must have a .zst address");
+    }
+    const archiveDigest = sha256HexToBytes(args.integrity.sha256);
+    this.ensureDirRecursive(args.path);
+    this.refreshArchiveIds();
+    const archiveId = ++this.lastArchiveId;
+    this.registerArchiveMember({
+      path: args.path,
+      archiveId,
+      sourcePath: args.path.slice(1),
+      size: args.size,
+      mode: args.mode,
+      ino: this.nextStandaloneIno(),
+      archiveBytes: args.integrity.bytes,
+      archiveUri: args.url,
+      archiveDigest,
+    });
+    return archiveId;
+  }
+
   /** Archive ids are assigned here; 0 means "no archive" to the module. */
   private lastArchiveId = 0;
   private archiveIdsNeedRefresh = false;
@@ -1649,7 +1678,7 @@ export class KandeloImageFs {
    * at build time where the cost is a few milliseconds.
    */
   static readImageMetadata(image: Uint8Array): VfsImageMetadata | null {
-    // `loadImage` decompresses, so this reads a `.vfs.zst` too.
+    // `loadImage` decompresses, so this reads a `.kandelo-disk` too.
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
     return fs.getImageMetadata();
@@ -1699,12 +1728,12 @@ export class KandeloImageFs {
     compressedOrPlain: Uint8Array,
     options: { maxDecompressedBytes?: number } = {},
   ): number {
-    // Shipped images are `.vfs.zst`. The module reads IMAGES, not archives, so
+    // Shipped images are `.kandelo-disk`. The module reads IMAGES, not archives, so
     // a compressed one reached it as `EINVAL` -- a truthful refusal of the
     // wrong question. Decompression is transport, and it happens here for the
     // same reason it happened inside the filesystem this bridge replaces:
     // callers should not have to know whether the bytes they were handed came
-    // from a `.vfs` or a `.vfs.zst`. The bound is the caller's, and the frame
+    // from a `.vfs` or a `.kandelo-disk`. The bound is the caller's, and the frame
     // walk that enforces it runs before a byte is decompressed.
     const image = maybeDecompressImage(
       compressedOrPlain,

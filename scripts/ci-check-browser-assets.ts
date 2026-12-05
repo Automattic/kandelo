@@ -53,10 +53,10 @@ export function browserAssetImportsForPolicy(
 
 function resolveRootfsVfs(): string {
   if (process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1") {
-    return resolveBinary("programs/wasm32/rootfs.vfs.zst");
+    return resolveBinary("programs/wasm32/rootfs.kandelo-disk");
   }
-  return tryResolveBinary("rootfs.vfs.zst")
-    ?? resolveBinary("programs/wasm32/rootfs.vfs.zst");
+  return tryResolveBinary("rootfs.kandelo-disk")
+    ?? resolveBinary("programs/wasm32/rootfs.kandelo-disk");
 }
 
 function resolveAssetImport(spec: string): string {

@@ -1,0 +1,106 @@
+# Packages whose configure run-tests `xtask autoconf-probes` measures on
+# Kandelo to produce the generated block in sdk/config.site.
+#
+# A package belongs here when its configure script has run-tests (programs
+# configure compiles and runs to learn target behavior) that sdk/config.site
+# should answer for every package. `args` are the configure options the
+# package's build script passes, less any that need a dependency the
+# measurement does not stage; they decide which tests run, not their answers.
+# See docs/sdk-guide.md ("Run-test answers are measured").
+#
+# `env` is configure's environment as the build script sets it. A value may
+# name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's
+# `depends_on`; the tool resolves that library for each arch.
+#
+# Not listed: packages whose configure scripts have no run-tests (bc, gperf,
+# gettext's top-level script).
+
+[[package]]
+name = "coreutils"
+args = ["--disable-nls", "--without-selinux", "--without-gmp", "--disable-acl", "--disable-xattr", "--enable-single-binary=symlinks"]
+
+[[package]]
+name = "bash"
+args = ["--without-bash-malloc", "--enable-readline", "--enable-history", "--disable-nls", "--disable-mem-scramble", "--disable-net-redirections"]
+
+[[package]]
+name = "bison"
+args = ["--disable-nls", "--disable-yacc"]
+
+[[package]]
+name = "diffutils"
+args = ["--disable-nls"]
+
+[[package]]
+name = "file"
+args = ["--disable-nls", "--enable-static", "--disable-shared", "--disable-libseccomp"]
+
+[[package]]
+name = "findutils"
+args = ["--disable-nls", "--without-selinux"]
+
+[[package]]
+name = "gawk"
+args = ["--disable-nls", "--disable-extensions", "--without-readline", "--without-mpfr"]
+
+[[package]]
+name = "grep"
+args = ["--disable-nls"]
+
+[[package]]
+name = "gzip"
+args = ["--disable-nls"]
+
+[[package]]
+name = "libiconv"
+args = ["--disable-shared", "--enable-static", "--disable-nls"]
+
+[[package]]
+name = "m4"
+args = ["--disable-nls"]
+
+[[package]]
+name = "make"
+args = ["--disable-nls", "--disable-load"]
+
+[[package]]
+name = "nano"
+args = ["--disable-nls", "--disable-browser", "--disable-speller", "--disable-libmagic", "--enable-utf8", "--disable-extra"]
+env = { NCURSESW_CFLAGS = "-I${WASM_POSIX_DEP_NCURSES_DIR}/include", NCURSESW_LIBS = "-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw -ltinfow" }
+
+[[package]]
+name = "patch"
+args = ["--disable-nls"]
+
+[[package]]
+name = "sed"
+args = ["--disable-nls"]
+
+[[package]]
+name = "tar"
+args = ["--disable-nls", "--without-selinux", "--without-posix-acls", "--with-xattrs=no"]
+
+[[package]]
+name = "texinfo"
+args = ["--disable-perl-xs", "--disable-nls"]
+
+[[package]]
+name = "wget"
+args = ["--disable-nls", "--disable-iri", "--without-metalink", "--disable-pcre", "--disable-pcre2", "--without-libuuid", "--without-libpsl", "--without-ssl", "--without-zlib"]
+
+# Variables whose test changed between the gnulib versions these packages
+# carry, so packages measure them differently on the same Kandelo and no one
+# answer in config.site is right for all of them. They stay out of the
+# generated block; `xtask autoconf-probes` fails on any other disagreement,
+# and on an entry here that no longer disagrees.
+
+[[version_dependent]]
+name = "gl_cv_func_printf_directive_lc"
+reason = "Older gnulib (gzip) expects %lc with a NUL wide character to print nothing; newer gnulib (coreutils) expects the NUL to be written, as C23 clarified and as Kandelo does."
+
+# Variables whose test passes or fails on timing, so a measurement under load
+# can record a failure Kandelo does not have. The tool records none of them.
+
+[[timing_dependent]]
+name = "gl_cv_func_pthread_sigmask_unblock_works"
+reason = "The test blocks SIGINT, has a background `sh -c 'sleep 1; kill -INT'` send it while the test sleeps 2 seconds, then checks delivery on unblock. Starting that shell can take over a second under load, which fails the test; idle, it passes. A pass is reported as a guess, so only the load-induced failure could ever be recorded."

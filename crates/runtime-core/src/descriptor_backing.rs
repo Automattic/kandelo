@@ -26,14 +26,12 @@ struct SharedBacking<T> {
     /// is the end of the description's lifetime.
     pins: u32,
     value: T,
-    #[cfg(test)]
     generation: u64,
 }
 
 /// A stable-index table with one reference per owning OFD in each process.
 pub struct SharedBackingTable<T> {
     entries: crate::IoBuffer<Option<SharedBacking<T>>>,
-    #[cfg(test)]
     next_generation: u64,
 }
 
@@ -72,7 +70,6 @@ impl<T> SharedBackingTable<T> {
     pub(crate) fn new() -> Self {
         Self {
             entries: crate::IoBuffer::new(),
-            #[cfg(test)]
             next_generation: 1,
         }
     }
@@ -83,19 +80,9 @@ impl<T> SharedBackingTable<T> {
     pub fn try_alloc(&mut self, value: T) -> Result<usize, Errno> {
         let index = self.entries.iter().position(Option::is_none).unwrap_or(self.entries.len());
         if index == self.entries.len() { self.entries.try_reserve(1)?; }
-        #[cfg(test)]
-        let entry = {
-            let generation = self.next_generation;
-            self.next_generation = self.next_generation.wrapping_add(1).max(1);
-            SharedBacking {
-                refs: 1,
-                pins: 0,
-                value,
-                generation,
-            }
-        };
-        #[cfg(not(test))]
-        let entry = SharedBacking { refs: 1, pins: 0, value };
+        let generation = self.next_generation;
+        self.next_generation = generation.checked_add(1).ok_or(Errno::ENOSPC)?;
+        let entry = SharedBacking { refs: 1, pins: 0, value, generation };
 
         if index == self.entries.len() { self.entries.push(Some(entry)); }
         else { self.entries[index] = Some(entry); }
@@ -221,7 +208,6 @@ impl<T> SharedBackingTable<T> {
             .map(|entry| entry.refs)
     }
 
-    #[cfg(test)]
     pub fn generation(&self, idx: usize) -> Option<u64> {
         self.entries
             .get(idx)
@@ -473,6 +459,25 @@ pub fn with_signalfds<R>(
 
 pub fn with_memfds<R>(f: impl for<'a> FnOnce(&'a mut SharedBackingTable<MemFdBacking>) -> R) -> R {
     MEMFDS.with(f)
+}
+
+pub(crate) fn memfd_inode(index: usize) -> u64 {
+    0x4D454D00 + index as u64 // "MEM\0" + index
+}
+
+pub(crate) fn release_memfd(
+    index: usize,
+    release: impl FnOnce(&mut SharedBackingTable<MemFdBacking>, usize) -> bool,
+) -> bool {
+    let (released, retired_generation) = with_memfds(|table| {
+        let generation = table.generation(index);
+        let released = release(table, index);
+        (released, generation.filter(|_| table.generation(index).is_none()))
+    });
+    if let Some(generation) = retired_generation {
+        crate::psync::retire_file(0, memfd_inode(index), generation);
+    }
+    released
 }
 
 pub fn with_procfs_bufs<R>(
@@ -793,7 +798,7 @@ pub fn release_for_ofd(file_type: FileType, host_handle: i64) -> bool {
         FileType::SignalFd => negative_handle_idx(host_handle)
             .is_ok_and(|idx| with_signalfds(|table| table.release(idx))),
         FileType::MemFd => negative_handle_idx(host_handle)
-            .is_ok_and(|idx| with_memfds(|table| table.release(idx))),
+            .is_ok_and(|idx| release_memfd(idx, SharedBackingTable::release)),
         FileType::PcmPlayback => {
             negative_handle_idx(host_handle).is_ok_and(|idx| {
                 let freed = with_pcm_streams(|table| table.release(idx));

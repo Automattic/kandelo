@@ -377,7 +377,8 @@ mod wasm_api_source_guards {
     /// that. The scalar alias `a6` handles 32-bit arguments such as
     /// `preadv2` and `pwritev2` flags. The `epoll_pwait` arm passes its
     /// signal-mask size through at full width so a wasm64 caller cannot
-    /// have an invalid size truncated into a valid one.
+    /// have an invalid size truncated into a valid one. The psync request
+    /// validates its reserved sixth argument at full width.
     #[test]
     fn wasm_api_reads_the_sixth_slot_only_as_the_callers_own_argument() {
         let wasm_api_source = include_str!("wasm_api.rs");
@@ -395,6 +396,7 @@ mod wasm_api_source_guards {
                     "241 => channel_epoll_pwait(a1, args[1] as u64, a3, a4, ",
                     "args[4] as u64, args[5] as u64),"
                 ),
+                "if args[5] != 0 { return Err(Errno::EINVAL); }",
             ],
             "args[5] is the caller's own sixth argument; read the caller's \
              data model from `caller_pointer_width` instead",

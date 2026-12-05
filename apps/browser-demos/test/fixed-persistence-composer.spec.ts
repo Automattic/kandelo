@@ -26,7 +26,7 @@ const persistenceModulePath = resolve(repoRoot, "apps/browser-demos/pages/kandel
 const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
 const fullBrowserProductsReady = [
   "programs/wasm32/bash/bash.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
 ].every((path) => {
   try {
     return tryResolveBinary(path) !== null;
@@ -141,7 +141,7 @@ test("composer reuses exact frozen computer image despite a changed source", asy
 test("compressed source decodes into a bounded OPFS staging file", async ({ playwright, browserName, baseURL }, testInfo) => {
   const image = await imageWithState("compressed");
   const compressed = zstdCompressSync(Buffer.from(image));
-  const imageUrl = new URL("/fixed-composer-compressed.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-compressed.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: compressed }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -245,7 +245,7 @@ test("source staging rejects an advertised body beyond its OPFS bound", async ({
 
 test("compressed source rejects oversized windows without publishing a stage", async ({ playwright, browserName, baseURL }, testInfo) => {
   const frame = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff, 0x01, 0x00, 0x00]);
-  const imageUrl = new URL("/fixed-composer-bad-window.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-bad-window.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: frame }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -277,7 +277,7 @@ test("compressed source larger than the composer VFS budget stages without a dec
   test.setTimeout(120_000);
   const image = await imageWithState("compressed-large", 68 * 1024 * 1024);
   const compressed = zstdCompressSync(Buffer.from(image));
-  const imageUrl = new URL("/fixed-composer-large-compressed.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-large-compressed.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: compressed }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -319,7 +319,7 @@ test("compressed source stages more than 1 GiB without an image-sized buffer", a
   const frameCount = 1025;
   const frame = zstdCompressSync(Buffer.alloc(frameBytes));
   const compressed = Buffer.concat(Array.from({ length: frameCount }, () => frame));
-  const imageUrl = new URL("/fixed-composer-over-gib-compressed.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-over-gib-compressed.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: compressed }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -358,7 +358,7 @@ test("compressed source accepts concatenated frames and skips bounded padding", 
     padding,
     zstdCompressSync(Buffer.from(image.subarray(middle))),
   ]);
-  const imageUrl = new URL("/fixed-composer-multiframe.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-multiframe.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: compressed }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -380,7 +380,7 @@ test("compressed source accepts concatenated frames and skips bounded padding", 
 
 test("truncated compressed source removes its partial OPFS stage", async ({ playwright, browserName, baseURL }, testInfo) => {
   const compressed = zstdCompressSync(Buffer.from(await imageWithState("truncated")));
-  const imageUrl = new URL("/fixed-composer-truncated.vfs.zst", baseURL).href;
+  const imageUrl = new URL("/fixed-composer-truncated.kandelo-disk", baseURL).href;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(imageUrl, (route) => route.fulfill({ body: compressed.subarray(0, compressed.byteLength - 4) }));
     return page.evaluate(async ({ sourceStageUrl, imageUrl }) => {
@@ -561,9 +561,9 @@ test("Pages product streams authenticated compressed bytes without eager activat
   const image = await imageWithState("pages-positioned");
   const compressed = zstdCompressSync(Buffer.from(image));
   const digest = createHash("sha256").update(compressed).digest("hex");
-  const productPath = `/products/browser-main-shell/sha256-${digest}/browser-main-shell-1.vfs.zst`;
+  const productPath = `/products/browser-main-shell/sha256-${digest}/browser-main-shell-1.kandelo-disk`;
   const badDigest = "0".repeat(64);
-  const badPath = `/products/browser-main-shell/sha256-${badDigest}/browser-main-shell-1.vfs.zst`;
+  const badPath = `/products/browser-main-shell/sha256-${badDigest}/browser-main-shell-1.kandelo-disk`;
   const result = await withOpfsPage(playwright, browserName, baseURL!, testInfo, async (page) => {
     await page.route(new URL(productPath, baseURL).href, (route) => route.fulfill({ body: compressed }));
     await page.route(new URL(badPath, baseURL).href, (route) => route.fulfill({ body: compressed }));

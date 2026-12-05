@@ -45,7 +45,10 @@
 //!   it, another parked thread of the same process -- never a task of any
 //!   other process, whose targets this park cannot change. Changes that can
 //!   retarget a pending process-directed signal without generating one (a
-//!   mask change, a thread's exit) count as a generation.
+//!   mask change, a thread's exit) count as a generation. A deliverable
+//!   default-action stop is not an interruption: the sweep reports it, the
+//!   caller stops the process, and the park stays so the call resumes when
+//!   `SIGCONT` continues it. A caught stop signal still interrupts.
 //! * **Cancellation, exit, exec**: the kernel's own task cleanup calls
 //!   [`cancel_task`], [`retire_task`] and [`retire_process`].
 //!
@@ -68,12 +71,20 @@ use wasm_posix_shared::Errno;
 
 use crate::process::{Process, ProcessState};
 use crate::process_table::ProcessTable;
+use crate::psync::{ConditionWake, WaitState as PsyncWaitState};
 use crate::wait_queue::{
     MonotonicNs, ParkRequest, WaitKind, WaitQueue, WaiterId, WakeReason, WakeSource, Wakeup,
 };
 
+/// State for a synchronization park and its position in the object's queue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PsyncResume {
+    state: PsyncWaitState,
+    order: u64,
+}
+
 /// How the kernel answers a park, by the way it ends.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Resume {
     /// `FUTEX_WAIT` / `FUTEX_WAIT_BITSET`.
     ///
@@ -84,6 +95,9 @@ pub enum Resume {
     /// image-build kernel credits the task's logical clock with the full
     /// timeout when the wait runs out (`image_build_determinism`).
     Futex { bitset: u32, timeout_ns: Option<u64> },
+    /// A process-shared synchronization request. The object operation
+    /// commits the handoff before this park reports success.
+    PSync(PsyncResume),
     /// `nanosleep` / `clock_nanosleep` / `usleep`: only the deadline or a
     /// signal ends it.
     ///
@@ -118,9 +132,10 @@ pub enum Resume {
 }
 
 impl Resume {
-    fn woken_value(self) -> i32 {
+    fn woken_value(&self) -> i32 {
         match self {
             Resume::Futex { .. }
+            | Resume::PSync(_)
             | Resume::Sleep { .. }
             | Resume::Child(_)
             | Resume::Suspend
@@ -131,9 +146,9 @@ impl Resume {
         }
     }
 
-    fn deadline_value(self) -> i32 {
+    fn deadline_value(&self) -> i32 {
         match self {
-            Resume::Futex { .. } => -(Errno::ETIMEDOUT as i32),
+            Resume::Futex { .. } | Resume::PSync(_) => -(Errno::ETIMEDOUT as i32),
             // A sleep that ran its course succeeded.
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
@@ -148,10 +163,10 @@ impl Resume {
         }
     }
 
-    fn interrupted_flags(self) -> u32 {
+    fn interrupted_flags(&self) -> u32 {
         match self {
             Resume::Futex { timeout_ns: Some(_), .. } => wire::FLAG_SUPPRESS_RESTART,
-            Resume::Futex { timeout_ns: None, .. } => 0,
+            Resume::Futex { timeout_ns: None, .. } | Resume::PSync(_) => 0,
             // Linux answers a sleep a caught handler interrupted with EINTR
             // whatever SA_RESTART says (nanosleep(2), signal(7)).
             Resume::Sleep { .. } => wire::FLAG_SUPPRESS_RESTART,
@@ -168,12 +183,12 @@ impl Resume {
         }
     }
 
-    fn interrupted_remainder(self) -> Option<Remainder> {
+    fn interrupted_remainder(&self) -> Option<Remainder> {
         match self {
             Resume::Sleep {
                 remainder: Some(addr),
                 deadline,
-            } => Some(Remainder { addr, deadline }),
+            } => Some(Remainder { addr: *addr, deadline: *deadline }),
             _ => None,
         }
     }
@@ -261,6 +276,8 @@ pub struct Parks {
     /// kernel releases each blocked-retry binding (`crate::wait_retry`)
     /// before the completion can reach the guest.
     released_retry_bindings: Vec<(u32, u32, i64)>,
+    next_psync_order: u64,
+    psync_conditions: usize,
     epoll_count: usize,
     epoll_dirty: bool,
     epoll_probe_at: Option<MonotonicNs>,
@@ -286,6 +303,8 @@ impl Parks {
             exit_notices: Vec::new(),
             dirty_sources: Vec::new(),
             released_retry_bindings: Vec::new(),
+            next_psync_order: 0,
+            psync_conditions: 0,
             epoll_count: 0,
             epoll_dirty: false,
             epoll_probe_at: None,
@@ -337,12 +356,12 @@ impl Parks {
                 return Err(error);
             }
         };
-        self.resume.insert(id, resume);
-        if let Resume::Epoll(request) = resume {
+        if let Resume::Epoll(request) = &resume {
             self.epoll_count += 1;
             let first_probe = request.started.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS);
             self.epoll_probe_at = Some(self.epoll_probe_at.map_or(first_probe, |old| old.min(first_probe)));
         }
+        self.resume.insert(id, resume);
         // A signal may already be pending in this process, for this thread or
         // -- when this thread blocks it -- for another of its parked threads.
         // Let the next sweep decide it rather than duplicating the targeting
@@ -391,12 +410,23 @@ impl Parks {
                 self.epoll_probe_at = None;
             }
         }
+        if self.psync_conditions != 0 && matches!(
+            resume,
+            Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Condition { .. }, .. }))
+        ) {
+            self.psync_conditions -= 1;
+        }
         resume
     }
 
     fn forget(&mut self, wakeup: Wakeup) {
-        self.remove_resume(wakeup.id);
+        let resume = self.remove_resume(wakeup.id);
         self.queue.release_channel(wakeup.channel);
+        if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
+            // A reader held back by writer preference can proceed when the
+            // last queued writer retires, even if another reader still holds it.
+            crate::psync::writer_departed(self, key, i64::MIN);
+        }
     }
 
     /// `FUTEX_WAKE[_BITSET]`: wake at most `max` waiters on `(pid, addr)`
@@ -434,6 +464,144 @@ impl Parks {
         )
     }
 
+    fn issue_psync_order(&mut self) -> u64 {
+        self.next_psync_order = self.next_psync_order.checked_add(1)
+            .expect("psync sequence exhausted");
+        self.next_psync_order
+    }
+
+    pub(crate) fn park_psync(
+        &mut self, pid: u32, tid: u32, token: u64, deadline: Option<MonotonicNs>,
+        state: PsyncWaitState,
+    ) -> Result<u64, Errno> {
+        let mut sources = Vec::new();
+        sources.try_reserve_exact(1).map_err(|_| Errno::ENOMEM)?;
+        sources.push(WakeSource::PSync { token });
+        let order = self.issue_psync_order();
+        let condition = matches!(state, PsyncWaitState::Condition { .. });
+        let generation = self.park(
+            pid, tid, WaitKind::PSync, sources, deadline,
+            Resume::PSync(PsyncResume { state, order }),
+        )?;
+        if condition {
+            self.psync_conditions += 1;
+        }
+        Ok(generation)
+    }
+
+    pub(crate) fn psync_next(
+        &self, token: u64, now: MonotonicNs, mut accepts: impl FnMut(&PsyncWaitState) -> bool,
+    ) -> Option<(WaiterId, u32, PsyncWaitState)> {
+        let source = WakeSource::PSync { token };
+        self.queue.iter()
+            .filter(|wait| wait.sources.contains(&source) && wait.deadline.is_none_or(|d| d > now))
+            .filter_map(|wait| match self.resume.get(&wait.id) {
+                Some(Resume::PSync(PsyncResume { state, order })) if accepts(state) =>
+                    Some((*order, wait.id, wait.tid, state)),
+                _ => None,
+            })
+            .min_by_key(|&(order, ..)| order)
+            .map(|(_, id, tid, state)| (id, tid, state.clone()))
+    }
+
+    pub(crate) fn psync_finish(&mut self, id: WaiterId, token: u64, value: i32, flags: u32) {
+        let wake = self.queue.remove_with_reason(id, WakeReason::Source(WakeSource::PSync { token }))
+            .expect("live psync wait");
+        self.finish(wake, value, flags);
+    }
+
+    pub(crate) fn psync_cond_state(&self, id: WaiterId) -> Option<PsyncWaitState> {
+        match self.resume.get(&id) {
+            Some(Resume::PSync(PsyncResume { state: state @ (PsyncWaitState::Condition { .. }
+                | PsyncWaitState::ConditionMutex { .. }), .. })) => Some(state.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn psync_cond_refers_to(&self, key: crate::memory::PsyncKey) -> bool {
+        self.resume.values().any(|resume| matches!(resume, Resume::PSync(PsyncResume {
+            state: PsyncWaitState::Condition { mutex, .. } | PsyncWaitState::ConditionMutex { mutex, .. }, ..
+        }) if *mutex == key))
+    }
+
+    pub(crate) fn psync_parked_tid(&self, id: WaiterId) -> Option<u32> {
+        self.queue.get(id).map(|park| park.tid)
+    }
+
+    pub(crate) fn psync_task_waiter(&self, pid: u32, tid: u32) -> Option<WaiterId> {
+        self.queue.iter().find(|park| park.pid == pid && park.tid == tid && park.kind == WaitKind::PSync)
+            .map(|park| park.id)
+    }
+
+    pub(crate) fn psync_requeue(&mut self, id: WaiterId, token: u64, state: PsyncWaitState) {
+        if matches!(self.resume.get(&id), Some(Resume::PSync(PsyncResume {
+            state: PsyncWaitState::ConditionMutex { .. }, ..
+        }))) {
+            let Some(Resume::PSync(PsyncResume { state: previous, .. })) = self.resume.get_mut(&id) else { unreachable!() };
+            *previous = state;
+            return;
+        }
+
+        let order = self.issue_psync_order();
+        self.queue.retarget_psync(id, token);
+        let previous = self.resume.get_mut(&id).expect("live condition wait");
+        debug_assert!(matches!(previous, Resume::PSync(PsyncResume { state: PsyncWaitState::Condition { .. }, .. })));
+        self.psync_conditions -= 1;
+        *previous = Resume::PSync(PsyncResume { state, order });
+    }
+
+    pub(crate) fn psync_fail(&mut self, id: WaiterId, value: i32) {
+        if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Interrupted) {
+            self.finish(wakeup, value, 0);
+        }
+    }
+
+    pub(crate) fn psync_retire_mutex_references(&mut self, key: crate::memory::PsyncKey) {
+        loop {
+            let id = self.resume.iter().find_map(|(id, resume)| match resume {
+                Resume::PSync(PsyncResume { state: PsyncWaitState::Condition { mutex, .. }
+                    | PsyncWaitState::ConditionMutex { mutex, .. }, .. }) if *mutex == key => Some(*id),
+                _ => None,
+            });
+            let Some(id) = id else { break; };
+            self.psync_fail(id, -(Errno::EINVAL as i32));
+        }
+    }
+
+    pub(crate) fn psync_has_waiters(&self, token: u64) -> bool {
+        let source = WakeSource::PSync { token };
+        self.queue.iter().any(|sleeper| sleeper.sources.contains(&source))
+    }
+
+    pub(crate) fn psync_retire(&mut self, token: u64) {
+        let source = WakeSource::PSync { token };
+        loop {
+            let id = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source))
+                .map(|sleeper| sleeper.id);
+            let Some(id) = id else { break; };
+            let wake = self.queue.remove_with_reason(id, WakeReason::Source(source))
+                .expect("live synchronization wait");
+            self.finish(wake, -(Errno::EINVAL as i32), 0);
+        }
+    }
+
+    /// Transfer one permit to the oldest live waiter. A task whose absolute
+    /// deadline has already elapsed does not consume a permit if the timer
+    /// and this post arrive in the same kernel entry.
+    pub(crate) fn psync_handoff(&mut self, token: u64, now: MonotonicNs) -> bool {
+        let source = WakeSource::PSync { token };
+        let id = self.queue.iter()
+            .find(|sleeper| sleeper.sources.contains(&source)
+                && sleeper.deadline.is_none_or(|deadline| deadline > now))
+            .map(|sleeper| sleeper.id);
+        if let Some(wakeup) = id.and_then(|id| self.queue.remove_with_reason(id, WakeReason::Source(source))) {
+            self.finish(wakeup, 0, 0);
+            true
+        } else {
+            false
+        }
+    }
+
     /// End every park whose deadline is at or before `now_ns`.
     ///
     /// Returns the timed futex waits that ran out, as `(pid, tid, timeout)`:
@@ -444,8 +612,17 @@ impl Parks {
     /// (Sleeps are credited when they begin.)
     pub fn expire(&mut self, now_ns: MonotonicNs) -> Vec<(u32, u32, u64)> {
         let mut credits = Vec::new();
+        while self.psync_conditions != 0 {
+            let pending = self.queue.iter()
+                .find(|park| park.deadline.is_some_and(|d| d <= now_ns) && matches!(
+                    self.resume.get(&park.id),
+                    Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Condition { .. }, .. }))))
+                .map(|park| park.id);
+            let Some(id) = pending else { break; };
+            crate::psync::condition_ended(self, id, ConditionWake::TimedOut, now_ns);
+        }
         for wakeup in self.queue.expire(now_ns) {
-            let resume = self.resume.get(&wakeup.id).copied();
+            let resume = self.resume.get(&wakeup.id).cloned();
             match resume {
                 Some(Resume::Futex { timeout_ns: Some(ns), .. })
                 | Some(Resume::SigTimed(crate::wait_signal::SigWait {
@@ -455,10 +632,13 @@ impl Parks {
                 | Some(Resume::Epoll(crate::wait_epoll::Request { timeout_ns: Some(ns), .. })) => credits.push((wakeup.pid, wakeup.tid, ns)),
                 _ => {}
             }
-            let value = resume
+            let value = resume.as_ref()
                 .map(|r| r.deadline_value())
                 .unwrap_or(-(Errno::ETIMEDOUT as i32));
             self.finish(wakeup, value, 0);
+            if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
+                crate::psync::writer_departed(self, key, now_ns);
+            }
         }
         credits
     }
@@ -695,53 +875,85 @@ impl Parks {
     /// Interrupt every park a pending signal now targets, and retire every
     /// park whose task no longer exists. Runs only after a signal generation
     /// (every park), or a new park (that park's process only).
-    pub fn sweep_signals(&mut self, table: &ProcessTable) {
+    ///
+    /// A deliverable default-action stop is not an interruption. Those
+    /// `(pid, tid, signum)` records let the caller apply the stop outside
+    /// this borrow, since recording a child-state change re-enters the park set.
+    fn sweep_signals(&mut self, table: &ProcessTable) -> Vec<(u32, u32, u32)> {
+        use crate::signal::{default_action, DefaultAction, SignalHandler};
         let all = core::mem::take(&mut self.signals_dirty);
         let pids = core::mem::take(&mut self.sweep_pids);
         if !all && pids.is_empty() {
-            return;
+            return Vec::new();
         }
-        let mut interrupt: Vec<WaiterId> = Vec::new();
+        let mut interrupt: Vec<(WaiterId, bool)> = Vec::new();
         let mut retire: Vec<WaiterId> = Vec::new();
+        let mut stops = Vec::new();
         for sleeper in self.queue.iter() {
             if !all && !pids.contains(&sleeper.pid) {
                 continue;
             }
-            match table.get(sleeper.pid) {
-                Some(proc) if proc.is_live_explicit_tid(sleeper.tid) => {
-                    let interruptible = match self.resume.get(&sleeper.id) {
-                        Some(Resume::Retry(op)) => op.signal_interrupts(),
-                        _ => true,
-                    };
-                    if interruptible && signal_targets_task(proc, sleeper.tid) {
-                        interrupt.push(sleeper.id);
-                    }
-                }
-                _ => retire.push(sleeper.id),
+            let Some(proc) = table
+                .get(sleeper.pid)
+                .filter(|proc| proc.is_live_explicit_tid(sleeper.tid))
+            else {
+                retire.push(sleeper.id);
+                continue;
+            };
+            let Some(signum) = targeted_signal(proc, sleeper.tid) else {
+                continue;
+            };
+            let handler = proc.signals.get_handler(signum);
+            if handler == SignalHandler::Default && default_action(signum) == DefaultAction::Stop {
+                stops.push((sleeper.pid, sleeper.tid, signum));
+                continue;
             }
+            if matches!(self.resume.get(&sleeper.id), Some(Resume::Retry(op)) if !op.signal_interrupts()) {
+                continue;
+            }
+            interrupt.push((sleeper.id, matches!(handler, SignalHandler::Handler(_))));
         }
         for id in retire {
             if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Retired) {
                 self.forget(wakeup);
             }
         }
-        for id in interrupt {
+        for (id, caught) in interrupt {
+            if caught {
+                match self.psync_cond_state(id) {
+                    Some(PsyncWaitState::Condition { .. }) => {
+                        crate::psync::condition_ended(self, id, ConditionWake::Interrupted, i64::MIN);
+                        continue;
+                    }
+                    Some(PsyncWaitState::ConditionMutex { .. }) => continue,
+                    _ => {}
+                }
+            }
             if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Interrupted) {
-                let resume = self.resume.get(&wakeup.id).copied();
-                let flags = resume.map(|r| r.interrupted_flags()).unwrap_or(0);
-                let remainder = resume.and_then(|r| r.interrupted_remainder());
-                let value = match resume {
+                let resume = self.resume.get(&wakeup.id).cloned();
+                let flags = resume.as_ref().map(Resume::interrupted_flags).unwrap_or(0);
+                let remainder = resume.as_ref().and_then(Resume::interrupted_remainder);
+                let value = match &resume {
                     Some(Resume::Retry(op)) => op.interrupted_value(),
                     _ => -(Errno::EINTR as i32),
                 };
                 self.finish_with(wakeup, value, flags, remainder);
+                if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
+                    crate::psync::writer_departed(self, key, i64::MIN);
+                }
             }
         }
+        stops
     }
 
     /// `pthread_cancel` reached a thread parked here: end the park with
     /// `EINTR`. Returns whether a park existed.
     pub fn cancel_task(&mut self, pid: u32, tid: u32) -> bool {
+        if let Some(id) = self.psync_task_waiter(pid, tid) {
+            if crate::psync::condition_ended(self, id, ConditionWake::Cancelled, i64::MIN) {
+                return true;
+            }
+        }
         let woken = self.queue.cancel_task(pid, tid);
         let any = !woken.is_empty();
         for wakeup in woken {
@@ -809,7 +1021,8 @@ impl Parks {
     }
 }
 
-/// Whether a pending, unblocked signal is directed at `tid`.
+/// The pending, unblocked signal directed at `tid`, if one would be
+/// delivered to it.
 ///
 /// This is the same targeting the host applied before this module existed,
 /// now in one place: a thread-directed signal targets exactly its thread; a
@@ -828,8 +1041,12 @@ impl Parks {
 /// since no handler ran). Here it simply stays pending until the next
 /// syscall boundary consumes it.
 pub fn signal_targets_task(proc: &Process, tid: u32) -> bool {
+    targeted_signal(proc, tid).is_some()
+}
+
+fn targeted_signal(proc: &Process, tid: u32) -> Option<u32> {
     if proc.state == ProcessState::Stopped {
-        return false;
+        return None;
     }
     let blocked = proc.blocked_for(tid) | ignored_signals(proc);
     let directed = if proc.pid == tid {
@@ -837,21 +1054,32 @@ pub fn signal_targets_task(proc: &Process, tid: u32) -> bool {
     } else {
         match proc.get_thread(tid) {
             Some(thread) => thread.signals.pending,
-            None => return false,
+            None => return None,
         }
     };
-    if directed & !blocked != 0 {
-        return true;
+    let directed = directed & !blocked;
+    if directed != 0 {
+        return Some(directed.trailing_zeros() + 1);
     }
     let mut shared = proc.signals.pending & !blocked;
     while shared != 0 {
         let signum = shared.trailing_zeros() + 1;
         if proc.pick_thread_for_shared_signal(signum) == Some(tid) {
-            return true;
+            return Some(signum);
         }
         shared &= shared - 1;
     }
-    false
+    None
+}
+
+fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32, u32)]) -> bool {
+    let mut recorded = false;
+    for &(pid, tid, signum) in stops {
+        if let Some(proc) = table.get_mut(pid) {
+            recorded |= crate::signal::deliver_default_stop(proc, tid, signum);
+        }
+    }
+    recorded
 }
 
 /// The signals whose delivery would do nothing to a running process: those
@@ -936,6 +1164,17 @@ pub fn take_parked_result() -> Option<u64> {
     with(|p| p.last_park.take())
 }
 
+/// Whether a live park owns this exact blocked-retry binding.
+pub(crate) fn has_parked_retry(pid: u32, tid: u32, token: i64) -> bool {
+    with(|p| {
+        p.queue.iter().any(|sleeper| {
+            sleeper.pid == pid
+                && sleeper.tid == tid
+                && matches!(p.resume.get(&sleeper.id), Some(Resume::Retry(op)) if op.token() == token)
+        })
+    })
+}
+
 /// A child's waitable state changed: an event was recorded, a zombie was
 /// reaped, a process group changed, or a spawned child was published. Parked
 /// `wait4`/`waitid` callers are re-polled by the next settle.
@@ -1014,15 +1253,10 @@ pub fn cancel_task(pid: u32, tid: u32) -> bool {
     with(|p| p.cancel_task(pid, tid))
 }
 
-/// Run the signal sweep and report whether decisions are waiting.
-///
-/// The wake-event drain calls this on every drain; with no park and no signal
-/// since the last sweep it is two field reads.
-pub fn settle(table: &ProcessTable) -> bool {
-    with(|p| {
-        p.sweep_signals(table);
-        p.pending_completions() != 0
-    })
+/// Settle pending signals. A newly recorded stop needs another child-wait pass.
+pub fn settle_signals(table: &mut ProcessTable) -> bool {
+    let stops = with(|p| p.sweep_signals(table));
+    apply_parked_stops(table, &stops)
 }
 
 #[cfg(test)]
@@ -1320,6 +1554,78 @@ mod tests {
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         assert!(parks.take_completions().is_empty());
+    }
+
+    #[test]
+    fn a_default_stop_leaves_all_threads_parked_through_continue() {
+        use crate::process::ThreadInfo;
+        use wasm_posix_shared::signal::{SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU};
+
+        for (signum, directed) in [
+            (SIGTSTP, false),
+            (SIGTSTP, true),
+            (SIGSTOP, false),
+            (SIGTTIN, false),
+            (SIGTTOU, false),
+        ] {
+            let (mut table, pid) = table_with_process();
+            let worker = 99;
+            let proc = table.get_mut(pid).unwrap();
+            proc.add_thread(ThreadInfo::new(worker, 0, 0, 0));
+            let mut parks = Parks::new();
+            futex(&mut parks, pid, pid, 0x10, None);
+            futex(&mut parks, pid, worker, 0x20, None);
+            let target = if directed {
+                assert!(proc.raise_for_thread(worker, signum));
+                worker
+            } else {
+                assert!(proc.raise_signal(signum));
+                pid
+            };
+            parks.note_signal_generated();
+
+            let stops = parks.sweep_signals(&table);
+            assert_eq!(stops, vec![(pid, target, signum)]);
+            assert!(apply_parked_stops(&mut table, &stops));
+            assert_eq!(table.get(pid).unwrap().state, ProcessState::Stopped);
+            assert_eq!(parks.len(), 2);
+            assert!(parks.take_completions().is_empty());
+
+            table.get_mut(pid).unwrap().raise_signal(SIGCONT);
+            parks.note_signal_generated();
+            assert!(parks.sweep_signals(&table).is_empty());
+            assert_eq!(table.get(pid).unwrap().state, ProcessState::Running);
+            assert_eq!(parks.len(), 2);
+            assert!(parks.take_completions().is_empty());
+        }
+    }
+
+    /// A caught stop signal is an ordinary interruption. Only the default
+    /// action stays inside the call.
+    #[test]
+    fn a_caught_stop_still_interrupts_the_park() {
+        use crate::signal::{SignalAction, SignalHandler};
+        use wasm_posix_shared::signal::SIGTSTP;
+        let (mut table, pid) = table_with_process();
+        let mut parks = Parks::new();
+        futex(&mut parks, pid, pid, 0x10, None);
+        table
+            .get_mut(pid)
+            .unwrap()
+            .signals
+            .set_action(
+                SIGTSTP,
+                SignalAction {
+                    handler: SignalHandler::Handler(1),
+                    ..SignalAction::default()
+                },
+            )
+            .unwrap();
+        table.get_mut(pid).unwrap().raise_signal(SIGTSTP);
+        parks.note_signal_generated();
+        assert!(parks.sweep_signals(&table).is_empty());
+        assert_eq!(parks.take_completions().len(), 1);
+        assert_eq!(table.get(pid).unwrap().state, ProcessState::Running);
     }
 
     #[test]

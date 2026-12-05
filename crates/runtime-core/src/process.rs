@@ -328,7 +328,13 @@ pub trait HostIO {
     ) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
     }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno>;
+    fn host_net_connect(
+        &mut self,
+        handle: i32,
+        addr: &[u8],
+        port: u16,
+        peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno>;
     fn host_net_connect_from(
         &mut self,
         handle: i32,
@@ -336,11 +342,12 @@ pub trait HostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         if source != [0; 4] || source_port != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
-        self.host_net_connect(handle, addr, port)
+        self.host_net_connect(handle, addr, port, peer)
     }
     /// Query the status of a host-delegated connect that was previously
     /// kicked off via `host_net_connect`. Returns `Ok(())` once the TCP
@@ -744,6 +751,15 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
+    /// Snapshot the current process into an owned, fully initialized buffer.
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut bytes = crate::IoBuffer::try_filled(len, 0)?;
+        if self.proc_read_bytes(pid as i32, addr, &mut bytes) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(bytes)
+    }
+
     /// Check the current dispatching process's whole range for the requested
     /// guest access without copying bytes or allocating payload storage. Does
     /// not grant future access: transfers and resumed input must revalidate.
@@ -957,6 +973,7 @@ pub struct ThreadState {
     /// The allocating caller and grouped replay recipe belong to this task.
     pub(crate) creator_tid: u32,
     pub(crate) grouped_entry: Option<GroupedThreadEntry>,
+    pub(crate) psync_head: Option<crate::psync::HeldHead>,
     pub ctid_ptr: usize, // CLONE_CHILD_CLEARTID address (futex wake on exit)
     pub stack_ptr: usize,
     pub tls_ptr: usize,
@@ -997,6 +1014,7 @@ impl ThreadInfo {
                 state: ThreadState {
                     creator_tid: 0,
                     grouped_entry: None,
+                    psync_head: None,
                     ctid_ptr,
                     stack_ptr,
                     tls_ptr,
@@ -1289,6 +1307,9 @@ pub struct Process {
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
     pub exec_generation: u64,
+    /// Admission of kandelo.psync.v1 for this exact executable image.
+    pub psync_admitted: bool,
+    pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
@@ -1766,6 +1787,8 @@ impl Process {
             main_channel_addr: 0,
             grouped_main_entry: None,
             exec_generation: 0,
+            psync_admitted: false,
+            psync_main_head: None,
             grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
@@ -2012,6 +2035,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
@@ -2033,6 +2057,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(
@@ -2138,14 +2163,16 @@ impl Process {
     }
 
     /// Consume a `ProcessTable`-allocated identity and attach its thread record.
-    pub fn add_allocated_thread(
+    pub(crate) fn add_allocated_thread(
         &mut self,
         task_id: crate::process_table::AllocatedTaskId,
         ctid_ptr: usize,
         stack_ptr: usize,
         tls_ptr: usize,
+        psync_head: Option<crate::psync::HeldHead>,
     ) -> &mut ThreadState {
-        let info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let mut info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        info.state_mut().psync_head = psync_head;
         self.identity.threads.push(info);
         self.identity
             .threads
@@ -2246,6 +2273,48 @@ impl Process {
     /// Find a SysV shared-memory attachment by its process address.
     pub fn shm_mapping_at(&self, addr: usize) -> Option<ShmMapping> {
         self.shm_mappings.iter().copied().find(|m| m.addr == addr)
+    }
+
+    pub fn rebase_shm_mapping(&mut self, old: usize, new: usize) {
+        assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
+        self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
+            .expect("moved SysV mirror has an attachment record").addr = new;
+    }
+
+    /// Admit the image before any task can call a process-shared operation.
+    /// Held-list heads are available before a lock or handoff can acquire.
+    pub fn admit_psync(&mut self) -> Result<(), Errno> {
+        if self.psync_main_head.is_none() {
+            self.psync_main_head = Some(crate::psync::HeldHead::try_new()?);
+        }
+        self.psync_admitted = true;
+        Ok(())
+    }
+
+    pub(crate) fn psync_head(&self, tid: u32) -> Option<&crate::psync::HeldHead> {
+        if tid == self.pid {
+            self.psync_main_head.as_ref()
+        } else {
+            self.get_thread(tid)?.psync_head.as_ref()
+        }
+    }
+
+    pub(crate) fn psync_task_heads(&self) -> impl Iterator<Item = (u32, Option<&crate::psync::HeldHead>)> {
+        core::iter::once((self.pid, self.psync_main_head.as_ref()))
+            .chain(self.threads.iter().map(|thread| (thread.tid, thread.psync_head.as_ref())))
+    }
+
+    pub(crate) fn psync_key(
+        &self,
+        ipc: &crate::ipc::IpcTable,
+        mirrors: &crate::memory::SharedMappingTable,
+        address: usize,
+    ) -> Result<crate::memory::PsyncKey, Errno> {
+        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.pid, address as u64) {
+            let generation = ipc.shm_generation(shmid).ok_or(Errno::EINVAL)?;
+            return Ok(crate::memory::PsyncKey::Sysv { shmid, generation, offset });
+        }
+        Ok(self.memory.psync_mapping_key(address))
     }
 
     /// Remove and return a SysV shared-memory attachment by its process address.
@@ -3189,7 +3258,7 @@ pub mod test_host {
             }
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -3387,8 +3456,10 @@ pub mod test_host {
             b.fill(if self.entropy_fill_calls { self.entropy_calls as u8 } else { 0 });
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, h: i32, a: &[u8], p: u16) -> Result<(), Errno> {
-            NoopHost.host_net_connect(h, a, p)
+        fn host_net_connect(
+            &mut self, h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred,
+        ) -> Result<(), Errno> {
+            NoopHost.host_net_connect(h, a, p, peer)
         }
         fn host_net_connect_status(&mut self, h: i32) -> Result<(), Errno> {
             NoopHost.host_net_connect_status(h)

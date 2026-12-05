@@ -177,7 +177,7 @@ const VIRTUAL_MODULE_ARTIFACTS: Readonly<Record<string, string | null>> = {
   "kandelo-image-module32-wasm": "kandelo_image_module32.wasm",
   "kandelo-image-module-positioned32-wasm": "kandelo_image_module_positioned32.wasm",
   "kandelo-gpu-executor32-wasm": "kandelo_gpu_executor32.wasm",
-  "rootfs-vfs": "programs/wasm32/rootfs.vfs.zst",
+  "rootfs-vfs": "programs/wasm32/rootfs.kandelo-disk",
   "pages-vfs-products": null,
 };
 

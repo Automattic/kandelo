@@ -13,4 +13,4 @@ inputs = [
 ]
 repo_url = "https://github.com/Progate/llvm-project.git"
 commit = "599361caafb0f81262c0cb6a72fab396c43892e2"
-revision = 1
+revision = 2

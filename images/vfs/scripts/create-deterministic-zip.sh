@@ -105,10 +105,35 @@ if [ ! -s "$ENTRY_LIST" ]; then
     exit 1
 fi
 
-# -X strips UID/GID and host-specific extra fields. Feeding the canonical
-# list over stdin preserves its bytewise path order without recursive rewalks.
-# -y stores symlinks as symlinks; registration extracts their exact targets.
-env -u SOURCE_DATE_EPOCH -u ZIP -u ZIPOPT LC_ALL=C TZ=UTC \
-    zip -X -y -6 -q "$TMP_OUTPUT" -@ < "$ENTRY_LIST"
+# Write the canonical list directly. An explicit ZipInfo keeps the Unix mode
+# and avoids platform-specific extra fields. Symlink bodies remain stored.
+python3.14 - "$TMP_OUTPUT" "$ENTRY_LIST" <<'PY'
+import os
+import shutil
+import stat
+import sys
+from zipfile import ZIP_ZSTANDARD, ZipFile, ZipInfo
+
+with open(sys.argv[2], encoding="utf-8", newline="\n") as listing, \
+        ZipFile(sys.argv[1], "w", allowZip64=False) as archive:
+    for line in listing:
+        name = line.removesuffix("\n")
+        info = os.lstat(name)
+        is_directory = stat.S_ISDIR(info.st_mode)
+        entry = ZipInfo(name + "/" if is_directory else name, (2000, 1, 1, 0, 0, 0))
+        entry.create_system = 3
+        mode = stat.S_IFLNK | 0o777 if stat.S_ISLNK(info.st_mode) else info.st_mode
+        entry.external_attr = (mode << 16) | (0x10 if is_directory else 0)
+        if is_directory:
+            archive.writestr(entry, b"")
+        elif stat.S_ISLNK(mode):
+            archive.writestr(entry, os.readlink(os.fsencode(name)))
+        else:
+            entry.file_size = info.st_size
+            entry.compress_type = ZIP_ZSTANDARD
+            entry.compress_level = 9
+            with open(name, "rb") as source, archive.open(entry, "w") as destination:
+                shutil.copyfileobj(source, destination)
+PY
 chmod 0644 "$TMP_OUTPUT"
 mv -f "$TMP_OUTPUT" "$OUTPUT_FILE"

@@ -13,7 +13,7 @@ export async function bootWaylandDesktop(
 ): Promise<void> {
   const filesystem = createShellDerivedImageFilesystem();
   withProgramIndexFreshness(() => {
-    filesystem.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.vfs.zst"))));
+    filesystem.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk"))));
     for (const command of ["wlcompositor", "wlclock", "wlpaint", "wlterm"]) {
       filesystem.writeFile(`/usr/bin/${command}`, new Uint8Array(readFileSync(
         resolveBinary(`programs/wasm32/wayland-demo/${command}.wasm`),

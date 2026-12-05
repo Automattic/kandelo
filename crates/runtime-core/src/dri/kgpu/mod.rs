@@ -3061,10 +3061,8 @@ mod tests {
             .get_mut(f.pid)
             .unwrap()
             .raise_signal(wasm_posix_shared::signal::SIGUSR1);
-        crate::wait_park::with(|parks| {
-            parks.note_signal_generated();
-            parks.sweep_signals(&f.table);
-        });
+        crate::wait_park::note_signal_generated();
+        crate::wait_park::settle_signals(&mut f.table);
         let done = decisions();
         assert_eq!(done.len(), 1);
         assert_eq!(

@@ -36,7 +36,7 @@ machinery serves two audiences:
   `local-binaries/`, which the resolver prefers over the cache.
 
 **Scope**: static-library artifacts (`.a` + headers + pkgconfig),
-ported program binaries (`.wasm`), composite VFS images (`.vfs.zst`),
+ported program binaries (`.wasm`), composite VFS images (`.kandelo-disk`),
 and source-tree extracts. Programs continue to statically link;
 this work caches the build outputs, not the linker step. Runtime
 `.so` loading is out of scope (see "Out of scope" below).
@@ -104,7 +104,7 @@ From the repository root, build what the supported products demand with:
 
 `./run.sh build rootfs` (or `xtask bootstrap rootfs`) first selects the
 registered rootfs package and its dependencies, then composes the canonical
-`host/wasm/rootfs.vfs.zst` image from the published artifacts. An existing
+`host/wasm/rootfs.kandelo-disk` image from the published artifacts. An existing
 published tree may contain only an earlier narrow package selection; its
 presence does not establish that the rootfs dependencies are available.
 The image generator continues to reject missing selected artifacts rather
@@ -385,7 +385,7 @@ memory before the first prompt. Lazy files and lazy archives cost nothing
 at boot. Choosing one over the other is a one-line decision in a composer,
 so an image can grow without anyone deciding that it should. The browser
 shell did exactly that: an eager copy of the xkeyboard-config keymap tree
-(293 files, 3,332,352 bytes) took the compressed `shell.vfs.zst` from
+(293 files, 3,332,352 bytes) took the compressed `shell.kandelo-disk` from
 1,047,839 to 1,436,395 bytes, and no check noticed. Moving that tree to a
 lazy archive brought it back down.
 
@@ -398,7 +398,7 @@ the package build, writing no image, when any of three limits is exceeded:
 |---|---|---|
 | `maxEagerBytes` | Sum of the sizes of regular files stored in the image (not deferred), once per inode | Deterministic and attributable to paths, so a failure can say what grew; also the boot memory cost |
 | `maxEagerFiles` | Count of the same files | Many small files cost directory and inode records and boot work beyond their bytes |
-| `maxCompressedBytes` | Size of the zstd-19 `shell.vfs.zst` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
+| `maxCompressedBytes` | Size of the zstd-19 `shell.kandelo-disk` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
 
 The measurement (`images/vfs/scripts/image-eager-budget.ts`) walks the
 composer's own tree just before serialization, so it runs on the normal
@@ -653,7 +653,7 @@ To find which files inside two builds of an image differ, run
 `cargo run -p xtask --target <host-target> -- vfs-image diff <a> <b>`. The
 determinism check
 (`xtask check-determinism`) compares build output trees file by file; when
-a `.vfs` or `.vfs.zst` differs it decodes both images and names the
+a `.vfs` or `.kandelo-disk` differs it decodes both images and names the
 differing files inside them. `check-determinism diff <dir-a> <dir-b>` does
 this for two already-built trees, and `run` accepts `--product` more than
 once (for example `--product browser-main-shell --product
@@ -898,6 +898,48 @@ requires regular non-symlink runtime files after fresh builds and cache
 hits. It mirrors them at
 `{local-,}binaries/programs/<arch>/<package>/<artifact>` independently of the
 number of `[[outputs]]` entries.
+
+### Fork optimization profiles
+
+Program packages can set a top-level `[fork_optimization]` default and
+override individual fields under `[outputs.fork_optimization]`.
+
+```toml
+[fork_optimization]
+post = "Oz"
+
+[[outputs]]
+name = "tool"
+wasm = "tool.wasm"
+
+[outputs.fork_optimization]
+require_facts = true
+
+[[outputs]]
+name = "helper"
+wasm = "helper.wasm"
+
+[outputs.fork_optimization]
+pre = "O2"
+post = "Os"
+```
+
+`pre` accepts `none` (the default), `O2` and `Oz`. `post` accepts `Os`
+(the default), `O2` and `Oz`. `require_facts` defaults to false. Set it
+to true when the output must use compiler facts with at least one linked
+function binding. It is incompatible with pre-optimization.
+
+The installer applies nondefault profiles to raw wasm32 main executables
+that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
+Pass the original link to `install_local_binary` for a profiled output.
+Package defaults apply to auto-instrumented Wasm declarations. Set the
+output fields to their defaults for outputs that need their established
+preparation path, such as side modules and copies of prepared executables.
+The resolver keys each nondefault effective profile with its output and
+supplies the settings through sealed output metadata.
+
+See [optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)
+for the pre-pass and its analysis.
 
 ### Shared-memory outputs
 
@@ -1720,6 +1762,13 @@ than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
+For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
+directory below `.scratch`. The rootfs wrapper accepts the resolver's
+private work and output directories when both are below that cache's
+canonical `source-only-v1/compiled` directory. The two destinations must
+remain disjoint. This also supports `./run.sh partial shell` with an
+isolated cache in the checkout.
+
 The resolver also supplies `WASM_POSIX_INSTALL_OUTPUT_METADATA`, a JSON array
 of Rust-selected program output declarations for this exact package. Sealed
 `install_local_binary` calls use it without Cargo, verify the package name and
@@ -2506,9 +2555,9 @@ entries without replacing them, and an unchanged selection is a cache hit.
 What it is not:
 
 - **Not a product.** It is copied into `local-binaries/partial/`
-  (`<image>-partial.vfs.zst`, the manifest `partial.json`, and the baked
+  (`<image>-partial.kandelo-disk`, the manifest `partial.json`, and the baked
   `demo.json`), never into this worktree's published program view, so it
-  cannot stand in for `shell.vfs.zst` or any canonical image. One partial
+  cannot stand in for `shell.kandelo-disk` or any canonical image. One partial
   image exists per worktree; a new build replaces the previous one. The
   browser never serves it from a cache (see
   [docs/browser-support.md](browser-support.md) "Consumer-owned product

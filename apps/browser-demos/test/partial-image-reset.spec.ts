@@ -32,7 +32,7 @@ test("rebuilding the partial image resets its computer's saved state", async ({ 
       // A partial build that just finished may still be about to reload the
       // dev server's pages; let that settle before the first boot.
       await page.waitForTimeout(5_000);
-      await page.goto(`/?vfs=${encodeURIComponent("/@kandelo-partial/image.vfs.zst")}`);
+      await page.goto(`/?vfs=${encodeURIComponent("/@kandelo-partial/image.kandelo-disk")}`);
       await ready(page);
       const computerUrl = page.url();
       expect(new URL(computerUrl).searchParams.get("computer")).not.toBeNull();

@@ -136,7 +136,7 @@ test("gallery navigation drops a boot-link fragment", async ({ page }) => {
       {
         id: "node",
         title: "Node.js",
-        vfsImageUrl: "https://cdn.example.invalid/node.vfs.zst",
+        vfsImageUrl: "https://cdn.example.invalid/node.kandelo-disk",
       },
       "https://kandelo.local/?demo=shell#k1=abc",
     );

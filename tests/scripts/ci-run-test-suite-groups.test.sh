@@ -342,7 +342,7 @@ case "$1" in
     kernel.wasm|programs/ruby/ruby.wasm|programs/exec-child.wasm)
         printf '%s\n' "$PWD/host/wasm/$1"
         ;;
-    programs/shell.vfs.zst)
+    programs/shell.kandelo-disk)
         printf '%s\n' "$FIXTURE_SHELL_IMAGE"
         ;;
     *) exit 2 ;;
@@ -1151,9 +1151,9 @@ if [ "${1:-}" = "build-deps" ]; then
                         '{"source_artifact":"bin/local-one.wasm","mirror_path":"local-one.wasm"}'
                     exit 0
                     ;;
-                shell:shell.vfs.zst)
+                shell:shell.kandelo-disk)
                     printf '%s\n' \
-                        '{"source_artifact":"shell.vfs.zst","mirror_path":"shell.vfs.zst"}'
+                        '{"source_artifact":"shell.kandelo-disk","mirror_path":"shell.kandelo-disk"}'
                     exit 0
                     ;;
             esac
@@ -1214,8 +1214,9 @@ prepared_files=(
     target/fixture-host/release/xtask
     local-binaries/kernel.wasm
     local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+    local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
     local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
-    host/wasm/rootfs.vfs.zst
+    host/wasm/rootfs.kandelo-disk
     examples/gencat.wasm
     examples/pthread_channel_reuse_test.wasm
     examples/wait_lifecycle_test.wasm
@@ -1285,7 +1286,7 @@ ln -s \
     "$FIXTURE/binaries/programs/wasm32/fixture/runtime.dat"
 ln -s \
     "$source_cache/programs/$generation/bin/fixture.wasm" \
-    "$FIXTURE/binaries/programs/wasm32/shell.vfs.zst"
+    "$FIXTURE/binaries/programs/wasm32/shell.kandelo-disk"
 fixture_provenance="$source_cache/programs/.$generation.kandelo-provenance.toml"
 printf 'fixture immutable Git provenance\n' > "$fixture_provenance"
 ln -s \

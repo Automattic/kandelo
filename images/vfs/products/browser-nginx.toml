@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-nginx"
 architecture = "wasm32"
-output = "nginx-vfs.vfs.zst"
+output = "nginx-vfs.kandelo-disk"
 builder = "images/vfs/scripts/build-nginx-vfs-image.sh"
 
 [[composition.product]]

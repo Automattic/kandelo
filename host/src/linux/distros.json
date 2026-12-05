@@ -1,0 +1,23 @@
+{
+  "unkernelVersion": "0.3.0-261130-3ef745b",
+  "unkernelWasm": {
+    "size": 12692003,
+    "sha256": "a0a4efd7c0d321fab7fb1d287659550586fc7aad0cd41c645fe0e3f090ba12ab"
+  },
+  "distros": [
+    {
+      "name": "alpine",
+      "image": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/alpine.erofs",
+      "size": 4046848,
+      "sha256": "b7f5c84d35dbcb999a8b59e57928fc3411e5f153d7cbf8422dd8efee60da15af",
+      "memoryMiB": 512
+    },
+    {
+      "name": "debian",
+      "image": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs",
+      "size": 77791232,
+      "sha256": "3287d779063081d036e1e616ef0b41c601736ad46ad778ad048644a26eaa7450",
+      "memoryMiB": 512
+    }
+  ]
+}

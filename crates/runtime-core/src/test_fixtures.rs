@@ -148,7 +148,7 @@ impl crate::process::HostIO for ClockHost {
     fn unbind_framebuffer(&mut self, _: i32) { unimplemented!() }
     fn fb_write(&mut self, _: i32, _: usize, _: &[u8]) { unimplemented!() }
     fn host_getrandom(&mut self, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> { unimplemented!() }
-    fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
+    fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16, _: crate::socket::PeerCred) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn host_net_connect_status(&mut self, _: i32) -> Result<(), wasm_posix_shared::Errno> { unimplemented!() }
     fn host_net_send(&mut self, _: i32, _: &[u8], _: u32) -> Result<usize, wasm_posix_shared::Errno> { unimplemented!() }
     fn host_net_recv(&mut self, _: i32, _: u32, _: u32, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> { unimplemented!() }

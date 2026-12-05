@@ -328,10 +328,10 @@ test("resolves product image URL imports to the image the grouped build ships", 
     const groupDirectory = dirname(entry.asset_group!.path);
     assert.equal(
       module,
-      `export default ${JSON.stringify(`/${groupDirectory}/images/shell.vfs.zst`)};\n`,
+      `export default ${JSON.stringify(`/${groupDirectory}/images/shell.kandelo-disk`)};\n`,
     );
     assert.ok(
-      existsSync(join(fixture.outputDirectory, "images/shell.vfs.zst")),
+      existsSync(join(fixture.outputDirectory, "images/shell.kandelo-disk")),
       "the resolved URL names a file the group ships",
     );
   } finally {
@@ -909,7 +909,7 @@ async function createFixture(
       const body = images.get("browser-lamp")!;
       fs.registerLazyFile(
         `/opt/${id}`,
-        "binaries/programs/wasm32/lamp.vfs.zst",
+        "binaries/programs/wasm32/lamp.kandelo-disk",
         body.byteLength,
       );
     } else {

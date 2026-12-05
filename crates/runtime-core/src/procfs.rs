@@ -380,8 +380,8 @@ pub fn generate_stat(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
     // not have a host CPU scheduler, but exposing the stored POSIX nice value
     // in the Linux-compatible procfs slot is observable process metadata.
     //
-    // vsize and rss stay zero. This fixed record cannot say "unavailable",
-    // and those slots are not the /proc/<pid>/status resident measurement.
+    // vsize and rss stay zero. Those slots are not the /proc/<pid>/status
+    // VmRSS measurement, and this fixed record cannot report a missing quantity.
     let priority = 20 + proc.nice;
     crate::IoBuffer::formatted(format_args!(
         "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
@@ -405,41 +405,25 @@ impl core::fmt::Display for SupplementaryGroups<'_> {
 ///
 /// Grouped memory reports the published linear extent and the resident PTE
 /// count, both converted from 65536-byte pages to 1024-byte kB. Ordinary
-/// linear memory has no frame table, so a live process says `unavailable`
-/// rather than a zero that would mean an empty address space. A zombie whose
-/// grouped image is already gone reports `0 kB`.
+/// linear memory has no guest page table, so a live process has no resident
+/// guest frames and reports `0 kB`. That zero is not the linear reservation.
+/// A zombie whose grouped image is already gone also reports `0 kB`.
+/// A snapshot `EAGAIN` or `EIO` stays an error and is not a zero.
 enum ResidentReport {
-    Unavailable,
+    Ordinary,
     Absent,
     Measured { virtual_pages: u32, resident_pages: u32 },
 }
 
-enum StatusQuantity {
-    Kib(u32),
-    Unavailable,
-}
-
-impl StatusQuantity {
-    fn zero() -> Self { Self::Kib(0) }
-    fn pages(pages: u32) -> Result<Self, Errno> {
-        // PAGE_BYTES / 1024. Both factors are constants and the product fits.
-        Ok(Self::Kib(pages.checked_mul(64).ok_or(Errno::EOVERFLOW)?))
-    }
-}
-
-impl core::fmt::Display for StatusQuantity {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Kib(kib) => write!(formatter, "{kib} kB"),
-            Self::Unavailable => formatter.write_str("unavailable"),
-        }
-    }
+fn pages_kib(pages: u32) -> Result<u32, Errno> {
+    // PAGE_BYTES / 1024. Both factors are constants and the product fits.
+    pages.checked_mul(64).ok_or(Errno::EOVERFLOW)
 }
 
 fn report_without_group(state: crate::process::ProcessState) -> ResidentReport {
     match state {
         crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => ResidentReport::Absent,
-        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ResidentReport::Unavailable,
+        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ResidentReport::Ordinary,
     }
 }
 
@@ -496,27 +480,28 @@ fn wasm_resident_report(
     }
 }
 
-fn status_quantities(report: ResidentReport) -> Result<(StatusQuantity, StatusQuantity), Errno> {
+fn status_quantities(report: ResidentReport) -> Result<(u32, u32), Errno> {
     Ok(match report {
         // Ordinary VmSize remains the historical placeholder. It is not a
         // measured extent, and rewriting it would change every process.
-        ResidentReport::Unavailable => (StatusQuantity::zero(), StatusQuantity::Unavailable),
-        ResidentReport::Absent => (StatusQuantity::zero(), StatusQuantity::zero()),
+        // VmRSS is zero because this process has no resident guest frames.
+        // It is not the linear reservation.
+        ResidentReport::Ordinary | ResidentReport::Absent => (0, 0),
         ResidentReport::Measured { virtual_pages, resident_pages } => {
-            (StatusQuantity::pages(virtual_pages)?, StatusQuantity::pages(resident_pages)?)
+            (pages_kib(virtual_pages)?, pages_kib(resident_pages)?)
         }
     })
 }
 
 /// Generate /proc/<pid>/status content.
 pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
-    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None)?)
+    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None))
 }
 
-fn generate_status_with(proc: &Process, report: ResidentReport) -> Result<crate::IoBuffer<u8>, Errno> {
+fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -> Result<crate::IoBuffer<u8>, Errno> {
     let name = process_name(proc);
     let groups = SupplementaryGroups(proc.supplementary_groups());
-    let (vm_size, vm_rss) = status_quantities(report)?;
+    let (vm_size, vm_rss) = status_quantities(report?)?;
 
     let state_str = match proc.state {
         crate::process::ProcessState::Running => "R (running)",
@@ -537,8 +522,8 @@ fn generate_status_with(proc: &Process, report: ResidentReport) -> Result<crate:
          Gid:\t{}\t{}\t{}\t{}\n\
          Groups:\t{}\n\
          FDSize:\t{}\n\
-         VmSize:\t{vm_size}\n\
-         VmRSS:\t{vm_rss}\n\
+         VmSize:\t{vm_size} kB\n\
+         VmRSS:\t{vm_rss} kB\n\
          Threads:\t{}\n\
          SigPnd:\t{:016x}\n\
          SigBlk:\t{:016x}\n",
@@ -1023,7 +1008,7 @@ pub(crate) fn generate_content(
             if *pid == proc.pid {
                 match entry {
                     ProcfsEntry::Stat(_) => generate_stat(proc),
-                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)?),
+                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
                     ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
                     ProcfsEntry::Comm(_) => generate_comm(proc),
                     ProcfsEntry::Environ(_) => generate_environ(proc),
@@ -1527,7 +1512,7 @@ pub fn procfs_generate_for_pid(
     let proc = table.get(pid).ok_or(Errno::ENOENT)?;
     match entry {
         ProcfsEntry::Stat(_) => generate_stat(proc),
-        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)?),
+        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
         ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
         ProcfsEntry::Comm(_) => generate_comm(proc),
         ProcfsEntry::Environ(_) => generate_environ(proc),
@@ -1829,7 +1814,8 @@ mod tests {
         assert!(status_str.contains("Umask:\t0022\n"));
         assert!(status_str.contains("SigPnd:\t0000000001000002\n"));
         assert!(status_str.contains("VmSize:\t0 kB\n"));
-        assert!(status_str.contains("VmRSS:\tunavailable\n"));
+        assert!(status_str.contains("VmRSS:\t0 kB\n"));
+        assert!(!status_str.contains("unavailable"));
 
         proc.state = crate::process::ProcessState::Exited;
         let zombie = generate_status(&proc).unwrap();
@@ -1837,10 +1823,12 @@ mod tests {
         assert!(zombie.contains("VmRSS:\t0 kB\n"));
         assert!(zombie.contains("VmSize:\t0 kB\n"));
 
-        let measured = generate_status_with(&proc, ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 }).unwrap();
+        let measured = generate_status_with(&proc, Ok(ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 })).unwrap();
         let measured = core::str::from_utf8(&measured).unwrap();
         assert!(measured.contains("VmSize:\t320 kB\n"));
         assert!(measured.contains("VmRSS:\t192 kB\n"));
+        assert_eq!(generate_status_with(&proc, Err(Errno::EAGAIN)).unwrap_err(), Errno::EAGAIN);
+        assert_eq!(generate_status_with(&proc, Err(Errno::EIO)).unwrap_err(), Errno::EIO);
     }
 
     #[test]
@@ -2455,7 +2443,7 @@ mod tests {
             dev,
             ino: 1234,
             name: b"/usr/lib/libfoo.so".to_vec(),
-            private_source: None, group_shared: None,
+            private_source: None, group_shared: None, psync_backing: None,
         });
         assert!(proc.memory.set_mapping_file(addr, 0x20000, file));
         let line = maps_text(&proc, |_| None);
@@ -2479,7 +2467,7 @@ mod tests {
             dev: 0,
             ino: 9,
             name: b"/dev/fb0".to_vec(),
-            private_source: None, group_shared: None,
+            private_source: None, group_shared: None, psync_backing: None,
         });
         proc.memory.set_mapping_file(addr, 0, file);
         let line = maps_text(&proc, |_| None);
@@ -2496,7 +2484,7 @@ mod tests {
             dev: 0x801,
             ino: 55,
             name: b"/dev/shm/pool".to_vec(),
-            private_source: None, group_shared: None,
+            private_source: None, group_shared: None, psync_backing: None,
         });
         proc.memory.set_mapping_file(addr, 0x100000, file);
         // Trim the first page, then punch a hole in the middle.
@@ -2556,7 +2544,7 @@ mod tests {
             dev: 0,
             ino: 77,
             name: b"/memfd:pool (deleted)".to_vec(),
-            private_source: None, group_shared: None,
+            private_source: None, group_shared: None, psync_backing: None,
         });
         parent.memory.set_mapping_file(addr, 0, file);
         let mut child = Process::new(8);
@@ -2565,7 +2553,7 @@ mod tests {
             mappings.push(crate::memory::MappedRegion::anonymous(mapping.addr, mapping.len, mapping.prot, mapping.flags));
         }
         child.memory.set_mappings(mappings);
-        child.memory.inherit_mapping_files(parent.memory.mappings());
+        child.memory.inherit_mapping_backings(parent.memory.mappings());
         assert_eq!(maps_text(&child, |_| None), maps_text(&parent, |_| None));
     }
 }

@@ -5,7 +5,7 @@
 //! `kandelo_image_fs.rs` reads this container and `kandelo_image_write.rs`
 //! builds the body inside it; this module WRITES the envelope. Without it the
 //! Rust side could not emit a production image however complete its body
-//! writer was: a `.vfs.zst` is not an KIFS body, it is this container holding
+//! writer was: a `.kandelo-disk` is not an KIFS body, it is this container holding
 //! one.
 //!
 //! # Layout

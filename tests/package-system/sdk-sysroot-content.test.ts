@@ -355,7 +355,7 @@ describe("kandelo-sdk VFS builder inputs", () => {
       KANDELO_SDK_LIBCXX_DIR: libcxx ?? "",
       KANDELO_SDK_DRIVER: join(root, "kandelo-cc.wasm"),
       KANDELO_SDK_WASM_OPT: join(root, "wasm-opt.wasm"),
-      KANDELO_SDK_VFS_OUT: join(root, "out", "kandelo-sdk.vfs.zst"),
+      KANDELO_SDK_VFS_OUT: join(root, "out", "kandelo-sdk.kandelo-disk"),
       CLANG_RESOURCE_DIR: join(root, "clang-resource"),
     };
   }

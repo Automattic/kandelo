@@ -15,7 +15,7 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
   let stdout = '', stderr = '';
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
-    rootfsImage: readFileSync(resolveBinary('programs/shell.vfs.zst')),
+    rootfsImage: readFileSync(resolveBinary('programs/shell.kandelo-disk')),
     experimentalMemoryGroup: { maximumPages: 8192 },
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },

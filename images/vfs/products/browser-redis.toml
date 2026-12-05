@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-redis"
 architecture = "wasm32"
-output = "redis-vfs.vfs.zst"
+output = "redis-vfs.kandelo-disk"
 builder = "images/vfs/scripts/build-redis-vfs-image.sh"
 
 [[composition.repository]]

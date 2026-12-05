@@ -1,3 +1,4 @@
+import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
 import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
@@ -27,8 +28,8 @@ import {
   ftruncateSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   opendirSync,
@@ -62,9 +63,9 @@ import type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 import { NodePlatformIO } from "./platform/node";
-import { OverlayStorageFile } from "./vfs/overlay-storage";
+import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
@@ -207,7 +208,6 @@ import { createDestroyProgressReporter } from "./destroy-progress-reporter";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
-  handleThreadExit,
   isMissingPathError,
   isRootfsMissingFileError,
   readRootfsFileWithRetry,
@@ -215,6 +215,7 @@ import {
   readNamespaceFileRangeWithRetry,
   retireSupersededExecGeneration,
   signalFromExitStatus,
+  prepareProcessPty,
   type ProcessGenerationOwnership,
   type VforkWorkspaceOwnership,
 } from "./process-lifecycle";
@@ -338,7 +339,12 @@ function registerObservedProcess(pid: number, info: ProcessInfo): void {
   // Prepare before publication/start. Only this exact handle may later prove
   // no main realm ever existed; observers record absence separately from ACK.
   prepareProcessWorkerAbsence(info, () => generationObservations.mainAbsent(info));
+  // An exec replaces the pid's generation: its old image lost a user.
+  const replaced = processes.get(pid);
   processes.set(pid, info);
+  if (replaced && replaced.programModule !== info.programModule) {
+    kernelWorker.wasmModules.released(replaced.programModule);
+  }
   if (!observeProcessGenerations) return;
   // Correlation is never lifecycle authority. An unauthenticated/uncertain
   // observation stays absent; it must not change the existing admission.
@@ -575,6 +581,8 @@ const processGenerationDetaches =
       if (current !== exactGeneration) return;
       vmInterruptTimers.clear(pid, current);
       processes.delete(pid);
+      // Restart the module's retention window from the process's end.
+      kernelWorker.wasmModules.released(current.programModule);
       threadModuleCache.delete(pid);
       ptyByPid.delete(pid);
     },
@@ -1331,7 +1339,7 @@ async function handleInit(msg: InitMessage) {
         "a pthread Worker",
         () => handleClone(attachment),
       ),
-      onThreadExit: (pid, tid, channelOffset) => groupedSession?.threadExit(pid, tid) || handleThreadExit(pid, channelOffset),
+      onThreadExit: (pid, tid) => groupedSession?.threadExit(pid, tid) ?? false,
       onExit: handleExit,
     },
   );
@@ -1455,6 +1463,8 @@ async function handleInit(msg: InitMessage) {
         metadata: overlayGenerationMetadata,
         activationCodec: kernelWorker.overlayActivationCodec(),
         sealCodec: kernelWorker.overlaySealCodec(),
+        flushDirectory: process.platform === "linux" || process.platform === "darwin"
+          ? () => backend.flushRootDirectory() : undefined,
         *listSlots() {
           const prefix = `${basename(path)}.`;
           const directory = opendirSync(dirname(path));
@@ -1476,7 +1486,7 @@ async function handleInit(msg: InitMessage) {
           const name = slot === "legacy" ? file === "journal" ? basename(path) : `${basename(path)}.${file}`
             : `${basename(path)}.${slot}.${file}`;
           if (!create && !existsSync(join(dirname(path), name))) return null;
-          return OverlayStorageFile.open(backend, `/${name}`, create, true, storageCloseLedger);
+          return openNodeOverlayStorage(dirname(path), name, create, storageCloseLedger);
         },
         remove: async (slot, file) => {
           try {
@@ -1491,13 +1501,15 @@ async function handleInit(msg: InitMessage) {
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => finishTransport(),
+        msg.kifsUpgradeProfile, () => finishTransport(), msg.journalEnabled,
       );
       if ("volume" in boot) {
         persistentOverlay = boot.volume;
+        persistentOverlayIndex = boot.redo ?? null;
         finishTransport(true);
-        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
           persistentOverlay = volume;
+          persistentOverlayIndex = redo ?? null;
         }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
           message: `KIFS compaction failed: ${error}` }));
       } else {
@@ -1608,8 +1620,7 @@ async function handleSpawn(msg: SpawnMessage) {
       if (groupedSession?.accepts(programModule)) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
         if (msg.pty) {
-          const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid)); ptyByPid.set(pid, ptyIdx);
-          if (msg.ptyCols != null && msg.ptyRows != null) kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
+          ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
         } else {
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
@@ -1633,6 +1644,7 @@ async function handleSpawn(msg: SpawnMessage) {
       // host turn instead of turning contention into a launch failure.
       await retryKernelEntryResult(() =>
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
+          directProgramModule: committedSecureExec === undefined ? programModule : undefined,
           ptrWidth,
           argv,
           env: msg.env ?? [],
@@ -1663,18 +1675,7 @@ async function handleSpawn(msg: SpawnMessage) {
       }
 
       if (msg.pty) {
-        const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid));
-        ptyByPid.set(pid, ptyIdx);
-        // Apply initial winsize before the wasm program starts. Without this,
-        // the program's first TIOCGWINSZ returns the kernel default (80x24)
-        // and TUI renderers (ink, blessed) cache the wrong width before the
-        // post-spawn pty_resize lands, causing redraw corruption.
-        if (msg.ptyCols != null && msg.ptyRows != null) {
-          kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
-        }
-        kernelWorker.onPtyOutput(ptyIdx, (data: Uint8Array) => {
-          post({ type: "pty_output", pid, data });
-        });
+        ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
       } else {
         // fd 0 becomes a kernel pipe the host writes into, so children that
         // inherit it share the stream (and read offset) as POSIX requires.
@@ -1708,6 +1709,7 @@ async function handleSpawn(msg: SpawnMessage) {
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
         programModule,
         memory,
         channelOffset,
@@ -2088,6 +2090,7 @@ async function handleVfork(
       type: "centralized_init",
       pid: childPid,
       programBytes: parentProgram,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
       programModule: parentInfo.programModule,
       memory: parentMemory,
       channelOffset: childChannelOffset,
@@ -2474,6 +2477,7 @@ async function handleOrdinaryFork(
       type: "centralized_init",
       pid: childPid,
       programBytes: parentProgram,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
       programModule: parentInfo.programModule,
       memory: childMemory,
       channelOffset: childChannelOffset,
@@ -2840,6 +2844,7 @@ async function handleExec(
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, newPtrWidth, programModule),
         pid,
         programBytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
         programModule,
         memory: newMemory,
         channelOffset: newChannelOffset,
@@ -3183,6 +3188,7 @@ async function handlePosixSpawn(
       type: "centralized_init",
       pid: childPid,
       programBytes,
+      programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
       programModule,
       memory,
       channelOffset,
@@ -3394,6 +3400,7 @@ async function handleClone(
     pid,
     tid,
     programBytes: processInfo.programBytes,
+    programTemplateId: kernelWorker.wasmModules.programTemplateId(processInfo.programBytes),
     programModule: threadModule,
     memory,
     processChannelOffset: processInfo.channelOffset,
@@ -4190,47 +4197,62 @@ async function handleExportRootfsImageToFile(
     respondError(msg.requestId, "rootfs export requires an initialized kernel");
     return;
   }
+  const save = () => storageCloseLedger.run(async () => {
+    const directory = msg.portable ? mkdtempSync(join(dirname(msg.path), ".kandelo-export-")) : undefined;
+    const path = directory ? join(directory, "image.vfs") : msg.path;
+    let file: number | undefined;
+    try {
+      const fd = file = openSync(path, "wx+", 0o600);
+      const storage: StagedRootfsImageStorage = {
+        writeAllAt(offset, bytes) {
+          let written = 0;
+          while (written < bytes.byteLength) {
+            const count = writeSync(fd, bytes, written, bytes.byteLength - written, offset + written);
+            if (count <= 0 || count > bytes.byteLength - written) {
+              throw new Error("rootfs export file write made no progress");
+            }
+            written += count;
+          }
+        },
+        readExactAt(offset, bytes) {
+          let read = 0;
+          while (read < bytes.byteLength) {
+            const count = readSync(fd, bytes, read, bytes.byteLength - read, offset + read);
+            if (count <= 0 || count > bytes.byteLength - read) {
+              throw new Error("rootfs export file read made no progress");
+            }
+            read += count;
+          }
+        },
+        setSize: (length) => ftruncateSync(fd, length),
+        flush: () => fsyncSync(fd),
+        getSize: () => fstatSync(fd).size,
+      };
+      const integrity = msg.portable
+        ? await verifyStagedRootfsImageAsync(storage,
+            await rootfsSnapshotGate.runSnapshot(() =>
+              retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))))
+        : kernelWorker.writeRootfsImageTo(storage);
+      closeSync(fd);
+      file = undefined;
+      if (directory) linkSync(path, msg.path);
+      return integrity;
+    } catch (error) {
+      if (file !== undefined) {
+        try { closeSync(file); } catch {}
+        try { unlinkSync(path); } catch {}
+      }
+      throw error;
+    } finally {
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
   try {
-    const integrity = await rootfsSnapshotGate.runSnapshot(async () => {
+    const integrity = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
       if (processes.size !== 0 || processTeardowns.size !== 0) {
         throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
       }
-      const file = openSync(msg.path, "wx+", 0o600);
-      try {
-        const integrity = kernelWorker.writeRootfsImageTo(
-          {
-            writeAllAt(offset, bytes) {
-              let written = 0;
-              while (written < bytes.byteLength) {
-                const count = writeSync(file, bytes, written, bytes.byteLength - written, offset + written);
-                if (count <= 0 || count > bytes.byteLength - written) {
-                  throw new Error("rootfs export file write made no progress");
-                }
-                written += count;
-              }
-            },
-            readExactAt(offset, bytes) {
-              let read = 0;
-              while (read < bytes.byteLength) {
-                const count = readSync(file, bytes, read, bytes.byteLength - read, offset + read);
-                if (count <= 0 || count > bytes.byteLength - read) {
-                  throw new Error("rootfs export file read made no progress");
-                }
-                read += count;
-              }
-            },
-            setSize: (length) => ftruncateSync(file, length),
-            flush: () => fsyncSync(file),
-            getSize: () => fstatSync(file).size,
-          },
-        );
-        closeSync(file);
-        return integrity;
-      } catch (error) {
-        try { closeSync(file); } catch {}
-        try { unlinkSync(msg.path); } catch {}
-        throw error;
-      }
+      return save();
     });
     respond(msg.requestId, integrity);
   } catch (error) {

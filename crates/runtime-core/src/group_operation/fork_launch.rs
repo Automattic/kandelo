@@ -238,7 +238,12 @@ impl ProcessTable {
         if parent_stopping {
             operation.deliver = false;
         }
-        if !launch.committed && (parent_stopping || child_dead || native_permission == crate::group_completion::NativeStart::Dead) {
+        if !launch.committed
+            && (operation.failure.is_some()
+                || parent_stopping
+                || child_dead
+                || native_permission == crate::group_completion::NativeStart::Dead)
+        {
             operation.failure.get_or_insert(Errno::ESRCH);
             launch.cancel();
         }
@@ -1283,7 +1288,7 @@ mod tests {
         fn host_set_alarm(s: u32) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
-        fn host_net_connect(h: i32, a: &[u8], p: u16) -> Result<(), Errno>;
+        fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
         fn host_net_connect_status(h: i32) -> Result<(), Errno>;
         fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
         fn host_net_close(h: i32) -> Result<(), Errno>;
@@ -1319,7 +1324,7 @@ mod tests {
         fn host_set_alarm(s: u32) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
-        fn host_net_connect(h: i32, a: &[u8], p: u16) -> Result<(), Errno>;
+        fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
         fn host_net_connect_status(h: i32) -> Result<(), Errno>;
         fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
         fn host_net_close(h: i32) -> Result<(), Errno>;
@@ -2458,6 +2463,54 @@ mod tests {
     }
 
     #[test]
+    fn grouped_fork_teardown_between_launch_and_first_native_entry() {
+        for native_callback_runs in [true, false] {
+            let mut f = fixture();
+            let cancelled = f
+                .process
+                .table
+                .poll_group_operation(
+                    f.parent,
+                    f.token,
+                    Some(Errno::ESRCH as u32 | W::TRANSPORT_GONE),
+                    &mut f.host,
+                )
+                .unwrap();
+            assert_eq!(cancelled.effect, E::FORK_LAUNCH);
+
+            if native_callback_runs {
+                let cancel_native = f.poll();
+                assert_eq!(cancel_native.effect, E::FORK_CANCEL_NATIVE);
+                let dispose = f.step(cancel_native);
+                assert_eq!(dispose.effect, E::FORK_DISPOSE);
+                let failed = f.step(dispose);
+                assert_eq!(
+                    (failed.effect, failed.errno),
+                    (E::FORK_FAILED, Errno::ESRCH as u32)
+                );
+            }
+
+            let cleanup = f
+                .process
+                .table
+                .report_group_fork_setup_failure(f.parent, f.token, false, &mut f.host)
+                .unwrap();
+            assert_eq!(
+                (cleanup.effect, cleanup.errno),
+                (E::FORK_REMOVE_TRANSPORT, Errno::ESRCH as u32)
+            );
+            assert_eq!(cleanup.flags & flags::DELIVER, 0);
+            assert!(
+                f.process
+                    .table
+                    .memory_groups()
+                    .storage_owner(f.child)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn pthread_layout_and_replay_recipe_come_from_exact_kernel_caller_and_control_owner() {
         use wasm_posix_shared::program_extensions::memory_group_v3 as G;
         let mut f = fixture();
@@ -2891,9 +2944,10 @@ mod tests {
     fn cancellation_before_native_entry_answers_the_native_driver_with_fork_failed() {
         // Machine teardown and parent channel retirement cancel a running
         // fork with this reason. Before the first native effect is entered,
-        // Rust leaves ForkLaunch at once; the native driver may still poll
-        // (or enter the effect it already polled) and must learn that the
-        // kernel cancelled the fork, not that the operation is unknown.
+        // the launch stays in ForkLaunch and cancels its native side (the
+        // queued launch callback settles first). The native driver may still
+        // poll, or enter the effect it already polled, and must learn that
+        // the kernel cancelled the fork, never that the operation is unknown.
         let cancel = Errno::ESRCH as u32 | W::TRANSPORT_GONE;
         for polled_first in [false, true] {
             let mut f = fixture();
@@ -2908,21 +2962,26 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 (cancelled.effect, cancelled.errno),
-                (E::FORK_REMOVE_TRANSPORT, Errno::ESRCH as u32)
+                (E::FORK_LAUNCH, Errno::ESRCH as u32)
             );
-            let mut answers = alloc::vec::Vec::new();
-            if let Some(first) = &first {
-                answers.push(f.call(C::FORK_NATIVE_ENTERED, first.length));
-            }
-            answers.push(f.poll());
-            for native in answers {
-                assert_eq!(
-                    (native.effect, native.errno),
-                    (E::FORK_FAILED, Errno::ESRCH as u32),
-                    "polled_first={polled_first}"
-                );
-                assert_eq!(native.flags & flags::NATIVE_EXECUTE, 0);
-            }
+            let cancel_native = match &first {
+                Some(first) => f.call(C::FORK_NATIVE_ENTERED, first.length),
+                None => f.poll(),
+            };
+            assert_eq!(
+                (cancel_native.effect, cancel_native.errno),
+                (E::FORK_CANCEL_NATIVE, Errno::ESRCH as u32),
+                "polled_first={polled_first}"
+            );
+            let dispose = f.step(cancel_native);
+            assert_eq!(dispose.effect, E::FORK_DISPOSE);
+            let native = f.step(dispose);
+            assert_eq!(
+                (native.effect, native.errno),
+                (E::FORK_FAILED, Errno::ESRCH as u32),
+                "polled_first={polled_first}"
+            );
+            assert_eq!(native.flags & flags::NATIVE_EXECUTE, 0);
             // The host's setup-failure report still reaches the kernel's
             // own cancellation cleanup.
             let setup = f

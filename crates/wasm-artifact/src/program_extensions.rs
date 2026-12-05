@@ -1,15 +1,61 @@
 //! Admission for interfaces explicitly required by versioned Wasm imports.
 use crate::facts::{ArtifactFacts, DescriptorKind};
 use alloc::{format, string::String, vec::Vec};
+use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
-    extension_import, is_extension_import_name, kgpu_v1 as kgpu, kgpu_v2 as kgpu2, klog_v1 as klog, stack_v1 as stack,
-    stat_cache_v1 as stat_cache, memory_group_growth_v1 as growth, RESERVED_MODULE_PREFIX,
+    extension_import, is_extension_import_name, kgpu_v1 as kgpu, kgpu_v2 as kgpu2, klog_v1 as klog,
+    stack_v1 as stack,
+    memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
+    loader_v1 as loader, psync_v1 as psync,
+    ABI56_LOADER_IMPORTS,
+    RESERVED_MODULE_PREFIX,
 };
 
-pub const IMPLEMENTED: &[&str] = &[stack::MODULE, klog::MODULE, kgpu::MODULE, kgpu2::MODULE, stat_cache::MODULE];
+pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
+    facts.function_import_entries.iter().any(|entry| {
+        entry.module == "env" && ABI56_LOADER_IMPORTS.contains(&entry.name.as_str())
+    })
+}
+
+pub const IMPLEMENTED: &[&str] = &[
+    stack::MODULE,
+    klog::MODULE,
+    kgpu::MODULE,
+    kgpu2::MODULE,
+    loader::MODULE,
+    psync::MODULE,
+    stat_cache::MODULE,
+];
+
+/// Read the psync declaration from an executable that already passed
+/// artifact policy. Only the import section is needed at exec commit.
+pub fn declares_psync(bytes: &[u8]) -> bool {
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload {
+            Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
+            Ok(Payload::ImportSection(reader)) => {
+                return reader.into_iter().flatten().flatten().flatten().any(|(_, import)| {
+                    import.module == psync::MODULE && import.name == psync::IMPORT
+                        && matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
+                });
+            }
+            _ => break,
+        }
+    }
+    false
+}
 
 pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
+    if uses_abi56_loader(facts)
+        && facts
+            .function_import_entries
+            .iter()
+            .any(|entry| entry.module == loader::MODULE)
+    {
+        failures.push("artifact mixes the ABI-56 loader with the process-owned loader".into());
+    }
+
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
             && !is_extension_import_name(&import.name)
@@ -89,14 +135,8 @@ mod tests {
     fn extensions_are_explicit_and_do_not_change_base_admission() {
         let plain = read_artifact_facts(&wat::parse_str("(module)").unwrap()).unwrap();
         assert!(describe_failures(&plain, &[]).is_empty());
-        for ((module, name), wide) in [
-            (stack::MODULE, stack::IMPORT),
-            (klog::MODULE, klog::IMPORT),
-            (kgpu::MODULE, kgpu::IMPORT),
-            (kgpu2::MODULE, kgpu2::IMPORT),
-            (stat_cache::MODULE, stat_cache::IMPORT),
-        ]
-            .into_iter()
+        for ((module, name), wide) in wasm_posix_program_abi::program_extensions::EXTENSIONS
+            .iter().copied()
             .flat_map(|extension| [(extension, false), (extension, true)])
         {
             let (pointer, memory) = if wide { ("i64", "i64") } else { ("i32", "") };
@@ -130,6 +170,9 @@ mod tests {
                 klog::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
             ),
+            ("kandelo.psync.v2", psync::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            ("env", psync::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            (psync::MODULE, psync::IMPORT, "func (param i32 i32) (result i32)"),
             (stack::MODULE, stack::IMPORT, "global i32"),
             (
                 stack::MODULE,

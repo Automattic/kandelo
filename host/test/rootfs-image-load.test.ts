@@ -38,16 +38,16 @@ const directKernelPath = join(repoRoot, "target/wasm32-unknown-unknown/release/k
  * nothing.
  */
 const PRODUCTION_IMAGES = [
-  "rootfs.vfs.zst",
-  "shell.vfs.zst",
-  "wordpress.vfs.zst",
-  "lamp.vfs.zst",
-  "nginx-php-vfs.vfs.zst",
-  "nginx-python-vfs.vfs.zst",
-  "nginx-vfs.vfs.zst",
-  "ruby-todo-vfs.vfs.zst",
-  "kandelo-sdk.vfs.zst",
-  "mariadb-test.vfs.zst",
+  "rootfs.kandelo-disk",
+  "shell.kandelo-disk",
+  "wordpress.kandelo-disk",
+  "lamp.kandelo-disk",
+  "nginx-php-vfs.kandelo-disk",
+  "nginx-python-vfs.kandelo-disk",
+  "nginx-vfs.kandelo-disk",
+  "ruby-todo-vfs.kandelo-disk",
+  "kandelo-sdk.kandelo-disk",
+  "mariadb-test.kandelo-disk",
 ] as const;
 
 /** Scratch chunk for reading the RXPT export back out of kernel memory. */
@@ -215,7 +215,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     // precondition is asserted on the field the writer really sets, so a
     // future writer change fails here loudly instead of leaving the surgery
     // inert and the refusal untested.
-    const image = await rebuiltImage("rootfs.vfs.zst");
+    const image = await rebuiltImage("rootfs.kandelo-disk");
     const SB_DEFERRED_INODE = 76;
     const superblock = findSuperblockOffset(image);
     const freshView = new DataView(image.buffer, image.byteOffset);
@@ -246,7 +246,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
   // parse a shipped artifact at all fails here.
 
   it("reads only the part of the image its walk touches", async () => {
-    const image = await rebuiltImage("rootfs.vfs.zst");
+    const image = await rebuiltImage("rootfs.kandelo-disk");
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     const kernel = await instantiateKernel(kernelBytes, image);
     expect(
@@ -271,7 +271,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
   it("loads a >4 GiB VFSI body through 64-bit positioned reads", async () => {
     const currentKernelPath = existsSync(directKernelPath) ? directKernelPath : kernelPath;
     expect(currentKernelPath, "the kernel artifact is required").not.toBeNull();
-    const original = await rebuiltImage("rootfs.vfs.zst");
+    const original = await rebuiltImage("rootfs.kandelo-disk");
     const view = new DataView(original.buffer, original.byteOffset, original.byteLength);
     const originalBodyLength = view.getUint32(12, true);
     const body = original.subarray(16, 16 + originalBodyLength);
@@ -316,7 +316,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
   });
 
   it("reports a host with no image source as ENOSYS, not as a corrupt image", async () => {
-    const image = await rebuiltImage("rootfs.vfs.zst");
+    const image = await rebuiltImage("rootfs.kandelo-disk");
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     const module = await WebAssembly.compile(kernelBytes as BufferSource);
     const memory = new WebAssembly.Memory({

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
+import { zstdCompressSync } from "node:zlib";
 import { zipSync } from "fflate";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
@@ -270,7 +271,7 @@ function text(bytes: Uint8Array): string {
 }
 
 function fixturePaths(root: string) {
-  const rootfsPath = join(root, "rootfs.vfs.zst");
+  const rootfsPath = join(root, "rootfs.kandelo-disk");
   const caBundlePath = join(root, "ca-certificates.zip");
   writeFileSync(caBundlePath, zipSync(Object.fromEntries(
     SHELL_CA_BUNDLE.guestPaths.map(path => [path.slice(1), CA_FIXTURE]),
@@ -363,14 +364,22 @@ function fixturePaths(root: string) {
     mkdirSync(dirname(artifact), { recursive: true });
     writeFileSync(
       artifact,
-      zipSync({
-        ...(spec.id === "harper" ? {
-          "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
-          "bin/harper-ls": [new TextEncoder().encode("harper-ls executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
-        } : {
-          [spec.requiredMember]: new TextEncoder().encode(`${spec.id} executable`),
-        }),
-      }),
+      spec.resolverPath.endsWith(".zst")
+        ? zstdCompressSync(Buffer.from(`${spec.id} executable`))
+        : zipSync({
+            ...(spec.id === "harper" ? {
+              "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
+              "bin/harper-ls": [new TextEncoder().encode("harper-ls executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
+            } : {
+              [spec.requiredMember]: new TextEncoder().encode(`${spec.id} executable`),
+            }),
+            ...(spec.id === "node-native" ? {
+              "bin/node": [new TextEncoder().encode("spidermonkey-node"), { os: 3, attrs: 0o120777 << 16 }],
+            } : {}),
+            ...(spec.id === "npm" ? {
+              "bin/npm": [new TextEncoder().encode("../lib/npm/bin/npm-cli.js"), { os: 3, attrs: 0o120777 << 16 }],
+            } : {}),
+          }),
     );
   }
   const freeciv = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "freeciv")!;
@@ -667,7 +676,7 @@ describe("canonical source-rootfs shell", () => {
     await writeRootfs(paths.rootfsPath);
     const image = await buildSourceRootfsShellImage({
       ...paths,
-      outFile: join(root, "profile-d.vfs.zst"),
+      outFile: join(root, "profile-d.kandelo-disk"),
       sourceDateEpoch: "0",
     });
     const fs = KandeloImageFs.create();
@@ -704,7 +713,7 @@ describe("canonical source-rootfs shell", () => {
         // The ScummVM computer runs the plugin engine (slice 7 Task 9).
         "scummvm", "curl", "unzip", "python-browser-bundle",
       ]),
-      outFile: join(root, "graphical-partial.vfs.zst"),
+      outFile: join(root, "graphical-partial.kandelo-disk"),
       sourceDateEpoch: "0",
     });
     const fs = KandeloImageFs.create();
@@ -765,7 +774,7 @@ describe("canonical source-rootfs shell", () => {
         path: join(root, "originals/less.wasm"), packageName: "less", sourceArtifact: "originals/less.wasm",
         cacheKey: "a".repeat(64), relPath, size: original.length, sha256, mode: 0o444,
       } : null,
-      outFile: join(root, "original.vfs.zst"),
+      outFile: join(root, "original.kandelo-disk"),
       sourceDateEpoch: "0",
     });
     const composed = KandeloImageFs.create();
@@ -797,7 +806,7 @@ describe("canonical source-rootfs shell", () => {
         dependencies.push(dependency);
         return paths.resolveArtifact(resolverPath, dependency);
       },
-      outFile: join(root, "resident.vfs.zst"),
+      outFile: join(root, "resident.kandelo-disk"),
       sourceDateEpoch: "0",
     })).rejects.toThrow(`source-rootfs shell omitted production lazy utility ${programPath}`);
     expect(dependencies).not.toContain("coreutils");
@@ -819,8 +828,8 @@ describe("canonical source-rootfs shell", () => {
       .filter((file) => file.archiveId === 0 && file.path !== "/bin/bash")
       .map((file) => ({ path: file.path, uri: file.uri, size: file.size }));
     const sourceArchives = sourceEntries.archives.map((archive) => archive.uri);
-    const firstOut = join(root, "first.vfs.zst");
-    const secondOut = join(root, "second.vfs.zst");
+    const firstOut = join(root, "first.kandelo-disk");
+    const secondOut = join(root, "second.kandelo-disk");
 
     const first = await buildSourceRootfsShellImage({
       ...paths,
@@ -914,6 +923,14 @@ describe("canonical source-rootfs shell", () => {
         spec.id,
       ).toBe(true);
     }
+    const nodeAssets = new Map(SHELL_LAZY_ARCHIVE_SPECS.filter(spec => spec.dependency === "node-browser-bundle")
+      .map(spec => [spec.requiredMember, composed.archives.find(archive => archive.uri === spec.archiveUrl)!.archiveId]));
+    expect(new Set(nodeAssets.values()).size).toBe(3);
+    for (const [member, archiveId] of nodeAssets) {
+      expect(composed.files.find(file => file.path === `/usr/${member}`)).toMatchObject({ archiveId });
+    }
+    expect(fs.readlink("/usr/bin/node")).toBe("spidermonkey-node");
+    expect(fs.readlink("/usr/bin/npm")).toBe("../lib/npm/bin/npm-cli.js");
     const harper = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "harper")!;
     const harperArchive = composed.archives.find(archive => archive.uri === harper.archiveUrl)!;
     for (const name of ["harper-cli", "harper-ls"]) {
@@ -1555,7 +1572,7 @@ describe("canonical source-rootfs shell", () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath, ABI_VERSION - 1);
-    const outFile = join(root, "wrong-abi.vfs.zst");
+    const outFile = join(root, "wrong-abi.kandelo-disk");
 
     await expect(
       buildSourceRootfsShellImage({
@@ -1577,7 +1594,7 @@ describe("canonical source-rootfs shell", () => {
     await expect(
       buildSourceRootfsShellImage({
         ...paths,
-        outFile: join(root, "missing-shell.vfs.zst"),
+        outFile: join(root, "missing-shell.kandelo-disk"),
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow("/bin/missing");
@@ -1594,7 +1611,7 @@ describe("canonical source-rootfs shell", () => {
     writeFileSync(paths.caBundlePath, zipSync(Object.fromEntries(
       SHELL_CA_BUNDLE.guestPaths.map(path => [path.slice(1), new TextEncoder().encode("different trust roots\n")]),
     )));
-    const outFile = join(root, "wrong-ca.vfs.zst");
+    const outFile = join(root, "wrong-ca.kandelo-disk");
     await expect(buildSourceRootfsShellImage({ ...paths, outFile }))
       .rejects.toThrow("rootfs CA bundle does not match its declared artifact");
     expect(existsSync(outFile)).toBe(false);
@@ -1611,7 +1628,7 @@ describe("canonical source-rootfs shell", () => {
     await expect(
       buildSourceRootfsShellImage({
         ...paths,
-        outFile: join(root, "eager-program.vfs.zst"),
+        outFile: join(root, "eager-program.kandelo-disk"),
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow(
@@ -1619,7 +1636,7 @@ describe("canonical source-rootfs shell", () => {
         "(SHELL_LAZY_BINARY_SPECS), but wrote eager Wasm at: " +
         "/usr/share/libinput/rogue-helper",
     );
-    expect(existsSync(join(root, "eager-program.vfs.zst"))).toBe(false);
+    expect(existsSync(join(root, "eager-program.kandelo-disk"))).toBe(false);
   });
 
   it("rejects an invalid lazy archive layout before writing an output", async () => {
@@ -1636,7 +1653,7 @@ describe("canonical source-rootfs shell", () => {
         { os: 3, attrs: 0o120777 << 16 },
       ],
     }));
-    const outFile = join(root, "invalid-layout.vfs.zst");
+    const outFile = join(root, "invalid-layout.kandelo-disk");
     await expect(buildSourceRootfsShellImage({
       ...paths, outFile, sourceDateEpoch: "0",
     })).rejects.toThrow(
@@ -1667,7 +1684,7 @@ describe("canonical source-rootfs shell", () => {
       await buildSourceRootfsShellImage({
         ...paths,
         eagerBudgetPath,
-        outFile: join(root, "over-budget.vfs.zst"),
+        outFile: join(root, "over-budget.kandelo-disk"),
         sourceDateEpoch: "0",
       });
     } catch (error) {
@@ -1678,7 +1695,7 @@ describe("canonical source-rootfs shell", () => {
     );
     expect(message).toMatch(/eager bytes: [\d,]+ exceeds the budget of 32,768/);
     expect(message).toMatch(/65,536 +\/usr\/share\/libinput\/oversized.quirks/);
-    expect(existsSync(join(root, "over-budget.vfs.zst"))).toBe(false);
+    expect(existsSync(join(root, "over-budget.kandelo-disk"))).toBe(false);
   });
 
   it("rejects a compressed image over its checked-in budget before writing it", async () => {
@@ -1697,11 +1714,11 @@ describe("canonical source-rootfs shell", () => {
       buildSourceRootfsShellImage({
         ...paths,
         eagerBudgetPath,
-        outFile: join(root, "over-budget.vfs.zst"),
+        outFile: join(root, "over-budget.kandelo-disk"),
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow(/compressed image bytes: [\d,]+ exceeds the budget of 100/);
-    expect(existsSync(join(root, "over-budget.vfs.zst"))).toBe(false);
+    expect(existsSync(join(root, "over-budget.kandelo-disk"))).toBe(false);
   });
 
   it("rejects a demo profile that no longer launches its owned executable", async () => {
@@ -1727,7 +1744,7 @@ describe("canonical source-rootfs shell", () => {
         ...paths,
         demoConfigPath,
         demoProfileOverlayPath,
-        outFile: join(root, "wrong-demo-command.vfs.zst"),
+        outFile: join(root, "wrong-demo-command.kandelo-disk"),
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow(
@@ -1750,7 +1767,7 @@ describe("canonical source-rootfs shell", () => {
       buildSourceRootfsShellImage({
         ...paths,
         demoProfileOverlayPath,
-        outFile: join(root, "unowned-demo-profile.vfs.zst"),
+        outFile: join(root, "unowned-demo-profile.kandelo-disk"),
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow(
@@ -1778,7 +1795,7 @@ describe("canonical source-rootfs shell", () => {
     // threads only the files the composer writes eagerly.
     const espeakNgDir = extendedDependencyDirs.get("espeak-ng")!;
     const desktopDataDir = extendedDependencyDirs.get("desktop-data")!;
-    writeFileSync(join(rootfsDir, "rootfs.vfs.zst"), "rootfs");
+    writeFileSync(join(rootfsDir, "rootfs.kandelo-disk"), "rootfs");
     writeFileSync(join(extendedDependencyDirs.get("ca-certificates")!, "ca-certificates.zip"), "CA ZIP");
     writeFileSync(join(bashDir, "bash.wasm"), "bash");
     writeFileSync(join(espeakNgDir, "espeak-ng-data.zip"), "espeak-ng-data");
@@ -1851,12 +1868,12 @@ printf '%s\\n' "source-rootfs-shell" >"$out"
       stdio: "pipe",
     });
 
-    expect(readFileSync(join(outDir, "shell.vfs.zst"), "utf8")).toBe(
+    expect(readFileSync(join(outDir, "shell.kandelo-disk"), "utf8")).toBe(
       "source-rootfs-shell\n",
     );
     expect(readdirSync(workDir)).toEqual([]);
     const invocation = readFileSync(logPath, "utf8");
-    expect(invocation).toContain(`--rootfs ${rootfsDir}/rootfs.vfs.zst`);
+    expect(invocation).toContain(`--rootfs ${rootfsDir}/rootfs.kandelo-disk`);
     expect(invocation).toContain(`--ca-bundle ${extendedDependencyDirs.get("ca-certificates")}/ca-certificates.zip`);
     expect(invocation).toContain(`--bash ${bashDir}/bash.wasm`);
     for (const lazyProgram of [

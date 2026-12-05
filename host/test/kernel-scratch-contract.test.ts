@@ -822,9 +822,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvDropMapping::kernel-export-direct-use::sysvDropMapping(pid, addr, segId, size)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvPublishMapping::kernel-export-direct-use::sysvPublishMapping(pid, addr, segId, size)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSysvSyncSegment::kernel-export-direct-use::sysvSyncSegment(segId)",
   ),
   reviewedScalarKernelExportCall(
@@ -925,6 +922,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // host_proc_read_bytes, never a kernel-memory pointer.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::setMainChannel(pid, BigInt(stableChannelOffsets[0]!))",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::admitPsync(pid)",
   ),
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
@@ -1140,12 +1140,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmat::kernel-export-direct-use::recordMapping( channel.pid, callerTid, kernelAllocatedAddr, shmid, size, )",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmdt::kernel-export-direct-use::lookupMapping( channel.pid, callerTid, kernelAddr, )",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIpcShmdt::kernel-export-direct-use::kernelShmdt(channel.pid, callerTid, kernelAddr)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritHostFdMirrors::kernel-export-direct-use::getAcceptWake?.(parentPid, parentTarget.fd)",
   ),
   reviewedScalarKernelExportCall(
@@ -1287,6 +1281,27 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // through the worker's positioned storage provider.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountVolume(...volume.identity)",
+  ),
+  // Journal control passes only the initialization flag and copied identity
+  // words. Mount and handoff move file bytes through the positioned storage
+  // imports, which retain custody of the checkpoint and redo handles.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::mountJournal(initialize, ...words)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.initializeSavedKifsJournal::kernel-export-direct-use::initialize(...words)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareCheckpoint(...identityWords)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::prepareLog()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::activate()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.rotateKifsJournal::kernel-export-direct-use::cancel()",
   ),
   // The compact export takes no arguments. Its bytes cross only the active
   // and target positioned-storage imports.
@@ -2118,6 +2133,11 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host_fetch_deferred Wasm import binds the untouched Rust pointer and capacity formals before invoking the deferred-resource byte producer.",
   },
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination")',
+    disposition: "rust-lent",
+    why: "Portable export binds the Rust-owned URL destination before resolving the address and copies only a bounded encoded result.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( direntPtr, WASM_DIRENT_SIZE, "host_readdir dirent destination", )',
     disposition: "rust-lent",
     why: "The host_readdir import authenticates its dirent pointer against the generated fixed record capacity before advancing the iterator.",
@@ -2219,6 +2239,11 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.ioctl::kernel-pointer-export-bypass::fn( fd, request, this.toKernelPtr(scalarArgument), bufLen, 4, )",
     disposition: "kernel-control",
     why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.#bindDeferredTransferSize::kernel-export-direct-use::address()",
+    disposition: "kernel-read",
+    why: "This exact no-argument export returns the address of the kernel's static deferred-transfer size word. The wrapper checks the fixed eight-byte range, keeps the pointer private to the current instance, and copies only that word before calling the deferred reader. No address, view, or write authority crosses the provider boundary.",
   },
   // Rootfs/tmpfs boot path. `#maybeLoadKernelRootfs` stages host-authored
   // trusted boot config (the NUL-separated foreign mount prefixes) into a

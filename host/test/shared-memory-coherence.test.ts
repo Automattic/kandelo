@@ -462,7 +462,6 @@ describe("kernel-owned shared-mapping boundary failures", () => {
     channel.consecutiveSyscalls = 0;
     Object.assign(h.kw as any, {
       config: {},
-      syscallRing: new Map(),
       syscallTraceEnabled: false,
       pendingCancels: new Set(),
     });
@@ -972,117 +971,22 @@ describe("SysV SHM coherence and lifecycle", () => {
     expect(relisten).toHaveBeenCalledWith(channel);
   });
 
-  it("resolves shmdt identity in Rust before publishing and detaching", () => {
+  it("passes shmdt to the kernel without a synthetic unmap", () => {
     const h = sysvHarness();
     const pid = h.pids[0];
     const process = (h.kw as any).processes.get(pid);
     const channel = process.channels[0];
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    new Uint8Array(process.memory.buffer)[h.mapAddr + 7] = 0x7d;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [BigInt(h.mapAddr)],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.lookupForTask).toHaveBeenCalledWith(
-      pid,
-      pid,
-      h.mapAddr,
-    );
-    // Publish, detach, and only then forget: a failed detach must leave a
-    // mirrored attachment rather than one nobody reconciles.
-    expect(
-      h.sysv.calls
-        .map((call) => call.name)
-        .filter((name) =>
-          name === "kernel_shared_mapping_sysv_publish_mapping"
-          || name === "kernel_shared_mapping_sysv_drop_mapping"
-        ),
-    ).toEqual([
-      "kernel_shared_mapping_sysv_publish_mapping",
-      "kernel_shared_mapping_sysv_drop_mapping",
-    ]);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping"))
-      .toEqual([
-        {
-          name: "kernel_shared_mapping_sysv_publish_mapping",
-          args: [pid, h.mapAddr, h.segId, h.size],
-        },
-      ]);
-    expect(h.shmdtAddrForTask).toHaveBeenCalledExactlyOnceWith(
-      pid,
-      pid,
-      h.mapAddr,
-    );
-    expect(h.sysv.count(pid)).toBe(0);
-    expect(h.syntheticMemorySyscalls.at(-1)).toMatchObject({
-      syscallNr: ABI_SYSCALLS.Munmap,
-    });
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(0);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(0);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
-  });
-
-  it("keeps the host mirror when address-owned shmdt fails", () => {
-    const h = sysvHarness();
-    const pid = h.pids[0];
-    const process = (h.kw as any).processes.get(pid);
-    const channel = process.channels[0];
-    h.shmdtAddrForTask.mockReturnValue(-5);
     h.kw.testAuthority.configureScratchBoundaryHooksForTest({
       relistenChannel: vi.fn(),
     });
+    writeChannelSyscall(channel, ABI_SYSCALLS.Shmdt, [BigInt(h.mapAddr)]);
 
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [BigInt(h.mapAddr)],
-    );
     h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
 
-    expect(h.sysv.count(pid)).toBe(1);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_drop_mapping")).toEqual([]);
-    expect(h.syntheticMemorySyscalls).toHaveLength(0);
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-5);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(5);
-  });
-
-  it("does not alias a wasm64 shmdt address to an existing low mapping", () => {
-    const h = sysvHarness();
-    const process = (h.kw as any).processes.get(h.pids[0]);
-    process.ptrWidth = 8;
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    const channel = process.channels[0];
-    const highAddress = BigInt(h.mapAddr) + 0x1_0000_0000n;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [highAddress],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.sysv.count(h.pids[0])).toBe(1);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping")).toEqual([]);
+    expect(h.syntheticMemorySyscalls.map(({ syscallNr }) => syscallNr))
+      .toEqual([ABI_SYSCALLS.Shmdt]);
     expect(h.lookupForTask).not.toHaveBeenCalled();
     expect(h.shmdtAddrForTask).not.toHaveBeenCalled();
-    expect(h.handleChannel).not.toHaveBeenCalled();
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-22);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(22);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
+    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping")).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 script_path = "packages/registry/cage/build-cage.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 5
+revision    = 6
 
 # The GL driver is the kandelo-gl dependency's output, so a driver edit
 # re-keys cage through that dependency's key (Rust GPU slice 7, ruling

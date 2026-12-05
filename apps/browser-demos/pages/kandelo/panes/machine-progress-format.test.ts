@@ -5,7 +5,7 @@ import { formatMachineProgress, isMachineProgressBlocking } from "./machine-prog
 
 test("completed downloads release the overlay only after decompression completes", () => {
   const progress = {
-    phase: "image", label: "shell.vfs.zst", completed: 100, total: 100,
+    phase: "image", label: "shell.kandelo-disk", completed: 100, total: 100,
     unit: "bytes", status: "complete", operation: "download",
   } as const;
   const decompression = { completed: 200, total: 200, status: "complete" } as const;
@@ -62,23 +62,23 @@ test("no total yields no percentage", () => {
 
 test("download and OPFS mount name their actual operations without claiming an image copy", () => {
   const progress = {
-    phase: "image", label: "shell.vfs.zst", completed: 1719230,
+    phase: "image", label: "shell.kandelo-disk", completed: 1719230,
     total: 1719230, unit: "bytes", status: "complete",
   } as const;
   assert.equal(formatMachineProgress({ ...progress, operation: "download" }).headline,
-    "Downloading shell.vfs.zst");
+    "Downloading shell.kandelo-disk");
   const mount = formatMachineProgress({ ...progress, completed: 0, total: undefined, status: "loading", operation: "mount" });
-  assert.equal(mount.headline, "Opening shell.vfs.zst from OPFS");
+  assert.equal(mount.headline, "Opening shell.kandelo-disk from OPFS");
   assert.equal(mount.percent, null);
   assert.equal(mount.detail, "Reading filesystem metadata and recovering journal; file blocks load on demand");
 });
 
 test("an error shows its message rather than a count", () => {
   const f = formatMachineProgress({
-    phase: "image", label: "custom.vfs.zst", completed: 0,
-    unit: "bytes", status: "error", error: "custom.vfs.zst returned HTTP 503",
+    phase: "image", label: "custom.kandelo-disk", completed: 0,
+    unit: "bytes", status: "error", error: "custom.kandelo-disk returned HTTP 503",
   });
-  assert.equal(f.detail, "custom.vfs.zst returned HTTP 503");
+  assert.equal(f.detail, "custom.kandelo-disk returned HTTP 503");
 });
 
 test("a receded total never yields a percentage above 100", () => {

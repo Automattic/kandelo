@@ -110,6 +110,8 @@ depends_on = [
   "modeset-docs@0.1.0",
   "sdl2-demo-docs@0.1.0",
   "kandelo-exchange-docs@0.1.0",
+  "linux-run@0.1.0",
+  "linux-run-docs@0.1.0",
   "wasm-fork-instrument-docs@0.1.0",
   "rust-tools-docs@1.97.0-nightly-2026-04-27",
   "harper-docs@3.0.0",
@@ -204,7 +206,7 @@ script_path = "packages/registry/shell/build-shell.sh"
 
 [[outputs]]
 name = "shell"
-wasm = "shell.vfs.zst"
+wasm = "shell.kandelo-disk"
 
 [[host_tools]]
 name = "cargo"

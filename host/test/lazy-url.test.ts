@@ -13,8 +13,12 @@ describe("lazy asset URL resolution", () => {
     expect(resolveLazyUrl("https://ignored.example/", "https://cdn.example/tree.zip")).toBe(
       "https://cdn.example/tree.zip",
     );
-    expect(resolveLazyUrl("https://ignored.example/", "/assets/tree.zip")).toBe(
-      "/assets/tree.zip",
+    expect(resolveLazyUrl("https://source.example/images/", "/assets/tree.zip")).toBe(
+      "https://source.example/assets/tree.zip",
     );
+    expect(resolveLazyUrl("https://source.example/images/", "../assets/tree.zip")).toBe(
+      "https://source.example/assets/tree.zip",
+    );
+    expect(resolveLazyUrl("/app/", "/assets/tree.zip")).toBe("/assets/tree.zip");
   });
 });

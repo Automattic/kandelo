@@ -432,7 +432,7 @@ function validateEntry(
     (manifest !== undefined && manifest.origin !== page.origin) ||
     !image.pathname.startsWith(prefix) ||
     !new RegExp(
-      `^${escapeRegExp(prefix)}${escapeRegExp(value.id)}-[1-9][0-9]*\\.vfs\\.zst$`,
+      `^${escapeRegExp(prefix)}${escapeRegExp(value.id)}-[1-9][0-9]*\\.(?:kandelo-disk|vfs\\.zst)$`,
       "u",
     ).test(image.pathname) ||
     (manifest !== undefined && !manifest.pathname.startsWith(base)) ||

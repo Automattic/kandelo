@@ -53,7 +53,7 @@ async function readManifestText(file: FileSystemFileHandle, name: string): Promi
 type StoredComposition = Pick<
   ComposeImageResult,
   "imageConfig" | "profileId" | "terminalSession" | "requiredServices"
->;
+> & { lazyUrlBase?: string };
 
 interface ImageManifest {
   format: typeof FORMAT_V6;
@@ -497,7 +497,7 @@ function parseComposition(value: unknown, name: string): StoredComposition {
   }
   const record = value as Record<string, unknown>;
   if (
-    Object.keys(record).length !== 4 ||
+    Object.keys(record).length !== (Object.hasOwn(record, "lazyUrlBase") ? 5 : 4) ||
     typeof record.profileId !== "string" || record.profileId.length > 128 ||
     !Array.isArray(record.requiredServices) ||
     record.requiredServices.length > 64 ||
@@ -506,6 +506,13 @@ function parseComposition(value: unknown, name: string): StoredComposition {
     throw new Error("experimental persistence base image composition is invalid");
   }
   try {
+    const lazyUrlBase = record.lazyUrlBase;
+    if (Object.hasOwn(record, "lazyUrlBase")) {
+      if (typeof lazyUrlBase !== "string" || lazyUrlBase.length > 4096) throw new Error("invalid lazy URL base");
+      const url = new URL(lazyUrlBase);
+      if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password
+        || url.search || url.hash || !url.pathname.endsWith("/")) throw new Error("invalid lazy URL base");
+    }
     const imageConfig = parseKandeloDemoConfig(encodeManifestValue(name, record.imageConfig));
     if (imageConfig === null) throw new Error("invalid demo config");
     const terminalSession = parseExperimentalTerminalSession(encodeManifestValue(name, record.terminalSession));
@@ -514,6 +521,7 @@ function parseComposition(value: unknown, name: string): StoredComposition {
       profileId: record.profileId,
       terminalSession,
       requiredServices: record.requiredServices as string[],
+      ...(typeof lazyUrlBase === "string" ? { lazyUrlBase } : {}),
     };
   } catch (error) {
     if ((error as { code?: string } | null)?.code === "ENOMEM") throw error;

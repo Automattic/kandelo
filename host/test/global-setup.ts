@@ -47,6 +47,10 @@ const C_TEST_FIXTURES = [
   },
   {src:join(fixturesDir,"tcp-state-observation.c"),out:join(fixturesDir,"tcp-state-observation.wasm")},
   {
+    src: join(fixturesDir, "host-tcp-service-client.c"),
+    out: join(fixturesDir, "host-tcp-service-client.wasm"),
+  },
+  {
     src: join(fixturesDir, "udp-state-observation.c"),
     out: join(fixturesDir, "udp-state-observation.wasm"),
     // The probe forks to check that a connected UDP source survives fork.
@@ -163,6 +167,9 @@ const TEST_PROGRAMS = [
   "chown_sentinel_test.c",
   "random_read_test.c",
   "fstatat_empty_path_test.c",
+  "at_empty_path_test.c",
+  "fchmodat_gnulib_probe_test.c",
+  "posix_edge_errnos_test.c",
   "pthread_channel_reuse_test.c",
   "wait_lifecycle_test.c",
   "orphan_reparent_test.c",

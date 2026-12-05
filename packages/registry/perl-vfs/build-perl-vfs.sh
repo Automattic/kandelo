@@ -12,10 +12,10 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
     STAGE_DIR="$WASM_POSIX_DEP_WORK_DIR"
 fi
-VFS="$VFS_DIR/perl.vfs.zst"
+VFS="$VFS_DIR/perl.kandelo-disk"
 bash "$REPO_ROOT/images/vfs/scripts/build-perl-vfs-image.sh" "$VFS"
 [ -f "$VFS" ] || { echo "ERROR: $VFS not produced" >&2; exit 1; }
-STAGE="$STAGE_DIR/perl-vfs.vfs.zst"
+STAGE="$STAGE_DIR/perl-vfs.kandelo-disk"
 cp "$VFS" "$STAGE"
 # A resolver caller owns the declared work and output roots. Keep the
 # reviewed checkout read-only and suppress the developer-only local mirror.

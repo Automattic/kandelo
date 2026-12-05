@@ -12,6 +12,7 @@ import { KernelHostProvider } from "./kernel-host/react";
 import type { KernelHost } from "./kernel-host";
 import { COMPUTER_QUERY_PARAM, readKandeloBootQuery } from "./url-state";
 import { sessionInvitation } from "../../lib/network-session";
+import { recordPageLoad } from "./app/usage-events";
 import {
   BootDescriptorError,
   decodeBootDescriptor,
@@ -114,6 +115,15 @@ void (async () => {
     const legacyScriptIgnored =
       linkDescriptor !== null &&
       typeof (linkDescriptor as { script?: unknown }).script !== "undefined";
+    // Classify the address before the host rewrites it (a cold load becomes
+    // `?computer=`, and an invitation's query is removed).
+    recordPageLoad({
+      computer: qs.has(COMPUTER_QUERY_PARAM),
+      vfsImage: bootQuery.vfsImageUrl !== null,
+      descriptorLink: linkDescriptor !== null,
+      descriptorScript: !!linkDescriptor?.boot.inputs?.length || linkDescriptor?.boot.parameters?.runScript !== undefined,
+      invitation: invitation === null ? "none" : invitation.offer === undefined ? "network" : "activity",
+    });
 
     // WHY: the restored image owns its shell and optional runtime entries.
     // Keeping every demo on one assembler prevents a demo-specific overlay

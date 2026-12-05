@@ -2,6 +2,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::num::NonZeroU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use wasm_posix_shared::flags::{AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW};
 use wasm_posix_shared::mode::{S_ISGID, S_ISUID};
@@ -104,6 +106,8 @@ pub struct PreparedExecTarget {
     diagnostic_path: crate::ofd::OfdPath,
     observed_bytes: Vec<u8>,
     observed_ranges: Vec<(usize, usize)>,
+    observed_content_id: Option<NonZeroU64>,
+    observed_archive: Option<crate::rootfs::VerifiedArchiveMember>,
     content_drifted: bool,
     backing: PreparedExecBacking,
     retirement: TargetRetirement,
@@ -175,6 +179,8 @@ impl PreparedExecTarget {
             diagnostic_path,
             observed_bytes,
             observed_ranges: Vec::new(),
+            observed_content_id: None,
+            observed_archive: None,
             content_drifted: false,
             backing: PreparedExecBacking::Source,
             retirement: TargetRetirement::Live,
@@ -658,18 +664,19 @@ fn target_pread(
     host_handle: i64,
     buf: &mut [u8],
     offset: i64,
+    archive: Option<&mut Option<crate::rootfs::VerifiedArchiveMember>>,
 ) -> Result<usize, Errno> {
     if crate::executable_backing::is_executable_handle(host_handle) {
         crate::executable_backing::read(host_handle, offset, buf, host)
     } else if crate::rootfs::is_rootfs_file_handle(host_handle) {
-        crate::rootfs::read(host_handle, offset, buf, |req, b| match req {
+        crate::rootfs::read_for_exec(host_handle, offset, buf, |req, b| match req {
             crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
             }
             crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        })
+        }, archive)
     } else if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         crate::tmpfs::read(host_handle, offset, buf, &mut |source, source_offset, bytes| host.exchange_source_read(source, source_offset, bytes))
     } else {
@@ -729,6 +736,53 @@ pub fn initial_preparation_inspected(
     crate::program_preparation::initial_preparation(planning_source(proc, owner_pid, token)?, inspection, profile, limits)
 }
 
+// IDs outlive mount resets and are never serialized into an image or reused
+// for another file version. A signed i64 carries them to the host.
+pub(crate) fn allocate_exec_content_id() -> Option<NonZeroU64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+        (id < i64::MAX as u64).then_some(id + 1)
+    }).ok().and_then(NonZeroU64::new)
+}
+
+/// The kernel file version a complete snapshot was read from, when the file
+/// still has that version. Every content change clears a version and IDs are
+/// never reused, so a match proves the snapshot equals the file's bytes.
+fn current_snapshot_version(target: &PreparedExecTarget, handle: i64) -> Option<NonZeroU64> {
+    let observed = target.observed_content_id?;
+    (target.is_fully_observed() && !target.content_drifted && current_content_id(handle) == Some(observed))
+        .then_some(observed)
+}
+
+fn current_content_id(handle: i64) -> Option<NonZeroU64> {
+    if crate::rootfs::is_rootfs_file_handle(handle) {
+        crate::rootfs::exec_content_id(handle)
+    } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
+        crate::tmpfs::exec_content_id(handle)
+    } else {
+        None
+    }
+}
+
+pub enum ExecContentIdentity {
+    Archive([u8; 32]),
+    FileVersion(NonZeroU64),
+}
+
+/// Identify the complete byte observation used for admission and compilation.
+pub fn content_identity(proc: &Process, owner_pid: u32, token: u32) -> Result<Option<ExecContentIdentity>, Errno> {
+    let target = proc.prepared_exec_targets.get(token)?;
+    owner_matches_ledger_pid(target.owner(), owner_pid)?;
+    target.observed_bytes()?;
+    let handle = retained_host_handle(proc, target)?;
+    if let Some(archive) = target.observed_archive {
+        return Ok(Some(ExecContentIdentity::Archive(archive.cache_key())));
+    }
+    Ok(target.observed_content_id
+        .filter(|observed| current_content_id(handle) == Some(*observed))
+        .map(ExecContentIdentity::FileVersion))
+}
+
 pub fn read(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -741,20 +795,28 @@ pub fn read(
         return Err(Errno::EINVAL);
     }
     let offset = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-    let (handle, size) = {
+    let (handle, size, first_read) = {
         let target = proc.prepared_exec_targets.get(token)?;
         owner_matches_ledger_pid(target.owner(), owner_pid)?;
-        (retained_host_handle(proc, target)?, target.size())
+        (retained_host_handle(proc, target)?, target.size(), target.observed_ranges.is_empty())
     };
     if offset >= size || buffer.is_empty() {
         return Ok(0);
     }
     let wanted = buffer.len().min(size - offset);
-    let read = target_pread(host, handle, &mut buffer[..wanted], offset as i64)?;
+    let content_id = if first_read { current_content_id(handle) } else { None };
+    let mut archive = None;
+    let read = target_pread(host, handle, &mut buffer[..wanted], offset as i64, Some(&mut archive))?;
     if read > wanted {
         return Err(Errno::EIO);
     }
     let target = proc.prepared_exec_targets.get_mut(token)?;
+    if first_read && read != 0 {
+        target.observed_content_id = content_id;
+        target.observed_archive = archive;
+    } else if read != 0 && target.observed_archive != archive {
+        target.observed_archive = None;
+    }
     if read == 0 && offset < size {
         target.mark_content_drifted();
     }
@@ -773,7 +835,7 @@ fn read_header(
     let mut header = [0u8; SHEBANG_HEADER_MAX_BYTES];
     let mut filled = 0usize;
     while filled < want {
-        let read = target_pread(host, handle, &mut header[filled..want], filled as i64)?;
+        let read = target_pread(host, handle, &mut header[filled..want], filled as i64, None)?;
         if read == 0 {
             break;
         }
@@ -1066,6 +1128,15 @@ fn revalidate(
     if !metadata_matches(target.stat(), &before) {
         return Err(Errno::ETXTBSY);
     }
+    // On the kernel's own filesystems an unchanged file version, or for a
+    // bound pair unchanged source and image generations, already proves the
+    // bytes are the ones observed. Re-reading and re-hashing them would only
+    // repeat that proof. Host-backed files have neither and keep the full
+    // check below.
+    let unchanged_snapshot = current_snapshot_version(target, handle).is_some();
+    let tracked_pair = is_pair
+        && source_generation.is_some()
+        && crate::executable_backing::image_generation(handle)?.is_some();
 
     let credential_bearing = has_credential_transition(target)?;
     if credential_bearing {
@@ -1077,7 +1148,11 @@ fn revalidate(
     // a remount race.
     let live = if is_pair {
         if crate::executable_backing::source_generation(handle)? != source_generation { return Err(Errno::ETXTBSY); }
-        crate::executable_backing::verify_source(handle, host)?;
+        if tracked_pair {
+            crate::executable_backing::source_stat(handle, host)?;
+        } else {
+            crate::executable_backing::verify_source(handle, host)?;
+        }
         crate::executable_backing::source_statfs(handle, host)?
     } else if is_kernel_fs {
         *target.statfs()
@@ -1090,16 +1165,20 @@ fn revalidate(
 
     let mut offset = 0usize;
     let mut scratch = [0u8; 64 * 1024];
-    while offset < expected.len() {
+    while !(unchanged_snapshot || tracked_pair) && offset < expected.len() {
         let wanted = scratch.len().min(expected.len() - offset);
-        let read = target_pread(host, handle, &mut scratch[..wanted], offset as i64)?;
+        let read = target_pread(host, handle, &mut scratch[..wanted], offset as i64, None)?;
         if read == 0 || read > wanted || scratch[..read] != expected[offset..offset + read] {
             return Err(Errno::ETXTBSY);
         }
         offset += read;
     }
     if is_pair {
-        crate::executable_backing::verify_source(handle, host)?;
+        if tracked_pair {
+            crate::executable_backing::source_stat(handle, host)?;
+        } else {
+            crate::executable_backing::verify_source(handle, host)?;
+        }
         if crate::executable_backing::source_generation(handle)? != source_generation
             || !mount_matches(target.statfs(), &crate::executable_backing::source_statfs(handle, host)?) {
             return Err(Errno::ETXTBSY);
@@ -1157,8 +1236,14 @@ fn finish_commit(
     // space, BEFORE the point of no return below, so a target whose bytes are
     // unreadable or drifted fails the exec outright instead of committing an
     // image under the outgoing image's width.
-    let image_pointer_width = wasm_artifact::detect_pointer_width(target.observed_bytes()?);
-    let grouped_artifact = crate::group_layout::Artifact::read(target.observed_bytes()?).ok();
+    let image = target.observed_bytes()?;
+    let image_pointer_width = wasm_artifact::detect_pointer_width(image);
+    let grouped_artifact = crate::group_layout::Artifact::read(image).ok();
+    // The outgoing image still needs its own held-mutex list during teardown.
+    // Reserve a fresh head before committing so ENOMEM leaves that image live.
+    let psync_head = wasm_artifact::program_extensions::declares_psync(image)
+        .then(crate::psync::HeldHead::try_new)
+        .transpose()?;
     match caller_tid {
         Some(tid) => crate::syscalls::commit_exec_state_with_locks(proc, locks, host, tid)?,
         None => crate::syscalls::commit_spawn_exec_state_with_locks(proc, locks, host)?,
@@ -1174,6 +1259,8 @@ fn finish_commit(
     // the incoming one. An exec may legitimately change the width.
     proc.pointer_width = image_pointer_width;
     proc.grouped_artifact = grouped_artifact;
+    proc.psync_admitted = psync_head.is_some();
+    proc.psync_main_head = psync_head;
     // The incoming image's channel is placed by the host with its layout and
     // registered before that image runs; the outgoing one's address means
     // nothing to it.
@@ -1665,7 +1752,7 @@ pub(crate) fn attached_group_artifact(proc: &Process, host: &mut dyn HostIO) -> 
     let mut offset = 0;
     while offset < size {
         let end = size.min(offset.saturating_add(32768));
-        let count = target_pread(host, ofd.host_handle, &mut bytes[offset..end], offset as i64)?;
+        let count = target_pread(host, ofd.host_handle, &mut bytes[offset..end], offset as i64, None)?;
         if count == 0 || count > end - offset { return Err(Errno::EIO); }
         offset += count;
     }

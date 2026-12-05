@@ -3,6 +3,7 @@ import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/ker
 import { answerNetworkInvite, attachNetworkBridge, createNetworkInvite } from "../../../lib/network-peer";
 import { NetworkSessionController, sessionInvitation, type SessionState } from "../../../lib/network-session";
 import { PROFILE_QUERY_PARAM, VFS_IMAGE_QUERY_PARAM, vfsImageUrlFromDescriptor } from "../url-state";
+import { trackNetworkSession } from "./usage-events";
 
 /**
  * Production uses signalling/piplet.php under the deployment base unless
@@ -42,6 +43,7 @@ export function useNetworkSession(host: KernelHost, initiallyOpen = true, dismis
     transport,
     pageHref: () => machinePageHref(host),
   }), [host]);
+  React.useEffect(() => trackNetworkSession(controller), [controller]);
   const state = React.useSyncExternalStore(
     React.useCallback((listener: () => void) => controller.subscribe(listener), [controller]),
     () => controller.getState(),

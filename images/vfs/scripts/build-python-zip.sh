@@ -33,7 +33,7 @@ fi
 trap 'rm -rf "$STAGING" "$EXTRACT"' EXIT
 
 echo "==> Extracting python-runtime.zip..."
-unzip -q "$RUNTIME_ZIP" -d "$EXTRACT"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$EXTRACT"
 # runtime zip is rooted at lib/python3.13 (no usr/ prefix) with the license
 # tree under share/licenses/cpython.
 [ -d "$EXTRACT/lib/python3.13" ] || { echo "runtime zip missing lib/python3.13" >&2; exit 1; }

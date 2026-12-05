@@ -1,5 +1,6 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { computeProcessMemoryLayout } from "../src/process-memory";
+import { memoryGroupSourceDigest, sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { captureProcessRead, processDataView } from "../src/process-memory-views";
 import { readFileSync } from "node:fs";
@@ -484,7 +485,8 @@ describe("opaque prepared exec target launch", () => {
         prepareInitialTarget: () => 41,
         // The launcher prepares the image through this same entry.
         prepareInterpreterTarget: () => 51,
-        prepareImage: (_target, bytes, prepare) => prepareSdkGroupImage(kernel, 7, bytes, path => {
+        prepareImage: async (_target, bytes, prepare) => prepareSdkGroupImage(kernel, 7,
+          sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes)), path => {
           imagePaths.push(path);
           return prepare(path);
         }, token => {
@@ -2855,6 +2857,33 @@ describe("prepared exec backend ownership", () => {
     };
     return { options, reservation, rollback, committed, prepareBackend, cancel };
   }
+
+  it("compiles the observed bytes of the bound image and keeps final admission and commit", async () => {
+    const events: string[] = [];
+    const { options } = setup(events);
+    // An extra empty custom section distinguishes the replacement from the source.
+    const image = new Uint8Array([...preparedExecFixture, 0, 1, 0]);
+    const execTargetSize = vi.fn(options.kernel.execTargetSize);
+    const execTargetAdmit = vi.fn(options.kernel.execTargetAdmit);
+    const compileModule = vi.fn(options.compileModule);
+    const commitTarget = vi.fn(options.commitTarget);
+    const result = await launchPreparedExecTarget({
+      ...options,
+      kernel: { ...options.kernel, execTargetSize, execTargetAdmit },
+      prepareImage: async () => image,
+      compileModule,
+      commitTarget,
+    }, async request => {
+      expect(new Uint8Array(request.targetBytes)).toEqual(image);
+      return { startAfterCommit: async () => 0, onCommitFailure: () => {} };
+    });
+    expect(result).toBe(0);
+    expect(execTargetSize).toHaveBeenCalledOnce();
+    expect(execTargetAdmit).toHaveBeenCalledTimes(2);
+    // This kernel double attests no content identity for the bound image.
+    expect(compileModule).toHaveBeenCalledExactlyOnceWith(image.buffer, undefined);
+    expect(commitTarget).toHaveBeenCalledExactlyOnceWith(31, image.byteLength, expect.any(Function));
+  });
 
   it('joins physical rollback before returning precommit allocation refusal or cancelling the target', async () => {
     const events: string[] = [], h = setup(events);

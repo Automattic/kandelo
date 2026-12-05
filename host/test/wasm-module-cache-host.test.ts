@@ -18,13 +18,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
 const [kernel, shellImage, coreutils] = tryResolveBinaries([
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
   "programs/wasm32/coreutils/coreutils.wasm",
 ]);
 const pthreadProgram = join(repoRoot, "examples/test-pthread.wasm");
 const available = kernel !== null && shellImage !== null && coreutils !== null;
 
-// shell.vfs.zst stores coreutils as a lazy file at this image-relative URL.
+// shell.kandelo-disk stores coreutils as a lazy file at this image-relative URL.
 const LAZY_URL_BASE = "https://kandelo.invalid/";
 const COREUTILS_URL = `${LAZY_URL_BASE}binaries/programs/wasm32/coreutils/coreutils.wasm`;
 
@@ -86,6 +86,32 @@ function delta(
 }
 
 describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
+  it("reuses a module through hard links and forks after both links are removed", async () => {
+    await withShellHost(async (host, output) => {
+      const setup = "cp /bin/bash /tmp/fork-original && ln /tmp/fork-original /tmp/fork-link";
+      expect(await bash(host, setup), output()).toBe(0);
+      const run = async (path: string, script: string) => {
+        const { exit } = await host.spawnFromVfs(path, [path, "-c", script], { uid: 0, gid: 0 });
+        expect(await exit, output()).toBe(0);
+      };
+      const before = await host.getWasmModuleCacheStats();
+      await run("/tmp/fork-original", "echo first");
+      const first = await host.getWasmModuleCacheStats();
+      await run("/tmp/fork-link", "echo second");
+      const second = await host.getWasmModuleCacheStats();
+      expect(delta(first, before)).toEqual({ compiles: 1, reused: 0, failures: 0 });
+      expect(delta(second, first)).toEqual({ compiles: 0, reused: 1, failures: 0 });
+      await run("/tmp/fork-link", [
+        "/bin/rm /tmp/fork-original /tmp/fork-link || exit 3",
+        "[[ ! -e /tmp/fork-original && ! -e /tmp/fork-link ]] || exit 4",
+        "parent=$BASHPID",
+        '([[ "$BASHPID" != "$parent" ]] && echo fork-child) || exit 5',
+        "echo parent-resumed",
+      ].join("; "));
+      expect(output()).toMatch(/^first\nsecond\nfork-child\nparent-resumed$/m);
+    });
+  }, 120_000);
+
   it("compiles one binary once across sequential exec, concurrent exec and fork", async () => {
     await withShellHost(async (host, output) => {
       const start = await host.getWasmModuleCacheStats();
@@ -146,14 +172,19 @@ describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
   }, 120_000);
 
   it.skipIf(!existsSync(pthreadProgram))(
-    "shares one thread module between processes running the same bytes",
+    "shares one thread module between processes running the same file version",
     async () => {
       await withShellHost(async (host, output) => {
-        const bytes = arrayBuffer(new Uint8Array(readFileSync(pthreadProgram)));
+        const path = "/tmp/test-pthread";
+        await host.writeFileToVfs(path, new Uint8Array(readFileSync(pthreadProgram)), 0o755);
+        const run = async () => {
+          const { exit } = await host.spawnFromVfs(path, ["test-pthread"], { uid: 0, gid: 0 });
+          expect(await exit, output()).toBe(0);
+        };
         const start = await host.getWasmModuleCacheStats();
-        expect(await host.spawn(bytes.slice(0), ["test-pthread"]), output()).toBe(0);
+        await run();
         const first = await host.getWasmModuleCacheStats();
-        expect(await host.spawn(bytes.slice(0), ["test-pthread"]), output()).toBe(0);
+        await run();
         const second = await host.getWasmModuleCacheStats();
         // test-pthread has a start section, so its threads run a separately
         // compiled thread-patched module. The first run compiles the program

@@ -148,7 +148,7 @@ async function main(): Promise<void> {
     LEGACY_RUNTIME_ROOT;
   const pythonPath = process.env.KANDELO_PYTHON_WASM ?? LEGACY_PYTHON_WASM;
   const outputPath = process.env.KANDELO_PYTHON_VFS_OUT ??
-    join(REPO_ROOT, "apps", "browser-demos", "public", "python.vfs.zst");
+    join(REPO_ROOT, "apps", "browser-demos", "public", "python.kandelo-disk");
   if (!existsSync(pythonPath)) {
     throw new Error(`required CPython VFS input missing: ${pythonPath}`);
   }

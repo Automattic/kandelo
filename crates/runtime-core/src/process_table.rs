@@ -1268,6 +1268,7 @@ impl ProcessTable {
         let mut removed = self.processes.remove_entry(&pid)?;
         let mut proc = removed.value_mut();
         crate::wait_park::retire_process(pid);
+        crate::psync::retire_process(proc, i64::MIN);
         // A waiter on this child may now have no matching child (ECHILD).
         crate::wait_park::note_children_changed();
         // Whole-process teardown consumes the OFD table itself, but retry
@@ -1747,6 +1748,24 @@ impl ProcessTable {
         crate::owned_resource::finish_mapping(proc,locks,host,tid,token,transaction,errno)
     }
 
+    /// Route a PTY input signal to the terminal's foreground process group.
+    pub fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
+        let mut previous = 0;
+        while let Some(pid) = self.next_pid_in_group(pgid, previous) {
+            previous = pid;
+            let Some(proc) = self.get_mut(pid) else { continue };
+            proc.raise_signal(signum);
+            // A reader may be waiting on a host retry. Record a deliverable
+            // default stop before the PTY ingress drains wake events, so the
+            // parent's wait can finish even if the retry stays blocked.
+            if let Some(tid) = proc.pick_thread_for_shared_signal(signum) {
+                if proc.next_deliverable_signal(tid) == Some(signum) {
+                    crate::signal::deliver_default_stop(proc, tid, signum);
+                }
+            }
+        }
+    }
+
     /// Host terminal resize uses the same storage and group routing as ioctl.
     /// The host's rows/cols-only interface historically clears pixel sizes but
     /// signals only when the cell dimensions change; retain that contract.
@@ -2050,7 +2069,7 @@ impl ProcessTable {
         )?;
         // Fork state carries the address layout only; each mapping's backing
         // object (what /proc/<pid>/maps names) is shared with the parent.
-        child.memory.inherit_mapping_files(
+        child.memory.inherit_mapping_backings(
             self.processes
                 .get(&parent_pid)
                 .ok_or(Errno::ESRCH)?
@@ -2070,6 +2089,18 @@ impl ProcessTable {
         // leader's mask.
         child.signals.blocked = caller_blocked;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
+            child.admit_psync()?;
+        }
+        if child.vfork_child {
+            let parent = self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?;
+            if parent.psync_admitted {
+                // The child can create the first private-key object while
+                // borrowing the parent's address space.
+                parent.memory.retain_psync_address_space()?;
+            }
+            child.memory.inherit_address_space_identity(&parent.memory);
+        }
 
         // Prepare exact B1 resources before fallible publication. Keep both
         // guards armed until the admitted process entry owns every reference.
@@ -2406,7 +2437,7 @@ impl ProcessTable {
         tls_ptr: usize,
         ctid_ptr: usize,
     ) -> Result<u32, Errno> {
-        let (inherited_blocked, group_parent) = {
+        let (inherited_blocked, group_parent, psync_head) = {
             let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
             if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
                 return Err(Errno::ESRCH);
@@ -2429,7 +2460,8 @@ impl ProcessTable {
             } else {
                 None
             };
-            (process.blocked_for(caller_tid), group_parent)
+            let psync_head = process.psync_admitted.then(crate::psync::HeldHead::try_new).transpose()?;
+            (process.blocked_for(caller_tid), group_parent, psync_head)
         };
         self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?.prepare_thread()?;
         let task_id = self.allocate_task_id()?;
@@ -2439,7 +2471,7 @@ impl ProcessTable {
         }
         crate::image_build_determinism::thread_created(pid, tid);
         let process = self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?;
-        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
         thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
         Ok(tid)
@@ -3544,6 +3576,30 @@ mod wait_tests {
     }
 
     #[test]
+    fn psync_fork_inherits_shared_keys_and_only_vfork_borrows_private_keys() {
+        use wasm_posix_shared::{fork_contract::Mode, mmap::*};
+
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        table.get_mut(pid).unwrap().psync_admitted = true;
+        let memory = &mut table.get_mut(pid).unwrap().memory;
+        let shared = memory.mmap_anonymous(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+        let private = memory.mmap_anonymous(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let shared_key = memory.psync_mapping_key(shared + 0x10008);
+        let private_key = memory.psync_mapping_key(private);
+
+        for mode in [Mode::Fork, Mode::Vfork] {
+            let child = table.fork_process_for_caller_with_mode(pid, pid, mode).unwrap();
+            assert!(table.get(child).unwrap().psync_admitted);
+            let memory = &table.get(child).unwrap().memory;
+            assert_eq!(memory.psync_mapping_key(shared + 0x10008), shared_key);
+            assert_eq!(memory.psync_mapping_key(private) == private_key, mode == Mode::Vfork);
+        }
+        table.remove_process(pid).unwrap();
+        assert!(table.processes.values().any(|proc| proc.memory.psync_mapping_key(shared + 0x10008) == shared_key));
+    }
+
+    #[test]
     fn fork_inherits_cpu_mapping_ownership_without_any_open_descriptor() {
         use wasm_posix_shared::fork_contract::Mode;
         let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -4447,7 +4503,7 @@ mod tests {
             &mut ResizeFixture::size(40, 60, 0, 0),
         )
         .unwrap();
-        assert!(crate::wait_park::settle(&f.table));
+        crate::wait_park::settle_signals(&mut f.table);
         crate::wait_park::with(|parks| {
             let mut completed = parks.take_completions();
             completed.sort_by_key(|event| event.pid);

@@ -17,7 +17,7 @@ const manifest: { image: string; sha256: string; packages: string[]; activities:
 test.skip(manifest === null, "no partial image is built in this worktree");
 test.use({ actionTimeout: 30_000 });
 
-const PARTIAL_URL = "/@kandelo-partial/image.vfs.zst";
+const PARTIAL_URL = "/@kandelo-partial/image.kandelo-disk";
 
 async function expectFilesystemVersion(page: Page, version: RegExp | string) {
   await setInternalsOpen(page, true);
@@ -45,11 +45,16 @@ async function cachedUrls(page: Page): Promise<string[]> {
   });
 }
 
-test("the partial image is served uncached at one URL", async ({ page }) => {
+test("the new and legacy partial image URLs serve the same uncached disk", async ({ page }) => {
   const response = await page.request.get(PARTIAL_URL);
-  expect(response.status()).toBe(200);
-  expect(response.headers()["cache-control"]).toBe("no-store");
-  expect(response.headers()["x-kandelo-partial-image-sha256"]).toBe(manifest!.sha256);
+  const legacy = await page.request.get("/@kandelo-partial/image.vfs.zst");
+  for (const image of [response, legacy]) {
+    expect(image.status()).toBe(200);
+    expect(image.headers()["content-type"]).toBe("application/octet-stream");
+    expect(image.headers()["cache-control"]).toBe("no-store");
+    expect(image.headers()["x-kandelo-partial-image-sha256"]).toBe(manifest!.sha256);
+  }
+  expect(await legacy.body()).toEqual(await response.body());
 });
 
 test("the partial image boots as its own machine with only its activities", async ({ page }) => {
@@ -96,7 +101,7 @@ test("the partial image boots as its own machine with only its activities", asyn
   expect(errors).toEqual([]);
 });
 
-test("new computers boot KIFS v3 without a prompt and saved computers keep their format", async ({ page }) => {
+test("new computers boot journaled KIFS v3 and saved computers keep their format", async ({ page }) => {
   test.skip(manifest?.image !== "shell", "checks the built shell's filesystem capacity");
   test.setTimeout(240_000);
   const selectedKernel = process.env.KANDELO_KIFS_BENCH_KERNEL;
@@ -173,6 +178,17 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     const manifest = JSON.parse(await (await (await parent.getFileHandle(name + ".base.json")).getFile()).text());
     const installed = await api.loadFixedPersistenceImageHandle(name, manifest.identity);
     if (!installed?.journalInitialized) throw new Error("app did not commit the new computer");
+    const redoFiles = [];
+    for await (const [filename, handle] of parent.entries()) {
+      if (filename.startsWith(installed.journalName + ".") && filename.endsWith(".volume-redo") && handle.kind === "file") {
+        redoFiles.push(await handle.getFile());
+      }
+    }
+    if (redoFiles.length !== 1 || redoFiles[0]!.size <= 8192) {
+      throw new Error("the app's synced marker did not reach the saved redo log");
+    }
+    const magic = new Uint8Array(await redoFiles[0]!.slice(0, 8).arrayBuffer());
+    if (new TextDecoder().decode(magic) !== "KIFSWAL\x02") throw new Error("unexpected saved redo revision");
     const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
     const lazyAssetDirectory = imageOwnedLazyAssetDirectory(installed.lazyAssets);
     const reader = new BrowserKernel({ kernelOwnedFs: true });

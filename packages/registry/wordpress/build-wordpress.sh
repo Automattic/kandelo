@@ -37,10 +37,10 @@ fi
 
 WORDPRESS_VFS_TSX_TMP="$(mktemp -d /tmp/kandelo-wordpress-vfs.XXXXXX)"
 trap 'rm -rf -- "$WORDPRESS_VFS_TSX_TMP"' EXIT
-VFS="$REPO_ROOT/apps/browser-demos/public/wordpress.vfs.zst"
+VFS="$REPO_ROOT/apps/browser-demos/public/wordpress.kandelo-disk"
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
-    VFS="$WASM_POSIX_DEP_WORK_DIR/wordpress.vfs.zst"
+    VFS="$WASM_POSIX_DEP_WORK_DIR/wordpress.kandelo-disk"
 fi
 TMPDIR="$WORDPRESS_VFS_TSX_TMP" \
     bash "$REPO_ROOT/images/vfs/scripts/build-wp-vfs-image.sh" "$VFS"

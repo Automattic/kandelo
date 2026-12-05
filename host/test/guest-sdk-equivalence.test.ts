@@ -53,7 +53,7 @@ const utilitySpecs = utilityNames.map((name) =>
 const sdkSpec = SHELL_LAZY_ARCHIVE_SPECS.find((spec) => spec.id === "kandelo-sdk")!;
 const artifactNames = [
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
   sdkSpec.resolverPath,
   ...utilitySpecs.map((spec) => spec.resolverPath),
 ];

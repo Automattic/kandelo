@@ -63,7 +63,7 @@ async function expectArtifactInspectionFailure(
   failure: Error | RegExp,
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "vfs-artifact-inspection-"));
-  const output = join(root, "guarded.vfs.zst");
+  const output = join(root, "guarded.kandelo-disk");
   try {
     await expect(saveImage(fs, output)).rejects.toThrow(failure);
     expect(existsSync(output)).toBe(false);
@@ -265,7 +265,7 @@ describe("VFS artifact publication inspection", () => {
       },
     );
     const root = mkdtempSync(join(tmpdir(), "vfs-deferred-inspection-"));
-    const output = join(root, "guarded.vfs.zst");
+    const output = join(root, "guarded.kandelo-disk");
     try {
       await expect(saveImage(fs, output)).resolves.toBeInstanceOf(Uint8Array);
       expect(
@@ -341,7 +341,7 @@ describe("VFS artifact publication inspection", () => {
         realRead(fd, buffer, position, Math.min(length, 3)),
     );
     const root = mkdtempSync(join(tmpdir(), "vfs-partial-inspection-"));
-    const output = join(root, "guarded.vfs.zst");
+    const output = join(root, "guarded.kandelo-disk");
     try {
       await expect(saveImage(fs, output)).resolves.toBeInstanceOf(Uint8Array);
       expect(read.mock.calls.length).toBeGreaterThan(1);
@@ -488,7 +488,7 @@ describe("product image capacity and headroom contract", () => {
     const { freeBytes, freeInodes } = fs.checkHeadroom(0, 0);
     const dir = mkdtempSync(join(tmpdir(), "vfs-headroom-"));
     try {
-      await expect(saveImage(fs, join(dir, "full.vfs.zst"), {
+      await expect(saveImage(fs, join(dir, "full.kandelo-disk"), {
         headroom: {
           minimumFreeBytes: freeBytes + 1,
           minimumFreeInodes: freeInodes + 1,
@@ -496,7 +496,7 @@ describe("product image capacity and headroom contract", () => {
       })).rejects.toThrow(/lacks runtime VFS headroom.*free bytes.*free inodes/);
       // BEFORE writing, not after: a refused product leaves no artifact for a
       // later step to pick up and ship.
-      expect(existsSync(join(dir, "full.vfs.zst"))).toBe(false);
+      expect(existsSync(join(dir, "full.kandelo-disk"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

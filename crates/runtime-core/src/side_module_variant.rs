@@ -46,7 +46,7 @@ pub const MAX_VARIANT_BYTES: u64 = 64 * 1024 * 1024;
 ///
 /// Why a fixed window: request 604 is reachable by guest code (the channel
 /// it travels on is guest memory, so the kernel cannot tell the worker's
-/// request from a raw `syscall(604, ...)`), and the kernel heap never
+/// request from a raw `syscall(605, ...)`), and the kernel heap never
 /// shrinks. A guest can therefore make the kernel scan any variant it can
 /// open, as often as it likes; it must not be able to grow the heap by the
 /// size of the file. What the guest learns is the SHA-256 of a root-owned

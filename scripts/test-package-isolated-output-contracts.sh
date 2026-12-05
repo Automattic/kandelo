@@ -137,6 +137,7 @@ spidermonkey_valid_sysroot="$TEST_ROOT/spidermonkey-valid-sysroot"
 spidermonkey_valid_libcxx="$TEST_ROOT/spidermonkey-valid-libcxx"
 spidermonkey_valid_openssl="$TEST_ROOT/spidermonkey-valid-openssl"
 spidermonkey_valid_zlib="$TEST_ROOT/spidermonkey-valid-zlib"
+spidermonkey_valid_zstd="$TEST_ROOT/spidermonkey-valid-zstd"
 spidermonkey_valid_archive="$TEST_ROOT/spidermonkey-valid.source.tar.xz"
 spidermonkey_patch_marker="$TEST_ROOT/spidermonkey-valid-patch"
 spidermonkey_mach_marker="$TEST_ROOT/spidermonkey-valid-mach"
@@ -150,7 +151,9 @@ mkdir -p \
     "$spidermonkey_valid_openssl/lib" \
     "$spidermonkey_valid_openssl/include" \
     "$spidermonkey_valid_zlib/lib" \
-    "$spidermonkey_valid_zlib/include"
+    "$spidermonkey_valid_zlib/include" \
+    "$spidermonkey_valid_zstd/lib" \
+    "$spidermonkey_valid_zstd/include"
 printf 'sealed-source\n' >"$spidermonkey_valid_source/source-marker"
 cat >"$spidermonkey_valid_source/mach" <<'SH'
 #!/usr/bin/env bash
@@ -173,7 +176,8 @@ for file in \
     "$spidermonkey_valid_libcxx/lib/libc++abi.a" \
     "$spidermonkey_valid_openssl/lib/libssl.a" \
     "$spidermonkey_valid_openssl/lib/libcrypto.a" \
-    "$spidermonkey_valid_zlib/lib/libz.a"; do
+    "$spidermonkey_valid_zlib/lib/libz.a" \
+    "$spidermonkey_valid_zstd/lib/libzstd.a"; do
     : >"$file"
 done
 spidermonkey_valid_sysroot_before="$(tree_digest "$spidermonkey_valid_sysroot")"
@@ -216,6 +220,7 @@ env \
     WASM_POSIX_DEP_LIBCXX_DIR="$spidermonkey_valid_libcxx" \
     WASM_POSIX_DEP_OPENSSL_DIR="$spidermonkey_valid_openssl" \
     WASM_POSIX_DEP_ZLIB_DIR="$spidermonkey_valid_zlib" \
+    WASM_POSIX_DEP_LIBZSTD_DIR="$spidermonkey_valid_zstd" \
     bash "$spidermonkey" >"$TEST_ROOT/spidermonkey-valid.out" \
         2>"$TEST_ROOT/spidermonkey-valid.err" || {
         cat "$TEST_ROOT/spidermonkey-valid.err" >&2
@@ -376,7 +381,8 @@ env \
     fail "Perl valid SourceOnly install did not execute with fork policy auto"
 [ -s "$perl_valid_out/perl-runtime.zip" ] ||
     fail "Perl valid SourceOnly path did not publish its runtime archive"
-[ "$(unzip -p "$perl_valid_out/perl-runtime.zip" \
+[ "$(python3.14 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+    "$perl_valid_out/perl-runtime.zip" \
     "lib/perl5/$perl_fixture_version/fixture-arch/XSLoader.pm")" = \
     'package XSLoader; 1;' ] ||
     fail "Perl runtime archive omitted the installed fixture module"
@@ -1189,11 +1195,11 @@ kandelo_sdk_private_sysroot="$(find "$kandelo_sdk_work" -mindepth 1 -maxdepth 1 
 [ ! -e "$kandelo_sdk_private_sysroot/lib/libc++-pic.a" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/lib/libc++abi-pic.a" ] ||
     fail "kandelo-sdk private sysroot changed the VFS payload with PIC archives"
-[ -f "$kandelo_sdk_out/kandelo-sdk.vfs.zst" ] ||
+[ -f "$kandelo_sdk_out/kandelo-sdk.kandelo-disk" ] ||
     fail "kandelo-sdk resolver build did not publish its declared VFS output"
 [ "$(find "$kandelo_sdk_out" -type f | wc -l | tr -d ' ')" = 1 ] ||
     fail "kandelo-sdk resolver output contains undeclared files"
-[ ! -e "$kandelo_sdk_recipe_dir/kandelo-sdk.vfs.zst" ] ||
+[ ! -e "$kandelo_sdk_recipe_dir/kandelo-sdk.kandelo-disk" ] ||
     fail "kandelo-sdk resolver build wrote checkout-local artifacts"
 [ ! -e "$kandelo_sdk_fixture/local-mirror-called" ] ||
     fail "kandelo-sdk resolver build published a local mirror"
@@ -1220,7 +1226,7 @@ kandelo_sdk_rejects() {
     set -e
     [ "$status" -ne 0 ] && grep -F "$expected" "$kandelo_sdk_fixture/stderr" >/dev/null ||
         fail "kandelo-sdk accepted $label"
-    [ ! -e "$out/kandelo-sdk.vfs.zst" ] ||
+    [ ! -e "$out/kandelo-sdk.kandelo-disk" ] ||
         fail "kandelo-sdk published output for $label"
 }
 kandelo_sdk_variant="$kandelo_sdk_fixture/variant"

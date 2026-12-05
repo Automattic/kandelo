@@ -7441,7 +7441,7 @@ fn compute_sha_with_identity_context_for_platform(
             // unchanged — the resolver then serves a canonical
             // directory that doesn't match the new declaration and
             // archive-stage packs broken archives. Bug discovered in
-            // PR #384 (lamp.vfs → lamp.vfs.zst).
+            // PR #384 (lamp.vfs → lamp.kandelo-disk).
             //
             // Ordering: hashed in authored Vec order (no sort). That
             // matches how consumers like `mirror_program_outputs`
@@ -7553,6 +7553,14 @@ fn compute_sha_with_identity_context_for_platform(
                 if out.fork_instrumentation != ForkInstrumentationPolicy::Auto {
                     h.update(b"|fork_instrumentation=");
                     h.update(out.fork_instrumentation.as_str().as_bytes());
+                }
+                let optimization = out.fork_optimization;
+                if !optimization.is_default() {
+                    h.update(b"|fork_optimization=");
+                    h.update(optimization.pre().as_str().as_bytes());
+                    h.update(b",");
+                    h.update(optimization.post().as_str().as_bytes());
+                    h.update([b',', u8::from(optimization.requires_facts())]);
                 }
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
@@ -7683,6 +7691,7 @@ const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "sdk/activate.sh",
     "sdk/bin",
     "sdk/config.site",
+    "sdk/lld/0001-kandelo-dynamic-symbol-index.patch",
     "sdk/package.json",
     "sdk/package-lock.json",
     "sdk/src",
@@ -14844,6 +14853,13 @@ fn build_into_cache(
         // transition, not an initial cache hit.
         return Ok(LocalBuildDisposition::Published);
     }
+    if target.build.toolchain == PackageToolchain::Sdk
+        && repo_root.join("crates/kandelo-cc/Cargo.toml").is_file()
+    {
+        // Prepare the host tool before the recipe gets a private HOME and
+        // Cargo configuration. Its vendor tree serves the guest build.
+        crate::local_build::ensure_package_sdk_driver(repo_root)?;
+    }
     let basename = canonical
         .file_name()
         .and_then(|name| name.to_str())
@@ -18489,13 +18505,21 @@ fn cmd_output_path(m: &DepsManifest, wasm_basename: &str) -> Result<(), String> 
 /// instrument the source artifact. Returning destination and policy together
 /// prevents separate manifest reads from observing different registry state.
 fn cmd_output_metadata(m: &DepsManifest, wasm_artifact: &str) -> Result<(), String> {
-    let output = m.output_for_wasm_artifact(wasm_artifact)?;
-    let value = output_metadata_value(m, output);
-    println!(
-        "{}",
-        serde_json::to_string(&value).map_err(|e| format!("serialize output metadata: {e}"))?
-    );
+    println!("{}", resolved_output_metadata(m, wasm_artifact)?);
     Ok(())
+}
+
+pub(crate) fn package_output_metadata(
+    package: &str,
+    artifact: &str,
+) -> Result<(PathBuf, serde_json::Value), String> {
+    let manifest = load_target(package, &Registry::from_env(&repo_root()))?;
+    let metadata = resolved_output_metadata(&manifest, artifact)?;
+    Ok((manifest.dir, metadata))
+}
+
+fn resolved_output_metadata(m: &DepsManifest, artifact: &str) -> Result<serde_json::Value, String> {
+    Ok(output_metadata_value(m, m.output_for_wasm_artifact(artifact)?))
 }
 
 fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::ProgramOutput) -> serde_json::Value {
@@ -18503,6 +18527,9 @@ fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::Program
         "source_artifact": output.wasm,
         "mirror_path": m.output_dest_rel_for(output),
         "fork_instrumentation": output.fork_instrumentation.as_str(),
+        "fork_pre_optimize": output.fork_optimization.pre().as_str(),
+        "fork_post_optimize": output.fork_optimization.post().as_str(),
+        "fork_require_facts": output.fork_optimization.requires_facts(),
     });
     if let Some(original) = &output.original_wasm {
         value["original_wasm"] = serde_json::json!(original);
@@ -26457,7 +26484,7 @@ spdx = "TestLicense"
     }
 
     /// The exact failure mode from PR #384: a program changes its
-    /// declared output filename (e.g. `lamp.vfs` → `lamp.vfs.zst`) but
+    /// declared output filename (e.g. `lamp.vfs` → `lamp.kandelo-disk`) but
     /// nothing else. Before the fix, cache_key_sha was unchanged so
     /// the resolver served the old canonical directory containing the
     /// old filename, and `archive-stage` silently packed broken
@@ -26480,7 +26507,7 @@ spdx = "TestLicense"
         // PR #384 transition.
         let toml_path = root.join("lamp/package.toml");
         let text = std::fs::read_to_string(&toml_path).unwrap();
-        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.vfs.zst")).unwrap();
+        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.kandelo-disk")).unwrap();
         let sha_after = sha_of(&reg, "lamp");
 
         assert_ne!(
@@ -26616,6 +26643,52 @@ fork_instrumentation = "disabled"
             assert_eq!(wasm_artifact_policy_failures_with_extensions(&bytes,
                 ForkInstrumentationPolicy::Auto, &[], &supported).is_empty(), allowed);
         }
+    }
+
+    #[test]
+    fn fork_optimization_keys_effective_output_policy() {
+        let root = tempdir("fork-optimization-cache-key");
+        let outputs = r#"[[outputs]]
+name = "one"
+wasm = "one.wasm"
+[[outputs]]
+name = "two"
+wasm = "two.wasm"
+"#;
+        write_program_manifest(&root, "probe", "1.0.0", outputs);
+        let registry = Registry { roots: vec![root.clone()] };
+        let path = root.join("probe/package.toml");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let reference = sha_of(&registry, "probe");
+        let explicit_defaults = format!(
+            "fork_optimization = {{ pre = \"none\", post = \"Os\", require_facts = false }}\n{original}"
+        );
+        std::fs::write(&path, explicit_defaults).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), reference);
+
+        let policy = "fork_optimization = { pre = \"Oz\", post = \"O2\" }";
+        let package_default = format!("{policy}\n{original}");
+        std::fs::write(&path, &package_default).unwrap();
+        let on_both = sha_of(&registry, "probe");
+        assert_ne!(on_both, reference);
+        std::fs::write(&path, original.replace("[[outputs]]", &format!("[[outputs]]\n{policy}"))).unwrap();
+        assert_eq!(sha_of(&registry, "probe"), on_both);
+
+        let second = "wasm = \"two.wasm\"";
+        let reset = format!("{second}\nfork_optimization = {{ pre = \"none\", require_facts = true }}");
+        std::fs::write(&path, package_default.replace(second, &reset)).unwrap();
+        let on_one = sha_of(&registry, "probe");
+        assert_ne!(on_one, on_both);
+        let manifest = registry.load("probe").unwrap();
+        let one = output_metadata_value(&manifest, &manifest.program_outputs[0]);
+        let two = output_metadata_value(&manifest, &manifest.program_outputs[1]);
+        assert_eq!(one["fork_pre_optimize"], "Oz");
+        assert_eq!(two["fork_pre_optimize"], "none");
+        assert_eq!(two["fork_post_optimize"], "O2");
+        assert_eq!(two["fork_require_facts"], true);
+
+        std::fs::write(&path, package_default.replace(second, &format!("{second}\nfork_optimization = {{ require_facts = true }}"))).unwrap();
+        assert!(registry.load("probe").unwrap_err().contains("cannot require facts after pre-optimization"));
     }
 
     #[test]
@@ -27624,7 +27697,14 @@ spdx = "TestLicense"
                 std::fs::write(path.join("fixture"), format!("{input}\n")).unwrap();
             } else {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, format!("{input}\n")).unwrap();
+                // These fixtures use shell recipes with no real SDK driver,
+                // but the resolver still runs the driver's preparation step.
+                let contents = if *input == "scripts/build-kandelo-cc.sh" {
+                    "#!/usr/bin/env bash\nexit 0\n".to_owned()
+                } else {
+                    format!("{input}\n")
+                };
+                std::fs::write(path, contents).unwrap();
             }
         }
     }
@@ -31100,7 +31180,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 spdx = "MIT"
 [[outputs]]
 name = "shell"
-wasm = "image/shell.vfs.zst"
+wasm = "image/shell.kandelo-disk"
 [[outputs]]
 name = "extras"
 wasm = "archives/extras-bootstrap.zip"
@@ -31365,8 +31445,8 @@ wasm = "shell.zip"
             "scalar publication must not delete a path a concurrent package publisher can own"
         );
         assert_eq!(
-            fs::read(old_live.join("shell.vfs.zst")).unwrap(),
-            b"old-output-image/shell.vfs.zst\n"
+            fs::read(old_live.join("shell.kandelo-disk")).unwrap(),
+            b"old-output-image/shell.kandelo-disk\n"
         );
         assert_eq!(
             fs::read_link(binaries.join("programs/wasm32/shell.zip")).unwrap(),
@@ -31526,7 +31606,7 @@ wasm = "scalar.zip"
         // already-validated fixture to prove the installer independently
         // preserves the invariant before touching a preexisting live tree.
         let mut collision_manifest = atomic_mirror_manifest("share/runtime/nested/index.dat");
-        collision_manifest.runtime_files[0].artifact = "shell.vfs.zst".to_string();
+        collision_manifest.runtime_files[0].artifact = "shell.kandelo-disk".to_string();
         let collision_canonical = root.join("cache/collision-identity");
         populate_atomic_mirror_identity(&collision_canonical, &collision_manifest, "collision");
         let collision_error = place_binaries_symlinks(
@@ -37938,7 +38018,10 @@ printf '%s\n' "{consumer}" > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
             let registry = Registry {
                 roots: vec![registry_root],
             };
-            let target = registry.load("spawnConsumer").unwrap();
+            let mut target = registry.load("spawnConsumer").unwrap();
+            // This shell recipe has no SDK tools. With PATH empty, the
+            // missing Bash must fail at recipe launch after staging.
+            target.build.toolchain = PackageToolchain::None;
             let opts = source_only_test_opts(&base, &compiled);
             let error = ensure_built(&target, &registry, TEST_ARCH, current_abi_version(), &opts)
                 .unwrap_err();

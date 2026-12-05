@@ -11,6 +11,7 @@
       "extension_requests",
       "host_adapter",
       "kernel_exports",
+      "kernel_final_retry_results",
       "kernel_imports",
       "kifs_stat_certificate_wire",
       "kms_cursor_transport",
@@ -1570,10 +1571,11 @@
     ]
   },
   "extension_requests": {
-    "GROUPED_SIDE_MODULE_V1": 604,
+    "GROUPED_SIDE_MODULE_V1": 605,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
+    "PSYNC_V1": 602,
     "descriptors": {
       "600": [
         {
@@ -1593,12 +1595,19 @@
       ],
       "602": [
         {
-          "argIndex": 0,
-          "direction": "inout",
-          "required": true,
+          "argIndex": 1,
+          "direction": "in",
+          "nullable": true,
           "size": {
-            "argIndex": 1,
-            "type": "arg"
+            "type": "kernel-dereferenced"
+          }
+        },
+        {
+          "argIndex": 4,
+          "direction": "in",
+          "nullable": true,
+          "size": {
+            "type": "kernel-dereferenced"
           }
         }
       ],
@@ -1614,6 +1623,17 @@
         }
       ],
       "604": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "605": [
         {
           "argIndex": 1,
           "direction": "in",
@@ -2546,7 +2566,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 44,
+      "required_host_adapter_version": 48,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2612,6 +2632,7 @@
       "kernel_clipboard_guest_read",
       "kernel_clipboard_offer",
       "kernel_clipboard_stage",
+      "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_exec_control",
       "kernel_group_exec_target_bind_image",
@@ -2657,12 +2678,19 @@
       "kernel_reserve_host_region",
       "kernel_reserve_host_region_at",
       "kernel_rootfs_activate_kifs_handoff",
+      "kernel_rootfs_activate_kifs_journal_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
+      "kernel_rootfs_cancel_kifs_journal_handoff",
       "kernel_rootfs_compact_kifs_v3",
+      "kernel_rootfs_export_portable_read",
       "kernel_rootfs_format_version",
+      "kernel_rootfs_initialize_saved_kifs_journal",
       "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
+      "kernel_rootfs_mount_kifs_v3_journaled",
       "kernel_rootfs_prepare_kifs_handoff",
+      "kernel_rootfs_prepare_kifs_journal_checkpoint",
+      "kernel_rootfs_prepare_kifs_journal_log",
       "kernel_rootfs_rename_file",
       "kernel_rootfs_stage_saved_kifs_v3",
       "kernel_rootfs_stat_lease",
@@ -2770,6 +2798,7 @@
       "kernel_process_metadata_read",
       "kernel_process_metadata_stage",
       "kernel_process_secure_exec",
+      "kernel_psync_admit_image",
       "kernel_publish_process_exit",
       "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
@@ -2798,7 +2827,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 44,
+    "version": 48,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4369,6 +4398,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_exec_target_content_identity",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_exec_target_prepare",
       "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -5149,6 +5183,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_psync_admit_image",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_pty_create",
       "signature": "(i32) -> (i32)"
     },
@@ -5234,12 +5273,22 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_activate_kifs_journal_handoff",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_activate_persistence_compaction",
       "signature": "() -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_rootfs_cancel_kifs_handoff",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_cancel_kifs_journal_handoff",
       "signature": "() -> (i32)"
     },
     {
@@ -5304,6 +5353,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_export_portable_read",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_export_tree",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -5311,6 +5365,11 @@
       "kind": "func",
       "name": "kernel_rootfs_format_version",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_initialize_saved_kifs_journal",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5384,6 +5443,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_mount_kifs_v3_journaled",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_persistence_recovery_is_pristine",
       "signature": "() -> (i32)"
     },
@@ -5391,6 +5455,16 @@
       "kind": "func",
       "name": "kernel_rootfs_prepare_kifs_handoff",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_prepare_kifs_journal_checkpoint",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_prepare_kifs_journal_log",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -5857,6 +5931,13 @@
       "name": "memory"
     }
   ],
+  "kernel_final_retry_results": [
+    200,
+    207,
+    121,
+    10,
+    602
+  ],
   "kernel_imports": [
     {
       "kind": "func",
@@ -6264,13 +6345,13 @@
       "kind": "func",
       "module": "env",
       "name": "host_net_connect",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
       "name": "host_net_connect_from",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6493,6 +6574,12 @@
       "module": "env",
       "name": "host_renameat",
       "signature": "(i64,i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_resolve_export_lazy_url",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

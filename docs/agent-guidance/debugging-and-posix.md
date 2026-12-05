@@ -35,6 +35,26 @@ Standard triage shape:
    contract.
 6. Report what was run and what was not run.
 
+## Kernel export binding
+
+`crates/kernel/src/wasm_api.rs` is the binding between host exports and the
+kernel. It decodes arguments, calls the subsystem that owns the decision, and
+encodes that answer onto the export's wire. It does not decide POSIX or
+process policy.
+
+Put the decision in the subsystem that already owns the state. A blocked-call
+retry belongs in `blocked_retry`. How a parked call responds to signals belongs
+in `wait_park`. Signal delivery and process state transitions belong in the
+signal and process subsystems. A syscall result belongs in `syscalls`. The
+export may translate a subsystem answer into the wire format that export can
+carry, including a case where the wire cannot represent the answer. It must
+not invent a second rule for the same state.
+
+A comment in the binding that says why the wire is shaped that way is
+appropriate. A branch that chooses `EBUSY`, `EINTR`, or "keep the call
+blocked" by reading process or park state is the subsystem's branch, with a
+test next to that state.
+
 ## Runtime Defects Versus Kandelo Defects
 
 Kandelo runs on browser engines, Node.js and Bun, and is built with LLVM,

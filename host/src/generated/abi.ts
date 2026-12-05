@@ -813,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 44 as const;
+export const HOST_ADAPTER_VERSION = 48 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -925,6 +925,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
   "kernel_process_secure_exec",
+  "kernel_psync_admit_image",
   "kernel_publish_process_exit",
   "kernel_publish_spawn_child",
   "kernel_reap_exited_child",
@@ -959,6 +960,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_clipboard_guest_read",
   "kernel_clipboard_offer",
   "kernel_clipboard_stage",
+  "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
   "kernel_group_exec_target_bind_image",
@@ -1004,12 +1006,19 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_reserve_host_region",
   "kernel_reserve_host_region_at",
   "kernel_rootfs_activate_kifs_handoff",
+  "kernel_rootfs_activate_kifs_journal_handoff",
   "kernel_rootfs_cancel_kifs_handoff",
+  "kernel_rootfs_cancel_kifs_journal_handoff",
   "kernel_rootfs_compact_kifs_v3",
+  "kernel_rootfs_export_portable_read",
   "kernel_rootfs_format_version",
+  "kernel_rootfs_initialize_saved_kifs_journal",
   "kernel_rootfs_kifs_compaction_needed",
   "kernel_rootfs_mount_kifs_v3",
+  "kernel_rootfs_mount_kifs_v3_journaled",
   "kernel_rootfs_prepare_kifs_handoff",
+  "kernel_rootfs_prepare_kifs_journal_checkpoint",
+  "kernel_rootfs_prepare_kifs_journal_log",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_stage_saved_kifs_v3",
   "kernel_rootfs_stat_lease",
@@ -1867,6 +1876,8 @@ export const ERRNO = {
   EHOSTUNREACH: 113,
   EALREADY: 114,
   EINPROGRESS: 115,
+  EOWNERDEAD: 130,
+  ENOTRECOVERABLE: 131,
 } as const;
 
 export const ABI_SYSCALL_NAMES: Record<number, string> = {
@@ -2361,11 +2372,11 @@ export const KIFS_STAT_CERTIFICATE = {
 
 export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = 601 as const;
 
-export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 604 as const;
+export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 605 as const;
 
 /* Kernel request serving the kandelo.kgpu.v1 program extension
 * (kernel-host surface; see shared::extension_requests). */
-export const EXTENSION_REQUEST_KGPU_V1 = 602 as const;
+export const EXTENSION_REQUEST_KGPU_V1 = 603 as const;
 
 /* The argument struct size each kgpu op requires (shared::kgpu::op_arg_size).
 * The import answers -22 for any other op or size before issuing the
@@ -2379,7 +2390,7 @@ export const KGPU_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze
 
 /* Kernel request serving the kandelo.kgpu.v2 program extension
 * (kernel-host surface; see shared::extension_requests). */
-export const EXTENSION_REQUEST_KGPU_V2 = 603 as const;
+export const EXTENSION_REQUEST_KGPU_V2 = 604 as const;
 
 /* The argument struct size each kgpu.v2 op requires
 * (shared::kgpu::op_arg_size_v2), as KGPU_OP_ARG_SIZES for v1. */
@@ -2433,6 +2444,12 @@ export const KGPU_RECORD_FIELDS = {
   extent: { offset: 0, len: 8, pad: 12 },
   completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
 } as const;
+
+export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
+
+export function kernelRetryResultIsFinal(request: number): boolean {
+  return request === 200 || request === 207 || request === 121 || request === 10 || request === 602;
+}
 
 export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   1: [
@@ -2934,12 +2951,16 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
     { argIndex: 1, direction: "out", size: { type: "arg", argIndex: 2 }, nullable: true, copyOutLength: { type: "return-value", multiplier: 1, maxValue: 131072 } },
   ],
   602: [
-    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+    { argIndex: 1, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
+    { argIndex: 4, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
   ],
   603: [
     { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
   604: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  605: [
     { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
     { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
   ],

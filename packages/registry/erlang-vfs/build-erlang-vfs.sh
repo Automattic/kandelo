@@ -25,7 +25,7 @@ rm -rf "$OTP_ROOT"
 mkdir -p "$OTP_ROOT"
 tar --zstd -xf "$OTP_ARCHIVE" -C "$OTP_ROOT"
 
-STAGE="$ARTIFACT_DIR/erlang-vfs.vfs.zst"
+STAGE="$ARTIFACT_DIR/erlang-vfs.kandelo-disk"
 KANDELO_ERLANG_OTP_ROOT="$OTP_ROOT" KANDELO_ERLANG_VFS_OUT="$STAGE" \
     node --import "$REPO_ROOT/node_modules/tsx/dist/loader.mjs" "$REPO_ROOT/images/vfs/scripts/build-erlang-vfs-image.ts"
 [ -f "$STAGE" ] || { echo "ERROR: $STAGE not produced" >&2; exit 1; }
@@ -38,5 +38,5 @@ source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary erlang-vfs "$STAGE"
 
 if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-    cp "$STAGE" "$OUT_DIR/erlang-vfs.vfs.zst"
+    cp "$STAGE" "$OUT_DIR/erlang-vfs.kandelo-disk"
 fi

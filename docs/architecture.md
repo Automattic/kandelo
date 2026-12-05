@@ -2053,8 +2053,7 @@ separate, unfinished work.
    Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
-   those same bytes from the kernel worker's
-   content-addressed cache (see
+   those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
    combined argv/environment
    representation and generated vector caps, and completes replacement
@@ -2074,9 +2073,15 @@ separate, unfinished work.
    yielding. Rust consumes the token,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. The process's pointer width is replaced there, from the
+   process transition. On the kernel's own filesystems an unchanged file
+   version proves the bytes, because every write retires the version, so
+   they are not read again. A bound shared-memory pair uses its source and
+   image content generations the same way. Files on host filesystems have
+   neither and are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
-   host never re-registers it. Commit closes CLOEXEC fds and directory
+   host never re-registers it. Rust also derives psync admission from those
+   bytes and reserves any required state before retiring the old image.
+   Commit closes CLOEXEC fds and directory
    streams, resets image-specific state including the program break, and
    preserves the exact
    kernel objects behind surviving descriptors without pathname re-resolution.
@@ -2423,6 +2428,14 @@ Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
+### Host PTY output
+
+Node and browser workers attach the host's PTY output forwarding before an
+ordinary or grouped process starts. When a child inherits a PTY slave across
+fork, its writes reach the same master as the parent's writes. The kernel
+owns the descriptor and PTY buffers, and the host forwards bytes from the
+master.
+
 ### Activity terminal ownership
 
 Browser activity launches allocate a fresh logical PTY and attach the normal
@@ -2491,8 +2504,8 @@ machine code however many workers it is posted to, while each separate
 compilation of the same bytes makes another copy (measurements below;
 SpiderMonkey was not measured). Compiled code is the dominant browser
 cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
-content process — so the kernel worker compiles a given program once while a
-compiled copy is still alive.
+content process — so the kernel worker shares a compiled copy across launches
+with the same executable identity.
 
 `WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
 instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
@@ -2506,16 +2519,30 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity is the exact bytes.** The key is the SHA-256 digest and byte
-length of the bytes being launched, plus the variant (`program` or `thread`),
-never a path. Exec and spawn read the target's current bytes from the kernel
-for every launch, so a file rewritten in place hashes differently at its next
-exec and can never run a module compiled from older contents. The thread
-variant is keyed on the *program's* digest; `patchWasmForThread` is a pure
-function of those bytes. When the patch leaves the bytes unchanged (a module
-without a start section), the thread module is the program module itself.
+**Identity comes from the prepared executable.** The optional
+`kernel_exec_target_content_identity` export describes the complete read.
+For a verified archive member, the kernel derives a portable key from the
+archive SHA-256, decoder method, compressed data offset and length, and
+decoded length. The key uses a versioned domain and is independent of the
+URL, inode, and filesystem format. A raw Zstandard asset starts at offset
+zero. The kernel returns a key only when all observed bytes came from the
+same authenticated extent. Compiling the same bytes from an unrelated
+source may yield a separate cache entry.
 
-**Admission is never skipped.** The cache replaces only the compile step.
+Ordinary kernel-owned files use their file version scoped to the kernel
+instance. Hard links share the underlying file's version. Writes and
+truncations retire the version. A verified standalone lazy file keeps the
+same version when its bytes are fetched and stored. An executable without
+a kernel identity gets a local ID for its admitted byte buffer. Separate file
+copies or separately supplied buffers can compile separately, even with equal bytes.
+The running process keeps its module and template ID so fork works after the
+last name is unlinked. The cache keys the program and thread variants
+separately using the same executable identity. When the thread patch leaves
+the bytes unchanged, the thread module is the program module itself.
+
+**Admission is never skipped.** Exec and spawn read the current target on
+each launch. The cache reuses compilation and recognizes verified archive
+extents and unchanged file versions.
 The ABI marker and artifact-policy checks still run on every launch's bytes
 before the lookup, exec permission and set-ID policy are still decided by the
 kernel's prepared target, and the process worker still re-runs the artifact
@@ -2523,30 +2550,90 @@ policy and fork-instrumentation validation on the module it is given. A
 compile failure is reported to every caller waiting on it and is never
 cached.
 
+Within one artifact-policy check, the import declarations, export names,
+and custom-section names are read once for the checks that use them. The
+program-extension and fork-contract checks share one successful decode of
+the detailed fork artifact facts. The same Worker can use the decoded
+function signatures when routing the admitted main module's imports. It
+also carries the ABI-marker absence from admission to the legacy warning
+after instantiation. ABI mismatches are rejected before instantiation.
+The Worker uses these facts for that invocation's owned bytes.
+See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).
+
 **Lifetime.** The cache's own index holds each module through a `WeakRef`.
 Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
-launches of the same bytes that overlap share one in-flight compilation.
+launches with the same executable identity share one in-flight compilation.
 
-On top of that a bounded retention window keeps recently launched modules
-strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
-seconds after its most recent launch, least recently launched evicted first.
-Modules larger than the bound (Quickshell at 75 MB, Waybar at 51 MB,
-qtgallery at 23 MB) are never retained past their last user. The window exists
-because weak references alone lose short-lived programs to the garbage
-collector between runs: a shell running coreutils `ls` 20 times compiled
-coreutils 10–13 times with weak references only, and once with the window
-(Node 24, measured). The bound keeps the retained code small next to the
-2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
+On top of that a bounded retention window keeps recently used modules
+strongly referenced, each for 30 seconds after its most recent use, in two
+pools evicted least recently used first. A use is a launch, or the end of a
+process running the module: both hosts report each process exit and each
+exec replacement to `WasmModuleCache.released`, so the window measures idle
+time and a program that runs longer than 30 seconds is still retained after
+it ends.
 
-**Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
-in the kernel worker. A thread lookup reuses the digest recorded for the
-process's own bytes buffer. Hashing 78 MB took 33–42 ms on Node 24, and
-34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
-than the JavaScript byte-by-byte comparison it replaced on the spawn path
-(67–294 ms, 68 ms and 59 ms for the same bytes).
+| Pool | Holds | Bound |
+|---|---|---|
+| small | modules of at most 16 MiB | 16 MiB of Wasm bytes in total |
+| large | modules over 16 MiB (the guest `ldc2` at 26 MB, Waybar at 51 MB, Quickshell at 75 MB, the guest `clang` at 110 MB) launched at least twice within the window | 128 MiB of Wasm bytes in total |
+
+A module evicts only modules from its own pool, so one large program never
+pushes out the short programs a shell reuses, and many small programs never
+fill the large budget. A large module joins its pool at its second launch of
+the same executable identity (one archive extent, or one unchanged VFS file
+version); a launch without kernel provenance has an identity of its own and
+never repeats. Until then the cache remembers only its key, so a big
+application run once does not hold engine code after it exits. Once it has
+joined, each later launch or exit re-admits it, even when its window closed
+while a long run was still using it. The cache remembers at most 64 keys
+of each kind. A module over 128 MiB is never retained past its last user.
+
+The small pool exists because weak references alone lose short-lived
+programs to the garbage collector between runs: a shell running coreutils
+`ls` 20 times compiled coreutils 10–13 times with weak references only, and
+once with the window (Node 24, measured).
+
+The large pool exists for big programs a build runs again and again, such as
+a compiler driven by `make` or `dub`. With weak references alone the garbage
+collector drops such a module soon after each run, so every launch compiles
+it again. Measured on 2026-11-26 with Playwright's Chromium, Firefox and
+WebKit, one page per engine: the guest C compiler (`wasm32posix-cc` running
+the 110 MB guest `clang`) compiled a small C file six times back to back and
+twice more after 20 seconds idle.
+
+| Engine | Per launch, weak references only | Per launch, large pool (third launch on) | Engine compiles, weak only / large pool |
+|---|---|---|---|
+| Chromium | 1,140–1,195 ms | 645–683 ms | 12 / 5 |
+| Firefox | 879–1,594 ms | 826–969 ms | 10 / 4 |
+| WebKit | 2,549–2,938 ms | 2,434–2,522 ms | 9 / 3 |
+
+The engine compile counts cover the whole page, including `ldc2` runs before
+the C compiles. The guest `ldc2` (26 MB) gained little in the same runs: its
+module mostly survived between back-to-back launches anyway. With `clang`
+retained, the 128 MiB budget has no room for `ldc2` as well, so the least
+recently used of the two is evicted. These are single runs per engine on one
+Apple silicon Mac.
+
+Its cost is the retained engine code of at most 128 MiB of Wasm for 30
+seconds after the last use, next to SpiderMonkey's 2 GiB code arena. That
+is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
+ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
+keeps a Node kernel worker alive.
+
+A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
+`clang` (110 MB) and `ldc2` (26 MB) together, so a build that alternates
+between them evicts one at each switch. A larger budget would keep both at
+the cost of more retained engine code. Changing the default needs its own
+measurement, including engine memory on WebKit.
+
+**Cost.** A verified archive launch hashes only the small identity record
+for cache and fork-template lookup. The kernel still verifies the archive
+and its reads. The host can use a file version or assign a buffer ID
+without scanning the program bytes. Process and thread workers receive the
+original program's template ID from that lookup.
 
 An 11 MB synthetic module posted to 8 workers that each instantiated it
 and ran every function grew the process by about 140 MB on Node 24, 365 MB
@@ -2626,6 +2713,35 @@ For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
 
 ### Shared mapping coherence
+
+Rust assigns anonymous shared mappings an object ID when they are created.
+Fragments carry their offset in that object, so a split or move preserves
+the identity of each surviving byte. Fork copies those identities from the
+live parent without adding fields to the fork record. Private memory has an
+address-space identity that vfork borrows and exec replaces. Grouped mappings
+use the owning image's virtual mapping metadata for the same lookup.
+
+For shared regular files, Rust records device, inode and file offset.
+Kernel-owned inode namespaces assign new inode numbers or an allocation
+generation when a slot can be reused. For host-mounted regular files the
+host must keep the identity reported by stat valid while Rust retains the
+backing reference. Node satisfies this through the live native file handle,
+which keeps an unlinked inode allocated. The kernel owns the reference
+lifetime and the host owns the filesystem guarantee. No identity is carried
+between kernel sessions.
+
+SysV segment identities include a generation. `IPC_RMID` hides the key
+immediately, while the segment's bytes and public ID remain live until the
+last attachment detaches. An authorized caller can attach by ID while the
+segment is retained, matching Linux.
+When an address-range edit splits an attachment, each surviving mirror range
+keeps its offset into the segment. The VM syscall implementation in
+`runtime-core` publishes writes before changing the address range and commits
+the mirror update after the change succeeds. The Wasm adapter supplies the
+byte transfers. `shmdt` removes the attachment's remaining ranges and
+releases its segment reference once, so it leaves replacement mappings alone.
+Growing a SysV fragment with `mremap` returns `EOPNOTSUPP`. The coherence
+mirror represents the fixed segment bytes and cannot extend the backing.
 
 `/proc/kandelo/shared_mapping_failures` retains the first eight failed
 publication, refresh or fork-inheritance operations, plus total and dropped
@@ -2916,9 +3032,10 @@ This is syscall-boundary coherence, not shared physical memory. A process that
 only performs direct loads/stores does not import peer changes until one of its
 syscalls completes; for kernel-owned files its own stores reach a peer at the
 peer's next completion without a syscall of its own, and for host-owned
-mappings and SysV attachments only at its next syscall. Futex waits and wakes also target the caller's own
-process `SharedArrayBuffer`, so process-shared pthread mutexes/futexes remain
-unsupported across PIDs. In-kernel memfd shared mappings converge the same
+mappings and SysV attachments only at its next syscall. Raw futex waits and
+wakes use process-local keys, including inside shared-memory groups. Lock-free
+C11 atomics on memory shared across processes require coherent shared pages
+inside a shared-memory group. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
 cannot provide stable identity return `ENOTSUP`; `MAP_PRIVATE` is unaffected.
 File bytes past the current EOF are zero-filled or discarded on refresh/writeback rather than
@@ -2930,6 +3047,53 @@ changed bytes. These comparisons do not add dirty-store tracking or omit any
 publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
+
+Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
+barriers and spin locks through `kandelo.psync.v1` in both memory models.
+Group members use those same kernel transitions even when their Wasm
+atomics are coherent. Process-private objects use musl's user-space paths.
+Raw futex waits and wakes stay within the caller's process. Outside a
+group, lock-free C11 atomics cannot synchronize across processes.
+
+The kernel associates each state entry with its backing object and byte
+offset. For files the key includes the device, inode and generation.
+Anonymous mappings preserve an object id across fragments and forks,
+and SysV attachments use the segment id and generation. A private
+fallback is keyed to the address space, including a vfork loan. Grouped
+addresses are resolved through the member's mapping metadata. Each
+acquire and release crosses the ordinary memory boundary. The releaser's
+stores are visible when the acquirer returns, including when completion
+pulls bytes lazily from a releaser's kernel-owned file mapping.
+
+The table admits entries fallibly up to a fixed limit. State ends on
+explicit destruction or at the end of its backing object's lifetime.
+Named semaphores register their temporary inode before publication.
+Open handles remain usable after unlink, and state ends on final inode
+release. A host-mounted file entry retains the host's session identity
+until explicit destruction or machine stop. After restart an initialized
+file recreates fresh state from libc's supplied initialization attributes.
+
+Semaphore posts, mutex unlocks and spin unlocks hand state directly to
+the oldest eligible waiter. A condition waiter with a shared mutex
+moves to its mutex queue on signal, broadcast, timeout or cancellation
+and returns only after reacquiring the mutex. For a shared condition
+paired with a private mutex in one process, libc reads a kernel
+notification sequence before unlocking. The kernel checks the sequence
+and parks in one operation. Libc reacquires the private mutex before
+returning or acting on cancellation. Rwlocks prefer queued writers to new
+readers, and the last barrier arrival releases the round. Robust mutexes
+are owned by kernel TID. Each task heads an intrusive list of the
+robust mutexes it owns. Lock, unlock and handoff modify that list with
+a fixed number of table lookups and no allocation. Thread exit, process exit and exec
+walk the list and trigger owner-death handoffs. A stalled mutex stays
+held after its owner leaves.
+
+Parks use the normal wait queue and publish through the exact PID, TID and
+park generation on both hosts. A parked syscall is a blocked task state.
+It does not establish a grouped Worker's execution stop. The existing
+retirement protocol still requires the exact Worker fence or a supported
+native join before reusing that Worker's storage. Exit and exec retire the
+old image's parks, so later handoffs cannot complete retired channels.
 
 Every spawn or exec computes a fresh layout from the target binary's memory
 import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
@@ -3384,10 +3548,11 @@ Aggregate recovery and whole-process memory acceptance remain unfinished, so
 this is not yet general production persistent POSIX storage. Browser sessions use
 an OPFS `FileSystemSyncAccessHandle` in the kernel worker;
 its exclusive handle provides the single-writer lease and is closed on destroy.
-Node sessions use an absolute journal path and a sibling `.lock` directory;
-concurrent Node sessions fail closed, and a crash may require manual removal
-of a stale lock after confirming no writer remains. Journal paths must be
-private; neither adapter protects against an external writer. Offsets must
+Node sessions use an absolute journal path and an exclusive SQLite transaction
+on a sibling `.lock` file. Concurrent Node sessions fail closed. Closing the
+connection or exiting the process releases the lock, and the lock file stays
+in place for future sessions. Keep journal paths private because both adapters
+assume exclusive access by Kandelo. Offsets must
 fit JavaScript's safe-integer range. Nonpersistent boots still materialize
 source bytes. Journal-tail maps are admitted separately from namespace state;
 indexed checkpoints do not retain a location for every changed block in RAM.
@@ -5066,7 +5231,7 @@ walk from.
 
 `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/nsswitch.conf`,
 `/etc/resolv.conf`, and static OpenSSL policy/trust files under `/etc/ssl` are
-real files inside `host/wasm/rootfs.vfs.zst`, served through `/`. Any program
+real files inside `host/wasm/rootfs.kandelo-disk`, served through `/`. Any program
 that calls `getpwnam`, `gethostbyname`, `getservbyname`, or OpenSSL's default
 configuration/trust lookup reads the same image bytes that `cat` would. The
 kernel synthesizes `/etc/mtab` because it reports live mount state; it does
@@ -5121,10 +5286,10 @@ images may omit the field.
 `NodeKernelHost` accepts
 `rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
 `"default"` (the path used by the vitest suite), the host first resolves
-`programs/rootfs.vfs.zst` through the binary resolver's selected architecture
+`programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
-to the standalone `rootfs.vfs.zst` alias, which can resolve to
-`host/wasm/rootfs.vfs.zst`. A present artifact rejected by policy, or an I/O
+to the standalone `rootfs.kandelo-disk` alias, which can resolve to
+`host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
 failure, is not permission to boot a stale alias. Whatever the caller supplies,
 the host zstd-decodes
 it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
@@ -5176,7 +5341,7 @@ their separate result categories.
 ### Browser host
 
 `BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
-(per-demo `.vfs.zst`, typically built on top of the canonical rootfs as a base
+(per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
@@ -5225,7 +5390,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.vfs.zst`
+a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -5264,6 +5429,19 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
+`NodeKernelHost.exportBootableImage(path)` and
+`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
+published root filesystem. The existing serialized kernel entry keeps guest
+syscalls pending while the exporter writes its plan and file contents to local
+staging storage. Writable shared mappings contribute the changes already
+published to the filesystem. Read-back verification yields to the worker
+event loop after staging so guest syscalls can resume. The same portable writer
+reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
+deferred file and archive URLs through the source machine's transport mapping
+without fetching their bodies, and writes those absolute addresses with their
+original integrity metadata. An export fails if a remaining lazy reference
+has no portable HTTP or HTTPS address.
+
 The file-export methods use a separately named synchronous borrowed-chunk
 path on both hosts. One ordinary host destination is allocated after entry
 admission and reused for the stream. Only `kernel-scratch.ts` can create its
@@ -5301,17 +5479,17 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.vfs.zst` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.vfs.zst` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.vfs.zst` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.vfs.zst` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.vfs.zst` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.vfs.zst` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.vfs.zst` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
-| WordPress | `wordpress.vfs.zst` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
-| LAMP | `lamp.vfs.zst` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.vfs.zst` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.vfs.zst` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
+| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
+| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
+| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
+| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
+| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
+| LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
+| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives and publication checks,
@@ -5321,9 +5499,9 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.vfs.zst` file is one zstd frame around a VFSI
-container (`crates/runtime-core/src/vfsi_container.rs`). Raw `.vfs` files
-carry the same container without compression. Decompressed:
+**Binary format.** A `.kandelo-disk` file carries a VFSI container
+(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
+Readers detect compression from the file header. The decoded layout is:
 
 ```
 Offset   Size   Field
@@ -5614,10 +5792,11 @@ WebRTC or proxy-based external transports should attach as additional `NetworkIO
 star segment: one `10.89.0.0/24` link whose hosting computer is `10.89.0.1` and
 forwards every packet between the computers that join it. A session starts and
 ends while machines run. Each kernel worker installs a `SessionNetwork` for the
-machine's whole life; without a session it behaves exactly like the backend it
-wraps (or like an absent network), and `RemoteSegmentRuntime` attaches and
-detaches segments through worker messages. Hosting assigns `10.89.0.1`; joining
-waits for the host's directory to assign the next free address. Wildcard UDP
+machine's whole life. It handles host TCP services and routes traffic to the
+session or the configured fallback backend.
+`RemoteSegmentRuntime` attaches and detaches segments through worker messages.
+Hosting assigns `10.89.0.1`. Joining waits for the host's directory to assign
+the next free address. Wildcard UDP
 sockets and TCP listeners opened before a session are replayed into it, so a
 program that was already listening hears the session. Leaving removes the
 address, resets streams that used it, and keeps wildcard sockets for the next
@@ -5628,6 +5807,34 @@ Both `NodeKernelHost` and `BrowserKernel` expose `hostRemoteNetwork`,
 kernel workers. Address ownership, forwarding, bindings and error decisions stay
 in the worker. Paired Node MessagePorts exercise the same segment. Node has no
 built-in WebRTC implementation; the RTC adapter is a browser transport boundary.
+
+A **host TCP service** lets an embedder accept its machine's guest TCP
+connections on an IPv4 address and port, like QEMU user networking's
+`guestfwd`. The embedder registers it with
+`BrowserKernel.serveHostTcp(address, port, onConnection)` or the matching
+`NodeKernelHost` method. The callback receives each connection as a
+`ReadableStream` and a `WritableStream`. Closing the writable stream
+half-closes the connection. Calling `connection.abort()` resets it.
+Each connection's `peer` reports the guest process ID and effective user
+and group IDs at `connect()` time. The kernel supplies those values in the
+service's private opening message. Closing the service unregisters it and
+resets its open connections.
+
+`SessionNetwork` routes connects to registered endpoints before the session
+and the internet backend. Services are private to the registering machine
+and stay outside the session's routing and listener directory. TCP connects
+to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
+registered for the destination port. The guest end of a service connection
+uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
+broadcast addresses, addresses in the session subnet, and duplicate endpoints.
+
+Both ends use `RemoteTcpEngine` over a MessagePort bounded by
+`SegmentPortBridge`, sharing the session's rules for flow control, half-close
+and reset. The kernel decides readiness from the engine's reported state.
+`host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
+and a Node guest's blocking connect, `poll` and half-close.
+`apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
+the browser host.
 
 The browser adapter carries raw unreliable UDP frames and reliable directory
 messages through bounded port bridges. Each direction admits at most 128 frames
@@ -7882,8 +8089,8 @@ Programs reach kgpu through the required import
 `kandelo.kgpu.v1.__kandelo_kgpu_v1(arg, size, op) -> i32`, not through
 ioctls, so the frozen ABI-56 base program surface is unchanged. The four
 ops are create context, destroy context, submit and wait. The process
-worker serves the import with kernel-host request 602
-(`HOST_ADAPTER_VERSION` 44). It returns a non-negative result or a
+worker serves the import with kernel-host request 603
+(`HOST_ADAPTER_VERSION` 48). It returns a non-negative result or a
 negative errno and never sets `errno`. A task outside a memory group gets
 `-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,
@@ -12148,6 +12355,11 @@ The following "optimizations" in `kernel-worker.ts` were benchmarked and **all m
 
 4. **Conditional debug ring logging**: Skipping syscall ring buffer entries for 0-arg syscalls. The ring buffer is a fixed-size array push — negligible cost, but valuable for crash diagnostics.
 
+The crash history contains up to 30 syscalls on the live process
+registration. An exec replacement inherits the history. The browser reports
+Worker failure context while the registration is still live, and detaching
+the last registration releases the history.
+
 **Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
 
 **What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
@@ -12166,7 +12378,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.vfs.zst`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -12180,7 +12392,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.vfs.zst`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical

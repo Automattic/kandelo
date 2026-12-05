@@ -21,7 +21,7 @@ done
 if [ -n "$VFS" ]; then
     ls -lh "$VFS"
 elif [[ "$*" == *--wasm64* ]]; then
-    ls -lh apps/browser-demos/public/mariadb-64.vfs.zst
+    ls -lh apps/browser-demos/public/mariadb-64.kandelo-disk
 else
-    ls -lh apps/browser-demos/public/mariadb.vfs.zst
+    ls -lh apps/browser-demos/public/mariadb.kandelo-disk
 fi

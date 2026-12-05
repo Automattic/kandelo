@@ -1,5 +1,6 @@
 script_path = "images/vfs/scripts/build-nginx-python-vfs-image.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",

@@ -2391,7 +2391,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
 
   it("preserves a lazy gallery image resolver without invoking it", async () => {
     const host = new LiveKernelHost();
-    const resolveVfsImageUrl = vi.fn(async () => "/node-vfs.vfs.zst");
+    const resolveVfsImageUrl = vi.fn(async () => "/node-vfs.kandelo-disk");
     host.setGalleryItems([{
       id: "node",
       title: "Node",
@@ -2407,7 +2407,7 @@ describe("LiveKernelHost: descriptor + gallery lifecycle defaults", () => {
 
     const [item] = await host.galleryQuery({ tab: "presets" });
     expect(resolveVfsImageUrl).not.toHaveBeenCalled();
-    await expect(item.resolveVfsImageUrl?.()).resolves.toBe("/node-vfs.vfs.zst");
+    await expect(item.resolveVfsImageUrl?.()).resolves.toBe("/node-vfs.kandelo-disk");
     expect(resolveVfsImageUrl).toHaveBeenCalledOnce();
   });
 });
@@ -3141,7 +3141,7 @@ describe("Kandelo VFS consumer capacity contract", () => {
       },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
-      "main-shell.vfs.zst",
+      "main-shell.kandelo-disk",
     )).not.toThrow();
   });
 
@@ -3150,13 +3150,13 @@ describe("Kandelo VFS consumer capacity contract", () => {
       { byteLength: 16 * 1024 * 1024, maxByteLength: 512 * 1024 * 1024 },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       256 * 1024 * 1024,
-      "custom.vfs.zst",
+      "custom.kandelo-disk",
     )).toThrow("metadata does not match");
     expect(() => assertVfsImageFitsProfile(
       { byteLength: 16 * 1024 * 1024, maxByteLength: 768 * 1024 * 1024 },
       MAIN_SHELL_VFS_PROFILE_MAX_BYTES,
       undefined,
-      "custom.vfs.zst",
+      "custom.kandelo-disk",
     )).toThrow("profile permits");
   });
 });

@@ -2,7 +2,7 @@
 /**
  * Run a package build command inside a Kandelo machine.
  *
- *   guest-build.ts --kernel <kernel.wasm> --image <build.vfs.zst>
+ *   guest-build.ts --kernel <kernel.wasm> --image <build.kandelo-disk>
  *     --workspace <dir> [--input <guest>=<host>]... [--env K=V]...
  *     --timeout-ms <n> --source-date-epoch <n> [--log <file>]
  *     -- <argv...>

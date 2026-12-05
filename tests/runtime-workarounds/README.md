@@ -109,9 +109,11 @@ a comment. In short:
 - `[[repro]]`, one table per reproduction: `kind` (`browser-page` or
   `script`), `entry` (file under `repro/`), `targets`, `self_judging`, and
   optionally `attempts`, `min_reproduced`, `timeout_seconds`,
-  `crash_is_reproduced`. Chromium-only browser pages can also opt into
-  `chromium_gpu_restart`, which enables the GPU process restart hook in
-  their isolated browser. An entry can have several, because a script
+  `crash_is_reproduced`. Chromium-only browser pages can opt into
+  `origin_quota_bytes` or `chromium_gpu_restart`. The former lets the page
+  call `window.__reproApplyOriginQuota()` to activate the origin quota and
+  read back the applied limit. The latter enables the GPU process restart
+  hook in the isolated browser. An entry can have several reproductions. A script
   cannot run in a browser and a page cannot run in Bun or Node; no two may
   declare the same target. A repro with `self_judging = false` is an
   evidence page; the suite never runs it.

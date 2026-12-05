@@ -7,7 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { memoryGroupSourceDigest, sharedMemoryProgramPath } from "./shared-memory-program";
+import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -51,6 +51,8 @@ export interface PreparedExecKernel {
   ): number;
   execTargetCancel(ownerPid: number, target: number): number;
   execTargetAdmit(ownerPid: number, target: number, expectedAbi: number): ExecTargetAdmission;
+  /** Attest the exact fully observed bytes of a kernel-owned file version. */
+  execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The next settlement of a deferred fetch in flight, or `null` when none
    *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
@@ -119,7 +121,7 @@ export async function readPreparedExecTarget(
   kernel: PreparedExecKernel,
   ownerPid: number,
   target: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   try {
     const size = await retryKernelEntryResult(() => kernel.execTargetSize(ownerPid, target));
     if (size < 0n) {
@@ -141,7 +143,7 @@ export async function readPreparedExecTarget(
       );
     }
 
-    let output: Uint8Array;
+    let output: Uint8Array<ArrayBuffer>;
     try {
       // This is the sole target-sized allocation. Every kernel read is copied
       // into a bounded view of this exact destination.
@@ -221,22 +223,23 @@ export async function readPreparedExecTarget(
 }
 
 /**
- * Retain, read and bind the SDK-prepared group image of a grouped program
- * whose exact source bytes are `bytes`. `false` when the image carries no
- * variant for this source; the exec then proceeds with the source alone.
- * The image token is this function's own and is cancelled exactly once
- * before it returns; the caller's exec target stays the caller's.
+ * Retain, read and bind the SDK-prepared group image at `variantPath`, the
+ * installed variant path of a grouped program's exact source bytes. `null`
+ * when the image carries no variant for this source; the exec then proceeds
+ * with the source alone. Otherwise the image bytes the kernel bound, which
+ * commit revalidates. The image token is this function's own and is
+ * cancelled exactly once before it returns; the caller's exec target stays
+ * the caller's.
  */
 export async function prepareSdkGroupImage(
   kernel: PreparedExecKernel,
   ownerPid: number,
-  bytes: ArrayBuffer,
+  variantPath: string,
   prepareImageTarget: (path: string) => number,
   bindImage: (image: number) => number,
-): Promise<boolean> {
-  const path = sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes));
-  const image = await retryKernelEntryResult(() => prepareImageTarget(path));
-  if (image === -ENOENT) return false;
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const image = await retryKernelEntryResult(() => prepareImageTarget(variantPath));
+  if (image === -ENOENT) return null;
   if (image <= 0) {
     throw new PreparedExecTargetError("Cannot retain SDK program variant", image < 0 ? -image : EIO);
   }
@@ -244,8 +247,9 @@ export async function prepareSdkGroupImage(
   try {
     // Populate the retained candidate before Rust checks its exact bytes,
     // source digest, ABI, permissions and executable binding.
+    let observedImage: Uint8Array<ArrayBuffer>;
     try {
-      await readPreparedExecTarget(kernel, ownerPid, image);
+      observedImage = await readPreparedExecTarget(kernel, ownerPid, image);
     } catch (cause) {
       if (!(cause instanceof PreparedExecTargetError) || !cause.targetCancelled) throw cause;
       // WHY: a failed read has already cancelled the image token. A second
@@ -258,7 +262,9 @@ export async function prepareSdkGroupImage(
     }
     const result = await retryKernelEntryResult(() => bindImage(image));
     if (result < 0) throw new PreparedExecTargetError("Kernel refused SDK group image binding", -result);
-    return true;
+    // Binding verified this observation against the retained executable
+    // and installed the image as the target's snapshot.
+    return observedImage;
   } finally {
     if (!imageCancelled) {
       const cancelled = await retryKernelEntryResult(() => kernel.execTargetCancel(ownerPid, image));
@@ -325,9 +331,10 @@ export interface PreparedExecLaunchOptions {
   /** Only the shared launcher sees the retained token. Backend preparation
    * returns an opaque context, never commit/target authority to callbacks. */
   readonly prepareBackend?: (target: number, bytes: ArrayBuffer) => PreparedExecBackend | Promise<PreparedExecBackend>;
-  /** Bind a descriptor-backed SDK implementation before final admission. */
+  /** Bind a descriptor-backed SDK implementation before final admission.
+   * Return the exact bytes the kernel bound, or null when no variant exists. */
   readonly prepareImage?: (target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number) => Promise<boolean>;
+    prepareImageTarget: (path: string) => number) => Promise<Uint8Array<ArrayBuffer> | null>;
   /** Initial launch only: Rust independently validates the exact target under
    * its explicitly selected group. This grants no allocation or commit. */
   readonly supportedProgramExtensions?: ReadonlySet<string>;
@@ -335,6 +342,7 @@ export interface PreparedExecLaunchOptions {
 
 export type CompileWasmModule = (
   bytes: ArrayBuffer,
+  identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
 /** Decode the record `kernel_exec_target_admit` writes. */
@@ -361,10 +369,6 @@ function preparedTargetToken(result: number): number {
     "prepared exec target creation failed",
     result < 0 ? errnoFromNegativeResult(result) : EIO,
   );
-}
-
-function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer as ArrayBuffer;
 }
 
 export async function launchPreparedExecTarget(
@@ -427,11 +431,16 @@ export async function launchPreparedExecTarget(
         );
       }
     }
-    if (options.prepareImage && await options.prepareImage(target, exactArrayBuffer(bytes), options.prepareInterpreterTarget)) {
-      bytes = await readPreparedExecTarget(options.kernel, options.ownerPid, target);
-      admission = await admit();
+    if (options.prepareImage) {
+      const boundImage = await options.prepareImage(
+        target, bytes.buffer, options.prepareInterpreterTarget,
+      );
+      if (boundImage) {
+        bytes = boundImage;
+        admission = await admit();
+      }
     }
-    const targetBytes = exactArrayBuffer(bytes);
+    const targetBytes = bytes.buffer;
     if (admission.kind !== "refused" && options.prepareBackend) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
     }
@@ -449,11 +458,14 @@ export async function launchPreparedExecTarget(
       );
     }
 
-    // Every admission check above ran on these exact bytes; the cache only
-    // replaces the compile step, never the checks.
+    // All admission checks still run on these bytes. The kernel can attest
+    // their verified archive extent or identify a previously hashed version.
     let targetModule: WebAssembly.Module;
     try {
-      targetModule = await options.compileModule(targetBytes);
+      const identity = options.kernel.execTargetContentIdentity
+        ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
+        : undefined;
+      targetModule = await options.compileModule(targetBytes, identity);
     } catch (cause) {
       if (cause instanceof WebAssembly.CompileError) {
         throw new PreparedExecTargetError(

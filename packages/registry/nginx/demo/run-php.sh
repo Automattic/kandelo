@@ -30,7 +30,7 @@ else
 fi
 
 # Step 3: nginx + PHP-FPM service VFS image
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/nginx-php-vfs.vfs.zst >/dev/null 2>&1; then
+if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/nginx-php-vfs.kandelo-disk >/dev/null 2>&1; then
     echo "--- Building nginx + PHP-FPM VFS image ---"
     bash "$REPO_ROOT/run.sh" build nginx-php-vfs
 else

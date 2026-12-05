@@ -195,6 +195,30 @@
     },
     {
       "kind": "function",
+      "module": "kandelo.loader.v1",
+      "name": "__kandelo_map_module_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "ADVANCE": 3,
+        "BIND_DATA": 3,
+        "BIND_DIRECT": 1,
+        "BIND_FUNCTION_POINTER": 2,
+        "BIND_WEAK": 128,
+        "INSPECT": 1,
+        "MAP": 2,
+        "MAX_IMPORTS": 8192,
+        "RETIRE": 4
+      }
+    },
+    {
+      "kind": "function",
       "module": "kandelo.stat-cache.v1",
       "name": "__kandelo_stat_cache_v1",
       "params": [
@@ -209,6 +233,220 @@
         "FLAGS_MAX": 16777215,
         "SYSCALL_BITS": 8,
         "SYSCALL_MASK": 255
+      }
+    },
+    {
+      "errors": {
+        "BUFFER_TOO_SMALL": -105,
+        "INVALID_ADDRESS": -14,
+        "INVALID_ARGUMENT": -22
+      },
+      "kind": "function",
+      "module": "kandelo.psync.v1",
+      "name": "__kandelo_psync_v1",
+      "operations": {
+        "BARRIER_DESTROY": 65,
+        "BARRIER_INIT": 64,
+        "BARRIER_WAIT": 66,
+        "COND_BROADCAST": 36,
+        "COND_DESTROY": 33,
+        "COND_INIT": 32,
+        "COND_SEQUENCE": 37,
+        "COND_SIGNAL": 35,
+        "COND_WAIT": 34,
+        "COND_WAIT_PRIVATE": 38,
+        "MUTEX_CONSISTENT": 21,
+        "MUTEX_DESTROY": 17,
+        "MUTEX_INIT": 16,
+        "MUTEX_LOCK": 18,
+        "MUTEX_TRYLOCK": 19,
+        "MUTEX_UNLOCK": 20,
+        "RWLOCK_DESTROY": 49,
+        "RWLOCK_INIT": 48,
+        "RWLOCK_RDLOCK": 50,
+        "RWLOCK_TRYRDLOCK": 51,
+        "RWLOCK_TRYWRLOCK": 53,
+        "RWLOCK_UNLOCK": 54,
+        "RWLOCK_WRLOCK": 52,
+        "SEM_DESTROY": 2,
+        "SEM_GETVALUE": 7,
+        "SEM_INIT": 1,
+        "SEM_POST": 6,
+        "SEM_TIMEDWAIT": 5,
+        "SEM_TRYWAIT": 4,
+        "SEM_WAIT": 3,
+        "SPIN_DESTROY": 81,
+        "SPIN_INIT": 80,
+        "SPIN_LOCK": 82,
+        "SPIN_TRYLOCK": 83,
+        "SPIN_UNLOCK": 84
+      },
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "pthread_fields": {
+        "BARRIER_SERIAL": 1,
+        "COND_SEQUENCE_BYTES": 8,
+        "COND_USE_ATTRIBUTE_CLOCK": 4294967295,
+        "COND_WAIT_BYTES": 24,
+        "COND_WAIT_DEADLINE_OFFSET": 16,
+        "COND_WAIT_MUTEX_ATTR_OFFSET": 8,
+        "COND_WAIT_MUTEX_OFFSET": 0,
+        "COND_WAIT_PRIVATE_BYTES": 16,
+        "COND_WAIT_PRIVATE_DEADLINE_OFFSET": 8,
+        "COND_WAIT_PRIVATE_SEQUENCE_OFFSET": 0,
+        "ERRNO_ENOTRECOVERABLE": 131,
+        "ERRNO_EOWNERDEAD": 130,
+        "MUTEX_ATTR_ROBUST": 4,
+        "MUTEX_TYPE_ERRORCHECK": 2,
+        "MUTEX_TYPE_NORMAL": 0,
+        "MUTEX_TYPE_RECURSIVE": 1
+      },
+      "pthread_operation_errors": {
+        "BARRIER_DESTROY": [
+          "EBUSY"
+        ],
+        "BARRIER_INIT": [
+          "EBUSY"
+        ],
+        "BARRIER_WAIT": [],
+        "COND_BROADCAST": [],
+        "COND_DESTROY": [
+          "EBUSY"
+        ],
+        "COND_INIT": [
+          "EBUSY"
+        ],
+        "COND_SEQUENCE": [],
+        "COND_SIGNAL": [],
+        "COND_WAIT": [
+          "EPERM",
+          "ETIMEDOUT",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "COND_WAIT_PRIVATE": [
+          "EINTR",
+          "ETIMEDOUT"
+        ],
+        "MUTEX_CONSISTENT": [
+          "EPERM"
+        ],
+        "MUTEX_DESTROY": [
+          "EBUSY"
+        ],
+        "MUTEX_INIT": [
+          "EBUSY"
+        ],
+        "MUTEX_LOCK": [
+          "EDEADLK",
+          "EAGAIN",
+          "ETIMEDOUT",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "MUTEX_TRYLOCK": [
+          "EBUSY",
+          "EAGAIN",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "MUTEX_UNLOCK": [
+          "EPERM"
+        ],
+        "RWLOCK_DESTROY": [
+          "EBUSY"
+        ],
+        "RWLOCK_INIT": [
+          "EBUSY"
+        ],
+        "RWLOCK_RDLOCK": [
+          "EAGAIN",
+          "ETIMEDOUT"
+        ],
+        "RWLOCK_TRYRDLOCK": [
+          "EBUSY",
+          "EAGAIN"
+        ],
+        "RWLOCK_TRYWRLOCK": [
+          "EBUSY"
+        ],
+        "RWLOCK_UNLOCK": [
+          "EPERM"
+        ],
+        "RWLOCK_WRLOCK": [
+          "ETIMEDOUT"
+        ],
+        "SPIN_DESTROY": [
+          "EBUSY"
+        ],
+        "SPIN_INIT": [
+          "EBUSY"
+        ],
+        "SPIN_LOCK": [],
+        "SPIN_TRYLOCK": [
+          "EBUSY"
+        ],
+        "SPIN_UNLOCK": [
+          "EPERM"
+        ]
+      },
+      "pthread_request_args": [
+        "opcode:u32",
+        "object:pointer",
+        "attributes:u32",
+        "clock_id:u32",
+        "payload:pointer",
+        "reserved:zero"
+      ],
+      "request_common_errors": [
+        "EINVAL",
+        "EFAULT",
+        "ENOMEM",
+        "ENOSYS"
+      ],
+      "results": [
+        "i32"
+      ],
+      "semaphore_operation_errors": {
+        "SEM_DESTROY": [
+          "EBUSY"
+        ],
+        "SEM_GETVALUE": [],
+        "SEM_INIT": [
+          "EBUSY"
+        ],
+        "SEM_POST": [
+          "EOVERFLOW"
+        ],
+        "SEM_TIMEDWAIT": [
+          "EINTR",
+          "ETIMEDOUT"
+        ],
+        "SEM_TRYWAIT": [
+          "EAGAIN"
+        ],
+        "SEM_WAIT": [
+          "EINTR"
+        ]
+      },
+      "semaphore_request_args": [
+        "opcode:u32",
+        "object:pointer",
+        "initial_value:u32",
+        "clock_id:i32",
+        "absolute_deadline:timespec_pointer",
+        "reserved:zero"
+      ],
+      "wire": {
+        "MAGIC": 1314476875,
+        "MAGIC_OFFSET": 0,
+        "PACKET_BYTES": 12,
+        "REQUEST_OFFSET": 8,
+        "VERSION": 1,
+        "VERSION_OFFSET": 4
       }
     },
     {

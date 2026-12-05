@@ -1,7 +1,7 @@
 script_path = "packages/registry/sway/build-sway.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 6
+revision    = 7
 
 # The GL driver is the kandelo-gl dependency's output, so a driver edit
 # re-keys sway through that dependency's key (Rust GPU slice 7, ruling

@@ -1,3 +1,4 @@
+import type { MouseInputPacket } from "./input/input-source.js";
 import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
@@ -62,6 +63,7 @@ export type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  HostTcpServiceAddMessage,
 } from "./kernel-protocol-shared";
 import type {
   SignalProcessMessage,
@@ -111,6 +113,7 @@ import type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  HostTcpServiceAddMessage,
 } from "./kernel-protocol-shared";
 
 /**
@@ -181,7 +184,7 @@ export interface InitMessage {
   kernelWasmBytes: ArrayBuffer;
   /**
    * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a
-   * zstd-decoded `.vfs.zst`). The kernel worker hands them to the kernel,
+   * zstd-decoded `.kandelo-disk`). The kernel worker hands them to the kernel,
    * which parses the image and owns `/`; an imported image's seal is checked
    * by the verified image-mount resolver first. No VFS buffer is shared with
    * the main thread. Demos that need `/etc/{passwd,group,hosts,services}` bake
@@ -196,6 +199,7 @@ export interface InitMessage {
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -349,24 +353,10 @@ export interface IsStdinConsumedMessage {
   pid: number;
 }
 
-export interface RegisterPtyOutputMessage {
-  type: "register_pty_output";
-  pid: number;
-}
-
-/**
- * Main-thread → kernel-worker mouse injection. The main thread captures
- * canvas mouse events and forwards them here; the worker calls
- * `CentralizedKernelWorker.injectMouseEvent` which appends a 3-byte PS/2
- * frame to the kernel queue and wakes any blocked reader of
- * `/dev/input/mice`.
- */
-export interface MouseInjectMessage {
-  type: "mouse_inject";
-  dx: number;
-  dy: number;
-  buttons: number;
-}
+/** Single packet or ordered motion packets for `/dev/input/mice`. */
+export type MouseInjectMessage = { type: "mouse_inject" } & (
+  MouseInputPacket | { packets: readonly MouseInputPacket[] }
+);
 
 /**
  * Main-thread → kernel-worker evdev injection. The main thread's
@@ -481,6 +471,7 @@ export interface ExportRootfsImageToFileMessage {
   requestId: number;
   file: OpfsFileReference;
   reportProgress?: boolean;
+  portable?: true;
 }
 
 export interface RootfsImageExportProgressMessage {
@@ -498,6 +489,7 @@ export type MainToKernelMessage =
   | RemoteNetworkHostMessage
   | RemoteNetworkJoinMessage
   | RemoteNetworkLeaveMessage
+  | HostTcpServiceAddMessage
   | OwnedJobMessage
   | SpawnMessage
   | TerminateProcessMessage
@@ -527,7 +519,6 @@ export type MainToKernelMessage =
   | SignalProcessMessage
   | PickListenerTargetMessage
   | DestroyMessage
-  | RegisterPtyOutputMessage
   | GetForkCountRequestMessage
   | GetKernelMemoryPagesRequestMessage
   | GetMemoryGroupUsageRequestMessage
@@ -558,6 +549,7 @@ export type MainToKernelMessage =
 export interface ReadyMessage {
   type: "ready";
   rootfsFormatVersion?: number;
+  rootfsJournalEnabled?: boolean;
   /** Forward directly to the AudioWorklet; never decode kernel memory here. */
   pcmPort?: MessagePort;
 }

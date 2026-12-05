@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { cp, mkdir, mkdtemp, readdir, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { buildOptions, proxyEntry, buildSessionRoute } from "./build-options.mjs";
+import { buildOptions, proxyEntry, sessionEntry } from "./build-options.mjs";
 
 // Only consume the generated site. Never publish the repository or its tests.
 const options = buildOptions(process.argv.slice(2), { site: true });
@@ -38,15 +38,35 @@ const app = fileURLToPath(new URL("./", import.meta.url));
 const scratch = fileURLToPath(new URL("../../.scratch/", import.meta.url));
 await mkdir(scratch, { recursive: true });
 const output = await mkdtemp(join(scratch, "spacefast-kandelo-build-"));
+// A build made with --usage-stats-url carries the portable collector.
+const usageStats = await stat(join(source, "usage-stats", "collect.php")).then(() => true, () => false);
 await cp(source, output, {
   recursive: true,
   // The portable piplet mutates its PHP file on WP Cloud. Spacefast instead
   // owns signalling at /signalling through the database-backed Function below.
-  filter: path => path !== join(source, "signalling", "piplet.php"),
+  // The portable collector likewise becomes the /usage-stats Function.
+  filter: path => path !== join(source, "signalling", "piplet.php") && path !== join(source, "usage-stats"),
 });
+// Spacefast retired PHP Functions, so the collector there is the JavaScript
+// port in apps/usage-stats/spacefast.ts, writing the same tables.
+if (usageStats) {
+  await build({
+    entryPoints: [join(app, "../usage-stats/spacefast.ts")],
+    outfile: join(output, "functions", "_usage-stats.mjs"),
+    bundle: true, format: "esm", platform: "browser", target: "es2022",
+  });
+  await writeFile(join(output, "functions", "usage-stats.mjs"),
+    'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
+}
 if (!options.withoutProxy) {
-  await buildSessionRoute(output, options.approved);
   await mkdir(join(output, "functions", "cors-proxy"), { recursive: true });
+  await build({
+    stdin: { contents: sessionEntry(options.approved), resolveDir: app, sourcefile: "cors-proxy-session-entry.ts" },
+    outfile: join(output, "functions", "_cors-proxy-session.mjs"),
+    bundle: true, format: "esm", platform: "browser", target: "es2022",
+  });
+  await writeFile(join(output, "functions", "cors-proxy-session.mjs"),
+    'import handler from "./_cors-proxy-session.mjs";\nexport default handler;\n');
   await build({
     stdin: { contents: proxyEntry(options.approved, { route: true }),
       resolveDir: app, sourcefile: "cors-proxy-entry.ts" },

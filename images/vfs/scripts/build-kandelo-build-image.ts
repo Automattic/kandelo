@@ -1,7 +1,7 @@
 /**
  * Compose the image package builds boot when they build inside Kandelo.
  *
- *   build-kandelo-build-image.ts <eager-rootfs.vfs.zst> <kandelo-sdk.zip> <clang-dir> <out.vfs.zst>
+ *   build-kandelo-build-image.ts <eager-rootfs.kandelo-disk> <kandelo-sdk.zip> <clang-dir> <out.kandelo-disk>
  *
  * The input rootfs must be the canonical rootfs built with every package
  * output installed eagerly (scripts/build-rootfs.sh --default-install eager).
@@ -186,7 +186,7 @@ function installBinarySpecs(
 async function main(argv: string[]): Promise<void> {
   if (argv.length !== 4) {
     throw new Error(
-      "usage: build-kandelo-build-image.ts <eager-rootfs.vfs.zst> <kandelo-sdk.zip> <clang-dir> <out.vfs.zst>",
+      "usage: build-kandelo-build-image.ts <eager-rootfs.kandelo-disk> <kandelo-sdk.zip> <clang-dir> <out.kandelo-disk>",
     );
   }
   const [rootfsPath, sdkZipPath, clangDir, outPath] = argv;

@@ -58,6 +58,7 @@ import type {
 } from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import { WASM_PAGE_SIZE } from "./constants";
+import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -143,6 +144,21 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
 
 // ── Host-independent helpers ────────────────────────────────────────────────
 
+/** Attach the kernel PTY and start forwarding its output before guest launch. */
+export async function prepareProcessPty(
+  kernel: CentralizedKernelWorker,
+  pid: number,
+  { ptyRows, ptyCols }: { ptyRows?: number; ptyCols?: number },
+  post: (message: PtyOutputMessage) => void,
+): Promise<number> {
+  const index = await retryKernelEntryResult(() => kernel.setupPty(pid));
+  if (ptyRows != null && ptyCols != null) {
+    kernel.ptySetWinsize(index, ptyRows, ptyCols);
+  }
+  kernel.onPtyOutput(index, data => post({ type: "pty_output", pid, data }));
+  return index;
+}
+
 /**
  * Retire exec's discarded image through the same owner as exit and terminate.
  * Call only after the kernel accepted the replacement registration and exec
@@ -198,20 +214,6 @@ export function isMissingPathError(err: unknown): boolean {
   const message = (err as { message?: unknown }).message;
   return typeof message === "string" &&
     message.startsWith("ENOENT: no mount for path");
-}
-
-/**
- * Acknowledge a kernel-completed thread exit.
- *
- * The kernel has finished the exit syscall, but the process worker may not
- * have resumed from `Atomics.wait` yet. Slot reclamation is authorized by the
- * worker's `memory_quiescent` message, never by `Worker.terminate()`, so
- * there is nothing to do here beyond reporting success.
- */
-export function handleThreadExit(pid: number, channelOffset: number): boolean {
-  void pid;
-  void channelOffset;
-  return true;
 }
 
 // ── Host-parameterised lifecycle ────────────────────────────────────────────
@@ -437,6 +439,10 @@ export function configureRootfsOverlayFromImage(
     if (member !== null) return member;
     return lazyUrlBase ? resolveLazyUrl(lazyUrlBase, url) : url;
   };
+  kernel.setRootfsExportLazyResolver(uri => {
+    if (!uri) throw new Error("The lazy resource has no address");
+    return new URL(resolveAddress(uri), globalThis.location?.href);
+  });
   const fetchUrlBytes =
     installedLazyFetcher
       ? async (url: string, onProgress?: DeferredByteProgress, size?: number) => {

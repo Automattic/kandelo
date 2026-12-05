@@ -1,18 +1,30 @@
 # shellcheck shell=bash
 # Shared setup checks for the Node, browser and CI conformance entry points.
 
-# Sortix compiles its dynamic-loading fixtures from the same source twice.
-# The shared variant needs the loader's fork boundary instrumentation too.
-conformance_build_shared_fixture() {
-    local source="$1" output="$2"
-    rm -f "$output" "$output.uninstrumented" || return 1
-    if ! "$WASM32_CC" -fPIC -O2 -DSHARED "$source" -shared -o "$output.uninstrumented" ||
-        ! "$FORK_INSTRUMENT" --entry env.fork "$output.uninstrumented" -o "$output"; then
-        rm -f "$output" "$output.uninstrumented"
-        return 1
+# Each side fixture follows the fork contract selected by its executable.
+conformance_build_shared_fixture() (
+    local src="$1"
+    local wasm="$2"
+    if ! grep -q '#ifdef SHARED' "$src"; then
+        return 0
     fi
-    rm -f "$output.uninstrumented"
-}
+
+    local so="${wasm%.wasm}.so"
+    rm -f "$so"
+    if "$WASM32_CC" -fPIC -O2 -DSHARED "$src" -shared -o "$so"; then
+        source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
+        local fork_status=0
+        wasm_imports_kernel_fork "$wasm" || fork_status=$?
+        case "$fork_status" in
+            0) "$FORK_INSTRUMENT" --entry env.fork "$so" -o "$so" &&
+               abi_contract_stamp "$so" && return 0 ;;
+            1) abi_contract_stamp "$so" && return 0 ;;
+        esac
+    fi
+
+    rm -f "$wasm" "$so"
+    return 1
+)
 
 conformance_setup_error() {
     printf 'SETUP ERROR: %s\n' "$*" >&2
@@ -76,8 +88,8 @@ conformance_require_rootfs() {
         "$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs >/dev/null
     else
         "$REPO_ROOT/scripts/resolve-binary.sh" --check-candidates \
-            rootfs.vfs.zst programs/rootfs.vfs.zst >/dev/null
-    fi || conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'
+            rootfs.kandelo-disk programs/rootfs.kandelo-disk >/dev/null
+    fi || conformance_setup_error 'unavailable rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'
 }
 
 conformance_preflight() {
@@ -110,7 +122,7 @@ conformance_check_browser_artifacts() {
     # Resolve the tools as a batch, sharing one program index freshness check.
     local rootfs artifacts
     rootfs=$("$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs) ||
-        { conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
+        { conformance_setup_error 'unavailable rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
     artifacts=$("$REPO_ROOT/scripts/resolve-binary.sh" \
         kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
         programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \

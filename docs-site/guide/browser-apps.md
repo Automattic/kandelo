@@ -51,7 +51,7 @@ const log = document.querySelector("#log")!;
 const input = document.querySelector("input") as HTMLInputElement;
 
 const vfsImage = new Uint8Array(
-  await fetch("/images/shell.vfs.zst").then((r) => r.arrayBuffer()),
+  await fetch("/images/shell.kandelo-disk").then((r) => r.arrayBuffer()),
 );
 
 const kernel = new BrowserKernel({
@@ -111,7 +111,7 @@ When hosting on a platform that cannot set custom headers, use a service worker 
 A browser app normally needs:
 
 - `kernel.wasm`
-- a `.vfs` or `.vfs.zst` image
+- a `.vfs` or `.kandelo-disk` image
 - any lazy file or lazy archive assets referenced by that image
 - worker entry scripts emitted by the host runtime bundle
 - optional UI libraries such as xterm.js for terminals

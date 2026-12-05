@@ -110,6 +110,8 @@ pub struct Repro {
     pub min_reproduced: u32,
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u32,
+    /// Override the quota of the disposable Chromium page's origin.
+    pub origin_quota_bytes: Option<u32>,
     #[serde(default)]
     pub crash_is_reproduced: bool,
     /// Admit Chromium's real GPU restart test hook for this local page.

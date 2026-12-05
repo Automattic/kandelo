@@ -23,7 +23,7 @@ export type { GuestBuildInput, GuestBuildRequest, GuestBuildMount, GuestBuildPla
 export interface GuestBuildRun {
   /** The kernel Wasm module bytes. */
   kernelWasm: Uint8Array;
-  /** The build image (`.vfs` or `.vfs.zst`) the machine boots as `/`. */
+  /** The build image (`.vfs` or `.kandelo-disk`) the machine boots as `/`. */
   image: Uint8Array;
   request: GuestBuildRequest;
   /** Receives guest stdout and stderr, in the order the host sees them. */

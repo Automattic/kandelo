@@ -2037,7 +2037,7 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
     ) {
       throw new Error(
         "usage: build-source-rootfs-shell-image.ts " +
-          "--rootfs <rootfs.vfs.zst> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
+          "--rootfs <rootfs.kandelo-disk> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
           "--desktop-data <kandelo-desktop-data.zip> " +
           "--libinput-quirks <libinput-quirks.zip> " +
           "--xkeyboard-config <xkeyboard-config.zip> " +
@@ -2046,7 +2046,7 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
           "--eager-budget <eager-budget.json> " +
           "--dependency-contract <dependencies.json> " +
           "[--selection <selection.json>] " +
-          "--out <shell.vfs.zst>",
+          "--out <shell.kandelo-disk>",
       );
     }
     values.set(flag, value);

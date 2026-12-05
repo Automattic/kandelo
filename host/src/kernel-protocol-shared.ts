@@ -21,8 +21,8 @@
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
-import type { RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { GpuDeviceState } from "./kgpu/kgpu-host";
+import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 export type { HttpRequest, HttpResponse };
 
@@ -375,6 +375,16 @@ export interface RemoteNetworkJoinMessage {
 export interface RemoteNetworkLeaveMessage {
   type: "remote_network_leave";
   requestId: number;
+}
+
+/** Route guest TCP connects to `address`:`port` to an embedder service on
+ *  `servicePort` (networking/host-tcp-service.ts). Responds with its id. */
+export interface HostTcpServiceAddMessage {
+  type: "host_tcp_service_add";
+  requestId: number;
+  address: number[];
+  port: number;
+  servicePort: SegmentPort;
 }
 
 /** Copied lifecycle correlation; never carries process memory or authority. */

@@ -28,7 +28,7 @@ DATE="$(kandelo_man_pages_release_date "$VERSION" 4.0.5=2026-05-20)"
 TREE="$WORK/ruby-tree"
 rm -rf "$TREE"
 mkdir -p "$TREE"
-unzip -q "${WASM_POSIX_DEP_RUBY_BROWSER_BUNDLE_DIR:?}/ruby.zip" -d "$TREE"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_RUBY_BROWSER_BUNDLE_DIR:?}/ruby.zip" "$TREE"
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<EOF
 {

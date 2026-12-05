@@ -81,6 +81,8 @@ use std::rc::Rc;
 mod vfs_image_describe;
 mod vfs_products;
 mod archive_extract_member;
+mod autoconf_probes;
+mod audit_fork_optimization;
 mod build_deps;
 mod build_stamp;
 mod bundle_program;
@@ -99,6 +101,7 @@ mod local_build_timing;
 mod package_archive_limits;
 mod package_matrix;
 mod partial_image;
+mod perf_program;
 mod pkg_manifest;
 mod program_env_imports;
 mod program_extensions;
@@ -125,7 +128,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -160,6 +163,8 @@ fn main() -> ExitCode {
         "check-package-imports" => package_imports::run(rest),
         "bundle-program" => bundle_program::run(rest),
         "build-deps" => build_deps::run(rest),
+        "audit-fork-optimization" => audit_fork_optimization::run(&rest),
+        "perf-program" => perf_program::run(&rest),
         "compute-cache-key-sha" => build_deps::run_compute_cache_key_sha(rest),
         "workspace-closure-sha" => cargo_closure::run_workspace_closure_sha(rest),
         "sort-package-matrix" => package_matrix::run_sort(rest),
@@ -182,6 +187,7 @@ fn main() -> ExitCode {
         "verify-fresh" => local_build::run_verify_fresh(rest),
         "test-failures" => test_failures::run(rest),
         "deqp-glsl-corpus" => deqp_glsl_corpus::run(rest),
+        "autoconf-probes" => autoconf_probes::run(rest),
         other => {
             eprintln!("xtask: unknown subcommand {other:?}");
             return ExitCode::from(2);

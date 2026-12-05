@@ -4,15 +4,17 @@
 import { hostFilePositionToSafeNumber } from "../file-offset";
 import { browserPersistenceDirectory } from "../browser-computer-storage";
 import { OPEN_FLAGS } from "../generated/abi";
-import type { HostFileOffset } from "../types";
+import type { HostFileOffset, StatResult } from "../types";
 import type { FileSystemBackend } from "./types";
 import { parseSealedGenerationSlot } from "./overlay-generation-seal";
 import type { StorageCloseLedger } from "../storage-close-ledger";
 
-type OverlayStorageBackend = Pick<
-  FileSystemBackend,
-  "open" | "close" | "read" | "write" | "fstat" | "ftruncate" | "fsync"
->;
+export type OverlayStorageBackend = Pick<FileSystemBackend, "open" | "close" | "fsync"> & {
+  read(handle: number, destination: Uint8Array, position: number, length: number): number;
+  write(handle: number, source: Uint8Array, position: number, length: number): number;
+  fstat(handle: number): Pick<StatResult, "size" | "nlink">;
+  ftruncate(handle: number, length: number): void;
+};
 
 export interface PersistentOverlayStorage {
   len(): number;
@@ -268,7 +270,11 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
       } catch (error) {
         throw opfsStorageError(error);
       }
-      if (!Number.isInteger(written) || written <= 0 || written > chunk.byteLength) throw storageError("EIO");
+      if (!Number.isInteger(written) || written <= 0 || written > chunk.byteLength) {
+        // [RUNTIME-WORKAROUND: CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT] 2026-11-27:
+        // Chromium can return FILE_ERROR_NO_SPACE (-8) as an unsigned count.
+        throw storageError(written === 0xffff_fff8 ? "ENOSPC" : "EIO");
+      }
       done += written;
     }
   }
