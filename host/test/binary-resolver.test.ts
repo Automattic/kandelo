@@ -337,6 +337,7 @@ interface FixtureProjectionMember {
   originalWasm?: string;
   guestPath?: string;
   mode?: number;
+  sideModule?: true;
 }
 
 interface FixtureDependencyIdentity {
@@ -698,7 +699,13 @@ describe("program package source freshness boundary", () => {
   // Slice 7 round 8: the policy refused the variant (no `_start`, memory-group
   // imports), which refused the whole package, so the browser read
   // /usr/lib/libudev.so.1 as an I/O error and SDL found no keyboard.
-  it.each(["source-only-v1", "ambient"])("serves a library's side modules from the source-only projection (%s)", (policy) => {
+  // The exemption covers only members the projection marks `sideModule`
+  // (a library's `[[side_modules]]`); the same bytes as an unmarked
+  // run-time file (a program's `[[runtime_files]]`) are judged as an
+  // executable and refused (review 9h M7).
+  it.each([
+    ["source-only-v1", true], ["ambient", true], ["source-only-v1", false], ["ambient", false],
+  ] as const)("serves a library's side modules from the source-only projection (%s, sideModule %s)", (policy, sideModule) => {
     const repo = makeTempRepo();
     process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = repo;
     const name = fixturePackageName();
@@ -728,6 +735,7 @@ guest_path = "/usr/lib/libudev.so.1"
       mirrorPath: `${name}/${artifact}`,
       guestPath: "/usr/lib/libudev.so.1",
       mode: 0o755,
+      ...(sideModule ? { sideModule: true as const } : {}),
     })));
     const root = writeSourceOnlyProjectionWithKernel(join(repo, "local-binaries/source-only-v1"));
     const cacheKey = "6".repeat(64);
@@ -761,6 +769,11 @@ guest_path = "/usr/lib/libudev.so.1"
     }
 
     const paths = materialized.map((member) => member.mirrorPath);
+    if (!sideModule) {
+      // The variant (no _start, memory-group imports) fails the policy.
+      expect(() => tryResolveBinarySet(paths)).toThrow(/artifact policy/);
+      return;
+    }
     expect(tryResolveBinarySet(paths)).toEqual(paths.map((path) => join(root, path)));
     for (const path of paths) {
       expect(resolveLazyAssetPath(`kandelo-lazy:${path}`)).toBe(join(root, path));

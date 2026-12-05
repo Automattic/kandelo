@@ -2250,6 +2250,13 @@ pub(crate) struct ProgramPackageProjectionMember {
     pub(crate) guest_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<u32>,
+    /// `Some(true)` on a run-time file that is a library's declared side
+    /// module or its grouped variant (`[[side_modules]]`). The resolver
+    /// exempts only these from the executable-program policy: the loader
+    /// judges a side module at `dlopen`. A program's `[[runtime_files]]`
+    /// named `.wasm` stays judged as an executable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) side_module: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -5896,6 +5903,7 @@ fn program_package_index_for_root_once(
                 original_wasm: output.original_wasm.clone(),
                 guest_path: None,
                 mode: None,
+                side_module: None,
             });
         }
         for runtime_file in manifest.mirror_runtime_files().iter() {
@@ -5920,6 +5928,7 @@ fn program_package_index_for_root_once(
                 original_wasm: None,
                 guest_path: Some(runtime_file.guest_path.clone()),
                 mode: Some(runtime_file.mode),
+                side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
             });
         }
         if members.is_empty() {
@@ -6200,6 +6209,7 @@ fn program_projection_members(
             original_wasm: output.original_wasm.clone(),
             guest_path: None,
             mode: None,
+            side_module: None,
         });
     }
     for runtime_file in manifest.mirror_runtime_files().iter() {
@@ -6224,6 +6234,7 @@ fn program_projection_members(
             original_wasm: None,
             guest_path: Some(runtime_file.guest_path.clone()),
             mode: Some(runtime_file.mode),
+            side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
         });
     }
     if members.is_empty() {

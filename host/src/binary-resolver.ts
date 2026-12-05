@@ -381,8 +381,8 @@ interface ProgramPackageClosureMember {
   sourceArtifact: string;
   cacheKey: string;
   forkInstrumentation: "auto" | "disabled" | null;
-  /** A declared run-time file, not a program output (artifactPolicyApplies). */
-  runtimeFile: boolean;
+  /** A library's declared side module or variant (artifactPolicyApplies). */
+  sideModule: boolean;
   originalWasm?: string;
   projectionIdentity: string;
 }
@@ -509,6 +509,8 @@ interface ProgramPackageProjectionMember {
   originalWasm?: string;
   guestPath?: string;
   mode?: number;
+  /** A library's declared side module or grouped variant (`[[side_modules]]`). */
+  sideModule?: true;
 }
 
 interface ProgramPackageProjection {
@@ -1224,6 +1226,7 @@ function parseProgramPackageProjection(
             "mirrorPath",
             "guestPath",
             "mode",
+            ...(Object.hasOwn(member, "sideModule") ? ["sideModule"] : []),
           ];
         if (!hasExactObjectKeys(member, expectedMemberKeys)) {
           throw new Error(
@@ -1270,9 +1273,10 @@ function parseProgramPackageProjection(
           || !Number.isInteger(member.mode)
           || (member.mode as number) < 0
           || (member.mode as number) > 0o777
+          || (Object.hasOwn(member, "sideModule") && member.sideModule !== true)
         ) {
           throw new Error(
-            `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} runtime member lacks valid guestPath or mode`,
+            `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} runtime member lacks valid guestPath or mode, or has an invalid sideModule`,
           );
         }
         return member as unknown as ProgramPackageProjectionMember;
@@ -1381,8 +1385,8 @@ interface SourceOnlyProjectionMember {
   sha256: string;
   forkInstrumentation: "auto" | "disabled" | null;
   associatedOriginal: boolean;
-  /** A declared run-time file, not a program output (artifactPolicyApplies). */
-  runtimeFile: boolean;
+  /** A library's declared side module or variant (artifactPolicyApplies). */
+  sideModule: boolean;
 }
 
 function originalCompanionRelPath(packageName: string, arch: string, cacheKey: string, artifact: string): string {
@@ -1907,7 +1911,7 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
         ...memberRecord,
         forkInstrumentation: null,
         associatedOriginal: false,
-        runtimeFile: false,
+        sideModule: false,
       };
       members.push(member);
     }
@@ -2015,7 +2019,8 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
           member.forkInstrumentation = !expected.associatedOriginal && expected.declaration.kind === "output"
             ? expected.declaration.forkInstrumentation ?? null
             : null;
-          member.runtimeFile = !expected.associatedOriginal && expected.declaration.kind === "runtime-file";
+          member.sideModule = !expected.associatedOriginal && expected.declaration.kind === "runtime-file"
+            && expected.declaration.sideModule === true;
           return false;
         })
       ) {
@@ -2054,7 +2059,7 @@ function validateSourceOnlyMember(
         `member size is ${before.size}, expected ${member.size}`,
       );
     }
-    const inspectArtifactBytes = !member.associatedOriginal && !member.runtimeFile && (
+    const inspectArtifactBytes = !member.associatedOriginal && !member.sideModule && (
       member.mirrorPath.endsWith(".wasm")
       || member.mirrorPath.endsWith(".vfs")
       || member.mirrorPath.endsWith(".vfs.zst")
@@ -2097,7 +2102,7 @@ function validateSourceOnlyMember(
         retainedBytes,
         member.mirrorPath,
         member.forkInstrumentation,
-        member.runtimeFile,
+        member.sideModule,
       )
     ) {
       throw new Error("member is rejected by artifact policy");
@@ -2271,6 +2276,7 @@ function programPackageProjectionIdentity(
           mirrorPath: member.mirrorPath,
           guestPath: member.guestPath,
           mode: member.mode,
+          ...(member.sideModule === undefined ? {} : { sideModule: member.sideModule }),
         }
     ),
   });
@@ -2771,7 +2777,7 @@ function closureForProjection(
       forkInstrumentation: member.kind === "output"
         ? member.forkInstrumentation ?? null
         : null,
-      runtimeFile: member.kind === "runtime-file",
+      sideModule: member.kind === "runtime-file" && member.sideModule === true,
       ...(member.originalWasm === undefined ? {} : { originalWasm: member.originalWasm }),
       projectionIdentity,
     }),
@@ -3143,7 +3149,7 @@ export function resolveDirectProgramPackageArtifact(
             pinned,
             member.relPath,
             member.forkInstrumentation,
-            member.runtimeFile,
+            member.sideModule,
           )
         ) {
           throw new Error("member is rejected by artifact policy");
@@ -3239,9 +3245,9 @@ function hasWasmArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): boolean {
-  if (!artifactPolicyApplies(relPath, runtimeFile)) return false;
+  if (!artifactPolicyApplies(relPath, sideModule)) return false;
   try {
     return hasWasmArtifactPolicyFailuresForBytes(
       readFileSync(path),
@@ -3258,28 +3264,30 @@ function hasWasmArtifactPolicyFailures(
 /**
  * Whether the executable-program artifact policy judges `relPath`.
  *
- * It judges a program output named `.wasm`: an executable needs its entry
- * point and ABI export, and may require only the program extensions every
- * backend supports. A package's declared run-time file is not an executable
- * even when its name ends in `.wasm`: a library's side module and its grouped
- * variant (`[[side_modules]]`, such as libudev-zero's `libudev-shared.wasm`)
- * have no `_start`, and the variant requires the memory-group extensions only
- * a grouped Worker supplies. The loader that maps a side module judges it
+ * It judges every member named `.wasm` except a library's declared side
+ * modules: an executable needs its entry point and ABI export, and may
+ * require only the program extensions every backend supports. A library's
+ * side module and its grouped variant (`[[side_modules]]`, such as
+ * libudev-zero's `libudev-shared.wasm`; `sideModule` in the projection) have
+ * no `_start`, and the variant requires the memory-group extensions only a
+ * grouped Worker supplies. The loader that maps a side module judges it
  * there (inspection at dlopen; a variant's identity, layout and ABI in
  * runtime-core's side-module variant admission), as for a run-time file named
- * `.so`, which this policy never read.
+ * `.so`, which this policy never read. A program's own `[[runtime_files]]`
+ * named `.wasm` (a helper executable) stays judged: the exemption once
+ * covered every run-time file (review 9h M7).
  */
-function artifactPolicyApplies(relPath: string, runtimeFile: boolean): boolean {
-  return relPath.endsWith(".wasm") && !runtimeFile;
+function artifactPolicyApplies(relPath: string, sideModule: boolean): boolean {
+  return relPath.endsWith(".wasm") && !sideModule;
 }
 
 function hasWasmArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): boolean {
-  if (!artifactPolicyApplies(relPath, runtimeFile)) return false;
+  if (!artifactPolicyApplies(relPath, sideModule)) return false;
   try {
     const programBytes = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(programBytes).set(bytes);
@@ -3312,13 +3320,13 @@ function hasBinaryArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): boolean {
   return hasWasmArtifactPolicyFailures(
     path,
     relPath,
     capturedForkInstrumentation,
-    runtimeFile,
+    sideModule,
   );
 }
 
@@ -3326,13 +3334,13 @@ function hasBinaryArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): boolean {
   return hasWasmArtifactPolicyFailuresForBytes(
     bytes,
     relPath,
     capturedForkInstrumentation,
-    runtimeFile,
+    sideModule,
   );
 }
 
@@ -3340,7 +3348,7 @@ function chooseBinaryCandidate(
   candidates: string[],
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): string | null {
   const existing = candidates.filter(pathEntryExists);
   if (existing.length === 0) return null;
@@ -3352,7 +3360,7 @@ function chooseBinaryCandidate(
           candidate,
           relPath,
           capturedForkInstrumentation,
-          runtimeFile,
+          sideModule,
         );
     } catch {
       return false;
@@ -3364,7 +3372,7 @@ function pinScalarCandidate(
   candidate: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
-  runtimeFile = false,
+  sideModule = false,
 ): string {
   try {
     const metadata = lstatSync(candidate);
@@ -3376,7 +3384,7 @@ function pinScalarCandidate(
         pinned,
         relPath,
         capturedForkInstrumentation,
-        runtimeFile,
+        sideModule,
       )
     ) {
       throw new Error("canonical target is not an accepted regular file");
@@ -4268,7 +4276,7 @@ function tryResolveBinarySetFromTiers(
         candidates,
         relPath,
         closureMembers?.[index]?.forkInstrumentation,
-        closureMembers?.[index]?.runtimeFile,
+        closureMembers?.[index]?.sideModule,
       );
       if (candidate) {
         selected.push(candidate);
@@ -4292,7 +4300,7 @@ function tryResolveBinarySetFromTiers(
             path,
             relPaths[index]!,
             closureMembers[index]!.forkInstrumentation,
-            closureMembers[index]!.runtimeFile,
+            closureMembers[index]!.sideModule,
           )
             ? [relPaths[index]!]
             : []
@@ -4312,7 +4320,7 @@ function tryResolveBinarySetFromTiers(
           path,
           relPaths[index]!,
           closureMembers?.[index]?.forkInstrumentation,
-          closureMembers?.[index]?.runtimeFile,
+          closureMembers?.[index]?.sideModule,
         )
       );
     }

@@ -9760,6 +9760,7 @@ materialization = "lazy"
                         original_wasm: None,
                         guest_path: None,
                         mode: None,
+                        side_module: None,
                     }],
                     fictions: Vec::new(),
                 },

@@ -1630,6 +1630,13 @@ impl DepsManifest {
         )
     }
 
+    /// Whether `mirror_runtime_files` are side modules: a library's are its
+    /// `[[side_modules]]` modules and their grouped variants; a program's
+    /// are its declared `[[runtime_files]]`, which may be anything.
+    pub fn mirror_runtime_files_are_side_modules(&self) -> bool {
+        self.kind == ManifestKind::Library
+    }
+
     /// Whether the resolver mirror must be owned by one package directory.
     pub fn uses_package_mirror_directory(&self) -> bool {
         self.program_closure_member_count() > 1
