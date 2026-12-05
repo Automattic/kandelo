@@ -53,9 +53,10 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/freeciv-play"
@@ -212,8 +213,10 @@
       },
       "runtime": {
         "features": [
-          "kms"
-        ]
+          "kms",
+          "kgpu-display"
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -autoexit -f lavfi 'testsrc=duration=60:size=320x240:rate=10[out0];sine=duration=60[out1]'"
@@ -244,8 +247,10 @@
       },
       "runtime": {
         "features": [
-          "kms"
-        ]
+          "kms",
+          "kgpu-display"
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/modeset"
@@ -264,7 +269,7 @@
       "requires": ["scummvm", "curl", "unzip", "python-browser-bundle"],
       "identity": {
         "title": "ScummVM",
-        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped SCUMM title, which you then add from the launcher.",
+        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped game, which ScummVM's detection identifies and starts.",
         "accent": "#c46a3c",
         "glyph": "G",
         "packages": [
@@ -276,9 +281,10 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/scummvm"
@@ -480,8 +486,10 @@
       "runtime": {
         "features": [
           "kms",
+          "kgpu-display",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/love /usr/share/love/examples/pong"
@@ -551,8 +559,10 @@
       },
       "runtime": {
         "features": [
-          "kms"
-        ]
+          "kms",
+          "kgpu-display"
+        ],
+        "executionBackend": "memory-group"
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -loop 0 /usr/share/big-buck-bunny.mp4"
@@ -604,7 +614,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"
@@ -625,7 +635,7 @@
       },
       "guide": {
         "title": "Cage",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. "
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. "
       },
       "activity": {
         "category": "demos"
@@ -652,7 +662,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"
@@ -672,7 +682,7 @@
       },
       "guide": {
         "title": "Sway",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Click the native bar to switch workspaces. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Applications run from the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {
@@ -701,7 +711,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"
@@ -721,7 +731,7 @@
       },
       "guide": {
         "title": "Sway with SFWBar",
-        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm-static or scummvm-static-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
+        "summary": "Preview for mutually trusted compatible programs. Ordinary files use this computer’s normal storage policy. Persistent writable shared mappings remain unsupported. From Foot, try freeciv, scummvm or scummvm-play god-of-thunder. Alt is Option on Mac. Use Alt+Return for a terminal; Alt+1–0 for workspaces; Alt+Shift+1–0 to move windows; Alt+H/J/K/L to focus. Use the real SFWBar Start, task list and pager controls. Alt+M enters Desktop commands: release Alt, then Return opens a terminal, W/S/E changes layout, F toggles fullscreen, V toggles floating, Space changes focus mode, R resizes with H/J/K/L, C reloads and Q asks to exit. Escape leaves a command/resize mode. Launch applications from Start or the terminal. Some browser and OS shortcuts remain reserved. Use an ordinary custom Sway config for advanced bindings.",
         "groups": []
       },
       "activity": {

@@ -21,6 +21,7 @@
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
+import type { GpuDeviceState } from "./kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 export type { HttpRequest, HttpResponse };
@@ -64,6 +65,29 @@ export interface GetStorageMetadataMemoryUsageRequestMessage {
 /** Read the kernel worker's compiled-module cache counters. */
 export interface GetWasmModuleCacheStatsRequestMessage {
   type: "get_wasm_module_cache_stats";
+  requestId: number;
+}
+
+/** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
+ * response comes once its renderer is set again. */
+export interface RestartGpuRequestMessage {
+  type: "restart_gpu";
+  requestId: number;
+}
+
+/** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
+ * kernel worker relays what `kernel_kgpu_reset` and the restart decided
+ * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+export interface GpuDeviceStateMessage {
+  type: "gpu_device_state";
+  state: GpuDeviceState;
+}
+
+/** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its
+ * state, workers started and device resets; `null` without a GPU host.
+ * Inspection only. */
+export interface GetGpuStatusRequestMessage {
+  type: "get_gpu_status";
   requestId: number;
 }
 

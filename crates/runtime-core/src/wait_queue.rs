@@ -137,6 +137,10 @@ pub enum WakeSource {
     /// a mutex was released, a condition signaled, a barrier round
     /// completed. `id` is the object's table ID.
     PShared { id: u32 },
+    /// A GPU context retired work up to `seqno`, or (with `u64::MAX`) can
+    /// never retire more: it was lost or destroyed. A waiter on a sequence
+    /// number at or below `seqno` is re-decided (`crate::dri::kgpu`).
+    KgpuSeqno { device: u32, context: u32, seqno: u64 },
     /// An object in the address-independent process-shared table.
     PSync { token: u64 },
 }
@@ -184,6 +188,8 @@ pub enum WaitKind {
     AdvisoryLock,
     /// A completed result withheld from a stopped process until `SIGCONT`.
     StoppedPublication,
+    /// A `kandelo.kgpu.v1` wait for a sequence number to retire.
+    Kgpu,
 }
 
 /// One parked task.

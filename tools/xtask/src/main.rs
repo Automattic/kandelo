@@ -64,6 +64,9 @@
 //!                         consistent, `run` runs the self-judging reproductions, and
 //!                         `list` prints the weekly report.
 //!   test-failures         Import failures and anomalies from runner reports as JSON.
+//!   deqp-glsl-corpus      Stage dEQP's GLES 2 shader corpus (data/gles2/shaders/
+//!                         *.test from the pinned graphics-cts source) into a
+//!                         directory for crates/kandelo-glsl/tests/deqp_corpus.rs.
 //!   set-build-commit      Stamp `[build].commit = <sha>` into one
 //!                         `packages/registry/<name>/package.toml`. Used by the
 //!                         publish flow to record source provenance.
@@ -86,6 +89,7 @@ mod bundle_program;
 #[cfg(unix)]
 mod cache_gc;
 mod cargo_closure;
+mod deqp_glsl_corpus;
 mod determinism_check;
 mod dump_abi;
 mod host_tool_probe;
@@ -110,6 +114,7 @@ mod root_js_deps;
 mod runtime_workarounds;
 mod source_archive_cache;
 mod source_extract;
+mod side_module_imports;
 mod stamp_abi_contract;
 mod supported_program_baseline;
 mod test_failures;
@@ -123,7 +128,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -175,11 +180,13 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "cache-gc" => cache_gc::run(rest),
         "stamp-abi-contract" => stamp_abi_contract::run(&rest),
+        "side-module-imports" => side_module_imports::run(&rest),
         "abi-program-digest" => stamp_abi_contract::run_print(&rest),
         "check-program-baseline" => supported_program_baseline::run(&rest),
         "runtime-workarounds" => runtime_workarounds::run(rest),
         "verify-fresh" => local_build::run_verify_fresh(rest),
         "test-failures" => test_failures::run(rest),
+        "deqp-glsl-corpus" => deqp_glsl_corpus::run(rest),
         "autoconf-probes" => autoconf_probes::run(rest),
         other => {
             eprintln!("xtask: unknown subcommand {other:?}");

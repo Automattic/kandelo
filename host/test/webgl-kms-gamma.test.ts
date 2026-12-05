@@ -105,7 +105,7 @@ function kernelHarness(gl: WebGL2RenderingContext, canvas: { width: number; heig
       getKmsCanvas: () => presentCanvas,
       getKmsCrtcIds: () => [1],
       markKmsCanvasGlOwned: () => {},
-      getKmsDisplaySize: () => ({ width: canvas.width, height: canvas.height }),
+      getKmsModeSize: () => ({ width: canvas.width, height: canvas.height }),
     } as any,
     memory,
     pointerWidth: 4,

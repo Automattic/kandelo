@@ -33,6 +33,14 @@
 //!   status; it polls only fences that a waiter has enabled
 //!   ([`Fence::enable_signaling`]), exactly as Linux drivers start fence
 //!   interrupts only from `dma_fence_enable_sw_signaling`.
+//! * [`Source::Kgpu`]: a kgpu submission (`super::kgpu`). It is pending until
+//!   the submission retires, which the executor reports once the GPU has
+//!   completed it, so D-17's created-signaled rule does not apply (ruling
+//!   G8). Only the executor may treat it as complete earlier, by ring order:
+//!   a display record or a later submission queued behind it in the device's
+//!   one outbox runs after it ([`Fence::ring_ordered_for_kgpu`]). Every
+//!   other consumer -- `poll`, `sync_file`, sync-object waits, implicit-sync
+//!   gates, the CPU -- sees it pending until retirement.
 //!
 //! # Waiters
 //!
@@ -60,6 +68,10 @@ pub enum Source {
     HostGl { export_id: u32 },
     /// Completion of a KMS commit on `crtc_id` (`OUT_FENCE_PTR`).
     Kms { crtc_id: u32 },
+    /// Retirement of submission `seqno` on kgpu context `context`: the
+    /// device signals it (`KgpuDevice::retire`), or fails it with `-EIO`
+    /// when the context is lost or the device reset.
+    Kgpu { context: u32, seqno: u64 },
 }
 
 /// `dma_fence_get_status` folded into a value.
@@ -440,6 +452,26 @@ impl Fence {
             },
             _ => None,
         }
+    }
+
+    /// Whether the kgpu executor may consume this fence by ring order
+    /// alone (ruling G8): every unsignaled leaf is a kgpu submission's, so
+    /// anything the executor runs after those submissions in the device's
+    /// one outbox already follows them. True for a signaled fence, which
+    /// leaves nothing to wait for. Any other pending leaf -- a KMS
+    /// out-fence, a software or host GL fence -- needs its own completion.
+    ///
+    /// Only the executor's consumers may use this. Every other consumer
+    /// waits for the fence to signal, which for a kgpu leaf is the
+    /// submission's retirement.
+    pub fn ring_ordered_for_kgpu(&self) -> bool {
+        let mut leaves = Vec::new();
+        self.unwrap_into(&mut leaves);
+        leaves.iter().all(|leaf| match &leaf.0.kind {
+            Kind::Leaf { leaf, .. } => matches!(leaf.borrow().state,
+                LeafState::Signaled { .. } | LeafState::Pending(Source::Kgpu { .. })),
+            _ => true,
+        })
     }
 
     pub fn id(&self) -> u64 { self.0.id }
@@ -1095,5 +1127,36 @@ mod tests {
         assert!(resv.wait_set(false).is_empty());
         assert!(resv.singleton(false, 3).is_signaled());
         assert!(!resv.singleton(true, 3).is_signaled());
+    }
+
+    #[test]
+    fn ring_ordered_for_kgpu_only_for_kgpu_leaves() {
+        let kgpu = |context: u32, seqno: u64| Fence::pending(context_alloc(), seqno, "kgpu",
+            Timeline::Static("kgpu"), Source::Kgpu { context, seqno });
+        let (a, b) = (kgpu(1, 1), kgpu(2, 2));
+        assert!(a.ring_ordered_for_kgpu());
+        // Every other source waits for its own completion.
+        let mut t = sw("other");
+        let software = t.create_fence(1, 0);
+        assert!(!software.ring_ordered_for_kgpu());
+        let kms = CrtcFences::new(1, 0).create("kandelo-drm");
+        assert!(!kms.ring_ordered_for_kgpu());
+        let host = Fence::pending(context_alloc(), 1, "kandelo-drm", Timeline::Static("gles"),
+            Source::HostGl { export_id: allocate_export_id().unwrap() });
+        assert!(!host.ring_ordered_for_kgpu());
+        // Containers: ordered when every unsignaled leaf is kgpu.
+        assert!(Fence::merge(&[a.clone(), b.clone()]).ring_ordered_for_kgpu());
+        let mixed = Fence::merge(&[a.clone(), software.clone()]);
+        assert!(!mixed.ring_ordered_for_kgpu());
+        t.inc(1, 3);
+        assert!(mixed.ring_ordered_for_kgpu(), "the software leaf has signaled");
+        let point = Fence::chain(None, a.clone(), 1);
+        assert!(point.ring_ordered_for_kgpu());
+        assert!(!Fence::chain(Some(point), kms, 2).ring_ordered_for_kgpu());
+        // A signaled fence leaves nothing to wait for.
+        assert!(Fence::stub(0).ring_ordered_for_kgpu());
+        // Ring order is the executor's only: a kgpu fence is still pending
+        // to every other consumer until its submission retires.
+        assert!(!a.is_signaled());
     }
 }

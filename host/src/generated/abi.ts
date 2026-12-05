@@ -813,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 47 as const;
+export const HOST_ADAPTER_VERSION = 48 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -840,6 +840,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_create_process",
   "kernel_create_process_with_stdio",
   "kernel_dequeue_signal",
+  "kernel_device_pinned_frames",
   "kernel_drain_wait_completions",
   "kernel_entropy_read_cancel",
   "kernel_entropy_read_step",
@@ -897,8 +898,15 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_ipc_shmdt_for_process",
   "kernel_ipc_shmdt_for_task",
   "kernel_is_fd_nonblock",
+  "kernel_kgpu_complete",
+  "kernel_kgpu_drain",
+  "kernel_kgpu_reset",
+  "kernel_kgpu_set_display",
+  "kernel_kgpu_set_renderer",
+  "kernel_kgpu_watchdog",
   "kernel_kms_cursor_configure",
   "kernel_kms_cursor_read",
+  "kernel_kms_report_display",
   "kernel_mark_process_signaled",
   "kernel_pcm_claim_transport",
   "kernel_pcm_clock_update",
@@ -2364,6 +2372,79 @@ export const KIFS_STAT_CERTIFICATE = {
 
 export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = 601 as const;
 
+export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = 605 as const;
+
+/* Kernel request serving the kandelo.kgpu.v1 program extension
+* (kernel-host surface; see shared::extension_requests). */
+export const EXTENSION_REQUEST_KGPU_V1 = 603 as const;
+
+/* The argument struct size each kgpu op requires (shared::kgpu::op_arg_size).
+* The import answers -22 for any other op or size before issuing the
+* request, which bounds what the host stages; the kernel re-checks. */
+export const KGPU_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({
+  1: 8,
+  2: 8,
+  3: 40,
+  4: 24,
+});
+
+/* Kernel request serving the kandelo.kgpu.v2 program extension
+* (kernel-host surface; see shared::extension_requests). */
+export const EXTENSION_REQUEST_KGPU_V2 = 604 as const;
+
+/* The argument struct size each kgpu.v2 op requires
+* (shared::kgpu::op_arg_size_v2), as KGPU_OP_ARG_SIZES for v1. */
+export const KGPU2_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({
+  1: 8,
+  2: 8,
+  3: 40,
+  4: 24,
+  5: 16,
+  6: 24,
+});
+
+export const KGPU_RESET_NONE = 0 as const;
+export const KGPU_RESET_GUILTY = 1 as const;
+export const KGPU_RESET_INNOCENT = 2 as const;
+export const KGPU_RESET_UNKNOWN = 3 as const;
+
+export const KGPU_PROTOCOL_VERSION = 2 as const;
+export const KGPU_OP_CONTEXT_CREATE = 1 as const;
+export const KGPU_OP_CONTEXT_DESTROY = 2 as const;
+export const KGPU_OP_SUBMIT = 3 as const;
+export const KGPU_OP_WAIT = 4 as const;
+export const KGPU_ACCESS_READ = 1 as const;
+export const KGPU_ACCESS_WRITE = 2 as const;
+export const KGPU_ACCESS_BO = 4 as const;
+export const KGPU_MAX_BUFFERS = 64 as const;
+export const KGPU_MAX_STREAM = 1048576 as const;
+export const KGPU_MAX_EXTENTS = 4096 as const;
+export const KGPU_MAX_PAYLOAD = 4096 as const;
+export const KGPU_OUTBOX_CAPACITY = 262144 as const;
+export const KGPU_SUBMISSION_HEADER_SIZE = 32 as const;
+export const KGPU_BUFFER_HEADER_SIZE = 16 as const;
+export const KGPU_EXTENT_SIZE = 16 as const;
+export const KGPU_COMPLETION_SIZE = 32 as const;
+export const KGPU_SUBMISSION_SUBMIT = 1 as const;
+export const KGPU_SUBMISSION_CONTEXT_CREATE = 2 as const;
+export const KGPU_SUBMISSION_CONTEXT_DESTROY = 3 as const;
+export const KGPU_SUBMISSION_BO_CREATE = 4 as const;
+export const KGPU_SUBMISSION_BO_DESTROY = 5 as const;
+export const KGPU_SUBMISSION_DISPLAY = 6 as const;
+export const KGPU_COMPLETION_RETIRED = 1 as const;
+export const KGPU_COMPLETION_CONTEXT_LOST = 2 as const;
+export const KGPU_COMPLETION_CONTEXT_READY = 3 as const;
+export const KGPU_COMPLETION_VBLANK = 4 as const;
+
+/* Byte offsets of each field of the kgpu submission and completion
+* records (shared::kgpu wire structs). */
+export const KGPU_RECORD_FIELDS = {
+  submission: { kind: 0, context: 4, seqno: 8, streamExtentCount: 16, bufferCount: 20, payloadLen: 24, pad: 28 },
+  buffer: { access: 0, extentCount: 4, bo: 8, pad: 12 },
+  extent: { offset: 0, len: 8, pad: 12 },
+  completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
+} as const;
+
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
 export function kernelRetryResultIsFinal(request: number): boolean {
@@ -2872,5 +2953,15 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   602: [
     { argIndex: 1, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
     { argIndex: 4, direction: "in", size: { type: "kernel-dereferenced" }, nullable: true },
+  ],
+  603: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  604: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  605: [
+    { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
+    { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
   ],
 };

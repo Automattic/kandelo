@@ -311,6 +311,28 @@ this SDK. Already-built ABI-56 executables that use the old loader imports
 can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 
+A program running in a memory group (a grouped program, such as ScummVM on
+its kgpu display machine) loads a side module only through its translated
+variant, installed at the SHA-256 of the library's bytes, which the kernel
+admits before it loads (the variant must record that digest); `dlopen` of a
+library without one fails before loading anything (and keeps no memory
+past the process's first loader operation), and `dlerror()` names the
+boundary first. Package builds derive the variants
+([shared-memory groups](shared-memory-groups.md#side-modules)). For a
+library built by hand:
+
+1. stamp it: `cargo xtask stamp-abi-contract libfoo.so`;
+2. translate it: `wasm32posix-shared-memory --side-module libfoo.so -o libfoo.grouped`;
+3. install both: the stamped `libfoo.so` where programs `dlopen` it, and
+   `libfoo.grouped` at
+   `/usr/libexec/kandelo/memory-group/<sha256 of the stamped libfoo.so>/program.wasm`,
+   as a regular file with no symbolic link on the way.
+
+The translator records the digest of its stamped input, so an unstamped
+library installed beside its variant is refused. A
+library built inside Kandelo with its own clang has no variant, so only
+ordinary processes can load it.
+
 #### Plugin modules and the programs that load them
 
 A side module carries no libc. The process resolves the module's imports
@@ -378,10 +400,23 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
 What `-rdynamic` exports is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
-with `-Wl,--export=<symbol>`. Calling `fork` from a plugin likewise needs a
-program that links `fork` and is fork-instrumented. For executables that
-open named modules, pass `-ldl` to retain that support explicitly. A
-lookup-only executable can still use `-ldl` without retaining it.
+with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
+likewise needs a program that links `fork` and is fork-instrumented. For
+executables that open named modules, pass `-ldl` to retain that support
+explicitly. A lookup-only executable can still use `-ldl` without
+retaining it.
+
+A library that programs open by name at run time, rather than a program's
+own plugins, comes with its list. libudev-zero ships `libudev.so`, which SDL
+opens as `libudev.so.1` to find input devices, and installs
+`lib/libudev-imports.txt`: the 32 libc functions it imports, derived from the
+built module with `cargo xtask side-module-imports`. sdl2's pkg-config file
+carries `-Wl,-u,<f> -Wl,--export=<f>` for each, so a program that links SDL
+through `pkg-config --libs sdl2` exports them; a program that links
+`libSDL2.a` by hand takes the same flags from the list. The package resolver
+fails a program build that can `dlopen` but misses one, naming the symbols.
+See [package management](package-management.md) ("Run-time side modules")
+for the manifest declarations and the resolver's handoff.
 
 Run the instrumenter on the executable and on every plugin a
 fork-instrumented process loads so the host can restore its side-module
@@ -1630,8 +1665,18 @@ is capacity, not measured RAM. See [inspection units and lifetime semantics](sha
 The command uses this checkout's normal SDK program version, ABI stamp and fork
 instrumenter, then compiles the checked translation helpers and runs
 `crates/shared-memory-instrument`. It retains the ordinary input, refuses stale
-stamps, side modules and already translated input, and validates the emitted
-Wasm. The versioned memory import changes no function, global or table indices;
+stamps and already translated input, and validates the emitted Wasm. A side
+module needs `--side-module`, which translates a `cc -shared` library into the
+variant a grouped process loads. Stamp the library first
+(`cargo xtask stamp-abi-contract`), because the variant records the stamped
+bytes' digest; then install the stamped library, and the variant at
+`/usr/libexec/kandelo/memory-group/<sha256 of the stamped library>/program.wasm`
+as a regular file reached without a symbolic link. The kernel admits it
+against those bytes before a grouped `dlopen` loads it. The package resolver
+derives these for packages
+([side-module variants](package-management.md#shared-memory-outputs)), and a
+grouped `dlopen` of a library without an admitted variant fails, naming the
+boundary. The versioned memory import changes no function, global or table indices;
 fork descriptor identities stay intact. This extension does not change the
 frozen program ABI 56 or permit an ordinary host to substitute `env.memory`.
 

@@ -1613,7 +1613,7 @@ describe("Rust-owned host import ranges", () => {
   });
 
   it.each([4, 8] as const)(
-    "writes the generated KMS mode size at the exact wasm%d memory boundary",
+    "writes a lent destination at the exact wasm%d memory boundary",
     (pointerWidth) => {
     const { kernel, memory } = fullKernelHarness({}, {}, pointerWidth);
     const imports = kernel.testAuthority.buildImportObject(memory) as {
@@ -1624,9 +1624,11 @@ describe("Rust-owned host import ranges", () => {
     const pointer = (value: number): number | bigint =>
       pointerWidth === 4 ? value : BigInt(value);
 
-    expect(() =>
-      imports.env.host_kms_mode_info(1, pointer(exactPointer))
-    ).not.toThrow();
+    // host_getrandom: a lent-destination import with no display or
+    // filesystem state (the KMS mode import it replaced moved into Rust).
+    expect(
+      imports.env.host_getrandom(pointer(exactPointer), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         memory.buffer,
@@ -1634,9 +1636,13 @@ describe("Rust-owned host import ranges", () => {
         STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
       ).some((byte) => byte !== 0),
     ).toBe(true);
-    expect(() =>
-      imports.env.host_kms_mode_info(1, pointer(exactPointer + 1))
-    ).toThrow(/outside|range/i);
+    let outside: unknown;
+    try {
+      outside = imports.env.host_getrandom(pointer(exactPointer + 1), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
+    } catch (error) {
+      outside = error;
+    }
+    expect(outside instanceof Error ? /outside|range/i.test(outside.message) : (outside as number) < 0).toBe(true);
     },
   );
 
@@ -1653,9 +1659,9 @@ describe("Rust-owned host import ranges", () => {
     const signedImportPointer = unsignedPointer | 0;
 
     expect(signedImportPointer).toBeLessThan(0);
-    expect(() =>
-      imports.env.host_kms_mode_info(1, signedImportPointer)
-    ).not.toThrow();
+    expect(
+      imports.env.host_getrandom(signedImportPointer, STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         highMemory.buffer,

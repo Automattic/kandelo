@@ -26,6 +26,7 @@ import { browserRootfsCandidates } from "../../host/src/browser-rootfs-candidate
 import { browserBinariesImports } from "./browser-binary-imports.mjs";
 import {
   browserImageModule32ModuleSpecifier,
+  browserGpuExecutor32ModuleSpecifier,
   browserPositionedImageModule32ModuleSpecifier,
   browserKernelModuleSpecifier,
   browserRepositoryAliases,
@@ -360,7 +361,9 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  *
  * `@kandelo-image-module32-wasm` resolves `kandelo_image_module32.wasm`, the
  * image writer pages build their boot images with, through the same resolver
- * tiers as the kernel.
+ * tiers as the kernel. `@kandelo-gpu-executor32-wasm` resolves
+ * `kandelo_gpu_executor32.wasm`, the kgpu display machines' GPU executor,
+ * the same way.
  *
  * Resolution is deferred until import time so pages that don't consume
  * these aliases can run without a kernel build present. Pages that do
@@ -371,6 +374,7 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
   const ROOTFS = browserRootfsModuleSpecifier;
   const IMAGE_MODULE32 = browserImageModule32ModuleSpecifier;
   const POSITIONED_IMAGE_MODULE32 = browserPositionedImageModule32ModuleSpecifier;
+  const GPU_EXECUTOR32 = browserGpuExecutor32ModuleSpecifier;
   return {
     name: "resolve-kernel-artifacts-alias",
     enforce: "pre",
@@ -379,7 +383,7 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
       const pathPart = queryIdx === -1 ? source : source.slice(0, queryIdx);
       const query = queryIdx === -1 ? "" : source.slice(queryIdx);
 
-      if (options.scan && [KERNEL, ROOTFS, IMAGE_MODULE32, POSITIONED_IMAGE_MODULE32].includes(pathPart)) {
+      if (options.scan && [KERNEL, ROOTFS, IMAGE_MODULE32, POSITIONED_IMAGE_MODULE32, GPU_EXECUTOR32].includes(pathPart)) {
         return { id: source, external: true };
       }
 
@@ -425,6 +429,20 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
         this.error(
           "kandelo_image_module_positioned32.wasm not found. Run " +
             "`scripts/dev-shell.sh bash crates/kandelo-image-module/build-wasm.sh`.",
+        );
+      }
+      if (pathPart === GPU_EXECUTOR32) {
+        // A kgpu display machine's GPU worker runs this module. A build
+        // without it fails here rather than ship computers that would fail
+        // at boot with "this deployment does not serve the executor".
+        if (sourceOnlyViteAssets !== null) {
+          return sourceOnlyViteAssets.resolve("kandelo_gpu_executor32.wasm");
+        }
+        const resolved = tryResolveBinary("kandelo_gpu_executor32.wasm");
+        if (resolved) return access.approve(resolved) + query;
+        this.error(
+          "kandelo_gpu_executor32.wasm not found. Run " +
+            "`scripts/dev-shell.sh bash crates/gpu-executor/build-wasm.sh` (or ./run.sh setup).",
         );
       }
       if (pathPart === ROOTFS) {

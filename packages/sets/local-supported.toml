@@ -648,11 +648,19 @@ name = "libevent"
 class = "platform"
 
 [[packages]]
+name = "kandelo-gl"
+class = "platform"
+
+[[packages]]
 name = "graphics-cts-egl"
 class = "test-support"
 
 [[packages]]
 name = "graphics-cts"
+class = "test-support"
+
+[[packages]]
+name = "graphics-cts-kgpu"
 class = "test-support"
 
 [[packages]]
@@ -985,10 +993,6 @@ class = "browser-product"
 
 [[packages]]
 name = "scummvm"
-class = "user-software"
-
-[[packages]]
-name = "scummvm-static"
 class = "user-software"
 
 [[packages]]

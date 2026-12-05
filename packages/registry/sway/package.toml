@@ -9,7 +9,13 @@ kind = "program"
 name = "sway"
 version = "1.12"
 kernel_abi = 56
+# kandelo-gl is the Rust GL driver that wlroots' GLES2 renderer reaches
+# through sway's -lEGL -lGLESv2 (Rust GPU slice 7, ruling J2). wlroots
+# itself is a static library built against the unchanged Khronos headers,
+# so only the final links change. swaymsg, swaybar and swaynag draw with
+# cairo or not at all and must link no GL.
 depends_on = [
+  "kandelo-gl@0.1.0",
   "wlroots@0.20.2",
   "libwayland@1.26.0",
   "wayland-protocols@1.47",

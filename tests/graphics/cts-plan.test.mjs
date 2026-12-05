@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GLES2_NEGATIVE_STATE_CASES } from "./cts-qpa.mjs";
-import { CTS_SUITES, buildPlan, chunkCases, chunkFileName, families, familyOf, filterChunks, loadInventory,
-  parseInventory, selectCases } from "./cts-plan.mjs";
+import { CTS_STACKS, CTS_SUITES, buildPlan, chunkCases, chunkFileName, families, familyOf, filterChunks, loadInventory,
+  parseInventory, selectCases, stackSpec } from "./cts-plan.mjs";
 
 const inventories = { gles2: loadInventory("gles2"), egl: loadInventory("egl") };
 const coverage = readFileSync(new URL("../../docs/graphics/cts-coverage-v1.md", import.meta.url), "utf8");
@@ -52,6 +52,13 @@ test("selectors union families, groups and all in inventory order", () => {
   assert.deepEqual(union, cases.filter(path => union.includes(path)));
   assert.equal(selectCases("gles2", cases, "info").length, 6);
   assert.equal(selectCases("egl", inventories.egl, "functional.sharing").length, 1272);
+  // A group below a family selects every case under it, and no sibling
+  // (slice 5 Task 11 runs reset_context apart from the rest of robustness).
+  const robust = (group) => selectCases("egl", inventories.egl, `functional.robustness.${group}`);
+  assert.deepEqual([robust("reset_context").length, robust("create_context").length, robust("negative_context").length],
+    [52, 3, 3]);
+  assert.ok(robust("reset_context").every(path => path.startsWith("dEQP-EGL.functional.robustness.reset_context.")));
+  assert.throws(() => selectCases("egl", inventories.egl, "functional.robustness.reset"), /matches no egl case/);
   for (const bad of ["", " , ", "functional.nonexistent", "vulkan"]) assert.throws(() => selectCases("gles2", cases, bad));
 });
 
@@ -98,4 +105,26 @@ test("chunk filtering reruns only named chunks", () => {
   assert.deepEqual(one.chunks, [plan.chunks[3]]);
   assert.equal(one.caseCount, plan.chunks[3].cases.length);
   assert.throws(() => filterChunks(plan, "nope#000"), /Unknown CTS chunk/);
+});
+
+test("stacks share the inventory and reject what they cannot run", () => {
+  const legacy = buildPlan({ suite: "gles2", selector: "info", cases: inventories.gles2 });
+  const kgpu = buildPlan({ suite: "gles2", selector: "info", stack: "kgpu", cases: inventories.gles2 });
+  assert.equal(legacy.stack, "legacy");
+  assert.equal(kgpu.stack, "kgpu");
+  assert.deepEqual(kgpu.chunks, legacy.chunks);
+  assert.equal(kgpu.caseCount, 6);
+  assert.equal(filterChunks(kgpu, kgpu.chunks[0].id).stack, "kgpu");
+  assert.equal(stackSpec("kgpu", "gles2", "firefox"), CTS_STACKS.kgpu);
+  const kgpuEgl = buildPlan({ suite: "egl", selector: "functional.color_clears", stack: "kgpu", cases: inventories.egl });
+  assert.deepEqual(kgpuEgl.chunks, buildPlan({ suite: "egl", selector: "functional.color_clears", cases: inventories.egl }).chunks);
+  assert.equal(stackSpec("kgpu", "egl", "webkit"), CTS_STACKS.kgpu);
+  assert.match(CTS_STACKS.kgpu.programs.egl, /graphics-cts-kgpu\/deqp-egl\.wasm$/);
+  // Each kgpu executable's grouped output (slice 6 ruling H8).
+  assert.match(CTS_STACKS.kgpu.grouped.egl, /graphics-cts-kgpu\/deqp-egl-shared\.zip$/);
+  assert.match(CTS_STACKS.kgpu.grouped.gles2, /graphics-cts-kgpu\/deqp-gles2-shared\.zip$/);
+  assert.throws(() => stackSpec("kgpu", "gles2", "node"), /not node/);
+  assert.throws(() => stackSpec("kgpu", "egl", "node"), /not node/);
+  assert.throws(() => stackSpec("webgl", "gles2"), /Unknown GL stack/);
+  assert.equal(stackSpec("legacy", "egl", "node"), CTS_STACKS.legacy);
 });

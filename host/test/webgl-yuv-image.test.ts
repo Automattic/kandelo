@@ -297,7 +297,7 @@ describe("the kernel's planar image import", () => {
     const kernel = createWasmPosixKernelTestHarness({
       io: {} as any,
       callbacks: { getKmsCanvas: () => canvas, getKmsCrtcIds: () => [1], markKmsCanvasGlOwned: () => {},
-        getKmsDisplaySize: () => ({ width: 4, height: 2 }) } as any,
+        getKmsModeSize: () => ({ width: 4, height: 2 }) } as any,
       memory, pointerWidth: 4,
       instance: createKernelScratchTestInstance(4, memory, () => ({}), () => 4096),
     }) as WasmPosixKernel & Record<string, any>;
@@ -344,7 +344,7 @@ describe("YUV images with GPU-tier planes", () => {
     const kernel = createWasmPosixKernelTestHarness({
       io: {} as any,
       callbacks: { getKmsCanvas: () => canvas, getKmsCrtcIds: () => [1], markKmsCanvasGlOwned: () => {},
-        getKmsDisplaySize: () => ({ width: 8, height: 8 }) } as any,
+        getKmsModeSize: () => ({ width: 8, height: 8 }) } as any,
       memory, pointerWidth: 4,
       instance: createKernelScratchTestInstance(4, memory, () => ({}), () => 4096),
     }) as WasmPosixKernel & Record<string, any>;

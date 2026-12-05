@@ -134,8 +134,10 @@
       "runtime": {
         "features": [
           "kms",
+          "kgpu-display",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "display": {
         "minWidth": 1920,

@@ -66,6 +66,7 @@ pub mod kifs_v3;
 pub mod klogctl;
 pub mod kmsg;
 pub mod kmsg_device;
+pub mod side_module_variant;
 pub mod lock;
 pub mod memory;
 pub mod memory_group;

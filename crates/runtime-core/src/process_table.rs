@@ -87,6 +87,10 @@ pub struct ProcessTable {
     exec_controls: crate::exec_control::Controls,
     root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
+    /// The kernel GPU device behind `kandelo.kgpu.v1` (`crate::dri::kgpu`).
+    /// Held here because its submissions pin memory-group storage, which
+    /// this table also owns.
+    kgpu: crate::dri::kgpu::KgpuDevice,
     current_pid: u32,
     /// Next machine-wide process or thread identity to consider.
     ///
@@ -735,6 +739,27 @@ impl ProcessTable {
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
+    /// The GPU device with the memory-group owner its pins live in, borrowed
+    /// together so a submission can translate, pin and queue in one entry.
+    pub fn kgpu_parts(
+        &mut self,
+    ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups) {
+        (&mut self.kgpu, &mut self.memory_groups)
+    }
+    /// Visit every process: a kgpu vblank retires each one's flips, events
+    /// and waits (`dri::retire_kgpu_vblank`), as `with_processes` does for
+    /// the host's own vblank, from inside a table entry.
+    pub(crate) fn for_each_process_mut(&mut self, visit: impl FnMut(&mut Process)) {
+        self.processes.for_each_mut(visit);
+    }
+    /// `kgpu_parts`, with process `pid` to resolve the descriptors a
+    /// submission names its BOs by.
+    pub(crate) fn kgpu_parts_for(
+        &mut self,
+        pid: u32,
+    ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups, Option<&Process>) {
+        (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
+    }
 
     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
         &self.memory_groups
@@ -1026,6 +1051,7 @@ impl ProcessTable {
             exec_controls: crate::exec_control::Controls::new(),
             root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
+            kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,
             current_tid: 0,

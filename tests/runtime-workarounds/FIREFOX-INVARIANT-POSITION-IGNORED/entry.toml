@@ -1,0 +1,37 @@
+id = "FIREFOX-INVARIANT-POSITION-IGNORED"
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox"]
+summary = "Two vertex shaders declaring invariant gl_Position and computing it alike give different window z"
+reports = "human-only"
+
+# The page judges itself: shader B against a second copy of itself is the
+# control (never variant), then A followed by B under a depth EQUAL test
+# counts the pixels where B's z differed. Chromium and WebKit are controls,
+# run by hand with the driver (see entry.md).
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 120
+
+# No product workaround exists; these prose sites disclose the defect.
+[[sites_without_tags]]
+path = "docs/graphics/kgpu-conformance.md"
+note = "Prose: the Firefox functional.shaders.invariance failures on the kgpu stack, their cause, and the link to this entry. No workaround is implemented."
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the Firefox known-limitation section for this defect; links this entry and the conformance record. No workaround is implemented."
+
+[[observed]]
+runtime = "firefox"
+version = "155.0"
+os = "macos"
+reproduced = true
+date = 2026-11-29
+source = "suite"
+released = false

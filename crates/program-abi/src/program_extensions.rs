@@ -89,6 +89,53 @@ pub mod klog_v1 {
     ];
 }
 
+/// GPU contexts, command-stream submission and fence waits.
+///
+/// WHY an extension: the base program surface is frozen, and a new GPU
+/// interface must not change the digest every supported program carries.
+/// Only a program that links the new GL driver imports this, so it is
+/// refused on a host that cannot serve it instead of failing at first use.
+pub mod kgpu_v1 {
+    pub const MODULE: &str = "kandelo.kgpu.v1";
+    pub const IMPORT: &str = "__kandelo_kgpu_v1";
+    /// (arg: pointer, size: i32, op: i32) -> i32. `size` must equal the op's
+    /// struct size. A non-negative return is the op's result; an error is a
+    /// negative errno and does not set the caller's `errno`.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", -22),
+        ("INVALID_ADDRESS", -14),
+        ("NO_DEVICE", -19),
+        ("NOT_SUPPORTED", -95),
+        ("TIMED_OUT", -62),
+    ];
+}
+
+/// GPU command submission, version 2 (Rust GPU slice 5, ruling G7): v1's
+/// ops with buffer entries that may name a BO, plus context status and
+/// fence export. Frozen when the slice's batch merges.
+///
+/// WHY no link allowance (`LINK_ALLOWANCE`): the allowance file
+/// (`libc/glue/kandelo-link-imports.txt`) is a build input of every
+/// package, so adding a name to it would re-key every package. The Rust
+/// driver names the import's module itself, which wasm-ld accepts without
+/// the allowance; slice 8 adds v2 to it in its world rebuild.
+pub mod kgpu_v2 {
+    pub const MODULE: &str = "kandelo.kgpu.v2";
+    pub const IMPORT: &str = "__kandelo_kgpu_v2";
+    /// Whether `cargo xtask program-extensions` lists `IMPORT` in the
+    /// link allowance.
+    pub const LINK_ALLOWANCE: bool = false;
+    /// As v1's; `NOT_SUPPORTED` also answers an op or entry kind a later
+    /// task of the slice implements.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", -22),
+        ("INVALID_ADDRESS", -14),
+        ("NO_DEVICE", -19),
+        ("NOT_SUPPORTED", -95),
+        ("TIMED_OUT", -62),
+    ];
+}
+
 /// Host-owned loader entry points accepted for previously linked ABI-56
 /// artifacts. New SDK links use the process-owned loader.
 pub const ABI56_LOADER_IMPORTS: &[&str] = &[
@@ -343,6 +390,8 @@ pub mod memory_group_growth_v1 {
 pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v1::MODULE, stack_v1::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
+    (kgpu_v1::MODULE, kgpu_v1::IMPORT),
+    (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),

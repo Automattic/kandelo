@@ -84,7 +84,6 @@ import {
   STRUCT_SIZE_WASM_STAT,
   STRUCT_SIZE_WASM_STATFS,
   STATFS_FLAGS,
-  STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
@@ -108,10 +107,10 @@ import {
   blitPresentTarget,
   ensurePresentTarget,
 } from "./webgl/present-target";
-import { buildVirtualConnectorMode, connectorModeSize } from "./dri/kms-registry";
 import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
 import {
   allocateKernelScratchRegion,
+  checkedKernelExportPointer,
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
@@ -132,6 +131,7 @@ interface WasmPosixKernelRuntimeAccess {
   readonly instance: () => WebAssembly.Instance | null;
   readonly memory: () => WebAssembly.Memory | null;
   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
+  readonly soleGroupMemory: () => WebAssembly.Memory | null;
 }
 
 interface KernelGraphicsAccess {
@@ -821,18 +821,26 @@ const WASM_STATFS_SIZE = STRUCT_SIZE_WASM_STATFS;
 /** Size of the WasmDirent struct: d_ino(u64) + d_type(u32) + d_namlen(u32). */
 const WASM_DIRENT_SIZE = STRUCT_SIZE_WASM_DIRENT;
 
-/**
- * A KMS display as the embedder reports it: its size in device pixels, and
- * optionally its physical size in millimetres. A browser derives the physical
- * size from the CSS box (CSS defines 96 px per inch), so a client computing
- * DPI from it gets the page's device-pixel ratio — the scale a HiDPI screen
- * needs. Absent means unknown (a host with no display).
- */
+/** A KMS display size in pixels: the size a presenter draws at, or the
+ *  connector's preferred mode as the kernel derived it. */
 export interface KmsDisplaySize {
   width: number;
   height: number;
-  mmWidth?: number;
-  mmHeight?: number;
+}
+
+/** A display reported as a reference grid (CSS pixels over the image's
+ *  scale) rather than device pixels, with the image's declared maximum
+ *  mode. See `CentralizedKernelWorker.setKmsDisplaySize`. */
+export interface KmsDisplayGrid {
+  maximum?: { width: number; height: number };
+}
+
+/** What a display report resolves with: the connector's preferred mode as
+ *  the kernel derived it, and the size presenters draw at (absent until a
+ *  visible size has been reported). */
+export interface KmsDisplayReportResult {
+  mode: KmsDisplaySize;
+  display?: KmsDisplaySize;
 }
 
 export interface KernelCallbacks {
@@ -912,6 +920,13 @@ export interface KernelCallbacks {
    */
   getKmsCrtcIds?: () => number[];
   /**
+   * The kernel's kgpu outbox went from empty to non-empty
+   * (`host_kgpu_kick`). Called synchronously from inside the kernel entry
+   * that queued the record, so it must not re-enter the kernel: it only
+   * schedules a later entry that drains the outbox until it is empty.
+   */
+  onKgpuKick?: () => void;
+  /**
    * Notify the embedder that GL has claimed the canvas for `crtcId`.
    * The KMS vblank pump uses this to skip the CPU `putImageData` blit
    * for canvases now painted directly by WebGL2. Idempotent.
@@ -928,13 +943,11 @@ export interface KernelCallbacks {
    */
   markKmsCanvasGlReleased?: (crtcId: number) => void;
   /**
-   * Embedder-reported display size (device pixels) for the KMS scanout,
-   * if one has been registered via `setKmsDisplaySize`. Used by
-   * `host_kms_mode_info` to advertise a connector mode matching the
-   * display's aspect ratio, so mode-picking clients fill the pane
-   * without letterboxing. `undefined` → the 1920x1080 default.
+   * The connector's preferred mode, as the kernel derived it from the
+   * display the embedder last reported (`kernel_kms_report_display`).
+   * `undefined` before the worker has asked the kernel.
    */
-  getKmsDisplaySize?: () => KmsDisplaySize | undefined;
+  getKmsModeSize?: () => KmsDisplaySize | undefined;
   /**
    * A program has pointed a CRTC at a framebuffer (SETCRTC or PAGE_FLIP).
    * From here on its page flips retire at vblank, so the host must be
@@ -1712,8 +1725,8 @@ export class WasmPosixKernel {
       // a HiDPI pane on the 1920x1080 default, so the guest renders below
       // the panel's device-pixel count and the browser upscales it.
       const fb = b.surfaceSize ?? this.kms.currentFb(crtc)
-        ?? connectorModeSize(this.callbacks.getKmsDisplaySize?.());
-      if (canvas.width !== fb.width || canvas.height !== fb.height) {
+        ?? this.callbacks.getKmsModeSize?.();
+      if (fb && (canvas.width !== fb.width || canvas.height !== fb.height)) {
         canvas.width = fb.width;
         canvas.height = fb.height;
       }
@@ -1978,6 +1991,7 @@ export class WasmPosixKernel {
           instance: () => this.#instance,
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
+          soleGroupMemory: () => this.#groupMemoryResources.sole(),
         },
       ],
     );
@@ -4497,37 +4511,6 @@ export class WasmPosixKernel {
             return -14;
           }
         },
-        host_kms_mode_info: (
-          connector_id: number,
-          out_ptr: KernelPointer,
-        ): void => {
-          const destination = this.#rustLentKernelDestination(
-            out_ptr,
-            STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
-            "host_kms_mode_info destination",
-          );
-          const bytes = buildVirtualConnectorMode(
-            connector_id,
-            this.callbacks.getKmsDisplaySize?.(),
-          );
-          this.#writeKernelBytes(destination, bytes);
-        },
-        host_kms_connector_mm: (
-          _connector_id: number,
-          out_ptr: KernelPointer,
-        ): void => {
-          const destination = this.#rustLentKernelDestination(
-            out_ptr,
-            8,
-            "host_kms_connector_mm destination",
-          );
-          const display = this.callbacks.getKmsDisplaySize?.();
-          const bytes = new Uint8Array(8);
-          const view = new DataView(bytes.buffer);
-          view.setUint32(0, display?.mmWidth ?? 0, true);
-          view.setUint32(4, display?.mmHeight ?? 0, true);
-          this.#writeKernelBytes(destination, bytes);
-        },
         host_kms_addfb: (
           _pid: number,
           fb_id: number,
@@ -4546,6 +4529,9 @@ export class WasmPosixKernel {
           try { this.kms.rmFb(fb_id); }
           catch (error) { this.driCleanupFailed(error, pid, "kms_rmfb", `framebuffer ${fb_id}`); }
           return DRI_CLEANUP_COMPLETE;
+        },
+        host_kgpu_kick: (): void => {
+          this.callbacks.onKgpuKick?.();
         },
         host_kms_set_gamma: (crtc_id: number, lut_ptr: KernelPointer, entries: number): void => {
           // The LUT the CRTC's output passes through (GAMMA_LUT): `entries`
@@ -4948,13 +4934,31 @@ export class WasmPosixKernel {
     return result;
   }
 
+  /**
+   * Bind the address of Rust's deferred-transfer size word for this kernel
+   * generation.
+   *
+   * WHY: the export returns a kernel pointer, not a scalar. Normalize it as an
+   * export result (a wasm32 address at or above 2 GiB arrives as a negative
+   * i32), reject null, and prove the whole 8-byte word lies in the current
+   * kernel buffer before retaining it. `#hostFetchDeferred` reads only these
+   * 8 bytes, range-checked again, while Rust's synchronous
+   * `host_fetch_deferred` import is active. The read needs no second kernel
+   * entry and borrows no scratch, so a KernelScratchLease does not apply.
+   */
   #bindDeferredTransferSize(): void {
     const address = this.#instance?.exports.kernel_rootfs_deferred_transfer_size_address;
     if (typeof address !== "function") return;
-    const pointer = this.toKernelPtr(address());
-    if (pointer === 0 || pointer === 0n) {
+    const offset = checkedKernelExportPointer(
+      address(),
+      this.#kernelPtrWidth,
+      "deferred transfer size address",
+    );
+    if (offset === 0) {
       throw new Error("Kernel returned a null deferred transfer descriptor");
     }
+    const pointer: KernelPointer =
+      this.#kernelPtrWidth === 8 ? BigInt(offset) : offset;
     this.#readKernelBytes(pointer, 8);
     this.#deferredTransferSizeAddress = pointer;
   }

@@ -93,7 +93,7 @@ pub(crate) fn disable_crtc_scanning(fb_id: u32) {
 /// Check `commit` and, when it passes, apply it as a legacy update: it takes
 /// effect now and leaves no commit pending.
 fn legacy_commit(host: &mut dyn HostIO, pid: i32, mut commit: Commit) -> Result<(), Errno> {
-    commit.check(host, false)?;
+    commit.check(false)?;
     // A legacy update is a blocking commit: it waits for its planes'
     // implicit fences before taking effect, interruptibly (the host's retry
     // runs the call again).
@@ -362,11 +362,11 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 return Err(Errno::ENOENT);
             }
             // Probing the connector refreshes its EDID, as fill_modes does.
-            kms::refresh_edid(host)?;
+            kms::refresh_edid()?;
             let props = kms::listed_properties(
                 kms::object_properties(kms::CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR)?,
                 kms_state(proc, ofd_idx)?.atomic);
-            let modes = crate::dri::modes::connector_modes(host.kms_mode_info(1));
+            let modes = crate::dri::modes::connector_modes(kms::preferred_mode());
             let mode_count = modes.len() as u32;
             // Linux reports the available count on both calls, but copies
             // the list only if the caller supplied enough capacity. A resize
@@ -407,9 +407,9 @@ pub(crate) fn handle_dri_card_ioctl_target(
                     req.props_ptr, req.prop_values_ptr)?;
             }
             // The display's physical size is what a client derives its
-            // output scale (DPI) from; the host knows it, the kernel reports
-            // it here as a real connector does.
-            let (mm_width, mm_height) = host.kms_connector_mm(kms::CONNECTOR_ID);
+            // output scale (DPI) from; the host reports it with the display
+            // and the kernel reports it here as a real connector does.
+            let (mm_width, mm_height) = kms::connector_mm();
             let resp = WpkDrmModeGetConnector {
                 encoders_ptr: req.encoders_ptr,
                 modes_ptr: req.modes_ptr,
@@ -603,7 +603,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         .get(&handle).ok_or(Errno::ENOENT)?;
                     if !crate::dri::with_registry(|r| r.get(bo_id).is_some_and(|bo|
                         bo.size >= u64::from(width) * u64::from(height) * 4
-                            && (bo.tier == crate::dri::BoTier::CpuShared
+                            && (!bo.tier.is_device_only()
                                 || (bo.bpp == 32 && bo.width == width && bo.height >= height))))
                     { return Err(Errno::EINVAL); }
                     Some(crate::ofd::KmsFb { bo_id, width, height,
@@ -657,7 +657,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                     req.fb_id
                 };
                 let fb = kms::framebuffer(fb_id).ok_or(Errno::ENOENT)?;
-                validate_kms_mode(host, &req.mode)?;
+                validate_kms_mode(&req.mode)?;
                 if !kms::PRIMARY_PLANE_FORMATS.contains(&fb.pixel_format) {
                     return Err(Errno::EINVAL);
                 }
@@ -774,7 +774,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             commit.touch_plane(kms::PRIMARY_PLANE_ID);
             commit.primary.fb_id = req.fb_id;
             commit.primary.fb = Some(fb);
-            commit.check(host, wants_event)?;
+            commit.check(wants_event)?;
             // The previous flip's commit completes at the next vblank; until
             // then the CRTC is busy whichever file queued it.
             if commit.busy() {
@@ -876,7 +876,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             let props = kms::listed_properties(kms::object_properties(req.obj_id, req.obj_type)?,
                 kms_state(proc, ofd_idx)?.atomic);
             if req.obj_id == kms::CONNECTOR_ID {
-                kms::refresh_edid(host)?;
+                kms::refresh_edid()?;
             }
             if req.count_props > 0 && !props.is_empty() {
                 let ids = req.props_ptr;
@@ -1209,7 +1209,7 @@ fn kms_add_framebuffer_target(
     // A GPU-tier BO is a native texture with no byte addressing, so its
     // view starts at the texture origin.
     if min_size > bo_size
-        || (tier == crate::dri::BoTier::GpuTexture
+        || (tier.is_device_only()
             && (offset != 0 || req.pitches[0] != bo_stride
                 || req.width > bo_width || req.height > bo_height))
     {
@@ -1236,8 +1236,13 @@ fn kms_add_framebuffer_target(
         id
     };
     crate::dri::with_registry(|r| r.incref(bo_id));
-    let rc = host.kms_addfb(pid, fb_id, bo_id, req.width, req.height, req.pixel_format,
-        req.pitches[0], req.offsets[0]);
+    // A kgpu display machine scans out through display records (Rust GPU
+    // slice 5 Task 8a): its host presenter is never told of a framebuffer.
+    let rc = if crate::dri::kgpu::display_attached() {
+        0
+    } else {
+        host.kms_addfb(pid, fb_id, bo_id, req.width, req.height, req.pixel_format, req.pitches[0], req.offsets[0])
+    };
     if rc < 0 {
         kms::unregister_framebuffer(fb_id);
         if let Ok(kms) = kms_state_mut(proc, ofd_idx) {
@@ -1254,11 +1259,10 @@ fn kms_add_framebuffer_target(
 /// connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
 pub(crate) fn validate_kms_mode(
-    host: &mut dyn HostIO,
     mode: &wasm_posix_shared::dri::WpkDrmModeModeinfo,
 ) -> Result<(), Errno> {
     atomic::umode_valid(mode)?;
-    atomic::connector_mode_valid(host, mode)
+    atomic::connector_mode_valid(mode)
 }
 
 /// `OBJ_SETPROPERTY` / `SETPROPERTY` on an atomic driver

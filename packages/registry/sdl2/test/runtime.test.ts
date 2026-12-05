@@ -10,6 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");
 
 let temp = "";
+let udevLibrary = new Uint8Array();
 
 // Build and fork-instrument both guests before the tests. Linking the SDL2
 // dependency closure takes minutes on a loaded machine.
@@ -22,15 +23,21 @@ beforeAll(() => {
   const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
   const prefix = xtask ? [] : ["run", "-p", "xtask", "--target", hostTarget, "--quiet", "--"];
   const paths = new Map<string, string>();
-  for (const name of ["sdl2", "libwayland", "libxkbcommon", "libffi", "libdrm"]) {
+  for (const name of ["sdl2", "libwayland", "libxkbcommon", "libffi", "libdrm", "libudev-zero"]) {
     paths.set(name, execFileSync(command, [...prefix, "build-deps", "resolve", name, "--arch", "wasm32"],
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n").at(-1)!);
   }
+  // SDL opens libudev.so.1 to find its input devices, and the side module
+  // takes its libc from the program: export what its installed list names
+  // (docs/package-management.md, "Run-time side modules").
+  udevLibrary = new Uint8Array(readFileSync(join(paths.get("libudev-zero")!, "lib/libudev.so")));
+  const udevExports = readFileSync(join(paths.get("libudev-zero")!, "lib/libudev-imports.txt"), "utf8")
+    .split("\n").filter(Boolean).flatMap(symbol => [`-Wl,-u,${symbol}`, `-Wl,--export=${symbol}`]);
   function buildGuest(name: string, extraFlags: string[] = []) {
     const wasm = join(temp, name + ".wasm");
     execFileSync(join(root, "sdk/bin/wasm32posix-cc"), [
       "-O2", `-I${paths.get("sdl2")}/include`, join(here, name + ".c"),
-      ...[...paths.values()].map(path => `-L${path}/lib`), ...extraFlags,
+      ...[...paths.values()].map(path => `-L${path}/lib`), ...extraFlags, ...udevExports,
       "-lSDL2", "-lwayland-client", "-lwayland-egl", "-lwayland-cursor", "-lxkbcommon", "-lffi", "-lgbm", "-ldrm", "-lEGL", "-lGLESv2", "-lm", "-o", `${wasm}.linked`,
     ], { cwd: root, stdio: "inherit" });
     execFileSync("bash", [join(root, "scripts/run-wasm-fork-instrument.sh"), `${wasm}.linked`, "-o", wasm],
@@ -50,6 +57,7 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
   const host = new NodeKernelHost({ onStdout: record, onStderr: record });
   try {
     await host.init();
+    await host.writeFileToVfs("/usr/lib/libudev.so.1", udevLibrary, 0o755);
     let pid = 0;
     const exit = host.spawn(new Uint8Array(readFileSync(join(temp, "text-input.wasm"))).buffer, ["sdl-text-input"], {
       onStarted: started => { pid = started; },

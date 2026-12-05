@@ -745,7 +745,7 @@ pub(crate) fn ioctl(
             crate::syscalls::owned_resource_poll(proc, host, kind, deadline_ns, &mut working)
         }
         W::BO_INFO => crate::syscalls::owned_resource_bo_info(proc, kind, &mut working),
-        W::MMAP | W::MMAP_EXACT => match crate::syscalls::owned_resource_prepare_mmap(proc, kind, source, &working)
+        W::MMAP | W::MMAP_EXACT => match crate::syscalls::owned_resource_prepare_mmap(proc, host, kind, source, &working)
         {
             Ok(plan) => {
                 working.body[..8].copy_from_slice(&(plan.addr() as u64).to_le_bytes());

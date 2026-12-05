@@ -62,7 +62,7 @@ const DESKTOP_FAILURE = /wldesktop: /;
 //   wlterm:  slot (90,120)     (left-anchored)
 //   wlclock: slot (W-680,110)  (right-anchored)
 //   wlpaint: slot (W-840,560)  (right-anchored)
-// The mode IS the pane's device-pixel box (kms-registry buildVirtualConnectorMode,
+// The mode IS the pane's device-pixel box (runtime-core dri::modes preferred_mode_size,
 // even-aligned, clamped [640,3840]×[480,2160]); the logical grid clients lay
 // out in is that mode divided by WLC_SCALE. This demo runs at dpr 1, so the
 // grid is roughly the pane's CSS box — around 1280×612, not the 1920×1080 the

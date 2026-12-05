@@ -7,8 +7,8 @@ use crate::{
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use serde::Deserialize;
 use wasm_posix_program_abi::program_extensions::{
-    klog_v1, loader_v1, memory_group_growth_v1 as growth, memory_group_v3 as G, stack_v1,
-    psync_v1, stat_cache_v1,
+    kgpu_v1, kgpu_v2, klog_v1, loader_v1, memory_group_growth_v1 as growth,
+    memory_group_v3 as G, psync_v1, stack_v1, stat_cache_v1,
 };
 use wasmparser::{Parser, Payload, TypeRef};
 
@@ -16,6 +16,8 @@ const LIMIT: usize = 4096;
 const SUPPORTED: &[&str] = &[
     stack_v1::MODULE,
     klog_v1::MODULE,
+    kgpu_v1::MODULE,
+    kgpu_v2::MODULE,
     loader_v1::MODULE,
     psync_v1::MODULE,
     stat_cache_v1::MODULE,
@@ -57,90 +59,410 @@ fn digest(value: &str) -> bool {
 /// No resource is admitted here. A kernel-owned group/target transaction must
 /// still choose limits, reserve a receipt and bind its exact prepared bytes.
 pub fn read_layout(bytes: &[u8]) -> Result<GroupedMemoryLayout, String> {
-    let mut declaration = None;
-    let mut imported = 0;
-    let mut growth_imported = 0;
+    let mut check = LayoutCheck::default();
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|error| format!("invalid grouped artifact: {error}"))? {
             Payload::CustomSection(section) if section.name() == G::SECTION => {
-                if declaration.is_some() || section.data().len() > LIMIT {
-                    return Err("duplicate or oversized grouped artifact declaration".into());
-                }
-                declaration = Some(
-                    serde_json::from_slice::<Declaration<'_>>(section.data())
-                        .map_err(|_| String::from("invalid grouped artifact declaration"))?,
-                );
+                check.declaration(section.data())?;
             }
             Payload::ImportSection(section) => {
                 for entry in section.into_imports() {
-                    let entry = entry.map_err(|_| String::from("invalid grouped import"))?;
-                    if entry.module == growth::MODULE && entry.name == growth::IMPORT
-                        && matches!(entry.ty, TypeRef::Func(_)) { growth_imported += 1; }
-                    if let TypeRef::Memory(memory) = entry.ty {
-                        imported += 1;
-                        if entry.module != G::MODULE
-                            || entry.name != G::IMPORT
-                            || memory.memory64
-                            || !memory.shared
-                            || memory.page_size_log2.is_some()
-                            || memory.initial != 1
-                            || memory.maximum != Some(65536)
-                        {
-                            return Err("incompatible grouped physical memory import".into());
-                        }
-                    }
+                    check.import(&entry.map_err(|_| String::from("invalid grouped import"))?)?;
                 }
             }
             Payload::DataSection(section) => {
                 for segment in section {
-                    if !matches!(
-                        segment
-                            .map_err(|_| String::from("invalid grouped data segment"))?
-                            .kind,
-                        wasmparser::DataKind::Passive
-                    ) {
-                        return Err(
-                            "grouped executable must defer active data initialization".into()
-                        );
-                    }
+                    let segment =
+                        segment.map_err(|_| String::from("invalid grouped data segment"))?;
+                    check.data_segment(matches!(segment.kind, wasmparser::DataKind::Passive))?;
                 }
             }
-            Payload::MemorySection(_) => {
-                return Err("grouped executable must import its physical memory".into());
-            }
-            Payload::StartSection { .. } => {
-                return Err("grouped executable must defer native start".into());
-            }
+            Payload::MemorySection(_) => LayoutCheck::memory_section()?,
+            Payload::StartSection { .. } => LayoutCheck::start_section()?,
             _ => (),
         }
     }
-    let d = declaration.ok_or_else(|| String::from("missing grouped artifact declaration"))?;
-    if imported != 1 || growth_imported != 1 || d.kernel_growth != growth::VERSION
-        || d.version != G::VERSION
-        || d.layout != G::LAYOUT
-        || d.thread_attach != 2
-        || d.cooperative_stop != 3
-        || d.execution_barrier != 1
-        || d.ordered_wait_queue != 2
-        || d.access_profile != "outlined"
-        || d.initial_pages > d.maximum_pages
-        || d.maximum_pages == 0
-        || d.maximum_pages > 65536
-        || !digest(&d.source_sha256)
-        || !digest(&d.helpers_sha256)
-    {
-        return Err("incompatible grouped artifact layout or virtual limits".into());
+    check.finish()
+}
+
+/// The grouped-layout rules, fed one section fact at a time so that a walker
+/// holding the whole module ([`read_layout`]) and one streaming it in a
+/// fixed window ([`scan_side_module_variant`]) judge by the same code.
+#[derive(Default)]
+pub struct LayoutCheck {
+    declaration: Option<Declared>,
+    imported: u32,
+    growth_imported: u32,
+}
+
+/// A declaration's values, owned, so a streaming walker can drop the bytes.
+struct Declared {
+    version: u32,
+    layout: u32,
+    thread_attach: u32,
+    cooperative_stop: u32,
+    execution_barrier: u32,
+    ordered_wait_queue: u32,
+    kernel_growth: u32,
+    initial_pages: u32,
+    maximum_pages: u32,
+    outlined: bool,
+    source_sha256: Option<[u8; 32]>,
+    helpers_digest: bool,
+}
+
+impl LayoutCheck {
+    /// The `G::SECTION` custom section's payload.
+    pub fn declaration(&mut self, data: &[u8]) -> Result<(), String> {
+        if self.declaration.is_some() || data.len() > LIMIT {
+            return Err("duplicate or oversized grouped artifact declaration".into());
+        }
+        let d = serde_json::from_slice::<Declaration<'_>>(data)
+            .map_err(|_| String::from("invalid grouped artifact declaration"))?;
+        let source_sha256 = digest(&d.source_sha256).then(|| {
+            let mut out = [0u8; 32];
+            for (index, byte) in out.iter_mut().enumerate() {
+                // `digest` admitted 64 lowercase hex digits.
+                *byte = u8::from_str_radix(&d.source_sha256[index * 2..index * 2 + 2], 16)
+                    .unwrap_or_default();
+            }
+            out
+        });
+        self.declaration = Some(Declared {
+            version: d.version,
+            layout: d.layout,
+            thread_attach: d.thread_attach,
+            cooperative_stop: d.cooperative_stop,
+            execution_barrier: d.execution_barrier,
+            ordered_wait_queue: d.ordered_wait_queue,
+            kernel_growth: d.kernel_growth,
+            initial_pages: d.initial_pages,
+            maximum_pages: d.maximum_pages,
+            outlined: d.access_profile == "outlined",
+            source_sha256,
+            helpers_digest: digest(&d.helpers_sha256),
+        });
+        Ok(())
     }
-    let mut source_sha256 = [0u8; 32];
-    for (index, byte) in source_sha256.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&d.source_sha256[index * 2..index * 2 + 2], 16)
-            .map_err(|_| String::from("invalid grouped source digest"))?;
+
+    /// One import, of any kind.
+    pub fn import(&mut self, entry: &wasmparser::Import<'_>) -> Result<(), String> {
+        if entry.module == growth::MODULE
+            && entry.name == growth::IMPORT
+            && matches!(entry.ty, TypeRef::Func(_))
+        {
+            self.growth_imported += 1;
+        }
+        if let TypeRef::Memory(memory) = entry.ty {
+            self.imported += 1;
+            if entry.module != G::MODULE
+                || entry.name != G::IMPORT
+                || memory.memory64
+                || !memory.shared
+                || memory.page_size_log2.is_some()
+                || memory.initial != 1
+                || memory.maximum != Some(65536)
+            {
+                return Err("incompatible grouped physical memory import".into());
+            }
+        }
+        Ok(())
     }
-    Ok(GroupedMemoryLayout {
-        source_sha256,
-        initial_pages: d.initial_pages,
-        maximum_pages: d.maximum_pages,
-    })
+
+    /// One data segment, passive or active.
+    pub fn data_segment(&mut self, passive: bool) -> Result<(), String> {
+        if passive {
+            Ok(())
+        } else {
+            Err("grouped executable must defer active data initialization".into())
+        }
+    }
+
+    pub fn memory_section() -> Result<(), String> {
+        Err("grouped executable must import its physical memory".into())
+    }
+
+    pub fn start_section() -> Result<(), String> {
+        Err("grouped executable must defer native start".into())
+    }
+
+    pub fn finish(self) -> Result<GroupedMemoryLayout, String> {
+        let d = self
+            .declaration
+            .ok_or_else(|| String::from("missing grouped artifact declaration"))?;
+        let source_sha256 = match d.source_sha256 {
+            Some(source) if self.imported == 1
+                && self.growth_imported == 1
+                && d.kernel_growth == growth::VERSION
+                && d.version == G::VERSION
+                && d.layout == G::LAYOUT
+                && d.thread_attach == 2
+                && d.cooperative_stop == 3
+                && d.execution_barrier == 1
+                && d.ordered_wait_queue == 2
+                && d.outlined
+                && d.initial_pages <= d.maximum_pages
+                && d.maximum_pages != 0
+                && d.maximum_pages <= 65536
+                && d.helpers_digest => source,
+            _ => return Err("incompatible grouped artifact layout or virtual limits".into()),
+        };
+        Ok(GroupedMemoryLayout {
+            source_sha256,
+            initial_pages: d.initial_pages,
+            maximum_pages: d.maximum_pages,
+        })
+    }
+}
+
+/// What a streamed scan of a side-module variant found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VariantScan {
+    /// The module has a `dylink.0` custom section: it is a side module.
+    pub dylink: bool,
+    pub layout: GroupedMemoryLayout,
+    /// The answer of the marker body asked for (see
+    /// [`scan_side_module_variant`]), when one was found and read.
+    pub marker: Option<crate::facts::MarkerAnswer>,
+}
+
+/// Why a streamed scan stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanError<E> {
+    /// The caller's read failed.
+    Read(E),
+    /// The bytes are not a grouped side-module translation, or an entry
+    /// the scan has to decode is larger than half the window.
+    Refused(String),
+}
+
+/// Scan a grouped side-module variant of `size` bytes in one pass through a
+/// caller-owned `window`, without holding the module: `read(buffer, offset)`
+/// fills a part of the window from the file, and `consume` sees every byte
+/// exactly once, in file order (the kernel hashes it).
+///
+/// Why: the kernel admits a variant inside a channel request, and its heap
+/// must not grow by the size of whatever file a caller names
+/// (`runtime_core::side_module_variant`). The window bounds the memory, and
+/// half of it bounds any single entry the scan decodes (an import group, an
+/// export, the marker body, a section name): a larger one is refused.
+///
+/// Facts gathered: the `dylink.0` section, the grouped layout (by
+/// [`LayoutCheck`], as [`read_layout`] judges it), and the marker body of
+/// function `marker` (a module index), or, when `marker` is `None`, of the
+/// function the module exports as `__abi_version`. The ABI epoch is that
+/// marker's constant; a wrapper's body answers a `Call`, and the caller scans
+/// again for the callee, comparing the bytes it saw both times.
+pub fn scan_side_module_variant<E>(
+    size: u64,
+    window: &mut [u8],
+    marker: Option<u32>,
+    read: impl FnMut(&mut [u8], u64) -> Result<usize, E>,
+    consume: impl FnMut(&[u8]),
+) -> Result<VariantScan, ScanError<E>> {
+    let refused = |message: &str| ScanError::Refused(String::from(message));
+    if window.len() < 1024 {
+        return Err(refused("scan window too small"));
+    }
+    let mut stream = Stream { window, start: 0, end: 0, offset: 0, read_to: 0, size, read, consume };
+    let header = stream.entry(size, |reader| reader.read_bytes(8).map(|bytes| bytes == b"\0asm\x01\0\0\0"))?;
+    if !header {
+        return Err(refused("not a WebAssembly module"));
+    }
+    let mut check = LayoutCheck::default();
+    let mut dylink = false;
+    let mut imported_functions = 0u32;
+    let mut exported_marker = None;
+    let mut answer = None;
+    while stream.offset < size {
+        let (id, length) =
+            stream.entry(size, |reader| Ok((reader.read_u8()?, reader.read_var_u32()?)))?;
+        let end = stream.offset + u64::from(length);
+        if end > size {
+            return Err(refused("a section runs past the end of the module"));
+        }
+        match id {
+            0 => {
+                let name = stream.entry(end, |reader| {
+                    reader.read_string().map(|name| (name == "dylink.0", name == G::SECTION))
+                })?;
+                dylink |= name.0;
+                if name.1 {
+                    let length = end - stream.offset;
+                    if length > LIMIT as u64 {
+                        return Err(refused("duplicate or oversized grouped artifact declaration"));
+                    }
+                    stream
+                        .entry(end, |reader| Ok(check.declaration(reader.read_bytes(length as usize)?)))?
+                        .map_err(ScanError::Refused)?;
+                }
+            }
+            2 => {
+                let count = stream.entry(end, |reader| reader.read_var_u32())?;
+                for _ in 0..count {
+                    stream
+                        .entry(end, |reader| {
+                            let mut result = Ok(());
+                            for entry in reader.read::<wasmparser::Imports<'_>>()? {
+                                let (_, import) = entry?;
+                                if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                                    imported_functions += 1;
+                                }
+                                if result.is_ok() {
+                                    result = check.import(&import);
+                                }
+                            }
+                            Ok(result)
+                        })?
+                        .map_err(ScanError::Refused)?;
+                }
+            }
+            5 => LayoutCheck::memory_section().map_err(ScanError::Refused)?,
+            8 => LayoutCheck::start_section().map_err(ScanError::Refused)?,
+            7 if marker.is_none() => {
+                let count = stream.entry(end, |reader| reader.read_var_u32())?;
+                for _ in 0..count {
+                    let export = stream.entry(end, |reader| {
+                        let export = reader.read::<wasmparser::Export<'_>>()?;
+                        Ok((export.kind == wasmparser::ExternalKind::Func
+                            && export.name == "__abi_version")
+                            .then_some(export.index))
+                    })?;
+                    // The last export of the name wins, as `read_i32_const_export` reads it.
+                    exported_marker = export.or(exported_marker);
+                }
+            }
+            10 => {
+                let wanted = marker
+                    .or(exported_marker)
+                    .and_then(|index| index.checked_sub(imported_functions));
+                let count = stream.entry(end, |reader| reader.read_var_u32())?;
+                for ordinal in 0..count {
+                    let length = stream.entry(end, |reader| reader.read_var_u32())?;
+                    if Some(ordinal) == wanted && (length as usize) <= stream.window.len() / 2 {
+                        answer = stream.entry(end, |reader| {
+                            let body = reader.read_bytes(length as usize)?;
+                            Ok(crate::facts::read_marker_body(&wasmparser::FunctionBody::new(
+                                wasmparser::BinaryReader::new(body, 0),
+                            )))
+                        })?;
+                    } else {
+                        stream.skip(u64::from(length))?;
+                    }
+                }
+            }
+            11 => {
+                let count = stream.entry(end, |reader| reader.read_var_u32())?;
+                for _ in 0..count {
+                    match stream.entry(end, |reader| reader.read_var_u32())? {
+                        1 => {
+                            let length = stream.entry(end, |reader| reader.read_var_u32())?;
+                            stream.skip(u64::from(length))?;
+                        }
+                        0 | 2 => check.data_segment(false).map_err(ScanError::Refused)?,
+                        _ => return Err(refused("invalid grouped data segment")),
+                    }
+                }
+            }
+            _ => {}
+        }
+        if stream.offset > end {
+            return Err(refused("a section's entries run past its size"));
+        }
+        stream.skip(end - stream.offset)?;
+    }
+    let layout = check.finish().map_err(ScanError::Refused)?;
+    Ok(VariantScan { dylink, layout, marker: answer })
+}
+
+/// A sequential read of a file through a fixed window. Every byte is read
+/// once, in order, and handed to `consume` as it arrives.
+struct Stream<'w, R, C> {
+    window: &'w mut [u8],
+    /// The unread part of the window is `window[start..end]`.
+    start: usize,
+    end: usize,
+    /// The file offset of `window[start]`.
+    offset: u64,
+    /// The file offset of `window[end]`.
+    read_to: u64,
+    size: u64,
+    read: R,
+    consume: C,
+}
+
+impl<'w, E, R: FnMut(&mut [u8], u64) -> Result<usize, E>, C: FnMut(&[u8])> Stream<'w, R, C> {
+    /// Keep at least half a window buffered while the file has it.
+    fn top_up(&mut self) -> Result<(), ScanError<E>> {
+        if self.end - self.start >= self.window.len() / 2 || self.read_to == self.size {
+            return Ok(());
+        }
+        self.window.copy_within(self.start..self.end, 0);
+        self.end -= self.start;
+        self.start = 0;
+        while self.end < self.window.len() && self.read_to < self.size {
+            let want = (self.window.len() - self.end).min((self.size - self.read_to) as usize);
+            let filled = self.fill(self.end, want)?;
+            self.end += filled;
+        }
+        Ok(())
+    }
+
+    /// Read up to `want` bytes into `window[at..]`, and consume them.
+    fn fill(&mut self, at: usize, want: usize) -> Result<usize, ScanError<E>> {
+        let read = (self.read)(&mut self.window[at..at + want], self.read_to)
+            .map_err(ScanError::Read)?;
+        if read == 0 || read > want {
+            return Err(ScanError::Refused(String::from("the file ends before its size")));
+        }
+        (self.consume)(&self.window[at..at + read]);
+        self.read_to += read as u64;
+        Ok(read)
+    }
+
+    /// Decode one entry that ends at or before `limit` from the buffered
+    /// bytes. `decode` must not keep borrows of the window.
+    fn entry<T>(
+        &mut self,
+        limit: u64,
+        decode: impl FnOnce(&mut wasmparser::BinaryReader<'_>) -> wasmparser::Result<T>,
+    ) -> Result<T, ScanError<E>> {
+        self.top_up()?;
+        let available = (self.end - self.start).min(limit.saturating_sub(self.offset) as usize);
+        let mut reader = wasmparser::BinaryReader::new(
+            &self.window[self.start..self.start + available],
+            self.offset as usize,
+        );
+        let value = decode(&mut reader)
+            .map_err(|error| ScanError::Refused(format!("invalid side-module variant: {error}")))?;
+        let used = reader.current_position();
+        self.start += used;
+        self.offset += used as u64;
+        Ok(value)
+    }
+
+    /// Pass over `length` bytes, consuming them.
+    fn skip(&mut self, mut length: u64) -> Result<(), ScanError<E>> {
+        let buffered = (length.min((self.end - self.start) as u64)) as usize;
+        self.start += buffered;
+        self.offset += buffered as u64;
+        length -= buffered as u64;
+        if length == 0 {
+            return Ok(());
+        }
+        if self.read_to + length > self.size {
+            return Err(ScanError::Refused(String::from("an entry runs past the end of the module")));
+        }
+        self.start = 0;
+        self.end = 0;
+        while length > 0 {
+            let want = (self.window.len() as u64).min(length) as usize;
+            let read = self.fill(0, want)?;
+            length -= read as u64;
+            self.offset += read as u64;
+        }
+        Ok(())
+    }
 }
 
 /// Explicit backend admission combines the ordinary ABI/export checks with

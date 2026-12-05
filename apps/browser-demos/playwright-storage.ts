@@ -1,7 +1,6 @@
 import type { LaunchOptions } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -55,10 +54,124 @@ export function ownedBrowserStorageRoot(): string | undefined {
   return owner.pid === process.pid ? root : undefined;
 }
 
-export async function removeBrowserStorageRoot(root: string): Promise<void> {
+export async function removeBrowserStorageRoot(root: string): Promise<string[]> {
   if (root !== ownedBrowserStorageRoot()) throw new Error("Cannot remove another runner's browser storage");
-  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   delete process.env[storageKey];
+  return removeTreeBestEffort(root);
+}
+
+/**
+ * Remove `path` entry by entry and return the paths the OS refused, with
+ * every other entry gone. WHY: on macOS a browser profile's empty
+ * Documents, Downloads and Library folders carry com.apple.provenance and
+ * com.apple.quarantine, and rmdir answers EACCES for them. A recursive rm
+ * stops at the first refusal, which left whole run trees (the Vite
+ * source-only copy alone is about 600 MB) behind. Symbolic links are
+ * removed, never followed.
+ */
+export function removeTreeBestEffort(
+  path: string,
+  hooks: { readonly afterList?: (directory: string) => void } = {},
+): string[] {
+  const refused: string[] = [];
+  // Node has no openat/fdopendir, so a directory is walked by path. Re-check
+  // its identity (no link, same device and inode) after listing it and
+  // before each entry, so a directory swapped for a symbolic link while it
+  // is walked is refused rather than followed.
+  const unchanged = (entry: string, before: { dev: number; ino: number }): boolean => {
+    try {
+      const now = lstatSync(entry);
+      return now.isDirectory() && !now.isSymbolicLink() && now.dev === before.dev && now.ino === before.ino;
+    } catch {
+      return false;
+    }
+  };
+  const visit = (entry: string): boolean => {
+    let stat;
+    try {
+      stat = lstatSync(entry);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      refused.push(entry);
+      return false;
+    }
+    if (stat.isDirectory()) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(entry);
+      } catch {
+        refused.push(entry);
+        return false;
+      }
+      hooks.afterList?.(entry);
+      let empty = true;
+      for (const name of names) {
+        if (!unchanged(entry, stat)) {
+          refused.push(entry);
+          return false;
+        }
+        empty = visit(join(entry, name)) && empty;
+      }
+      if (!empty) return false;
+      try {
+        rmdirSync(entry);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+        refused.push(entry);
+        return false;
+      }
+    }
+    try {
+      unlinkSync(entry);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      refused.push(entry);
+      return false;
+    }
+  };
+  visit(path);
+  return refused;
+}
+
+/**
+ * This run's own temporary directory, when tests/playwright-run.ts made one:
+ * `<worktree>/.scratch/validation-scratch/<run id>/tmp`. Everything in it is
+ * the run's (browser profiles, the Vite source-only and public copies,
+ * compile caches). The path's shape alone is not trusted: the directory is
+ * returned by its real path only when that is exactly the run's directory
+ * under `worktree`, so no ancestor link redirects the cleanup, and `tmp`
+ * itself must be a real directory this user owns.
+ */
+export function runTemporaryDirectory(
+  env: NodeJS.ProcessEnv,
+  worktree: string,
+  onRefused?: (reason: string) => void,
+): string | undefined {
+  const temporary = env.TMPDIR?.replace(/\/+$/, "");
+  const id = env.KANDELO_PLAYWRIGHT_RUN_ID;
+  // Not a tests/playwright-run.ts run: there is no run directory to refuse.
+  if (temporary === undefined || id === undefined) return undefined;
+  // A run directory that is refused is reported, so the per-run leak the
+  // cleanup exists for (~600 MB) cannot come back unnoticed.
+  const refuse = (reason: string) => {
+    onRefused?.(`${temporary}: ${reason}`);
+    return undefined;
+  };
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith(".")) return refuse(`run id ${JSON.stringify(id)} is not a plain name`);
+  let real: string, expected: string;
+  try {
+    const stat = lstatSync(temporary);
+    if (stat.isSymbolicLink()) return refuse("it is a symbolic link");
+    if (!stat.isDirectory()) return refuse("it is not a directory");
+    if (stat.uid !== process.getuid?.()) return refuse(`it belongs to uid ${stat.uid}`);
+    real = realpathSync(temporary);
+    expected = join(realpathSync(worktree), ".scratch", "validation-scratch", id, "tmp");
+  } catch (error) {
+    return refuse(String(error));
+  }
+  return real === expected ? real : refuse(`its real path ${real} is not ${expected}`);
 }
 
 export function webkitTemporaryDirectory(): string | undefined {

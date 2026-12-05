@@ -4,6 +4,7 @@ import {
   resolveDemoRuntime, resolveDemoWeb, resolveDemoActivity, type KandeloDemoConfig, type ActivityCategory,
 } from "./demo-config";
 import type { SessionLaunch } from "./package-sessions";
+import { activityUnavailableOnMachine, launchBackendOnMachine } from "./kgpu-display";
 
 export interface ImageActivity {
   id: string;
@@ -22,7 +23,14 @@ export interface ImageActivityController {
   prepare(id: string, progress: (message: string) => void, assertCurrent: () => void): Promise<ImageActivity>;
 }
 
-export function imageActivity(config: KandeloDemoConfig, id: string, bootProfileId: string): ImageActivity {
+/**
+ * `machine.kgpuDisplay` says whether the computer the Activity would run in
+ * is a kgpu display machine (Rust GPU slice 6 ruling H6): Activities do not
+ * cross machine kinds, and every KMS launch on a display machine is grouped
+ * (a framebuffer launch stays ordinary; see `launchBackendOnMachine`).
+ */
+export function imageActivity(config: KandeloDemoConfig, id: string, bootProfileId: string,
+  machine: { kgpuDisplay: boolean } = { kgpuDisplay: false }): ImageActivity {
   if (!Object.hasOwn(config.profiles ?? {}, id)) throw new Error(`Unknown image activity: ${id}`);
   const identity = resolveDemoIdentity(config, id);
   const init = resolveDemoInit(config, id);
@@ -40,6 +48,9 @@ export function imageActivity(config: KandeloDemoConfig, id: string, bootProfile
     launch: { ...(runtime.executionBackend === undefined ? {} : { executionBackend: runtime.executionBackend }), executable: "/bin/sh", args: [], cwd: "/", requires: [], surface: display ? "display" : "terminal",
       ...(display ? { display } : {}), ...(presentation?.displayScale === undefined ? {} : { displayScale: presentation.displayScale }) },
   };
+  if (machine.kgpuDisplay && activity.launch.surface === "display") {
+    activity.launch = { ...activity.launch, executionBackend: launchBackendOnMachine("kgpu", activity.launch) };
+  }
   if (declaredActivity?.shellCommand !== undefined && web?.requiredPorts.length) {
     activity.launch = { surface: "web", host: "localhost", port: web.requiredPorts[0], path: "/" };
   } else if (declaredActivity?.shellCommand === undefined && init !== null && !("shellCommand" in init)) {
@@ -49,6 +60,10 @@ export function imageActivity(config: KandeloDemoConfig, id: string, bootProfile
       activity.unavailable = "This declaration starts machine init, not an application. It needs a supervised runtime service definition; launching it will not reboot the computer.";
     }
   }
+  // Last, so the machine-kind boundary is the reason shown: it holds
+  // whatever the profile declares.
+  const crossesMachineKind = activityUnavailableOnMachine(runtime, machine.kgpuDisplay);
+  if (crossesMachineKind !== undefined) activity.unavailable = crossesMachineKind;
   return activity;
 }
 

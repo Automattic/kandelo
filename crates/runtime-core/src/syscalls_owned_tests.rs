@@ -2246,3 +2246,74 @@ fn grouped_cpu_prefix_maps_encode_the_full_descriptor_object_without_population(
     table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
     sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
 }
+
+/// A kgpu BO (Rust GPU slice 5 ruling G9) through an owned capability: one
+/// made here from a dumb BO by hand, since only the tier matters to these
+/// paths. Returns (proc, host, fd, driver token, BO capability, bo).
+fn owned_kgpu_bo() -> (Process, MockHostIO, i32, u32, W::Packet, u32) {
+    let mut proc = Process::new(1);
+    let mut host = MockHostIO::new();
+    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+    let token = acquire(&mut proc, &mut host, fd, 1);
+    let captured = create(&mut proc, &mut host, token, 1);
+    let bo = match proc.owned_resources.resources[proc
+        .owned_resources
+        .index(captured.source_token, 1, proc.exec_generation)
+        .unwrap()]
+    .kind
+    .unwrap()
+    {
+        crate::owned_resource::Kind::Bo { bo, .. } => bo,
+        _ => unreachable!(),
+    };
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = crate::dri::BoTier::Kgpu);
+    (proc, host, fd, token, captured, bo)
+}
+
+fn end_owned_kgpu_bo(mut proc: Process, mut host: MockHostIO, fd: i32, token: u32, captured: W::Packet, bo: u32,
+    tx: u64, driver_tx: u64) {
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = crate::dri::BoTier::CpuShared);
+    release(&mut proc, &mut host, captured.source_token, tx, true);
+    release(&mut proc, &mut host, token, driver_tx, false);
+    sys_close(&mut proc, &mut host, fd).unwrap();
+}
+
+#[test]
+fn kgpu_bo_owned_map_refused() {
+    let (mut proc, mut host, fd, token, captured, bo) = owned_kgpu_bo();
+    let mut map = W::Packet {
+        action: W::MMAP,
+        token,
+        transaction: 2,
+        acknowledge: 1,
+        source_token: captured.source_token,
+        length: 32,
+        ..Default::default()
+    };
+    map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
+    map.body[16..24].copy_from_slice(&(u64::from(bo) << 12).to_le_bytes());
+    map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
+    map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
+    assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EINVAL as i32));
+    assert!(host.gbm_bo_bind_calls.is_empty());
+    end_owned_kgpu_bo(proc, host, fd, token, captured, bo, 1, 3);
+}
+
+#[test]
+fn kgpu_bo_owned_tier_code() {
+    let (mut proc, mut host, fd, token, captured, bo) = owned_kgpu_bo();
+    let info = call(
+        &mut proc,
+        &mut host,
+        W::Packet {
+            action: W::BO_INFO,
+            transaction: 1,
+            token: captured.source_token,
+            length: 32,
+            ..Default::default()
+        },
+    );
+    assert_eq!(info.result, 0);
+    assert_eq!(word(&info, 24), 1, "device-only: no CPU storage to map");
+    end_owned_kgpu_bo(proc, host, fd, token, captured, bo, 2, 2);
+}

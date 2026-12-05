@@ -11,7 +11,10 @@ it.each(["wasm32", "wasm64"] as const)("passes live GBM native window sizes thro
   try {
     const { gl, calls } = loggingGraphicsGl();
     const result = await runCentralizedProgram({
-      programPath, argv: ["gbm-native-window"], useDefaultRootfs: false,
+      // Old-stack EGL stays on an ordinary machine, also under
+      // KANDELO_TEST_KGPU_DISPLAY=1: a kgpu display machine refuses it
+      // (Rust GPU slice 6 ruling H10; dri-kms-gl-attach-ordering pins that).
+      programPath, argv: ["gbm-native-window"], useDefaultRootfs: false, kgpuDisplay: false,
       onKernelReady(kernel, pid) {
         kernel.gl.attachCanvas(pid, { getContext: () => gl } as unknown as OffscreenCanvas);
       },

@@ -982,6 +982,123 @@ list or desktop dependency is required. The runtime retains kernel descriptor
 binding; availability in an image does not opt an ordinary launch into sharing.
 See [shared-memory groups](shared-memory-groups.md) for launch and trust limits.
 
+**Side-module variants.** A grouped process loads a side module only through
+its translated variant, so the resolver derives one for each side module a
+grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
+
+- a program with a `shared_memory_from` output derives one for each `.so`
+  `[[runtime_files]]` artifact. The manifest loader declares it as a derived
+  ZIP output beside the source (`lib/scummvm/libsky.so` →
+  `lib/scummvm/libsky-shared.zip`, output name `libsky-shared`), so it is
+  receipted, mirrored and validated like any output and reaches image
+  recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
+  keyed by the SHA-256 of the installed library;
+- a library derives one for each `.so` in `[outputs].libs`, as a declared
+  output beside it (`lib/libfoo.so` → `lib/libfoo-shared.wasm`). Fresh
+  builds, cache admission and complete receipts validate it like any
+  declared output, and also require its layout to name the SHA-256 of the
+  library beside it. A bundle that installs the library installs the variant
+  at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+  (the Node bundle does).
+
+**Run-time side modules.** A program that opens a library by name at run
+time needs the library's side module in its image. Nothing in the program's
+own outputs names it, and the package that does the loading is often a static
+library linked into the program (sdl2 into ffplay), so two declarations say
+it (`tools/xtask/src/runtime_side_modules.rs`):
+
+```toml
+# libudev-zero/package.toml: where an image installs the side module.
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]   # what a loading program exports
+
+[[side_modules]]
+artifact = "lib/libudev.so"          # a .so of [outputs].libs
+guest_path = "/usr/lib/libudev.so.1" # the name programs open
+
+# sdl2/package.toml: the libraries its programs load at run time.
+depends_on = ["libudev-zero@1.0.5", ...]
+runtime_libraries = ["libudev-zero@1.0.5"]
+```
+
+Each `runtime_libraries` entry must also be in `depends_on`, and must name a
+library with `[[side_modules]]`, which in turn needs its grouped variants.
+For an image recipe, the resolver walks the image's dependency closure and
+hands it every side module that a package in the closure lists, through
+`WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
+private work directory: the library's guest path, and the library file and
+its variant from the library's validated cache entry, each with its size and
+SHA-256. The shell composer installs the library at its guest path and the
+variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+library install it once, and different bytes at one path are refused. A
+static link is not a run-time load: libinput links libudev.a and lists
+nothing, so a compositor image carries no `libudev.so.1` on its account.
+A partial image's closure holds only its selected programs, so it carries
+only what they load. Both declarations enter the declaring package's cache
+key. The installed files are eager: library outputs are not in the
+package-mirror projection that serves `kandelo-lazy:` members, so there is no
+lazy URL for them yet.
+
+A side module takes its libc, and anything else it does not define, from the
+program that loads it: each function it imports from `env` and each symbol it
+imports through `GOT.func` or `GOT.mem` must be an export of the program, or
+`dlopen` fails ("function import requires a callable"). A static program links
+only the libc members it calls, so it must be linked with
+`-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
+(`tools/xtask/src/side_module_imports.rs`):
+
+- **The list.** A library with `[[side_modules]]` installs, beside each side
+  module, the symbols a program must export for it: `lib/libfoo.so` ->
+  `lib/libfoo-imports.txt`, one symbol per line in byte order, listed in
+  `[outputs].files` (the manifest loader refuses a `[[side_modules]]` entry
+  without it). The recipe derives it from the installed module with
+  `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
+  The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
+  activation provides, the loader's own globals, tables and memory, and the
+  module's own exports are left out. Fresh outputs, cache admission and receipt
+  validation refuse a list that differs from the module.
+- **The flags.** The resolver hands every package whose dependency closure
+  lists a library in `runtime_libraries` the union of those lists in
+  `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
+  directory, beside `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`). The package that
+  loads the library puts the flags where its consumers link from: sdl2 appends
+  them to `sdl2.pc`'s `Libs`, so FFmpeg, Freeciv and the SDL_mixer, SDL_image
+  and SDL_ttf consumers get them through pkg-config. A recipe that links the
+  library without its pkg-config file (LÖVE, the SDL2 playground, ScummVM's
+  `sdl2-config` shim) turns the resolver's list into the same flags.
+- **The check.** After a program package builds, the resolver fails it when one
+  of its programs imports the SDK's dynamic loader (`env.__wasm_dlopen`) and
+  does not export every symbol of every list in its closure, naming the program
+  and the missing symbols. A program that cannot `dlopen` (ffmpeg and ffprobe
+  beside ffplay) is not checked. ScummVM checks its own engine plugins the same
+  way in its recipe (`build-scummvm.sh`, "Exporting plugin imports").
+
+The resolver stamps each side module's ABI contract first (idempotently), so
+the installed bytes are the ones the variant names, then runs
+`wasm32posix-shared-memory --side-module` and validates a single
+`program.wasm` whose layout records that digest. A derived output name or
+path never shadows a declared one. A program without a grouped output derives
+none. To opt out, declare why:
+
+```toml
+[shared_memory]
+side_module_variants = false
+reason = "…"
+```
+
+The opt-out covers every side module of the package. `cargo xtask build-deps
+show <pkg>` prints its reason, and the package README must state the same
+reason: an opt-out is a recorded boundary for review, never a way around a
+translator failure, which is a platform defect to fix. Standalone local
+installation (`install-local-binary.sh`) never rewrites an installed
+generation member, so it refuses a side module that does not already carry
+the current ABI contract; stamp it before installing it.
+
+The translator, its helpers and this derivation enter the cache key of the
+packages that derive variants, with the derived list itself.
+
 Optional [package session procedures](package-sessions.md) use this same
 runtime-file contract. Packages declare offer setup forms, participant join
 forms, and launch arguments; images install their manifests for runtime

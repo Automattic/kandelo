@@ -706,6 +706,7 @@ pub(crate) enum OwnedMappingPlan {
 impl OwnedMappingPlan {
     pub(crate) fn bo(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
@@ -714,6 +715,12 @@ impl OwnedMappingPlan {
     ) -> Result<Self, Errno> {
         if proc.memory.group_virtual_extent().is_some() && flags & wasm_posix_shared::mmap::MAP_SHARED == 0 {
             return Err(Errno::EOPNOTSUPP);
+        }
+        // On a kgpu display machine a dumb buffer's pixels must live in
+        // memory-group storage, the only storage the GPU worker scans out
+        // (`dri::kgpu::refuse_ordinary_dumb`).
+        if proc.memory.group_virtual_extent().is_none() && crate::dri::kgpu::display_attached() {
+            return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, proc.pid as u32));
         }
         if proc.memory.group_virtual_extent().is_none()
             && !crate::dri::with_registry(|r| r.ordinary_storage_allowed(bo)) {
@@ -955,6 +962,7 @@ pub(crate) fn prepare_group_device_retirement(proc: &Process, effect: crate::mem
 }
 pub(crate) fn owned_resource_prepare_mmap(
     proc: &mut Process,
+    host: &mut dyn HostIO,
     kind: Kind,
     source: Option<Kind>,
     packet: &W::Packet,
@@ -1040,7 +1048,7 @@ pub(crate) fn owned_resource_prepare_mmap(
     // Exact FILE/BO authority changes custody, not mmap range semantics.
     // Accept the same bounded prefix through owned and public entry points;
     // the staged constructor still preserves every replacement mapping.
-    if tier == crate::dri::BoTier::GpuTexture || len as u64 > rounded {
+    if tier.is_device_only() || len as u64 > rounded {
         return Err(Errno::EINVAL);
     }
     let identity = if packet.action == W::MMAP_EXACT {
@@ -1048,7 +1056,7 @@ pub(crate) fn owned_resource_prepare_mmap(
             id: proc.memory.reserve_exact_mapping_id()?, source_file: target.id.0, source_bo: Some(bo),
         })
     } else { None };
-    Ok(OwnedMappingPlan::bo(proc, addr, len, prot, flags, bo)?.with_identity(identity))
+    Ok(OwnedMappingPlan::bo(proc, host, addr, len, prot, flags, bo)?.with_identity(identity))
 }
 
 pub(crate) fn owned_resource_unmap_exact(
@@ -1200,10 +1208,8 @@ pub(crate) fn owned_resource_bo_info(
     crate::dri::with_registry(|registry| {
         let bo = registry.get(bo).ok_or(Errno::EBADF)?;
         packet.body[..8].copy_from_slice(&bo.size.to_le_bytes());
-        let tier = match bo.tier {
-            crate::dri::BoTier::CpuShared => 0,
-            crate::dri::BoTier::GpuTexture => 1,
-        };
+        // 1: no CPU storage (either GPU tier), so no mapping.
+        let tier = if bo.tier.is_device_only() { 1 } else { 0 };
         for (offset, value) in [
             (8, bo.width),
             (12, bo.height),

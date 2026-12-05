@@ -7,6 +7,12 @@ on both standalone KMSDRM and Wayland displays. Inside a Wayland session,
 SDL receives keyboard, text, pointer, wheel, focus and close events from the
 compositor, leaving physical input and DRM master to the desktop.
 SDL2 supplies the actual drawable size, including output scale, to LÖVE.
+GL and EGL come from `kandelo-gl`, the Rust driver, through the recipe's
+private sysroot (`scripts/kandelo-gl-sysroot.sh`); the build fails unless
+`love.wasm` reaches the GPU only through `kandelo.kgpu.v2`. The shell
+image runs the grouped output (`love-shared`) on a kgpu display machine.
+Outside a memory group the ordinary `love.wasm` has no GPU and says so at
+`eglInitialize`.
 Lua 5.2 is a separate registry library; FreeType and zlib use main's recipes.
 Audio uses SDL2's OSS driver on `/dev/dsp`, with a checksum-pinned stb_vorbis
 source dependency for Ogg decoding. No browser audio API is called by the game.
@@ -22,9 +28,10 @@ in the application launcher. The six entries use the same executable and
 lazy game archive. The runtime detects `WAYLAND_DISPLAY` or a compositor
 socket in `XDG_RUNTIME_DIR` (default `/tmp`); `SDL_VIDEODRIVER=wayland`
 explicitly requests this backend and initialization failures are reported.
-Outside a desktop session, SDL2 selects its KMSDRM backend. This build has
-no udev, so the launcher supplies SDL's supported `SDL_EVDEV_DEVICES` list for
-`/dev/input/event{0,1}`. LÖVE's upstream SDL mouse module is compiled unchanged;
+Outside a desktop session, SDL2 selects its KMSDRM backend. SDL finds the
+kernel's keyboard and pointer through udev (`libudev.so.1`, see the `sdl2`
+README); `love.wasm` exports the libc functions `libudev.so` imports.
+LÖVE's upstream SDL mouse module is compiled unchanged;
 SDL reads `EVIOCGABS` bounds and maps absolute device units to window pixels.
 The launcher no longer reads evdev coordinates or owns a separate KMS surface.
 Ctrl+W closes the focused game through Wayland's ordinary window-close event.

@@ -5,7 +5,9 @@
  * for optimal performance. Falls back to main-thread mode when a custom
  * PlatformIO is provided (PlatformIO can't be serialized across threads).
  */
-import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
@@ -47,6 +49,9 @@ import type { ForkExternrefGeneration } from "../src/fork-reference-broker";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, WorkerToHostMessage } from "../src/worker-protocol";
 import type { PlatformIO } from "../src/types";
+import { nodeKgpuConfig } from "../src/kgpu-node";
+import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
+import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -145,6 +150,41 @@ function loadProgramWasm(path: string): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
+/** Whether a worker-thread run is on a kgpu display machine: the
+ * option, else `KANDELO_TEST_KGPU_DISPLAY=1`. */
+function kgpuDisplayRun(options: RunProgramOptions): boolean {
+  return options.kgpuDisplay ?? process.env.KANDELO_TEST_KGPU_DISPLAY === "1";
+}
+
+/** The memory group of a test display machine, in 64 KiB pages: room for
+ * a KMS test program and the exec and spawn children some tests start. */
+const KGPU_DISPLAY_GROUP_PAGES = 4096;
+
+const groupedFixtures = new Map<string, Uint8Array>();
+
+/** A test program's memory-group module, made with the SDK translator
+ * (`sdk/bin/wasm32posix-shared-memory`) as the resolver makes a package's
+ * `shared_memory_from` output (Rust GPU slice 6 ruling H10). Keyed by the
+ * ordinary bytes' digest, so each program converts once per test file. */
+function groupedFixture(ordinary: Uint8Array): Uint8Array {
+  const digest = createHash("sha256").update(ordinary).digest("hex");
+  const cached = groupedFixtures.get(digest);
+  if (cached) return cached;
+  const root = join(__dirname, "../..");
+  mkdirSync(join(root, ".scratch"), { recursive: true });
+  const dir = mkdtempSync(join(root, ".scratch/grouped-test-fixture-"));
+  try {
+    const input = join(dir, "program.wasm"), output = join(dir, "program.grouped.wasm");
+    writeFileSync(input, ordinary);
+    execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [input, "-o", output], { stdio: "pipe" });
+    const grouped = new Uint8Array(readFileSync(output));
+    groupedFixtures.set(digest, grouped);
+    return grouped;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Proxy for sending stdin data to the kernel when it runs in a worker_thread */
 export interface KernelStdinProxy {
   appendStdinData(pid: number, data: Uint8Array): void;
@@ -229,6 +269,29 @@ export interface RunProgramOptions {
    * the kernel artifact — e.g. a build-time step that cannot rely on the
    * source-only program projection — passes it here to avoid resolution. */
   kernelWasmBytes?: ArrayBuffer | Uint8Array;
+  /**
+   * Run on a kgpu display machine (Rust GPU slice 5 ruling G1) with a live
+   * GPU worker (slice 6 ruling H10). In worker-thread mode the program
+   * and every `execPrograms` target are converted to memory-group modules
+   * with the SDK translator; the image holds each target's ordinary bytes
+   * at its path and its grouped module where the shell composer installs
+   * grouped outputs, and the program is launched with executionBackend
+   * "memory-group" in a memory group, so the GPU worker has the group's
+   * backing and its vblank clock (the null backend's, on Node) drives
+   * KMS. A wasm64 program is not converted (groups and kgpu are memory32
+   * only): it runs ordinary on a display machine whose device stays down,
+   * as every display run did before slice 6. In main-thread mode (`io`,
+   * `onKernelReady`) the program runs ordinary on a display machine whose
+   * device stays down. Defaults to
+   * `KANDELO_TEST_KGPU_DISPLAY=1`. Old-stack GL is refused on a display
+   * machine (ENODEV), so a test of it on an ordinary machine passes
+   * `false`.
+   */
+  kgpuDisplay?: boolean;
+  /** Read the kgpu GPU host's status (`NodeKernelHost.getGpuStatus`) after
+   * the program exits, before the kernel worker is destroyed. Worker-thread
+   * mode only. */
+  captureGpuStatus?: boolean;
   /** Observe process lifecycle events emitted by NodeKernelHost. Worker-thread mode only. */
   onProcessEvent?: (event: {
     kind: "spawn" | "exec" | "exit";
@@ -254,6 +317,9 @@ export interface RunProgramResult {
    *  test fixtures do not use the production host-owned reaping path. */
   forkCount?: bigint;
   kernelMemoryPages?: number;
+  /** `captureGpuStatus`: the GPU host's status after exit; null on a
+   * machine without one. */
+  gpuStatus?: KgpuHostStatus | null;
 }
 
 /**
@@ -277,7 +343,17 @@ export async function runCentralizedProgram(
 // ---------------------------------------------------------------------------
 
 async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgramResult> {
-  const programBytes = loadProgramWasm(options.programPath);
+  const ordinaryBytes = loadProgramWasm(options.programPath);
+  // A display machine runs a wasm32 program grouped (kgpuDisplay above).
+  // Memory groups and kgpu are memory32 only (the SDK translator refuses
+  // wasm64; slice 2 ruling S3), so a wasm64 program runs ordinary on the
+  // display machine, whose device stays down: the coverage slice 5's
+  // switch gave every program (Tasks 6-7 review m3).
+  const displayMachine = kgpuDisplayRun(options);
+  const display = displayMachine && detectPtrWidth(ordinaryBytes) === 4;
+  const programBytes = display
+    ? Uint8Array.from(groupedFixture(new Uint8Array(ordinaryBytes))).buffer
+    : ordinaryBytes;
   const timeout = options.timeout ?? 30_000;
 
   let stdout = "";
@@ -288,7 +364,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   const forkCountSamplePromises: Promise<bigint>[] = [];
 
 
-  const rootfsImage = await prepareExecTargetTestRootfs(options);
+  const rootfsImage = await prepareExecTargetTestRootfs(options, display);
 
   // Prepare stdin
   let stdinData: Uint8Array | undefined;
@@ -318,6 +394,14 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
           : mount
       ),
     enableTcpNetwork: options.enableTcpNetwork,
+    // A kgpu display machine (`kgpuDisplay`, or KANDELO_TEST_KGPU_DISPLAY=1)
+    // with a memory group, whose grouped program gives the GPU worker the
+    // group's backing: the worker runs over the null backend and its
+    // vblanks complete KMS flips (Rust GPU slice 6 ruling H10). Before
+    // slice 6 the programs ran ordinary here, so the device stayed down
+    // and the kernel worker's down-mode timer completed flips.
+    ...(displayMachine ? { kgpuDisplay: {} } : {}),
+    ...(display ? { experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES } } : {}),
     onStdout: (_pid: number, data: Uint8Array) => {
       stdout += new TextDecoder().decode(data);
       stdoutChunks.push(new Uint8Array(data));
@@ -379,7 +463,9 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     uid: options.uid,
     gid: options.gid,
     stdin: stdinData,
-    programModule: options.programModule,
+    // A supplied module is the ordinary program's.
+    programModule: display ? undefined : options.programModule,
+    ...(display ? { executionBackend: "memory-group" as const } : {}),
     onStarted: onStartedWrapper,
   });
 
@@ -395,8 +481,22 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let exitCode: number;
   let forkCountSamples: bigint[] | undefined;
   let kernelMemoryPages: number | undefined;
+  let gpuStatus: KgpuHostStatus | null | undefined;
   try {
     exitCode = await Promise.race([exitPromise, timeoutPromise]);
+    if (options.captureGpuStatus || display) gpuStatus = await host.getGpuStatus();
+    // A grouped display run exists to give the GPU worker the group's
+    // backing; a worker refused for it, one that failed or reset, or a
+    // device kept down is the state this mode replaces, so the run must
+    // not pass as a live-worker one (Tasks 6-7 review m1). Any kgpu or GPU
+    // worker diagnostic says so, as does the GPU host's status.
+    if (display) {
+      const said = hostDiagnostics.find(d => /^kgpu[: ]|GPU worker/.test(d.message));
+      if (said) throw new Error(`kgpu display run had no live GPU worker: ${said.message}`);
+      if (gpuStatus && (gpuStatus.resets > 0 || (gpuStatus.workersStarted > 0 && gpuStatus.state === "down"))) {
+        throw new Error(`kgpu display run's GPU worker did not stay live: ${JSON.stringify(gpuStatus)}`);
+      }
+    }
     if (options.captureForkCount) {
       forkCountSamples = await Promise.all(forkCountSamplePromises);
       if (forkCountSamples.length === 0) {
@@ -427,25 +527,33 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     stdoutBytes,
     forkCountSamples,
     kernelMemoryPages,
+    ...(options.captureGpuStatus ? { gpuStatus } : {}),
   };
 }
 
 async function prepareExecTargetTestRootfs(
   options: RunProgramOptions,
+  display = false,
 ): Promise<"default" | ArrayBuffer | Uint8Array | undefined> {
   const configured = options.rootfsImage
     ?? (options.useDefaultRootfs === false ? undefined : "default");
   if (!options.execPrograms || options.execPrograms.size === 0) {
     return configured;
   }
+  // On a display machine each exec target also has its grouped module,
+  // which a grouped exec or spawn of its path runs (kgpuDisplay above).
+  const targets = [...options.execPrograms].map(([path, hostPath]) => {
+    const ordinary = new Uint8Array(readFileSync(hostPath));
+    return { path, ordinary, grouped: display ? groupedFixture(ordinary) : undefined };
+  });
 
   // Built by the Rust image writer every image builder uses, so the image the
   // kernel parses here has the same shape as a shipped one.
   let rootfs: KandeloImageFs;
   if (configured === undefined) {
     let programBytes = 0;
-    for (const hostPath of options.execPrograms.values()) {
-      programBytes += readFileSync(hostPath).byteLength;
+    for (const { ordinary, grouped } of targets) {
+      programBytes += ordinary.byteLength + (grouped?.byteLength ?? 0);
     }
     const unalignedCapacity = Math.max(
       4 * 1024 * 1024,
@@ -469,12 +577,17 @@ async function prepareExecTargetTestRootfs(
     rootfs.loadImage(image);
   }
 
-  for (const [path, hostPath] of options.execPrograms) {
+  for (const { path, ordinary, grouped } of targets) {
     if (!path.startsWith("/") || path.includes("\0")) {
       throw new Error(`test exec target is not an absolute guest path: ${path}`);
     }
     ensureDirRecursive(rootfs, dirname(path));
-    writeVfsBinary(rootfs, path, new Uint8Array(readFileSync(hostPath)), 0o755);
+    writeVfsBinary(rootfs, path, ordinary, 0o755);
+    if (grouped) {
+      const variant = sharedMemoryProgramPath(createHash("sha256").update(ordinary).digest("hex"));
+      ensureDirRecursive(rootfs, dirname(variant));
+      writeVfsBinary(rootfs, variant, grouped, 0o755);
+    }
   }
   return rootfs.saveImage();
 }
@@ -542,7 +655,17 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   // Callbacks close over this worker during construction. Fix its type so
   // callback result inference cannot recursively define the worker itself.
   const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
-    { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG },
+    {
+      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      // `kgpuDisplay` (or KANDELO_TEST_KGPU_DISPLAY=1) runs the same program
+      // on a kgpu display machine (Rust GPU slice 5 ruling G1), so the
+      // tests can show both machines' behavior: there no host presenter is
+      // used and old-stack GL is refused. This path runs ordinary programs
+      // with no memory group, so no GPU worker can start: the device is
+      // down and the kernel worker's down-mode timer completes flips
+      // (Task 8a). The worker-thread path runs them grouped instead.
+      ...(kgpuDisplayRun(options) ? { kgpu: nodeKgpuConfig(undefined, true) } : {}),
+    },
     io,
     {
       onSpawn: async (_parentPid, childPid, program, envp) => {

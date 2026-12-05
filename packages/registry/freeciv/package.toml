@@ -3,7 +3,10 @@ name = "freeciv"
 version = "3.2.6"
 kernel_abi = 56
 arches = ["wasm32"]
+# kandelo-gl is the Rust GL driver libSDL2's -lEGL -lGLESv2 reach (Rust
+# GPU slice 6, ruling H1).
 depends_on = [
+  "kandelo-gl@0.1.0",
   "sdl2@2.32.10",
   "sdl2-image@2.8.12",
   "sdl2-ttf@2.24.0",

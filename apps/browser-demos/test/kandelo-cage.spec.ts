@@ -9,6 +9,7 @@ import { screenshotPixelDelta } from "./support/screenshot-pixels";
 import { setInternalsOpen } from "./support/dock";
 import { configureNewComputer } from "./support/computer-library";
 import { typePhysicalText } from "./support/physical-typing";
+import { expectMachineProgramExit } from "./support/machine-program-exit";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from "./support/browser-memory-boundary";
 
 /** Show the Internals syslog, Graphics, or the machine's terminal.
@@ -30,26 +31,6 @@ async function openSurface(page: Page, label: "Internals" | "Graphics" | "Termin
 async function syslogText(page: Page): Promise<string> {
   const lines = await page.locator(".ksys-line").allInnerTexts();
   return lines.join("\n");
-}
-
-/** The launching shell's terminal, including the actual foreground exit status. */
-async function terminalText(page: Page): Promise<string> {
-  const terminal = page.locator(".kshell-terminal-slot:not([hidden])");
-  if ((await terminal.locator(".xterm-screen:visible").count()) === 0) return "";
-  // Why: old terminals survive a machine switch; only the selected terminal's
-  // actual repaint proves that this session produced its readiness/exit log.
-  await terminal.locator(".xterm-screen").screenshot({ timeout: 2_000 });
-  const rows = await terminal.locator(".xterm-rows").locator(":scope > div").allInnerTexts();
-  return rows.join("\n");
-}
-
-async function expectTerminal(page: Page, pattern: RegExp, timeout: number) {
-  // Why: the first graphics frame may select Graphics after an early click.
-  // Select the terminal again on observation instead of reading a hidden pane.
-  await expect(async () => {
-    await openSurface(page, "Terminal");
-    expect(await terminalText(page)).toMatch(pattern);
-  }).toPass({ timeout });
 }
 
 const canvasLocator = (page: Page) =>
@@ -108,15 +89,18 @@ async function waitForFoot(page: Page): Promise<number[]> {
   return pids;
 }
 
-async function expectCleanCageExit(page: Page, marker: string, children: number[]) {
+async function expectCleanCageExit(page: Page, children: number[]) {
   const surface = page.locator(".kmachine-primary .kmodeset-surface");
   await expect(surface).toHaveAttribute("data-kms-owner-pid", "0", { timeout: 60_000 });
   await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-  await page.locator(".kshell-host:visible .xterm").first().click();
-  await typePhysicalText(page, `echo ${marker}=$?\n`, { delay: 40 });
-  await expectTerminal(page, new RegExp(`${marker}=0(?:\\s|$)`), 30_000);
-  await openSurface(page, "Internals");
+  // Ruling C1 (slice 7 Task 3): a kgpu display machine's login shell execs
+  // Cage, so the shell the user lands in afterwards never waited for Cage
+  // and its `$?` (which this check typed before) is not Cage's status. The
+  // boot log reports the status the kernel gave at Cage's exit. Cage
+  // returns Foot's status, which is its shell's (`exit $?` above).
+  await waitForMachineBootInput(page);
+  await expectMachineProgramExit(page, "/usr/bin/cage", 0);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   // Loading/empty tables cannot establish that the graphical processes retired.
   await expect.poll(async () => page.locator(".ktable tbody tr td:first-child").evaluateAll(
@@ -149,9 +133,10 @@ test("Kandelo cage renders a Foot session with wlroots' GLES2 renderer", async (
   await openSurface(page, "Graphics");
   const canvas = canvasLocator(page);
   await expect(canvas).toBeVisible({ timeout: 30_000 });
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect
     .poll(() => chipText(page), { timeout: 30_000 })
-    .toMatch(/webgl2-gl/i);
+    .toMatch(/\bkgpu\b/i);
 
   // Gate 3. PNG size varies with mode and browser encoder; prove real shell
   // pixels with the configured Foot font.
@@ -190,7 +175,7 @@ test("Kandelo cage renders a Foot session with wlroots' GLES2 renderer", async (
   // invisible text. A zero exit proves the shell parsed the actual uppercase
   // and shifted punctuation, beyond merely repainting the typed command.
   await typePhysicalText(page, 'test "CAGE" = "CAGE" && test "$((5+7))" -eq 12; exit $?\n', { delay: 40 });
-  await expectCleanCageExit(page, "CAGE_EXIT_STATUS", children);
+  await expectCleanCageExit(page, children);
 });
 
 test("Cage resizes, releases its display on exit and survives repeated live restarts", async ({ page }) => {
@@ -228,7 +213,8 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
     const children = await waitForFoot(page);
     await openSurface(page, "Graphics");
     const canvas = canvasLocator(page);
-    await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+    await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(owner, { timeout: 60_000 }).toBeGreaterThan(0);
     // A small valid frame may compress below the old PNG-size heuristic.
     // Why: Foot and Bash can exist before the first prompt is rendered.
@@ -258,7 +244,7 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
     await expect.poll(owner, { timeout: 60_000 }).toBe(0);
     await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-    await expectCleanCageExit(page, `CAGE_STATUS_${cycle}`, children);
+    await expectCleanCageExit(page, children);
   }
   expect(await memoryBoundaryRealmId(page)).toBe(realm);
   expect(await memoryBoundaryFailures(page)).toEqual([]);
@@ -324,7 +310,8 @@ for (const density of [1, 2]) {
         expect(pixels.nativeWidth, "measure the actual native pixel box").toBeDefined();
         expect(pixels.nativeWidth! / pixels.cssWidth).toBeCloseTo(density, 1);
       }
-      await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+      await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
       const mode = (await chipText(page)).match(/([0-9]+)×([0-9]+)/)!;
       const output = { width: Number(mode[1]), height: Number(mode[2]) };
       console.log("CAGE_MODE_DENSITY", JSON.stringify({ browserName, density, ...pixels, guest: output }));
@@ -347,7 +334,7 @@ for (const density of [1, 2]) {
       await expect.poll(async () => (await screenshotPixelDelta(page, before, await canvas.screenshot())).same,
         { timeout: 60_000 }).toBe(false);
       await page.keyboard.type("exit\n", { delay: 40 });
-      await expectCleanCageExit(page, "CAGE_EXIT_STATUS", children);
+      await expectCleanCageExit(page, children);
     });
   });
 }

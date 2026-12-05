@@ -139,7 +139,13 @@ export function useDockActions(
               setError(`${action.label}: ${progress.status ?? "the command exited"}`);
               return;
             }
-            setFollowing({ label: action.label, progress });
+            // Every chunk of terminal output arrives here; most leave the
+            // progress as it was. Keeping the same state then skips a
+            // render. (The progress shows only in this pane's toast; the
+            // dock controls depend on `busy`, not on it.)
+            setFollowing((previous) => previous !== null && previous.label === action.label
+              && previous.progress.status === progress.status && previous.progress.percent === progress.percent
+              ? previous : { label: action.label, progress });
           }, terminalPath);
           // Following can end while attachPty is still in flight (a frame
           // arrived, or the pane unmounted); the command is still written.
@@ -160,9 +166,17 @@ export function useDockActions(
     }
   }, [host, running, stopFollowing, stop, readFrameCount, terminalPath]);
 
+  // The controls show only whether the dock is busy, never the progress.
+  // They are handed to the parent through an effect (the display pane's
+  // onDockControlsChange), so a memo keyed on the progress built new
+  // elements for every progress change and the effect set the parent's
+  // state each time: under a stream of output (a restart, ScummVM's
+  // download percentages) React's development-mode counter of nested
+  // passive-effect updates reported "Maximum update depth exceeded"
+  // (Tasks 6b-8 review M3). Keyed on `busy`, progress never reaches it.
+  const busy = running !== null || following !== null;
   const controls = React.useMemo(() => {
     if (status !== "running" || actions.length === 0) return null;
-    const busy = running !== null || following !== null;
     return actions.map((action) => {
       const label = running?.id === action.id ? PHASE_LABELS[running.phase] : action.label;
       if ("menu" in action) {
@@ -191,7 +205,7 @@ export function useDockActions(
         </button>
       );
     });
-  }, [actions, following, run, running, status, testIdPrefix]);
+  }, [actions, busy, run, running, status, testIdPrefix]);
 
   const toasts = (
     <>

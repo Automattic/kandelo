@@ -86,6 +86,14 @@ export interface DemoExchangeConfig {
 }
 
 /**
+ * Where the session records the profile a machine booted (its id and a
+ * newline), so guest programs can read their own profile's image metadata
+ * in `/etc/kandelo/demo.json`. It is under `/run`, so it describes this
+ * boot only.
+ */
+export const KANDELO_MACHINE_PROFILE_PATH = "/run/kandelo/profile";
+
+/**
  * A dock button that replaces the machine's foreground program.
  *
  * A display machine's command is a long-lived program that owns the
@@ -175,17 +183,25 @@ export interface DemoRuntimeConfigInput {
 /**
  * Each feature here changes what the host actually does: `framebuffer` and
  * `kms` select a display surface, `kms-gl-scanout` additionally routes that
- * surface through the vblank pump's WebGL2 scanout presenter, and
+ * surface through the vblank pump's WebGL2 scanout presenter, `kgpu-display`
+ * asks for a kgpu display machine (the GPU worker's presenter draws the KMS
+ * display and old-stack GL is refused; Rust GPU slice 6 ruling H3), and
  * `evdev-input` makes the host attach a DOM input source before the machine's
  * command runs, and `clipboard` makes that source turn the browser's paste
  * gesture into an offer on `/dev/kandelo/clipboard` (the image runs an agent,
  * kclipd, that reads it). A feature with no consumer is a claim the platform
  * does not honour, so it does not belong in this union.
+ *
+ * `kgpu-display` is a request, like `executionBackend`: the embedder grants
+ * it only when it serves the GPU executor and enables a memory group
+ * (`constructMachineKernel`, kgpu-display.ts). Slice 8 makes every machine a
+ * display machine and deletes the feature.
  */
 export type DemoRuntimeFeature =
   | "framebuffer"
   | "kms"
   | "kms-gl-scanout"
+  | "kgpu-display"
   | "evdev-input"
   | "clipboard";
 
@@ -545,6 +561,7 @@ const RUNTIME_FEATURES = new Set<DemoRuntimeFeature>([
   "framebuffer",
   "kms",
   "kms-gl-scanout",
+  "kgpu-display",
   "evdev-input",
   "clipboard",
 ]);
@@ -584,6 +601,23 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
   // that never mounts. Reject the combination from untrusted image metadata.
   if (features.includes("kms-gl-scanout") && !features.includes("kms")) {
     throw new Error(`${field}.features: "kms-gl-scanout" requires "kms"`);
+  }
+  // A kgpu display machine presents its KMS display through the GPU
+  // worker, so it needs the KMS pane ("kms") and the boot waits for that
+  // pane's size as for kms-gl-scanout. Its programs link the kgpu driver,
+  // which only a memory-group process can use, so every display launch is
+  // grouped. kms-gl-scanout configures the kernel worker's presenter, which
+  // a display machine does not have.
+  if (features.includes("kgpu-display")) {
+    if (!features.includes("kms")) {
+      throw new Error(`${field}.features: "kgpu-display" requires "kms"`);
+    }
+    if (value.executionBackend !== "memory-group") {
+      throw new Error(`${field}.features: "kgpu-display" requires executionBackend "memory-group"`);
+    }
+    if (features.includes("kms-gl-scanout")) {
+      throw new Error(`${field}.features: "kgpu-display" excludes "kms-gl-scanout"`);
+    }
   }
   // The paste gesture is part of the DOM input source; without one there is
   // nothing to carry it.

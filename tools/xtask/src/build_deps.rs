@@ -47,6 +47,10 @@
 
 #[path = "shared_memory_outputs.rs"]
 mod shared_memory_outputs;
+#[path = "shared_memory_side_modules.rs"]
+mod shared_memory_side_modules;
+#[path = "runtime_side_modules.rs"]
+mod runtime_side_modules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -7484,6 +7488,9 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b"|");
                 }
             }
+            // Run-time libraries and installed side-module names change
+            // the images built from this package (runtime_side_modules.rs).
+            runtime_side_modules::hash_declarations(target, &mut h);
             // Declared fictions change what the SDK links into every
             // program the build produces. The reason is free text and, like
             // comments, determines nothing.
@@ -7558,6 +7565,9 @@ fn compute_sha_with_identity_context_for_platform(
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
                 }
+                if let Some(source) = &out.shared_memory_side_module_from {
+                    h.update(b"|shared_memory_side_module_from="); h.update(source.as_bytes());
+                }
                 if let Some(original) = &out.original_wasm {
                     h.update(b"|original_wasm=");
                     h.update((original.len() as u64).to_le_bytes());
@@ -7619,6 +7629,9 @@ fn compute_sha_with_identity_context_for_platform(
     }
     for input in shared_memory_outputs::input_digests(target)? {
         h.update(b"shared-memory-output-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
+    }
+    for input in shared_memory_side_modules::input_digests(target)? {
+        h.update(b"shared-memory-side-module-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
     }
     if policy == ResolvePolicy::SourceOnlyV1
         && matches!(target.kind, ManifestKind::Library | ManifestKind::Program)
@@ -13442,6 +13455,12 @@ fn validate_source_only_cache_artifacts_from_receipt(
                 require_source_only_receipt_entry(target, receipt, relative, "files", true)?;
                 validate_source_only_side_file_imports(root, receipt, relative)?;
             }
+            for artifact in &target.shared_memory_side_modules {
+                let variant = crate::pkg_manifest::library_side_module_variant_path(artifact);
+                require_source_only_receipt_entry(target, receipt, &variant, SIDE_MODULE_VARIANT_LABEL, true)?;
+            }
+            shared_memory_side_modules::validate_library(target, &root.path)?;
+            runtime_side_modules::validate_library(target, &root.path)?;
         }
         ManifestKind::Program => {
             for output in &target.program_outputs {
@@ -13480,6 +13499,7 @@ fn validate_source_only_cache_artifacts_from_receipt(
                     ));
                 }
                 shared_memory_outputs::validate(target, output, &root.path)?;
+                shared_memory_side_modules::validate(target, output, &root.path)?;
                 if let Some(original) = &output.original_wasm {
                     let entry = require_source_only_receipt_entry(target, receipt, original, "original Wasm", true)?;
                     if entry.mode & 0o7111 != 0 {
@@ -14654,7 +14674,11 @@ fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
                     target.spec()
                 )
             })?;
-    for output in target.program_outputs.iter().filter(|output| output.shared_memory_from.is_none()) {
+    // Derived outputs bind the exact stamped source bytes, and are produced
+    // after this stamp.
+    for output in target.program_outputs.iter().filter(|output| {
+        output.shared_memory_from.is_none() && output.shared_memory_side_module_from.is_none()
+    }) {
         let member = tmp.join(&output.wasm);
         let bytes = std::fs::read(&member).map_err(|error| {
             format!(
@@ -14899,6 +14923,8 @@ fn build_into_cache(
         Err(error) => return Err(error),
     };
     let dependency_shared_memory_inputs = shared_memory_outputs::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_shared_memory_inputs = shared_memory_side_modules::extend_dependency_inputs(dependency_shared_memory_inputs, target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_runtime_side_modules = runtime_side_modules::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_original_inputs = write_dependency_original_inputs(target, registry, &dependency_paths,
         arch, abi_version, policy, &work.recipe_work)?;
 
@@ -14958,6 +14984,12 @@ fn build_into_cache(
         cmd.env("WASM_POSIX_DEP_PKG_CONFIG_PATH", pkgconfig_path);
         cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
         if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS");
+        if let Some(inputs) = &dependency_runtime_side_modules {
+            cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", &inputs.side_modules);
+            cmd.env("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS", &inputs.imports);
+        }
         // A package's declared fictions reach every SDK link of its build;
         // a package without one must not inherit a caller's selection.
         match fiction_selections(target, repo_root)? {
@@ -15128,6 +15160,8 @@ fn build_into_cache(
         stamp_program_outputs(target, &tmp, repo_root, abi_version, cache_key_sha)?;
     }
     shared_memory_outputs::finalize(target, &tmp, arch, false)?;
+    shared_memory_side_modules::finalize(target, &tmp, arch, false)?;
+    runtime_side_modules::check_program_exports(target, registry, &selected_cache_root, arch, abi_version, policy, &tmp)?;
 
     // Kind-aware validation. Library and program manifests carry a
     // declared outputs list (libs/headers/pkgconfig/files or program wasms)
@@ -16447,6 +16481,10 @@ fn required_exports_for_program_output(
     }
 }
 
+/// The `validate_declared_artifact` label of a library side module's
+/// grouped variant.
+const SIDE_MODULE_VARIANT_LABEL: &str = "side-module variant";
+
 fn validate_declared_artifact(
     target: &DepsManifest,
     root: &Path,
@@ -16499,7 +16537,14 @@ fn validate_declared_artifact(
             rel
         ));
     }
-    if metadata.is_file() && label != "wasm" && (rel.ends_with(".wasm") || rel.ends_with(".so")) {
+    // A side-module variant imports the grouped memory namespace that the
+    // ordinary import policy refuses; `shared_memory_side_modules` admits it
+    // through its grouped layout instead.
+    if metadata.is_file()
+        && label != "wasm"
+        && label != SIDE_MODULE_VARIANT_LABEL
+        && (rel.ends_with(".wasm") || rel.ends_with(".so"))
+    {
         let bytes =
             std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
         validate_side_file_import_bytes(&bytes, rel)?;
@@ -17496,6 +17541,8 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, dir)?;
+            runtime_side_modules::validate_library(target, dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17513,6 +17560,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, dir)?;
+                shared_memory_side_modules::validate(target, out, dir)?;
                 if let Some(original) = &out.original_wasm {
                     let original_path = validate_declared_artifact(target, dir, original,
                         "original Wasm", "missing from cache entry", true)?;
@@ -17640,6 +17688,8 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, out_dir)?;
+            runtime_side_modules::validate_library(target, out_dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17657,6 +17707,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, out_dir)?;
+                shared_memory_side_modules::validate(target, out, out_dir)?;
             }
             for runtime_file in &target.runtime_files {
                 validate_declared_artifact(
@@ -18370,6 +18421,12 @@ fn cmd_parse(m: &DepsManifest) -> Result<(), String> {
     }
     if !m.runtime_files.is_empty() {
         println!("runtime_files    = {:?}", m.runtime_files);
+    }
+    if !m.shared_memory_side_modules.is_empty() {
+        println!("side modules     = {:?} (grouped variants derived)", m.shared_memory_side_modules);
+    }
+    if let Some(reason) = &m.shared_memory_opt_out_reason {
+        println!("side-module variants opted out: {reason}");
     }
     Ok(())
 }
@@ -19216,6 +19273,7 @@ fn install_local_artifact(
 
     if !claimed_before_member {
         shared_memory_outputs::finalize(manifest, &generation, arch, true)?;
+        shared_memory_side_modules::finalize(manifest, &generation, arch, true)?;
     }
     let present = validate_local_generation_tree(manifest, &generation, &expected)?;
     if present < expected.len() {
@@ -35005,6 +35063,157 @@ libs = ["lib/libF3b.a"]
             before, after,
             ".cargo/config.toml must be a kernel cache input"
         );
+    }
+
+    /// A copy of this checkout's files for cache-key measurements that edit
+    /// inputs: every tracked or untracked-but-not-ignored file (so a change
+    /// not yet committed is measured too), and the musl submodule's tree,
+    /// which the toolchain inputs name. Other submodules and the editor's
+    /// own state are left out.
+    fn checkout_copy_for_key_measurement(label: &str) -> PathBuf {
+        let src = crate::repo_root();
+        let tmp = tempdir(label);
+        let list = |args: &[&str]| -> Vec<String> {
+            let out = Command::new("git").arg("-C").arg(&src).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty())
+                .map(|e| String::from_utf8(e.to_vec()).unwrap()).collect()
+        };
+        let mut files = Vec::new();
+        for entry in list(&["ls-files", "-z", "-s"]) {
+            let (meta, path) = entry.split_once('\t').unwrap();
+            if meta.starts_with("160000") {
+                if path == "libc/musl" {
+                    copy_dir_recursive(&src.join(path), &tmp.join(path)).expect("copy libc/musl");
+                }
+            } else {
+                files.push(path.to_string());
+            }
+        }
+        files.extend(list(&["ls-files", "-z", "--others", "--exclude-standard"])
+            .into_iter().filter(|path| !path.starts_with(".serena/")));
+        for path in files {
+            let source = src.join(&path);
+            let Ok(meta) = fs::symlink_metadata(&source) else { continue }; // deleted in the worktree
+            let destination = tmp.join(&path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            if meta.file_type().is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(&source).unwrap(), &destination).unwrap();
+            } else {
+                fs::copy(&source, &destination).expect("copy checkout file");
+            }
+        }
+        tmp
+    }
+
+    /// The cache keys of `packages` in the checkout copy at `root`.
+    fn keys_in(root: &Path, packages: &[&str]) -> BTreeMap<String, String> {
+        let reg = Registry { roots: vec![root.join("packages/registry")] };
+        packages.iter().map(|name| {
+            let dir = reg.load(name).unwrap_or_else(|e| panic!("{name}: {e}")).dir;
+            let key = compute_cache_key_sha_for_package(&dir, &reg, TargetArch::Wasm32, wasm_posix_shared::ABI_VERSION)
+                .unwrap_or_else(|e| panic!("{name} key: {e}"));
+            (name.to_string(), key)
+        }).collect()
+    }
+
+    fn append_to(path: &Path, text: &str) {
+        let mut contents = fs::read(path).unwrap();
+        contents.extend_from_slice(text.as_bytes());
+        fs::write(path, contents).unwrap();
+    }
+
+    /// Packages outside kandelo-gl's dependents, measured in both tests
+    /// below: the SDL library the moved programs share, and Foot, which
+    /// links no GL.
+    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "foot"];
+    /// The packages slice 6 moves to kandelo-gl (ruling H1), and those slice
+    /// 7 moves: Sway (Task 2) and the plugin ScummVM (Task 9).
+    const KANDELO_GL_DEPENDENTS: &[&str] = &["graphics-cts-kgpu", "modeset", "sdl2-demo", "freeciv", "sway", "scummvm"];
+
+    #[test]
+    fn sysroot_key_unchanged() {
+        // Rust GPU slice 6, ruling H1: the kandelo-gl package, its link
+        // helper and the shared import check are not SDK sysroot or global
+        // packaging inputs, so adding or editing them leaves the sysroot's
+        // input digest and every package that does not depend on kandelo-gl
+        // where they were. (The helper is not in scripts/package-build-roots.sh
+        // because that file is a global input.)
+        let added = ["packages/registry/kandelo-gl", "scripts/kandelo-gl-sysroot.sh", "scripts/check-kgpu-gl-imports.py"];
+        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.iter().chain(PACKAGE_PACKAGING_INPUTS) {
+            for path in added {
+                assert!(!path.starts_with(input) && !input.starts_with(path), "{path} is under global input {input}");
+            }
+        }
+        let tmp = checkout_copy_for_key_measurement("s6-sysroot-key");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        // Uncached on purpose: global_package_toolchain_digests memoizes per root.
+        let sysroot_digest = |root: &Path| -> Vec<(String, [u8; 32])> {
+            global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
+                .into_iter().map(|d| (d.label, d.digest)).collect()
+        };
+        let packages: Vec<&str> = ["kandelo-gl", "graphics-cts-kgpu"].into_iter()
+            .chain(NOT_KANDELO_GL_DEPENDENTS.iter().copied()).collect();
+        let digest_before = sysroot_digest(&tmp);
+        let before = keys_in(&tmp, &packages);
+        append_to(&tmp.join("scripts/kandelo-gl-sysroot.sh"), "\n# sysroot-key probe\n");
+        append_to(&tmp.join("scripts/check-kgpu-gl-imports.py"), "\n# sysroot-key probe\n");
+        append_to(&tmp.join("packages/registry/kandelo-gl/build-kandelo-gl.sh"), "\n# sysroot-key probe\n");
+        let after = keys_in(&tmp, &packages);
+        assert_eq!(sysroot_digest(&tmp), digest_before, "the SDK sysroot's input digest moved");
+        for name in NOT_KANDELO_GL_DEPENDENTS {
+            assert_eq!(before[*name], after[*name], "{name} re-keyed");
+        }
+        assert_ne!(before["kandelo-gl"], after["kandelo-gl"], "kandelo-gl's recipe is its input");
+        assert_ne!(before["graphics-cts-kgpu"], after["graphics-cts-kgpu"], "the helper and check are its inputs");
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn driver_edit_rekeys_dependents_only() {
+        // Rust GPU slice 6, Review focus 4: kandelo-gl's inputs cover the
+        // driver's Cargo closure, so a whitespace edit in its sources
+        // re-keys it and, through its key, graphics-cts-kgpu; packages that
+        // do not depend on it keep their keys. Measured with the resolver's
+        // own key computation; nothing is built.
+        let tmp = checkout_copy_for_key_measurement("s6-driver-edit");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let packages: Vec<&str> = std::iter::once("kandelo-gl").chain(KANDELO_GL_DEPENDENTS.iter().copied())
+            .chain(NOT_KANDELO_GL_DEPENDENTS.iter().copied()).collect();
+        let before = keys_in(&tmp, &packages);
+        append_to(&tmp.join("crates/kandelo-gl/src/lib.rs"), "\n");
+        let after = keys_in(&tmp, &packages);
+        assert_ne!(before["kandelo-gl"], after["kandelo-gl"], "a driver edit must re-key kandelo-gl");
+        for name in KANDELO_GL_DEPENDENTS {
+            assert_ne!(before[*name], after[*name], "{name} depends on kandelo-gl and must re-key");
+        }
+        for name in NOT_KANDELO_GL_DEPENDENTS {
+            assert_eq!(before[*name], after[*name], "{name} re-keyed on a driver edit");
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scummvm_rekeys_on_its_gl_inputs() {
+        // Rust GPU slice 7 Task 9: the plugin scummvm package links
+        // kandelo-gl through the shared helper, so the recipe, the helper
+        // and the driver each re-key it.
+        let tmp = checkout_copy_for_key_measurement("s7-scummvm-key");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let packages = ["scummvm"];
+        let mut before = keys_in(&tmp, &packages);
+        for path in ["packages/registry/scummvm/build-scummvm.sh", "scripts/kandelo-gl-sysroot.sh",
+            "crates/kandelo-gl/src/lib.rs"]
+        {
+            append_to(&tmp.join(path), "\n");
+            let after = keys_in(&tmp, &packages);
+            assert_ne!(before["scummvm"], after["scummvm"], "scummvm did not re-key on {path}");
+            before = after;
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]

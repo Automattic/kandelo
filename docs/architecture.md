@@ -71,8 +71,10 @@ from its physical instantiation memory. Ordinary processes keep genuine linear
 memory and direct native views. Grouped images use explicit checked byte,
 scalar and atomic operations over a page-table root; they expose no substitute
 `.buffer` or rewritten global constructors. Fork continuation, reference and
-loader metadata use the same image source. Grouped side modules are refused
-before dependency I/O; compatible static executables use the SDK producer.
+loader metadata use the same image source. A grouped side module loads
+through the translated variant installed at the SHA-256 of the bytes
+`dlopen` read; without one it is refused before the loader allocates
+anything. Executables and side modules both use the SDK producer.
 
 The dedicated kernel Worker registers an image source only through its owned
 published replica handle and an exact Rust receipt/generation check. Once an
@@ -1821,7 +1823,23 @@ TLS-bearing side modules additionally record their live,
 positive `__tls_base`. A child restores the pointer-width-correct mutable
 global without calling `__wasm_init_tls`, because copied memory already holds
 the parent's live TLS bytes and reinitialization would reset C++ unwinder state
-and application `thread_local` values. C++ exceptions and longjmp use one
+and application `thread_local` values. The recorded base is the loading
+thread's block. Every other thread's Worker materializes the module with a
+block of its own (`threadLocalStorage: "fresh"` in `host/src/dylink.ts`): it
+maps the block through the kernel (`mmap`, so the kernel owns the address
+space and its accounting), runs the module's `__wasm_init_tls` on it, and
+keeps it Worker-local, never in the archive. The Worker unmaps it at
+`dlclose` (or when it reconciles a peer's `dlclose`) and before its thread
+exits, through the thread's own channel; which blocks a thread owns is
+recorded in that Worker, not in the kernel (a known gap: Rust does not yet
+own their lifetime). A fork child replays the archived base, and the fork
+arena then restores the forking thread's own `__tls_base`, so the child
+keeps that thread's values; the child's loader then adopts that block as
+its own (`adoptForkingThreadTls`), so the child's `dlclose` unmaps it and a
+`dlsym` of a thread-local symbol names the forking thread's object. The
+export-info flag that marks a thread-local export is LLVM's
+`WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads; a
+module loaded on a pthread is not covered (below). C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
@@ -1887,9 +1905,12 @@ no JavaScript reference is structured-cloned from the process worker. Each
 pthread owns a local dynamic-linker replica. Under the process archive lock it
 compares a shared generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
-journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
-from a pthread after dynamic loading; the fork child reconstructs only the
-calling thread but receives the process module/table recipe state. The
+journal. The same mechanism is meant to support `dlopen`/`dlsym` from a
+pthread, but that is unverified: a module a pthread loads ends the process
+with a fault after that thread's first call into it (slice 7 round 4,
+found on both loaders; open, on its own branch). Fork from a pthread after
+the main thread loaded a module is tested; the fork child reconstructs only
+the calling thread but receives the process module/table recipe state. The
 generation fast path avoids reparsing or reinstantiating unchanged state.
 
 Fork and non-forking spawn copy each process's descriptor-table shell while
@@ -4513,8 +4534,13 @@ bytes with `host_fetch_deferred(uri, ...)`; the host fetches the URI through
 its lazy transport (`buildRootfsLazyWiring`), answers `EAGAIN` while the fetch
 is in flight, and the guest's ordinary retry finishes the read once the bytes
 land. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. Persistent roots use
-the bounded positioned path below. Archives may be sealed into atomic
+and extracted members in kernel memory, without eviction. A digest-declared
+member moves out of that cache into its file when the file is materialized,
+so one copy of the member stays resident, not two. When the kernel heap cannot
+hold the archive, the extracted member or the materialized file, the read
+fails with `ENOMEM`; the kernel survives and a later read can succeed once
+memory is free. Persistent roots use the bounded
+positioned path below. Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -6624,7 +6650,7 @@ nodes report char devices 226:0 and 226:128 and are described by sysfs.
 CPU-tier PRIME fds map their BO at offset zero; GPU-tier mappings fail
 with EINVAL. PRIME fstat reports the BO size and anonymous-inode mode.
 
-`host_kms_mode_info` returns a mode flagged PREFERRED so KMSDRM's mode-selection loop picks it up. When the embedder has reported the display pane's device-pixel size (`setKmsDisplaySize`, fed by the Modeset pane's ResizeObserver), the mode follows the reported pixel dimensions, even-aligned and clamped to [640, 3840] × [480, 2160], so a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the host-provided first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl, without a new host import or ABI layout. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The `libEGL.a` / `libGLESv2.a` stubs (in `libc/glue/`) route GLES commands through the `/dev/dri/renderD128` cmdbuf to the host's WebGL2 bridge.
+The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The `libEGL.a` / `libGLESv2.a` stubs (in `libc/glue/`) route GLES commands through the `/dev/dri/renderD128` cmdbuf to the host's WebGL2 bridge.
 
 
 The EGL library imports single-plane linear dma-buf images and the GLES
@@ -7393,7 +7419,8 @@ nothing guarantees will ever come.
 The browser's optional image-owned `presentation.displayScale` advertises
 a readable virtual monitor for bitmap interfaces. `displayMaxSize` selects
 a CSS-reference grid without HiDPI supersampling and bounds its preferred
-pixel dimensions, preserving aspect within connector bounds. An explicit
+pixel dimensions, preserving aspect within connector bounds; the kernel
+derives the mode, and the maximum wins over the minimum's scale-up. An explicit
 scale applies before this maximum. The guest mode, 96-DPI reference size,
 scanout, input range and cursor use one grid; this bounds real guest
 framebuffers rather than only enlarging their CSS presentation. Cage's
@@ -7476,6 +7503,38 @@ signal is a kernel invariant violation and stops the kernel. Sources:
   The host learns of new work, and of fences the kernel released, only from
   the coalesced `IDX_FENCE_HOST_WORK` wake event, so a machine with no
   waited separate-context fence does no fence work at all.
+- *kgpu*: a kgpu submission (Rust GPU slice 5, ruling G8). The new stack's
+  driver turns a point of a context's work into a fence with
+  `KGPU2_OP_FENCE_EXPORT` (`crates/runtime-core/src/dri/kgpu`). Each kgpu
+  context has its own fence context, its seqnos the submissions', and
+  `SYNC_IOC_FILE_INFO` names the driver `kgpu` and the timeline
+  `kgpu-<context>`. **D-17 does not apply**: a kgpu fence is pending
+  until its submission retires, which the executor reports only once the
+  GPU has completed it (protocol 2), and the kernel signals it then from
+  the completion, stamped with the time the kernel learned of it. A
+  context loss or device reset fails it with `-EIO`. Only the executor's
+  own consumers may treat it as complete earlier, by ring order: a display
+  record or later submission queued behind its submission in the device's
+  one FIFO outbox runs after it (`Fence::ring_ordered_for_kgpu`). Every
+  other consumer -- `poll`, a `sync_file` merge, sync-object waits, the
+  implicit-sync gates, KMS on a machine whose presenter is the kernel
+  worker's, the CPU -- sees it pending until retirement. A submission whose
+  BOs carry pending fences of another source parks its thread before it
+  commits (see "kgpu buffer objects" below): a committed submission
+  takes its place in the single FIFO, so holding one back there would
+  stall every context and display record behind it. That park cannot
+  deadlock for a reason of its own, not the GL gate's "no queue" one
+  below: on a kgpu display machine the only pending fences of another
+  source are KMS out-fences (sync objects attach signaled stubs, and
+  old-stack GL, the only producer of host GL fences, is refused there), and
+  an out-fence completes at a vblank, from the GPU worker or, while the
+  device is down, from the timer clock (G6, Task 8a), never from a guest
+  thread. `out_fence_completes_from_the_vblank_pump_alone` pins that the
+  out-fence depends on nothing of the GPU device; Task 8a's
+  `submit_parked_on_out_fence_completes_while_device_down` and
+  `flip_completes_while_device_down` drive it with the device down, and
+  the GPU hang watchdog (ruling F17, "Loss, status and restart") bounds a
+  hung worker that is not detected as down.
 
 **Waking waiters.** A signal (or a sync object gaining a fence) queues one
 coalesced `TYPE_READABLE` wake record with the reserved index
@@ -7531,8 +7590,10 @@ reports `POLLIN` once writers have signaled and `POLLOUT` once every fence
 has. A KMS plane update without an explicit `IN_FENCE_FD` waits for its
 framebuffer buffer's unsignaled writers, as `drm_gem_plane_helper_prepare_fb`
 does (an explicit in-fence overrides them); while no buffer holds a fence
-that costs one integer test per commit. GL rendering adds no implicit
-fences: under D-17 it is complete in submission order.
+that costs one integer test per commit. Old-stack GL rendering adds no
+implicit fences: under D-17 it is complete in submission order. A kgpu
+submission adds its own kgpu fence to every BO it lists: as the exclusive
+writer for a WRITE entry, as a reader for a READ one.
 
 GL work waits for implicit fences too, as a Linux driver makes a job that
 reads a buffer wait for its writers and a job that writes it wait for every
@@ -7596,26 +7657,36 @@ the client's status. It reaches the platform the way a Linux compositor does:
   `WLR_DRM_NO_ATOMIC=1` selects its legacy path (SETCRTC, PAGE_FLIP).
 - **Rendering.** The card has a render node, so wlroots chooses its GLES2
   renderer. It opens `/dev/dri/renderD128`, creates a gbm device on it, and
-  reaches EGL through the GBM platform (`EGL_KHR_platform_gbm`). The gbm
-  allocator gives it GPU-tier scanout buffers
-  (`gbm_bo_create_with_modifiers`); wlroots binds each one as an EGLImage
-  renderbuffer and renders into it, and the page flip that scans it out
-  blits it onto the display canvas, which cage's GL context claimed. A
-  client's `wl_shm` buffer is uploaded as a texture with
-  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`. A
-  readback into an XRGB8888 or ARGB8888 buffer (screencopy, for example)
-  uses `glReadPixels` with `GL_BGRA_EXT`, which wlroots refuses without
-  `GL_EXT_read_format_bgra`. WebGL 2 reads no BGRA layout, so the guest
-  encoder asks the host for the native RGBA/UNSIGNED_BYTE read and
-  converts the rows itself (byte swizzle, or ARGB4444/ARGB1555 packing)
-  under the caller's pack alignment. A
-  `linux-dmabuf` buffer is imported with `EGL_EXT_image_dma_buf_import`,
-  zero-copy for a GPU-tier buffer (a GL client's) and copied from the
-  dma-buf mapping for a CPU-tier one. The Node host has no WebGL2, so the
-  GLES2 renderer cannot start there and a session must ask for the pixman
-  renderer with `WLR_RENDERER=pixman`; pixman composites into DRM dumb
-  buffers and reads a client's `wl_shm` pool by mapping the pool fd, a
-  PRIME fd or a memfd.
+  reaches EGL through the GBM platform (`eglGetPlatformDisplayEXT` with
+  `EGL_KHR_platform_gbm`). cage and sway link `kandelo-gl`, the Rust
+  EGL/GLES2 driver, and reach the GPU only through kgpu
+  (`kandelo.kgpu.v2`), as members of the machine's memory group. The gbm
+  allocator gives wlroots kgpu BOs for its scanout and cursor buffers
+  (`gbm_bo_create_with_modifiers`); wlroots binds each one as a dma-buf
+  EGLImage renderbuffer, renders into it, and commits it with atomic KMS,
+  which on a kgpu display machine becomes display records queued in the
+  kgpu ring behind the rendering they show (ruling G8). Each frame's render
+  pass exports a native fence (`eglDupNativeFenceFDANDROID`) into the
+  output's timeline syncobj, and the commit names that point, exported as a
+  sync file, as the primary plane's `IN_FENCE_FD` (explicit sync, ruling
+  J4). A client's `wl_shm` buffer is uploaded as a texture with
+  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`; WebGL 2
+  stores RGBA8, so kandelo-gl swizzles and repacks the rows while it copies
+  them into upload staging. A readback into an XRGB8888 or ARGB8888 buffer
+  (screencopy, for example) uses `glReadPixels` with `GL_BGRA_EXT`
+  (`GL_EXT_read_format_bgra`), which the driver converts after the RGBA
+  read under the caller's pack alignment. A GL client's `linux-dmabuf`
+  buffer (a `libwayland-egl` front, an XBGR8888 kgpu BO) is imported with
+  `EGL_EXT_image_dma_buf_import` and sampled in place through
+  `GL_OES_EGL_image_external`; the compositor's submissions name it READ
+  only, so its read never serializes the client's next frame (ruling F19).
+  A CPU-tier dma-buf import is `EGL_BAD_MATCH` (ruling J14), which the
+  client sees as a refused `linux-dmabuf` buffer. `WLR_RENDERER=pixman`
+  composites into DRM dumb buffers, which the GPU worker's presenter scans
+  out from the CPU, and reads a client's `wl_shm` pool by mapping the pool
+  fd, a PRIME fd or a memfd. The Node smokes run pixman on ordinary
+  machines; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
+  Node display machine against the WebGL 2 test double.
 - **Input.** libinput's udev backend reads the evdev devices, and cage
   routes keys and buttons to the focused toplevel.
 
@@ -7624,21 +7695,23 @@ the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
 clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
 
 The browser shell image carries cage as a lazy file, and its `cage` machine
-runs `cage -- wlterm`. The machine declares `kms-gl-scanout`, so the vblank
-pump's WebGL2 scanout presenter shows the CRTC whenever no GL context owns
-the canvas: before cage's GLES2 context claims it, after that context ends,
-and for a session on the pixman renderer. The connector's preferred mode
-follows the containing layout viewport's device pixels (or its explicit
-bitmap render scale). The fitted guest canvas is not display authority:
-changing a guest framebuffer's backing size or aspect must not withdraw
-the monitor mode that the guest selected before its first page flip.
-`LiveKernelHost.attachKmsDisplay` accepts a host-local `displayViewport`
-element for this purpose, observes genuine viewport resizing, and never
-sends that DOM element to a worker. Standalone canvas embedders may retain
-the canvas itself as their physical surface. Closing or remounting a pane
-retires or replaces the observation target. Terminal and demo dock
-controls reserve the same row height, so switching views does not invent
-a monitor resize while a hidden KMS pane is being measured.
+runs `cage -- foot`. The machine is a kgpu display machine (`kgpu-display`,
+with `memory-group` and `evdev-input`; slice 7 ruling J2): the GPU worker's
+presenter shows every display record on the pane's sink canvas, GLES2 frames
+and pixman's dumb buffers alike. Cage 0.3.1 has no renderer-lost listener,
+so after a kgpu device reset a Cage session stays black until it is
+restarted; that is Cage's boundary, not a platform one. The connector's
+preferred mode follows the containing layout viewport's device pixels (or
+its explicit bitmap render scale). The fitted guest canvas is not display
+authority: changing a guest framebuffer's backing size or aspect must not
+withdraw the monitor mode that the guest selected before its first page
+flip. `LiveKernelHost.attachKmsDisplay` accepts a host-local
+`displayViewport` element for this purpose, observes genuine viewport
+resizing, and never sends that DOM element to a worker. Standalone canvas
+embedders may retain the canvas itself as their physical surface. Closing or
+remounting a pane retires or replaces the observation target. Terminal and
+demo dock controls reserve the same row height, so switching views does not
+invent a monitor resize while a hidden KMS pane is being measured.
 
 Gates: `host/test/cage-smoke.test.ts` (a raw libwayland client gets a
 configure, a presentation feedback after a real page flip, the keymap, a key
@@ -7695,12 +7768,34 @@ the bottom of the workspace and runs its `status_command`. A config error
 starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
-The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg as
-lazy files, and its `sway` machine runs sway on the GLES2 renderer. Like the
-`cage` machine it declares `kms-gl-scanout`, so a sway started again from
-the machine's shell on the pixman renderer still reaches the canvas.
-`apps/browser-demos/test/kandelo-sway.spec.ts` gates the GLES2 renderer,
-swaybar, workspaces, tiling, swaynag's exit button and that restart.
+The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg
+as lazy files, and its `sway` and `sway-sfwbar` machines run sway on the
+GLES2 renderer. Like the `cage` machine they are kgpu display machines, so a
+sway started again from the machine's shell on the pixman renderer still
+reaches the sink canvas, as CPU scanout. wlroots learns of a lost context
+through `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on
+which sway makes a new renderer (ruling J5); a context create made while the
+device restarts waits for the new executor, within the kernel's bound
+("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path. Its
+installed binary, plain and grouped, imports no kgpu interface, so it does
+not link kandelo-gl; old-stack GL leaves no import, and while SFWBar runs in
+the browser no old-stack refusal line appears, so it created no old-stack GL
+context in that run. SDL2 clients started from sway are sway's children in
+its memory group and draw through kandelo-gl: Freeciv asks for a fixed
+640x480 window, so sway floats it, and ScummVM's resizable window is tiled
+and redrawn at each new tile size. A client takes sway's configure only when
+its event loop runs, and a hidden one gets no frame callbacks, so it resizes
+once it is shown. Sway's IPC `geometry` is the view's natural size, fixed
+when it maps (sway 1.12 `desktop/xdg_shell.c`), not its committed size, so
+the gate reads the picture. `apps/browser-demos/test/kandelo-sway.spec.ts`
+gates the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button
+and that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
+display machine (the presenter, aims through the published KMS geometry,
+recovery after a GPU reset, Freeciv floating in sway and taking an aimed
+click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
+runs, and the GPU worker's retirement at a switch), and
+`host/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
+list.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 
@@ -7930,6 +8025,2726 @@ Gated by `host/test/libffi-full-unit.test.ts` (native + wasm-under-kernel
 matrix over arities × types × call/closure via `programs/libffi_full_test.c`)
 and `host/test/libffi-shim-unit.test.ts` (the PR1 Wayland arity gate, kept
 green through the rewrite).
+
+## Kernel GPU execution (kgpu)
+
+kgpu is the foundation of the Rust GPU driver
+([design](plans/2026-11-27-rust-gpu-driver-design.md)). A guest program
+in a memory group creates a kernel GPU context and submits a low-level
+command stream. The kernel pins the memory the submission names and queues
+it. A kernel-owned GPU worker then runs it through a Rust executor on
+WebGL 2, and the kernel retires it when the GPU has finished it. Programs
+draw through the userspace EGL 1.5 and GLES 2.0 driver, `crates/kandelo-gl`
+(see [the userspace driver](#userspace-driver-slice-2)).
+
+Since Rust GPU slice 6 four shipped programs use kgpu: `modeset`, the
+SDL2 playground (`sdl2-demo`), the Freeciv client and ScummVM (the
+static build then; the plugin build since slice 7 Task 9).
+Each links the driver through the `kandelo-gl` package (Known gaps, "Not
+in the sysroot") and runs as a grouped program on a kgpu display machine,
+whose GPU worker presents the KMS display. A shell image profile asks for
+such a machine with the `kgpu-display` runtime feature. The app grants it
+only when the deployment serves the GPU executor and enables a memory
+group, and the KMS pane then shows the GPU worker's frames and the
+device's state (see "Display machines in the session and app" and "The
+device's state reaches the user" under
+[The presenter and the display sink](#the-presenter-and-the-display-sink)).
+Every other machine, and every other GL program, still uses the existing
+graphics devices described under
+[Linux-compatible graphics devices](#linux-compatible-graphics-devices).
+Which kind a machine is, is chosen when it is built.
+
+### Who owns what
+
+| Component | Owns |
+|---|---|
+| Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
+| Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
+| Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
+| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
+| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
+| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
+| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
+| Userspace driver (`crates/kandelo-gl`, `local-binaries/libkandelo_gl.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
+
+The host moves records; Rust decides what they mean. The kernel validates a
+stream's header, and the executor validates the rest, because the stream is
+guest-written and only bytes copied into the executor's private memory are
+safe from a group member rewriting them.
+
+The C view of the stream, `<kandelo/kgpu_stream.h>`, is generated by
+`cargo xtask dump-abi` (and checked by `dump-abi --check`) into
+`crates/kgpu-stream/include`, not into the musl overlay. It is the
+driver-to-executor wire format, not a guest interface, and anything in the
+overlay is part of the sysroot's input hash, so a stream version bump there
+would re-key every package built against the sysroot. Its C producers,
+`programs/kgpu-clear.c` and the host kgpu fixtures, add that directory
+with `-I`. `<kandelo/kgpu.h>`, the `kandelo.kgpu.v1` interface, stays in
+the sysroot.
+
+### The `kandelo.kgpu.v1` extension
+
+Programs reach kgpu through the required import
+`kandelo.kgpu.v1.__kandelo_kgpu_v1(arg, size, op) -> i32`, not through
+ioctls, so the frozen ABI-56 base program surface is unchanged. The four
+ops are create context, destroy context, submit and wait. The process
+worker serves the import with kernel-host request 603
+(`HOST_ADAPTER_VERSION` 48). It returns a non-negative result or a
+negative errno and never sets `errno`. A task outside a memory group gets
+`-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
+context creation with `-19` (`ENODEV`). The op table, staging bounds,
+blocking and the host adapter contract are in
+[program extensions](program-extensions.md#gpu-command-submission-version-1).
+`programs/kgpu-clear.c` is the smallest complete client.
+
+### Extents and pins
+
+A submission names guest virtual ranges: its command stream and up to
+`KGPU_MAX_BUFFERS` buffers, each read or write. In one synchronous kernel
+entry, `MemoryGroups::device_translate_and_pin` translates them into
+physical extents and pins those frames. Each extent is an offset into the
+group's shared backing plus a length, and 64 KiB pages may be
+discontiguous. A pinned frame stays allocated even if the guest unmaps or
+frees the memory, so the executor never reads or writes a frame that has
+been given to someone else. Pins are released when the executor retires
+the submission. When the executor reports the context lost, the kernel
+unpins that context's in-flight work, since the executor promises never to
+touch it again. A device reset also unpins. `devicePinnedFrames` in the
+memory-group usage report counts the frames still pinned
+([shared memory groups](shared-memory-groups.md)).
+
+A process that exits with work in flight is published as exited only after
+that work is retired or the device is reset. The process's contexts are
+destroyed at the device's next kernel entry.
+
+### Rings and doorbells
+
+The kernel queues encoded records in a 256 KiB outbox. When the outbox goes
+from empty to non-empty, the kernel calls `host_kgpu_kick`. `KgpuHost`
+answers from a later kernel entry: it calls `kernel_kgpu_drain` and forwards
+the bytes through a 64 KiB shared byte ring
+(`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
+through a second ring to `kernel_kgpu_complete`. Payload-free
+`MessagePort` messages are the doorbells in both directions.
+
+Neither worker blocks on the other, and the GPU worker never calls
+`Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit
+that finds the outbox full commits nothing and answers `EAGAIN` to the
+host, which re-executes the request once a drain frees room. Only the
+calling guest thread waits.
+
+### The GPU worker
+
+`KgpuHost` starts one disposable GPU worker per machine, on the first kick.
+It gives the worker the group's shared backing, the two rings, a doorbell
+port and the executor module. The worker reassembles whole records and
+copies each submit's stream bytes from the backing into executor memory,
+once, before the executor reads them. It then calls `ge_handle`. A control
+record, or a submit that faults, is answered at once. A submit that ran
+is answered later, when the GPU has completed it (see
+[retirement](#retirement-on-gpu-completion)). The executor's memory is
+private, with a
+16 MiB ceiling that `host/src/runtime-memory-profile.ts` budgets as
+`GPU_EXECUTOR_RESERVATION_BYTES`.
+
+The executor checks every record and stream completely before running any
+command. A violation faults only the submitting context: it answers
+`ContextLost`, and no other context's state is consulted or changed. The
+executor drives a `Backend`. It uses the WebGL 2 backend through
+`kgpu_backend` imports, one import per backend call (a
+[measured choice](measurements/2026-11-27-kgpu-crossing.md)). Native
+`cargo test` uses a recording backend, and a host without a renderer uses
+a null backend, which refuses context creation with `-19` (`ENODEV`).
+
+### Retirement on GPU completion
+
+A submission retires when the GPU has finished it, so a kernel wait, and
+`glFinish` with it, means completion (GLES 2.0.25 §5.1; slice 5 ruling
+F13). Retiring at issue let dEQP's performance calibration queue backlogs
+large enough that Chromium 153 lost its WebGL context.
+
+- **One fence per batch.** At the end of each pump the GPU worker calls
+  `ge_flush`. The submits run since the last flush form one batch, covered
+  by one WebGL `fenceSync`. The backend flushes after each fence, since
+  GL need never signal an unflushed fence and Firefox 155 does not.
+- **Polling.** `ge_poll` answers one `Retired` per context per signaled
+  batch, with the batch's highest seqno for that context, oldest batch
+  first. WebGL updates a sync's status only between tasks (WebGL 2.0
+  §5.15), so the worker polls after each pump and then on a
+  `setTimeout(…, 1)` chain while `ge_pending` is nonzero. Every poll runs
+  inside the same guard as a pump, so a renderer loss raised inside a fence
+  query is reported only once the executor has returned.
+- **Readbacks retire at once.** A batch whose last command was a
+  synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no
+  fence, and it and every earlier batch retire at the flush with no task
+  hop. That is not because the read proves the GPU finished: WebGL's
+  `getBufferSubData` waits only for writes to its own buffer. It is safe
+  because nothing an early retirement releases is still read (uploads and
+  streams were copied out of guest memory when issued, and the read's own
+  bytes have arrived), and every other consumer of GPU results is ordered
+  on the one renderer context. An early `Retired` shows only in timing.
+- **Faults and destroys.** A context that faults loses its unanswered
+  retirements: its `ContextLost` covers them. A destroyed context keeps
+  them, since the kernel unpins its work only on them. A fence the
+  renderer reports lost, or one it cannot make, faults every live context,
+  and every destroyed one with work pending, with `EIO`.
+- **Cost.** The fence latency each engine adds to `glFinish` is measured in
+  [kgpu fence latency](measurements/2026-11-30-kgpu-fence-latency.md).
+
+A new context has no surface. Its streams create surfaces by a nonzero
+name the driver chooses (`kandelo-gl` creates one for each EGL pbuffer,
+the first time it is made current), unique within the context, sized 1 to
+`MAX_SURFACE_DIM` (4096) each way and at most 64 at once
+(`MAX_SURFACES_PER_CONTEXT`). `SurfaceBind` picks the surface that clears
+and reads target, and binding 0 leaves none. The executor checks each
+surface command against the context's table as the stream's earlier
+commands leave it, so a duplicate or unknown name, a size out of range, a
+full table, or a clear or read with no surface bound faults the context
+before any of its commands run. Destroying the bound surface leaves none
+bound, and destroying a context releases all of its surfaces. A surface
+has a depth and stencil size, 0/0, 24/0 or 24/8 (the driver's three EGL
+configs); any other is `EINVAL`. Viewport, clear color and the clear-time
+state are per context, not per surface, as in GL. `SetState` sets that
+state: one 40-byte record whose presence bits name the fields it changes
+among the scissor box and test, dither, the color, depth and stencil
+write masks, and the clear depth and stencil (`kgpu_stream::StateBlock`).
+Every absent field's bytes must be zero, a negative scissor size or a
+clear depth outside [0, 1] is `EINVAL`, and a new context starts at GL's
+initial values with the scissor box, like the viewport, at 0,0,0,0. The
+WebGL 2 backend gives each surface its own framebuffer with an RGBA8
+renderbuffer of its size and, for a depth config, a `DEPTH_COMPONENT24`
+or `DEPTH24_STENCIL8` renderbuffer, and applies the context's state at
+each clear.
+
+Textures (stream version 4) are named the same way, within the context,
+by the driver: `TextureCreate` makes a 2D or cube map texture with no
+images and GL's initial parameters, and `TextureImage`, `TextureSubImage`,
+`TextureCopy`, `TextureCopySub`, `TextureParam`, `GenerateMipmap` and
+`TextureDestroy` name a live one. Targets, faces, formats, types and
+parameters are the GLES 2.0 enumerants, and the tables both sides check
+(the eight Table 3.4 format and type pairs, the parameter values, the
+level and size limits) are `kgpu_stream::tex`. Upload data is a READ
+entry of the submission's buffer table holding the image in tight rows,
+bottom row first; `TextureImage` may name none (`KGPU_TEXTURE_NO_BUFFER`)
+for unspecified contents. The executor checks each texture command against
+the context's texture table in stream order, as for surfaces (at most
+16,384 textures, `MAX_TEXTURES_PER_CONTEXT`): an unknown or duplicate
+name, a face of the other target, a level past log2(4096), a size above
+that level's maximum, a non-square cube face, an internal format other
+than the format, an invalid pair or parameter value, a source buffer that
+is not READ or holds fewer than the image's bytes, and a copy with no
+surface bound each fault the context. It does not track image sizes: the
+driver does, and a region the renderer refuses faults the context with
+`EIO`. The GPU worker copies an upload's bytes out of the group backing
+once, into a buffer of its own, before handing them to the backend. The
+WebGL 2 backend gives each texture a WebGL texture of its target, uploads
+with `UNPACK_ALIGNMENT` 1, hands packed 16-bit types on as `Uint16Array`,
+copies from the context's bound surface, and leaves any refusal of an
+image, copy, parameter or mipmap call to the run's check
+([Error checks once per context run](#error-checks-once-per-context-run)).
+Destroying a context deletes its textures.
+
+A `TextureCopySub` (stream version 8) also names the destination image's
+format and type and the bound color buffer's, as the driver models them
+(an RGBA8 surface is `RGBA`/`UNSIGNED_BYTE`), and its rectangle lies
+inside that buffer. GLES 2.0 allows a sub-copy that changes a component's
+size, such as the RGBA8 surface into an `UNSIGNED_SHORT_4_4_4_4` image or
+a 4444 buffer into a `LUMINANCE_ALPHA` one (§3.7.2). ES 3.0.6 §3.8.5,
+which WebGL 2 follows, refuses one: an unsized image's type checks use its
+sized effective format (Table 3.12), whose component sizes must exactly
+match the source's, luminance counted as red. Firefox 155.0, Chromium
+153.0.8010.12 and WebKit 26.6 (Playwright) accept these copies anyway:
+`programs/kgpu-egl-fbo.c`'s copies passed on all three before the executor
+converted them. The executor does not rely on that (Ruling S17). When `kgpu_stream::tex::copy_converts` finds a size
+that differs, it makes the copy in steps every conformant WebGL 2 takes,
+with no guest wait: into an `RGB` or `RGBA` image, a blit of the
+rectangle from the bound color buffer into the image, attached for the
+call to a scratch framebuffer (`texture_blit_sub`; only the scissor test
+would apply, and it is disabled); into an `ALPHA`, `LUMINANCE` or
+`LUMINANCE_ALPHA` image, which no WebGL 2 framebuffer holds, or an image
+the backend cannot attach (`ENOTSUP`), the rows are read as RGBA8 into
+executor memory (`read_rgba8`), converted with `tex::pack_rgba8` (Table
+3.9's components, round to nearest) and uploaded (`texture_sub_image_bytes`),
+256 KiB of RGBA8 (`COPY_CHUNK_BYTES`, 16 rows of a 4096-wide copy) at a
+time. The GPU worker reads into and uploads from executor memory after
+checking the range lies inside it, as it does for guest extents.
+
+Buffers (stream version 5) are named the same way: `BufferCreate` makes a
+buffer with an empty store, `BufferData` replaces its store with `size`
+bytes and a GLES 2.0 usage, from a READ entry of the buffer table or
+zero-filled for none (`KGPU_BUFFER_NO_SOURCE`), `BufferSubData` replaces
+a region of it, and `BufferDestroy` frees it. The executor keeps each
+context's buffer table with every store's size (at most 16,384 buffers,
+`MAX_BUFFERS_PER_CONTEXT`, and stores of at most 64 MiB,
+`kgpu_stream::buf::MAX_SIZE`, the GPU worker's staging limit for one
+upload). An unknown or duplicate name, a usage other than `STREAM_DRAW`,
+`STATIC_DRAW` and `DYNAMIC_DRAW`, a store past the limit, a region past
+the store, and a source that is not READ or holds fewer than the size
+each fault the context. `BufferRead` (stream version 10) copies a region
+of a store into a WRITE entry, which the guest driver waits for: the
+WebGL 2 backend reads it with `getBufferSubData` at `COPY_READ_BUFFER`,
+and the GPU worker writes it across the entry's extents. GLES 2.0 lets
+one buffer hold vertices and indices, while WebGL 2 fixes a buffer's type
+at its first bind (WebGL 2.0, "Buffer Object Binding"):
+`ELEMENT_ARRAY_BUFFER` makes it element data, and any other target,
+`COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, makes it other data,
+which can never be bound as indices, and no data is copied between the
+two types ("Copying Buffers"). So each kgpu buffer has up to two WebGL
+buffers, its twins (Ruling S15, `gpu_executor::backend::Twin`), and the
+executor, not the backend, decides which exist. A buffer has none until it
+is used: its first data op makes the twin its target hint names
+(`BufferData.target`, stream version 10: the element twin for a store
+specified while bound as indices, else the other-data twin) unless it
+already has a twin, so an index buffer needs no seed; an array (`AttribPointer`) needs the other-data twin and an
+indexed draw (slice 4b Task 5) the element twin. A twin made while the
+buffer has the other one is seeded from it by the GPU worker
+(`seed_buffer`: `getBufferSubData` of the first, then `bufferData` of the
+second) with no guest wait, from the store as the stream has left it at
+that point, since the executor's per-context store table follows
+execution. Every data op updates each twin the buffer has. The WebGL 2
+backend binds an other-data twin to `COPY_WRITE_BUFFER` for stores and to
+`ARRAY_BUFFER` for arrays, and an element twin to `ELEMENT_ARRAY_BUFFER`
+with an upload vertex array object of its own bound, since that binding is
+vertex array state, so no context's arrays change. A refused fill or
+seed is left to the run's check. Destroying a buffer deletes its twins, each
+with the vertex array object that may hold it bound (the context's for
+the other-data twin, the upload one for the element twin), since a delete
+detaches a buffer from the bound vertex array object only; destroying a
+context deletes its buffers. An upload vertex array object that cannot be
+created refuses the element twin with `ENOMEM`.
+
+Vertex arrays (stream version 9): `AttribPointer {index, buffer, size,
+type, normalized, stride, offset}` makes a generic attribute's array read
+a buffer of the context, `AttribEnable` enables or disables it, and
+`AttribCurrent` sets its current value, which a draw reads while the array
+is disabled. The executor refuses an index past 15, an unknown buffer
+(`ENOENT`), and any layout WebGL 2 refuses (`EINVAL`): a size outside 1-4,
+a type other than `BYTE`, `UNSIGNED_BYTE`, `SHORT`, `UNSIGNED_SHORT` and
+`FLOAT` (WebGL has no `GL_FIXED`), a stride past 255, and a stride or
+offset that is not a multiple of the type's size (WebGL 1.0, "Vertex
+Attribute Data Stride" and "Buffer Offset and Stride Requirements"). The
+guest driver lowers every GLES 2.0 array outside these rules first. The
+WebGL 2 backend gives each kgpu context one vertex array object, which
+holds its arrays and enables. Current values are GL context state that all
+kgpu contexts share, so the backend keeps each context's and each draw
+sets the ones that differ from what GL holds before it runs.
+
+Renderbuffers and framebuffer objects (stream version 6) are named the
+same way. `RenderbufferCreate` makes a renderbuffer with no storage,
+`RenderbufferStorage` gives it storage of one of Table 4.5's formats
+(`RGBA4`, `RGB5_A1`, `RGB565`, `DEPTH_COMPONENT16`, `STENCIL_INDEX8`) or
+of `GL_OES_rgb8_rgba8`'s (`RGB8`, `RGBA8`; stream version 7) of at most
+4096 each way, and `RenderbufferDestroy` frees it.
+`FramebufferCreate` makes a framebuffer object with nothing attached,
+`FramebufferAttach` attaches a renderbuffer, a texture image (level 0 of
+the texture's 2D target or one of its cube faces) or nothing to one of the
+three attachment points, `FramebufferDestroy` frees it, and
+`FramebufferBind` makes it the target of clears, reads and copies; binding
+0 makes the bound surface the target again. The executor keeps each
+context's renderbuffer table and framebuffer table (what each point
+holds, and which framebuffer is bound), at most 16,384 of each
+(`MAX_RENDERBUFFERS_PER_CONTEXT`, `MAX_FRAMEBUFFERS_PER_CONTEXT`). An
+unknown or duplicate name, a format, size, attachment point, kind, target
+or level outside those, and a clear, read or copy with neither a
+framebuffer object nor a surface bound each fault the context. Destroying
+a renderbuffer or texture first detaches it from every framebuffer that
+holds it (the executor adds those detaches to the stream it runs), since
+its objects die at once; destroying the bound framebuffer makes the
+surface the target. The executor does not decide completeness: the driver
+models it, and a clear the renderer refuses (a framebuffer object WebGL
+finds incomplete) faults the context with `EPROTO` at the run's check. The WebGL 2 backend
+gives each renderbuffer and framebuffer object a WebGL one, attaches with
+`framebufferRenderbuffer` and `framebufferTexture2D`, and binds the
+context's framebuffer object, or its surface's, before each clear, read
+and copy. Destroying a context deletes them.
+
+The executor accepts a context only from a renderer that meets every
+limit behind the driver's fixed implementation values
+(`kgpu_stream::REQUIRED_LIMITS`, read with `getParameter` at the first
+context). Otherwise the context answers `ContextLost` with `-95`
+(`ENOTSUP`): the driver would report a limit the renderer cannot honour.
+The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
+report on the project's test machines: textures, cube maps, renderbuffers
+and viewports of 4096, 16 vertex attributes, 16 texture image units each
+for fragments and vertices and 32 combined, 256 vertex (the driver
+reports 254, keeping one for its depth uniform, ruling F11, and one for
+its flip uniform, slice 5 ruling G9) and 224 fragment uniform vectors (it
+reports 222, keeping one for its blend uniform, ruling F12, and one for
+its flip uniform), 15 varying vectors, 4 subpixel bits, points from 1 to 64
+(Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
+Since stream version 21 (Rust GPU slice 6) the renderer must also expose
+every WebGL 2 extension in `kgpu_stream::REQUIRED_EXTENSIONS`, today
+`EXT_color_buffer_float`, which the executor enables with `getExtension`
+before the first context's work (the shell's `extension` import,
+executor interface 12); a renderer without it refuses contexts the same
+way. Firefox 155, Chromium 153 and WebKit 26.6 expose it on WebGL 2 on
+the project's macOS test machines; no iOS or Android browser has been
+checked (Known gaps).
+
+**Half floats (stream version 21, Rust GPU slice 6).** The driver
+advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
+and `GL_EXT_color_buffer_half_float`; modeset's fluid simulation needs
+all three. `HALF_FLOAT_OES` images of all five formats upload and filter
+linearly. WebGL 2 takes half floats only sized (ES 3.0.6 Table 3.2 has
+no unsized half-float row) and has no luminance or alpha float formats,
+so the driver sends every half-float image as RGBA, expanding RGB,
+luminance and alpha images the way a texture samples them (alpha 1,
+luminance in red, green and blue) and keeping their own format in its
+model; the executor spells the type `HALF_FLOAT` and stores the image as
+`RGBA16F`, which `EXT_color_buffer_float` renders to, and refuses any
+other half-float pair (`tex::executor_pair`). A sub-image of another type
+converts through floating point in the driver. RGBA half-float
+textures and `GL_RGBA16F_EXT` renderbuffers are color-renderable, and no
+other half-float texture is (the extension names only "RGBA, RGBA,
+HALF_FLOAT_OES" textures), so an RGB one is
+`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`. `GL_RGB16F_EXT` renderbuffers are
+attachment complete (the extension's Table 4.5), but WebGL 2 cannot
+render to them, so the executor stores one as RGBA16F and a framebuffer
+with it is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any
+combination).
+`glClearColor` stores its values unclamped, and a fixed-point buffer
+clamps them when it is cleared. The fragment wrapper (F12) clamps the
+color to the draw target's bounds, which the driver sends in the
+draw-target uniform's `.zw` (`_gFlip`): [0, 1] for a fixed-point color
+buffer (§4.1.8) and the whole float range for a floating-point one, which
+the extension does not clamp (§3.8.2). The fold stays exact: the
+constant factor times the color, clamped or not, is the source term GL
+blends, and blending into a floating-point buffer does not clamp (WebGL
+2's own rules). `glBlendColor` stores and answers its values unclamped
+(§4.1.6). Every draw sends them clamped to [0, 1], since WebGL 2 clamps
+`blendColor` itself (ES 3.0 §4.1.7) and the executor refuses any other
+value; only a folded source factor into a floating-point buffer keeps
+its value (Known gaps). `glReadPixels` of a floating-point color
+buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
+`HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
+RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
+when asked. `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` answers `FLOAT`
+or `UNSIGNED_NORMALIZED_EXT`, and `UNSIGNED_INT` for stencil (ES 3.0.6
+§6.1.13). Copies to or from half floats are refused (Known gaps).
+
+**Red and red-green images (stream version 22, Rust GPU slice 6 Task
+4).** The driver advertises `GL_EXT_texture_rg`: `GL_RED_EXT` and
+`GL_RG_EXT` images of bytes and of half floats, and the `GL_R8_EXT`,
+`GL_RG8_EXT` and, with `GL_EXT_color_buffer_half_float`, `GL_R16F_EXT`
+and `GL_RG16F_EXT` renderbuffers, all color-renderable; they sample as
+(R, 0, 0, 1) and (R, G, 0, 1). WebGL 2 has no unsized red or red-green
+formats, so the executor stores the images sized (`R8`, `RG8`, `R16F`,
+`RG16F`, `tex::internal_format`), which WebGL 2 samples and renders the
+same way, with `EXT_color_buffer_float` for the float ones. Copies follow
+Table 3.9 with the extension's rows (a red source gives luminance and red
+only); a `glCopyTexImage2D` into RED or RG goes through executor memory,
+since WebGL 2 copies into a sized image only from a buffer of the same
+component sizes. `glReadPixels` takes RGBA and the buffer's own pair
+(`GL_IMPLEMENTATION_COLOR_READ_FORMAT` is `GL_RED_EXT` or `GL_RG_EXT`).
+
+**Red, red-green and half-float EGLImages (stream version 23, executor
+interface 13, Rust GPU slice 6 Task 8).** A texture image of any pair,
+and a renderbuffer of any format but `GL_RGB16F_EXT`, makes an EGLImage
+of a GL object that aliases the GPU worker's object, as an RGBA one does.
+The image's description keeps its own pair or format. A color
+renderbuffer's storage moves into a texture of its own sized format
+(`R8`, `RG8`, `R16F`, `RG16F`, `RGBA16F`; `img::texture_pair`), so one
+blit copies it. A texture sibling of a red or red-green image samples
+(R, 0, 0, 1) or (R, G, 0, 1), and a renderbuffer sibling takes the
+matching format (`img::renderbuffer_format`). A half-float RGB, luminance
+or alpha image is stored as RGBA16F; its siblings share that storage and
+sample as the source does, but it makes no renderbuffer sibling, since
+`GL_EXT_color_buffer_half_float` names only RGBA (and with
+`GL_EXT_texture_rg` RED and RG) half-float textures color-renderable. The
+executor gives a kept copy and a dead import's zero storage the format it
+stores (`tex::executor_format`), spelled as WebGL 2 takes it, and the
+shell's `texture_keep` takes the internal format (interface 13). A kept
+red, red-green or half-float level is copied with one blit; luminance and
+alpha bytes still go through a draw. dma-buf images keep their four
+32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
+
+**wlroots' extensions (Rust GPU slice 7 Task 1, ruling J3).** wlroots'
+GLES2 renderer refuses to start without `EGL_EXT_platform_base`,
+`GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`, and
+imports a client's dma-buf only with `GL_OES_EGL_image_external`. The
+driver meets each in Rust, with no stream op and no version change:
+- `EGL_EXT_platform_base` is the client extension and the EXT forms of
+  the EGL 1.5 platform entry points, with `EGLint` attributes; the pixmap
+  form answers what `eglCreatePixmapSurface` does.
+- `GL_BGRA_EXT` (and revision 1.4's `GL_BGRA8_EXT`) images of bytes and
+  BGRA renderbuffers are color-renderable, as revision 1.3 makes them on
+  ES 2.0. WebGL 2 has no BGRA, so each is RGBA8 in the executor, and an
+  upload's texels are swizzled in the driver's staging copy. The model
+  keeps the BGRA format for its own rules; reads and copies see RGBA8.
+- `GL_UNPACK_ROW_LENGTH_EXT`, `GL_UNPACK_SKIP_ROWS_EXT` and
+  `GL_UNPACK_SKIP_PIXELS_EXT` are model state applied in the same staging
+  copy, so the stream still carries tight rows.
+- `GL_EXT_read_format_bgra`: `glReadPixels` of BGRA bytes,
+  `UNSIGNED_SHORT_4_4_4_4_REV_EXT` and `UNSIGNED_SHORT_1_5_5_5_REV_EXT`
+  from any fixed-point color buffer, converted from the RGBA8 readback.
+  As in Mesa, these pairs are accepted whatever
+  `GL_IMPLEMENTATION_COLOR_READ_*` answers (still RGBA bytes).
+- `GL_OES_EGL_image_external`: the `GL_TEXTURE_EXTERNAL_OES` target and
+  GLSL's `samplerExternalOES`. WebGL 2 has no external textures, and
+  every image the driver makes is one RGBA plane, so an external texture
+  is a 2D texture in the executor (created, bound and sampled on the
+  unit's 2D target), its uniform is a `sampler2D` in the stream, and
+  `kandelo-glsl` emits `samplerExternalOES` as `sampler2D`. The model
+  keeps the extension's rules: its own binding per unit, LINEAR and
+  CLAMP_TO_EDGE initial parameters, no image calls and no mipmaps, and a
+  unit sampled by two sampler types is `GL_INVALID_OPERATION` at a draw.
+- `GL_KHR_robustness` (Open decision 2): "Guest robustness" in
+  `docs/program-extensions.md`.
+
+**Readbacks travel through the kernel worker (ruling G5).** The GPU worker
+never writes guest memory. A `ReadPixels` or `BufferRead` names its table
+entry, and the executor hands the backend a target (`ReadTarget`: the
+submission's seqno, the entry, the byte offset in it and the length), never
+the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
+it on the session port as `{type: "readback", context, seqno, buffer,
+offset, bytes, ordinal}`, with the buffer transferred; `ordinal` is how
+many readbacks it posted before this one. Each completion the shell
+pushes carries in `aux` the same count (mod 2^32). `KgpuHost` parses the
+WRITE extents of every submit it forwards, writes each readback across
+them (refusing, as a protocol fault of the session, one whose ordinal is
+not the next it expects, which catches duplicates, drops and reorders, or
+one that names no forwarded submit or entry, or reaches past its entry),
+and hands the kernel a completion only once it has written the readbacks
+its `aux` counts. So a wait never returns before its bytes have landed,
+and the pins that keep those frames are released only after. The shell
+stages a context run's readbacks and posts them only once the run's
+error check has passed, dropping them if it failed
+([Error checks once per context run](#error-checks-once-per-context-run)).
+Node uses the same transport.
+
+When the worker exits, throws, reports a fault or breaks the protocol, the
+host closes its session port and then terminates it. This includes the
+loss of its WebGL context. It then calls `kernel_kgpu_reset`: on Node after
+the worker's exit is observed, in browsers as soon as `Worker.terminate()`
+returns. A browser worker can outlive `terminate()`, but it can no longer
+reach guest memory or the kernel: it only reads the group backing, its
+readbacks reach a closed port, and its completion ring is no longer read.
+That closes what was the "Termination in browsers" known gap (rulings
+R21/R22). The reset loses every context and unpins all in-flight work, so
+those waits answer `-5` (`EIO`). It also discards the outbox and clears the
+renderer. The same reset happens when the group backing the worker was
+given is replaced. The kernel then decides whether and when the device
+restarts ([Loss, status and restart](#loss-status-and-restart)).
+
+In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
+and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
+on its own framebuffer. `apps/browser-demos/test/kgpu-clear.spec.ts` runs
+`programs/kgpu-clear.c` this way in Playwright's Firefox, WebKit and
+Chromium builds, and `apps/browser-demos/test/kgpu-egl-clear.spec.ts`
+runs the driver's `programs/kgpu-egl-clear.c` the same way.
+
+### Loss, status and restart
+
+A lost context, a lost renderer and a dead GPU worker are reported to the
+guest truthfully and the device recovers by itself (slice 5 ruling G6).
+
+- **Status in the kernel.** Each context keeps the errno and reset class of
+  its first loss (`Context::note_loss`). A `ContextLost` with the
+  executor's `-EIO` (a lost renderer) is `KGPU_RESET_UNKNOWN`; any other
+  errno, a fault of the context's own work, is `KGPU_RESET_GUILTY`. The
+  kernel's own conclusions (a malformed completion batch, a device reset)
+  record `-EIO` and `UNKNOWN` on every context not already lost.
+  `KGPU_RESET_INNOCENT` is never produced: isolation means one context's
+  fault changes no other. `kandelo.kgpu.v2`'s `KGPU2_OP_CONTEXT_STATUS`
+  answers this from kernel state, with no GPU work.
+- **Restart, decided in the kernel.** `kernel_kgpu_reset` answers the
+  restart delay: 100 ms while this is at most the third reset in the
+  trailing 60 s of host monotonic time, else -1. The policy is native Rust
+  with an injected clock (`restart_policy_backs_off_after_three_resets`);
+  `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
+  once that is ready, sets the renderer; the kernel then queues
+  `restart_replay()` before any new work: contexts need nothing, since every
+  context of the dead executor is lost and detached, and every live kgpu BO
+  gets a `BoCreate` (re-created zeroed); Task 8a adds the display state.
+  While a restart is scheduled, a context create waits for it (`EAGAIN`,
+  which the host retries; a signal ends it with `EINTR`), as context
+  creation waits out a recoverable Linux GPU reset; once the new executor
+  serves it is created there. Only a device that stays down, or never had a
+  renderer, answers `ENODEV`. WHY: wlroots makes its new renderer as soon as
+  it reads the reset, usually inside the restart window, and an `ENODEV`
+  there ("no GPU renderer") made Sway's re-creation fail for good ("Unable
+  to create renderer"), so the desktop stayed black after the device came
+  back (slice 7 Task 3,
+  `create_during_a_restart_waits_for_the_new_executor`). The wait is bounded
+  and interruptible (slice 7 ruling T1). From the reset until the restart
+  serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then watches the
+  restart: it answers the ms until the restart must have served, and once
+  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound) has passed
+  since the reset with no replacement executor ready it declares the device
+  down, writes one kernel log line, wakes the waiting creates, which answer
+  `ENODEV`, and answers -2 (`RESTART_TIMED_OUT`, once). The host stops the
+  worker it was starting and reports `down` with `restartTimedOut`. As for a
+  hang, a call more than 2 s past the time the kernel asked for is a host
+  stall (a frozen or throttled tab starts no worker either) and starts the
+  bound again. WHY: a restart the host never completes (a GPU worker whose
+  init never finishes) would otherwise park every creator forever. A caught
+  signal ends the waiting create with `EINTR`, nothing allocated, as the
+  import's other parks (`interrupt_host_park`); the driver runs the handler
+  and re-issues it, as `drmIoctl` does, since the import has no libc
+  `SA_RESTART` path. Only `kandelo.kgpu.v2` waits: a v1 create answers
+  `ENODEV` during a restart, as it shipped, because v1's parks are never
+  interrupted (ruling G7) and an uninterruptible wait would break T1. Node
+  tests: `restart_that_never_serves_takes_the_device_down` and
+  `signal_ends_a_create_waiting_for_a_restart_with_eintr`
+  (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
+  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
+  `setRenderer` the kernel's entry gate retries is made only while the
+  worker it was for is still the live one, so a worker that fails first
+  never leaves the flag claiming it. `getGpuStatus()` on both embedders
+  reports the GPU host's state, workers started and resets, for inspection.
+- **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
+  relays each decision to the embedder as a `GpuDeviceState`: `restarting`
+  with the delay `kernel_kgpu_reset()` answered, `down` when it answered -1
+  or when the restart did not serve within the kernel's bound
+  (`restartTimedOut`), and `up` once a restarted worker serves, each with
+  the resets so far. The kernel worker posts it (`gpu_device_state`) to
+  `BrowserKernelOptions.onGpuDeviceState` and
+  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported before
+  the first reset. The session keeps it on `KernelHost`
+  (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS pane
+  shows "GPU stopped after repeated resets" with a Restart control that
+  calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
+  by the pane's `GpuDeviceToast`; a failed restart's error is cleared by the
+  next state). If the kernel's reset entry throws instead of answering, the
+  kernel decided nothing: the device is `down` with `resetFailed` (the
+  error), the reset is not counted, and the pane says the reset failed
+  rather than naming the restart limit. The policy stays in Rust; TypeScript
+  reports it.
+- **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
+  failing would otherwise hold every waiter on its submissions forever.
+  (A submission parked on another source's fence is not its waiter: that
+  fence bounds it, "Implicit fences" above.) The kernel
+  decides a hang: when the oldest forwarded submission has made no
+  progress for `GPU_HANG_TIMEOUT_NS` (10 s), measured from the later of
+  its forwarding (the host's drain) and the device's last retirement, so
+  a slow but progressing device never trips it. That is the Linux DRM
+  scheduler's rule: a job that does not complete within its timeout
+  resets the GPU (amdgpu's `lockup_timeout` is 10 s for graphics rings),
+  and each completion restarts the timer. `KgpuHost` asks
+  `kernel_kgpu_watchdog` once forwarded work is pending and again when
+  the kernel says (it answers -1 idle, 0 hung, or the ms until it would
+  be), first pumping the completion ring so the kernel holds every
+  retirement the worker wrote; a call more than 2 s past the time the
+  kernel asked for is a host stall and restarts the timeout (Known
+  gaps). A drain without a clock reading stamps forwarding with the last
+  time read, never 0. A hang is written to the kernel log once, naming the context and
+  seqno, and the host resets the device through the ordinary path: it
+  fails the worker, then calls `kernel_kgpu_reset`, so contexts are
+  UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
+  longest dEQP-GLES2 performance case measured after the F15 throttle
+  took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
+  approaches 10 s without a retirement; single submissions were not
+  timed. The watchdog bounds kgpu work, the waits on submissions; the
+  submit-time park on foreign fences is bounded by those fences (vblanks,
+  review M6) and is interruptible ("Implicit fences" above).
+- **The guest.** The driver learns of a loss at a kgpu call it already
+  makes. On `-EIO` it asks the context's status once and names the
+  executor's errno in its one diagnostic; with
+  `EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
+  class once, from the driver's model.
+- **Evidence.** `worker_crash_restarts_device` (Node, the GPU worker
+  killed) and `apps/browser-demos/test/kgpu-reset.spec.ts` (a real
+  `WEBGL_lose_context.loseContext()` in Firefox, WebKit and Chromium):
+  the program reports `GL_UNKNOWN_CONTEXT_RESET_EXT`, and the next program
+  renders on the restarted worker.
+
+### kgpu buffer objects
+
+On a kgpu display machine (slice 5 ruling G1) a GPU buffer is device
+storage the executor holds, not a texture of the kernel worker's
+(ruling G9).
+
+- **The display machine.** `BrowserKernelOptions.gpuDisplay = { port }`
+  (which needs `gpuExecutorUrl`) or `NodeKernelHostOptions.kgpuDisplay =
+  {}` makes one; the kernel worker calls `kernel_kgpu_set_display(1)` at
+  init, before any process runs. `kmsAttachCanvas` and
+  `kmsAttachBitmapRelay` throw "a kgpu display machine presents through
+  gpuDisplay" there, at the embedder and again in the kernel worker. The
+  display port carries the presenter's frames
+  ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
+  Every other machine keeps the old GPU tier.
+- **Old-stack GL is refused there.** `GLIO_CREATE_CONTEXT` answers
+  `ENODEV` before asking the host, and writes `kandelo: old-stack GL is
+  not served on a kgpu display machine (pid <p>)` to the kernel log once
+  per process image. The old host GL cannot reach kgpu BOs, so it would
+  otherwise fail piecemeal.
+- **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` there makes a
+  `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
+  `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
+  format, a zero size, or a width or height past `KGPU_BO_MAX_DIM`
+  (4096, the executor's `MAX_SURFACE_DIM`, which `REQUIRED_LIMITS`
+  guarantees of the renderer), is `EINVAL`. Live kgpu storage is bounded
+  machine-wide by `KGPU_BO_BUDGET_BYTES` (256 MiB, at 4 bytes a pixel
+  rounded up to 4 KiB pages: four BOs of the largest size, or a 4K
+  display's three scanout buffers and a compositor's clients); past it
+  allocation is `ENOMEM`, as a Linux driver answers when its memory is
+  exhausted. Both are synchronous refusals, so no guest allocation
+  reaches the renderer as one it refuses, which would fault the device
+  for every process (Task 6 review C1). Its stride is the LINEAR
+  equivalent. Storage is top row first, as a DRM buffer's is.
+  `WPK_CHECK_BO_FORMAT` accepts a format of the same storage. The host
+  holds nothing of it: no `host_gbm_*` call is made for it, and its
+  final release sends nothing to the host
+  (`BoRegistry::take_kgpu_release`).
+- **No CPU storage (review I3).** `BoTier::is_device_only()` is true for
+  both GPU tiers, and every test that means "has no CPU storage" uses it:
+  `MODE_MAP_DUMB`, both mmap paths (a PRIME fd, and a forged DRM offset),
+  the owned-resource map and its tier code, the ADDFB2 view rule (origin
+  and pitch) and the legacy cursor. The tests that mean "backed by the old
+  host GL" (planar image import, copy-only surface publication) refuse a
+  kgpu BO with `EINVAL`. Each has a test named for its operation.
+- **Device records.** The DRM ioctl and the BO registry cannot reach the
+  device, so a creation and a final release are noted
+  (`kgpu::note_bo_created`, `note_bo_released`) and applied at the
+  device's next entry, which every syscall's settle pass and every kgpu op
+  makes first: `BoCreate { bo, width, height, fourcc }` and
+  `BoDestroy { bo }`, records of context 0 with 16- and 8-byte payloads
+  (`kgpu::BoCreatePayload`, `BoDestroyPayload`). They have no caller to
+  send back, so like exit cleanup they may wait in the outbox's backlog;
+  the BO registry's memory budget bounds them. The executor answers each at
+  once with a `Retired` of context 0 and seqno 0, which names no
+  submission.
+- **Listing BOs.** A `kandelo.kgpu.v2` buffer entry with
+  `KGPU_ACCESS_BO`, READ and/or WRITE, `addr` 0 and `len` 0 names a BO by
+  a DRM fd and GEM handle, or by a PRIME fd and handle 0, as a Linux
+  execbuffer lists its BOs. Resolution is for the calling process: a
+  descriptor that is neither is `EBADF`; a handle the file does not hold,
+  or a PRIME file whose BO is gone, `ENOENT`. A kgpu BO becomes a record
+  entry with its `BoId` and no extents. A CPU BO with group storage in the
+  caller's group becomes the extents of that storage (another group's is
+  `EACCES`); one without group storage, and an old-tier GPU BO, are
+  `EINVAL`. The executor checks that each listed BO is in its device
+  table (an unknown one faults the device; one without storage faults the
+  submitting context with `ENOMEM`). Stream version 17's ops use them
+  ("Windows, EGLImages and zero on fault").
+- **Held until retired (review focus 5).** A submission takes a kernel
+  reference to each kgpu BO it lists (`InFlight::bos`) and holds the
+  storage of each CPU BO (so its frames are not swept), released only
+  when it retires, is dropped by a loss or the device resets. So a
+  `GEM_CLOSE`, or the file closing at exit, while work is in flight leaves
+  the BO alive, and its `BoDestroy` follows the retirement, as the last
+  record naming it. Scanouts hold their BOs the same way in Task 8a.
+- **Implicit fences (ruling G8).** Before it commits, a submission waits
+  for each listed BO's pending fences that ring order does not satisfy:
+  writers for a READ entry, every fence for a WRITE one, skipping fences
+  whose pending leaves are all kgpu (`Fence::ring_ordered_for_kgpu`). It
+  commits nothing and answers `EAGAIN`, so the host re-executes the request
+  when a fence signals, and only the calling thread waits: the device, its
+  outbox and every other submission go on. The wait is interruptible
+  (Task 6 review I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
+  reservation is (`dma_resv_wait_timeout(intr=true)`, ending the ioctl
+  with `-ERESTARTSYS`). The kernel decides it: every `kandelo.kgpu.v2`
+  op that would answer `EAGAIN` answers `EINTR` instead while a caught
+  signal is pending for the caller (v1, which parks only for outbox room
+  and whose callers run no signal checkpoint, keeps its park unchanged,
+  ruling G7), with the targeting kernel-owned parks use
+  (`ProcessTable::interrupt_host_park`, `wait_park::signal_targets_task`).
+  WHY not the host's retry, which ends an ordinary syscall's park once it
+  dequeues a handler: the kgpu import is completed by the process
+  worker's JavaScript, not by libc's trampoline, so its requests carry
+  `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` and no handler is ever dequeued
+  for them (defect D1, found by `kgpu-park-signal`). The signal stays
+  pending, and the driver delivers it through libc's
+  `__wasm_posix_signal_checkpoint` before it looks at the answer
+  (`kgpu::raw`), so the handler runs before the call returns, as on
+  Linux; otherwise a re-issued call would meet the same signal and
+  answer `EINTR` again. Since nothing committed, the driver then
+  re-issues the request as libdrm's `drmIoctl` does
+  (`kgpu::retry_interrupted`). The import has no libc restart path, so
+  `SA_RESTART` does not change the answer: a raw caller sees `EINTR`
+  either way, and the driver re-issues either way, as `drmIoctl` does on
+  Linux. `SIGKILL` and other default actions apply as at any wait. What bounds the wait is
+  the fence: on a kgpu display machine the only foreign fences that can be
+  pending are KMS out-fences, which a vblank completes, from the GPU
+  worker or from the timer while the device is down (review M6); kgpu
+  fences never park a kgpu submission (ring order). Any other answer ends the record. After it
+  commits, the submission's kgpu fence becomes each WRITE entry's
+  exclusive writer and each READ entry's reader.
+- **Executor storage.** The executor keeps a device table
+  (`Executor::bos`) and gives each BO storage at its `BoCreate`, in a
+  device run (review I1): a refusal there, a second create of one id, a
+  destroy of an unknown one, a size past the kernel's bound or a
+  malformed payload faults the device, never a context. A storage
+  refusal for memory (`OUT_OF_MEMORY`, or the device table at the
+  persistent ceiling, which counts each entry) does not: the BO is kept
+  with no storage. Listing it faults nothing, and it reads as zeros to
+  anyone who samples it (a sibling of it gets zero storage of its size),
+  so an importer such as a compositor is never faulted; only a stream
+  that writes it (renders, clears, uploads or binds it as a target)
+  faults its own context, with `ENOMEM`, before it runs (Task 7 review
+  M2). Faulting the device there would not recover, since the
+  restart's replay sends the same `BoCreate` (Task 6 review C1). The WebGL 2 backend makes an RGBA8 or RGB8 texture,
+  zeroed (`texImage2D` with no source), in no context's table, and leaves
+  it unbound; the null backend keeps nothing.
+- **Memory.** BO storage is WebGL texture memory, owned by the browser's
+  GPU process (or the Node embedder's renderer), not WebAssembly memory or
+  a `SharedArrayBuffer`. So no `host/src/runtime-memory-profile.ts`
+  reservation applies, and WebKit's reservation budget is unchanged. What
+  the executor's own memory keeps per BO is one table entry (a few dozen
+  bytes, counted against `PERSISTENT_CEILING`); the kernel's budget
+  bounds how many exist (65,536 at most, by the 4 KiB rounding). The
+  texture bytes are bounded by `KGPU_BO_BUDGET_BYTES`. A texture the
+  platform still cannot allocate is an `OUT_OF_MEMORY` at the device
+  run's check, which leaves the BO without storage (above).
+- **Evidence.** Kernel: `dri::kgpu::tests::bo_tests` and
+  `syscalls::tests::kgpu_tiers`, with mutation checks of the hold, the
+  ring-order filter, the replay, the fence update and each converted tier
+  site. Executor: `bo_create_destroy_device_table`,
+  `duplicate_bo_create_faults_device`, `bo_create_oom_fails_only_its_users`,
+  `bo_create_out_of_range_is_a_protocol_violation`. Node: `restart_replays_live_bos`
+  (a program keeps listing its BO across a killed GPU worker) and
+  `attach_kms_canvas_throws_on_display_machine`.
+
+### Windows, EGLImages and zero on fault
+
+Slice 5 Task 7 (rulings G4, G9, G10) makes kgpu BOs things a stream draws
+into and samples.
+
+- **Stream version 19 (Task 12): EGLImages of GL objects.** Each
+  context names images in a table of its own (`gpu-executor/src/images.rs`).
+  `ImageCreate` makes a texture's image (a 2D level or a cube face's) or a
+  renderbuffer the storage of a device image the executor keys itself; a
+  color renderbuffer's storage moves into a texture of its format (its
+  pixels blitted once), so texture siblings can share it.
+  `TextureFromImage` (a 2D level 0 or a moved renderbuffer only: WebGL 2
+  has no texture views) and `RenderbufferFromImage` (a renderable format)
+  make siblings; the backend keeps the WebGL object while the image, its
+  source or any sibling holds it. The executor does not know which
+  process owns a context, so an image reaches another context only by an
+  `ImageExport` naming that context, issued in a context holding it, and
+  the matching `ImageImport` (from, to, image): the kernel accepts each
+  half only from its context's owner, so no process can alias another's
+  image without that process's export. The guest driver exports only
+  between contexts of its own process; through raw streams, two owners
+  that both consent may alias across processes.
+  Offers are purged when either end goes and capped per offerer; an
+  import with no offer is a dead image whose siblings get zero storage,
+  faulting nothing (all components zero: a half-float RGB or luminance
+  image's zero storage is RGBA16F, so it samples alpha 0
+  where GLES 2.0 would give an RGB or luminance texture alpha 1; a dead
+  image's content is a Kandelo boundary already, so the storage is not
+  filled); an export to a context that is lost or destroyed
+  records no offer and succeeds, so it never faults the exporter (Task 12
+  review I2). `TextureOrphan` and the `TextureKeep`s after it move
+  a re-specified source to fresh storage with its other images copied
+  (a blit, or for luminance and alpha a draw through RGBA8); a source
+  given zero storage as a sibling of a dead image, or of a BO with no
+  storage, is orphaned first, so the zeros never reach the image (review
+  M1). The guest driver marks each (face, level) image that is a source
+  on its own and keeps the mark after `eglDestroyImage`, until the
+  texture is re-specified there or deleted: under KHR_image_base the
+  source stays an EGLImage sibling while siblings share its storage, so a
+  new image of it is `EGL_BAD_ACCESS` and re-specifying it orphans it
+  (review I1, M3). A texture sibling's sampler clamps `TEXTURE_MAX_LOD`
+  to 0, so it samples only the image's level 0 of a shared mipmapped
+  texture (review M2), and a renderbuffer whose storage is now an
+  image's or a BO's lets go of its own WebGL renderbuffer (review M4).
+  Nothing is listed (no BO), and zero on fault does not cover these
+  images.
+- **Stream version 18 (Task 9).** `SurfaceCreate`'s byte 14 is the
+  color format (RGBA8 or RGB8, the RGB8 EGL configs' pbuffers); the
+  record flag `COPY_FLIP_Y` on `TextureCopy` and `TextureCopySub` copies
+  a window's rectangle with its rows reversed (a blit with reversed
+  destination y for RGB and RGBA images, else through executor memory;
+  every other record flag is refused); `SurfaceColor` with
+  `SURFACE_COLOR_NONE` detaches a window's color buffer, which a swap's
+  stream ends with (see "What the driver lists").
+- **Stream version 17.** Each op names a BO by its index in the
+  submission's buffer table, which must be a BO entry. `SurfaceBo`
+  makes a window surface whose depth and stencil are device storage keyed
+  by (its anchor BO, the bits): the window's idle back buffer, listed
+  READ and never rendered to (a `SurfaceColor` naming it is `EINVAL`), so
+  one depth buffer serves every frame. `SurfaceColor` makes a listed WRITE
+  frame BO of the anchor's size its color buffer until the next one:
+  draws, clears and reads go straight to the BO, with nothing copied at
+  the swap. `TextureFromBo` and `RenderbufferFromBo` make an object an
+  EGLImage sibling of a listed BO; re-specifying or destroying it ends
+  the relation, a re-specified sibling being a fresh object (OES_EGL_image's
+  orphaning). `GenerateMipmap` on a sibling is `EINVAL`, since its levels
+  would live in the BO's shared texture.
+- **Framebuffers follow storage (Task 7 review C1).** A sibling relation
+  that begins or ends changes the platform object behind a texture or
+  renderbuffer, while GL's framebuffer attachments name platform objects.
+  So after any command that changes it (`TextureFromBo`,
+  `RenderbufferFromBo`, or re-specifying a sibling), the executor emits a
+  `FramebufferAttach` at every framebuffer point that names the object,
+  as it emits detaches before a destroy, and GL renders into exactly what
+  the executor's model says. Re-specifying a plain object keeps its
+  platform object and attaches nothing again.
+- **Listing (G9).** Every command that touches a BO-backed object needs
+  that BO in its submission's table, checked at planning before anything
+  runs, else `EACCES` faults the context: binding a window (its anchor and
+  color), drawing or clearing into one or into a framebuffer object with a
+  sibling attached (WRITE), reading or copying from one, binding,
+  attaching, sampling (any unit's 2D texture at a draw) or setting the
+  parameters of a sibling, and uploading or copying into one (WRITE).
+  Binding a BO-backed target (a window, or a framebuffer object with a
+  sibling at its color point) and attaching into a framebuffer object
+  need WRITE for its color BO and count as writes of the run, which zero
+  on fault clears (Task 7 review I3): GL renders into that BO until
+  another bind succeeds, so after a refused later bind the BO is the real
+  target whatever the model says.
+  After a sibling relation changes, the framebuffers that hold the object
+  are attached again (above), so the BO a command reaches through GL is
+  always one the model names, and the kernel holds every BO a command can
+  reach for as long as the command can run (review focus 5).
+- **What the driver lists (ruling F19, Task 9).** `kandelo-gl` lists a
+  BO only in a submission one of whose commands touches it, with the
+  access that command needs, from a mirror of the executor's model kept
+  per context (`gles::listing`): READ to sample, read or copy from it,
+  or set a sibling's parameters; WRITE for a render, clear or upload
+  target, any bind of a window or of a framebuffer object with a sibling
+  color (even one bound only to read from it), and any attach of a
+  sibling. WHY: each entry becomes an implicit fence (a WRITE entry the
+  BO's exclusive writer, a READ entry a reader), and listing every live
+  sibling READ and WRITE in every submission made a compositor that
+  samples a client's buffer wait for every other reader of it, and the
+  client wait for the compositor. A swap ends its stream by detaching the
+  frame it hands over (`SurfaceColor` with `SURFACE_COLOR_NONE`), and the
+  executor ends the run with its check after any submit that carries
+  that detach, so no later bind or fault of the context names, or
+  zeroes, a frame handed to the display or a compositor, even when no
+  display record comes between (a Wayland commit, or a KMS program that
+  flushes its next frame before it flips). A display record also ends
+  the current context run, for a flip of a framebuffer-object target,
+  which no swap detaches. `eglMakeCurrent` flushes the calling thread's
+  context whenever its surface stops being current, including a switch
+  of the same context to another surface (EGL 1.5 §3.7.3), so its draws
+  into a window's reserved frame reach the ring before another context
+  can take the window and swap that frame.
+- **EGL on GBM (Task 9, rulings G9, G11, G12).** `eglGetPlatformDisplay`
+  with `EGL_PLATFORM_GBM_KHR`, or `eglGetDisplay`, gives one EGL display
+  per live `gbm_device`, each with its own initialized state and six
+  configs (IDs 1-3 ARGB8888, 4-6 XRGB8888 with alpha 0; windows and
+  pbuffers, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`). The driver
+  reaches libgbm through its private window hooks (`gbm_window.h`),
+  declared `extern_weak`, so a program that links no libgbm links
+  unchanged and the GBM platform answers `EGL_BAD_PARAMETER`. A window
+  surface holds the window lease; the acquire's back frame is its anchor.
+  The first draw, clear, read or copy of a frame reserves a free GPU slot
+  of the ring (`_wpk_gbm_window_prepare`) and attaches it
+  (`SurfaceColor`); with no free slot those commands are skipped and the
+  swap is `EGL_BAD_ALLOC`. The driver renders straight into the frame,
+  y-flipped. `eglSwapBuffers` waits, without the driver lock, for the
+  swap two before it, detaches the frame, submits, and hands the frame
+  over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
+  behavior is `EGL_BUFFER_DESTROYED`. Frames are listed through the
+  display's alias of the device's DRM file
+  (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
+  front (`GBM_BO_USE_WRITE`, `_LINEAR`, `_CURSOR`) are `EGL_BAD_MATCH`.
+  Leases are released through retirement capsules kept in a
+  process-global list. A release runs without the driver lock, at the
+  end of the entry that let the window go, since retiring a ring runs
+  the program's `gbm_bo_destroy` user-data callbacks, which may call EGL;
+  a release libgbm cannot finish yet stays marked, and each later EGL
+  entry (a swap, a make-current) retries it; GL entries do not. A fork child's first EGL or GL entry releases the ones it
+  inherited the same way. Pinned by `egl::window_tests`, `links_without_libgbm`,
+  `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
+  (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
+- **EGL on Wayland (Task 10, rulings G9, G11, G12).**
+  `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
+  `eglGetDisplay`, gives one EGL display per live `wl_display`
+  (`_wpk_wl_display_metadata`), with six configs of its own: since
+  libwayland-egl's frames are XBGR8888, IDs 1-3 (alpha 8) make pbuffers
+  only, and only the alpha-less 4-6 make windows, with `XBGR8888` as
+  their native visual (Task 10 review M1). The hooks of `wayland-native.h` and the client calls the
+  frame callbacks need are `extern_weak`, so a program that links no
+  libwayland links unchanged. A window surface takes a `wl_egl_window`;
+  `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
+  the acquire opens is ended at once (`_wpk_wlegl_finish(lease, 0)`), as
+  that frame refuses resizes. Frames are fronts of libwayland-egl's GBM
+  ring, listed with the ring's own DRM file and handles, which the driver
+  never imports or closes. Reserving a front
+  (`_wpk_wlegl_prepare_present`) dispatches until the compositor releases
+  one, and the interval-1 frame-callback wait dispatches the driver's own
+  queue; both run without the driver lock, so an unreleased front blocks
+  only the thread that needs a frame of that window (Review focus 2): a
+  thread whose current surface is a Wayland window reserves its frame
+  before each draw, clear, read or copy, and the swap reserves and waits
+  before it takes the lock. `eglSwapBuffers` throttles, waits for the
+  previous frame callback (interval 1), reserves a frame if none,
+  detaches and submits, requests `wl_surface.frame` through a wrapper of
+  the window's surface set to the driver's queue for that request alone,
+  then `_wpk_wlegl_finish(lease, 1)`
+  attaches and commits; a failure is `EGL_BAD_SURFACE`. A resize between
+  frames calls the driver's `_wpk_egl_window_retarget`, which advances a
+  process-wide epoch; the window's next use reads its idle back again and,
+  if it changed, replaces the executor surface in each context (new
+  anchor, new depth storage) and takes the new size. The driver's
+  `_wpk_egl_request_native_drain` only sets a flag, and the next entry
+  runs both drain hooks once the lock is released. Each window holds its
+  lease and a hold on its `wl_surface` (`_wpk_wl_surface_acquire`), each
+  in a retirement capsule of a leaked process-global node, released
+  outside the lock, as on GBM, with `_wpk_wlegl_release_pending` and
+  `_wpk_wl_surface_release_pending`. libwayland clears a capsule's
+  `live` with the reference it drops, so a fork child that inherits a
+  node in any state releases it again without dropping a reference twice.
+  The child first discards the inherited frame callback and queue with
+  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`.
+  No surface wrapper is on that queue: each frame request destroys its
+  own at once, since libwayland 1.26's `wl_event_queue_release` logs
+  every proxy still attached to a non-default queue and the child cannot
+  detach one without the inherited display mutex (Task 11 review M3). A
+  release a hook refuses for good (`WPK_WL_RETIRE_ERROR`: no such lease
+  or hold, or no reference left) writes one diagnostic and is never
+  retried; its reference leaks (Task 11 review M5).
+  Pinned by `egl::wayland_tests`,
+  `links_without_libwayland`, `wlegl_frame_layout_matches_c`,
+  `egl_wayland_client_presents_through_a_compositor` (Node) and
+  `kgpu-egl-wayland.spec.ts` (three engines).
+- **Zero on fault (G4, review C1).** Planning also finds the BOs each
+  stream writes, once per stream, so a draw into a listed BO costs what any
+  other draw does: the crossing bench's `pairsListedBo` variant measured
+  1,780, 1,136 and 727 ns per uniform+draw pair on Firefox, WebKit and
+  Chromium against 1,570, 1,098 and 706 for the same pairs into a pbuffer
+  in the same pages (ranges overlap; `.context/s5t7/bench`). When a run
+  fails its check, `Executor::fault_run` zeroes each of them in a device
+  run before the fault is reported, and so before any other record, the
+  presenter or a readback post can see them; a zeroing failure faults
+  the device. Contents after a fault are undefined, as after a Linux GPU
+  reset; zero is the value chosen. The WebGL 2 backend clears the BO's
+  texture through a scratch framebuffer with every write mask on and no
+  scissor.
+- **The WebGL 2 backend.** A window surface is a framebuffer with the
+  frame BO's texture at `COLOR_ATTACHMENT0` and the anchor's depth and
+  stencil renderbuffer, freed with the anchor. That depth and stencil
+  storage is device storage like a BO's: the executor counts it at the
+  BO rate (4 bytes a pixel, page-rounded) against the same 256 MiB
+  budget, with its table entry against the persistent ceiling, and a
+  stream that would pass either faults ENOMEM before it runs; a later
+  BO past what is left gets no storage (Task 7 review M5). A texture sibling samples
+  the BO's texture through a sampler object of its own, which holds that
+  texture's parameters, so two contexts' siblings of one BO keep their own
+  filters; `releaseBindings` unbinds samplers too. A renderbuffer sibling
+  attaches the BO's texture with `framebufferTexture2D`.
+- **EGLImages in kandelo-gl.** `EGL_KHR_image_base`,
+  `EGL_EXT_image_dma_buf_import(_modifiers)` and `GL_OES_EGL_image` are
+  exposed. `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` takes one plane at
+  offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
+  or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
+  CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
+  diagnostic (G10). `EGL_GL_TEXTURE_2D`, the six cube faces and
+  `EGL_GL_RENDERBUFFER` (EGL 1.5 core; `EGL_KHR_gl_texture_2D_image`,
+  `_cubemap_image` and `_renderbuffer_image` listed) take a GL context of
+  the display and `EGL_GL_TEXTURE_LEVEL`, with EGL 1.5 §3.9.1's errors
+  (Task 12); the image is never BO-backed and cannot leave the process.
+  Any other target is `EGL_BAD_PARAMETER`. The driver
+  opens its own `/dev/dri/renderD128` once per process and imports there
+  (`drm::Handles`, review I4), so the caller may close its fd at once.
+  Handles are refcounted: the image holds one reference and each sibling
+  another, so `eglDestroyImage` right after `glEGLImageTargetTexture2DOES`
+  keeps the storage, a PRIME reimport shares one handle, and `GEM_CLOSE`
+  comes with the last release once no queued record can name the BO.
+  Every submission of a context lists the BO of each live sibling, READ
+  and WRITE, as an execbuffer lists the BOs its batch may use. The format
+  queries answer from the model.
+- **Y-flipped windows (G9).** A window surface's DRM buffer is stored top
+  row first, so while the default framebuffer is a window surface the
+  driver lowers every draw flipped: the emitter's `_gFlip`
+  (`kandelo_glsl::FLIP_UNIFORM`) is `(-1, H, 0, 0)`, else `(1, 0, 0, 0)`,
+  uploaded only when the orientation or height changes; the vertex
+  wrapper multiplies `gl_Position.y` by `_gFlip.x`; `gl_FragCoord.y` is
+  `_gFlip.y + _gFlip.x * y`; `dFdy(e)` is `_gFlip.x * dFdy(e)`;
+  `gl_PointCoord.t` is mirrored about the point's center; the viewport and
+  scissor box go at `H - (y + h)`; the front face is inverted, which keeps
+  culling and `gl_FrontFacing` as GL defines them; polygon offset is
+  unchanged; and `glReadPixels` reads at storage y, staged, reversing the
+  rows. Framebuffer objects, pbuffers and siblings are never flipped
+  (Open decision 8): a sibling samples storage row 0 at t = 0, as a
+  dma-buf texture does on Linux, which keeps render-to-texture and
+  sampling an identity (ES 2.0.25 §4.4.3). EGL window surfaces arrive with
+  slice 5 Tasks 9 and 10; until then no target is flipped.
+- **Evidence.** Stream: `bo_ops_round_trip`, `rejects_version_16_stream`,
+  `reported_uniform_vectors_254_222`. Executor:
+  `surface_color_renders_into_listed_bo`, `stream_using_unlisted_bo_faults_eacces`,
+  `sibling_sampler_params_per_context`, `draw_sampling_a_sibling_needs_its_bo_listed`,
+  `respecify_orphans_sibling`, `surface_color_size_mismatch_einval`,
+  `depth_shared_across_frame_bos_by_anchor`, `anchor_never_written`,
+  `faulted_run_bo_writes_zeroed`, `zero_failure_faults_device`. Driver:
+  `gles::image_tests` and the `flip_*` cases of `gles::draw_tests`;
+  emitter: `emit::tests::flip_*`, each validated by glslang, and the emit
+  oracle (1,795 programs). Node: `faulted_run_bo_writes_zeroed` over the
+  WebGL 2 double (another context's sampling and readback, and the BO's
+  texture, all zero) and `egl_image_shares_a_kgpu_bo_between_processes`
+  (`programs/kgpu-egl-image.c` on a display machine). Browser:
+  `kgpu-egl-image.spec.ts` on Firefox, WebKit and Chromium.
+
+### KMS display records and vblanks
+
+Slice 5 Task 8a (rulings G1, G6, G8 and G13) moves a kgpu display
+machine's KMS effects into the kgpu ring. The presenter that draws them
+is Task 8b ([below](#the-presenter-and-the-display-sink)); no host
+presenter ever sees a kgpu BO.
+
+- **Records, not imports.** On a display machine the commit engine's
+  apply step (`dri/atomic.rs`, `HostEffects::publish_display`) queues a
+  `Display` record whose payload is a `kgpu::DisplayOp` where any other
+  machine calls `host_kms_set_fb`, `host_kms_set_gamma` and
+  `host_kms_cursor`: `Scanout` (a kgpu BO by its BO entry, or a CPU BO by
+  its group storage's READ extents, laid out as ADDFB2 gave it),
+  `Dark`, `Gamma` (256 entries or none) and `Cursor`. RMFB of the
+  scanned-out framebuffer and closing its file queue `Dark`, a delayed
+  cursor release a hidden cursor. `host_kms_addfb` and `host_kms_rmfb`
+  are never called, and the cursor plane exists whatever the host's
+  cursor transport (`kms_cursor_supported`). Each record's seqno is the
+  kernel's display sequence, from 1, assigned when the engine notes it
+  (`kgpu::note_display`).
+- **Ring order (G8).** The device queues the noted records at its next
+  entry (every kgpu entry, the settle pass each completed syscall ends
+  with, and the end of every channel dispatch,
+  `ProcessTable::kgpu_queue_noted_display`), after the BO changes noted
+  with them and after every submission
+  committed before the commit applied, so a flip never overtakes the
+  rendering it shows. A plane's in-fence or implicit writer that is kgpu
+  work is therefore satisfied by ring order for display records
+  (`blocks_latch`); any other pending fence still holds the commit.
+  WHY the dispatch end too (slice 7 Task 2): a blocking atomic commit
+  applies and then parks its caller (EAGAIN) until the vblank that
+  completes it, and the host runs no settle pass for a parked call. On a
+  display machine that vblank is the GPU worker's, and the worker starts
+  at the first kick, so a program whose only GPU work is its commits
+  (wlroots' pixman renderer, `kgpu-atomic-dumb`) waited forever for a
+  record that sat noted. `note_display` raises a lock-free flag, and the
+  dispatch end takes the kernel lock only when it is set
+  (`kgpu::take_display_noted`), so an ordinary system call pays one
+  relaxed atomic load.
+- **Vblanks.** The GPU worker runs the display's `VblankClock` (display
+  frames where `vblankFrameScheduler` allows them, else its timer, and
+  always its timer on Node and over the null backend) and calls
+  `ge_vblank` at each, inside its one executor guard. It runs the clock
+  only while the executor says so (`ge_clock`, review M4): while the
+  kernel's last `DisplayOp::Clock` said on, or a record waits for the
+  vblank that applies it. The kernel sends `Clock` when its need changes
+  (`KgpuDevice::note_clock`): it needs vblanks while the CRTC is lit,
+  since Linux's counter and `WAIT_VBLANK` run only then, or while a
+  commit is pending. WHY: a display machine whose CRTC never lights (a
+  GL-only program) would otherwise pay an executor call, a doorbell and a
+  kernel entry 60 times a second for its whole life; the kernel worker's
+  own pump starts only at the first scanout for the same reason. The executor
+  applies the records received since the last vblank to its device CRTC
+  (`Executor::display`) and answers one `Vblank` completion with the
+  highest display sequence applied. Its `time_us` is on the kernel
+  worker's `performance.now()` timeline (`kernelTimeOrigin`), and
+  `KgpuHost` replaces it with the vblank's age when it delivers it, as
+  the kernel worker's own pump passes `kernel_vblank_elapsed` an age.
+  `dri::retire_kgpu_vblank` ticks the counter and retires flips, events
+  and `WAIT_VBLANK` as `retire_vblank` does, but completes the pending
+  commit only once its last record has been applied: a commit behind
+  the GPU worker's backlog stays pending. A vblank for another CRTC, or
+  claiming a record never queued or not yet drained, is malformed.
+- **Coalescing (review M3).** Legacy commits (SETCRTC, SETGAMMA,
+  `MODE_CURSOR`) apply at once, unpaced, so a master can note records
+  faster than the GPU worker drains them. A record therefore replaces
+  every undrained record of its plane (primary, cursor, color stage):
+  the executor would only have overwritten it at its next vblank. The
+  replaced record's own hold ends, the holds it was to end pass to its
+  replacement, and a commit whose record was replaced completes when the
+  replacement is applied. At most one record per plane waits, and each
+  plane has one note slot, so noting never allocates; queueing reserves
+  first, and a record that cannot get memory stays noted and is tried
+  again at the next entry, its commit pending meanwhile.
+- **BO lifetime (review focus 5).** A record holds the kgpu BO it shows
+  (a kernel reference taken when it is noted) or the CPU BO's storage,
+  until a later record of its plane has been applied. RMFB, `GEM_CLOSE`
+  and exit therefore never end a BO the display may still show, and its
+  `BoDestroy` follows the replacing record in the ring.
+- **Down mode (G6).** While a display machine's kgpu device is down or
+  resetting, `KgpuHost`'s `onDown` starts the kernel worker's own timer
+  `VblankClock`, which calls `kernel_vblank_elapsed` and presents
+  nothing; it completes every pending commit, since no executor exists
+  to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
+  completing. `onUp` stops it once a worker serves again. The kernel,
+  not the host's timer, decides whether such a tick counts: on a display
+  machine `retire_vblank` ignores a host vblank unless the device is down
+  (`kgpu::device_down`), so a tick that races the restart (after the
+  replay is queued, before `onUp`) can neither complete a flip whose
+  record the executor has not applied nor count a vblank twice. The device
+  queues no display record while down, and the restart replay sends the
+  live BOs and then the current scanout (or dark), color stage and
+  cursor before any new work.
+- **No renderer (G13).** A display machine on a host with no WebGL 2
+  still runs a GPU worker, over the null backend, for its records and
+  vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
+  of setting the renderer, so context creation still answers `ENODEV`.
+  The worker starts at the first kick (the first record), once the
+  memory group it addresses exists.
+- **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
+  count, last frame interval, master pid, scanning:
+  `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
+  retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
+  Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
+- **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
+  `display_machine_queues_scanout_not_host_import`,
+  `flip_record_follows_render_submit_in_ring`,
+  `flip_completes_at_vblank_applying_its_seq`,
+  `vblank_behind_backlog_delays_flip`,
+  `vblank_for_an_undrained_record_is_refused`,
+  `kgpu_writer_fence_does_not_delay_latch`, `dark_crtc_queues_dark`,
+  `gamma_record_carries_lut`, `scanout_holds_bo_until_replacement_applied`,
+  `restart_replays_display_state` and
+  `submit_parked_on_out_fence_completes_while_device_down`. Executor:
+  `display_records_apply_in_ring_order`,
+  `vblank_reports_highest_applied_seq`,
+  `malformed_display_record_faults_device`. Node
+  (`host/test/kgpu-display.test.ts`, null backend):
+  `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
+  `flip_completes_while_device_down` and
+  `vblank_scheduler_skips_raf_on_webkit`.
+- **The KMS test suites on a display machine (slice 6 ruling H10).**
+  `KANDELO_TEST_KGPU_DISPLAY=1`, or a test's `kgpuDisplay: true`, makes
+  the shared Node test helper (`host/test/centralized-test-helper.ts`)
+  boot a display machine with a memory group and run each wasm32 test
+  program, and each of its exec targets, grouped: the SDK translator
+  converts them as the resolver makes a package's `shared_memory_from`
+  output, and the image holds every target's grouped module at the path
+  the shell composer uses. The GPU worker then has the group's backing,
+  so its vblanks complete the programs' flips. A grouped display run
+  fails if any kgpu or GPU worker diagnostic is said, or if the GPU host
+  reset or kept down a worker it started. The `dri-kms-*` and other
+  `dri-*` suites pass that way. That is worker-thread mode only: in
+  main-thread mode (a test's `io` or `onKernelReady`) the helper still
+  runs the program ordinary on a display machine with no memory group,
+  so the device stays down and the kernel worker's down-mode timer
+  completes flips, as before slice 6. A wasm64 program also runs ordinary
+  on the display machine with its device down (memory groups and kgpu are
+  memory32 only), keeping slice 5's coverage of wasm64 KMS programs
+  there. Old-stack GL programs keep an ordinary machine, since a display
+  machine refuses them.
+  `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
+  source: 60 flips of `programs/kgpu-kms-dumb.c` complete while one GPU
+  worker runs with no reset, and their median interval per vblank is
+  within 0.5 ms of 60 Hz. `old_stack_gl_refused_on_display_machine`
+  (`dri-kms-gl-attach-ordering.test.ts`) pins G1's refusal end to end: an
+  old-stack `eglCreateContext` fails with `EGL_BAD_ALLOC`, errno `ENODEV`,
+  and one kernel log record. The same program makes its context on an
+  ordinary machine.
+
+### The presenter and the display sink
+
+Slice 5 Task 8b (rulings G2 and G13, review I7) draws the display in the
+GPU worker. Rust decides every frame; the shell performs WebGL, canvas
+and `ImageBitmap` effects only.
+
+- **When a frame is drawn** (`crates/gpu-executor/src/presenter.rs`). At
+  each vblank, after applying the display records, the executor draws a
+  frame if the screen changed: a scanout, dark, cursor or gamma record, a
+  different display size, or a context run that wrote the BO the plane
+  or the cursor shows (`run_write_bos`). A CPU plane or cursor counts as
+  changed at every vblank, since its bytes are guest memory that changes
+  without a record (the kernel worker's presenter also reads the whole
+  plane each vblank). WHY not every vblank for a kgpu scanout: a frame
+  costs a draw, a `transferToImageBitmap` and two `postMessage` hops
+  (Open decision 3), and an unchanged one shows nothing new.
+- **One device run.** The uploads and the draw are one device run (G4):
+  every context run before it has ended with its check, so nothing a
+  refused call taints reaches the frame, and a refusal inside it faults
+  the device, never a context. `ge_vblank` then answers the device fault.
+- **CPU planes never pass through executor memory (review I7).** The
+  executor passes the plane BO's extents; the shell copies the scanout
+  rectangle's rows straight from the group backing into a staging buffer
+  it reuses, and uploads them as `crate::scanout` decides for the fourcc:
+  the four 32-bit RGB orders as `RGBA8UI`, `RGB565` as `R16UI`, `R8` as
+  `R8`, `GR88` as `RG8`, the four 2101010 orders as `R32UI` and the two
+  16161616F formats as their bits in `RGBA16UI`. One fragment shader
+  unpacks each exactly as `host/src/dri/scanout-format.ts` does: integer
+  formats, 10-bit channels and half floats in integer arithmetic (a half
+  is decoded from its bits, so NaN shows as 0 without relying on `isnan`
+  or on a float texture keeping NaN and Inf; `reduce_half_bits` is checked
+  against the float reference for all 65,536 halfs), and `R8` and `RG8`
+  from unorm texels. Every channel is reduced to 8 bits. It blends the
+  cursor as premultiplied source-over (`round(src + dst * (255 - a) /
+  255)`, `kms-gamma.ts` `compositeKmsCursor`), then applies the gamma LUT from a 256x3 `R16UI`
+  texture as `drm_color_lut_extract` to 8 bits does. A kgpu cursor (a
+  GL-rendered GBM cursor, Task 8a review C1) is sampled from its BO.
+- **The display.** The frame is the GPU worker's canvas's default
+  framebuffer, resized to the display size `setKmsDisplaySize` reported
+  (forwarded by `KgpuHost` as `display-size`), else the mode's size. The
+  mode is letterboxed into it with its aspect (`backend::letterbox`,
+  computed in Rust), black around it, each pixel mapped nearest; every
+  pixel of the display is drawn. The frame is taken with
+  `transferToImageBitmap()` in the same call.
+- **Nothing else touches the default framebuffer.** Between runs GL holds
+  an incomplete sentinel framebuffer object, never the default one
+  (`webgl2-backend.ts`). A guest framebuffer bind WebGL refuses binds
+  the sentinel, and the binding cache records it, so the run's later
+  clears, draws, reads and copies fail with
+  `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
+  touch nothing. An attach after a refused bind is skipped, so the
+  sentinel never gains an image. Deleting any framebuffer binds the
+  sentinel again, since WebGL binds the default one when a bound
+  framebuffer is deleted, and a failed check replaces the sentinel with
+  a fresh one. Only `present` binds null, and binds the sentinel before
+  it returns.
+  Each present overwrites every pixel and takes the frame at once, so
+  nothing persists from one frame to the next.
+- **Relay and backpressure.** The shell posts `{type: "frame", sequence,
+  bitmap, mode, viewport}` on the session port (bitmap transferred; null
+  over the null backend). `KgpuHost` relays it to `gpuDisplay.port` and
+  the sink's acknowledgement back, writes stats slots 0 to 4 and 7
+  (frames, last time, width, height, draw µs, presenter 4) and drops a
+  failed session's frames. Slots 10 to 15 hold the CRTC's mode and the
+  rectangle of the display-sized frame it fills, as the presenter
+  letterboxed it (Rust GPU slice 6 Task 4): the page maps pointer input
+  through them to mode pixels (`kmsPointerGeometry`,
+  `kmsClientToModePixel` in `web-libs/kandelo-session/src/kms-pointer.ts`)
+  and the Modeset pane's status names the mode, so TypeScript never
+  re-derives the letterbox. The slots carry no generation: an event read
+  while a resize or mode change is being written can pair a new frame
+  with the old rectangle (or the reverse) and land a few pixels off. The
+  next event reads them whole, so this is a known one-event race, left
+  without a seqlock (the 64-byte stats buffer has no free slot; Task 4
+  review Minor 1). The shell tells the executor whether the last frame was
+  acknowledged, and the executor draws none until it is: frames are
+  skipped, never queued, and vblanks go on (review focus 4). A machine
+  with no display port acknowledges each frame at once.
+- **The sink.** `attachKgpuDisplaySink(canvas, port)`
+  (`host/src/kgpu/display-sink.ts`) shows each frame newer than the last
+  with a `bitmaprenderer` context and acknowledges it; a stale one is
+  closed unseen.
+- **Display machines in the session and app (Rust GPU slice 6 Task 3,
+  rulings H3 to H6).** A profile asks for a display machine with the
+  `kgpu-display` runtime feature, which needs `kms` and
+  `executionBackend: "memory-group"` and excludes `kms-gl-scanout`. The
+  request is the image's; the grant is the embedder's:
+  `constructMachineKernel` (`web-libs/kandelo-session/src/kgpu-display.ts`)
+  builds `BrowserKernel` with `gpuExecutorUrl` and `gpuDisplay` only when
+  the deployment serves the executor (the app's
+  `@kandelo-gpu-executor32-wasm` module, which a build without
+  `kandelo_gpu_executor32.wasm` cannot resolve) and enables a memory
+  group, and otherwise fails the boot before any kernel exists ("this
+  computer needs the kgpu GPU executor, which this deployment does not
+  serve"). The session keeps the channel's other port
+  (`LiveKernelHost.attachKernel(kernel, { kgpuDisplay })`, then
+  `kmsDisplayKind()` is `"kgpu"`). `attachKmsDisplay` attaches the sink to
+  the pane's canvas once per canvas, never transfers it and mounts no
+  cursor plane (the executor composites the cursor); it registers the
+  pane's stats with `kmsAttachStats` and always forwards the pane's size,
+  which the boot waits for as a `kms-gl-scanout` boot does. Replacing,
+  detaching or halting the kernel detaches the sink and closes the port.
+  Every terminal is ordinary, including the one a user lands in after the
+  machine's command exits (maintainer ruling 2026-12-02, revising H6, which
+  grouped the terminals: a grouped terminal can exec only programs with a
+  grouped output, so `find`, `less`, `tar` and most other packages failed
+  there with `ENOEXEC`). The machine's command and its dock actions start
+  grouped in their own right instead: `KernelHost.startMachineProgram`
+  spawns the machine terminal's login shell with the memory-group backend
+  and has it `exec` the command, so no shell stays behind the program, and
+  when the program exits the terminal's after-exit program, on a display
+  machine the same automatic login as a new terminal's, starts ordinary
+  (`applyMachineTerminalBackend`). Because the program replaced the shell
+  that would have waited for it, `$?` in that after-exit shell is not the
+  program's status; the boot log reports it instead (`<command> exited
+  with status N`), from the status the kernel gave at the process's exit,
+  which `startMachineProgram` resolves with under `untilExit`, without
+  waiting for the after-exit prompt (a session longer than that wait's
+  300 s still reports). The command is written as `exec <command> || exit
+  $?`: an interactive shell prints a failed exec's error and a new prompt
+  instead of exiting, so the shell exits with exec's status (127, 126) and
+  the kernel's report covers that failure too. A dock action on the
+  machine terminal stops the display's owner and starts its command that way, ending the
+  shell left there if the program had already exited. Every other KMS
+  launch is grouped too (`launchBackendOnMachine`: Activities, package
+  sessions and `kandelo-page-terminal --display=kms` requests, each in a
+  grouped terminal of its own; a dock action on such a terminal refuses
+  one that is not grouped). A GL program typed in an ordinary terminal
+  fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
+  names the dock and `kandelo-page-terminal --display=kms COMMAND` as the
+  ways to start it grouped. Slice 7 is to let an exec of a GL program join
+  a group by itself. A framebuffer
+  (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
+  retro emulators and FFmpeg's fbdev output have no grouped output, and a
+  grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
+  Doom Activity runs on the modeset computer on Firefox, Chromium and
+  WebKit (`kandelo-kgpu-demos.spec.ts`, "a framebuffer Activity runs on a
+  kgpu display machine"). Activities do not cross machine kinds: a
+  `kgpu-display` profile's Activity on another machine, and an old-stack
+  `kms` profile's Activity on a display machine, are unavailable with the
+  reason; framebuffer Activities stay available everywhere. The Modeset pane labels presenter 4
+  `kgpu`. Tests: `web-libs/kandelo-session/test/kgpu-display.test.ts`,
+  `apps/browser-demos/pages/kandelo/panes/kms-status.test.ts`.
+- **Node and the null backend (G13).** The null backend draws nothing
+  but counts a present as a frame with no bitmap, so the whole frame
+  path runs on Node. A WebGL 2 factory with no presentable canvas (the
+  test double) answers no frame.
+- **Tests.** Executor: `presenter_redraws_only_on_change_for_kgpu_bo`,
+  `sink_not_ready_keeps_the_change_for_later`,
+  `scanout_decode_for_every_addfb2_format`,
+  `cpu_scanout_never_copies_into_executor_memory`,
+  `gamma_lut_upload_on_change_only`, `cursor_composited_with_hotspot`,
+  `presenter_draws_after_the_context_run_is_checked`,
+  `present_failure_faults_device`, `letterbox_keeps_the_mode_aspect`.
+  Node: `refused_bind_never_reaches_the_display` (the WebGL 2 double),
+  and in `kgpu-display.test.ts` `sink_backpressure_skips_frames`,
+  `acknowledged_frames_keep_coming` and `hidden_page_keeps_vblank_rate`.
+  Browser (`apps/browser-demos/test/kgpu-kms.spec.ts`, Firefox, WebKit
+  and Chromium): the dumb buffer's colors with gamma and the cursor,
+  exactly, flips at 60 Hz, and the format matrix
+  (`kgpu-kms-dumb --formats`) against `scanoutRgba`. Frame pacing and
+  relay cost: `docs/measurements/2026-11-30-kgpu-present.md`.
+
+### Error checks once per context run
+
+Every kgpu context shares the worker's one WebGL 2 context, so a GL error
+flag one context's refused call leaves must never be read in another
+context's work. The executor checks once per *run*: the work of one owner
+since the last check (slice 5 ruling G4, F14). The owner is a context, or
+the device itself (fence insertion, polls and deletion now; BO storage and
+the presenter in later tasks).
+
+- **When.** The executor calls `Backend::check` when the next record
+  belongs to another owner, before `ge_flush` returns, before and after
+  each device run, and after each call whose result it branches on: reads
+  (`ReadPixels`, `BufferRead`, the reads of a converting sub-copy), the
+  blit probe that falls back to a copy through memory, and program
+  creation. No other call asks WebGL anything: a refusal stays pending as a
+  GL error flag until the run's check.
+- **What a check means.** `drain_errors` (`crates/gpu-executor/src/backend.rs`)
+  reads `getError` until `NO_ERROR`, at most 16 times, so no flag survives
+  into another owner's run; a 17th is itself a fault. Any
+  `OUT_OF_MEMORY` is `ENOMEM`, any other flag `EPROTO`, and a lost renderer
+  `EIO`. The policy is Rust's; the shell's `get_error` import only reads one
+  flag.
+- **Who is charged.** A failed context run faults its context with that
+  errno, and the GPU worker's console gets one line:
+  `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`.
+  Submits of that context in the run answer `ContextLost`, not `Retired`.
+  A context whose run the next record's owner change faulted is answered
+  before that record (`ge_handle` writes up to two completions). A failed
+  device run faults the device: `ge_handle`, `ge_flush` and `ge_poll`
+  answer `GE_DEVICE_FAULT` (`u32::MAX`), the shell reports the worker
+  failed, and the kernel resets the device. Device work is never charged
+  to a context (review I1).
+- **Nothing a refused call taints escapes before its check (review C1).**
+  The backend caches the bindings GL holds (`held`), and a refused bind
+  would leave that cache naming a binding GL never made. So at the end of
+  every context run the executor has the backend bind nothing at every
+  cached point (`release_bindings`: program, vertex array object, array
+  and copy buffers, the element bindings of the default vertex array
+  object and of the upload one every context stores element buffers
+  through, the texture units in use, framebuffers and the renderbuffer).
+  A context's own vertex array object keeps its element binding, which is
+  that object's state and which only it binds. A destroy's and a fault's
+  deletions bind shared objects too, so a release follows them. A refused
+  bind in the next run then leaves only that run's own object, or
+  nothing, bound, never another context's, and the next call binds
+  afresh. After a failed check the backend also forgets its cached
+  fixed-function state and current attribute values, so a refused call
+  there cannot leave the next draw skipping state GL never took. A
+  renderer that still answers errors after the 16 flags one check drains
+  is broken: the 17th faults the device, not the run's context, and
+  `checkEachCall` drains the same way. A run's readbacks are staged in the shell and
+  posted only when the executor reports its check passed (`run_checked`);
+  a failed run's are dropped, and `aux` counts only posted readbacks. The
+  check before a write into a BO a submission lists arrives with BOs
+  (slice 5 Tasks 6 and 7), and with it the zeroing of every BO a faulted
+  run wrote (`Executor::fault_run` is the hook).
+- **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
+  `getError` after every call and keep each flag for the executor's next
+  drain, at most once, as GL itself holds a flag (so many refusals of one
+  run still fault its context, not the device); a call that left one
+  answers `-EPROTO`, so the executor checks
+  there and the diagnostic's command range ends at that call. It changes
+  only how precisely a refusal is located, never which context faults or
+  its errno.
+
+The cost: a uniform upload and a draw went from 12 to 65 µs a pair to
+0.6 to 1.4 µs, within spread of no checks at all, and the null-bind costs
+nothing measurable
+([kgpu run check](measurements/2026-11-30-kgpu-run-check.md)).
+
+### The Node boundary
+
+On Node the same kernel device, `KgpuHost`, GPU worker and executor run,
+with the worker on `worker_threads` (`host/src/kgpu-node.ts`). Node has no
+WebGL 2. Unless the embedder passes `NodeKernelHostOptions.kgpuWebGL2Factory`,
+a module whose `createWebGL2Context()` returns `{ gl, canvas }`, the
+renderer is never set and context creation answers `-19`. The device does
+not pretend to draw. `host/test/kgpu-host.test.ts` runs the whole path on
+Node against a WebGL 2 test double. It covers backpressure, pins held
+across exit, worker crash and reset, and the no-renderer answer, and runs
+the userspace driver's programs: a clear and readback, a fork child that
+reinitializes EGL, the no-renderer answer, a scissored and masked clear
+of a depth-stencil pbuffer, a renderer below the driver's limits, and a
+worker crash during `eglInitialize`'s device probe.
+
+### Userspace driver (slice 2)
+
+`crates/kandelo-gl` is the guest side of the Rust GPU driver: one no_std
+Rust crate (core and alloc) built as one wasm32 static library,
+`local-binaries/libkandelo_gl.a`, that defines both the EGL and the GLES2
+entry points with the Khronos signatures. `crates/kandelo-gl/build-archive.sh`
+builds it with LTO, and `scripts/build-programs.sh` builds it before linking
+the `programs/kgpu-gl-*.c` and `programs/kgpu-egl-*.c` programs against it
+instead of the old-stack `libEGL.a`/`libGLESv2.a`. It is not in the sysroot:
+`-lEGL`, `-lGLESv2`, `egl.pc` and `glesv2.pc` still name the old stack
+until slice 8. The library allocates with the program's musl `malloc`, and
+a panic writes `kandelo-gl: panic: <message>` and calls `abort()`. Its only
+host import is `kandelo.kgpu.v2.__kandelo_kgpu_v2` (since slice 5 Task 4;
+`host/test/kgpu-gl-link.test.ts` checks the linked program's imports). The
+kernel still serves `kandelo.kgpu.v1` for older programs until slice 8.
+
+All EGL and GL state lives in the process and is validated there. The
+driver calls kgpu to create and destroy contexts, submit, wait, ask a lost
+context's status and export a submission's fence as a `sync_file`.
+Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
+`eglGetConfigAttrib`) and state setters make no kgpu call. A call waits
+only where the GPU must answer or a bound requires it:
+- `glReadPixels`, `glFinish`, `eglClientWaitSync` (for its timeout; a zero
+  timeout only polls) and `eglInitialize`'s device probe wait for their
+  answer.
+- The submission throttle (ruling F15, command buffers below): a flush
+  that finds eight streams, or more than 16 MiB of staging, held arms a
+  wait on the newest held submission whose retirement brings both back
+  under the limits, and the entry point makes it before returning. It
+  takes only the throttle of its own thread's current context, so a
+  throttle armed by another context's flush waits for that context's own
+  next call.
+- The swap throttle (ruling G11): `eglSwapBuffers` on a GBM or Wayland
+  window first waits for the swap two before it.
+- On a Wayland window, the swap at interval 1 waits for the previous
+  frame callback, and reserving a free front (`_wpk_wlegl_prepare_present`)
+  dispatches until the compositor releases one. On a GBM window a frame
+  with no free slot is not waited for: its draws are skipped and the swap
+  is `EGL_BAD_ALLOC`.
+
+`glFlush`, `eglWaitClient` and a pbuffer's `eglSwapBuffers` submit and wait
+for nothing but the submission throttle.
+
+One spin lock guards the shared state, and each of those waits runs with
+it released: the throttle and sync waits after the entry's locked
+section, the swap throttle, frame callback and front reservation before
+the swap takes it, and window releases after it (`gles::call`). A
+zero-timeout poll never parks, so it may run under the lock.
+
+One wait still happens under the lock: the kgpu submit itself. A v2
+submit parks in the kernel until a foreign implicit fence of a BO it
+lists signals (ruling G8: one ring order does not satisfy, such as the
+KMS out-fence of a BO on screen) or until the outbox has room (Ruling
+R13), and while it parks the process's other threads spin at the lock.
+The submit stays under the lock because a submission takes its sequence
+number, and its place in its context's order, in the locked section that
+queued it: `glFinish`, fence syncs, `glReadPixels` and the throttle read
+the sequence number right after the flush, and another thread may flush
+the same context (`gl_image_in` flushes an image's exporter), so issuing
+outside the lock could reorder one context's submissions. A non-blocking
+submit the driver could retry without the lock needs a kgpu ABI flag,
+which waits for slice 8's ABI batch. The park does not deadlock the
+process: what ends it needs no thread of the process to take the lock.
+The GPU worker drains the outbox, the kernel restarts a lost device, and
+kgpu fences of any process's submissions are ring-ordered, so no submit
+parks on them. A foreign fence signals from its own source: a KMS
+out-fence at the vblank after a flip already queued, a software timeline
+when its timeline advances, a host GL fence when the host's work ends.
+None of these needs a GL call. A caught signal ends the park with
+`EINTR`, and the driver runs the handler and re-issues the submit. The
+driver lists no frame KMS shows for writing, since a swap detaches it.
+A program could still hang this way only by making the event that
+signals the fence wait for one of its own threads' GL calls: rendering
+into a dma-buf image of a BO it still scans out, say, and leaving the
+flip that releases it to a thread that first draws the next frame.
+
+**EGL.** There are three kinds of display. The surfaceless platform's:
+both `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+EGL_DEFAULT_DISPLAY, NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return
+it. One GBM display per live `gbm_device` and one Wayland display per live
+`wl_display` (slice 5 Tasks 9 and 10; see EGL on GBM and EGL on Wayland
+above). Each display's `eglInitialize` probes the device: it creates one kgpu context, waits for an empty
+submission on it, and destroys it. `-ENODEV` (no renderer) and
+`-EOPNOTSUPP` (outside a memory group) from the create leave the display
+uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. A failed wait
+leaves it uninitialized with one diagnostic: the executor refuses every
+context of a renderer below the driver's limits, and the kernel reports
+that loss to the wait as `-EIO` (`kandelo-gl: eglInitialize: GPU context
+lost`). The client
+extensions are `EGL_EXT_client_extensions EGL_EXT_platform_base
+EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm
+EGL_KHR_platform_wayland EGL_EXT_platform_wayland`. Each platform is served
+by both forms of the platform entry points: the core
+`eglGetPlatformDisplay` and `eglCreatePlatformWindowSurface`, and
+`EGL_EXT_platform_base`'s `eglGetPlatformDisplayEXT`,
+`eglCreatePlatformWindowSurfaceEXT` and
+`eglCreatePlatformPixmapSurfaceEXT`, which take `EGLint` attributes
+(slice 7 Task 1; wlroots requires them). Neither pixmap form makes a
+surface: no platform has native pixmaps. The display extensions
+(`egl/display.rs`) are surfaceless and no-config contexts, create-context
+robustness, the three sync extensions (`EGL_KHR_fence_sync`,
+`EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`), `EGL_KHR_image_base`,
+dma-buf import with modifiers, and the three GL-object image extensions.
+Every config has the ES2 renderable type and conformance, in three depth
+and stencil pairs, 0/0, 24/0 and 24/8, and a surface's executor storage
+has its config's depth and stencil buffers. The surfaceless display has
+three, IDs 1-3, RGBA8 with pbuffer surfaces only. A GBM display has six:
+IDs 1-3 ARGB8888 and 4-6 XRGB8888 (alpha 0), each making windows and
+pbuffers. A Wayland display has six too, but only the alpha-less 4-6
+make windows (XBGR8888); 1-3 make pbuffers only. Only the surfaceless
+configs have `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling G11).
+`eglChooseConfig` applies the EGL 1.5 Table 3.4 defaults, which are a
+window surface and an ES 1 renderable, so on the surfaceless display a
+program must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and
+`EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT` to get one; the smallest depth and stencil sort first. Pbuffers follow §3.5.2: the size defaults to
+0x0, which is valid and is backed by 1x1 executor storage, and a size over
+4096 is `EGL_BAD_ALLOC` unless `EGL_LARGEST_PBUFFER` clamps it. A pbuffer's
+executor surface is created in the kgpu context it is first made current
+with. Contexts are ES 2.0. The error, the bound API and the current context
+are per thread (§3.12). Destroying a current context or surface, or
+terminating the display, defers deletion until it is no longer current
+(§3.7.3, §3.2). `eglSwapBuffers` on a pbuffer submits the queued commands
+and has no other effect (§3.10.1). `eglWaitClient` submits without waiting:
+the driver's native rendering is the kgpu ring itself, which orders it.
+`eglWaitGL` is `eglWaitClient`, and `eglWaitNative(EGL_CORE_NATIVE_ENGINE)`
+returns `EGL_TRUE` without a flush.
+
+Every EGL 1.4 function is defined, plus EGL 1.5's `eglGetPlatformDisplay`.
+The surfaceless platform has no native windows or pixmaps
+(EGL_MESA_platform_surfaceless), so `eglCreateWindowSurface` on it is
+`EGL_BAD_NATIVE_WINDOW`; GBM and Wayland displays make windows (above).
+No display has pixmaps, so `eglCreatePixmapSurface` and `eglCopyBuffers`
+are `EGL_BAD_NATIVE_PIXMAP`. `eglCreatePbufferFromClientBuffer` is
+`EGL_BAD_PARAMETER`, since no client buffer type is supported. The config
+binds to no texture, so `eglBindTexImage` and `eglReleaseTexImage` are
+`EGL_BAD_MATCH` (§3.6). `eglSurfaceAttrib` sets `EGL_MIPMAP_LEVEL` (no
+effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and either
+swap behavior where the config allows it: the surfaceless configs have
+`EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a pbuffer swap changes nothing,
+and the GBM and Wayland configs lack it (ruling G11). The configs lack the box-resolve bit, so
+`EGL_MULTISAMPLE_RESOLVE_BOX` is `EGL_BAD_MATCH` (§3.5.6).
+
+**GLES2.** Every function in `gl2.h` is defined, so a program that links
+all of GLES 2.0, such as dEQP, links. Each context models the whole GLES
+2.0.25 context state, tables 6.2 to 6.24 except the contents of objects:
+every capability, blending, depth, stencil, culling, polygon offset,
+scissor, viewport, depth range, write masks, clear values, line width,
+hints, sample coverage, pixel store alignments, the active texture unit,
+the binding points held as names, each of the 16 vertex attributes, and
+the fixed implementation values. The state calls (`glEnable`,
+`glBlendFunc`, `glStencilFuncSeparate`, `glVertexAttribPointer` and the
+rest) validate as §2-§5 require, and `glGet*`, `glIsEnabled` and
+`glGetVertexAttrib*` answer from the model with the §6.1.2 conversions: a
+Z+ stencil mask of all ones reads back from `glGetIntegerv` as `i32::MAX`,
+the nearest value an integer holds, and a query of a stencil reference
+clamps it to the stencil bits (§4.1.4). Binding an unused name creates the
+object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
+bound to. A bound framebuffer object's bits are its attachments' when it
+is complete, and 0 when it is not (§4.4.6 leaves them undefined).
+`glUseProgram(0)` is valid; the program objects it takes are described
+below (slices 4a and 4b).
+
+Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
+object's target, every face and level's width, height, format and type,
+and its four parameters, with the two default textures (name 0) shared by
+every unit and the names `glGenTextures` reserved until bound. GLES 2.0.25
+§3.7 defines each error but no order among them; the driver checks enums
+first, then values, then operations, so a call with several faults records
+the first of those that applies: an image target other than `TEXTURE_2D` and the six cube
+faces, or a format or type outside Tables 3.2 and 3.3, is
+`GL_INVALID_ENUM`; an internal format outside Table 3.8, a level outside
+0 to 12, a size above 4096 shifted by the level, a non-power-of-two size
+above level 0, a nonzero border or a non-square cube face is
+`GL_INVALID_VALUE`; a pair Table 3.4 does not list, or an internal format
+that is not the format, is `GL_INVALID_OPERATION`. `glTexSubImage2D` and
+`glCopyTexSubImage2D` on a level never specified are
+`GL_INVALID_OPERATION`, a region outside the image is `GL_INVALID_VALUE`,
+and copies from an incomplete framebuffer are
+`GL_INVALID_FRAMEBUFFER_OPERATION`. A copy reads the bound framebuffer's
+color buffer: the default framebuffer's RGBA8 surface, or a framebuffer
+object's color attachment. Its components must cover the internal
+format's (Table 3.9: from an RGB source only `LUMINANCE` and `RGB`),
+else `GL_INVALID_OPERATION`, and a complete framebuffer object with no
+color attachment is `GL_INVALID_OPERATION` too (WebGL 2 refuses the copy;
+ES 3.0 says so outright). A copied image's type follows the source, as
+WebGL 2 chooses the effective internal format of an unsized one (ES 3.0
+§3.8.5): `ALPHA`, `LUMINANCE` and `LUMINANCE_ALPHA` are bytes, `RGB` is
+`UNSIGNED_SHORT_5_6_5` from a source of at most 5/6/5 bits and bytes from
+RGBA8, and `RGBA` keeps the source's type (4444, 5551 or bytes). A copy
+into the image the bound framebuffer has attached would read itself, which
+§4.4.4 leaves undefined and WebGL 2 refuses: `glCopyTexImage2D` then
+re-specifies the image without contents and `glCopyTexSubImage2D` leaves
+it. `glCopyTexSubImage2D` clips its rectangle to the color buffer: texels
+whose source lies outside are undefined (§4.3.1) and are left as they
+were, which WebGL 2's copy does and every step the executor takes for a
+copy between component sizes does too. There are no compressed formats, so both
+compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
+`GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
+level 0 that is missing, empty or not a power of two in both dimensions;
+it gives levels 1 to q level 0's format and type. Deleting a texture
+unbinds it from every unit that has it bound. Completeness (§3.7.10) and
+§3.8.2's rule that a non-power-of-two texture samples only with
+`CLAMP_TO_EDGE` and a filter without mipmaps are computed from the model
+for slice 4's draws; neither is queryable. `glGetTexParameter*`,
+`glIsTexture` and `glGenTextures` make no kgpu call.
+
+What a texture call encodes is lowered by the driver. A texture gets an
+executor name the first time the executor must hold something for it (an
+image with an area, or a copy), and only the parameters that differ from
+the initial ones follow its `TextureCreate`, so dEQP's per-case reset (0x0
+images and the initial parameters on every unit's default textures)
+encodes nothing. An upload is repacked from `GL_UNPACK_ALIGNMENT` rows to
+tight rows in a staging copy in the driver's heap at the call, so the
+program may reuse its memory once the call returns; the copy is held with
+its stream until the submission retires, also when the context is
+destroyed first (ruling S13, below). If a staging copy cannot be allocated,
+the driver polls its held submissions once (zero timeout) to release those
+that retired and tries again; a second failure is `GL_OUT_OF_MEMORY`. The
+executor holds at most `kgpu_stream::tex::MAX_TEXTURES` (16,384) textures
+per context; an image that would need one more is `GL_OUT_OF_MEMORY` in
+the driver rather than an executor fault. A sub-image of another type
+than its image's is converted to the image's type, since WebGL 2 accepts
+only the image's own; GLES 2.0 allows any type that matches the format.
+A NULL source for a sub-image with an area is `GL_INVALID_VALUE`, a
+Kandelo choice like `glReadPixels`'.
+
+Renderbuffers and framebuffer objects have their whole model
+(`gles/framebuffer.rs`): each renderbuffer's Table 6.23 state, each
+framebuffer object's three attachment points (Table 6.24), and the names
+`glGenRenderbuffers` and `glGenFramebuffers` reserve until bound. Every
+call of §4.4 and its queries is implemented. `glRenderbufferStorage`
+checks the target and format (`GL_INVALID_ENUM`), then the sizes
+(negative or above 4096: `GL_INVALID_VALUE`), then the binding
+(`GL_INVALID_OPERATION` with 0 bound). `glFramebufferRenderbuffer` and
+`glFramebufferTexture2D` check the target, attachment point and (for a
+nonzero object) the renderbuffer or texture target (`GL_INVALID_ENUM`),
+then a texture level other than 0 (`GL_INVALID_VALUE`), then the
+framebuffer binding and that the object exists with that target
+(`GL_INVALID_OPERATION`); with object 0 the target and level are ignored.
+`glGetFramebufferAttachmentParameteriv` answers `NONE` for an empty point
+and `GL_INVALID_ENUM` for any other pname of it, a renderbuffer's type and
+name only, and a texture's type, name, level 0 and cube face (0 for a 2D
+texture); with framebuffer 0 bound it is `GL_INVALID_OPERATION`.
+`glGetRenderbufferParameteriv` answers a renderbuffer's size, format and
+component bits (0 until its first storage).
+
+Completeness follows §4.4.5. A point holds an image that exists, has a
+nonzero size, and is renderable at that point, else
+`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`; nothing attached is
+`..._MISSING_ATTACHMENT`; images of different sizes are
+`..._INCOMPLETE_DIMENSIONS`. Renderable formats are Table 4.5's and the
+`RGB8_OES` and `RGBA8_OES` of `GL_OES_rgb8_rgba8`, which the driver
+exposes (Ruling S16: WebGL 2 renders to both, and GLES 2 programs that
+render to textures mostly use RGBA bytes), and as textures the unsized
+equivalents of those color formats (`RGBA` with `UNSIGNED_BYTE`,
+`UNSIGNED_SHORT_4_4_4_4` or `UNSIGNED_SHORT_5_5_5_1`, `RGB` with
+`UNSIGNED_BYTE` or `UNSIGNED_SHORT_5_6_5`), which dEQP takes as
+color-renderable after Khronos bug 7333 and with the extension. Nothing
+else is renderable: luminance and alpha textures are renderable at no
+point, and there are no depth or stencil textures. Deleting an
+attached renderbuffer or texture detaches it from the bound framebuffer
+only (§4.4.3). Another framebuffer keeps the object (ES 2.0.25 Appendix
+C.1.3: it stays in use while attached to any container): it still
+answers its type and name, stays complete and renders into it, while the
+name is free and a new object under it is another object. The driver
+holds such an object as an orphan, with its executor object, until the
+last attachment holding it is replaced or its framebuffer deleted; then
+the executor object is destroyed. WebGL 2
+makes depth and stencil attachments that are different images
+`FRAMEBUFFER_UNSUPPORTED`, and no GLES 2.0 format is both, so every
+framebuffer with both is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that
+for any combination); the driver never calls complete a framebuffer
+WebGL 2 would refuse to use. The default framebuffer is complete with a
+surface and `GL_FRAMEBUFFER_UNDEFINED_OES` without one. `glClear`,
+`glReadPixels` and the copies on an incomplete framebuffer are
+`GL_INVALID_FRAMEBUFFER_OPERATION`, and encode nothing.
+
+What a framebuffer call encodes is lowered by the driver. A renderbuffer
+gets an executor name with its first storage that has an area, and every
+storage after that is encoded; the executor holds at most 16,384 per
+context, and storage that would need one more is `GL_OUT_OF_MEMORY`. A
+framebuffer object reaches the executor only when a clear, read or copy
+uses it while it is complete: its `FramebufferCreate` once, a
+`FramebufferAttach` for each point that differs from what the executor
+framebuffer holds, and `FramebufferBind`; returning to the default
+framebuffer encodes `FramebufferBind` 0. Binding, attaching, deleting
+unused objects and every query encode nothing. Deleting an object with an
+executor object destroys it, and the driver forgets what the executor
+detached. A surfaceless context's framebuffer objects work the same way:
+the viewport and clear color are encoded once a framebuffer object is
+bound.
+
+Buffer objects have their whole model (`gles/buffer.rs`): each object's
+store size and usage (Table 6.3), the names `glGenBuffers` reserves until
+bound, and the two bindings. `glBufferData`, `glBufferSubData`,
+`glGetBufferParameteriv`, `glGenBuffers`, `glDeleteBuffers` and
+`glIsBuffer` are implemented. §2.9 defines each error but no order; the
+driver checks enums first (a target other than `ARRAY_BUFFER` and
+`ELEMENT_ARRAY_BUFFER`, a usage other than the three GLES 2.0 ones, a
+`pname` other than `BUFFER_SIZE` and `BUFFER_USAGE`), then values (a
+negative size or offset), then the binding (`GL_INVALID_OPERATION` with 0
+bound), then a region past the store (`GL_INVALID_VALUE`). A store larger
+than 64 MiB, or one that would need a 16,385th executor buffer, is
+`GL_OUT_OF_MEMORY` (§2.9), as is a staging copy that cannot be allocated
+after the held submissions that retired are released. A NULL source for a
+sub-data region with a size is `GL_INVALID_VALUE`, a Kandelo choice like
+`glTexSubImage2D`'s. Deleting a buffer reverts every binding to it in the
+current context to 0: both targets and each vertex attribute array's
+(§2.9). Queries make no kgpu call. A buffer gets an executor name with
+its first store that has a size, so binding, and a zero-size store on a
+fresh buffer, encode nothing; data is copied at the call into a staging
+copy held with its stream until the submission retires, as for texture
+uploads. A store without data is zero-filled; GLES 2.0 leaves it
+undefined. The driver keeps a copy of a store's contents
+(`Buffer::contents`, its shadow) only where it reads them on the CPU
+(slice 4b F6, F7, Ruling F8b): a store specified while bound to
+`GL_ELEMENT_ARRAY_BUFFER` is copied, since indexed draws scan their
+indices, and a buffer that has a copy keeps one, updated by
+`glBufferSubData`. Any other buffer a draw must read on the CPU (a
+`GL_FIXED` array, a layout WebGL 2 refuses, or a first use as indices) is
+read back once from the executor (`buffer::read_back`: a `BufferRead`
+into a WRITE entry, submitted and waited for without the driver lock, as
+`glReadPixels` is) and keeps the copy from then on. This saves a second
+copy of every vertex buffer for one stall on a rare path.
+
+Draw-time vertex state (`gles/draw.rs`, slice 4b) lowers the GLES 2.0
+vertex arrays to the executor's, per generic attribute location, so
+attributes a program aliases to one location share it (F3). For a draw of
+`count` vertices from `first`, `stage_vertex_range` copies each enabled
+array the current program reads that WebGL 2 cannot read in place: client
+memory, `GL_FIXED` (converted to `GL_FLOAT`, F6), and a buffer array with
+a stride past 255 or a stride or offset that is not a multiple of its
+type's size, read from the driver's copy, which `prepare_arrays` reads
+back first where there is none. The copy is tight and taken at
+the call (F7), so the application may change its memory once the call
+returns. `sync_vertex_arrays` uploads each copy into its location's own
+staging buffer, an executor buffer the driver owns whose store grows when
+a draw needs more, at the byte where a draw from `first` reads vertex
+`first`, so arrays read in place and staged ones share one vertex
+numbering. It then encodes, location by location, each array, enable and
+current value that differs from what the executor holds. An array nothing
+reads is not staged and is disabled for the executor, since WebGL refuses
+a draw with an enabled array that has no buffer. A staging store past
+64 MiB, or a copy that cannot be allocated, is `GL_OUT_OF_MEMORY`.
+`index_range` and `max_index` give an indexed draw's vertex range from its
+indices.
+
+Draws (slice 4b Task 5, stream version 14). `glDrawArrays` and
+`glDrawElements` check, in this order: the mode (`GL_INVALID_ENUM`; for
+`glDrawElements` then the index type, `GL_UNSIGNED_BYTE` or
+`GL_UNSIGNED_SHORT`, since `GL_OES_element_index_uint` is not exposed), a
+negative count or first (`GL_INVALID_VALUE`), an incomplete framebuffer
+(`GL_INVALID_FRAMEBUFFER_OPERATION`). With no program in use the draw does
+nothing and is no error: ES 2.0.25 §2.10.3 says the results are undefined
+"However, this is not an error" (the plan's constraint list named
+`GL_INVALID_OPERATION`; the spec wins). Samplers of different types on one
+unit are `GL_INVALID_OPERATION` (§2.10.5). A constant-color blend factor
+(`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha
+one (`CONSTANT_ALPHA`, `ONE_MINUS_CONSTANT_ALPHA`) as the source and
+destination RGB factors, which GLES 2.0 allows and WebGL refuses ("Blending
+With Constant Color", WebGL 1.0 §6.13, for `srcRGB` and `dstRGB` only;
+`kgpu_stream::draw::constant_blend_conflict`), is drawn exactly (ruling
+F12, `State::blend_fold`). In such a pair the source RGB factor is a
+constant of the blend color. Every emitted fragment shader that writes a
+color runs the program's `main` as `_kmain` from a wrapper `main` that
+writes the output as `clamp(color, _gFlip.z, _gFlip.w) * _gBlendSrc`,
+and the driver sets `_gBlendSrc` (`kandelo_glsl::BLEND_UNIFORM`, a highp
+vec4) to that factor's RGB and 1, and sends WebGL `GL_ONE` for the source
+RGB factor; the alpha factors are sent as set. Otherwise, and with
+blending off, `_gBlendSrc` is 1s. The bounds are the draw target's
+(`_gFlip.zw`, the draw-target uniform): [0, 1] for a fixed-point color
+buffer, which GL clamps before blending (§4.1.8), and the whole float
+range for a floating-point one, which it does not
+(`GL_EXT_color_buffer_half_float` §3.8.2). This is exact: the three blend
+equations are linear in the source term, and the clamp alone changes
+nothing a fixed-point buffer stores. A shader that writes no color
+declares no output and no `_gBlendSrc` (GLES leaves the color undefined);
+WebGL finds the uniform inactive and the backend ignores its uploads. The
+executor refuses a `DrawState` with such a pair (`EINVAL`, stream version
+16), so WebGL is never given one. A depth range with near past far, which WebGL refuses (WebGL
+1.0 §6.12), is emulated exactly (ruling F11): the driver sends WebGL the
+range ordered, and every emitted vertex shader runs the program's `main`
+as `_kmain` from a wrapper `main` that then multiplies `gl_Position.z` by
+`_gDepth.w`. `_gDepth` (`kandelo_glsl::DEPTH_UNIFORM`, a highp vec4) is
+the driver's uniform: GLES's near, far and `far - near` as set, and -1
+when near is past far, else 1. Negating clip z makes WebGL's window z,
+(f' - n')/2 · (-z) + (n' + f')/2 with n' = far and f' = near, equal
+GLES's (f - n)/2 · z + (n + f)/2 (§2.12.1), so depth tests, depth writes
+and `gl_FragCoord.z` see GLES's value; clipping (§2.12) is symmetric in z
+and polygon offset (§3.5.5) uses |dz|. `gl_DepthRange` (GLSL ES 1.00 §7.5)
+is emitted as `_gDepth`'s components (`gl_DepthRange.near` is
+`_gDepth.x`); as a whole value it is `_gsgl_DepthRangeParameters(...)` of
+an emitter-defined structure, which also stands for the type, so WebGL's
+built-in, which holds the ordered range, is never read (nor its Firefox
+defect, `FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM`). The interface table names
+`_gDepth` at location 4,095 (`uniform::DEPTH_LOCATION`, the last the
+stream allows) and `_gBlendSrc` at 4,094 (`uniform::BLEND_LOCATION`);
+program locations from 4,094 are a boundary, which the packing limits
+keep any program from reaching. Each executable keeps the values last
+uploaded, and `Context::flush_driver_uniforms`, after `flush_uniforms`,
+uploads each inline (`UniformData`, `GL_FLOAT_VEC4`) only when it
+differs, so a new executable's first draw uploads both once (WebGL starts
+them at zero). `_gDepth` takes one vertex uniform vector, `_gBlendSrc`
+one fragment uniform vector, and the flip uniform `_gFlip` (slice 5
+ruling G9, "Windows, EGLImages and zero on fault") one vector in each
+stage, so the driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 254 and
+`GL_MAX_FRAGMENT_UNIFORM_VECTORS` 222 (`kgpu_stream::limits`, which are also the linker's packing limits and
+`gl_MaxVertexUniformVectors` and `gl_MaxFragmentUniformVectors`) and
+requires 256 and 224 of the renderer, WebGL 2's minimums
+(`RESERVED_VERTEX_UNIFORM_VECTORS`, `RESERVED_FRAGMENT_UNIFORM_VECTORS`).
+A fragment shader that reads `gl_DepthRange` also declares `_gDepth`; the
+linker packs it there as one whole vec4 row, not as three floats. A
+vertex shader's `gl_DepthRange` costs nothing: it reads the `_gDepth` that
+the 255 already leaves out. WebGL 1.0 §6.10 takes one stencil
+reference and pair of masks for both faces (each face keeps its own
+function and ops). Where front and back differ in the stencil bits with
+the test on, points and lines use the front state (§4.1.4), and with
+culling on the one face drawn sends its own (§3.5.1). A polygon draw with
+culling off is drawn twice (ruling F10, `State::draw_state`): with back
+faces culled under the front face's reference and masks, then with front
+faces culled under the back face's, each followed by the same draw record.
+Each polygon reaches the stencil test in exactly one pass, with its own
+face's state. This is an approximation: GL processes one draw's
+primitives in order, and the passes draw every front-facing primitive
+before every back-facing one. The result differs only where front- and
+back-facing primitives of one draw overlap and their per-fragment
+operations do not commute (for example `GL_REPLACE` against `GL_INCR`, or
+blending). Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP` commute
+with depth writes off, as shadow volumes draw them; with depth writes on,
+the depth test of a later primitive depends on the order. A zero-count
+draw sends nothing. Indices past the
+element buffer's store are `GL_INVALID_OPERATION`, as WebGL requires, and
+client indices no staging buffer can hold `GL_OUT_OF_MEMORY` (review focus
+5). An element buffer without a driver copy is read back once (Ruling
+F8b), so its indices are scanned for the vertex range (F7); an array the
+program reads from a buffer that does not hold that range skips the draw
+with no GL error and one diagnostic per context (review focus 1: GLES
+leaves it undefined, WebGL refuses it). Then, in order: `sync_program`,
+`flush_uniforms` (which may answer `GL_OUT_OF_MEMORY`), `prepare_arrays`
+over the range, the target, the viewport, the clear-time `SetState`, one
+`DrawState` holding every draw-time field when any differs from what the
+executor holds (blend, depth and stencil tests, culling, polygon offset,
+sample coverage, the line width clamped to the aliased range, the depth
+range), a `TextureBind` per sampled unit that differs, and `Draw` or
+`DrawIndexed {mode, count, type, buffer, offset}`. Client staging covers
+vertices `[0, last]` at their own numbers, since WebGL 2 has no base
+vertex. Client indices, and buffer indices at an offset that is not a
+multiple of the index size (WebGL refuses it), are staged into the
+context's index staging buffer, whose store is created with the element
+target hint. WebGL 2 always restarts a primitive at the index type's
+largest value (WebGL 2.0 §5.18), which GLES 2.0 draws as a vertex, so a
+draw whose largest index is 255 (`GL_UNSIGNED_BYTE`) or 65535
+(`GL_UNSIGNED_SHORT`) draws them widened to the next type; the
+executor accepts `GL_UNSIGNED_INT` in `DrawIndexed` for these alone
+(stream version 15), and the application still cannot draw with it.
+Client indices, and indices at an unaligned offset, are staged widened
+per draw. Indices at an aligned offset of an element buffer are read from
+the buffer's widened copy (`buffer::Widened`), an executor buffer of its
+own holding the whole store widened. It is made at the first such draw.
+`glBufferSubData` widens only the indices it changes into the copy, so
+streamed index updates cost their own size; `glBufferData` destroys the
+copy, so a re-specified store holds no executor memory for indices it may
+not widen again; deleting the buffer destroys it too. Draws that alternate
+the index type on one store re-widen the whole store at each change of
+type. Before Task 7 these were restaged at
+every draw too, each copy held until its draw retired; dEQP's shader
+performance cases, which draw a 256x256 grid many times between waits, ran
+the heap out (`GL_OUT_OF_MEMORY`). A store too large to widen within
+64 MiB, no executor buffer name left for the copy, or a driver heap that
+cannot stage the whole store widened even after reclaiming retired
+submissions, falls back to staging the draw's own indices, so the copy
+never fails a draw whose own indices fit.
+A sampled texture that is not complete for sampling (§3.8.2)
+binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
+the target; a destroyed texture leaves its units black in both the model of
+what was sent and the backend. A sampled texture whose storage is the color image
+drawn to (a feedback loop, undefined in GLES, refused by WebGL) skips the
+draw with a diagnostic. Storage is compared, not names: an EGLImage
+sibling of a GL object or of a dma-buf's BO shares one WebGL object with
+its source and every other sibling, so sampling one while another is the
+color image is the same loop (slice 7 Task 1 review M1; an external
+texture is always such a sibling). After a draw, the current values of the arrays it
+read are treated as unknown by the driver and the backend and sent again
+before they are next read. The WebGL 2 backend applies each draw's program,
+vertex array object (holding its element twin, which a destroy detaches
+there first), current values, units, target and fixed-function state
+through its record of what GL holds. A refusal is a guest driver defect,
+reported at the run's check (`EPROTO`) with the run's diagnostic line.
+
+Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
+driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
+each compile and link its status, info log and reflection, and every
+shader and program query answers from that model with no kgpu call.
+Shaders and programs share
+one per-context name space (§2.10.1): a name of neither kind is
+`GL_INVALID_VALUE`, one of the other kind `GL_INVALID_OPERATION`.
+`glShaderSource` copies the strings at the call, so the caller may free
+them at once; each stays its own source string for the log's
+`<string>:<line>` numbers. Compiling and linking run without the driver
+lock, which spins: the call takes shared references to the source or to
+the attached shaders' last good compiles under the lock, compiles or links
+without it, and takes it again to store the result. The executable in use
+is kept apart from the program's last link (§2.10.3): `glUseProgram`
+installs the program's last successful link, a successful relink of the
+program in use replaces it at once, and a failed relink leaves it in use
+while the program's own queries answer as unlinked. A shader attached to a
+program, and the program in use, are flagged by their deletes and deleted
+once detached from the last program or no longer in use. Validation
+(§2.10.5) fails an unlinked program and one whose active samplers of
+different types share a texture unit; every sampler's unit is 0 after a
+link until `glUniform1i` sets it. `glGetShaderPrecisionFormat`
+answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
+highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
+15/14 and 8/7, in both stages. There are no shader binary formats, so
+`glShaderBinary` is always `GL_INVALID_ENUM`.
+
+The executor holds one program per executable (slice 4b, stream version
+11). A successful `glLinkProgram` queues `ProgramCreate {program, vertex,
+fragment, interface, attributes, uniforms}` without waiting, under a new
+executor name, from three READ entries: the GLSL ES 3.00 sources
+`kandelo-glsl` emitted for the link, and an interface table
+(`kgpu_stream::prog::Interface`: (location, name offset) pairs for each
+emitted vertex input, (location, name offset, GL type) triples for each
+driver uniform location (stream version 13), then the NUL-terminated
+names). The executor copies the table into its own memory
+(`read_guest`) and checks it before the stream runs: locations in
+increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
+identifier and path characters, at most 1 MiB in all. A stream's tables
+together are at most 1 MiB too (`prog::MAX_STREAM_INTERFACE_BYTES`), since
+the executor keeps each until the stream has run; the driver submits what
+is queued before a `ProgramCreate` that would pass it. The WebGL 2 backend
+compiles both stages, binds each attribute location, links, and resolves
+each uniform's `WebGLUniformLocation` once by its driver location (null
+for one WebGL finds inactive). WebGL refusing a program the driver linked
+is a driver defect, not a GL error: the context faults with `EPROTO`
+(`EIO` if the renderer was lost), the backend writes WebGL's info log (or,
+for an object WebGL could not create or a GL error while the uniforms
+resolve, what failed) and both sources to the GPU worker's console, and the driver's loss
+diagnostic names the last GL program it sent and its kgpu name.
+`glUseProgram` changes only the model; a draw sends `ProgramUse` when the
+executable in use is not the executor's (`Context::sync_program`, called
+by slice 4b's draws), and the backend keeps each context's program, since
+all kgpu contexts share one WebGL context. An executable is destroyed
+(`ProgramDestroy`) once it is neither its program's last link nor the
+executable in use (§2.10.3's deferred deletion), with `ProgramUse(0)`
+first if the executor still uses it; the executor refuses to destroy the
+program in use (`EBUSY`). A context holds at most 4,096 executor programs
+(`prog::MAX_PROGRAMS`); past that a link fails with `GL_OUT_OF_MEMORY`,
+except a relink of a program not in use, which frees the program's own
+executable first. An emitted uniform path longer than WebGL's 1,024
+characters cannot be named to WebGL, and a uniform location at or past
+`prog::MAX_UNIFORM_LOCATIONS` (4,096) has no table entry: each is left out
+of the table with its own diagnostic, so setting that uniform has no
+effect (a boundary).
+
+Uniform values (slice 4b Task 3, stream version 12) belong to the
+executable: each successful link's `Arc<LinkedProgram>` has its
+`gles::uniform::Uniforms` beside it in the context's table of executables,
+every value zero after the link, sampler units included (§2.10.4). So a
+failed relink of the program in use keeps the old executable's values in
+use, and `glUniform*` keeps setting them (§2.10.3). `glUniform*` and
+`glUniformMatrix*` set the executable in use; `glGetUniform*` reads a
+program's last successful link; neither makes a kgpu call. The errors
+follow §2.10.4: a transpose other than `GL_FALSE` and a negative count are
+`GL_INVALID_VALUE` first (dEQP's negative case expects the transpose error
+at a location of another type); with no executable in use every call is
+`GL_INVALID_OPERATION`; location -1 is then ignored; a location the
+executable lacks, a command of another size or type (booleans take the
+float and int commands, samplers only `glUniform1i{v}`) and a count above
+1 for a non-array are `GL_INVALID_OPERATION`, with no value changed.
+Elements past an array's end are ignored. A sampler value outside [0, 32)
+is `GL_INVALID_VALUE`: ES 2.0 states the range without an error, ES 3.0
+§2.12.6 and WebGL 2 make it this error, and the driver must not send a
+unit WebGL refuses. Queries convert as §6.1.2 (floats round to the
+nearest integer, booleans are 0 or 1); an unlinked program or a location
+it lacks, -1 included, is `GL_INVALID_OPERATION`. Each executable keeps a
+dirty bit per location; a draw (Task 5) calls `Context::flush_uniforms`
+after `sync_program`, which sends one `UniformData {program, location,
+count, type, src, data[16]}` per run of changed elements of one uniform,
+the values inline when there are at most 16 words and from a staging copy
+otherwise. The executor checks the program is live, the type is one of
+`kgpu_stream::uni::TYPES` and is the type the program's interface table
+gives every location of the run, a sampler's units are below 32 (a sampler
+run is always inline: a stage links at most 16), the words the record
+does not use are zero, and the values are inline exactly when they fit;
+it reads staged values once into its memory, straight into the words.
+Each live program's locations are kept as a fixed 512-byte bitset with a
+type byte per named location. The WebGL 2 backend sets the uniform with
+the call of its type, installing the program for the call and then what
+GL held before; an upload WebGL refuses is reported (`status()`), so the
+context faults with `EPROTO` rather than leaving an error pending in the
+GL context that every kgpu context shares. An upload to a location WebGL
+found inactive (unreached from `main`, resolved to null) does nothing,
+while the driver keeps modeling its value.
+
+All kgpu contexts share one WebGL 2 context, so the backend keeps one
+record of what that context holds (`held` in `webgl2-backend.ts`): the
+program installed, the vertex array object, the draw and read framebuffer
+and renderbuffer bindings, the array, copy-read and copy-write buffer
+bindings, each vertex array object's element buffer, the active texture
+unit and each unit's bindings, and the current vertex attribute values.
+Every bind goes through it and compares against what GL holds, not
+against what one kgpu context last asked for, and deleting an object
+clears what GL unbinds with it. A context's program is recorded by
+`ProgramUse` and installed by its own work, never assumed to be GL's.
+
+Ruling F9 bounds the executor's persistent memory. Every context's
+tables (surfaces, textures, buffers and their stores, renderbuffers,
+framebuffer objects, program names and location bitsets) are accounted
+against one ceiling across all contexts, `PERSISTENT_CEILING` (8 MiB). A
+stream whose tables would pass it faults only its own context, with
+`ENOMEM`, before anything runs; the guest driver cannot predict that and
+reports a lost context. The device-wide table of GL-object EGLImages and
+the offers between contexts (stream version 19) are outside this
+footprint: only each context's image table entries count. Each is bounded
+by the per-context caps instead, `img::MAX_IMAGES` (256) names and
+`img::MAX_OFFERS` (64) outstanding offers per context (slice 5 Task 12
+review M5). Each stream's own work (its commands, interface
+copies, the copy-on-write clones of one context's tables while it is
+planned, a staged uniform run, a sub-copy's chunks) is bounded per stream
+and kept within the memory the ceiling leaves free: those allocations,
+`BTreeMap` inserts and `Cow::to_mut` clones included, have no fallible
+form. At a draw, `Objects::sampler_conflict`
+names a unit that active samplers of different types share, which the
+draw refuses with `GL_INVALID_OPERATION` (§2.10.5).
+
+**The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
+alloc library with no GL or device dependency, written for Kandelo (slice
+4a plan, ruling E2: naga's GLSL front end refuses `#version 100` and drops
+GL uniform names and precision, the Rust GLSL parsers are not ES
+1.00-aware and need std, and glslang would add 0.5 to 0.9 MB of C++ to
+every program). It runs the phases of GLSL ES 1.00.17 §3.3 in order:
+`pp/` preprocesses the source strings (§3.1-§3.5), `lex.rs` and
+`parse.rs` build the syntax tree by Chapter 9's grammar, `check.rs` with
+`expr.rs`, `fold.rs`, `builtins.rs`, `scope.rs` and `types.rs` applies
+Chapters 4-8 and folds constant expressions, and `link.rs` with `pack.rs`
+and `reflect.rs` applies the link rules and produces the reflection.
+`kandelo-gl` owns the GL objects and their errors and calls only
+`compile` and `link`; every compile and link verdict, every info-log
+line and every `glGetActive*` and `glGet*Location` answer comes from the
+crate. Each log error line starts `ERROR: <string>:<line>: `, and a
+failed compile always has a non-empty log. These are the decisions it
+makes as product behavior. Rulings E1-E5 are in the
+[slice 4a plan](plans/2026-11-28-rust-gpu-slice4a-plan.md)'s header;
+E6-E12 were made while it was carried out and are recorded here.
+
+- **The whole language** (ruling E8). Appendix A's loop and index
+  restrictions are not enforced: `while`, `do`-`while` and general `for`
+  loops compile, and so does dynamic indexing of uniforms, attributes,
+  varyings, temporaries, vectors and matrices, as Mesa and native drivers
+  allow and as applications such as ScummVM and Freeciv need. Dynamic
+  indexing of a sampler array (or of an array of structures holding
+  samplers) stays a compile error, since GLSL ES 3.00, which slice 4b
+  emits, cannot express it; a loop index of an unmodified Appendix A §A.4
+  `for` loop counts as constant there, as ES 2.0 requires.
+- **Strict link rules.** A varying's invariance must match in both stages
+  (§4.6.4, ruling E10): a vertex-only `#pragma STDGL invariant(all)` fails
+  the link unless the fragment shader declares the varyings invariant. A
+  uniform declared in both stages must have the same type and precision
+  whether or not either stage uses it (§4.2.4, ruling E11). dEQP expects
+  both; drivers that only warn would accept such programs.
+- **Attribute locations** (ruling E12). The link fails when the active
+  attributes need more than `GL_MAX_VERTEX_ATTRIBS` (16) generic attribute
+  locations, with aliased `glBindAttribLocation` bindings counting their
+  shared location once (§2.10.4 allows aliasing). Aliasing is recorded
+  for slice 4b. Uniforms and varyings are packed by Appendix A §7 against
+  the limits slice 3 reports, which the `gl_Max*` constants equal.
+- **Shader extensions.** Slice 4a exposed none. Slice 4b exposes
+  `GL_OES_standard_derivatives` (ruling F4): its macro is defined,
+  `#extension` with it works as GLSL ES 1.00 §3.4 says, and `dFdx`,
+  `dFdy` and `fwidth` emit as GLSL ES 3.00's core functions.
+  `#extension all : warn` enables every supported extension with a
+  warning on use (ruling E13). `#extension` of any other with `require`
+  fails the compile, and `enable` or `warn` warns.
+- **Bounded on hostile input.** Real nesting (parentheses, blocks, calls,
+  constructors, and assignments and unary operators toward the same count;
+  rulings E7 and E9) stops at 64 levels with a compile error. Operator and
+  `else if` chains parse iteratively, with no length limit beyond the
+  input. Macro expansion stops at 64 levels and 1,000,000 tokens, `#if`
+  nesting at 64 and the log at 100 messages; constant values, structure
+  facts and reflected names have size caps; and the preprocessor charges
+  expansion work before it allocates it. The preprocessor keeps pragma
+  and extension state for the later phases, and tokens hold interned
+  spellings rather than heap strings (ruling E6). `host/test/fixtures/kgpu-gl-stack.c` compiles the
+  worst cases on a pthread with musl's default 128 KiB stack: the deepest
+  used 63,137 bytes on Node.
+
+The front end is checked natively, in seconds, by two tests in the crate
+(rulings E3 and E4). `tests/deqp_corpus.rs` runs every case of dEQP's
+`data/gles2/shaders/*.test` corpus (19 files, 2,793 cases) through
+compile and link and checks each expected status, `compile_fail`,
+`link_fail` or success; all 2,793 agree. The corpus is derived at test
+time from the pinned VK-GL-CTS archive, the same URL and sha256 as the
+`graphics-cts` package, by `xtask deqp-glsl-corpus` through the
+sha256-checked source cache, and is never committed. The test fails when
+`KANDELO_DEQP_GLSL_CORPUS` names no staged corpus; the `cargo-workspace`
+CI suite stages it first. `tests/glslang_oracle.rs` compiles the same
+5,586 shaders with `glslangValidator` from the dev shell (nixpkgs glslang
+16.6.0), configured with the same limits and with Appendix A's
+restrictions off except sampler indexing, and requires the compile status
+to agree except for the 9 shaders `tests/glslang-disagreements.txt` lists,
+each with the GLSL ES 1.00.17 rule or dEQP expectation that decides it.
+In all 9 the spec and dEQP side with kandelo-glsl. The oracle compares
+compile status only, not link status or reflection.
+`tests/memory_bound.rs` measures the peak heap of `check_shader` on
+hostile 1 MiB sources and macro bombs, and bounds their time.
+
+**The GLSL ES 3.00 emitter** (slice 4b, `crates/kandelo-glsl/src/emit/`,
+whose module documentation lists each rewrite and its reason). A
+successful link emits both shaders from the checked IR as GLSL ES 3.00
+that WebGL 2 compiles, and records the map from source names to emitted
+names and locations that the interface table carries. The text is fully
+macro-expanded, with `#version 300 es` as its only directive. User
+identifiers become `_k` + their name, so no GLSL ES 3.00 keyword or
+built-in collides, and emitter names start with `_g`; a name past
+WebGL's 1,024 characters becomes `_l<n>`, numbered alike in both stages.
+`attribute` and `varying` become located `in` and `out`, and the texture
+functions take their GLSL ES 3.00 names. Constants are written as the
+folded values, with `intBitsToFloat` of the bits for a float a decimal
+cannot carry exactly. Declarations nothing uses, and functions `main`
+does not reach, are left out. Every declaration states its precision,
+and where the IR has none the emitter writes highp, which only raises it.
+The rulings it carries:
+- **F1.** A sampler-array argument indexed by a loop index calls a helper
+  that selects among the constant indices; an index past the end takes the
+  last element.
+- **F2.** Every other dynamic index is clamped to the array, and a store
+  through an out-of-range index is dropped by a guard, with its operands
+  evaluated once, in order.
+- **F3.** Attributes sharing a location are one `highp vec4` input, of
+  which each name reads a view.
+- **F4.** `dFdx`, `dFdy` and `fwidth` are core.
+
+WebGL 2 refuses `,` operands and `?:` results of void, array or
+array-holding structure type, which GLSL ES 1.00 allows; these go through
+forwarder functions (`_gw`, `_gq`, `_ga`) that keep the source's order of
+evaluation. The vertex wrapper `main` (F11) and the fragment wrapper `main`
+(F12) are described under draws below. The vertex wrapper also clamps a
+written `gl_PointSize` to the `[1, 64]` the driver reports as
+`GL_ALIASED_POINT_SIZE_RANGE` (§3.3), since the renderer clamps only to
+its own, larger, range (`kandelo_glsl::POINT_SIZE_RANGE`). The checker refuses a sampler as a
+`,` or `?:` operand (GLSL ES 1.00 §4.1.7, which allows samplers only as
+uniforms and arguments), and the linker refuses structures nested past
+WebGL's 4 levels, so the model never accepts a program that WebGL
+rejects. Two WebGL refusals are left as boundaries. A uniform path past
+1,024 characters gets no WebGL location. A uniform the linker counts
+active by static use but WebGL finds inactive (used only by a function
+`main` does not reach, or an unread field of a used structure) resolves
+to null. In both cases the driver keeps the value in its model and the
+backend ignores the upload. glslang validates and links every emitted
+program of dEQP's shader corpus, 1,795 in all, and checks the
+reflection both ways (`tests/emit_oracle.rs`). In the dEQP-GLES2 runs on
+Firefox, WebKit and Chromium (every group but `performance`, of whose
+1,783 cases 113 were sampled, so most of its `compiler` and `shader`
+subgroups did not run), no engine refused an emitted program
+for a reason in the program. The only refusals were two compiles on
+Chromium that failed with empty logs just before its WebGL context was
+lost ([kgpu conformance](graphics/kgpu-conformance.md)).
+
+The front end and the program API cost about 0.5 MB of archive. With
+them, `libkandelo_gl.a` grew from 947,654 to 1,467,482 bytes, and its
+code and data (`llvm-size -t`) from 255,230 to 587,405 bytes. Before
+`kandelo-gl` called it, a probe static library of the front end alone
+measured about 290 KB. The plan's budget was 500 KB of archive (ruling
+E5): the file is 3.9% over it, and its code and data are within it
+(ruling E5b).
+
+Only the state a clear obeys is encoded, as one `SetState` before a clear
+that follows a change; the scissor box is sent only while the scissor test
+is on. Draw-time state is encoded at each draw (`DrawState`, below).
+Since slice 4b every `gl2.h` function is implemented, so the stub table
+(`gles/stubs.rs`) is empty; the path stays for any later entry point.
+Calling a function the model does not implement with a current
+context writes `kandelo-gl: <function> not implemented` and calls
+`abort()` once the driver lock is released (`gles/stubs.rs`). With no
+current context, and on a lost one, every GL call does nothing:
+`glGetError` returns `GL_NO_ERROR` and `glGetString` returns NULL. The
+first make-current of a context sets its viewport and scissor box to the
+surface size (0x0 if surfaceless) and encodes the viewport even when it
+equals the executor's 0x0 start. `glReadPixels` checks its arguments in
+this order, and none of the failures submits:
+
+1. A negative size is `GL_INVALID_VALUE`.
+2. A format outside Table 3.4's five (`ALPHA`, `LUMINANCE`,
+   `LUMINANCE_ALPHA`, `RGB`, `RGBA`), or a type other than
+   `UNSIGNED_BYTE` and the three packed types, is `GL_INVALID_ENUM`
+   (§2.5, §3.6.2). The luminance formats are allowable enums that
+   ReadPixels never accepts (Ruling S14).
+3. With no surface, or an incomplete framebuffer object bound, the
+   framebuffer is incomplete: `GL_INVALID_FRAMEBUFFER_OPERATION`
+   (§4.4.5).
+4. A complete framebuffer object with no color attachment has nothing to
+   read: `GL_INVALID_OPERATION` (WebGL 2 refuses it; ES 3.0 says so).
+5. Any pair other than `RGBA`/`UNSIGNED_BYTE` and the implementation read
+   pair is `GL_INVALID_OPERATION` (§4.3.1). The implementation pair
+   (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`/`TYPE`) follows the color
+   buffer: `RGBA`/`UNSIGNED_BYTE` for the default framebuffer,
+   `RGBA`/`UNSIGNED_SHORT_4_4_4_4` for RGBA4, `RGBA`/`..._5_5_5_1` for
+   RGB5_A1 and `RGB`/`UNSIGNED_SHORT_5_6_5` for RGB565.
+6. A zero-area read does nothing.
+7. A NULL pointer, or a byte count no kgpu buffer can name, is
+   `GL_INVALID_VALUE`. GLES leaves both undefined; the driver never hands
+   the kernel address 0.
+
+A read is clipped to the bound framebuffer: the EGL surface, or the
+framebuffer object's size. The executor always reads RGBA8, which WebGL 2
+takes from every color buffer; a read of another pair, one that lies
+partly outside, and one whose rows `GL_PACK_ALIGNMENT` pads go through a
+staging buffer, and the driver packs each pixel into the requested pair
+(Table 4.4's round to nearest) and the caller's rows. Pixels outside stay
+as they were, since they are undefined (§4.3.1), and so does row padding.
+
+**Command buffers.** Each context encodes `kgpu-stream` records into a heap
+buffer as calls are made, and submits it whole. Making another context
+current submits the previous one's queue, and a record that would take the
+stream past `KGPU_MAX_STREAM` first submits what is queued. The GPU worker
+copies a stream out of guest memory when it drains the submission, not at
+the submit, so the driver keeps every submitted stream's bytes unchanged
+until it knows the submission retired, and starts the next stream in other
+memory. A successful wait retires its submission and every earlier one on
+the context. Upload staging copies are held the same way, packed into a
+staging arena (slice review S1, stream version 20): chunks of at most
+64 KiB, each one READ entry of the submission's buffer table, and each
+upload record names its chunk's entry and its byte offset there. A copy
+of 64 KiB or more is a chunk of its own; `ProgramCreate`'s sources keep
+an entry each. With an entry per copy, a draw from client arrays (its
+vertices and its indices) took two of the table's 64 entries, so such a
+frame submitted every 32 draws. A stream also holds at most
+`kgpu_stream::MAX_RECORDS` (16,384) records, which the executor enforces
+(`EPROTO`): it decodes a whole stream, at 128 bytes a record, before
+running it, in 16 MiB of memory (`host/src/kgpu/protocol.ts`), and a
+1 MiB stream of small records would plan in up to 11 MiB. A record that
+would pass either bound first submits what is queued. A flush that finds eight or more streams,
+or more than 16 MiB of upload staging copies, held is a submission
+throttle (ruling F15), as a
+native driver's is: once the call has released the lock, it makes one
+blocking `kgpu wait` on the newest held submission whose retirement brings
+both back under the limits, then releases what retired. Every surface kind
+is throttled, pbuffers included, so a program that only submits blocks in
+its submit rather than queueing without bound. A failed throttle wait
+releases nothing and reports nothing; the context's next submit or wait
+reports the loss. Destroying the context does not retire
+them: the kernel queues the destroy after the context's work, so the GPU
+worker may still copy a stream or upload after the destroy is issued, and a
+freed and reused buffer would fault the dying context with a spurious
+diagnostic. So the driver polls the last submission once (`timeout_ns` 0)
+before destroying. If it is still pending, the context's command buffer
+moves, with its kgpu context still alive, to a driver-wide retiring list
+(ruling S13). Every later call that submits on any context, every
+`eglMakeCurrent` and `eglTerminate` poll that list the same way, never
+parking. Once a retiring context's last submission retires, or a poll
+answers `-EIO` (the kernel has retired its work), its streams and staging
+copies are freed and only then is its kgpu context destroyed. Nothing is
+leaked, nothing blocks, and a query never polls. A fork child forgets the
+list with the rest of the driver state; process exit leaves it to the
+kernel, which tears down the contexts and their pins. A context that is
+kept but never flushed again holds its last streams (up to seven) until a
+wait, a flush or its destroy. Reusing the
+buffer at once let the next stream overwrite one in flight, and the
+executor faulted the context with `EPROTO` (found by dEQP's
+`functional.prerequisite.clear_color`).
+
+**Errors and loss.** Every kgpu error that reaches the driver writes one
+`kandelo-gl: <call> ...` line to stderr, except `-ENODEV` and `-EOPNOTSUPP`
+from the initialization probe, which are the expected boundary. `-EIO` from
+a submit or wait means the renderer lost the context: the driver writes
+`kandelo-gl: <call>: GPU context lost` once and marks the context lost.
+Later GL calls on it do nothing, and `eglSwapBuffers` fails with
+`EGL_CONTEXT_LOST`. `eglMakeCurrent` still binds it, with no kgpu call: a
+program learns of the reset from `glGetGraphicsResetStatus*` on the current
+context, and wlroots binds its context afresh at every render pass, so a
+refused bind would leave Sway black after a reset instead of making a new
+renderer. The two answers differ because the calls promise different things.
+A bind only names the current context and makes no kgpu call, so it can
+succeed truthfully. A swap promises a posted frame, which a lost context
+cannot produce, so it must fail, and `EGL_CONTEXT_LOST` is the error that
+tells a client to rebuild its contexts. A client that never asks for
+robustness learns of the reset only there (slice 5's choice). kandelo-gl
+treats a device reset as EGL 1.5 treats a power management event for both
+swap and context creation (§3.7.3, §3.10.1). dEQP-EGL does not reach this
+path on kgpu: its `functional.robustness` cases need an ES3 config and
+report NotSupported. After the change, the make-current families it does run
+(`create_context`, `query_context`, `surfaceless_context`, `multithread`,
+`negative_api`, `thread_cleanup`) and dEQP-GLES2 `functional.fbo` and
+`capability.extensions` gave the same results on Firefox as before it (slice
+7 Task 3c); the reset path is pinned by kandelo-gl's native `lost_context_*`
+tests and the Sway reset spec. Context creation maps `-ENOSPC` and `-ENOMEM`
+to `EGL_BAD_ALLOC`, and `-EIO` or `-ENODEV` after initialization to
+`EGL_CONTEXT_LOST`. Any other errno is reported as a driver defect: context
+creation then fails with `EGL_BAD_ALLOC`, and any other call loses the
+context. If a wait fails with anything but `-EIO`, the GPU may still write a
+staging buffer, so the driver leaks it rather than free it.
+
+**Fork.** The first `eglInitialize` registers a `pthread_atfork` child
+handler. A fork child does not own its parent's kgpu contexts, so the
+handler forgets the inherited driver state without destroying any context
+and leaves the driver lock free. It never frees that state: Kandelo's
+`fork` runs the handlers without musl's malloc-lock handling, so `free` in
+the child could deadlock. The child then sees an uninitialized display and
+no current context, and may call `eglInitialize` again.
+`programs/kgpu-egl-fork.c` runs this on Node.
+
+The native tests (`cargo test -p kandelo-gl`) drive the EGL and GL models
+over a fake device that decodes every submitted stream and, at every submit
+and wait, checks that each unretired stream still holds the bytes submitted.
+`programs/kgpu-egl-clear.c` uses only the Khronos headers. It clears a 16x8
+pbuffer and reads it back on Node and in each browser engine.
+`programs/kgpu-egl-fbo.c` does the same through framebuffer objects, and
+copies between component sizes (Ruling S17).
+
+Upstream dEQP-GLES2 runs on the driver too (slice 3 plan, decision D1):
+the test-support package
+[`graphics-cts-kgpu`](../packages/registry/graphics-cts-kgpu/README.md)
+links the pinned VK-GL-CTS to the driver (the `kandelo-gl` package's
+`-lEGL -lGLESv2`, since slice 6) through a surfaceless and pbuffer dEQP
+platform, and `scripts/run-graphics-cts.sh gles2 <engine>
+<selector> --stack kgpu` runs it in a trusted memory group with the kgpu
+GPU worker, in Firefox, WebKit and Chromium (Node has no WebGL 2 without
+an embedder). The results per family and engine, and what each crash is,
+are in [kgpu conformance](graphics/kgpu-conformance.md).
+
+### Known gaps
+
+- (Closed by slice 6 Task 5: "A device kept down needs the embedder". The
+  KMS pane shows a device the kernel keeps down and restarts it on
+  request; see "The device's state reaches the user". The former "Restart
+  is not public" and "Lost-context status" gaps were closed by slice 5
+  Task 4.)
+- **One backing.** Records name backing offsets, not groups, so the device
+  works only while the machine has a single memory-group backing.
+- **Exit waits for the GPU.** A process's exit is not published until its
+  in-flight work retires or the device resets. Linux decouples the two.
+- **A refusal is located only to its run.** The executor checks GL's
+  error flags once per context run
+  ([Error checks once per context run](#error-checks-once-per-context-run)),
+  so a refusal's diagnostic names the run's seqno and command range, not
+  the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
+  old cost of one synchronous `getError` per call. (A refused framebuffer
+  bind no longer falls back to the default framebuffer: see the sentinel
+  in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
+- **The submission throttle's cost is unmeasured.** A flush that finds
+  eight submitted streams, or more than 16 MiB of upload staging, held
+  makes one blocking `kgpu wait` for the newest held submission whose
+  retirement brings both back under the limits (ruling F15).
+  That bounds in-flight work per context, but no benchmark has measured
+  what the wait costs a submit-heavy program.
+- **WebKit clears after a long history.** Through slice 4b Task 6c, seven
+  dEQP `color_clear` cases failed on WebKit 26.6 only; in the Task 7 run
+  all 19 passed, a build that did not hit the defect for reasons not
+  examined, and the defect itself is unchanged. After about 36,000 calls the driver's
+  `glClear` treats a changed scissor or color mask as unchanged, so it
+  never sends the `SetState`. Chromium runs the same `deqp-gles2.wasm`
+  correctly. It is a confirmed JavaScriptCore defect: on ARM64 the
+  optimizing WebAssembly tier drops operands of an OR when it compiles a
+  branch on the OR being zero
+  ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
+  There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
+- **`EXT_color_buffer_float` is verified on macOS only.** Since stream
+  version 21 the renderer must expose it, or the executor refuses every
+  kgpu context, including those of programs that never make a float
+  buffer (the SDL2 playground, Freeciv, ScummVM). Firefox, Chromium and
+  WebKit expose it on WebGL 2 on macOS. iOS and Android browsers are
+  unverified: on a device whose WebGL 2 lacks it, every kgpu display
+  computer would fail its first context.
+- **Two fragment uniform vectors are the driver's.** WebGL 2 refuses a
+  constant-color blend factor against a constant-alpha one in the RGB
+  pair; the driver folds the source factor into the fragment shader (F12),
+  which takes one of WebGL's 224 fragment uniform vectors, and the window
+  flip (slice 5 ruling G9) takes another, so it reports 222
+  (`limits::MAX_FRAGMENT_UNIFORM_VECTORS`). A reversed depth range is
+  emulated the same way (F11), at one vertex vector. Neither is a
+  draw-time boundary.
+- **Two-sided stencil is approximated.** A polygon draw whose front and
+  back stencil references or masks differ, with culling off, is drawn in
+  two passes, front faces then back faces (F10). Where front- and
+  back-facing primitives of one draw overlap and their per-fragment
+  operations do not commute, the result can differ from GL's in-order
+  processing.
+- **Half-float copies are refused.** `GL_EXT_color_buffer_half_float`
+  Issue 9 resolves that `glCopyTexImage2D` and `glCopyTexSubImage2D`
+  are supported for floating-point formats, superseding
+  `OES_texture_half_float` issue 3. The executor's copy steps (one
+  WebGL 2 copy, a blit, or rows through executor memory) are fixed
+  point, so a copy from a floating-point color buffer or into a
+  half-float image is `GL_INVALID_OPERATION`, and the executor refuses a
+  `TextureCopySub` naming half floats before running. WebGL 2's
+  `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
+  floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
+  are the route to closing it.
+- **A `GL_RGB16F_EXT` renderbuffer is no EGLImage.** It is refused with
+  `EGL_BAD_MATCH` and one diagnostic. WebGL 2 cannot render to RGB16F, so
+  the executor stores it as RGBA16F, and a framebuffer with it is
+  unsupported. Red, red-green and every other half-float texture or
+  renderbuffer is an EGLImage (stream version 23, slice 6 Task 8).
+- **`GL_RGB16F_EXT` renderbuffers are unsupported.** WebGL 2 cannot
+  render to RGB16F, so a framebuffer with one is
+  `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
+- **Constant blend factors above 1 on half-float targets.**
+  `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
+  unclamped for a floating-point color buffer. The driver stores it
+  unclamped and answers `GL_BLEND_COLOR` with it, but sends the draw
+  state's blend color clamped to [0, 1]: WebGL 2 (ES 3.0 §4.1.7) clamps
+  `blendColor` to [0, 1] itself, and the executor refuses any other value
+  before the stream runs. So a constant-color or constant-alpha factor
+  (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`, `CONSTANT_ALPHA`,
+  `ONE_MINUS_CONSTANT_ALPHA`) outside [0, 1] blends as if clamped. Only
+  the source factor the F12 fold carries in `_gBlendSrc` keeps its value.
+  This is a WebGL 2 boundary.
+- **Seamless cube filtering.** WebGL 2 always filters cube maps across
+  face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
+  filters each face alone (§3.7.7). `LINEAR` cube sampling near a face
+  edge differs: 23 dEQP-GLES2 cases on every engine
+  ([kgpu conformance](graphics/kgpu-conformance.md)). It is a WebGL 2
+  boundary.
+- **Widened client indices are restaged on every draw.** A draw whose
+  largest index is the type's restart value (255 or 65535) has its
+  indices widened (WebGL 2.0 §5.18). From an element buffer at an aligned
+  offset they come from the buffer's widened copy, made once and patched
+  by `glBufferSubData`; its executor memory, up to twice the store, is
+  not counted against any budget. Client indices, an unaligned offset,
+  and a store whose copy the heap cannot stage, are widened, staged and uploaded at
+  each such draw, and each staging copy is held until its draw retires.
+  Retention is bounded by the submission throttle, which waits once a
+  flush finds more than 16 MiB of staging held. Many such draws inside one
+  flush can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
+  is not measured.
+- **GLSL front-end limits.** A sampler array indexed by anything but a
+  constant or an Appendix A §A.4 loop index is a compile error (GLSL ES
+  3.00 cannot express it; F1 lowers the loop index).
+  `GL_OES_standard_derivatives` is the one shader extension exposed
+  (slice 4b F4, in `GL_EXTENSIONS`, with its hint); shaders that require
+  any other fail to compile. The strict invariance and uniform-precision link rules (rulings
+  E10 and E11) may refuse programs that permissive native drivers accept
+  with a warning; slice 7's application bring-up will show whether that
+  matters. `glGetShaderPrecisionFormat` answers the guaranteed minimums,
+  not what the engine provides. The worst-case compiles' linear-memory
+  stack was measured on Node only; the engines' own call stacks in browser
+  workers were not.
+- **Bounds not yet tightened.** Context ids are never reused, so 2^32
+  creates exhaust them. The 16 MiB executor ceiling is
+  budgeted, but no production caller checks the machine's declared
+  reservation against it.
+- **Evidence not yet gathered.** `./run.sh test browser-memory` was
+  waived for slices 1 to 3 (Ruling R20), because no shipped image opens
+  the device. Slice 5 adds the GPU worker's display canvas, restart and
+  the relay, which are device lifecycle, so it ran in slice 5 Task 11:
+  at `a0715638ef` all its vitest suites passed, and 15 of its 18
+  Playwright tests. `kandelo-memory-switch` failed on all three engines.
+  WordPress MariaDB failed to boot with `ENOMEM: exportImageLength`. The
+  browser composer exports the image through a 30 MiB I/O budget, and the
+  WordPress image outgrew it before this branch's merge base, so the
+  failure already happens there. A Node reproduction without slice 5 code
+  confirms it. Develop's `4b69740302` raises that budget.
+  Slice 6 Task 9 ran it again at `8a76e1b79c` against the canonical
+  products: every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18
+  Playwright tests on three engines passed, with the memory switch's
+  Freeciv display machine retiring its GPU worker in each of four cycles
+  per engine.
+  After merging develop (`05c6ecc455`) and fixing two develop-side
+  defects the run exposed, the final run at `5d0cfc4946` passed in full:
+  every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18 Playwright
+  tests on three engines. At slice 5 that suite
+  (`scripts/check-browser-memory.sh`) opened no kgpu device, since no
+  shipped image did, so it showed that slice 5 left the existing
+  machines' memory behavior intact; the kgpu specs check the same
+  boundary with `installBrowserMemoryBoundaryProbe`. Since slice 6 the
+  suite's `kandelo-memory-switch` Freeciv step boots a kgpu display
+  machine, and its GPU worker probe requires every Freeciv realm to
+  create one GPU worker and terminate it before the realm ends. That
+  passed on all three engines
+  ([kgpu display memory](measurements/2026-12-01-kgpu-display-memory.md)).
+  Chromium and Firefox list the nested GPU worker going away; WebKit
+  lists no nested workers, so there the worker's end, and on every
+  engine its WebGL context's release, is inferred from the host's
+  `terminate()` and the parent realm's end. In the browser, pins are
+  checked only after each exit, not while work is held; Node covers the
+  held case. Native Safari and iOS are unverified.
+- **kgpu display is a per-machine choice (ruling G1).**
+  Only a machine built with `gpuDisplay` (browser) or `kgpuDisplay`
+  (Node) makes kgpu BOs and presents through the GPU worker; every other
+  machine keeps the old GPU tier and the kernel worker's presenters, and
+  EGL windows on kandelo-gl work only on the former.
+- **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
+  `eglCreateImage` from a dma-buf without device storage (a dumb buffer,
+  a CPU GBM BO) fails with one diagnostic naming the boundary. Slice 7
+  adds them if a target program needs them (Open decision 5).
+- **`glFinish` and retirement hold pins to completion (Open decision
+  6).** A submission's pins and the driver's held streams and staging
+  are released when the GPU has finished it, not when it was issued.
+  The swap throttle and the submission throttle bound how much a program
+  holds. In slice 5's dEQP-GLES2 run, the Chromium performance chunks
+that lost their WebGL context in Slice 4b, and WebKit's `stress.draw`
+after `performance.texture`, ran with no context loss. dEQP's
+`flush_finish` cases warned on Firefox and Chromium in that run (WebKit
+already did in Slice 4b) that the wait does not grow with the work. The
+likely mechanism is the buffer table, not the stream size: each staging
+copy took a table entry, so client-array draws submitted every 32 draws,
+and past the throttle's count each submit waited for the GPU while dEQP
+was still issuing. With the staging arena and the record bound (slice
+review S1), all five cases pass on Firefox and Chromium. WebKit kept one
+warning, `finish`, in the first rerun, and passed all five after the
+develop merge
+([conformance](graphics/kgpu-conformance.md)).
+- **No preserved swaps on windows (ruling G11).** Each window frame
+  renders into another BO, so `EGL_SWAP_BEHAVIOR` is
+  `EGL_BUFFER_DESTROYED`, no GBM or Wayland config has
+  `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, and asking for
+  `EGL_BUFFER_PRESERVED` is `EGL_BAD_MATCH`. Pbuffers keep the bit.
+- **A Wayland resize mid-frame is dropped (Open decision 7).**
+  libwayland-egl refuses `wl_egl_window_resize` while a frame's front is
+  reserved, which with direct rendering is from the frame's first draw to
+  its swap, so such a resize is lost; Mesa applies it to the next frame.
+  libwayland-egl is unchanged in slice 5; deferring the resize to
+  `_wpk_wlegl_finish` is slice 7 or 8 work.
+- **Wayland windows need a config without alpha.** libwayland-egl's
+  frames are XBGR8888 (kgpu RGB8), so a Wayland display's configs 1-3
+  lack `EGL_WINDOW_BIT`: a chooser that requires alpha in a window gets
+  no config, and one that scores configs falls back to 4-6. A client
+  that wants an alpha channel in its buffer cannot have one until
+  libwayland-egl allocates ARGB fronts.
+- **Each window keeps one idle back BO.** Its anchor is the hooks' idle
+  back frame, which is never rendered to: one window-sized GPU BO per GBM
+  or Wayland window, the cost of using the hooks unchanged.
+- **A non-kgpu GBM frame loses the context.** A frame libgbm hands out
+  is a kgpu BO on a kgpu display machine (CPU fronts are refused at
+  surface creation). On any other machine a GPU-tier frame is an
+  old-stack BO, which the kernel refuses in the submission that lists
+  it: the context is lost with the submit's diagnostic and the swap
+  finishes the frame unaccepted, rather than answering `EGL_BAD_ALLOC`.
+- **Not in the sysroot.** The SDK sysroot's `-lEGL` and `-lGLESv2` are
+  still the old stack. Programs reach the driver through the `kandelo-gl`
+  library package (Rust GPU slice 6, ruling H1), which publishes the one
+  archive as `lib/libEGL.a` and `lib/libGLESv2.a`: a package that depends
+  on it links in a private sysroot whose two archives are the driver's
+  (`scripts/kandelo-gl-sysroot.sh`), and checks each linked program with
+  `scripts/check-kgpu-gl-imports.py`. The `kgpu-gl-*` and `kgpu-egl-*`
+  test programs link `local-binaries/libkandelo_gl.a` by path. Slice 8
+  moves the driver into the sysroot in its world rebuild (ruling F16) and
+  deletes the package.
+- **Moved programs draw only on a kgpu display machine.** Since slice 6,
+  `modeset`, the SDL2 playground (`sdl2-demo`), the Freeciv client and
+  ScummVM link `kandelo-gl` with no old-stack variant beside them
+  (ruling H2). Each package's grouped output draws as a memory-group
+  member on a kgpu display machine. The ordinary output finds no GPU
+  outside a group (`-EOPNOTSUPP`): `eglInitialize` fails with one
+  `kandelo-gl` diagnostic naming the boundary, as it does with `-ENODEV`
+  on a machine with no renderer. A grouped one on a group machine that is
+  not a display machine fails before any frame, in one of two ways,
+  depending on the machine's GPU tier:
+  - **No GPU tier.** libgbm cannot allocate a GPU frame for the GBM
+    surface, so `eglCreateWindowSurface` fails with
+    `EGL_BAD_NATIVE_WINDOW` and one `kandelo-gl` line: "the GBM surface
+    has no kgpu frame (ENOMEM): kgpu windows draw only on a kgpu display
+    machine" (`egl/window.rs`). Observed for modeset on Node
+    (`host/test/kgpu-demos.test.ts`,
+    `grouped_on_old_machine_refuses_the_window`).
+  - **The old-stack GPU tier** (a browser group machine such as Sway or
+    Cage). libgbm hands out an old-stack GPU BO, and the kernel refuses
+    it in the first submission that lists it: the context is lost with
+    the submit's diagnostic (the bullet "A non-kgpu GBM frame loses the
+    context" above). Expected; not yet observed with its diagnostic.
+  Freeciv and ScummVM inside Sway or Cage, which stay old-stack machines
+  until slice 7 (Open decision 1), draw through Wayland EGL instead.
+  Their desktop browser checks are marked expected failures naming slice
+  7, and at slice 6 Task 9 each failed because the program never drew:
+  `trusted-cage` Freeciv (no frame within 120 s) and `trusted-scummvm` on
+  Chromium, and `kandelo-scummvm-wayland` (the launcher never painted)
+  on Firefox, WebKit and Chromium. Those checks capture no guest
+  output, so which `kandelo-gl` diagnostic ends them was not seen. The
+  plugin `scummvm` package stays an old-stack program (ruling H7).
+- **Activities do not cross machine kinds (slice 6 ruling H6).** A
+  `kgpu-display` profile's Activity (modeset, SDL2, Freeciv, ScummVM) on a
+  computer that is not a display machine, and an old-stack `kms`
+  profile's Activity (LÖVE, ffplay, the FFmpeg video demo) on a display
+  machine, are listed but cannot start: the Activities panel disables
+  Start and shows the reason, which says to start it as its own computer
+  and that slice 8 removes the boundary. Framebuffer Activities start on
+  both kinds. On a shell computer, `/usr/bin/modeset` typed in a terminal
+  runs the ordinary output, which prints the driver's one `EOPNOTSUPP`
+  line and exits (`activity-launcher.spec.ts`, Firefox, WebKit and
+  Chromium).
+- **Ordinary terminals on a display machine cannot start GL programs.**
+  Every terminal of a display machine is ordinary, including the one left
+  after the machine's command exits (maintainer ruling 2026-12-02). A GL
+  program typed there fails `eglInitialize` with the driver's `EOPNOTSUPP`
+  line, which names the dock and `kandelo-page-terminal --display=kms
+  COMMAND`. Slice 7 is to let an exec of a GL program join a group by
+  itself. A dock action on the machine terminal ends the shell left there
+  after the program exited before it starts its command.
+- **A display machine's footprint is not budgeted (Open decision 7).** A
+  display machine adds the executor's 16 MiB declared ceiling, a WebGL 2
+  context in the GPU worker and at most one unacknowledged ImageBitmap in
+  the sink. Slice 6 measured it (Chromium RSS about 850 MiB above a shell
+  computer, Firefox about 704 MiB; no WebKit footprint;
+  [kgpu display memory](measurements/2026-12-01-kgpu-display-memory.md))
+  and added no gate: no production code checks any machine kind's
+  declared reservation, so a gate for kgpu alone would be uneven.
+- **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
+  kgpu needs a memory group, and groups are memory32 only; there is no
+  wasm64 Kandelo Rust target either. No package that builds for wasm64
+  uses GL today; only the old stack's own wasm64 archives and the wasm64
+  variants of its host tests do. At the switch (slice 8) the wasm64 GL
+  archives and those test variants go away with the old stack, so a
+  wasm64 GL program fails to link. Lifting the limitation depends on
+  memory groups gaining memory64.
+- **No sharing.** `eglCreateContext` with a share context is
+  `EGL_BAD_MATCH`. A pbuffer's storage lives in the kgpu context it was
+  first made current with. Making it current with another context is
+  `EGL_BAD_MATCH`, with a diagnostic naming the limit, and so is making it
+  current after that context was destroyed, because its contents cannot
+  be moved. Each kgpu context holds at most 64 such surfaces; the 65th is
+  `EGL_BAD_ALLOC`. Slice 5 made window frames kernel BOs, which any
+  context may render into, but pbuffers stay per-context storage; share
+  groups (`EGL_BAD_MATCH` above) and pbuffers as kernel BOs are later
+  work.
+- **Thread exit.** A thread that exits with a context current never
+  releases it, so other threads get `EGL_BAD_ACCESS` for it, as if
+  `eglReleaseThread` had not run.
+- **Fork leaks.** A fork child leaks its copy of the parent's driver
+  state, once per fork, until it execs or exits. A fork while another
+  thread is inside an EGL or GL call is outside what POSIX allows a child
+  to rely on. If `pthread_atfork` fails, the driver reports it and retries
+  at the next `eglInitialize`; a child forked meanwhile reuses the parent's
+  context ids, which the kernel refuses. Its EGL syncs' fds (an imported
+  `sync_file`, a native fence's export) stay open in the child with them.
+- **EGL syncs.** `EGL_KHR_reusable_sync` is not exposed, and
+  `EGL_SYNC_CL_EVENT` (EGL 1.5 core, which needs OpenCL) is
+  `EGL_BAD_PARAMETER`. A sync destroyed while another thread waits on it
+  is not signaled early, as EGL 1.5 says a waiter is woken "as if
+  signaled": the wait continues until the condition holds, as Mesa's fence
+  syncs do. Fence timestamps are the time the kernel learned of the
+  retirement, not the GPU's completion time, which WebGL does not report.
+- **CPU BO entries.** The positive path of a CPU BO entry (one with
+  group storage) has no test of its own yet (Task 6 review M5): it needs a
+  group shared mapping staged and installed, and no kgpu op writes CPU BOs
+  (G10).
+- **Image sizes come from the attributes.** `eglCreateImage` models the
+  sibling at the dma-buf's `EGL_WIDTH` and `EGL_HEIGHT`; the executor uses
+  the BO's own size, so attributes that disagree with the BO give a
+  sibling whose modeled and real sizes differ.
+- **The watchdog watches submissions only.** A GPU worker that hangs
+  with no submission in flight, only display records, is not detected:
+  display records are not watched. The
+  watchdog's host timer is a `setTimeout`, which a hidden browser tab
+  may slow. Two rules keep a slow or stalled host from looking like a
+  hung GPU (Task 6 review I1): the host pumps the completion ring into
+  the kernel before it asks (`KgpuHost`, transport only), and the kernel
+  declares a hang only at a call that comes within
+  `WATCHDOG_STALL_SLACK_NS` (2 s) of the time it asked for. A later call,
+  after system sleep, a frozen tab, a debugger or a long kernel entry,
+  restarts the timeout instead. So a hang is detected late, never early;
+  a host whose timers are always more than 2 s late (intensive background
+  throttling) detects none.
+- **A dma-buf EGLImage's width and height are checked only through its
+  size.** The kernel reports no geometry of a dma-buf beyond its byte
+  size (`lseek(SEEK_END)`), so `eglCreateImage` checks a kgpu BO's
+  claimed `EGL_WIDTH`, `EGL_HEIGHT` and pitch only against that size
+  (`egl/image.rs`, Task 7 review M1). A claim of other dimensions with
+  the same byte count (32x128 of a 64x64 BO) passes and samples the BO
+  as its own 64x64 texture, where Linux would reinterpret the bytes.
+  Only the importer's own view is affected; isolation holds. Closing it
+  needs a dma-buf geometry query, an ABI change.
+- **Dumb buffers on a display machine are memory-group storage.** The
+  GPU worker scans a CPU BO out of its memory-group storage, the only
+  storage it can reach. A process outside a memory group therefore gets
+  `EOPNOTSUPP` from `DRM_IOCTL_MODE_CREATE_DUMB`, and from `mmap` of a
+  dumb buffer it got some other way (a PRIME import), with one kernel
+  log line per process: "a dumb buffer on a kgpu display machine needs a
+  memory-group process (pid N); start the program from the dock or with
+  `kandelo-page-terminal --display=kms COMMAND`" (slice 7 Task 3, the
+  Gate 7 ruling; `dri::kgpu::refuse_ordinary_dumb`). Before, such a
+  buffer was created and committed, and every frame scanned out black
+  while the commits succeeded: wlroots' pixman Sway typed in an ordinary
+  terminal showed a black screen. Its error is now wlroots' own failed
+  dumb-buffer allocation. A grouped process's dumb buffer it has not
+  mapped yet names no buffer and shows black, which is its content
+  (zeros).
 
 ## Signal Subsystem
 

@@ -305,7 +305,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
       retainedMappingReferences: 6, sharedObjects: 1, sharedPages: 4, sharedImageReferences: 5,
       maximumPages: 8192, highWaterPages: 120, physicalExtentPages: 128,
       pausedImages: 1, unacknowledgedReplicas: 1, waitQueueLock: 0, waitQueueNodes: 2,
-      pendingCompletions: 1 },
+      pendingCompletions: 1, devicePinnedFrames: 0 },
   })!;
 
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
@@ -3203,10 +3203,27 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     height: (h * 25.4) / 96,
   });
 
+  // The kernel derives a reference grid's mode (runtime_core::dri::modes,
+  // whose native tests hold the derivation's cases). This stand-in answers
+  // one fixed mode, so a test can tell the session stored the kernel's
+  // answer rather than a size of its own.
+  const KERNEL_MODE = { width: 1100, height: 620 };
   const makeKmsKernel = () => ({
     kmsAttachCanvas: vi.fn(),
-    kmsSetDisplaySize: vi.fn(),
+    kmsSetDisplaySize: vi.fn(async (_crtc: number, width: number, height: number, _mm?: unknown, grid?: unknown) =>
+      ({ mode: grid ? { ...KERNEL_MODE } : { width: Math.round(width), height: Math.round(height) } })),
   });
+  const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  const withFakeResizeObserverAsync = async (fn: () => Promise<void>) => {
+    const real = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    FakeResizeObserver.instances = [];
+    try {
+      await fn();
+    } finally {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = real;
+    }
+  };
 
   const makeCanvas = () =>
     ({ transferControlToOffscreen: () => ({}) }) as unknown as HTMLCanvasElement;
@@ -3241,8 +3258,8 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     });
   });
 
-  it("rebinds a cached canvas and scale remeasurement to its current viewport", () => {
-    withFakeResizeObserver(() => {
+  it("rebinds a cached canvas and scale remeasurement to its current viewport", async () => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
       host.setKmsDisplayMode("webgl2-scanout");
       const canvas = makeCanvas(), oldViewport = {} as HTMLElement, nextViewport = {} as HTMLElement;
@@ -3254,8 +3271,8 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       ro.cb([{ target: oldViewport, contentRect: { width: 640, height: 480 } }]);
       expect(host.getKmsDisplaySize(1)).toBeUndefined();
       host.setKmsDisplayScale(1.5); expect(ro.target).toBe(nextViewport);
-      fireResize(ro, 1440, 810);
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 960, height: 540 });
+      fireResize(ro, 1440, 810); await flush();
+      expect(host.getKmsDisplaySize(1)).toEqual(KERNEL_MODE);
       host.detachKernel();
       expect((host as any).kmsResizeTargets.has(canvas)).toBe(false);
     });
@@ -3277,8 +3294,8 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     });
   });
 
-  it.each([1, 2, 3])("uses the same bitmap grid at browser density %s", (density) => {
-    withFakeResizeObserver(() => {
+  it.each([1, 2, 3])("reports the same reference grid at browser density %s and stores the kernel's mode", async (density) => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       const kernel = makeKmsKernel();
@@ -3289,13 +3306,17 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
         devicePixelContentBoxSize: [{ inlineSize: 1440 * density, blockSize: 810 * density }],
         contentRect: { width: 1440, height: 810 },
       }]);
-      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 960, 540, mmFor(960, 540));
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 960, height: 540 });
+      // A reference grid carries no physical size: the kernel reports its
+      // mode at the CSS reference density.
+      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 960, 540, undefined, {});
+      expect(host.getKmsDisplaySize(1)).toBeUndefined();
+      await flush();
+      expect(host.getKmsDisplaySize(1)).toEqual(KERNEL_MODE);
     });
   });
 
-  it("uses the actual bounded mode for virtual DPI and ignores hidden panes", () => {
-    withFakeResizeObserver(() => {
+  it("reports a fractional reference grid unrounded and ignores hidden panes", async () => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost();
       host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
       const kernel = makeKmsKernel();
@@ -3304,17 +3325,38 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       host.attachKmsDisplay(makeCanvas());
       const ro = FakeResizeObserver.instances[0];
       fireResize(ro, 500, 320);
-      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 640, 480, mmFor(640, 480));
+      // The kernel rounds once, after scaling (333.3x213.3 -> 750x480).
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 500 / 1.5, 320 / 1.5, undefined, {});
       fireResize(ro, 0, 0);
       expect(kernel.kmsSetDisplaySize).toHaveBeenCalledTimes(1);
       fireResize(ro, 1439, 809);
-      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 958, 538, mmFor(958, 538));
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 1439 / 1.5, 809 / 1.5, undefined, {});
+    });
+  });
+
+  it("keeps only the newest report's mode when answers arrive out of order", async () => {
+    await withFakeResizeObserverAsync(async () => {
+      const host = new LiveKernelHost();
+      host.setPresentation({ ...host.getPresentation(), displayScale: 1.5 });
+      const answers: Array<(mode: { width: number; height: number }) => void> = [];
+      const kernel = { kmsAttachCanvas: vi.fn(), kmsSetDisplaySize: vi.fn(() =>
+        new Promise(resolve => answers.push(mode => resolve({ mode })))) };
+      host.attachKernel(kernel as any);
+      host.setKmsDisplayMode("webgl2-scanout");
+      host.attachKmsDisplay(makeCanvas());
+      const ro = FakeResizeObserver.instances[0];
+      fireResize(ro, 1440, 810);
+      fireResize(ro, 1200, 900);
+      answers[1]!({ width: 800, height: 600 });
+      answers[0]!({ width: 960, height: 540 });
+      await flush();
+      expect(host.getKmsDisplaySize(1)).toEqual({ width: 800, height: 600 });
     });
   });
 
   it.each([1, 2, 3])("remeasures an activity's bitmap grid at density %s and restores the image scale", async density => {
     let sized: Promise<{ width: number; height: number } | undefined> | undefined;
-    withFakeResizeObserver(() => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost();
       const kernel = makeKmsKernel();
       host.attachKernel(kernel as any);
@@ -3328,19 +3370,19 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       host.setKmsDisplayScale(1.5);
       expect(host.getKmsDisplaySize()).toBeUndefined();
       sized = host.whenKmsDisplaySized(1, 1000);
-      report();
-      expect(host.getKmsDisplaySize()).toEqual({ width: 960, height: 540 });
-      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 960, 540, mmFor(960, 540));
+      report(); await flush();
+      expect(host.getKmsDisplaySize()).toEqual(KERNEL_MODE);
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 960, 540, undefined, {});
       host.setPresentation({ ...host.getPresentation(), displayScale: 2 });
       host.setKmsDisplayScale(null);
       report();
-      expect(host.getKmsDisplaySize()).toEqual({ width: 720, height: 480 });
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 720, 405, undefined, {});
     });
-    expect(await sized).toEqual({ width: 960, height: 540 });
+    expect(await sized).toEqual(KERNEL_MODE);
   });
 
-  it("does not revive a closed display or carry a launch scale into another kernel", () => {
-    withFakeResizeObserver(() => {
+  it("does not revive a closed display or carry a launch scale into another kernel", async () => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost();
       host.attachKernel(makeKmsKernel() as any);
       host.setKmsDisplayMode("webgl2-scanout");
@@ -3350,8 +3392,8 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       host.setKmsDisplayScale(1.5);
       expect(old.observing).toBe(false);
       expect(host.attachKmsDisplay(canvas)).toBe(handle);
-      fireResize(old, 1440, 810);
-      expect(host.getKmsDisplaySize()).toEqual({ width: 960, height: 540 });
+      fireResize(old, 1440, 810); await flush();
+      expect(host.getKmsDisplaySize()).toEqual(KERNEL_MODE);
       host.detachKernel();
       expect(old.observing).toBe(false);
       host.attachKernel(makeKmsKernel() as any);
@@ -3362,8 +3404,8 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     });
   });
 
-  it.each([1, 2, 3])("bounds real guest pixels at browser density %s", (density) => {
-    withFakeResizeObserver(() => {
+  it.each([1, 2, 3])("reports the CSS grid and the image maximum at browser density %s", async (density) => {
+    await withFakeResizeObserverAsync(async () => {
       const host = new LiveKernelHost(), kernel = makeKmsKernel();
       host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
       host.attachKernel(kernel as any); host.attachKmsDisplay(makeCanvas());
@@ -3371,53 +3413,33 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
         devicePixelContentBoxSize: [{ inlineSize: 3840 * density, blockSize: 2160 * density }],
         contentRect: { width: 3840, height: 2160 },
       }]);
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
-      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 1280, 720, mmFor(1280, 720));
+      // A bounded display never supersamples on a HiDPI screen: the grid is
+      // CSS pixels, and the kernel fits it to the maximum.
+      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 3840, 2160, undefined,
+        { maximum: { width: 1280, height: 720 } });
+      await flush();
+      expect(host.getKmsDisplaySize(1)).toEqual(KERNEL_MODE);
     });
   });
 
-  it("does not supersample a smaller bounded display on a HiDPI screen", () => {
-    withFakeResizeObserver(() => {
-      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
-      host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
-      host.attachKmsDisplay(makeCanvas());
-      FakeResizeObserver.instances[0].cb([{
-        devicePixelContentBoxSize: [{ inlineSize: 1600, blockSize: 1200 }],
-        contentRect: { width: 800, height: 600 },
-      }]);
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 800, height: 600 });
-    });
-  });
-
-  it.each([
-    [3840, 2052, 1280, 684],
-    [2560, 1332, 1280, 666],
-    [800, 600, 800, 600],
-    [480, 320, 640, 480],
-  ])("fits the maximum and connector minimum for %sx%s", (w, h, width, height) => {
-    withFakeResizeObserver(() => {
-      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
-      host.setPresentation({ ...host.getPresentation(), displayMaxSize: { width: 1280, height: 720 } });
-      host.attachKmsDisplay(makeCanvas()); fireResize(FakeResizeObserver.instances[0], w, h);
-      expect(host.getKmsDisplaySize(1)).toEqual({ width, height });
-    });
-  });
-
-  it("remeasures a preserved display when its image-owned limit changes or is removed", () => {
-    withFakeResizeObserver(() => {
-      const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);
+  it("remeasures a preserved display when its image-owned limit changes or is removed", async () => {
+    await withFakeResizeObserverAsync(async () => {
+      const kernel = makeKmsKernel();
+      const host = new LiveKernelHost(); host.attachKernel(kernel as any);
       const canvas = makeCanvas(); host.attachKmsDisplay(canvas);
       const ro = FakeResizeObserver.instances[0]; fireResize(ro, 3840, 2160);
       const maximum = { width: 1280, height: 720 };
       host.setPresentation({ ...host.getPresentation(), displayMaxSize: maximum });
       expect(host.getKmsDisplaySize(1)).toBeUndefined(); expect(ro.target).toBe(canvas);
       maximum.width = 1920;
-      fireResize(ro, 3840, 2160);
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
+      fireResize(ro, 3840, 2160); await flush();
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 3840, 2160, undefined,
+        { maximum: { width: 1280, height: 720 } });
+      expect(host.getKmsDisplaySize(1)).toEqual(KERNEL_MODE);
       const reported = host.getPresentation(); reported.displayMaxSize!.width = 1920;
       expect(host.getPresentation().displayMaxSize).toEqual({ width: 1280, height: 720 });
       host.setPresentation(host.getPresentation());
-      expect(host.getKmsDisplaySize(1)).toEqual({ width: 1280, height: 720 });
+      expect(host.getKmsDisplaySize(1)).toEqual(KERNEL_MODE);
       const native = host.getPresentation(); delete native.displayMaxSize;
       host.setPresentation(native); expect(host.getKmsDisplaySize(1)).toBeUndefined();
       fireResize(ro, 3840, 2160);
@@ -3594,6 +3616,24 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       [[record(3, 0, 0), record(3, 1, 65535), syn]],
     ]);
     expect(injectInputEvent).not.toHaveBeenCalled();
+  });
+
+  it("normalizes absolute pointer positions against the published mode, not the frame", () => {
+    // Rust GPU slice 6 Task 4: a kgpu display machine's frame is
+    // display-sized (slots 2/3) with the mode letterboxed in it (slots
+    // 10-15); the device range spans the mode's pixels.
+    const injectInputEventBatch = vi.fn();
+    const host = new LiveKernelHost();
+    host.attachKernel({ ...makeKmsKernel(), injectInputEventBatch } as any);
+    const handle = host.attachKmsDisplay(makeCanvas())!;
+    [1024, 768].forEach((v, i) => Atomics.store(handle.stats, 2 + i, v));
+    [1920, 1080, 0, 96, 1024, 576].forEach((v, i) => Atomics.store(handle.stats, 10 + i, v));
+    handle.sendPointerAbs(1919, 1079, 0);
+    // The frame's last pixel is mid-mode, not the device's maximum.
+    handle.sendPointerAbs(1023, 767, 0);
+    const positions = injectInputEventBatch.mock.calls.map(([records]) =>
+      records.filter((r: { ev_type: number }) => r.ev_type === 3).map((r: { value: number }) => r.value));
+    expect(positions).toEqual([[65535, 65535], [34937, 46586]]);
   });
 
   it("uses a batch-only adapter without guessing pre-scanout coordinates or caching a mode", () => {

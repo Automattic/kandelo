@@ -55,10 +55,8 @@ wasm32posix-cc -shared -Wl,--no-export-dynamic "${flags[@]}" \
 node "$here/native-imports.mjs" "$work/libnode-amaro.raw.so" "$work/native-imports.json"
 "$root/scripts/run-wasm-fork-instrument.sh" "$work/libnode-amaro.raw.so" -o "$work/libnode-amaro.so"
 (cd "$root" && cargo xtask stamp-abi-contract "$work/libnode-amaro.so")
-wasm32posix-shared-memory --side-module "$work/libnode-amaro.so" -o "$work/libnode-amaro.grouped.wasm"
 mkdir -p "$out/lib" "$out/include" "$out/share/kandelo/amaro" "$out/share/licenses/node-amaro"
 install -m644 "$work/libnode-amaro.so" "$out/lib/libnode-amaro.so"
-install -m644 "$work/libnode-amaro.grouped.wasm" "$out/lib/libnode-amaro.grouped.wasm"
 install -m644 "$here/src/kandelo_amaro.h" "$here/src/kandelo_amaro_values.h" "$out/include/"
 install -m644 "$work/native-imports.json" "$out/share/kandelo/amaro/native-imports.json"
 # Normal dependency build tooling, pinned by this checkout's package lock.

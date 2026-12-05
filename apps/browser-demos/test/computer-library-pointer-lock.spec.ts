@@ -10,8 +10,9 @@ test('computer Library configures another machine after a real display click', a
   await gotoMachine(page, 'cage');
   const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
   await expect(canvas).toBeVisible({ timeout: 120_000 });
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect.poll(() => page.locator('.kdemo-surface-controls').allTextContents()
-    .then(text => text.join(' ')), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+    .then(text => text.join(' ')), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
   // Exercise the real browser capture and the normal Library helper. A forced
   // click or navigation would hide the same stall in the memory-switch gate.
   await canvas.click({ position: { x: 30, y: 30 } });

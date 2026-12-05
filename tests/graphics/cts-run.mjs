@@ -2,7 +2,8 @@
 /**
  * Plan and summarize chunked upstream dEQP runs (no guest execution here).
  *
- *   node tests/graphics/cts-run.mjs plan --suite gles2 --selector all [--chunk-size N] [--chunks ID,ID] --out DIR
+ *   node tests/graphics/cts-run.mjs plan --suite gles2 --selector all [--stack legacy|kgpu] [--host H]
+ *     [--chunk-size N] [--chunks ID,ID] --out DIR
  *   node tests/graphics/cts-run.mjs summarize --out DIR [--strict]
  *
  * `plan` writes DIR/plan.json. Runners write DIR/<engine>/<chunk>.json.
@@ -11,7 +12,7 @@
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildPlan, filterChunks } from "./cts-plan.mjs";
+import { buildPlan, filterChunks, stackSpec } from "./cts-plan.mjs";
 import { strictVerdict, summarize } from "./cts-accounting.mjs";
 
 function options(argv) {
@@ -30,7 +31,11 @@ function options(argv) {
 export function planCommand(opts) {
   if (!opts.out) throw new Error("--out is required");
   const chunkSize = opts["chunk-size"] === undefined ? undefined : Number(opts["chunk-size"]);
-  const plan = filterChunks(buildPlan({ suite: opts.suite, selector: opts.selector ?? "all", chunkSize }), opts.chunks);
+  const stack = opts.stack ?? "legacy";
+  // The host is checked here, before any guest runs, so an unsupported
+  // stack/host pair fails as a usage error rather than as Missing cases.
+  stackSpec(stack, opts.suite, opts.host);
+  const plan = filterChunks(buildPlan({ suite: opts.suite, selector: opts.selector ?? "all", chunkSize, stack }), opts.chunks);
   mkdirSync(resolve(opts.out), { recursive: true });
   writeFileSync(join(resolve(opts.out), "plan.json"), JSON.stringify(plan) + "\n");
   return plan;
@@ -67,7 +72,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const opts = options(rest);
     if (command === "plan") {
       const plan = planCommand(opts);
-      console.log(`planned ${plan.caseCount} ${plan.suite} cases in ${plan.chunks.length} chunks`);
+      console.log(`planned ${plan.caseCount} ${plan.suite} cases on the ${plan.stack} stack in ${plan.chunks.length} chunks`);
     } else if (command === "summarize") {
       const { summary, verdict } = summarizeCommand(opts);
       for (const [engine, data] of Object.entries(summary.engines)) {

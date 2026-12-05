@@ -1,5 +1,9 @@
 /** Import namespaces are required interfaces, not optional metadata to ignore. */
 import {
+  KGPU_IMPORT,
+  KGPU_MODULE,
+  KGPU2_IMPORT,
+  KGPU2_MODULE,
   ABI56_LOADER_IMPORTS,
   KLOG_IMPORT,
   KLOG_MODULE,
@@ -27,6 +31,8 @@ interface FunctionImport {
 const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [STACK_MODULE, STACK_IMPORT],
   [KLOG_MODULE, KLOG_IMPORT],
+  [KGPU_MODULE, KGPU_IMPORT],
+  [KGPU2_MODULE, KGPU2_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],

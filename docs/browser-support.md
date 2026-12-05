@@ -835,6 +835,62 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   serialized presentation, and multi-writer/compositor ownership remain
   follow-up work.
 
+### kgpu display (`gpuDisplay`)
+
+A machine built with `BrowserKernelOptions.gpuDisplay = { port }` (which
+needs `gpuExecutorUrl`) is a kgpu display machine (Rust GPU slice 5): its
+GPU buffers are kgpu BOs, and KMS scanout, gamma, the cursor and the vblank
+clock belong to the GPU worker's executor. The display is the default
+framebuffer of the GPU worker's own WebGL 2 canvas. Each presented frame
+is `transferToImageBitmap()`'d and posted to the kernel worker, which
+relays it to `gpuDisplay.port`; on the page,
+`attachKgpuDisplaySink(canvas, port)` (`host/src/kgpu/display-sink.ts`)
+shows it with a `bitmaprenderer` context and acknowledges it. At most one
+frame is unacknowledged; later ones are skipped, not queued. Why a relay
+and not the page canvas transferred into the GPU worker: such a canvas
+dies with its worker, and the display must survive a GPU-worker restart.
+On such a machine `attachKmsCanvas` and `kmsAttachBitmapRelay` throw, and
+old-stack GL is refused. Every other machine keeps the kernel worker's
+presenters. The choice is per machine
+([architecture](architecture.md#the-presenter-and-the-display-sink)).
+
+Engines: the relay, the presenter's formats and pacing were measured on
+Firefox 155, WebKit 26.6 and Chromium 153 in Playwright
+([present measurements](measurements/2026-11-30-kgpu-present.md)). EGL
+windows on GBM and Wayland present through it on
+Playwright headless Firefox 155, WebKit 26.6 and Chromium 153
+(`kgpu-egl-gbm.spec.ts`, `kgpu-egl-wayland.spec.ts`, and dEQP-EGL on a GBM
+display; [conformance](graphics/kgpu-conformance.md)). Native
+Safari and iOS are unverified.
+
+**The four demo computers (Rust GPU slice 6).** The Freeciv, ScummVM,
+SDL2 and modeset computers are kgpu display machines
+whose programs run grouped on the Rust driver. On Playwright headless
+Firefox 155, WebKit 26.6 and Chromium 153 against the canonical products,
+each boots, presents through the sink, takes one input it acts on and
+retires its GPU worker at a machine switch, and a framebuffer Activity
+runs on the modeset computer, and the shell left after the Freeciv
+client quits is ordinary (`kandelo-kgpu-demos.spec.ts`, 6 of 6 on each
+engine); the ScummVM dock fetches and starts Mystery House and
+Beneath a Steel Sky on each engine; and the browser-memory gate's machine
+switch boots the Freeciv computer four times on each, retiring its GPU
+worker each time (on WebKit, which lists no nested workers, inferred from
+the host's `terminate()` and the realm's end). A Playwright-driven pass
+through `./run.sh browser` is recorded in the
+[smoke note](measurements/2026-12-01-kgpu-demos-smoke.md). What the older
+demo specs find after the first frame is slice 7's (same note). Native
+Safari and iOS are unverified.
+
+**LÖVE (Rust GPU slice 7 Task 7).** The LÖVE computer is a kgpu display
+machine too: `love` links `kandelo-gl`, its grouped output runs in the
+machine's memory group, and an ordinary `love` outside a group fails at
+`eglInitialize` with the driver's one-line diagnostic. A LÖVE program
+started from a shell on that computer runs through
+`kandelo-page-terminal --display=kms`. The driver exposes
+`GL_OES_texture_npot` for it: LÖVE allocates every level of a mipmapped
+image with `glTexImage2D`, NPOT ones included, which ES 2.0 alone
+refuses. Firefox runs of the LÖVE spec on the rebuilt driver are owed.
+
 ### Mouse input (`/dev/input/mice`)
 - Canvas input sends relative PS/2 packets to the kernel worker through `mouse_inject`. A Modeset motion that exceeds the signed-byte range sends its ordered packets together. The worker calls `kernel_inject_mouse_event` for every packet and schedules one reader wake pass after the batch. The same kernel queue supplies `read("/dev/input/mice", …)`. The absolute evdev feed and button transitions keep their existing order.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.
@@ -1039,11 +1095,11 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | benchmark | (per-suite) | legacy spawn | Micro-benchmarks + WordPress + Erlang ring |
 | network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo machines and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
 | doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is **fetched at page load** from a commit-pinned CDN URL (SHA-256 verified, Cache API cached); no IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
-| sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects framebuffer-absolute coordinates via `sendPointerAbs`. |
-| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through the host's WebGL2 bridge, swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane bridges the CRTC to an OffscreenCanvas and shows a live PAGE_FLIP counter chip. |
-| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
-| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
-| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
+| sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. It runs as a grouped program on a kgpu display machine, rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 6). A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects absolute coordinates via `sendPointerAbs` in the program's mode pixels, mapped through the letterbox rectangle Rust publishes in the pane's stats (`web-libs/kandelo-session/src/kms-pointer.ts`). |
+| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane shows the GPU worker's presented frames: a display sink draws each ImageBitmap with a `bitmaprenderer` context on the pane's own canvas, which is never transferred, and the pane shows a live PAGE_FLIP counter chip. |
+| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
+| freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation through `kandelo-gl` on the kgpu GPU worker (the client is a grouped program on a kgpu display machine, Rust GPU slice 6; the server uses no GPU), and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
+| love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port, a grouped program on a kgpu display machine rendering through `kandelo-gl` on the kgpu GPU worker (Rust GPU slice 7), with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output was verified in Chromium on the old GL stack; on kgpu the LÖVE spec has run on Firefox (and its changed cases on WebKit), and the Node `love-audio` test checks the PCM path. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
@@ -1064,10 +1120,11 @@ ordinary shell programs keep ordinary execution and normal files retain the
 computer's storage policy. The shell supplies independently lazy SDK
 alternatives without replacing ordinary executable identities. Custom image
 metadata cannot grant the host capability. SFWBar links its application-menu
-implementation into its executable because grouped side modules remain
-unsupported. Installed Node is the exception: its Amaro and Undici libraries
-have translated variants and share the calling process's page table. That
-exception is not a general `dlopen` capability. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
+implementation into its executable. A grouped process loads a side module
+through its translated variant, which the package build derives for every
+side module of a package with a grouped output (ScummVM's engine plugins,
+installed Node's Amaro and Undici libraries); a library without one fails
+`dlopen` with a `dlerror` naming the boundary. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
 
 ### Wayland desktop demo (retired from the default build)
 
@@ -1181,9 +1238,9 @@ The desktop itself also fills the pane. A machine declaring
 `kms-gl-scanout` mounts its display pane as soon as the kernel is
 attached — hidden while booting, but laid out, so it has its real size —
 and the boot flow waits for that pane's first size report before starting
-init or the machine's command. `host_kms_mode_info` then advertises a
-preferred mode matching the pane's aspect ratio
-(`round(1080 × aspect) × 1080`, width clamped [1440, 3840]). The wait is
+init or the machine's command. The kernel then advertises a preferred
+mode derived from the pane's reported size (`kernel_kms_report_display`;
+see the `displayMaxSize` rules below). The wait is
 bounded at 5 s; a pane that never reports (no layout) leaves the
 connector at the 1920×1080 fallback, which the boot log records. wlcompositor
 sizes its scanout from that mode and its placement rules are
@@ -1209,8 +1266,9 @@ the pane's size twice: in device pixels (the mode) and as a physical size
 in millimetres derived from its CSS box — CSS defines 96 px per inch, so
 this is the browser's reference size, not a measured panel. The kernel
 reports that size on the DRM connector (`mm_width`/`mm_height` from
-`DRM_IOCTL_MODE_GETCONNECTOR`, filled from the `host_kms_connector_mm`
-import), exactly where a real connector carries its EDID size. Without
+`DRM_IOCTL_MODE_GETCONNECTOR`, which the page reports with the display
+through `kernel_kms_report_display`), exactly where a real connector
+carries its EDID size. Without
 `WLC_SCALE`, wlcompositor derives its output scale from it the way
 Hyprland's `auto` scale does: the mode's pixels per 96th of an inch,
 rounded and clamped to 1–3. A 2× Retina pane gets scale 2 and a 1× pane
@@ -1847,12 +1905,37 @@ AudioWorklet intentionally exposes transport cursors, not rendered samples.
 The ScummVM machine (`?vfs=<shell image>&profile=scummvm`) runs unmodified
 upstream ScummVM fullscreen on `/dev/dri/card0`: SDL2's
 KMSDRM backend takes DRM master and renders GLES2 straight to the display,
-and audio goes through OSS on `/dev/dsp`. The program
-(`/usr/libexec/scummvm`) and the GUI data the package declares as runtime files
-(themes, icons and fonts under `/usr/share/scummvm`) are lazy files in the
-shell image, fetched on first use.
+and audio goes through OSS on `/dev/dsp`. It is a kgpu display machine
+(Rust GPU slice 6): its GL is `kandelo-gl`, so the engine runs as a
+memory-group program. Since slice 7 Task 9 that is the plugin build:
+`/usr/bin/scummvm` and `/usr/bin/scummvm-play`, with each engine plugin
+loaded through its grouped variant (below). The program
+(`/usr/libexec/scummvm`), its plugins, their grouped variants and the data
+the package declares as runtime files (themes, icons and fonts, and the
+engine data files Dráscula, Lure, Queen, Sky, God of Thunder and WAGE read
+at startup, under `/usr/share/scummvm`) are lazy files in the shell image,
+fetched on first use. The shared game importer starts ScummVM only on a
+kgpu display machine: it reads the booted profile's runtime features from
+`/etc/kandelo/demo.json`, for the profile the session records in
+`/run/kandelo/profile`. A game zip dropped on the ScummVM computer is
+detected, the launcher is stopped, and a terminal opens running
+`scummvm` on the game; its request names the KMS display
+(`kandelo-page-terminal --display=kms`), so the display machine starts it
+grouped. On any other computer a drop holding only a SCUMM game is
+refused before anything starts, with a reason in the user's terms (the
+computer lacks GPU graphics; drop the game on the ScummVM computer). In a
+drop that also holds DOS content, or that is a ZIP, the game picker lists
+the SCUMM game too, marked "cannot start here", and choosing it shows the
+same reason; a single DOS game beside it therefore opens the picker rather
+than starting at once. Raw console ROMs dropped beside it (no ZIP, no DOS
+game) still go to the raw-ROM loader, with its replacement semantics, and
+the importer logs why the SCUMM game did not start.
+**Load game data** in the display's dock sends a zip through the same
+importer; the browser tests drive it only with an archive that is not a
+game (saved to Downloads, launcher left running), not with a game. Adding
+a game from inside ScummVM's own launcher was not tried.
 
-Each engine is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
+Each of the package's engines is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
 also a lazy file: the SCUMM engine (with its `scumm-7-8` sub-engine) plus
 the engine of every freeware game below (Sky, Drascula, DreamWeb, Queen,
 God of Thunder, Griffon, Lure, ADL, Parallaction, CGE, CGE2, SLUDGE and
@@ -1864,12 +1947,16 @@ downloads the program plus the one engine of the game it plays. SDL2's
 `SDL_LoadObject` is the real loader (the `sdl2` package builds with
 `--enable-loadso`), and the program links with `--export-all` so a plugin
 resolves every function it imports against it; the package build fails if
-any plugin import has no export to bind to. The machine's command is
-`/usr/bin/scummvm`, a small wrapper in the image that:
+any plugin import has no export to bind to. A grouped process loads each
+plugin through the translated variant the package build derives for it
+(`lib/scummvm/lib<engine>-shared.zip`, installed at
+`/usr/libexec/kandelo/memory-group/<sha256 of the plugin>/`; see
+[side modules](shared-memory-groups.md#side-modules)).
+The command (`/usr/bin/scummvm`) is a small wrapper in the image that:
 
-- names SDL's backends in the environment. The `sdl2` package is built
-  with `--disable-libudev`, so SDL's evdev layer only finds the kernel's
-  keyboard and pointer when `SDL_EVDEV_DEVICES` lists them.
+- names SDL's video and audio backends in the environment. SDL finds the
+  kernel's keyboard and pointer through libudev-zero's `libudev.so.1`,
+  which the image installs for SDL programs (the `sdl2` package README).
 - seeds `~/scummvm.ini` on first launch. ScummVM rewrites its config
   whenever the user adds a game, so it lives in the writable home rather
   than in image content. `gui_scale` stays at ScummVM's default of 100%;
@@ -1919,17 +2006,15 @@ mismatch stops there with a message in the machine's terminal; nothing is
 started from unverified data. `scummvm-play --list` prints the catalog in
 the terminal. A game stays unpacked for the rest of the session, so choosing
 it again starts it without downloading; nothing persists across a reboot.
+Since the computer became a kgpu display machine (Rust GPU slice 6), this
+path has run end to end for the smallest catalog game, Mystery House, on
+Firefox, Chromium and WebKit (`kandelo-scummvm.spec.ts`, partial image);
+the other games were not run on the display machine.
 
 No other game ships with the machine: no Kandelo package carries a commercial
 SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
-display's dock, or a drop) hands it to the machine's scummvm rule (up to
-512 MiB), which extracts it into `/var/games/scummvm` while ScummVM
-keeps running; the batch's toast says when it is done. ScummVM's "Add Game"
-browser opens in that directory. The extracted game must fit the machine's
-filesystem, which lives in kernel memory beside everything else guests have
-written (a 1 GiB kernel ceiling on desktop browsers, 768 MiB on constrained
-ones such as iOS Safari); an extraction that does not fit fails, and the
-toast shows it. The pointer is a real absolute device (`/dev/input/event1`
+display's dock, or a drop) hands it to the game importer, which detects
+the game and starts it on `scummvm`, as described above. The pointer is a real absolute device (`/dev/input/event1`
 reports `EV_ABS` positions), and the browser hides its own cursor over the
 display because ScummVM draws one.
 
@@ -2163,15 +2248,21 @@ are covered by `web-libs/kandelo-session/test/terminal-request.test.ts` and
 #### Terminal requests
 
 A program in the machine can ask the page for a terminal running a
-command: `kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE`
-(`/usr/bin/kandelo-page-terminal` in the shell image). It publishes a Kandelo
-exchange output of type `application/x-kandelo-terminal-command`, a small
-JSON object `{"version": 1, "command": …, "title": …, "display":
-"framebuffer"}` (`web-libs/kandelo-session/src/terminal-request.ts`).
+command: `kandelo-page-terminal [--display[=framebuffer|kms]] [--title
+TITLE] COMMAND-LINE` (`/usr/bin/kandelo-page-terminal` in the shell image).
+It publishes a Kandelo exchange output of type
+`application/x-kandelo-terminal-command`, a small JSON object
+`{"version": 1, "command": …, "title": …, "display": "framebuffer" |
+"kms"}` (`web-libs/kandelo-session/src/terminal-request.ts`).
 `ExchangeSession` hands such outputs to the app's handler instead of the
 output tray, and the app opens them as an activity: a new terminal tab
 labelled with the title, the command typed at its prompt, and for
-`--display` the display owner stopped and the display shown. The command
+`--display` the display owner stopped and the display shown. `--display`
+alone means the framebuffer. `--display=kms` is for a program that draws
+on the KMS display through the kgpu driver: on a kgpu display machine
+the terminal starts in the machine's memory group, as the driver
+requires (a framebuffer request stays ordinary there), and a computer
+without a KMS display refuses it. The command
 runs as that terminal's login user, the same account a guest publisher
 already is, so a request grants nothing a program in the machine could not
 do itself.
@@ -3556,8 +3647,9 @@ declare these blocks.
   computes `kandelo:shell@abi<N>` from the ABI it was built with, and real
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
-  `kms`, `kms-gl-scanout`, `evdev-input`, `clipboard`) and `requests`
-  (`memoryPages`, `maxWorkers`) which the host clamps to its own policy.
+  `kms`, `kms-gl-scanout`, `kgpu-display`, `evdev-input`, `clipboard`) and
+  `requests` (`memoryPages`, `maxWorkers`) which the host clamps to its own
+  policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
   offer on it, and a copy chord over the machine into a copy-out from it;
@@ -3568,9 +3660,15 @@ declare these blocks.
   claims the canvas as the steady state, but the presenter has to cover
   boot before that claim and the permanent CPU fallback if the GLES probe
   or a GL frame fails. It refines a KMS display, so the parser rejects it
-  without `kms`. There is no `network` flag: it gated no
-  socket syscall, and a field that reads like a sandbox control without
-  being one is a trap for third-party images.
+  without `kms`. `kgpu-display` asks for a kgpu display machine, whose GPU
+  worker draws the KMS display and whose programs link the kgpu driver; it
+  requires `kms` and `executionBackend: "memory-group"` and excludes
+  `kms-gl-scanout`. The app grants it only when the deployment serves the
+  GPU executor and enables a memory group, and otherwise fails the boot
+  (docs/architecture.md, "The presenter and the display sink"). There is
+  no `network` flag: it gated no socket syscall, and a field that reads
+  like a sandbox control without being one is a trap for third-party
+  images.
 - `init` — what this machine runs. Exactly one of three mutually exclusive
   shapes, so the exclusivity is structural rather than a cross-block rule:
   - `{ "target": "<name>" }` — a bare dinit service name matching
@@ -3594,6 +3692,14 @@ declare these blocks.
 - `defaultProfile` (top level) — which profile a bare `?vfs=` URL boots.
   An image with exactly one profile needs no declaration; an image with
   several must name one.
+
+A profile's `exchange` block holds the file picker's `label` and
+`accept` hints, which shape only the page. A guest program can read its
+own profile's metadata from `/etc/kandelo/demo.json` for the profile the
+session records in `/run/kandelo/profile` (the profile id and a newline,
+written into the fresh `/run` at each boot, like the boot inputs; absent
+on the Node host); the game importer reads the runtime features there to
+tell a kgpu display machine.
 
 Files reach a machine through Kandelo exchange (`docs/architecture.md`,
 "Kandelo exchange"), not through the profile. Dropping files or folders on
@@ -3764,14 +3870,41 @@ resize notification path before it can offer a reliable size change.
 
 An image can declare `presentation.displayMaxSize`, for example
 `{ "width": 1280, "height": 720 }`, to prefer a modest virtual monitor.
-This uses the CSS-reference grid without HiDPI supersampling, then fits
-that grid within the declared maximum while preserving aspect ratio within
-the connector's bounds. Width must be a whole number from 640 through
-3840 and height from 480 through 2160. A smaller pane keeps its reference
-size unless the 640×480 connector minimum applies. If `displayScale` is
-also declared, that scale is applied before the maximum. The bounded
-monitor reports 96 reference DPI, and the chosen scanout, cursor and input
-coordinates all use the actual guest grid.
+This uses the CSS-reference grid without HiDPI supersampling. Width must
+be a whole number from 640 through 3840 and height from 480 through 2160.
+If `displayScale` is also declared, that scale is applied to the grid
+first. The page reports the grid and the maximum to the kernel, which
+derives the preferred mode (`preferred_mode_size` in
+`crates/runtime-core/src/dri/modes.rs`):
+
+1. A grid under the 640×480 connector minimum is scaled up as a whole
+   until both axes meet it, so the mode keeps the pane's aspect and fills
+   the pane.
+2. A grid over the maximum (the declared one, else 3840×2160) is scaled
+   down as a whole until it fits, keeping its aspect. Otherwise the grid
+   is the mode.
+3. A pane whose aspect the range cannot hold at any scale (400×1000
+   under a 1280×720 maximum, or a 20×600 strip) is never scaled up. If an
+   axis is over its maximum it is first fitted down as in step 2; then
+   each axis is clamped into the range: 640×720, 640×600, and 640×720
+   for 1000×1500 under 1280×720 (fitted to 480×720 first). The maximum
+   always wins, and no axis grows beyond the larger of its own size and
+   the minimum, so a transient narrow pane cannot become a near-maximal
+   mode that clients keep from startup.
+
+The page reports a pane size once it has settled. While a CSS transition
+of a property that moves or sizes boxes runs in the page (the dock's width
+follows a viewport change over 0.16-0.2 s, re-sizing the pane about six
+times), each new size replaces the held one, and only the last is reported,
+about one frame after the transitions end. A compositor that follows the
+connector's mode, such as Sway, therefore sees one mode per resize rather
+than one per animation step. With no such transition running, a report
+goes out at once; a held report waits at most 1 s, even while transitions
+keep restarting (`reportKmsDisplayWhenLaidOut` in
+`web-libs/kandelo-session/src/kernel-host.ts`).
+
+The bounded monitor reports 96 reference DPI, and the chosen scanout,
+cursor and input coordinates all use the actual guest grid.
 
 The maximum constrains the preferred monitor size, rather than removing
 higher standard modes from the virtual connector. A guest can explicitly
@@ -4917,6 +5050,33 @@ Other host code still constructs decoders per call. A recurrence elsewhere
 would be evidence for the hypothesis and a reason to build the standalone
 reduction, not a reason to avoid `TextDecoder` as a rule.
 
+### JavaScriptCore OMG drops OR operands on ARM64
+
+This is a confirmed JavaScriptCore code-generation defect, recorded in the
+runtime workaround registry as
+[`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)
+with a standalone, self-judging reproduction. On ARM64, JavaScriptCore's
+optimizing WebAssembly tier (OMG) compiles a branch on "this OR of plain
+values and comparisons is zero" to a chain of conditional compares that
+leaves some OR operands out, so the branch is taken when they are not
+zero. It reproduces on Playwright WebKit 26.6 (JavaScriptCore 626.1.6+).
+The released JavaScriptCore of macOS 27.2.1, the Safari 27.2 build,
+compiles the same module correctly. Chromium and Firefox are correct.
+
+Kandelo meets it in the kgpu GL driver (`crates/kandelo-gl`): after about
+36,000 calls, `glClear` treats a changed scissor box or color mask as
+unchanged and sends no state update, so seven dEQP
+`functional.color_clear` cases failed on WebKit only through slice 4b Task
+6c ([kgpu conformance](graphics/kgpu-conformance.md)).
+In the slice 4b Task 7 run (WebKit at `18bff107bb`) all 19 passed: that
+build did not hit the defect, and why was not examined. The compiler defect
+itself is unchanged (the standalone reproduction still stands), so a later
+driver build or any other guest code can meet it again. The shape is ordinary
+compiler output, so any guest WebAssembly can produce it, and WebKit-only
+misbehavior that appears only after a long run may share the cause. There
+is no workaround in the tree; the registry entry lists the platform-level
+mitigations and their costs.
+
 ### Chromium texture respecification after a copy
 
 On Playwright Chromium 153.0.8010.12 on macOS, using the `chromium` channel,
@@ -5002,6 +5162,25 @@ Chromium and WebKit are correct. On Firefox only, and only for guest programs
 meeting that condition, draws run a private variant whose vertex stage reads
 the depth range from a private uniform, so guest OpenGL ES programs see the
 same `gl_DepthRange` on every engine. A released Firefox has not been checked.
+The kgpu stack does not meet the defect: its emitted shaders never read
+WebGL's `gl_DepthRange`, taking GLES's depth range from a driver uniform
+instead (slice 4b ruling F11, [architecture](architecture.md)).
+
+### Firefox invariant gl_Position
+
+On Playwright Firefox 155.0 on macOS (WebGL renderer "Apple M1, or
+similar"), two vertex shaders that both declare `invariant gl_Position` and
+compute it with the same expression can still give different window z when
+one of them also writes another output from the same subexpressions (GLSL
+ES 3.00.6 §4.6.1 requires identical values). A standalone, self-judging
+reproduction is recorded as
+[`FIREFOX-INVARIANT-POSITION-IGNORED`](../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md);
+Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu stack
+meet it: dEQP-GLES2's `functional.shaders.invariance` fails 12 cases on
+Firefox only ([kgpu conformance](graphics/kgpu-conformance.md)). Multi-pass
+rendering that relies on invariance (a depth pre-pass then `GL_EQUAL`) can
+show gaps. There is no workaround. A released Firefox, Linux, Windows and
+other GPUs have not been checked.
 
 ### Firefox WebGL query and compiler defects seen by guest OpenGL ES
 
@@ -5181,22 +5360,26 @@ package: translations (the interface is English), regular-expression search,
 international domain names, XBEL bookmark import/export, and brotli or zstd
 content decoding. `elinks -version` lists what is compiled in.
 
-### SDL rendering needs GL, which only the browser host provides
+### SDL rendering needs the kgpu GPU, which only a display machine provides
 
 SDL2 on Kandelo presents video through its KMSDRM backend with the OpenGL ES 2
-renderer, which the browser host bridges to WebGL on the `/dev/dri/card0`
-scanout. The Node host has no GLES renderer: `eglInitialize` fails with
-`eglInitialize: no GLES renderer is available on this host`. SDL2's KMSDRM
-backend implements no window framebuffer, so SDL's software renderer cannot
-present there either. A program that creates an SDL renderer therefore shows
-video only in the browser. On Node, `ffplay` also reports
-`Failed to create window: Can't load EGL/GL library on window creation.` and
-exits as upstream does (status 0). LÖVE reports the same SDL window failure
-and exits with status 1 before executing the game's `main.lua`.
+renderer. The SDL2 playground, LÖVE and `ffplay` link `kandelo-gl`, the Rust
+driver (Rust GPU slices 6 and 7), whose GPU serves only memory-group
+programs on a kgpu display machine: the browser computers that run them, or
+a Node host given a WebGL 2 factory (`kgpuWebGL2Factory`). Anywhere else
+`eglInitialize` fails with the driver's one-line diagnostic
+(`kandelo-gl: eglInitialize: the GPU serves only memory-group programs ...
+(EOPNOTSUPP)`). SDL2's KMSDRM backend implements no window framebuffer, so
+SDL's software renderer cannot present there either. A program that creates
+an SDL renderer therefore shows video only on a display machine. Elsewhere
+`ffplay` also reports `Failed to create window: ...` and exits as upstream
+does (status 0). LÖVE reports the SDL window failure and exits with status
+1 before executing the game's `main.lua`.
 `ffplay -nodisp` still plays audio through SDL's OSS backend to `/dev/dsp`,
 and FFmpeg's own `fbdev` and `oss` outputs work on both hosts. The SDL playground
 also exits 1 at window creation before starting its editor. Its native editor
-logic is tested separately; visual and shader behavior require a browser.
+logic is tested separately; visual and shader behavior require a display
+machine.
 
 Why not a Node software path: it would need either a GL implementation on the
 Node host or a KMSDRM window framebuffer in SDL, and SDL's KMSDRM backend has no

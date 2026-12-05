@@ -1,8 +1,13 @@
 #!/usr/bin/env -S npx tsx
-/** Package upstream npm and the native Node helpers as separate lazy ZIPs. */
+/** Package upstream npm and the native Node helpers as separate lazy ZIPs.
+ * Each library package derives the grouped variant of its side module as a
+ * declared output beside it, lib/libfoo-shared.wasm
+ * (tools/xtask/src/shared_memory_side_modules.rs); the native ZIP installs it
+ * at the content address, the SHA-256 of the ordinary library bytes.
+ */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +36,10 @@ try {
     copyFileSync(ordinary, library);
     chmodSync(library, 0o755);
 
-    // The loader addresses each grouped translation by the ordinary library's SHA-256.
+    // The loader addresses each grouped translation by the ordinary library's
+    // SHA-256. The resolver validated that the variant's layout names these
+    // library bytes; the kernel admits it again at dlopen.
+    if (!existsSync(grouped)) throw new Error(`grouped variant of ${ordinary} is missing at ${grouped}`);
     const digest = createHash("sha256").update(readFileSync(ordinary)).digest("hex");
     const destination = join(native, "libexec/kandelo/memory-group", digest);
     mkdirSync(destination, { recursive: true });

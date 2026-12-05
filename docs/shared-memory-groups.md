@@ -253,7 +253,9 @@ physical capacity monotonically when the released pages are reusable.
 
 The shell image carries ordinary executables at their normal paths and SDK-prepared alternatives under `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`, using normal producer-owned lazy package archives. The host selects a candidate by retained executable content; the kernel validates and binds the exact source and implementation descriptors. Ordinary shell launches keep ordinary execution. An explicit `executionBackend: "memory-group"` launch selects alternatives for that root; compatible descendants inherit the kernel-owned group. Missing alternatives fail before commit.
 
-The Cage, Sway and Sway/SFWBar shell profiles request this backend in image-owned runtime metadata. That request does not grant capability to an arbitrary custom image: the embedding host must configure the catalog and group budget. Desktop activities use a fresh PTY with this explicit selection, while unrelated terminals retain ordinary execution. ScummVM inside a desktop uses the static engine’s distinct `scummvm-static` command; ordinary ScummVM remains available separately.
+The Cage, Sway and Sway/SFWBar shell profiles request this backend in image-owned runtime metadata. That request does not grant capability to an arbitrary custom image: the embedding host must configure the catalog and group budget. Desktop activities use a fresh PTY with this explicit selection, while unrelated terminals retain ordinary execution. ScummVM inside a desktop runs `scummvm` grouped, loading its engine plugins through their grouped variants.
+
+Since Rust GPU slice 6 the Freeciv, ScummVM, SDL2 and modeset computers request a memory group too, with the `kgpu-display` runtime feature: each is a kgpu display machine whose program links the Rust GL driver (`kandelo-gl`), runs grouped, and draws through the kernel's GPU worker ([architecture](architecture.md#kernel-gpu-execution-kgpu)). The ScummVM computer runs the plugin `scummvm` (since slice 7 Task 9); a game dropped on it or fetched from its dock starts there, and its engine plugin loads through its grouped variant. On those computers every terminal is ordinary, including the one a user lands in after the computer's command exits, so packages without a grouped output work there; the command and the dock actions start grouped in their own right (maintainer ruling 2026-12-02). Since Rust GPU slice 7 Task 3 the Sway, Cage and Sway/SFWBar computers are kgpu display machines too, so Freeciv and ScummVM started from Foot inside them draw through the same driver.
 
 Filesystem persistence is independent of the process memory backend. Normal shell storage policy remains applicable to ordinary files; persistent writable shared mappings and changing shared-object sizes remain unsupported. As with ordinary computers, use `fsync` or `sync` before relying on an abrupt browser reload to preserve file data. These integration changes require same-image ordinary/grouped Node and browser evidence before delivery.
 
@@ -279,12 +281,84 @@ backing still used by a client, compositor or in-flight submission.
 
 Persistent writable regular-file MAP_SHARED, mixed ordinary/grouped graphical
 buffer clients, System V direct sharing, and vfork remain outside the initial
-preview. Dynamic side modules stay outside it too, except the installed Node
-libraries `/usr/lib/libnode-amaro.so` and `/usr/lib/libnode-undici-llhttp.so`.
-Those two load only when the process is grouped and the node archive contains
-a translated variant addressed by the SHA-256 of the ordinary library bytes.
-Every other grouped `dlopen` still fails before allocation. Existing ordinary
-behavior for those paths stays unchanged. PostgreSQL and Apache are later
+preview.
+
+### Side modules
+
+A grouped process loads any side module whose translated variant is
+installed at `/usr/libexec/kandelo/memory-group/<sha256>/program.wasm`,
+where the digest is that of the exact bytes `dlopen` read
+(Rust GPU slice 7 Task 9, maintainer ruling on Open decision 3). The
+variant imports the caller's physical memory and replica binding, so it
+shares the process's page table.
+
+The kernel admits each variant before the loader instantiates it, as exec
+admits a grouped program (`runtime_core::side_module_variant`, extension
+request 604). The process worker opens the content address with
+`O_NOFOLLOW`, reads it, and asks the kernel about the descriptor. The
+kernel refuses it unless every component of the address is reached
+without a symbolic link, the file is a regular file and the one the
+descriptor names, it is a side module (a `dylink.0` section: a grouped
+program's image, which shares the content-address root, is refused, so
+`dlopen("/usr/bin/ffplay")` fails there), its recorded source digest is the
+SHA-256 of the bytes `dlopen` read, and its grouped layout and ABI are
+current. The kernel streams the variant through a fixed 64 KiB window
+(`SCAN_WINDOW` in `crates/runtime-core/src/side_module_variant.rs`),
+decoding only the sections the checks need, so an admission never
+allocates in proportion to the file (an entry the checks decode must fit
+in half the window). Each pass reads and hashes every byte once; a variant
+whose marker export is wrapped needs another pass per wrapper, up to
+`MAX_MARKER_WRAPPER_DEPTH + 1` passes (`admit_variant`), so one request
+reads and hashes at most that many times the file, and the file is at most
+`MAX_VARIANT_BYTES` (64 MiB). Today's variants answer on the first pass.
+It answers the digest of the bytes it admitted, and the loader
+instantiates only bytes with that digest. The scan costs about 24 ms per
+`dlopen` of libscumm (6.7 MB), measured natively; in the kernel on Node,
+timing a 477 KB variant gave about 4-5 ms per MB, so about 25-30 ms for
+libscumm (extrapolated, not measured in the kernel). A fresh `dlopen` of bytes that already declare grouped
+memory is refused; such bytes pass only when the loader replays the
+process's own archived libraries (a fork child, and a thread's Worker
+materializing libraries another thread loaded), whose host-held archive
+holds the variant the kernel admitted at the original `dlopen`. A library without an admitted
+variant fails `dlopen` before the loader allocates for it (a refusal keeps
+no memory; the one page a process's first refusal can leave is its dlopen
+archive header, which the first loader operation of any kind creates and
+later ones reuse), and `dlerror()`
+leads with the boundary and the tool that produces a variant
+(`wasm32posix-shared-memory --side-module`), then a reason, then the
+library. Install a library stamped (`cargo xtask stamp-abi-contract`)
+before translating it: the translator records the stamped bytes' digest.
+Ordinary processes load the ordinary library unchanged.
+
+The package build derives the variants: every `.so` runtime file of a
+program package with a grouped output (ScummVM's engine plugins), and every
+`.so` of a library package (Node's Amaro and Undici libraries), unless the
+manifest opts out with `[shared_memory] side_module_variants = false` and a
+reason ([package management](package-management.md#shared-memory-outputs)).
+A program's variants are image lazy archives at their content addresses; a
+library's sit at their content address in its package tree, and a bundle
+that installs the library copies them (the Node archive does).
+
+A `.so` built inside Kandelo with its own clang has no variant, so a grouped
+process cannot load it; build it with the SDK and translate it, or load it
+from an ordinary process.
+
+`host/test/grouped-side-modules.test.ts` runs one C++ program ordinary and
+grouped against one side module and requires the same results: virtual
+calls and typeinfo across the boundary, calls through the shared table,
+C++ exceptions thrown on each side and caught on the other, fork with the
+module loaded, and dlclose followed by a fresh load. A `thread_local`
+defined in a side module is per thread on both backends when the main
+thread loads the module: each other thread gets its own block, freed at
+thread exit and `dlclose`, and a child forked from a thread keeps that
+thread's values and block (its `dlclose` frees it, and `dlsym` of a
+thread-local symbol names it). A module loaded on a pthread is not covered:
+that load currently faults (`docs/posix-status.md`). One
+difference remains, recorded as an expected failure: in a grouped process,
+a child forked from a pthread runs but its stdout line does not arrive. A C++ side module
+with a catch handler links its own unwinder, because the Wasm unwinder's
+landing-pad context is thread-local and wasm-ld cannot relocate TLS
+against another module. PostgreSQL and Apache are later
 consumers, not prerequisites for the desktop milestone.
 
 ## Desktop-first opt-in
@@ -330,9 +404,12 @@ blocking the kernel Worker. The caller can request a fresh snapshot later.
 `admission` reports the kernel identity, effective limits and live/pending task,
 process, image, backing and quarantine counts. `backing` is `null` until backing
 exists; otherwise it reports allocator, shared-object, replica, native-observer
-and mapping-staging counters. Page counts use 64 KiB units. `allocatedPages`
-counts live pool allocations once; `sharedPages` counts unique object pages,
-not the sum across aliases. `physicalExtentPages` is the current common buffer
+and mapping-staging counters. It also reports `devicePinnedFrames`: the frames
+device pins still hold (`kernel_device_pinned_frames`), which a kgpu device may
+still read or write and the allocator will not reuse. The kernel counts it over
+every group, which is this machine's one opted-in group. Page counts use 64 KiB
+units. `allocatedPages` counts live pool allocations once; `sharedPages` counts
+unique object pages, not the sum across aliases. `physicalExtentPages` is the current common buffer
 capacity, `highWaterPages` is the allocator high-water mark and `maximumPages`
 is the admitted ceiling. The backing stays available for reuse until machine
 destruction; returning pages to the allocator does not shrink its buffer.
@@ -455,7 +532,7 @@ For development, compose a normal partial shell containing the desktop
 closure instead of rebuilding every shell package:
 
 ```sh
-./run.sh partial shell cage foot sway swaybg sfwbar freeciv-browser-bundle scummvm-static curl unzip sysklogd desktop-data bibata-cursor-theme
+./run.sh partial shell cage foot sway swaybg sfwbar freeciv-browser-bundle scummvm curl unzip sysklogd desktop-data bibata-cursor-theme
 ./run.sh browser --partial
 ```
 
@@ -468,11 +545,10 @@ the normal partial manifest and image, without manufacturing another desktop
 image at launch. The old standalone desktop recipe and eager preparation
 tool are archived at the pinned revision above.
 
-Run `freeciv` or `scummvm-static` from Foot. `scummvm-static-play GAME` uses the
+Run `freeciv` or `scummvm` from Foot. `scummvm-play GAME` uses the
 existing SHA-256-pinned freeware catalog through guest curl and unzip.
-ScummVM retains the ordinary package's fourteen-engine selection, including
-SCUMM v7/v8, using upstream static engines because grouped dynamic side modules
-remain unsupported. Compatibility is an SDK build requirement, not an app
+ScummVM's fourteen engines, including SCUMM v7/v8, are plugins it loads
+through their grouped variants. Compatibility is an SDK build requirement, not an app
 certification gate before experiments.
 
 The maintained canonical consumers use the normal app with no global preview
@@ -688,7 +764,13 @@ control record. Its blocking wait is a normal stateless Rust SDK primitive.
 The actual fork operation retains native effect sequence IDs, chooses startup,
 replay commit, cancellation, stop/join and reference-detachment progression, and
 ignores late native completions without granting the next effect. Native waits
-can be cancelled while outstanding. Before any child Worker effect, Rust clears
+can be cancelled while outstanding. A cancellation that arrives before the
+first native effect is entered keeps the launch until its queued callback
+settles: the native driver's next poll, or its entry of the effect it already
+polled, answers the native cancellation and disposal effects and then the failed
+fork effect and its errno, as a later cancellation does, never the refusal used
+for an unknown operation; its setup-failure report then joins the kernel's
+cleanup. Before any child Worker effect, Rust clears
 the child's copied syscall mailbox using the actual caller's kernel-owned
 channel/control slot, preserving the parent and surrounding continuation bytes.
 Exact task liveness distinguishes process exit from a stopped parent without

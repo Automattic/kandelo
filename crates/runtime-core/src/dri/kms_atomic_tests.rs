@@ -433,6 +433,36 @@ fn kms_atomic_crtc_invalid_params_fence() {
     igt.close();
 }
 
+/// Review M6 (ruling G8), the kernel half: a KMS out-fence is the only
+/// fence of another source a kgpu display machine can hold pending, and a
+/// kgpu submission parks on one. It completes from the vblank pump alone:
+/// the out-fence and the pump share no kgpu state, so nothing about the
+/// GPU device can hold it back (Task 5 review M2: this fixture's KMS state
+/// is not a kgpu display machine's, so the device itself is not driven
+/// down here). Driving the vblanks through a table whose device is down
+/// needs display records, which come with slice 5 Task 8a and its named
+/// test `submit_parked_on_out_fence_completes_while_device_down`; on such
+/// a machine those vblanks come from `KgpuHost`'s timer-mode
+/// `VblankClock` while the device is down (`flip_completes_while_device_down`).
+#[test]
+fn out_fence_completes_from_the_vblank_pump_alone() {
+    let _locks = locks();
+    let mut igt = Igt::open();
+    igt.setup();
+    let crtc = kms::CRTC_ID;
+    let out_fence = igt.crtc("OUT_FENCE_PTR");
+    assert_eq!(igt.commit(ATOMIC_NONBLOCK, &[(crtc, &[(out_fence, OUT_FENCE)])]), Ok(()));
+    let fd = le_u32(&igt.host.proc_memory, OUT_FENCE as usize) as i32;
+    let fence = crate::dri::sync_file::from_fd(&igt.proc, fd).unwrap().fence().clone();
+    // A foreign fence: a kgpu submission must wait for it, not ring order.
+    assert!(!fence.ring_ordered_for_kgpu());
+    assert!(!igt.fence_signaled(fd));
+    igt.vblank();
+    assert!(igt.fence_signaled(fd));
+    assert_eq!(fence.status().get_status(), 1);
+    igt.close();
+}
+
 /// igt@kms_atomic@plane-invalid-params-fence.
 #[test]
 fn kms_atomic_plane_invalid_params_fence() {

@@ -643,7 +643,7 @@ it("attaches master scanout by display file identity across process aliases", ()
   const canvas = { width: 2, height: 2, getContext } as unknown as OffscreenCanvas;
   const { kernel, imports } = harness({
     getKmsCanvas: () => canvas, getKmsCrtcIds: () => [1],
-    markKmsCanvasGlOwned: vi.fn(), getKmsDisplaySize: () => ({ width: 2, height: 2 }),
+    markKmsCanvasGlOwned: vi.fn(), getKmsModeSize: () => ({ width: 2, height: 2 }),
   });
   imports.host_kms_set_master(7, 1n, 1n);
   kernel.gl.bind({ pid: 7, sessionId: 11, displayFileId: 2n, cmdbufAddr: 0, cmdbufLen: 0 });

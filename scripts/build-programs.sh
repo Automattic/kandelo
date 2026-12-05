@@ -257,9 +257,17 @@ build_program() {
     # Static linking won't pick symbols out of libEGL.a / libGLESv2.a
     # unless the program references them, so this is a no-op for
     # non-GL programs even if the archives are appended.
-    if grep -qE '^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](EGL|GLES[23]?)/' "$src" 2>/dev/null; then
-        extra_libs+=("$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a")
-    fi
+    # kgpu-gl-* and kgpu-egl-* programs link the Rust driver
+    # (libkandelo_gl.a) instead; appending the old-stack archives would
+    # let them resolve whatever the new driver does not define yet.
+    case "$name" in
+        kgpu-gl-*|kgpu-egl-*) ;;
+        *)
+            if grep -qE '^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](EGL|GLES[23]?)/' "$src" 2>/dev/null; then
+                extra_libs+=("$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a")
+            fi
+            ;;
+    esac
 
     echo "  Compiling $name..."
     # WHY: a failed compile or instrumentation pass must not leave a raw or
@@ -404,6 +412,16 @@ if ls "$REPO_ROOT"/programs/sdl2_*.c >/dev/null 2>&1 \
         --target "$HOST_TRIPLE" --quiet -- build-deps path sdl2)"
     stage_sysroot_file "$SDL2_PREFIX/lib/libSDL2.a" "$SYSROOT/lib/libSDL2.a"
     stage_sysroot_tree "$SDL2_PREFIX/include/SDL2" "$SYSROOT/include/SDL2"
+    # SDL opens libudev.so.1 at run time, and the side module takes its libc
+    # from the program, so an SDL program exports what libudev.so imports.
+    # sdl2.pc carries those flags (-Wl,-u and -Wl,--export); these fixtures
+    # name SDL's archives by hand, so they take only those.
+    read -r -a SDL2_RUNTIME_EXPORT_FLAGS <<< "$(PKG_CONFIG_PATH="$SDL2_PREFIX/lib/pkgconfig" \
+        wasm32posix-pkg-config --libs-only-other sdl2)"
+    if [ "${#SDL2_RUNTIME_EXPORT_FLAGS[@]}" -eq 0 ]; then
+        echo "Error: sdl2.pc carries no export flags for libudev.so" >&2
+        exit 1
+    fi
 fi
 
 # Resolve libwayland (+ its deps libffi + wayland-protocols) and copy
@@ -678,6 +696,18 @@ if ls "$REPO_ROOT"/programs/libinput_smoke.c >/dev/null 2>&1; then
     LIBINPUT_MTDEV_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path mtdev)"
 fi
 
+# kandelo-gl: the Rust EGL/GLES driver (crates/kandelo-gl), built as one
+# wasm32 static library. It is not in the sysroot yet (slice 8 decides how
+# -lEGL/-lGLESv2 reach it), so only the kgpu-gl-*/kgpu-egl-* programs link
+# it, by path. Built inline like libwpkdraw; cargo makes a current build
+# cheap.
+KANDELO_GL_ARCHIVE="$REPO_ROOT/local-binaries/libkandelo_gl.a"
+if compgen -G "$REPO_ROOT/programs/kgpu-gl-*.c" >/dev/null ||
+   compgen -G "$REPO_ROOT/programs/kgpu-egl-*.c" >/dev/null; then
+    echo "==> Building kandelo-gl (Rust EGL/GLES driver archive)..."
+    bash "$REPO_ROOT/crates/kandelo-gl/build-archive.sh"
+fi
+
 echo "Building user programs..."
 for src in "$REPO_ROOT/programs/"*.c; do
     [ -f "$src" ] || continue
@@ -698,6 +728,40 @@ for src in "$REPO_ROOT/programs/"*.c; do
         libdrm-kms-smoke.c)
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-clear.c)
+            # <kandelo/kgpu_stream.h> is the driver-executor format, not a
+            # sysroot header (crates/kgpu-stream/include; see dump_abi.rs).
+            build_program "$src" "$OUT_DIR_32" \
+                "-I$REPO_ROOT/crates/kgpu-stream/include"
+            ;;
+        kgpu-egl-image.c|kgpu-egl-gbm.c)
+            # The Rust driver, then libgbm and libdrm: gbm_bo_create and
+            # its PRIME export (slice 5 Task 7, review M3), and GBM
+            # windows and KMS (Task 9); never the old-stack
+            # libEGL.a/libGLESv2.a.
+            build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE" \
+                "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-egl-wayland.c)
+            # Slice 5 Task 10: the Rust driver, then the Wayland libraries
+            # as wl_smoke links them (both archives, libffi after), with
+            # libwayland-egl from the libwayland resolved above (the
+            # sysroot gets a copy only for the GTK smoke), then libgbm and
+            # libdrm; never the old-stack libEGL.a/libGLESv2.a.
+            : "${LIBWL_PREFIX:?kgpu-egl-wayland needs the libwayland block above}"
+            build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE" \
+                "$SYSROOT/lib/libwayland-server.a" \
+                "$SYSROOT/lib/libwayland-client.a" \
+                "$LIBWL_PREFIX/lib/libwayland-egl.a" \
+                "$SYSROOT/lib/libffi.a" \
+                "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-gl-*.c|kgpu-egl-*.c)
+            # The Rust driver alone supplies EGL and GLES (the Khronos
+            # headers come from the sysroot). build_program skips the
+            # old-stack auto-append for these names.
+            build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE"
             ;;
         wpkdraw_smoke.c)
             # PR7 Phase 1: links the in-tree CPU rasterizer built above.
@@ -925,6 +989,7 @@ for src in "$REPO_ROOT/programs/"*.c; do
             # and libxkbcommon (the sdl2-demo package links the same set).
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libSDL2.a" \
+                "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
                 "$SYSROOT/lib/libwayland-client.a" \
                 "$SYSROOT/lib/libwayland-egl.a" \
                 "$SYSROOT/lib/libwayland-cursor.a" \
@@ -1391,10 +1456,17 @@ PY
             exit 1
         fi
         echo "  Skipping sdl2: package resolver owns wasm32/sdl2.wasm"
+    elif package_owns_program_output wasm32 sdl2.wasm; then
+        # The sdl2-demo package has more than one output (its grouped
+        # sdl2-shared, Rust GPU slice 6), so it publishes
+        # sdl2-demo/sdl2.wasm. A local old-stack build at the flat path
+        # would be a second model of the same program.
+        echo "  Skipping sdl2: a package publishes sdl2.wasm"
     else
         echo "  Compiling sdl2 (multi-source: ${#sdl2_sources[@]} file(s))..."
         "${WASM32_CC[@]}" "${CFLAGS[@]}" -I"$REPO_ROOT/third_party" "${sdl2_sources[@]}" \
             "$SYSROOT/lib/libSDL2.a" \
+            "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
             "$SYSROOT/lib/libwayland-client.a" \
             "$SYSROOT/lib/libwayland-egl.a" \
             "$SYSROOT/lib/libwayland-cursor.a" \

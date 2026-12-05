@@ -1109,7 +1109,9 @@ void drawSurfaceToTarget(const Surface &src, int srcX, int srcY, int srcW, int s
 int openPresenter() {
   // Use SDL's ordinary window and input backends on both displays. In a
   // desktop session SDL leaves DRM/input ownership to the compositor; on
-  // KMSDRM SDL owns the display and scales evdev axes using EVIOCGABS.
+  // KMSDRM SDL owns the display, finds the kernel's keyboard and pointer
+  // through libudev (libudev.so.1, which SDL opens at run time), and scales
+  // evdev axes using EVIOCGABS.
   const char *driver = getenv("SDL_VIDEODRIVER");
   const char *display = getenv("WAYLAND_DISPLAY");
   const char *runtimeDir = getenv("XDG_RUNTIME_DIR");
@@ -1120,11 +1122,6 @@ int openPresenter() {
   bool wayland = driver ? std::string(driver) == "wayland"
       : (display && *display) || (stat(socket.c_str(), &st) == 0 && S_ISSOCK(st.st_mode));
   if (!driver) SDL_SetHint(SDL_HINT_VIDEODRIVER, wayland ? "wayland" : "kmsdrm");
-  if (!wayland && !getenv("SDL_EVDEV_DEVICES")) {
-    // This build has no udev. SDL's supported device-list override lets its
-    // evdev backend discover the kernel's keyboard and absolute pointer.
-    setenv("SDL_EVDEV_DEVICES", "2:/dev/input/event0,1:/dev/input/event1", 0);
-  }
   SDL_SetHint(SDL_HINT_APP_NAME, "LÖVE");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
     fprintf(stderr, "love: SDL2 video initialization failed: %s\n", SDL_GetError());

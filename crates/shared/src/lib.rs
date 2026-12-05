@@ -5,6 +5,7 @@ pub mod channel_scalar;
 pub mod stat_cache_wire;
 pub mod dri_sync;
 pub mod dri_owned;
+pub mod kgpu;
 pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
@@ -94,6 +95,24 @@ pub mod extension_requests {
 
     /// Ordinary channel request negotiated by kandelo.psync.v1.
     pub const PSYNC_V1: u32 = 602;
+
+    /// `kandelo.kgpu.v1`: GPU context, submit and wait ops. One InOut
+    /// argument struct staged by the kernel; the op number is the request's
+    /// second argument.
+    pub const KGPU_V1: u32 = 603;
+
+    /// `kandelo.kgpu.v2`: v1's ops with 24-byte buffer entries that may name
+    /// a BO, plus context status and fence export (Rust GPU slice 5, ruling
+    /// G7). Served beside v1 until slice 8 retires v1.
+    pub const KGPU_V2: u32 = 604;
+
+    /// Admit a grouped `dlopen`'s translated side-module variant
+    /// (`runtime_core::side_module_variant`): `(fd, source_sha256[32],
+    /// variant_sha256[32] out)`. The process worker issues it after reading
+    /// the variant from `fd`; the kernel decides whether the file is the
+    /// library's translation at its trusted content address and answers the
+    /// digest of the bytes it admitted.
+    pub const GROUPED_SIDE_MODULE_V1: u32 = 605;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -2420,7 +2439,44 @@ pub mod abi {
     /// 45: publish the admitted executable's content identity.
     /// 46: resolve deferred asset URLs while writing a portable disk image.
     /// 47: carry guest peer credentials on external TCP connection requests.
-    pub const HOST_ADAPTER_VERSION: u32 = 47;
+    /// 48: develop's 47 combined with the Rust GPU branch's kgpu contracts.
+    ///    That branch numbered them 42 and 43 before merging develop's 42,
+    ///    then 44 before merging develop's 43-47; none of those branch-only
+    ///    numbers was released, and 42-47 keep develop's meanings. Develop's
+    ///    `PSYNC_V1` kept request 602, so the branch's requests moved up one
+    ///    (kgpu.v1 603, kgpu.v2 604, grouped side module 605). The contracts:
+    ///    the kgpu.v1 extension request, plus the kgpu host adapter
+    ///    boundary: the `host_kgpu_kick` import and the `kernel_kgpu_drain`,
+    ///    `kernel_kgpu_complete`, `kernel_kgpu_set_renderer`,
+    ///    `kernel_kgpu_reset` and `kernel_device_pinned_frames` exports;
+    ///    kgpu kernel-executor protocol 2 (`kgpu::KGPU_PROTOCOL_VERSION`):
+    ///    32-byte submission headers with an inline payload, 16-byte buffer
+    ///    entries naming a BO, 32-byte completions with `aux` and `time_us`,
+    ///    and the BO, display and vblank record kinds; submits retire on
+    ///    GPU completion; the GPU worker never writes guest memory, and
+    ///    each completion's `aux` counts the readbacks the kernel worker
+    ///    writes first; the kgpu.v2 extension request (604) and its
+    ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
+    ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
+    ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
+    ///    (kgpu display machines, kgpu BOs), and BO records whose payloads
+    ///    are `kgpu::BoCreatePayload` and `kgpu::BoDestroyPayload`; display
+    ///    records whose payloads are `kgpu::DisplayOp`, whose seqno is the
+    ///    kernel's display sequence, and which `Vblank` completions (CRTC,
+    ///    highest applied sequence, age in `time_us`) answer, on a display
+    ///    machine instead of the `host_kms_*` presenter imports; and the
+    ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
+    ///    exports (Rust GPU slices 1-5); and, while a restart is
+    ///    outstanding, `kernel_kgpu_watchdog` watches it, answering -2 once
+    ///    it did not serve within the kernel's bound (slice 7 ruling T1);
+    ///    and the connector's preferred mode is the kernel's: the host
+    ///    reports its display through the `kernel_kms_report_display`
+    ///    export, which replaces the `host_kms_mode_info` and
+    ///    `host_kms_connector_mm` imports (slice 7 review I2); and
+    ///    extension request 605 (`GROUPED_SIDE_MODULE_V1`) and its
+    ///    descriptor, with which a grouped `dlopen` has the kernel admit a
+    ///    side module's translated variant (slice 7 Task 9 review I1).
+    pub const HOST_ADAPTER_VERSION: u32 = 48;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2548,6 +2604,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
+        HostAdapterKernelExport::required("kernel_device_pinned_frames"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
         HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
         HostAdapterKernelExport::required("kernel_entropy_read_step"),
@@ -2627,8 +2684,15 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_process"),
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_task"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
+        HostAdapterKernelExport::required("kernel_kgpu_complete"),
+        HostAdapterKernelExport::required("kernel_kgpu_drain"),
+        HostAdapterKernelExport::required("kernel_kgpu_reset"),
+        HostAdapterKernelExport::required("kernel_kgpu_set_display"),
+        HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
+        HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
+        HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_configure"),

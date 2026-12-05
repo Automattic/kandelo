@@ -39,6 +39,8 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -120,6 +122,27 @@ export interface BrowserKernelOptions {
   /** Experimental opt-in for compatible trusted memory-group artifacts only. */
   experimentalMemoryGroup?: TrustedMemoryGroupOptions;
   /**
+   * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
+   * worker's executor. Without it the machine has no renderer and kgpu
+   * context creation answers ENODEV.
+   */
+  gpuExecutorUrl?: string;
+  /**
+   * Browser specs only: hooks the kgpu GPU worker runs
+   * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
+   * number of records, in every worker with `everyWorker`. Not for
+   * embedders.
+   */
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean };
+  /**
+   * Make this a kgpu display machine (Rust GPU slice 5 ruling G1): GPU
+   * buffers are kgpu buffers the GPU worker stores, old-stack GL is
+   * refused, and KMS presents through the GPU worker to `port`'s display
+   * sink, not through `kmsAttachCanvas`. Needs `gpuExecutorUrl`. Until
+   * slice 8 every other machine keeps the old GPU tier.
+   */
+  gpuDisplay?: { port: MessagePort };
+  /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
    * `"on-demand"` (the default) or `"off"`, fixed for the machine's
@@ -191,6 +214,14 @@ export interface BrowserKernelOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
+   * `restarting` with the delay the kernel chose, `down` when the kernel's
+   * restart limit keeps it down until `restartGpu()`, and `up` once a
+   * restarted GPU worker serves. The kernel decides; this only reports.
+   * Mirrors `NodeKernelHostOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called when a process requests a TCP listener (for service worker bridging) */
   onListenTcp?: (pid: number, fd: number, port: number) => void;
   /** Called when the service-worker HTTP bridge gains or completes preview requests. */
@@ -486,6 +517,12 @@ export class BrowserKernel {
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
+    if (options.gpuDisplay !== undefined) {
+      if (options.gpuExecutorUrl === undefined) throw new Error("gpuDisplay needs gpuExecutorUrl");
+      if (typeof MessagePort === "function" && !(options.gpuDisplay.port instanceof MessagePort)) {
+        throw new Error("gpuDisplay.port must be a MessagePort");
+      }
+    }
     // Resolve the reservation budget before anything sizes an address space.
     // On WebKit a declared ceiling is charged whether or not it is used, so
     // this is a real allocation decision, not presentation.
@@ -939,6 +976,9 @@ export class BrowserKernel {
           workerEntryUrl,
           config: {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            gpuExecutorUrl: this.options.gpuExecutorUrl,
+            ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
+            ...(this.options.gpuDisplay === undefined ? {} : { gpuDisplay: true, gpuDisplayPort: this.options.gpuDisplay.port }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -976,6 +1016,7 @@ export class BrowserKernel {
         if (this.options.remoteNetwork?.role === "joiner") {
           transfer.push(this.options.remoteNetwork.peer.port as MessagePort);
         }
+        if (this.options.gpuDisplay !== undefined) transfer.push(this.options.gpuDisplay.port);
         worker.postMessage(initMsg, transfer);
       });
       this.initialized = true;
@@ -1235,6 +1276,29 @@ export class BrowserKernel {
     return validateMemoryGroupUsage(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
+  }
+
+  /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `NodeKernelHost.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `NodeKernelHost.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1635,6 +1699,7 @@ export class BrowserKernel {
    * canvases and sends bounded device ImageBitmaps directly to that realm. */
   kmsAttachBitmapRelay(crtcId: number, canvas: OffscreenCanvas, stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas }): void {
+    if (this.options.gpuDisplay !== undefined) throw new Error('a kgpu display machine presents through gpuDisplay');
     if (!this.initialized || this.shuttingDown) throw new Error('Kernel is unavailable');
     if (this.kmsBitmapWorkers.has(crtcId)) throw new Error('KMS bitmap display already attached');
     const canvases = opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas];
@@ -1658,6 +1723,7 @@ export class BrowserKernel {
     stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
   ): void {
+    if (this.options.gpuDisplay !== undefined) throw new Error("a kgpu display machine presents through gpuDisplay");
     // Grouped graphics must keep presentation in a disposable device realm.
     // The ordinary app uses this API too, so choosing a group backend must
     // carry its ownership policy through the existing KMS surface.
@@ -1672,19 +1738,24 @@ export class BrowserKernel {
   }
 
   /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Feeds the virtual connector's PREFERRED mode and the vblank pump's
-   * `webgl2-scanout` presenter, which resizes the drawing buffer and
-   * GPU-scales the scanout into it. Feed from a ResizeObserver on the
-   * placeholder canvas element.
+   * Report the display a CRTC is shown on: device pixels, or with `grid` a
+   * reference grid and the image's maximum mode. The kernel derives the
+   * connector's PREFERRED mode from it; the vblank pump's `webgl2-scanout`
+   * presenter and a kgpu display's presenter draw at the resolved
+   * `display` size. Feed from a ResizeObserver on the placeholder canvas
+   * element. See `CentralizedKernelWorker.setKmsDisplaySize`.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToKernel({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**
@@ -2515,6 +2586,13 @@ export class BrowserKernel {
       case "stderr":
         this.options.onStderr?.(msg.data);
         this.options.onProcessStderr?.(msg.pid, msg.data);
+        break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[BrowserKernel] onGpuDeviceState callback failed:", callbackError);
+        }
         break;
       case "host_diagnostic": {
         if (msg.source === "gl-audit") glAuditTestHook()?.report?.(msg.message);

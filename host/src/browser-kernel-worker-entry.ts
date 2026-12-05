@@ -42,6 +42,7 @@ import type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 import { BrowserWorkerAdapter } from "./worker-adapter-browser";
+import { browserKgpuConfig } from "./kgpu-browser";
 import {
   createWorkerAbsence,
   DeferredWorkerHandle,
@@ -1189,6 +1190,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
       glAudit: parseGlAuditMode(msg.config.glAudit),
+      // The kgpu GPU worker: a renderer only with an executor URL and
+      // OffscreenCanvas (kgpu-browser.ts).
+      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.gpuDisplay === true,
+        msg.config.gpuDisplayPort),
     },
     io,
     {
@@ -1200,6 +1205,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         console.error(diagnostic.message);
         post({ type: "host_diagnostic", ...diagnostic });
       },
+      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
       onFork: ({
         parentPid,
         childPid,
@@ -4711,6 +4717,11 @@ async function performDestroy() {
       console.error(persistenceSyncFailure);
     }
   }
+  try {
+    await kernelWorker?.shutdownKgpu();
+  } catch (error) {
+    console.error(`kgpu GPU worker shutdown failed: ${formatError(error)}`);
+  }
   let storageCleanupFailure: { error: unknown } | null = null;
   try {
     closeKernelRealmStorage([
@@ -5100,6 +5111,15 @@ sw.onmessage = (e: MessageEvent) => {
     case "get_wasm_module_cache_stats":
       respond(msg.requestId, kernelWorker.wasmModules.stats());
       break;
+    case "get_gpu_status":
+      respond(msg.requestId, kernelWorker.kgpuStatus());
+      break;
+    case "restart_gpu":
+      void kernelWorker.restartKgpu().then(
+        () => respond(msg.requestId, undefined),
+        error => respondError(msg.requestId, formatError(error)),
+      );
+      break;
     case "mouse_inject": handleMouseInject(msg); break;
     case "audio_snapshot":
       try {
@@ -5155,7 +5175,10 @@ sw.onmessage = (e: MessageEvent) => {
       acknowledgeMainFramebufferRelease(msg.requestId);
       break;
     case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm);
+      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
+        result => respond(msg.requestId, result),
+        error => respondError(msg.requestId, formatError(error)),
+      );
       break;
     case "input_event_inject":
       kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);

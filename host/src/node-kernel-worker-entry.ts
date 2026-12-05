@@ -93,6 +93,7 @@ import { TcpNetworkBackend } from "./networking/tcp-backend";
 import { OfflineEgressBackend } from "./networking/offline-egress-backend";
 import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
 import { NodeWorkerAdapter } from "./worker-adapter";
+import { nodeKgpuConfig } from "./kgpu-node";
 import {
   createWorkerAbsence,
   DeferredWorkerHandle,
@@ -1256,6 +1257,9 @@ async function handleInit(msg: InitMessage) {
       // instrument here; the option is still parsed for host parity.
       glAudit: parseGlAuditMode(process.env.KANDELO_GL_AUDIT),
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
+      // The kgpu GPU worker: renderer "null" unless the embedder supplied a
+      // WebGL 2 factory (kgpu-node.ts).
+      kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.kgpuDisplay === true, msg.config.kgpuDisplayPort),
     },
     io,
     {
@@ -1267,6 +1271,7 @@ async function handleInit(msg: InitMessage) {
         console.error(diagnostic.message);
         post({ type: "host_diagnostic", ...diagnostic });
       },
+      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
       onFork: ({
         parentPid,
         childPid,
@@ -3958,6 +3963,7 @@ async function performDestroy() {
   connectedNamesFile?.close(); connectedNamesFile = undefined;
   remoteSegmentRuntime.close();
   kernelWorker.shutdownPcmTransport();
+  await kernelWorker.shutdownKgpu();
   let persistenceSyncFailure: string | undefined;
   if (persistentOverlay !== null) {
     try {
@@ -4615,6 +4621,16 @@ port.on("message", (msg: MainToKernelMessage) => {
         result: kernelWorker.wasmModules.stats(),
       });
       break;
+    case "get_gpu_status":
+      post({ type: "response", requestId: msg.requestId, result: kernelWorker.kgpuStatus() });
+      break;
+    case "restart_gpu":
+      void kernelWorker.restartKgpu().then(
+        () => post({ type: "response", requestId: msg.requestId, result: undefined }),
+        (err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
+          error: (err as Error)?.message ?? String(err) }),
+      );
+      break;
     case "enum_procs": {
       // Snapshot the kernel's process table for the Inspector → Procs tab.
       // Mirrors the Browser-side handler in browser-kernel-worker-entry.ts.
@@ -4672,7 +4688,11 @@ port.on("message", (msg: MainToKernelMessage) => {
       kernelWorker.attachKmsStats(msg.crtcId, msg.stats);
       break;
     case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm);
+      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
+        result => post({ type: "response", requestId: msg.requestId, result }),
+        error => post({ type: "response", requestId: msg.requestId, result: undefined,
+          error: error instanceof Error ? error.message : String(error) }),
+      );
       break;
     case "input_event_inject":
       kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);

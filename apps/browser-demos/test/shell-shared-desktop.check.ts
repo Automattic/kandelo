@@ -6,6 +6,7 @@ import { typePhysicalText } from './support/physical-typing';
 import { setInternalsOpen } from './support/dock';
 import { runTerminalCommand } from './support/terminal-command';
 import { currentComputerMetadata } from './support/computer-library';
+import { KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE } from '../../../web-libs/kandelo-session/src/kgpu-display';
 
 test.use({ headless: true, deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 test('normal shell image boots grouped Sway, accepts input and reloads ordinary files', async ({ page }, info) => {
@@ -54,7 +55,13 @@ test('normal shell image boots grouped Sway, accepts input and reloads ordinary 
   await info.attach('shell-shared-desktop', { body: await canvas.screenshot(), contentType: 'image/png' });
 });
 
-test('ordinary shell starts grouped Sway as an activity in the same computer', async ({ page }, info) => {
+// Rust GPU slice 7 ruling U1: Sway is a kgpu display machine, and an
+// ordinary shell computer is not one, so its Sway activity cannot start
+// there. The Activities panel says so and keeps Start disabled until slice
+// 8 makes every computer a display machine; this check pins that boundary
+// (KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE) and that nothing changed in the
+// ordinary computer. Slice 8 restores the grouped-activity check.
+test('ordinary shell names the slice-8 boundary for the Sway activity', async ({ page }, info) => {
   test.setTimeout(360_000);
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -62,33 +69,21 @@ test('ordinary shell starts grouped Sway as an activity in the same computer', a
   await waitForMachineBootInput(page);
   const terminal = page.locator('.kshell-terminal-slot:not([hidden]) .xterm-rows').first();
   await expect(terminal).toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
-  expect((await runTerminalCommand(page, "printf 'ordinary-shell' > /home/maker/activity-proof")).exitCode).toBe(0);
   const url = page.url(), computer = await currentComputerMetadata(page);
   await page.getByRole('button', { name: 'Activities', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Installed activities' });
   await panel.getByRole('button', { name: 'Demos', exact: true }).click();
-  await expect(panel.locator('[data-image-activity="sway"]')).toBeVisible({ timeout: 30_000 });
-  await panel.locator('[data-image-activity="sway"]').getByRole('button', { name: 'Start', exact: true }).click();
-  await expect(panel).not.toBeVisible();
-  const canvas = page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
-  await expect(canvas).toBeVisible({ timeout: 180_000 });
-  await waitForSwayFootPrompt(page, canvas, 1, 180_000);
-  await canvas.focus();
-  await expect(canvas).toBeFocused();
-  await typePhysicalText(page, "printf '%s' '-grouped-desktop' >> /home/maker/activity-proof\n", { delay: 30 });
-  await setInternalsOpen(page, true);
-  await page.getByRole('tab', { name: 'VFS', exact: true }).click();
-  const row = (name: string) => page.locator('.ktable tbody tr').filter({ has: page.locator('td:first-child', { hasText: new RegExp(`^${name}$`) }) }).first();
-  for (const name of ['home/', 'maker/']) await row(name).click();
-  await expect.poll(async () => {
-    await page.getByRole('button', { name: 'refresh', exact: true }).click();
-    return row('activity-proof').locator('td').last().textContent();
-  }, { timeout: 30_000 }).toMatch(/^30(?:\s*B)?$/);
-  await row('activity-proof').click();
-  await expect(page.locator('pre').filter({ hasText: 'ordinary-shell-grouped-desktop' })).toBeVisible({ timeout: 30_000 });
+  const sway = panel.locator('[data-image-activity="sway"]');
+  await expect(sway).toBeVisible({ timeout: 30_000 });
+  await expect(sway).toContainText(KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE);
+  await expect(sway.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
+  await info.attach('sway-activity-boundary', { body: await panel.screenshot(), contentType: 'image/png' });
+  // The ordinary computer is untouched: no display, same computer, and its
+  // shell still runs commands.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas')).toHaveCount(0);
+  expect((await runTerminalCommand(page, 'true')).exitCode).toBe(0);
   expect(page.url()).toBe(url);
   expect(await currentComputerMetadata(page)).toEqual(computer);
   expect(errors).toEqual([]);
-  await setInternalsOpen(page, false);
-  await info.attach('shell-desktop-activity', { body: await canvas.screenshot(), contentType: 'image/png' });
 });

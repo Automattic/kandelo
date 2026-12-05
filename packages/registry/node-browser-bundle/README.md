@@ -9,7 +9,9 @@ The shell installs this package's three lazy assets from
 - `npm.zip` provides upstream npm and npx with their runtime files. Their
   shebangs find the interpreter through `/usr/bin/node`.
 
-The native ZIP includes grouped translations at
+The native ZIP includes grouped translations of those two helpers, declared
+outputs of their library packages (`lib/libnode-amaro-shared.wasm`,
+`lib/libnode-undici-llhttp-shared.wasm`), at
 `libexec/kandelo/memory-group/<sha256 of the ordinary library>/program.wasm`.
 The Node executable's grouped variant remains in its producer archive.
 

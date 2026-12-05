@@ -1,6 +1,7 @@
 """Guest-side game import and dispatch. Never executes an archive to identify it."""
 import configparser
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -12,6 +13,25 @@ import sys
 import tempfile
 import zipfile
 import zlib
+
+DEMO_CONFIG = Path('/etc/kandelo/demo.json')
+# The session records the booted profile here (KANDELO_MACHINE_PROFILE_PATH
+# in web-libs/kandelo-session/src/demo-config.ts). Absent on the Node host,
+# which boots no profile: then the machine is not a kgpu display machine.
+MACHINE_PROFILE = Path('/run/kandelo/profile')
+# ScummVM links the kgpu driver, so it draws only on a kgpu display
+# machine's KMS display, in a memory group; naming kms in the terminal
+# request is what makes the page start it grouped there (Rust GPU slice 6
+# ruling H6, slice 7 Task 9).
+SCUMMVM = 'scummvm'
+SCUMMVM_DISPLAY = 'kms'
+# A SCUMM game found on a computer that is not a kgpu display machine is
+# refused with this reason.
+# Shown to the person who dropped the game. ScummVM draws through the GPU
+# driver, which only a kgpu display machine provides (Rust GPU slice 7); the
+# words name what they can do instead.
+SCUMMVM_NEEDS_DISPLAY_MACHINE = ('ScummVM games need GPU graphics, which this computer does not have yet; '
+                                 'drop the game on the ScummVM computer to play it')
 
 MAX_ENTRIES = 1024
 MAX_DEPTH = 16
@@ -219,7 +239,32 @@ def installed_command(path):
     return os.access(path, os.X_OK)
 
 
-def detect(root, metadata, run=subprocess.run, available=installed_command):
+def kgpu_display_machine(config=DEMO_CONFIG, profile=MACHINE_PROFILE):
+    """Whether the booted profile is a kgpu display machine (`kgpu-display`
+    in its runtime features in /etc/kandelo/demo.json). The guest cannot
+    tell one without attempting GL, so the image says."""
+    try:
+        profile_id = profile.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        return False
+    try:
+        document = json.loads(config.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return False
+    # The page validated this file when it booted the machine; anything
+    # unexpected here is a broken image, so it fails the import loudly.
+    profiles = document.get('profiles') if isinstance(document, dict) else None
+    entry = profiles.get(profile_id) if isinstance(profiles, dict) else None
+    if entry is None:
+        raise ImportRejected(f'{config} has no profile {profile_id!r}, which {profile} names')
+    runtime = entry.get('runtime') if isinstance(entry, dict) else None
+    features = runtime.get('features', []) if isinstance(runtime, dict) else []
+    if not isinstance(features, list) or not all(isinstance(name, str) for name in features):
+        raise ImportRejected(f'profiles.{profile_id}.runtime.features in {config} is not a list of names')
+    return 'kgpu-display' in features
+
+
+def detect(root, metadata, run=subprocess.run, available=installed_command, display_machine=None):
     candidates = []
     has_dos = available('/usr/bin/dos-play')
     has_rom = available('/usr/bin/retro-run')
@@ -229,27 +274,30 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         dos = dos_kind(path, head, path.stat().st_size)
         if dos and has_dos:
             candidates.append({'label': f'{dos}: {path.relative_to(root)}',
-                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?')})
+                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?'),
+                               'display': 'framebuffer'})
         if has_rom and might_be_rom(head):
             result = run(['/usr/bin/retro-run', '--identify', str(path)], capture_output=True, text=True, timeout=120)
             if result.returncode == 0:
                 candidates.append({'label': f'ROM ({result.stdout.strip()}): {path.relative_to(root)}',
-                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False})
+                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False,
+                                   'display': 'framebuffer'})
             elif result.returncode != 1:
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    if not available('/usr/libexec/scummvm') or not available('/usr/bin/scummvm'):
+    if not (available('/usr/libexec/' + SCUMMVM) and available('/usr/bin/' + SCUMMVM)):
         return candidates
     config = metadata / 'scummvm.ini'
     # Detection is a non-graphical engine command. The interactive wrapper
     # publishes a running-game PID file, which a probe must not replace.
-    result = run(['/usr/libexec/scummvm', '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
+    result = run(['/usr/libexec/' + SCUMMVM, '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
                  capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise ImportRejected('ScummVM detection failed: ' + result.stderr[-500:])
     parser = configparser.ConfigParser(interpolation=None, strict=True)
     parser.read(config, encoding='utf-8')
+    games = []
     for target in parser.sections():
         section = parser[target]
         if target == 'scummvm' or 'gameid' not in section or 'path' not in section:
@@ -257,9 +305,23 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         resolved = Path(section['path']).resolve()
         if not resolved.is_relative_to(root.resolve()):
             raise ImportRejected('ScummVM target escapes the imported game directory')
-        candidates.append({'label': 'ScummVM: ' + section.get('description', target),
-                           'argv': ['/usr/bin/scummvm', '--config=' + str(config), target], 'choice': False})
-    return candidates
+        games.append({'label': 'ScummVM: ' + section.get('description', target),
+                      'argv': ['/usr/bin/' + SCUMMVM, '--config=' + str(config), target], 'choice': False,
+                      'display': SCUMMVM_DISPLAY})
+    if games:
+        if display_machine is None:
+            display_machine = kgpu_display_machine()
+        if not display_machine:
+            # Detection is not graphical, so it ran; starting a game would
+            # need GL this computer cannot give. Alone, the drop is refused
+            # with the reason. Beside other content, the games stay listed
+            # with the reason, so the picker says why they cannot start
+            # instead of leaving them out.
+            if not candidates:
+                raise ImportRejected(SCUMMVM_NEEDS_DISPLAY_MACHINE)
+            for game in games:
+                game['unavailable'] = SCUMMVM_NEEDS_DISPLAY_MACHINE
+    return candidates + games
 
 
 def stage_import(source, parent):
@@ -326,12 +388,12 @@ def status(batch, value):
 
 
 def choose(candidates):
-    if len(candidates) == 1 and not candidates[0]['choice']:
+    if len(candidates) == 1 and not candidates[0]['choice'] and 'unavailable' not in candidates[0]:
         return candidates[0]
     print('Choose a game or runtime (0 cancels):')
     for index, candidate in enumerate(candidates, 1):
         label = ''.join(c if ord(c) >= 32 and ord(c) != 127 else '?' for c in candidate['label'])
-        print(f"  {index}. {label}")
+        print(f"  {index}. {label}" + (' (cannot start here)' if 'unavailable' in candidate else ''))
     if not sys.stdin.isatty():
         raise ImportRejected('a terminal is required to choose among games')
     while True:
@@ -342,7 +404,11 @@ def choose(candidates):
         if response == '0':
             return None
         if response.isdecimal() and 1 <= int(response) <= len(candidates):
-            return candidates[int(response) - 1]
+            selected = candidates[int(response) - 1]
+            if 'unavailable' in selected:
+                print(selected['unavailable'] + '.')
+                continue
+            return selected
         print('Enter a listed number, or 0 to cancel.')
 
 
@@ -351,11 +417,14 @@ def command_for(candidate):
 
 
 def request_terminal(command, display):
+    """Ask the page for a terminal running `command`. `display` is None for
+    a plain terminal, or the display the command draws on: 'framebuffer'
+    or 'kms'."""
     # This requests the page's terminal; the optional desktop helper launches
     # Foot and interprets different arguments, so it cannot share this command.
     argv = ['/usr/bin/kandelo-page-terminal', '--title', 'Imported games']
-    if display:
-        argv.append('--display')
+    if display is not None:
+        argv.append('--display=' + display)
     try:
         return subprocess.run([*argv, command]).returncode == 0
     except FileNotFoundError:
@@ -405,14 +474,23 @@ def main(argv):
                 os.execv('/usr/libexec/kandelo/exchange-save', ['exchange-save', str(source)])
             # Preserve the established raw-ROM import path and replacement
             # semantics. ZIPs and mixed DOS/ROM batches use the shared picker.
-            if not had_zip and all(c['argv'][0] == '/usr/bin/retro-run' for c in candidates):
+            # A SCUMM game this computer cannot start does not change that
+            # path for the ROMs beside it (Review 9b M6): the loader runs as
+            # it did before such games were listed, and the reason is logged.
+            startable = [c for c in candidates if 'unavailable' not in c]
+            if not had_zip and startable and all(c['argv'][0] == '/usr/bin/retro-run'
+                                                 for c in startable):
+                for skipped in candidates:
+                    if 'unavailable' in skipped:
+                        print('game-play: not starting ' + skipped['label'] + ': '
+                              + skipped['unavailable'], file=sys.stderr, flush=True)
                 shutil.rmtree(stage)
                 os.execv('/usr/libexec/kandelo/retro-load-rom', ['retro-load-rom', str(source)])
-            direct = len(candidates) == 1 and not candidates[0]['choice']
+            direct = len(candidates) == 1 and not candidates[0]['choice'] and 'unavailable' not in candidates[0]
             command = command_for(candidates[0]) if direct else 'game-play ' + shlex.quote(str(root))
             # A picker needs a visible terminal before it owns a display.
             # Only the selected game requests replacement of a display owner.
-            if not request_terminal(command, direct):
+            if not request_terminal(command, candidates[0]['display'] if direct else None):
                 # The Node host has no page to open a terminal. Retain the
                 # import and report the repeatable command instead of guessing
                 # a runtime or starting an invisible interactive picker.
@@ -425,7 +503,7 @@ def main(argv):
         selected = choose(candidates)
         if selected:
             print('Starting ' + selected['label'], flush=True)
-            if request_terminal(command_for(selected), True):
+            if request_terminal(command_for(selected), selected['display']):
                 return 0
             os.execv(selected['argv'][0], selected['argv'])
         return 0

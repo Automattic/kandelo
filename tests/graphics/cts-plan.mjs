@@ -37,6 +37,46 @@ export const CTS_SUITES = Object.freeze({
   }),
 });
 
+/** GL stacks a run can exercise. Both build the same pinned upstream
+ * revision, so they share its inventory and case accounting.
+ *
+ * `legacy` is the graphics-cts package on the SDK's EGL/GLESv2 and the GBM
+ * platform, in ordinary process workers. `kgpu` is the graphics-cts-kgpu
+ * package, linked to the Rust driver (crates/kandelo-gl), on the GBM
+ * platform of a kgpu display machine (GLES2 in hidden GBM windows since
+ * Rust GPU slice 6, EGL since slice 5 Task 11). Each ordinary executable
+ * has the package's grouped output (`grouped`, a `shared_memory_from`
+ * ZIP holding `program.wasm`), which runs in a trusted memory group with
+ * the kgpu GPU worker; only a browser has a real renderer for them
+ * (slice 3 plan, D4). */
+export const CTS_STACKS = Object.freeze({
+  legacy: Object.freeze({ suites: Object.freeze(["gles2", "egl"]), hosts: null }),
+  kgpu: Object.freeze({
+    suites: Object.freeze(["gles2", "egl"]),
+    hosts: Object.freeze(["chromium", "firefox", "webkit"]),
+    programs: Object.freeze({
+      gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2.wasm",
+      egl: "programs/wasm32/graphics-cts-kgpu/deqp-egl.wasm",
+    }),
+    grouped: Object.freeze({
+      gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2-shared.zip",
+      egl: "programs/wasm32/graphics-cts-kgpu/deqp-egl-shared.zip",
+    }),
+    data: "programs/wasm32/graphics-cts-kgpu/data.zip",
+  }),
+});
+
+/** Validate a stack name against a suite (and, when given, a host). */
+export function stackSpec(stack, suite, host) {
+  const spec = Object.hasOwn(CTS_STACKS, stack) ? CTS_STACKS[stack] : undefined;
+  if (!spec) throw new Error(`Unknown GL stack "${stack}" (expected ${Object.keys(CTS_STACKS).join(" or ")})`);
+  if (!spec.suites.includes(suite)) throw new Error(`The ${stack} stack runs ${spec.suites.join(", ")} only, not ${suite}`);
+  if (host !== undefined && spec.hosts && !spec.hosts.includes(host)) {
+    throw new Error(`The ${stack} stack runs on ${spec.hosts.join(", ")} only, not ${host}`);
+  }
+  return spec;
+}
+
 /** Earlier bounded GLES2 selectors, kept as exact prefix selections. */
 export const LEGACY_SELECTORS = Object.freeze({
   "negative-state": "dEQP-GLES2.functional.negative_api.state.",
@@ -93,7 +133,9 @@ export function families(cases) {
 /** Selector forms, comma-separated and unioned in inventory order:
  * `all`; a top-level group (`functional`, `info`...); a family with or
  * without the suite root (`functional.fbo`, `dEQP-GLES2.functional.fbo`);
- * a legacy GLES2 name (`negative-state`, `negative-api`, `color-clear`). */
+ * a group below a family (`functional.robustness.reset_context`), which
+ * selects every case under it; an exact case; a legacy GLES2 name
+ * (`negative-state`, `negative-api`, `color-clear`). */
 export function selectCases(suite, cases, selector) {
   const spec = suiteSpec(suite);
   const terms = String(selector ?? "").split(",").map(term => term.trim()).filter(Boolean);
@@ -111,7 +153,8 @@ export function selectCases(suite, cases, selector) {
       matched = cases.filter(path => path.startsWith(`${spec.root}.${term}.`));
     } else {
       const family = term.startsWith(`${spec.root}.`) ? term : `${spec.root}.${term}`;
-      matched = byFamily.get(family) ?? (byCase.has(family) ? [family] : undefined);
+      matched = byFamily.get(family) ?? (byCase.has(family) ? [family]
+        : cases.filter(path => path.startsWith(`${family}.`)));
     }
     if (!matched || matched.length === 0) throw new Error(`CTS selector "${term}" matches no ${suite} case`);
     for (const path of matched) chosen.add(path);
@@ -131,11 +174,12 @@ export function chunkCases(cases, chunkSize) {
   return chunks;
 }
 
-export function buildPlan({ suite, selector = "all", chunkSize, cases = loadInventory(suite) }) {
+export function buildPlan({ suite, selector = "all", chunkSize, stack = "legacy", cases = loadInventory(suite) }) {
   const spec = suiteSpec(suite);
+  stackSpec(stack, suite);
   const selected = selectCases(suite, cases, selector);
   const size = chunkSize ?? spec.defaultChunkSize;
-  return { version: 1, suite, selector, chunkSize: size, inventorySha256: spec.sha256,
+  return { version: 1, suite, stack, selector, chunkSize: size, inventorySha256: spec.sha256,
     caseCount: selected.length, chunks: chunkCases(selected, size) };
 }
 

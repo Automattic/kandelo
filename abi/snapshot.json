@@ -1571,6 +1571,7 @@
     ]
   },
   "extension_requests": {
+    "GROUPED_SIDE_MODULE_V1": 605,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
@@ -1607,6 +1608,48 @@
           "nullable": true,
           "size": {
             "type": "kernel-dereferenced"
+          }
+        }
+      ],
+      "603": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "604": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "605": [
+        {
+          "argIndex": 1,
+          "direction": "in",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
+          }
+        },
+        {
+          "argIndex": 2,
+          "direction": "out",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
           }
         }
       ]
@@ -2523,7 +2566,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 47,
+      "required_host_adapter_version": 48,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2670,6 +2713,7 @@
       "kernel_create_process",
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
+      "kernel_device_pinned_frames",
       "kernel_drain_wait_completions",
       "kernel_entropy_read_cancel",
       "kernel_entropy_read_step",
@@ -2727,8 +2771,15 @@
       "kernel_ipc_shmdt_for_process",
       "kernel_ipc_shmdt_for_task",
       "kernel_is_fd_nonblock",
+      "kernel_kgpu_complete",
+      "kernel_kgpu_drain",
+      "kernel_kgpu_reset",
+      "kernel_kgpu_set_display",
+      "kernel_kgpu_set_renderer",
+      "kernel_kgpu_watchdog",
       "kernel_kms_cursor_configure",
       "kernel_kms_cursor_read",
+      "kernel_kms_report_display",
       "kernel_mark_process_signaled",
       "kernel_pcm_claim_transport",
       "kernel_pcm_clock_update",
@@ -2776,7 +2827,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 47,
+    "version": 48,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4152,6 +4203,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_device_pinned_frames",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_drain_audio",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4797,6 +4853,41 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kgpu_complete",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_drain",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_executor_ready",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_reset",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_set_display",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_set_renderer",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_watchdog",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_kill",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4804,6 +4895,11 @@
       "kind": "func",
       "name": "kernel_kms_commit_count",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kms_crtc_scanning",
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4819,6 +4915,11 @@
       "kind": "func",
       "name": "kernel_kms_last_frame_us",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kms_report_display",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6183,26 +6284,20 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_kgpu_kick",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_kms_addfb",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
-      "name": "host_kms_connector_mm",
-      "signature": "(i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
       "name": "host_kms_drop_master",
       "signature": "(i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_mode_info",
-      "signature": "(i32,i32) -> ()"
     },
     {
       "kind": "func",

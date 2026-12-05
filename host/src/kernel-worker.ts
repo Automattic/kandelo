@@ -64,7 +64,8 @@ import type { VfsChangeEvent } from "./vfs/types";
  * The generated `CH_*` constants below are authoritative; this summary is
  * explanatory only and generated-file drift tests cover the live values.
  */
-import { ERRNO } from "./generated/abi";
+import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -89,12 +90,12 @@ import {
   negErrno,
   WasmPosixKernel,
   type KernelPointer,
+  type KmsDisplayGrid,
+  type KmsDisplayReportResult,
   type KmsDisplaySize,
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
-import { connectorModeSize } from "./dri/kms-registry";
-import { VblankClock } from "./dri/vblank-clock";
-import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
+import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "./dri/vblank-clock";
 import { getCanvasWebGl2Context } from "./webgl/canvas-context";
 import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
@@ -142,7 +143,7 @@ import {
 import {
   decodeExecTargetAdmission,
   launchPreparedExecTarget,
-  readPreparedExecTarget,
+  prepareSdkGroupImage,
   PreparedExecTargetError,
   type ExecLaunchCallback,
   type PreparedExecKernel,
@@ -2485,6 +2486,9 @@ export interface CentralizedKernelCallbacks {
   ) => void;
   /** Kernel-realm host diagnostics (for example a lost GBM writeback). */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /** The kgpu device's state after a reset, as the kernel decided it
+   * (`GpuDeviceState`, Rust GPU slice 6 ruling H9). */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /**
    * Called exactly once when the kernel instance can no longer be used
    * safely by any process.
@@ -2588,6 +2592,14 @@ export interface CentralizedKernelCallbacks {
    * attached to a slot that will later be reused.
    */
   onThreadExit?: (pid: number, tid: number, channelOffset: number) => boolean;
+
+  /**
+   * The kernel's kgpu outbox went from empty to non-empty. Called from
+   * inside a kernel entry: it must not re-enter the kernel, only schedule a
+   * later `drainKgpu()` loop. Without a GPU adapter there is nothing to do:
+   * no renderer is set, so no record is ever queued.
+   */
+  onKgpuKick?: () => void;
 
   /** Scalar observation after an actual kernel park or host wait registration.
    * Neither a completion nor an execution-stop fence; delivered outside entry. */
@@ -3435,34 +3447,19 @@ export class CentralizedKernelWorker {
     prepareImageTarget: (path: string) => number, group: number): Promise<Uint8Array<ArrayBuffer> | null> {
     const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
     const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
-    const image = await retryKernelEntryResult(() => prepareImageTarget(path));
-    if (image === -ERRNO.ENOENT) return null;
-    if (image <= 0) throw new PreparedExecTargetError('Cannot retain SDK program variant', image < 0 ? -image : EIO);
-    try {
-      // Populate the retained candidate before Rust checks its exact bytes,
-      // source digest, ABI, permissions and executable binding.
-      const observedImage = await readPreparedExecTarget(this as PreparedExecKernel, ownerPid, image);
-      const result = await retryKernelEntryResult(() => {
-        let status = -EIO;
-        this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
-          const previousPid = this.currentHandlePid;
-          this.currentHandlePid = ownerPid;
-          try {
-            const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
-            if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
-            status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
-          } finally { this.currentHandlePid = previousPid; }
-        });
-        return status;
+    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, path, prepareImageTarget, image => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
+        const previousPid = this.currentHandlePid;
+        this.currentHandlePid = ownerPid;
+        try {
+          const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
+          if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
+          status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
+        } finally { this.currentHandlePid = previousPid; }
       });
-      if (result < 0) throw new PreparedExecTargetError('Kernel refused SDK group image binding', -result);
-      // Binding verified this observation against the retained executable
-      // and installed the image as the target's snapshot. Commit revalidates it.
-      return observedImage;
-    } finally {
-      const cancelled = await retryKernelEntryResult(() => this.execTargetCancel(ownerPid, image));
-      if (cancelled < 0) throw new PreparedExecTargetError('Cannot release SDK image target', -cancelled);
-    }
+      return status;
+    });
   }
 
   #memoryGroupReplicas = new WeakMap<PreparedGroupReplica, GroupMemoryTransport>();
@@ -3623,6 +3620,12 @@ export class CentralizedKernelWorker {
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
   #tcpScratchRegion: KernelScratchRegion | null = null;
+  /** The kgpu drain/complete staging region, allocated by the first kgpu
+   * entry: most kernels never render, and the region is a whole outbox. */
+  #kgpuScratchRegion: KernelScratchRegion | null = null;
+  /** The kgpu GPU worker's host side, when the embedder configured one
+   * (`KernelConfig.kgpu`). It starts its worker on the first kick. */
+  readonly #kgpuHost: KgpuHost | null;
   /** Node.js net module (loaded dynamically for browser compatibility) */
   private netModule: typeof import("net") | null = null;
   /**
@@ -3943,6 +3946,11 @@ export class CentralizedKernelWorker {
    *  texture, instead of scaling an fb-sized bitmap in CSS. Absent →
    *  the canvas tracks the framebuffer size. */
   private kmsDisplaySizes = new Map<number, KmsDisplaySize>();
+  /** The connector's preferred mode per CRTC, as the kernel derived it
+   *  from the last display report (`kernel_kms_report_display`). Sizes a
+   *  drawing buffer that has no framebuffer yet, so it and the mode the
+   *  guest reads can never disagree by a pixel. */
+  private kmsModeSizes = new Map<number, KmsDisplaySize>();
   /** The vblank pump's clock: display frames where the worker has them,
    *  else a timer at the mode's refresh (see dri/vblank-clock.ts). */
   private vblankClock: VblankClock | null = null;
@@ -3981,6 +3989,23 @@ export class CentralizedKernelWorker {
       );
     }
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
+    this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
+      ...config.kgpu,
+      groupMemory: () => getWasmPosixKernelRuntimeAccess(this.#kernel).soleGroupMemory(),
+      kernel: {
+        drain: () => this.drainKgpu(),
+        complete: records => this.completeKgpu(records),
+        reset: () => this.resetKgpu(),
+        watchdog: () => this.watchdogKgpu(),
+        setRenderer: available => this.setKgpuRenderer(available),
+        executorReady: () => this.kgpuExecutorReady(),
+      },
+      onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
+      onDown: () => this.#startKgpuDownVblanks(),
+      onUp: () => this.#stopKgpuDownVblanks(),
+      onFrame: frame => this.#kgpuFrameStats(frame),
+      onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
+    });
     this.#schedulerReceiver = globalThis;
     this.#scheduleImmediate = setImmediate;
     this.#cancelImmediate = clearImmediate;
@@ -3989,26 +4014,11 @@ export class CentralizedKernelWorker {
     this.#cancelTimeout = clearTimeout;
     this.#scheduleInterval = setInterval;
     this.#cancelInterval = clearInterval;
-    const frameScope = globalThis as {
-      requestAnimationFrame?: (callback: FrameRequestCallback) => number;
-      cancelAnimationFrame?: (handle: number) => void;
-    };
-    // WHY not on WebKit: its worker animation frames come from a 15 ms timer
-    // (WebCore's WorkerAnimationController) stamped with the callback time,
-    // not from the display, as the HTML standard leaves the cadence to the
-    // browser. Decimated to 60 Hz they still landed at random display phases
-    // and gave more doubled display frames than the timer (measured on the
-    // labwc desktop in Playwright WebKit), so WebKit keeps the timer.
-    const userAgent = (globalThis as { navigator?: { userAgent?: string } })
-      .navigator?.userAgent;
-    this.#scheduleFrame = typeof frameScope.requestAnimationFrame === "function"
-      && typeof frameScope.cancelAnimationFrame === "function"
-      && !isJavaScriptCoreUserAgent(userAgent)
-      ? frameScope.requestAnimationFrame
-      : undefined;
-    this.#cancelFrame = this.#scheduleFrame === undefined
-      ? undefined
-      : frameScope.cancelAnimationFrame;
+    // Display frames drive the vblank clock where they follow the display
+    // (vblankFrameScheduler: not on WebKit, not without a display).
+    const frames = vblankFrameScheduler(globalThis as VblankFrameScope);
+    this.#scheduleFrame = frames?.requestFrame;
+    this.#cancelFrame = frames?.cancelFrame;
     this.#performanceReceiver = performance;
     this.#performanceNow = performance.now;
     this.#promiseReceiver = Promise;
@@ -4082,6 +4092,10 @@ export class CentralizedKernelWorker {
         if (stats && stats.length > 7) Atomics.store(stats, 7, 3);
       },
       onKmsCanvasUpdated: (crtcId: number) => this.kmsBitmapRelays.get(crtcId)?.changed(0),
+      onKgpuKick: (): void => {
+        this.#kgpuHost?.onKick();
+        this.callbacks.onKgpuKick?.();
+      },
       onKmsGlPresented: (crtcId: number) => {
         this.kmsBitmapRelays.get(crtcId)?.changed(0);
         const stats = this.kmsStatsViews.get(crtcId);
@@ -4104,11 +4118,11 @@ export class CentralizedKernelWorker {
         const stats = this.kmsStatsViews.get(crtcId);
         if (stats && stats.length > 7) Atomics.store(stats, 7, 0);
       },
-      // Display size for connector-mode derivation (host_kms_mode_info).
-      // Single-head today: any registered CRTC's size stands in for the
+      // The kernel's preferred mode, for a GL canvas with no FB yet.
+      // Single-head today: any registered CRTC's mode stands in for the
       // one virtual connector.
-      getKmsDisplaySize: () => {
-        for (const size of this.kmsDisplaySizes.values()) return size;
+      getKmsModeSize: () => {
+        for (const size of this.kmsModeSizes.values()) return size;
         return undefined;
       },
       // The first SETCRTC/PAGE_FLIP needs vblank ticks to retire its flips;
@@ -4291,6 +4305,18 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
+    // A display machine writes the panes' master slot (8) after each
+    // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
+    // flip is pending, so a master that exits is followed by no vblank:
+    // publish the kernel's release (and every other change) at once, or
+    // the app, which waits for the slot to clear before it hands the
+    // display to another program, waits out its deadline (slice 6 Task 8,
+    // Task 5 review I1).
+    if (config.kgpu?.display === true) {
+      this.#kernel.kms.onMasterPidChange = pid => {
+        for (const stats of this.kmsStatsViews.values()) if (stats.length > 8) Atomics.store(stats, 8, pid ?? 0);
+      };
+    }
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
     this.#kernelEntryGate.setFatalHandler((error) => {
@@ -5627,6 +5653,9 @@ export class CentralizedKernelWorker {
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
     for (const store of this.#memoryGroupStores.values()) store.close();
+    // The GPU worker may still hold views of group memory; stop it. No
+    // device reset follows: the kernel generation is gone.
+    void this.#kgpuHost?.terminate().catch(() => {});
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
@@ -7543,6 +7572,12 @@ export class CentralizedKernelWorker {
 
     this.#initialized = true;
     this.setInputCanvasDims(ABSOLUTE_POINTER_EXTENT, ABSOLUTE_POINTER_EXTENT);
+    // A renderer exists only where the embedder configured a WebGL 2 GPU
+    // worker and its executor; the worker itself starts on the first kick.
+    // A kgpu display machine (Rust GPU slice 5 ruling G1) is decided once,
+    // before any process can make a GPU buffer or a GL context.
+    if (this.config.kgpu?.display === true) this.setKgpuDisplay();
+    if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
     // The vblank pump runs only when something needs it: an attached KMS
     // canvas or stats view (attachKmsCanvas starts it too), or a program
     // that has started scanning out -- onKmsScanoutActive, since its page
@@ -10033,13 +10068,297 @@ export class CentralizedKernelWorker {
       if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
       const admission = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
       if (typeof admission === 'number') { result = admission; return undefined; }
-      const backing = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
+      const snapshot = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
+      // Frames a device may still touch, from the same entry. The kernel
+      // counts over every group; a machine has one opted-in group.
+      const pinned = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as (() => number) | undefined;
+      if (typeof pinned !== 'function') this.#memoryGroupProtocolError('Missing device pinned-frames export');
+      const backing = snapshot === null || snapshot === 'busy' ? snapshot
+        : { ...snapshot, devicePinnedFrames: pinned() >>> 0 };
       // WHY: select public scalar fields before any RPC can reach a persistent
       // browser realm. A future internal snapshot field must not export a view.
       result = backing === 'busy' ? -EAGAIN : validateMemoryGroupUsage({ admission, backing })!;
       return undefined;
     });
     return result;
+  }
+
+  // --- kgpu host adapter boundary -------------------------------------------
+  //
+  // The kernel owns the GPU device (`crates/runtime-core/src/dri/kgpu`); a
+  // host GPU adapter only moves records across this boundary. After
+  // `onKgpuKick`, it calls `drainKgpu()` until that returns no bytes, and it
+  // returns the executor's answers through `completeKgpu()`. Both can free
+  // outbox room for a request the host is retrying after EAGAIN, or decide a
+  // parked wait, so each drains the kernel's wake events in its own entry.
+
+  /** Whether this host can render. Without a renderer (the default), guest
+   * context creation fails with ENODEV rather than appearing to work. */
+  /** Make this a kgpu display machine (`kernel_kgpu_set_display`). */
+  setKgpuDisplay(): void {
+    this.#runImmediateKernelEntry("set kgpu display", entry => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_display as
+        ((attached: number) => void) | undefined;
+      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_display export");
+      set(1);
+      return undefined;
+    });
+  }
+
+  /** A display-only GPU worker's executor is running
+   * (`kernel_kgpu_executor_ready`, ruling G13). */
+  kgpuExecutorReady(): void {
+    this.#runImmediateKernelEntry("kgpu executor ready", entry => {
+      const ready = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_executor_ready as (() => void) | undefined;
+      if (typeof ready !== "function") throw new Error("kernel has no kernel_kgpu_executor_ready export");
+      ready();
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+  }
+
+  /** A display machine's presenter draws at the display's size (Task 8b):
+   * the same size the connector's mode follows, clamped as it is. */
+  #setKgpuDisplaySize(crtcId: number, width: number, height: number): void {
+    if (this.config.kgpu?.display !== true || crtcId !== 1 || !(width >= 1) || !(height >= 1)) return;
+    this.#kgpuHost?.setDisplaySize(Math.min(Math.round(width), 4096), Math.min(Math.round(height), 4096));
+  }
+
+  /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
+   * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
+   * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
+   * kernel's slots (5, 6, 8, 9) are written at each vblank.
+   *
+   * Slots 10-15 (Rust GPU slice 6 Task 4) are the CRTC's mode (w, h) and
+   * the rectangle of the frame it fills (x, y, w, h), as the executor's
+   * presenter letterboxed it: the frame is display-sized, so a page maps
+   * pointer input through these to mode pixels, and never re-derives the
+   * letterbox itself. The mode slots are written last, so a reader never
+   * sees a mode before its first rectangle. */
+  #kgpuFrameStats(frame: KgpuFrameStats): void {
+    const stats = this.kmsStatsViews.get(1);
+    if (!stats || stats.length < 5) return;
+    Atomics.add(stats, 0, 1);
+    Atomics.store(stats, 1, performance.now() | 0);
+    Atomics.store(stats, 2, frame.width);
+    Atomics.store(stats, 3, frame.height);
+    Atomics.store(stats, 4, frame.drawUs);
+    if (stats.length > 7) Atomics.store(stats, 7, 4);
+    if (stats.length >= 16) {
+      frame.viewport.forEach((v, i) => Atomics.store(stats, 12 + i, v));
+      Atomics.store(stats, 10, frame.mode[0]);
+      Atomics.store(stats, 11, frame.mode[1]);
+    }
+  }
+
+  /** The kgpu display machine's down-mode clock (Task 8a). */
+  #kgpuDownClock: VblankClock | null = null;
+
+  /** While a display machine's kgpu device is down or resetting, the
+   * kernel worker's own timer drives vblanks, with no presentation
+   * (ruling G6): `kernel_vblank_elapsed` completes every pending commit,
+   * since no executor exists to apply its display records, so flips,
+   * events, out-fences and `WAIT_VBLANK` keep completing. Timer only: no
+   * display frames, since nothing is shown. */
+  #startKgpuDownVblanks(): void {
+    if (this.#kgpuDownClock || this.config.kgpu?.display !== true) return;
+    const clock: VblankClock = new VblankClock({
+      now: () => kernelEntryIntrinsicApply(this.#performanceNow, this.#performanceReceiver, []) as number,
+      setTimer: (callback, delayMs) => {
+        const timer = kernelEntryIntrinsicApply(this.#scheduleTimeout, this.#schedulerReceiver,
+          [callback, delayMs]) as ReturnType<typeof setTimeout>;
+        (timer as { unref?: () => void }).unref?.();
+        return timer;
+      },
+      clearTimer: (timer) => {
+        kernelEntryIntrinsicApply(this.#cancelTimeout, this.#schedulerReceiver, [timer]);
+      },
+    }, () => {
+      this.#runScheduledListenerRoot("kgpu down vblank", () => {
+        if (this.#kgpuDownClock !== clock) { clock.stop(); return; }
+        if (this.#kernelFatalError !== null || !this.#initialized || this.#kernelInstance === null) {
+          clock.stop();
+          this.#kgpuDownClock = null;
+          return;
+        }
+        this.#runOrDeferKernelEntry("kgpu down vblank", entry => {
+          if (this.#kgpuDownClock !== clock) return undefined;
+          (entry.instance.exports.kernel_vblank_elapsed as (elapsedUs: number) => number)(0);
+          this.#afterDisplayVblank(entry);
+          return undefined;
+        });
+      });
+    });
+    this.#kgpuDownClock = clock;
+    clock.start();
+  }
+
+  #stopKgpuDownVblanks(): void {
+    this.#kgpuDownClock?.stop();
+    this.#kgpuDownClock = null;
+  }
+
+  /** After a display machine's vblank (the GPU worker's or the down-mode
+   * clock's), in the same kernel entry: retry the callers it may have
+   * released, and write stats slots 5, 6, 8 and 9 (commit count, last
+   * frame interval, master pid, scanning) from the kernel. Slots 0-4 and
+   * 7 belong to the GPU worker's presenter (Task 8b). */
+  #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
+    const exports = entry.instance.exports;
+    if ((exports.kernel_kms_take_vblank_wake as (() => number) | undefined)?.() === 1) {
+      this.scheduleWakeBlockedRetries(entry);
+    }
+    if (this.kmsStatsViews.size === 0) return;
+    const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
+    const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
+    const scanning = exports.kernel_kms_crtc_scanning as ((id: number) => number) | undefined;
+    const ownerPid = this.#kernel.kms.getMasterPid() ?? 0;
+    for (const [crtcId, stats] of this.kmsStatsViews) {
+      if (stats.length >= 7) {
+        Atomics.store(stats, 5, Number((commitCount?.(crtcId) ?? 0n) & 0x7fffffffn));
+        Atomics.store(stats, 6, Number((lastFrameUs?.(crtcId) ?? 0n) & 0x7fffffffn));
+      }
+      if (stats.length > 8) Atomics.store(stats, 8, ownerPid);
+      if (stats.length > 9) Atomics.store(stats, 9, scanning?.(crtcId) ? 1 : 0);
+    }
+  }
+
+  setKgpuRenderer(available: boolean): void {
+    this.#runImmediateKernelEntry("set kgpu renderer", entry => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
+        ((available: number) => void) | undefined;
+      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_renderer export");
+      set(available ? 1 : 0);
+      return undefined;
+    });
+  }
+
+  /**
+   * Take whole queued submission records (`shared::kgpu` submission wire)
+   * from the kernel outbox; an empty result means the outbox is empty. The
+   * staging region is a whole outbox, so every call that finds a record
+   * returns at least one.
+   */
+  drainKgpu(): Uint8Array {
+    let drained: Uint8Array = new Uint8Array(0);
+    this.#runImmediateKernelEntry("drain kgpu outbox", entry => {
+      drained = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        const written = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_drain",
+          [lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+        const length = this.#checkedScratchProducerByteLength(written, KGPU_OUTBOX_CAPACITY, "kernel_kgpu_drain");
+        return length === 0 ? new Uint8Array(0) : lease.copyOut(0, length);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return drained;
+  }
+
+  /**
+   * Deliver executor completion records (`shared::kgpu` completion wire).
+   * Returns 0, or a negative errno for a malformed batch, which applies no
+   * record and loses every context (the adapter and kernel disagree).
+   */
+  completeKgpu(records: Uint8Array): number {
+    if (records.byteLength === 0) return 0;
+    if (records.byteLength > KGPU_OUTBOX_CAPACITY) {
+      throw new RangeError(`kgpu completion batch of ${records.byteLength} bytes exceeds ${KGPU_OUTBOX_CAPACITY}`);
+    }
+    let status = -EIO;
+    this.#runImmediateKernelEntry("complete kgpu records", entry => {
+      status = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        lease.copyFrom(records, 0, 0, records.byteLength);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_complete",
+          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      // A display machine's vblanks arrive as completions (Task 8a).
+      if (this.config.kgpu?.display === true) this.#afterDisplayVblank(entry);
+      return undefined;
+    });
+    return status;
+  }
+
+  /**
+   * The GPU worker is proven gone (it exited, or its termination completed):
+   * lose every context, release every pin and discard the outbox
+   * (`kernel_kgpu_reset`, Ruling R15). Never call it while a worker could
+   * still touch group memory. Parked waits are decided by the wake drain.
+   * Returns the kernel's restart delay in ms, or -1 to stay down.
+   */
+  /** The kernel's GPU hang watchdog (ruling F17): -1 nothing to watch, 0
+   * hung (reset the device), else the ms until it should be asked again. */
+  watchdogKgpu(): number {
+    let answer = -1;
+    this.#runImmediateKernelEntry("kgpu watchdog", entry => {
+      const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
+      if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
+      answer = watchdog() | 0;
+      return undefined;
+    });
+    return answer;
+  }
+
+  resetKgpu(): number {
+    let delay = -1;
+    this.#runImmediateKernelEntry("reset kgpu device", entry => {
+      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => number) | undefined;
+      if (typeof reset !== "function") throw new Error("kernel has no kernel_kgpu_reset export");
+      // The kernel's restart decision (ruling G6): a delay in ms, or -1.
+      delay = reset() | 0;
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return delay;
+  }
+
+  /** Start a new GPU worker after a reset and set the renderer again once it
+   * is ready; nothing without a configured renderer. The kernel restarts
+   * the device by itself after a reset unless its restart limit was
+   * reached; this is the embedder's manual restart. */
+  restartKgpu(): Promise<void> {
+    return this.#kgpuHost?.restart() ?? Promise.resolve();
+  }
+
+  /** Copied counters of the GPU worker host, or null without one. */
+  kgpuStatus(): KgpuHostStatus | null {
+    return this.#kgpuHost?.status() ?? null;
+  }
+
+  /** Kernel teardown: stop the GPU worker. */
+  shutdownKgpu(): Promise<void> {
+    return this.#kgpuHost?.terminate() ?? Promise.resolve();
+  }
+
+  /** Distinct group-memory frames device pins hold, over every memory group:
+   * frames a device may still touch. Inspection only. */
+  devicePinnedFrames(): number {
+    let frames = 0;
+    this.#runImmediateKernelEntry("inspect device-pinned frames", entry => {
+      const count = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as
+        (() => number) | undefined;
+      if (typeof count !== "function") throw new Error("kernel has no kernel_device_pinned_frames export");
+      frames = count() >>> 0;
+      return undefined;
+    });
+    return frames;
+  }
+
+  #requireKgpuScratchRegion(entry: KernelWorkerEntryContext): KernelScratchRegion {
+    if (this.#kgpuScratchRegion) return this.#kgpuScratchRegion;
+    // As at initialization: allocate through this entry's scoped facade, but
+    // bind the region to the persistent gated generation it outlives.
+    const instance = this.#kernelInstanceForEntry(entry);
+    this.#kgpuScratchRegion = allocateKernelScratchRegion(
+      this.#kernelMemory!,
+      instance.exports.kernel_alloc_scratch as (size: number) => KernelPointer,
+      KGPU_OUTBOX_CAPACITY,
+      this.#kernelPointerWidth,
+      "kernel kgpu scratch",
+      this.#kernelInstance!,
+      instance,
+    );
+    return this.#kgpuScratchRegion;
   }
 
   #exactMemoryGroupReceiptWithinKernelEntry(receipt: MemoryGroupTaskReceipt,
@@ -35439,6 +35758,7 @@ export class CentralizedKernelWorker {
     statsSab?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas; bitmapPort?: MessagePort },
   ): void {
+    if (this.config.kgpu?.display === true) throw new Error("a kgpu display machine presents through gpuDisplay");
     // An embedder may attach a NEW OffscreenCanvas for the same CRTC;
     // a presenter cached against the old canvas would keep painting the
     // orphaned bitmap (getContext on the new canvas is never called).
@@ -35504,45 +35824,80 @@ export class CentralizedKernelWorker {
       }
     }
     this.startVblankPump();
+    // Learn the kernel's current mode (a 0x0 report only asks), so a GL
+    // canvas with no FB and no display report yet still matches it.
+    this.setKmsDisplaySize(crtc_id, 0, 0).catch((error: unknown) => {
+      this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kms-display-report", message: String(error) });
+    });
   }
 
-  /** Report the embedder-side display size (device pixels) for a CRTC's
-   *  canvas. The `"webgl2-scanout"` presenter consumes it: the
-   *  drawing buffer is resized to match and the scanout texture is
-   *  GPU-scaled into it, so the page compositor never rescales an
-   *  fb-sized bitmap. Callers typically feed this from a ResizeObserver
-   *  with `devicePixelContentBoxSize`. Zero/negative dims are ignored
-   *  (a hidden pane reports 0×0 — keep the last real size).
+  /** Report the display a CRTC is shown on. The kernel derives the
+   *  connector's preferred mode from it (`kernel_kms_report_display`,
+   *  `runtime_core::dri::modes::preferred_mode_size`); this resolves with
+   *  that mode and the size presenters draw at, once the kernel has it.
    *
-   *  The pointer's fixed device range remains independent of this size;
-   *  SDL and libinput cache it before the first frame and across modesets.
+   *  - Without `grid`, `width` x `height` is the display in device pixels
+   *    (a ResizeObserver's `devicePixelContentBoxSize`): presenters draw
+   *    at it, and `physicalMm`, when given, is its physical size, from
+   *    which a compositor derives its output scale.
+   *  - With `grid`, it is a reference grid (CSS pixels over the image's
+   *    scale) and `grid.maximum` the image's declared maximum mode, if
+   *    any. Presenters draw at the derived mode, and the connector
+   *    reports it at the CSS reference density; `physicalMm` is unused.
    *
-   *  `physicalMm`, when given, is the display's physical size; the kernel
-   *  reports it on the connector, where a compositor derives its output
-   *  scale from the display's DPI. */
+   *  A zero or negative size (a hidden pane) changes nothing: the kernel
+   *  keeps the last mode, and this resolves with it. The pointer's fixed
+   *  device range remains independent of this size; SDL and libinput
+   *  cache it before the first frame and across modesets. */
   setKmsDisplaySize(
     crtc_id: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    if (!(width >= 1) || !(height >= 1)) return;
-    // Sanity cap: a bogus resize report must not allocate an absurd
-    // drawing buffer.
-    const display: KmsDisplaySize = {
-      width: Math.min(Math.round(width), 4096),
-      height: Math.min(Math.round(height), 4096),
-    };
-    // Millimetres are only meaningful when both are positive and sane (a
-    // 10 m display is a bogus report, not a physical size).
-    if (
-      physicalMm && physicalMm.width >= 1 && physicalMm.height >= 1 &&
-      physicalMm.width <= 10_000 && physicalMm.height <= 10_000
-    ) {
-      display.mmWidth = Math.round(physicalMm.width);
-      display.mmHeight = Math.round(physicalMm.height);
-    }
-    this.kmsDisplaySizes.set(crtc_id, display);
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const visible = width >= 1 && height >= 1;
+    // In 1/256 pixel, bounded to the u32 the export takes.
+    const subpixels = (value: number) => visible
+      ? Math.min(Math.round(value * 256), 0xffff_ffff) >>> 0 : 0;
+    const whole = (value: number | undefined) =>
+      Number.isFinite(value) && value! >= 1 ? Math.min(Math.round(value!), 0xffff_ffff) >>> 0 : 0;
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("KMS display report", (entry) => {
+        const report = this.#kernelInstanceForEntry(entry).exports.kernel_kms_report_display as
+          | ((crtc: number, w: number, h: number, maxW: number, maxH: number,
+              mmW: number, mmH: number, flags: number) => number)
+          | undefined;
+        if (typeof report !== "function") {
+          reject(new Error("kernel has no kernel_kms_report_display export"));
+          return undefined;
+        }
+        const w = subpixels(width), h = subpixels(height);
+        const maxW = whole(grid?.maximum?.width), maxH = whole(grid?.maximum?.height);
+        const mmW = grid ? 0 : whole(physicalMm?.width), mmH = grid ? 0 : whole(physicalMm?.height);
+        const flags = grid ? 1 : 0;
+        const packed = report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags) >>> 0;
+        if (packed === 0) {
+          resolve(undefined);
+          return undefined;
+        }
+        const mode = { width: packed >>> 16, height: packed & 0xffff };
+        this.kmsModeSizes.set(crtc_id, mode);
+        if (visible) {
+          // Sanity cap: a bogus resize report must not allocate an absurd
+          // drawing buffer.
+          const display = grid ? mode : {
+            width: Math.min(Math.round(width), 4096),
+            height: Math.min(Math.round(height), 4096),
+          };
+          this.kmsDisplaySizes.set(crtc_id, display);
+          this.#setKgpuDisplaySize(crtc_id, display.width, display.height);
+        }
+        const display = this.kmsDisplaySizes.get(crtc_id);
+        resolve({ mode, ...(display ? { display: { ...display } } : {}) });
+        return undefined;
+      });
+    });
   }
 
   /** Attach a stats SAB for a CRTC without registering a scanout canvas.
@@ -35577,6 +35932,10 @@ export class CentralizedKernelWorker {
   }
 
   private startVblankPump(): void {
+    // A kgpu display machine has no kernel-worker presenter and no vblank
+    // pump here: its GPU worker's clock drives vblanks, and while that
+    // device is down the down-mode clock does (Rust GPU slice 5 Task 8a).
+    if (this.config.kgpu?.display === true) return;
     if (
       this.vblankClock
       || !this.#initialized
@@ -35873,9 +36232,9 @@ export class CentralizedKernelWorker {
 
         const cursorPlanes = Array.from(this.kmsCursorPlanes, ([crtcId, plane]) => {
           const fb = this.#kernel.kms.currentFb(crtcId);
-          const size = fb ?? connectorModeSize(this.kmsDisplaySizes.get(crtcId));
-          return { crtcId, plane, width: size.width, height: size.height, composited: crtcGamma(crtcId) !== null };
-        });
+          const size = fb ?? this.kmsModeSizes.get(crtcId);
+          return size && { crtcId, plane, width: size.width, height: size.height, composited: crtcGamma(crtcId) !== null };
+        }).filter(plane => plane !== undefined);
         entry.deferObserverEffect(() => {
           if (this.vblankClock !== clock) return undefined;
           for (const { crtcId, plane, width, height, composited } of cursorPlanes) {

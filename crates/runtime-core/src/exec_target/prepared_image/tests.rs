@@ -24,8 +24,11 @@ fn initial_exec_commits_the_retained_path_once_after_complete_observation() {
     install(&mut proc, b"/source", ORIGINAL);
     assert_eq!(observe(&mut proc, &mut NoopHost, token), source);
     assert!(matches!(admit(&proc, 100, token, wasm_posix_shared::ABI_VERSION), Ok(Admission::Program)));
+    proc.thread_name[..4].copy_from_slice(b"prev");
     commit_initial(&mut proc, &mut locks, &mut NoopHost, 100, token).unwrap();
     assert_eq!(proc.exec_generation, 1);
+    // The exec names the process after the file it ran (/proc/PID/comm).
+    assert_eq!(&proc.thread_name[..7], b"source\0");
     assert!(proc.exe.is_some());
     assert_eq!(proc.pointer_width, 4);
     assert!(proc.fd_table.get(descriptor).is_err());

@@ -20,29 +20,30 @@ async function showDemo(page: Page) {
   await expect(canvas(page)).toBeVisible();
 }
 
-test.describe("ScummVM's static Wayland GLES launcher inside shared Sway", () => {
+test.describe("ScummVM's Wayland GLES launcher inside shared Sway", () => {
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 
   test("paints the launcher, handles its dialog and quits without taking the compositor's DRM master", async ({ page }) => {
     test.setTimeout(480_000);
     await gotoMachine(page, "sway");
     await showDemo(page);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(async () => {
       const p = await painted(page); return p.footPixels / (p.width * p.height);
     }, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(0.5);
     const swayOwner = await owner(page);
     expect(swayOwner).toBeGreaterThan(0);
 
-    // The static wrapper chooses Wayland from the inherited compositor
+    // The wrapper chooses Wayland from the inherited compositor
     // socket. No SDL/GL driver overrides or test-created theme/config files.
     // This real interactive shell waits for the exact wrapper PID, then saves
     // its exit status and the post-wait process table. Echoed input cannot
     // manufacture these files. Existing bug: failed graphics setup exits 0,
     // which is why rendered launcher/dialog assertions precede status checks.
     await canvas(page).click({ position: { x: 100, y: 140 } });
-    await typePhysicalText(page, "/usr/bin/scummvm-static & launch=$!; wait $launch; result=$?; "
+    await typePhysicalText(page, "/usr/bin/scummvm & launch=$!; wait $launch; result=$?; "
       + "printf '%s\\n' $result > /tmp/scumm-sway-result; "
       + "test ! -d /proc/$launch && echo reaped > /tmp/scumm-sway-wrapper; "
       + "ps -A -o pid,comm > /tmp/scumm-sway-processes\n", { delay: 30 });

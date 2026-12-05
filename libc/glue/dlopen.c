@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -501,11 +502,67 @@ static void promote_global(struct guest_module *module)
         promote_global(module->dependencies[i]);
 }
 
+/*
+ * Load the library a dlopen name without a slash names. POSIX leaves the
+ * search to the implementation; this is musl's (ldso/dynlink.c,
+ * load_library and path_open): LD_LIBRARY_PATH unless the process is
+ * set-user-ID or set-group-ID, then /lib:/usr/local/lib:/usr/lib. A
+ * directory where the file is missing, not a directory or not searchable
+ * is skipped; any other open failure ends the search, as in musl. Not read:
+ * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
+ * it does not know where the system put it: SDL opens libudev.so.1 this
+ * way. A side module's own dependencies keep load_needed's search, which
+ * starts in the directory of the module that needs them.
+ */
+static struct guest_module *load_searched(const char *name)
+{
+    size_t name_length = strlen(name);
+    if (name_length <= NAME_MAX) {
+        const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
+        const char *paths[] = { env_path, "/lib:/usr/local/lib:/usr/lib" };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+            const char *s = paths[i];
+            if (!s) continue;
+            for (;;) {
+                s += strspn(s, ":\n");
+                size_t l = strcspn(s, ":\n");
+                if (!l) break;
+                const char *dir = s;
+                s += l;
+                if (l + 1 + name_length >= PATH_MAX) continue;
+                char *path = malloc(l + 1 + name_length + 1);
+                if (!path) {
+                    __kandelo_loader_set_error("cannot allocate library path: ", name);
+                    return 0;
+                }
+                memcpy(path, dir, l);
+                path[l] = '/';
+                memcpy(path + l + 1, name, name_length + 1);
+                int fd = open(path, O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    close(fd);
+                    struct guest_module *loaded = load_side(path);
+                    free(path);
+                    return loaded;
+                }
+                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES) {
+                    __kandelo_loader_set_error("cannot open side module: ", path);
+                    free(path);
+                    return 0;
+                }
+                free(path);
+            }
+        }
+    }
+    __kandelo_loader_set_error("library not found in the library search path: ", name);
+    return 0;
+}
+
 static void *open_side(const char *path, int flags)
 {
     if (!lock_modules()) return 0;
     struct guest_module *module = strchr(path, '/') ?
-        load_side(path) : load_needed("", path);
+        load_side(path) : load_searched(path);
     void *handle = 0;
     if (module) {
         if (module->references == UINT32_MAX) {

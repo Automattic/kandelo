@@ -39,6 +39,16 @@ if ! command -v wasm32posix-cc &>/dev/null; then
     exit 1
 fi
 
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# kandelo-gl's libEGL.a and libGLESv2.a in place of the old-stack ones
+# (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 6 ruling H1, slice 7
+# ruling J2). wlroots' pkg-config file names egl and glesv2, which the
+# SDK's pkg-config resolves in that sysroot, so cage's ordinary link line
+# reaches only the Rust driver. libgbm and libdrm are the SDK sysroot's.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl cage
+
 DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve cage)}"
 # wlroots' public headers include <wayland-protocols/*-enum.h>. The
 # data-only wayland-protocols.pc carries no Cflags (distros install under
@@ -93,6 +103,14 @@ ninja -C "$BUILD_DIR" cage
 echo "==> Instrumenting fork paths..."
 bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
     "$BUILD_DIR/cage" -o "$BUILD_DIR/cage.wasm"
+
+# cage reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import, and no other module but registered program
+# extensions (ruling H1). The check is positive: a cage relinked against
+# the old stack has no kgpu import and fails here, which a --no-gpu check
+# could not see (slice 7 Task 0 correction 4). A refusal fails the build,
+# so the resolver discards the staged output.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD_DIR/cage.wasm"
 
 cp "$BUILD_DIR/cage.wasm" "$INSTALL_DIR/cage.wasm"
 

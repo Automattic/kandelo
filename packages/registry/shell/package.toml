@@ -49,7 +49,6 @@ depends_on = [
   "sfwbar@1.0_beta17",
   "swaybg@1.2.1",
   "scummvm@2026.3.0",
-  "scummvm-static@2026.3.0",
   "dosbox-pure@1.0-preview8",
   "love@11.5-kandelo-kms",
   "elinks@0.20.0",

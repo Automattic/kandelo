@@ -1,4 +1,10 @@
 script_path = "packages/registry/sdl2-demo/build-sdl2-demo.sh"
+# The GL driver is the kandelo-gl dependency's output, so a driver edit
+# re-keys this package through that dependency's key (Rust GPU slice 6,
+# ruling H1). libgbm and libdrm are still the SDK sysroot's; the
+# old-stack EGL and GLESv2 sources no longer reach the program.
+# build-gles-stubs.sh stays an input for the egl.pc and glesv2.pc it
+# writes. The import check reads the program-extension registry.
 inputs = [
   "packages/registry/sdl2-demo/build-sdl2-demo.sh",
   "programs/sdl2/main.c",
@@ -13,16 +19,16 @@ inputs = [
   "third_party/stb_truetype.h",
   "third_party/Inconsolata-Regular.ttf",
   "libc/glue/libgbm_stub.c",
-  "libc/glue/libegl_stub.c",
-  "libc/glue/libglesv2_stub.c",
-  "libc/glue/gl_abi.h",
   "libc/glue/drm_format_info.h",
   "libc/musl-overlay/include/linux/input-event-codes.h",
   "scripts/build-musl.sh",
   "scripts/build-dri-stubs.sh",
   "scripts/build-gles-stubs.sh",
   "scripts/package-build-roots.sh",
+  "scripts/kandelo-gl-sysroot.sh",
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = ""
-revision    = 2
+revision    = 4

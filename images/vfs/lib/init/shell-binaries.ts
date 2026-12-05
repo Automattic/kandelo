@@ -455,13 +455,14 @@ export const SHELL_LAZY_BINARY_SPECS = [
     vfsPath: "/usr/share/scummvm/fonts.dat", symlinks: [],
     mode: 0o644,
   },
-  // Explicit static variant; separate paths let both package forms coexist.
-  { id: "scummvm-static", resolverPath: "programs/scummvm-static/scummvm-static.wasm", vfsPath: "/usr/libexec/scummvm-static", symlinks: [] },
-  ...["scummremastered.zip", "scummmodern.zip", "scummclassic.zip", "gui-icons.dat", "fonts.dat"].map(file => ({
-    id: `scummvm-static-data-${file}`, dependency: "scummvm-static",
-    resolverPath: `programs/scummvm-static/share/scummvm-static/${file}`,
-    vfsPath: `/usr/share/scummvm-static/${file}`, symlinks: [],
-  })),
+  // The engine data files the packaged engines read at startup.
+  ...["drascula.dat", "lure.dat", "queen.tbl", "sky.cpt", "got.gfx", "got.aud", "macgui.dat", "classicmacfonts.dat"]
+    .map(file => ({
+      id: `scummvm-engine-data-${file}`, dependency: "scummvm",
+      resolverPath: `programs/scummvm/share/scummvm/${file}`,
+      vfsPath: `/usr/share/scummvm/${file}`, symlinks: [],
+      mode: 0o644,
+    })),
 
   // ScummVM's engine plugins (the package's lib/scummvm runtime files).
   // ScummVM dlopen()s only the engine a game needs, so each is its own lazy
@@ -534,7 +535,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   {
     id: "sdl2",
     dependency: "sdl2-demo",
-    resolverPath: "programs/sdl2.wasm",
+    resolverPath: "programs/sdl2-demo/sdl2.wasm",
     vfsPath: "/usr/bin/sdl2", symlinks: [],
   },
   // fbDOOM's engine, its launch wrapper (/usr/bin/fbdoom), the machine command
@@ -544,7 +545,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "doom-launch", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-launch", vfsPath: "/usr/bin/doom-launch", symlinks: [], mode: 0o755 },
   { id: "doom-activity", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-activity", vfsPath: "/usr/bin/doom-activity", symlinks: [], mode: 0o755 },
   { id: "doom-load-wad", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-load-wad", vfsPath: "/usr/libexec/kandelo/doom-load-wad", symlinks: [], mode: 0o755 },
-  { id: "modeset", resolverPath: "programs/modeset.wasm", vfsPath: "/usr/bin/modeset", symlinks: [] },
+  { id: "modeset", resolverPath: "programs/modeset/modeset.wasm", vfsPath: "/usr/bin/modeset", symlinks: [] },
   {
     id: "espeak-ng",
     resolverPath: "programs/espeak-ng/espeak-ng.wasm",

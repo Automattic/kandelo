@@ -72,7 +72,7 @@ test("SDL preserves first-frame geometry and alpha blending after window and con
       kernel.kmsAttachCanvas(1, canvas.transferControlToOffscreen(), stats, { mode: "webgl2-scanout" });
       const child = await kernel.spawnFromVfs("/bin/resize", ["resize"], {
         uid: 1000, gid: 1000,
-        env: ["SDL_VIDEODRIVER=kmsdrm", "SDL_EVDEV_DEVICES=2:/dev/input/event0,1:/dev/input/event1"],
+        env: ["SDL_VIDEODRIVER=kmsdrm"],
       });
       scope.__resizeExit = child.exit;
       child.exit.then((code: number) => { scope.__resizeExitCode = code; });

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { reduce10, reduceFloat, reduceHalf, snapshotScanout, scanoutRgba } from "../src/dri/scanout-format";
 import { KmsCursorPlane } from "../src/dri/cursor-plane.js";
 import { GbmBoRegistry } from "../src/dri/registry.js";
-import { KmsRegistry, buildVirtualConnectorMode } from "../src/dri/kms-registry.js";
+import { KmsRegistry } from "../src/dri/kms-registry.js";
 
 function fb(id: number, bo_id = 100): {
   fb_id: number; bo_id: number; width: number; height: number;
@@ -136,59 +136,6 @@ describe("KmsRegistry", () => {
     expect(view2[0]).toBe(0xcd);
   });
 });
-
-describe("buildVirtualConnectorMode", () => {
-  const modeDims = (blob: Uint8Array) => {
-    const view = new DataView(blob.buffer, blob.byteOffset);
-    return { w: view.getUint16(4, true), h: view.getUint16(14, true) };
-  };
-  const modeName = (blob: Uint8Array) => {
-    const end = blob.indexOf(0, 36);
-    return new TextDecoder().decode(blob.subarray(36, end < 0 ? 68 : end));
-  };
-
-  it("defaults to 1920x1080 without a display size", () => {
-    const blob = buildVirtualConnectorMode(1);
-    expect(modeDims(blob)).toEqual({ w: 1920, h: 1080 });
-    expect(modeName(blob)).toBe("1920x1080");
-    // PREFERRED | DRIVER type flags — mode-picking clients key on these.
-    expect(new DataView(blob.buffer).getUint32(32, true)).toBe((1 << 3) | (1 << 6));
-  });
-
-  it("is the reported device-pixel size, not its aspect", () => {
-    // 2412×1080 display (the wide Modeset pane) → 2412x1080 mode.
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 2412, height: 1080 })))
-      .toEqual({ w: 2412, h: 1080 });
-    // The same ASPECT at half the size is half the mode. An aspect-derived
-    // mode makes these two identical, which renders a HiDPI pane at half its
-    // real resolution.
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 1206, height: 540 })))
-      .toEqual({ w: 1206, h: 540 });
-    expect(modeName(buildVirtualConnectorMode(1, { width: 1206, height: 540 })))
-      .toBe("1206x540");
-  });
-
-  it("tracks a devicePixelRatio 2 pane at full device resolution", () => {
-    // 1088×613 CSS at dpr 2 — the omarchy pane on a Retina display.
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 2176, height: 1226 })))
-      .toEqual({ w: 2176, h: 1226 });
-  });
-
-  it("even-aligns and clamps to [640, 3840] x [480, 2160]", () => {
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 1471, height: 1081 })))
-      .toEqual({ w: 1470, h: 1080 });
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 320, height: 200 })))
-      .toEqual({ w: 640, h: 480 });
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 10000, height: 5000 })))
-      .toEqual({ w: 3840, h: 2160 });
-  });
-
-  it("ignores degenerate display sizes", () => {
-    expect(modeDims(buildVirtualConnectorMode(1, { width: 0, height: 0 })))
-      .toEqual({ w: 1920, h: 1080 });
-  });
-});
-
 
 it("snapshots premultiplied cursor pixels and moves independently of scanout", () => {
   const bos = new GbmBoRegistry();

@@ -51,6 +51,7 @@ import {
 } from "../../../lib/init/wordpress-mariadb-readiness";
 import {
   KANDELO_DEMO_CONFIG_PATH,
+  KANDELO_MACHINE_PROFILE_PATH,
   resolveDefaultProfileId,
   resolveDemoAssets,
   resolveDemoDisplay,
@@ -414,6 +415,15 @@ export async function composeKandeloImage(
       writeFile: (path, bytes, mode) => { bootInputFiles.push({ path, bytes, mode }); },
     });
   }
+
+  // The profile this machine booted, for guest programs that read their own
+  // profile's image metadata (the game importer reads the ScummVM
+  // computer's `exchange.prefer`). The image holds every profile's
+  // metadata, and nothing else in the guest says which one is running.
+  // Like the boot inputs, it goes into the fresh /run after the kernel
+  // mounts it; the kernel's scratch layout always has /run/kandelo
+  // (docs/filesystem-layout.md).
+  bootInputFiles.push({ path: KANDELO_MACHINE_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 });
 
   // The image's lazy URLs are NOT rewritten here: the image keeps its
   // canonical addresses and the page hands the deployment's lazy-asset directory to the

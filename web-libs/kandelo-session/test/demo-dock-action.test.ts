@@ -101,9 +101,12 @@ describe("image-owned dock actions", () => {
 });
 
 describe("runDemoDockAction", () => {
+  // These hosts are not kgpu display machines, so no terminal-backend check
+  // applies (that path is in kgpu-display.test.ts).
+  const KMS_MACHINE = { kmsDisplayKind: () => "kms" as const };
   it("does not interrupt TTY1 for an activity without its own stop handler", async () => {
     const interruptShellForeground = vi.fn(async () => {});
-    const host = { interruptShellForeground } as unknown as KernelHost;
+    const host = { ...KMS_MACHINE, interruptShellForeground } as unknown as KernelHost;
     await expect(runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3" })).rejects.toThrow("requires its own stop handler");
     expect(interruptShellForeground).not.toHaveBeenCalled();
   });
@@ -111,7 +114,7 @@ describe("runDemoDockAction", () => {
   it("follows the selected activity's terminal instead of TTY1", async () => {
     const close = vi.fn();
     const attachPty = vi.fn(async () => ({ onData: () => () => {}, close }));
-    const host = { attachPty } as unknown as KernelHost;
+    const host = { ...KMS_MACHINE, attachPty } as unknown as KernelHost;
     const stop = await followShellOutput(host, () => {}, "/dev/pts/3");
     expect(attachPty).toHaveBeenCalledWith("/dev/pts/3");
     stop();
@@ -119,13 +122,13 @@ describe("runDemoDockAction", () => {
   });
   it("keeps a menu command in the activity's owned terminal", async () => {
     const dispatchShellCommand = vi.fn(async () => {});
-    const host = { dispatchShellCommand } as unknown as KernelHost;
+    const host = { ...KMS_MACHINE, dispatchShellCommand } as unknown as KernelHost;
     await runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3", stop: async () => {} });
     expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.objectContaining({ path: "/dev/pts/3" }));
   });
   it("interrupts the foreground program before dispatching the restart", async () => {
     const calls: string[] = [];
-    const host = {
+    const host = { ...KMS_MACHINE,
       interruptShellForeground: vi.fn(async () => { calls.push("interrupt"); }),
       dispatchShellCommand: vi.fn(async (command: string, opts) => {
         await opts?.beforeWrite?.();
@@ -144,7 +147,7 @@ describe("runDemoDockAction", () => {
     // A raw-mode terminal program takes Ctrl+C as a key, so the display
     // pane ends its device owner itself.
     const calls: string[] = [];
-    const host = {
+    const host = { ...KMS_MACHINE,
       interruptShellForeground: vi.fn(async () => { calls.push("interrupt"); }),
       dispatchShellCommand: vi.fn(async (command: string, opts) => {
         await opts?.beforeWrite?.();
@@ -159,7 +162,7 @@ describe("runDemoDockAction", () => {
 
   it("does not dispatch when the foreground program never exits", async () => {
     const dispatchShellCommand = vi.fn(async () => {});
-    const host = {
+    const host = { ...KMS_MACHINE,
       interruptShellForeground: vi.fn(async () => {
         throw new Error("the foreground program did not exit");
       }),
@@ -172,7 +175,7 @@ describe("runDemoDockAction", () => {
 
   it("passes the stop timeout through to the interrupt", async () => {
     const interruptShellForeground = vi.fn(async () => {});
-    const host = {
+    const host = { ...KMS_MACHINE,
       interruptShellForeground,
       dispatchShellCommand: vi.fn(async () => {}),
     } as unknown as KernelHost;

@@ -27,3 +27,17 @@ scripts/dev-shell.sh bash packages/registry/cage/tests/check-output-scale.sh \
 Native controls do not prove normal guest/browser HiDPI behavior. Rebuild the
 normal packages/image, then verify the actual output and client buffer scales,
 readable native-pixel rendering, pointer/click geometry and session teardown.
+
+# GL driver
+
+wlroots' GLES2 renderer reaches the GPU through cage's `-lEGL -lGLESv2`,
+which link `kandelo-gl`, the Rust driver (Rust GPU slice 7, ruling J2).
+The recipe builds in a private sysroot whose `libEGL.a` and
+`libGLESv2.a` are that package's archives
+(`scripts/kandelo-gl-sysroot.sh`); wlroots itself is unchanged. The build
+fails unless `cage.wasm` reaches the GPU only through the driver's
+`kandelo.kgpu.v2` import (`scripts/check-kgpu-gl-imports.py`), so a link
+that picked up the old stack, which has no such import, fails too. The
+driver answers only memory-group programs, so cage draws with GLES2 only
+when it runs grouped on a kgpu display machine; `WLR_RENDERER=pixman`
+needs no GPU.

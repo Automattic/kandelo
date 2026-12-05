@@ -3,7 +3,13 @@ inputs = [
   "packages/registry/ffmpeg/build-ffmpeg.sh",
   "packages/registry/ffmpeg/configure-flags.sh",
   "packages/registry/ffmpeg/audit-configure.sh",
+  # The GL link helper, the import check and the registry it reads (Rust
+  # GPU slice 7, ruling J6). The driver reaches the key through the
+  # kandelo-gl dependency.
+  "scripts/kandelo-gl-sysroot.sh",
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 1
+revision = 2

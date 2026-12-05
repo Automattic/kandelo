@@ -35,10 +35,26 @@ pub type PrimeCookie = u64;
 /// shared multiplexer context — unmappable on the CPU side; the compositor
 /// samples them and their producer renders into an FBO whose color
 /// attachment IS the texture (zero-copy dmabuf semantics).
+///
+/// `Kgpu` bos (`WPK_CREATE_GPU_BO` on a kgpu display machine, Rust GPU
+/// slice 5 ruling G9) are device storage the kgpu executor allocates from
+/// the kernel's `BoCreate` record; the kernel worker holds nothing of them,
+/// so neither the CPU nor the old host GL can reach their contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoTier {
     CpuShared,
     GpuTexture,
+    Kgpu,
+}
+
+impl BoTier {
+    /// The bo has no CPU storage (review I3): no mapping, no byte
+    /// addressing, no CPU scanout. True for both GPU tiers. A test that
+    /// means "backed by the old host GL" compares with `GpuTexture`
+    /// itself, and refuses `Kgpu`.
+    pub const fn is_device_only(self) -> bool {
+        matches!(self, BoTier::GpuTexture | BoTier::Kgpu)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +97,31 @@ pub struct BoRegistry {
     next_id: BoId,
     next_cookie: PrimeCookie,
     map: crate::PreparedMap<BoId, GbmBo>,
+    /// Kgpu bos whose last reference has gone and whose `DestroyBo`
+    /// release effect has not been applied yet. The host holds nothing of
+    /// a kgpu bo, so applying that effect must not reach it
+    /// (`take_kgpu_release`); the kgpu device learns of the release
+    /// directly from `decref` (`kgpu::note_bo_released`). Bounded by the
+    /// release effects in transit.
+    kgpu_unapplied: alloc::vec::Vec<BoId>,
+    /// Live kgpu bos, and the device storage bytes they are accounted at
+    /// (`KGPU_BO_BUDGET_BYTES`).
+    kgpu_live: usize,
+    kgpu_bytes: u64,
 }
+
+/// The largest width or height of a kgpu bo: the executor's largest
+/// surface (`kgpu_stream::MAX_SURFACE_DIM`), which `REQUIRED_LIMITS`
+/// guarantees the renderer's texture and renderbuffer sizes meet. A larger
+/// request is `EINVAL` at allocation, as a Linux driver refuses a BO past
+/// its limits, instead of a WebGL refusal that would fault the device for
+/// every process (Task 6 review C1).
+pub const KGPU_BO_MAX_DIM: u32 = kgpu_stream::MAX_SURFACE_DIM;
+
+/// The kgpu device storage budget and the bytes a bo counts against it
+/// (defined beside the device records, which the executor also reads, so
+/// both sides count the same; Task 7 review M5).
+pub use wasm_posix_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes};
 
 impl BoRegistry {
     const fn new() -> Self {
@@ -89,6 +129,9 @@ impl BoRegistry {
             next_id: 1,
             next_cookie: 1,
             map: crate::PreparedMap::new(),
+            kgpu_unapplied: alloc::vec::Vec::new(),
+            kgpu_live: 0,
+            kgpu_bytes: 0,
         }
     }
 
@@ -102,6 +145,57 @@ impl BoRegistry {
     /// cannot be `mmap`'d — the host backs it with a `WebGLTexture`.
     pub fn try_alloc_gpu(&mut self, width: u32, height: u32, bpp: u32) -> Result<&mut GbmBo, Errno> {
         self.try_alloc_tier(width, height, bpp, BoTier::GpuTexture)
+    }
+
+    /// Allocate a kgpu bo of DRM `fourcc` (ruling G9: one of the four
+    /// 32-bit formats `kgpu::kgpu_bo_rgb_only` accepts, `EINVAL` for any
+    /// other). Its stride and size are the LINEAR equivalent, as for a
+    /// GPU-tier bo, so `gbm_bo_get_stride` answers sensibly.
+    pub fn try_alloc_kgpu(&mut self, width: u32, height: u32, fourcc: u32) -> Result<&mut GbmBo, Errno> {
+        let dim = 1..=KGPU_BO_MAX_DIM;
+        if !dim.contains(&width) || !dim.contains(&height) || wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
+            return Err(Errno::EINVAL);
+        }
+        let bytes = kgpu_accounted_bytes(width, height);
+        if self.kgpu_bytes + bytes > KGPU_BO_BUDGET_BYTES {
+            return Err(Errno::ENOMEM);
+        }
+        // Room for a release record of every live kgpu bo and this one
+        // (Task 6 review M1): a process may exit holding many, and every
+        // final release is noted before any is taken.
+        let room = (self.kgpu_live + 1).saturating_sub(self.kgpu_unapplied.len());
+        self.kgpu_unapplied.try_reserve(room).map_err(|_| Errno::ENOMEM)?;
+        crate::dri::kgpu::reserve_bo_events(self.kgpu_live + 1)?;
+        let id = self.try_alloc_tier(width, height, 32, BoTier::Kgpu)?.id;
+        self.kgpu_live += 1;
+        self.kgpu_bytes += bytes;
+        let bo = self.map.get_mut(&id).expect("just allocated");
+        bo.format = fourcc;
+        Ok(bo)
+    }
+
+    /// The device storage bytes live kgpu bos are accounted at.
+    pub fn kgpu_bytes(&self) -> u64 {
+        self.kgpu_bytes
+    }
+
+    /// The release records reserved, and the live kgpu bos, for tests.
+    #[cfg(test)]
+    pub fn kgpu_release_room(&self) -> (usize, usize) {
+        (self.kgpu_unapplied.capacity() - self.kgpu_unapplied.len(), self.kgpu_live)
+    }
+
+    /// Whether `id` is a kgpu bo whose final release is awaiting its
+    /// `DestroyBo` effect; taking it means the effect is applied, and so
+    /// sends nothing to the host.
+    pub fn take_kgpu_release(&mut self, id: BoId) -> bool {
+        match self.kgpu_unapplied.iter().position(|&bo| bo == id) {
+            Some(at) => {
+                self.kgpu_unapplied.swap_remove(at);
+                true
+            }
+            None => false,
+        }
     }
 
     fn try_alloc_tier(&mut self, width: u32, height: u32, bpp: u32, tier: BoTier) -> Result<&mut GbmBo, Errno> {
@@ -233,15 +327,38 @@ impl BoRegistry {
     /// Returns `Some(new_refcount)`. When `new_refcount` drops to 0,
     /// the caller MUST also call `host_io.gbm_bo_destroy(bo_id)` to
     /// drop the host-side SAB before forgetting the bo.
+    ///
+    /// A kgpu bo's last reference instead tells the kgpu device, which
+    /// queues the executor's `BoDestroy` (ruling G9), and its `DestroyBo`
+    /// effect then sends nothing to the host (`take_kgpu_release`).
     pub fn decref(&mut self, id: BoId) -> Option<u32> {
         let bo = self.map.get_mut(&id)?;
         bo.refcount = bo.refcount.saturating_sub(1);
         let rc = bo.refcount;
         if rc == 0 {
+            let kgpu = bo.tier == BoTier::Kgpu;
+            let accounted = kgpu_accounted_bytes(bo.width, bo.height);
             // Tombstone: drop the entry but do not reuse the id.
             self.map.remove(&id);
+            if kgpu {
+                self.kgpu_live -= 1;
+                self.kgpu_bytes -= accounted;
+                // Reserved at allocation for every live kgpu bo, so this
+                // never allocates.
+                self.kgpu_unapplied.push(id);
+                crate::dri::kgpu::note_bo_released(id);
+            }
         }
         Some(rc)
+    }
+
+    /// Drop a reference the kgpu device took for work in flight. The
+    /// device has no release effect to apply, so a final release only
+    /// reaches the device's own record.
+    pub fn release_device_hold(&mut self, id: BoId) {
+        if self.decref(id) == Some(0) {
+            self.take_kgpu_release(id);
+        }
     }
 
     /// Issues a fresh cookie for the first `PRIME_HANDLE_TO_FD` on
@@ -289,6 +406,9 @@ pub fn reset_registry() {
         r.map.clear();
         r.next_id = 1;
         r.next_cookie = 1;
+        r.kgpu_unapplied.clear();
+        r.kgpu_live = 0;
+        r.kgpu_bytes = 0;
     });
 }
 
