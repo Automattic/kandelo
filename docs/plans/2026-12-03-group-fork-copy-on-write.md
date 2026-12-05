@@ -49,7 +49,7 @@ None of his nine commits can be cherry-picked. Every one builds the host stack.
   - each parent task's completion channel
   - the forking task's channel, which becomes the child's mailbox
   - every page holding a native wait pin or a guest wait-queue node
-  
+
   Those pages are copied eagerly into the child, and the parent keeps its frame with bit 2 clear. Then completion delivery (`completion.rs`), `initialize_fork_channel` and pinned waits never see a copy-on-write page, and the kernel completion path never has to allocate. Those paths keep rejecting bit 2. A violation is a kernel bug and returns `EIO`.
 - **Shared objects stay shared.** A frame owned by a `SharedObject` never gains bit 2 and never enters `cow_shares`. A write to it stays visible to every image that maps it. Bit 2 set on a shared-object frame is corruption: `break_copy_on_write` returns `EIO`.
 - **Guest writes break through a new program extension.** It is `kandelo.memory-group-cow.v1` / `__kandelo_memory_group_break_cow_v1`, `(i32 virtual address) -> i32`. A non-negative result is the physical address to use. `-1` means allocation was refused, and the helper traps through `fail()`. It follows the growth precedent exactly:
@@ -233,7 +233,7 @@ None of his nine commits can be cherry-picked. Every one builds the host stack.
   - a grouped fork-heavy program on Node and in the browser, through `./run.sh partial`
   - `./run.sh test browser-memory`, because memory and lifecycle changed
   - the POSIX fork and `mmap` conformance subsets that run under memory groups
-  
+
   Use `scripts/agent-job` for anything over 10 minutes.
 - [ ] **Step 3: Commit** `Docs: Describe grouped fork copy-on-write`. No trailer.
 
