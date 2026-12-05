@@ -492,17 +492,50 @@ impl Voice {
     /// overtaken everything it can render without more data. A program that
     /// stops writing then hears its last sample, as on a sound card, and its
     /// delay reaches zero.
-    fn flushes_at(&self, position: u64, floor: u64) -> bool {
-        self.flushing() || (self.state == VoiceState::Running && position + self.available() < floor)
+    ///
+    /// Only while the device still has audio ahead of the clock
+    /// (`position > consumer`), so the held tail follows the audio before it.
+    /// Once the device has run dry, [`Voice::discard_tail`] drops it instead.
+    fn flushes_at(&self, position: u64, consumer: u64, floor: u64) -> bool {
+        position > consumer
+            && (self.flushing()
+                || (self.state == VoiceState::Running && position + self.available() < floor))
+    }
+
+    /// Device frames the converter's tail adds once flushed: what it holds
+    /// beyond the frames it can render without more data.
+    fn tail_frames(&self) -> u64 {
+        if self.state == VoiceState::Stopped {
+            return 0;
+        }
+        self.conv.available(&self.ring, self.fmt, true) - self.renderable()
+    }
+
+    /// Device frames renderable without flushing the converter's tail.
+    fn renderable(&self) -> u64 {
+        if self.state == VoiceState::Stopped {
+            return 0;
+        }
+        self.conv.available(&self.ring, self.fmt, false)
+    }
+
+    /// Drop a starved voice's held tail as played, without mixing it. Called
+    /// only when the device has run dry. Mixed on its own after silence, the
+    /// tail would be a single-sample click, and the device would count the
+    /// silence after it as a second underrun. Dropped bytes have no segment,
+    /// so they count as played and the voice's delay still reaches zero.
+    fn discard_tail(&mut self) {
+        let mut scratch = [0i32; 2 * CHUNK_FRAMES];
+        while self.conv.render(&mut self.ring, self.fmt, &mut scratch, true) != 0 {}
     }
 
     /// Device position this voice can reach from `position` before it needs
     /// more data, including a held tail that the floor makes it play out.
-    fn horizon(&self, position: u64, floor: u64) -> u64 {
-        if self.flushes_at(position, floor) {
+    fn horizon(&self, position: u64, consumer: u64, floor: u64) -> u64 {
+        if self.flushes_at(position, consumer, floor) {
             position + self.conv.available(&self.ring, self.fmt, true)
         } else {
-            position + self.available()
+            position + self.renderable()
         }
     }
 
@@ -683,9 +716,16 @@ impl Mixer {
         let mut position = producer;
         let mut report = MixReport::default();
         let limit = consumer + capacity;
+        if position <= consumer {
+            for (_, v) in self.voices_mut() {
+                if v.renderable() == 0 && v.tail_frames() != 0 {
+                    v.discard_tail();
+                }
+            }
+        }
         loop {
             let floor = consumer + floor.max(LEAD_FLOOR_FRAMES);
-            let target = self.target(floor, position).min(limit);
+            let target = self.target(consumer, floor, position).min(limit);
             if target <= position {
                 break;
             }
@@ -695,9 +735,9 @@ impl Mixer {
                 if v.state == VoiceState::Stopped {
                     continue;
                 }
-                // After a gap the converter resumes from the frames it holds:
-                // nothing the program wrote is dropped.
-                let flush = v.flushes_at(position, floor);
+                // A write after a gap resumes from any frame the converter
+                // still holds; only a tail stranded on a dry device is dropped.
+                let flush = v.flushes_at(position, consumer, floor);
                 let bytes_start = v.ring.consumer;
                 let rendered = v.conv.render(&mut v.ring, v.fmt, &mut acc[..2 * frames], flush);
                 if rendered != 0 {
@@ -723,11 +763,11 @@ impl Mixer {
         report
     }
 
-    fn target(&self, floor: u64, producer: u64) -> u64 {
+    fn target(&self, consumer: u64, floor: u64, producer: u64) -> u64 {
         let mut shortest = u64::MAX;
         let mut longest = producer;
         for (_, v) in self.voices() {
-            let horizon = v.horizon(producer, floor);
+            let horizon = v.horizon(producer, consumer, floor);
             longest = longest.max(horizon);
             if v.state == VoiceState::Running && !v.underrun_active {
                 shortest = shortest.min(horizon);

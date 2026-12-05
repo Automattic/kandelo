@@ -1359,6 +1359,31 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_ran_dry_drops_the_held_frame_instead_of_playing_it_alone() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        // Enough data that the mix stays above the lead floor and leaves the
+        // converter's held frame for later.
+        write(h, &frames(&[(9, 9); 600]), false).unwrap();
+        reconcile();
+        let mixed = producer();
+        assert!(mixed > 0);
+        // The kernel was busy while the clock played everything mixed: the
+        // first reconcile afterwards finds the device dry.
+        publish_consumer(mixed);
+        reconcile();
+        assert_eq!(producer(), mixed, "a held frame mixed alone after silence");
+        assert_eq!(output_delay(h).unwrap(), 0);
+        assert_eq!(voice_underruns_for_test(h), 1);
+        // The next write starts a new run of audio from the device's clock.
+        write(h, &frames(&[(7, 7); 600]), false).unwrap();
+        reconcile();
+        assert!(producer() > mixed);
+    }
+
+    #[test]
     fn a_stream_that_stops_writing_plays_its_last_frame_and_reaches_zero_delay() {
         let _guard = lock();
         claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();

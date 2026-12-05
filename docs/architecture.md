@@ -6441,10 +6441,16 @@ its optional observer after the update returns.
 every frame it took (with a non-48 kHz stream it holds one input frame for
 interpolation) and the clock has played them. A running stream that simply
 stops writing plays out that held frame once the clock's floor reaches the
-end of its data, so its `GETODELAY` reaches zero, and a later write continues
-from the held frame: an underrun gap drops nothing the program wrote. Free space counts that held
-frame as consumed, so a program that waits for its whole buffer to be free
-before writing again still makes progress.
+end of its data, so its `GETODELAY` reaches zero. A write that arrives while
+the frame is still held continues from it. The held frame is mixed only while
+the device still has audio queued ahead of the clock, so it directly follows
+the audio before it. If the device has already run dry, for example because
+the kernel was busy past the queued audio, the mixer drops the frame and
+counts it as played. Mixed on its own after silence, one frame would be a
+click, and the AudioWorklet would count the silence after it as a second
+underrun. Free space counts the held frame as consumed, so a program that
+waits for its whole buffer to be free before writing again still makes
+progress.
 
 A permanent sink failure is distinct from recoverable browser suspension. The
 host latches a shared fatal flag and wakes the kernel: writes and drains fail
