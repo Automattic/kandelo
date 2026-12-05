@@ -1,0 +1,15 @@
+kind = "source"
+name = "llvm-22-source"
+version = "22.1.8"
+
+# LDC 1.43.0 links LLVM 22's C++ API, the version LDC's own release packages
+# use. The D toolchain builds this release's WebAssembly backend for the
+# guest compiler.
+[source]
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/llvm-project-22.1.8.src.tar.xz"
+sha256 = "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888"
+provider = "archive"
+
+[license]
+spdx = "Apache-2.0 WITH LLVM-exception"
+url = "https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/LICENSE.TXT"
