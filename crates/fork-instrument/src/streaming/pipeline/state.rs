@@ -103,7 +103,7 @@ impl ModuleState {
             cursor.function,
             StateHooks {
                 mutation_begin: tables.mutation_begin,
-                reconcile: tables.reconcile,
+                guard: tables.inline_guard(),
                 tables: tables.markers(),
                 data: roots.data_drop_bits()?,
                 elements: roots.element_drop_bits()?,

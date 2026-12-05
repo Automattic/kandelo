@@ -34,7 +34,13 @@ impl FunctionTransform for Transform {
 fn hooks(tables: impl IntoIterator<Item = u32>) -> StateHooks {
     StateHooks {
         mutation_begin: 0,
-        reconcile: 3,
+        guard: InlineTableGuard {
+            generation_address: 0,
+            memory: 0,
+            wasm32: true,
+            last_generation: 1,
+            reconcile: 3,
+        },
         tables: tables
             .into_iter()
             .map(|t| (t, TableMarkers { mark: 1, grow: 2 }))
@@ -81,6 +87,7 @@ fn lowered_indirect_transports_keep_their_target_and_table_guard() {
     let input = wat::parse_str(format!(
         r#"(module {HOOKS}
       (import "h" "transport" (func (param i32) (result i32)))
+      {STATE}
       (type $answer (func (result i32)))
       (table (export "table") 1 funcref) (elem (i32.const 0) func $answer)
       (func $answer (result i32) i32.const 9)
@@ -117,9 +124,11 @@ fn lowered_indirect_transports_keep_their_target_and_table_guard() {
       const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
       e = new WebAssembly.Instance(module, { h: {
         begin() { throw new Error('unexpected mutation'); }, mark() {}, grow() {},
-        guard() { events.push('guard'); },
+        guard() { events.push('guard'); return 0n; },
+        generation: new WebAssembly.Global({ value: 'i64' }, 0n),
         transport(index) { events.push(['transport', index]); return e.table.get(index)(); },
       } }).exports;
+      new BigInt64Array(e.memory.buffer)[0] = 1n;
       assert.equal(e.call(), 10); assert.equal(e.tail(), 9);
       assert.deepEqual(events, ['guard', ['transport', 0], 'guard', ['transport', 0]]);
     "#,
@@ -168,19 +177,28 @@ fn transform(
     bytes
 }
 
+// Global 0 holds the generation word's address (0); global 1 is the
+// instance's last applied generation. A test makes every guard take its slow
+// path by storing a generation that `guard` never returns.
 const HOOKS: &str = r#"
   (import "h" "begin" (func $begin))
   (import "h" "mark" (func $mark (param i64 i64)))
   (import "h" "grow" (func $grow (param i64 i64)))
-  (import "h" "guard" (func $guard))
+  (import "h" "guard" (func $guard (result i64)))
+  (import "h" "generation" (global $generation i64))
+"#;
+// Definitions that follow every import of a test module.
+const STATE: &str = r#"
+  (global $last (mut i64) (i64.const 0))
+  (memory (export "memory") 1)
 "#;
 
 #[test]
 fn barriers_and_drop_bits_execute_in_non_fork_functions_and_preserve_traps() {
     let input = wat::parse_str(format!(
-        r#"(module {HOOKS}
+        r#"(module {HOOKS} {STATE}
       (type $answer (func (result i32)))
-      (memory 1) (data $data "x")
+      (data $data "x")
       (table $a 2 2 funcref) (table $b 2 funcref)
       (elem $elem func $answer)
       (global $bits (export "bits") (mut i32) (i32.const 0))
@@ -201,10 +219,10 @@ fn barriers_and_drop_bits_execute_in_non_fork_functions_and_preserve_traps() {
     ))
     .unwrap();
     let mut state_hooks = hooks([0, 1]);
-    state_hooks.data.insert(0, DropBit { global: 0, mask: 2 });
+    state_hooks.data.insert(0, DropBit { global: 2, mask: 2 });
     state_hooks
         .elements
-        .insert(0, DropBit { global: 0, mask: 1 });
+        .insert(0, DropBit { global: 2, mask: 1 });
     let bytes = transform(&input, BTreeSet::from([0, 1]), None, state_hooks.clone());
     assert_eq!(
         bytes,
@@ -215,11 +233,14 @@ fn barriers_and_drop_bits_execute_in_non_fork_functions_and_preserve_traps() {
     let script = r#"
       const fs=require('fs'), assert=require('assert');
       const events=[];
-      const imports={h:{begin:()=>events.push(['begin']), guard:()=>events.push(['guard']),
+      const imports={h:{begin:()=>events.push(['begin']),
+        guard:()=>{events.push(['guard']); return 0n;},
+        generation:new WebAssembly.Global({value:'i64'},0n),
         mark:(a,b)=>events.push(['mark',String(a),String(b)]),
         grow:(a,b)=>events.push(['grow',String(a),String(b)])}};
       const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));
       const e=new WebAssembly.Instance(m,imports).exports;
+      new BigInt64Array(e.memory.buffer)[0]=1n;
       assert.equal(e.work(),9);
       assert.deepStrictEqual(events,[['begin'],['mark','0','1'],['begin'],['mark','1','1'],
         ['begin'],['mark','0','0'],['begin'],['mark','0','1'],['begin'],
@@ -247,7 +268,7 @@ fn barriers_and_drop_bits_execute_in_non_fork_functions_and_preserve_traps() {
 #[test]
 fn typed_and_mixed_width_tables_have_valid_helper_signatures() {
     let input = wat::parse_str(format!(
-        r#"(module {HOOKS}
+        r#"(module {HOOKS} {STATE}
       (type $void (func)) (type $duplicate (func))
       (type $typed (func (param i32) (result i32)))
       (table $wide i64 2 funcref) (table $narrow 2 funcref)
@@ -269,7 +290,7 @@ fn typed_and_mixed_width_tables_have_valid_helper_signatures() {
 #[test]
 fn immutable_resume_dispatch_has_no_consumer_barrier() {
     let input = wat::parse_str(format!(
-        r#"(module {HOOKS}
+        r#"(module {HOOKS} {STATE}
       (table 1 funcref)
       (func (export "read") table.size drop i32.const 0 table.get drop))"#
     ))
@@ -290,7 +311,7 @@ fn immutable_resume_dispatch_has_no_consumer_barrier() {
 #[test]
 fn helper_budget_and_incomplete_marker_plans_fail_before_emission() {
     let input = wat::parse_str(format!(
-        r#"(module {HOOKS} (table 1 funcref)
+        r#"(module {HOOKS} {STATE} (table 1 funcref)
       (func i32.const 0 ref.null func table.set))"#
     ))
     .unwrap();
