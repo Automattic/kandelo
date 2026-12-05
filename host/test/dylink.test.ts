@@ -6,7 +6,7 @@ import { describe, it, expect } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
-  dylinkMappingRefusal,
+  dylinkRefusesMapping,
   parseDylinkSection,
   loadSharedLibrary,
   loadSharedLibrarySync,
@@ -3499,7 +3499,7 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
   });
 });
 
-describe("dylinkMappingRefusal", () => {
+describe("dylinkRefusesMapping", () => {
   // A module whose only content is one function import of type () -> ().
   const importing = (module: string, name: string): WebAssembly.Module => {
     const encoder = new TextEncoder();
@@ -3514,12 +3514,11 @@ describe("dylinkMappingRefusal", () => {
   };
 
   it("refuses mappings in an uninstrumented program that can start threads", () => {
-    expect(dylinkMappingRefusal(importing("kernel", "kernel_clone"), false))
-      .toMatch(/starts threads but is not fork-instrumented/);
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), false)).toBe(true);
   });
 
   it("allows mappings with table barriers or a single table", () => {
-    expect(dylinkMappingRefusal(importing("kernel", "kernel_clone"), true)).toBeUndefined();
-    expect(dylinkMappingRefusal(importing("kernel", "kernel_exit"), false)).toBeUndefined();
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), true)).toBe(false);
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_exit"), false)).toBe(false);
   });
 });

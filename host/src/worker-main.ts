@@ -26,7 +26,7 @@ import {
   tableLength,
   type GroupedSideModuleBinding,
   dylinkActivationOwnerRole,
-  dylinkMappingRefusal,
+  dylinkRefusesMapping,
   parseDylinkSection,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
@@ -1202,8 +1202,8 @@ export function buildDlopenImports(
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
-  /** `dylinkMappingRefusal` for the main program: refuse every mapping. */
-  mappingRefusal?: string,
+  /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
+  refusesMapping = false,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1930,9 +1930,9 @@ export function buildDlopenImports(
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
 
   function mapGuestModule(packetPtr: WasmGuestPointer, packetLength: number, action: number): number {
-    // Like the loader's other refusals, the guest sees EINVAL and dlerror()
-    // reports that activation failed.
-    if (mappingRefusal !== undefined) return -22;
+    // libc's dlopen() reports this code as a threaded program that needs
+    // table barriers (libc/glue/dlopen.c).
+    if (refusesMapping) return -ERRNO.EOPNOTSUPP;
     if (!acquireMainDlopenLock()) return -22;
     let transaction = 0;
     try {
@@ -4669,7 +4669,7 @@ export async function centralizedWorkerMain(
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
-        dylinkMappingRefusal(module, false),
+        dylinkRefusesMapping(module, false),
       );
       const importObject = buildImportObject(
         module,
@@ -6135,7 +6135,7 @@ export async function centralizedThreadWorkerMain(
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),
-      dylinkMappingRefusal(module, hasForkInstrumentation),
+      dylinkRefusesMapping(module, hasForkInstrumentation),
     );
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({

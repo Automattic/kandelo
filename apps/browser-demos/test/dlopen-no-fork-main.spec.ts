@@ -92,6 +92,6 @@ test("an uninstrumented threaded program refuses to map modules", async ({ page 
   ]);
   expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
   expect(result.stdout).toContain(
-    `late refused: side module inspection failed: ${NO_FORK_DLOPEN_PLAIN}`,
+    `late refused: threaded program needs wasm-fork-instrument table barriers to load ${NO_FORK_DLOPEN_PLAIN}`,
   );
 });
