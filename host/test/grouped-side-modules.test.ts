@@ -205,11 +205,8 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     const detail = JSON.stringify({ ordinary, grouped }, null, 1);
     expect(ordinary.status, detail).toBe(0);
     expect(grouped.status, detail).toBe(0);
-    // The line a child forked from a pthread prints is missing from the
-    // grouped run (grouped_fork_child_of_a_pthread_keeps_its_stdout below);
-    // its exit status, which both runs print, carries the same check.
     const lines = (text: string) => text.split('\n')
-      .filter(line => line && !line.startsWith('no-variant ') && !line.startsWith('tls-fork child='));
+      .filter(line => line && !line.startsWith('no-variant '));
     expect(lines(grouped.stdout), detail).toEqual(lines(ordinary.stdout));
     // The runs differ in backend, as the refusal and the group show.
     expect(ordinary.stdout).toContain('no-variant loaded\n');
@@ -251,13 +248,8 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       expect(result.stdout, detail).toContain('tls-exit leaked=0\n');
       // The child exits 0 only if it read the forking thread's 500, a dlsym
       // of a thread-local symbol named the forking thread's object, and its
-      // dlclose unmapped that block (round 5, C4). Its own line is checked
-      // on the ordinary backend only: in the grouped run a child forked from
-      // a pthread exits 0 but its stdout line does not arrive (round 4, not
-      // yet attributed).
-      if (backend === 'ordinary') {
-        expect(result.stdout, detail).toMatch(/tls-fork child=500 dlsym=[01] dlclose=0 mapped=1->0\n/);
-      }
+      // dlclose unmapped that block (round 5, C4).
+      expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
       expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
       expect(result.stdout, detail).toContain('tls-dlclose own=1 dlclose=0 mapped=1->0\n');
@@ -269,32 +261,27 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
 
   // POSIX: dlsym of a thread-local object names the calling thread's
   // instance. Lost in the develop merge (round 6), when dlsym moved into
-  // the guest; restored in round 7 by the loader's TLS_BASE request. The
-  // grouped child's own line waits on
-  // grouped_fork_child_of_a_pthread_keeps_its_stdout; its exit status
-  // carries the same check.
+  // the guest; restored in round 7 by the loader's TLS_BASE request.
   it('dlsym_of_a_thread_local_symbol_names_the_calling_threads_object', async () => {
     for (const backend of ['ordinary', 'memory-group'] as const) {
       const result = await run(backend);
       const detail = `${backend}: ${JSON.stringify(result)}`;
       expect(result.stdout, detail).toContain('tls-dlsym main=1 thread=1\n');
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
-      if (backend === 'ordinary')
-        expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
+      expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
     }
   }, 300_000);
 
-  // Found in slice 7 round 4: in a grouped process, a child forked from a
-  // pthread runs (it exits 0, having read the forking thread's
-  // thread-local value) but its printf line never reaches stdout; the same
-  // child of an ordinary process prints it. Not yet attributed.
-  it.fails('grouped_fork_child_of_a_pthread_keeps_its_stdout', async () => {
+  // Found in slice 7 round 4 (C2): in a grouped process, a child forked
+  // from a pthread printed nothing. The fork itself failed: the kernel
+  // gives that child the thread's channel, whose control page held no
+  // dynamic-loader archive, so the child's replay found no loaded module
+  // ("module activation 1 has no declaration"), and the fixture read the
+  // failed fork's status as 0. The child now adopts the parent's archive.
+  it('grouped_fork_child_of_a_pthread_keeps_its_stdout', async () => {
     const grouped = await run('memory-group');
-    // The precondition: the child ran and exited 0. Without it the body
-    // returns rather than throws, so `it.fails` reports this case failed
-    // instead of counting an earlier death as the expected failure.
-    if (!grouped.stdout.includes('tls-fork status=0 main=11\n')) return;
-    expect(grouped.stdout).toMatch(/tls-fork child=500 dlsym=[01] dlclose=0 mapped=1->0\n/);
+    expect(grouped.stdout, JSON.stringify(grouped)).toContain('tls-fork status=0 main=11\n');
+    expect(grouped.stdout, JSON.stringify(grouped)).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
   }, 300_000);
 
   // A module a pthread loads serves every thread: the loader calls it,

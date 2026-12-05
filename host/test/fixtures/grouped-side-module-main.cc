@@ -6,6 +6,7 @@
 // and after each of two dlopens of argv[2] and after a fresh load of
 // argv[1], so the test can read the memory group's accounting at each point.
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,8 +205,16 @@ void *fork_thread(void *argument) {
     // dlsym_of_a_thread_local_symbol_names_the_calling_threads_object.
     _exit(value == 500 && named && closed == 0 && before == 1 && after == 0 ? 0 : 1);
   }
+  // A failed fork reports its errno: waitpid(-1) would leave status 0.
+  if (child < 0) {
+    forking->status = 1000 + errno;
+    return nullptr;
+  }
   int status = 0;
-  waitpid(child, &status, 0);
+  if (waitpid(child, &status, 0) != child) {
+    forking->status = 2000 + errno;
+    return nullptr;
+  }
   forking->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
   return nullptr;
 }

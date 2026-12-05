@@ -3113,6 +3113,34 @@ export function forkSaveBufferOverrun(
   return currentPos > bufferEnd ? currentPos - bufferEnd : 0;
 }
 
+/**
+ * Copy the dynamic-loader control words (archive head, lock, owner and
+ * generation fence) from one control page to another in the same memory.
+ */
+function adoptForkProcessControl(
+  memory: ProcessMemorySource,
+  from: number,
+  to: number,
+  ptrWidth: 4 | 8,
+): void {
+  const view = processDataView(memory);
+  const wide = ptrWidth === 8;
+  const slots: [number, number][] = [
+    [wide ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32, ptrWidth],
+    [wide ? DLOPEN_LOCK_OFFSET_WASM64 : DLOPEN_LOCK_OFFSET_WASM32, 4],
+    [wide ? DLOPEN_OWNER_OFFSET_WASM64 : DLOPEN_OWNER_OFFSET_WASM32, 4],
+    [wide ? DLOPEN_GENERATION_OFFSET_WASM64 : DLOPEN_GENERATION_OFFSET_WASM32, 8],
+  ];
+  for (const [offset, size] of slots) {
+    if (from < offset || to < offset) {
+      throw new RangeError("fork process control page is below the slot offset");
+    }
+    for (let i = 0; i < size; i++) {
+      view.setUint8(to - offset + i, view.getUint8(from - offset + i));
+    }
+  }
+}
+
 // Host-private control slots below the process main channel's fork buffer.
 // Fork's memcpy carries the parent's dlopen archive into the child intact;
 // the child walks it to replay each module before wpk_fork rewind. These are
@@ -3955,6 +3983,25 @@ export async function centralizedWorkerMain(
       let inheritedLaunchRoot = 0;
       let childArena: ForkModuleStateArena | null = null;
       if (initData.isForkChild) {
+        if (
+          !borrowedForkChild &&
+          initData.forkProcessControlAddr !== undefined &&
+          initData.forkProcessControlAddr !== dlopenArchiveControlAddr
+        ) {
+          // A grouped child forked from a pthread runs on that thread's
+          // channel (the kernel's fork layout), so its process control page
+          // is the thread's, which holds no dynamic-loader archive. Adopt the
+          // parent process's archive words from the copied memory before
+          // anything reads them; the lock and owner are reset below like any
+          // fork child's. Without this the child found no loaded modules and
+          // its replay failed ("module activation N has no declaration").
+          adoptForkProcessControl(
+            memory,
+            initData.forkProcessControlAddr,
+            dlopenArchiveControlAddr,
+            ptrWidth,
+          );
+        }
         if (
           !borrowedForkChild &&
           (initData.forkChildThreadFnPtr !== undefined

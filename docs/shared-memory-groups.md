@@ -354,9 +354,11 @@ thread exit and `dlclose`, and a child forked from a thread keeps that
 thread's values and block (its `dlclose` frees it, and `dlsym` of a
 thread-local symbol names it). A module a pthread loads serves the main
 thread and later pthreads, each with its own block, and the main thread
-can close it (`pthread_dlopen_serves_every_thread`). One
-difference remains, recorded as an expected failure: in a grouped process,
-a child forked from a pthread runs but its stdout line does not arrive. A C++ side module
+can close it (`pthread_dlopen_serves_every_thread`). A grouped child
+forked from a pthread runs on that thread's channel (the kernel's fork
+layout), so its Worker adopts the parent process's dynamic-loader archive
+words from the copied control page below the parent's main channel before
+replay; the ordinary child keeps the main channel and needs no copy. A C++ side module
 with a catch handler links its own unwinder, because the Wasm unwinder's
 landing-pad context is thread-local and wasm-ld cannot relocate TLS
 against another module. PostgreSQL and Apache are later

@@ -2182,6 +2182,9 @@ export interface GroupedForkLaunchRequest {
   readonly childReplica: PreparedGroupReplica;
   readonly channelOffset: number;
   readonly continuation: ForkContinuationContext;
+  /** The parent's process control page (its main channel's), whose
+   * dynamic-loader archive words a thread-fork child adopts. */
+  readonly processControlAddr: number;
 }
 
 export interface ResolvedSpawnProgram {
@@ -24010,6 +24013,14 @@ export class CentralizedKernelWorker {
     this.#consumeGroupOperationEffect(pending, reply, entry);
   }
 
+  /** The control page below a process's main channel, where its Worker
+   * keeps the dynamic-loader archive words. */
+  #groupForkProcessControlAddr(parentPid: number): number {
+    const main = this.processes.get(parentPid)?.channels[0];
+    if (!main) this.#memoryGroupProtocolError('Grouped fork parent has no main channel');
+    return main.channelOffset - FORK_BUF_SIZE;
+  }
+
   #launchGroupFork(pending: PendingGroupFork, entry: KernelWorkerEntryContext): void {
     const child = pending.childReceipt!, handle = pending.prepared!;
     pending.launching = true;
@@ -24039,7 +24050,8 @@ export class CentralizedKernelWorker {
       let launch: Promise<void>;
       try {
         launch = this.#resolvePromise(pending.launch({ parentPid: pending.receipt.pid, childPid: child.pid,
-          parentSource: pending.registration.source as GroupProcessAddressSpace, childReplica: handle, channelOffset: pending.childChannelOffset!, continuation: pending.continuation! }));
+          parentSource: pending.registration.source as GroupProcessAddressSpace, childReplica: handle, channelOffset: pending.childChannelOffset!, continuation: pending.continuation!,
+          processControlAddr: this.#groupForkProcessControlAddr(pending.receipt.pid) }));
       } catch (cause) { reject(cause); return undefined; }
       this.#continuePromise(launch, () => {
         this.#runOrDeferAllocatedForkCompletionKernelEntry(child.pid, 'grouped fork launch completion', next => {

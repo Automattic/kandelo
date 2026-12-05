@@ -111,6 +111,13 @@ export interface CentralizedWorkerInitMessage {
   forkChildThreadFnPtr?: number;
   forkChildThreadArgPtr?: number;
   /**
+   * A grouped child forked from a pthread runs on that thread's channel,
+   * whose control page is not the process's. This is the parent's process
+   * control page (below its main channel) in the child's copied memory;
+   * the child adopts its dynamic-loader archive words before replay.
+   */
+  forkProcessControlAddr?: number;
+  /**
    * The fork caller was a vfork child, which publishes its launch root in its
    * own borrowed control slot. The copied process anchor still holds the
    * parked vfork parent's root, so the child adopts `forkBufAddr` instead of
