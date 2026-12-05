@@ -626,16 +626,20 @@ _Noreturn void kernel_exit(int32_t status);
  * kernel_heap_safepoint import allocates from JavaScript so the VM can finish
  * that collection, and returns the next bound in nanoseconds, or a negative
  * value when its engine needs no safepoints. The first bound applies before
- * the host has answered; after a negative answer every wait in this image is
- * unbounded again. See docs/browser-support.md, "JavaScriptCore garbage
- * collection and blocked workers".
+ * the host has answered. A negative answer makes every later wait in this
+ * image unbounded, but only once the call that received it has completed:
+ * that call keeps the answer in a local until its channel is IDLE again. See
+ * docs/browser-support.md, "JavaScriptCore garbage collection and blocked
+ * workers".
  */
 __attribute__((import_module("kernel"), import_name("kernel_heap_safepoint")))
 int64_t kernel_heap_safepoint(void);
 
 #define HEAP_SAFEPOINT_FIRST_BOUND_NS 100000000LL
 
-/* Shared by this image's threads; any thread may store the host's answer. */
+/* Shared by this image's threads. Any thread may store the host's answer,
+ * but only after its own channel's IDLE reset: between PENDING and that
+ * reset the store could reach a copy-on-write page (see __do_syscall_impl). */
 static int64_t heap_safepoint_bound_ns = HEAP_SAFEPOINT_FIRST_BOUND_NS;
 
 /*
@@ -1849,11 +1853,12 @@ restart_wait_syscall:
      * shadow stack, where cross-thread memory writes can corrupt it.
      * Reading from the global (a per-instance register) is immune.
      *
-     * From the PENDING store above to the IDLE reset below, the kernel owns
-     * this channel and no store may touch any page other than the
-     * channel's. A grouped fork can leave any other private page
-     * copy-on-write, and breaking that alias sends request 603 on this
-     * same channel, which is busy until the IDLE reset. */
+     * From the PENDING store above through the IDLE reset below, the kernel
+     * owns this channel: make no store except that IDLE reset itself, not
+     * even to the channel. A grouped fork can leave any private page
+     * copy-on-write, and breaking that alias sends
+     * MEMORY_GROUP_BREAK_COW_V1 on this same channel, which cannot carry
+     * it until the IDLE reset. */
     /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
      * bounded so a JavaScriptCore VM can finish a collection it is
      * suspected to have handed to this blocked thread; see the comment at
