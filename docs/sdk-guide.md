@@ -435,7 +435,11 @@ table barriers bring a Worker's table up to date before it calls through
 a pointer into a plugin another thread loaded. Without `fork` no function
 is made resumable, and that program loads instrumented and uninstrumented
 plugins alike. It refuses a plugin that imports `fork`: link the
-executable with `-ldl` if its plugins may fork.
+executable with `-ldl` if its plugins may fork. Package installs
+instrument such an executable automatically. If you build one outside
+the package system, run the instrumenter on it: the hosts refuse every
+`dlopen` in an uninstrumented program that can start threads, because
+its threads could not call into the loaded module.
 
 Build systems often add `-ldl` as soon as they find `dlopen`, so `-ldl`
 alone keeps `fork` for plugins. If the program's plugins never fork,

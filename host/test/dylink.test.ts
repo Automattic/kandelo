@@ -6,6 +6,7 @@ import { describe, it, expect } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
+  dylinkMappingRefusal,
   parseDylinkSection,
   loadSharedLibrary,
   loadSharedLibrarySync,
@@ -3529,5 +3530,30 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
             (catch $exc))))
     `, "tag"), createLoadOptions());
     expect((lib.exports.throw_and_catch as Function)()).toBe(42);
+  });
+});
+
+describe("dylinkMappingRefusal", () => {
+  // A module whose only content is one function import of type () -> ().
+  const importing = (module: string, name: string): WebAssembly.Module => {
+    const encoder = new TextEncoder();
+    const moduleName = encoder.encode(module);
+    const fieldName = encoder.encode(name);
+    const body = [1, moduleName.length, ...moduleName, fieldName.length, ...fieldName, 0, 0];
+    return new WebAssembly.Module(new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+      0x02, body.length, ...body,
+    ]));
+  };
+
+  it("refuses mappings in an uninstrumented program that can start threads", () => {
+    expect(dylinkMappingRefusal(importing("kernel", "kernel_clone"), false))
+      .toMatch(/starts threads but is not fork-instrumented/);
+  });
+
+  it("allows mappings with table barriers or a single table", () => {
+    expect(dylinkMappingRefusal(importing("kernel", "kernel_clone"), true)).toBeUndefined();
+    expect(dylinkMappingRefusal(importing("kernel", "kernel_exit"), false)).toBeUndefined();
   });
 });
