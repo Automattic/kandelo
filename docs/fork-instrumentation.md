@@ -2485,8 +2485,10 @@ also rewrites historical loader imports and records the fork metadata.
 The package installer's `auto` policy therefore instruments every
 executable that imports the module mapper, with or without the fork
 entry. The hosts refuse every mapping in an uninstrumented program that
-imports `kernel.kernel_clone` (`dylinkMappingRefusal` in
+imports `kernel.kernel_clone` (`dylinkRefusesMapping` in
 `host/src/dylink.ts`): a thread there would call an empty table slot.
+The mapper answers with `EOPNOTSUPP`, and `dlerror()` reports that the
+threaded program lacks table barriers.
 
 The linker keeps the fork entry in a program that can map modules only when
 the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked

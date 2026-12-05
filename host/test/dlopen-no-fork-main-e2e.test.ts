@@ -104,7 +104,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
 
   // Without the barriers a Worker would call an empty table slot, so the
   // hosts refuse every mapping in an uninstrumented program that can start
-  // threads (dylinkMappingRefusal in host/src/dylink.ts).
+  // threads (dylinkRefusesMapping in host/src/dylink.ts), and dlerror() says why.
   it("refuses to map modules into an uninstrumented threaded program", async () => {
     const result = await runCentralizedProgram({
       programPath: fixture.threadsRawPath,
@@ -114,9 +114,8 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
       timeout: 30_000,
     });
     expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
-    // The hosts refuse before inspecting the module's imports.
     expect(result.stdout).toContain(
-      `late refused: side module inspection failed: ${NO_FORK_DLOPEN_PLAIN}`,
+      `late refused: threaded program needs wasm-fork-instrument table barriers to load ${NO_FORK_DLOPEN_PLAIN}`,
     );
   }, 60_000);
 });

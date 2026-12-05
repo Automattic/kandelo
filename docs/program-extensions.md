@@ -501,6 +501,13 @@ are defined.
 | Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
+A negative result is a negated errno. `ENOEXEC` means the module is
+not a loader v1 side module for the program's pointer width.
+`EOPNOTSUPP` means the program cannot map modules: it can start threads
+but lacks the instrumenter's table barriers
+([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
+Libc's `dlerror()` names both causes.
+
 Inspection returns the module's needed names, import rows and symbol
 index in one transfer. Libc selects providers and builds a binding
 vector before calling Map. The stable record contains addresses for
