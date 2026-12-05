@@ -11139,7 +11139,7 @@ fn ensure_built_uncached(
         // Library deps and source deps are linked at compile time via
         // WASM_POSIX_DEP_* env vars and don't need a binaries/ entry.
         if let Some(bdir) = opts.binaries_dir {
-            if matches!(dep_m.kind, ManifestKind::Program) && !dep_m.program_outputs.is_empty() {
+            if publishes_binaries_mirror(&dep_m) {
                 let cache_key_sha = manifest_cache_key_sha_for_policy(
                     &dep_m,
                     registry,
@@ -18741,7 +18741,7 @@ fn cmd_resolve(
     // (which would also fire from archive-stage's ensure_built call,
     // where placing target symlinks isn't desired).
     if let Some(bdir) = binaries_dir {
-        if matches!(m.kind, ManifestKind::Program) && !m.program_outputs.is_empty() {
+        if publishes_binaries_mirror(m) {
             let cache_key_sha = manifest_cache_key_sha_for_policy(
                 m,
                 registry,
@@ -18763,6 +18763,18 @@ fn cmd_resolve(
 
     println!("{}", path.display());
     Ok(())
+}
+
+/// Whether a resolved package publishes into `<binaries>/programs/<arch>/`:
+/// a program with outputs, and a library whose `[[side_modules]]` an image
+/// installs as lazy files served from that mirror (as the source-only
+/// projection does), so a host using fetched binaries serves them too.
+fn publishes_binaries_mirror(manifest: &DepsManifest) -> bool {
+    match manifest.kind {
+        ManifestKind::Program => !manifest.program_outputs.is_empty(),
+        ManifestKind::Library => manifest.projects_to_program_mirror(),
+        ManifestKind::Source => false,
+    }
 }
 
 /// Publish one resolved program through the identity contract of its target
@@ -18797,6 +18809,12 @@ fn publish_resolved_program_artifacts(
     };
 
     if publishes_to_local_tier {
+        // The direct local tier holds program generations only. A local
+        // build serves a library's side modules from the source-only
+        // projection (`local-binaries/source-only-v1`) instead.
+        if manifest.kind == ManifestKind::Library {
+            return Ok(());
+        }
         if !force_source_build && resolved_local_generation_is_current(
             manifest,
             &publication_root,
@@ -21675,8 +21693,15 @@ where
     F: FnMut(&Path) -> Result<(), String>,
 {
     let outputs = &manifest.program_outputs;
-    if outputs.is_empty() {
+    // A library with side modules publishes only its mirror members, which
+    // are always more than one (each module and its grouped variant).
+    if outputs.is_empty() && manifest.kind != ManifestKind::Library {
         return Err(format!("program {:?} has no [[outputs]]", manifest.name));
+    }
+    if !manifest.projects_to_program_mirror()
+        || (manifest.kind == ManifestKind::Library && !manifest.uses_package_mirror_directory())
+    {
+        return Err(format!("{}: has no program-mirror members to publish", manifest.spec()));
     }
     let binaries_dir = canonical_real_directory(binaries_dir, "binaries publication root")?;
     let programs_root = binaries_dir.join("programs");
@@ -21829,9 +21854,9 @@ impl PackageClosureMirrorPlan {
         canonical: &Path,
         arch_root: &Path,
     ) -> Result<Self, String> {
-        if !matches!(manifest.kind, ManifestKind::Program) {
+        if !manifest.projects_to_program_mirror() {
             return Err(format!(
-                "{}: only program packages can populate the program mirror",
+                "{}: only programs and libraries with side modules populate the program mirror",
                 manifest.spec()
             ));
         }
@@ -21879,7 +21904,7 @@ impl PackageClosureMirrorPlan {
                 &mut links_by_destination,
             )?;
         }
-        for runtime_file in &manifest.runtime_files {
+        for runtime_file in manifest.mirror_runtime_files().iter() {
             Self::insert_link(
                 manifest,
                 &canonical_root,
@@ -21889,7 +21914,7 @@ impl PackageClosureMirrorPlan {
             )?;
         }
 
-        let expected_count = manifest.program_outputs.len() + manifest.runtime_files.len();
+        let expected_count = manifest.program_closure_member_count();
         if links_by_destination.len() != expected_count {
             return Err(format!(
                 "{}: resolver mirror plan contains {} unique destinations for {} declared output/runtime artifacts",
@@ -39036,6 +39061,61 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A host that uses fetched binaries (a `--binaries-dir` mirror of the
+    /// resolver cache, not the source-only projection) serves a library's
+    /// side modules from `programs/<arch>/<library>/` too: the mirror links
+    /// each side module and its grouped variant into the library's cache
+    /// generation, and nothing else of the library. A library without side
+    /// modules publishes nothing there.
+    #[cfg(unix)]
+    #[test]
+    fn library_side_modules_are_published_into_the_binaries_mirror() {
+        let root = tempdir("library-side-module-binaries-mirror");
+        let package = root.join("udev");
+        fs::create_dir_all(&package).unwrap();
+        let toml = format!(
+            "kind = \"library\"\nname = \"udev\"\nversion = \"1.0\"\n\n[source]\n\
+             url = \"https://example.test/udev.tar.gz\"\nsha256 = \"{}\"\n\n[license]\nspdx = \"MIT\"\n\n\
+             [outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\nfiles = [\"lib/libudev-imports.txt\"]\n",
+            "0".repeat(64)
+        );
+        fs::write(
+            package.join("package.toml"),
+            format!("{toml}\n[[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.1\"\n"),
+        )
+        .unwrap();
+        let registry = Registry { roots: vec![root.clone()] };
+        let manifest = registry.load("udev").unwrap();
+        assert!(publishes_binaries_mirror(&manifest));
+        let canonical = root.join("cache/udev-1.0-rev1-wasm32-abi56-key");
+        fs::create_dir_all(canonical.join("lib")).unwrap();
+        let module = wat::parse_str(r#"(module (@custom "dylink.0" "") (import "env" "calloc" (func)))"#).unwrap();
+        let variant = shared_memory_side_modules::tests::variant_naming(&module);
+        for (path, bytes) in [
+            ("lib/libudev.a", b"archive".as_slice()),
+            ("lib/libudev.so", module.as_slice()),
+            ("lib/libudev-shared.wasm", variant.as_slice()),
+            ("lib/libudev-imports.txt", b"calloc\n".as_slice()),
+        ] {
+            fs::write(canonical.join(path), bytes).unwrap();
+        }
+        let canonical = fs::canonicalize(&canonical).unwrap();
+        let output = root.join("binaries");
+        fs::create_dir(&output).unwrap();
+        place_binaries_symlinks(&manifest, &canonical, &output, TEST_ARCH, &"a".repeat(64)).unwrap();
+        let mirror = output.join("programs").join(TEST_ARCH.as_str()).join("udev/lib");
+        for name in ["libudev.so", "libudev-shared.wasm"] {
+            assert_eq!(fs::read_link(mirror.join(name)).unwrap(), canonical.join("lib").join(name));
+        }
+        assert!(fs::symlink_metadata(mirror.join("libudev.a")).is_err());
+        assert!(fs::symlink_metadata(mirror.join("libudev-imports.txt")).is_err());
+        // Publishing again is a no-op on an already current mirror.
+        place_binaries_symlinks(&manifest, &canonical, &output, TEST_ARCH, &"a".repeat(64)).unwrap();
+
+        fs::write(package.join("package.toml"), toml).unwrap();
+        assert!(!publishes_binaries_mirror(&registry.load("udev").unwrap()));
     }
 
     #[test]

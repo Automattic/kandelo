@@ -1049,7 +1049,15 @@ records `kandelo-lazy:<mirror path>` for each, so the dev server, the Node
 host and a deployment's asset group serve them as they serve programs' lazy
 files. The projection is derived from `[[side_modules]]`
 (`DepsManifest::mirror_runtime_files`), so it adds nothing to the library's
-cache key.
+cache key. Every mirror carries them: the source-only projection
+(`local-binaries/source-only-v1`) copies them, and a `--binaries-dir`
+publication of the resolver cache (a host that uses fetched binaries) links
+them into the library's generation under the cache's `libs/` namespace,
+which the binary resolver accepts as a fetched generation and
+`scripts/stage-portable-resolver-binaries.sh` transports beside program
+generations. The direct local tier (`local-binaries/programs/`) holds
+program generations only; a local build serves a library's side modules
+from the source-only projection.
 
 A side module takes its libc, and anything else it does not define, from the
 program that loads it: each function it imports from `env` and each symbol it
@@ -1280,7 +1288,7 @@ Tier membership alone is not a package identity. Every selected symlink under
 the mutable `local-binaries/` or `binaries/` mirrors must resolve through its
 declared source-artifact suffix into one approved generation root. A fetched
 generation root must be a canonically named direct child of the program-cache
-namespace; a local generation root must be a direct child of that package's
+namespace (or, for a library's side modules, of the library-cache namespace); a local generation root must be a direct child of that package's
 hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
 exists. A versioned installed host package is one immutable installation

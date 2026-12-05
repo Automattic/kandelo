@@ -158,6 +158,16 @@ export function binaryProgramCacheRoot(): string {
   return join(binaryCacheRoot(), "programs");
 }
 
+/**
+ * The resolver cache's library namespace. A library that ships side
+ * modules publishes them into the program mirror (each module and its
+ * grouped variant), linked into its generation here, so an image's lazy
+ * side-module files resolve on a host that uses fetched binaries.
+ */
+export function binaryLibraryCacheRoot(): string {
+  return join(binaryCacheRoot(), "libs");
+}
+
 function isWellFormedUnicode(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const codeUnit = value.charCodeAt(index);
@@ -3353,7 +3363,7 @@ function pinScalarCandidate(
 }
 
 function isResolverOwnedProgramGenerationTarget(path: string): boolean {
-  const roots = [binaryProgramCacheRoot()];
+  const roots = [binaryProgramCacheRoot(), binaryLibraryCacheRoot()];
   try {
     roots.push(
       join(
@@ -3436,16 +3446,17 @@ function mutableGenerationIdentityFailure(
       : "local mirror targets are not one direct immutable local generation";
   }
   if (tier.identity === "program-cache") {
-    const expectedParentPath = binaryProgramCacheRoot();
-    if (!pathEntryExists(expectedParentPath)) {
-      return "fetched mirror targets are not one canonical program-cache generation";
-    }
-    const expectedParent = realpathSync(expectedParentPath);
+    // A program's generation lives in the cache's program namespace; a
+    // library's side modules link into the library's generation in its
+    // library namespace (binaryLibraryCacheRoot).
+    const expectedParents = [binaryProgramCacheRoot(), binaryLibraryCacheRoot()]
+      .filter((path) => pathEntryExists(path))
+      .map((path) => realpathSync(path));
     const generationName = basename(sharedRoot);
     // `xtask`'s `canonical_path`: `<name>-<version>-rev<N>-<arch>-abi<N>-<key>`.
     const hasCanonicalName = generationName.startsWith(`${packageName}-`)
       && new RegExp(`-rev[0-9]+-${arch}-abi[0-9]+-${cacheKey}$`).test(generationName);
-    return dirname(sharedRoot) === expectedParent && hasCanonicalName
+    return expectedParents.includes(dirname(sharedRoot)) && hasCanonicalName
       ? null
       : "fetched mirror targets are not one canonical program-cache generation";
   }

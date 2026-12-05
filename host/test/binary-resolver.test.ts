@@ -19,6 +19,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import {
   binariesDir,
+  binaryLibraryCacheRoot,
   binaryProgramCacheRoot,
   findRepoRoot,
   LAZY_BINARIES_URL_PREFIX,
@@ -3469,6 +3470,63 @@ wasm = "bin/${renamedOutput}.zip"
     expect(() => resolveBinary(fixture.members[0]!.relPath)).toThrow(
       /fetched mirror targets are not one canonical program-cache generation/,
     );
+  });
+
+  // A host that uses fetched binaries serves a library's side modules
+  // (each module and its grouped variant) from the program mirror, linked
+  // into the library's generation in the cache's library namespace, so an
+  // image's lazy libudev.so.1 resolves there as it does from the
+  // source-only projection (slice 7 round 7).
+  it("resolves a library's side modules from its fetched library-cache generation", () => {
+    const name = fixturePackageName();
+    writeFixturePackageManifest(name, `kind = "library"
+name = "${name}"
+version = "1.0.0"
+depends_on = []
+
+[source]
+url = "https://example.invalid/${name}.tar.gz"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[license]
+spdx = "MIT"
+
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
+`);
+    const members = ["lib/libudev.so", "lib/libudev-shared.wasm"].map((artifact) => ({
+      relPath: `programs/wasm32/${name}/${artifact}`,
+      sourceArtifact: artifact,
+    }));
+    writeFixturePackageProjection(name, members.map((member) => ({
+      kind: "runtime-file" as const,
+      sourceArtifact: member.sourceArtifact,
+      mirrorPath: `${name}/${member.sourceArtifact}`,
+      guestPath: "/usr/lib/libudev.so.1",
+      mode: 0o755,
+    })));
+    for (const root of [localBinariesDir(), binariesDir()]) {
+      cleanupDirs.add(join(root, "programs", "wasm32", name));
+    }
+    const libraryRoot = join(
+      binaryLibraryCacheRoot(),
+      `${name}-1.0.0-rev1-wasm32-abi1-${fixtureCacheKey(name)}`,
+    );
+    mkdirSync(libraryRoot, { recursive: true });
+    cleanupDirs.add(libraryRoot);
+    // The variant is a Wasm file, which the artifact policy checks.
+    const targets = members.map((member) => realpathSync(
+      linkClosureMember(binariesDir(), member, libraryRoot,
+        member.relPath.endsWith(".wasm") ? executableWasmWithAbi(ABI_VERSION) : member.relPath),
+    ));
+
+    expect(resolveBinary(members[0]!.relPath)).toBe(targets[0]);
+    expect(resolveLazyAssetPath(`kandelo-lazy:${members[1]!.relPath}`)).toBe(targets[1]);
   });
 
   it("pins canonical member paths across a concurrent live-directory swap", () => {
