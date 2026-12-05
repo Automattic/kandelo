@@ -1,7 +1,8 @@
 # Purpose: src/core/linux/SDL_udev.h, SDL_UDEV_Symbols declares the four
 # libudev unref functions it loads with dlsym (udev_device_unref,
 # udev_enumerate_unref, udev_monitor_unref, udev_unref) with libudev's
-# own return types (the object pointer) instead of void, as SDL3 does.
+# own return types (the object pointer) instead of void, as SDL's main
+# branch now does.
 #
 # Reason: libudev.h declares each unref function as returning its object
 # pointer; SDL2 2.32.10 calls them through void-returning pointers. Since
@@ -14,8 +15,11 @@
 # Justification: an upstream defect, not a Kandelo gap. Calling a function
 # through a pointer of an incompatible type is undefined behavior (C11
 # 6.3.2.3p8); native ABIs happen to ignore the unused return value, but a
-# WebAssembly call_indirect checks the full signature. SDL3 already
-# declares the right types (src/core/linux/SDL_udev.h on SDL main).
+# WebAssembly call_indirect checks the full signature. SDL fixed the
+# types on its main branch in commit 9b230dfb36d2 ("cmake: add
+# SDL_LIBUDEV_SHARED option", 2026-06-18; src/core/linux/SDL_udev.h lines
+# 67, 73, 82 and 84 after it). No SDL release carries it yet: SDL3
+# 3.4.2's SDL_udev.h still declares the four pointers void (line 67).
 # Covered by packages/registry/sdl2/test/runtime.test.ts ("evdev
 # preserves text ...", which loads libudev.so.1 and traps without this
 # patch) and host/test/kgpu-demos.test.ts (SDL2 playground, LÖVE, ffplay).
@@ -23,7 +27,8 @@
 # @suggest-upstream
 #
 # Exit: drop it when the packaged SDL2 declares these pointers with
-# libudev's return types, or when the port moves to SDL3.
+# libudev's return types, or when the port moves to an SDL3 release that
+# includes 9b230dfb36d2.
 
 --- a/src/core/linux/SDL_udev.h
 +++ b/src/core/linux/SDL_udev.h

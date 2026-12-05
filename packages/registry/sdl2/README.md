@@ -34,10 +34,12 @@ SDL 2.32.10 calls libudev's four unref functions through pointers
 declared as returning `void`, while libudev returns the object. Native
 code ignores the mismatch; a WebAssembly indirect call checks the whole
 signature and trapped in SDL's first device scan. The port declares
-libudev's types, as SDL3 does. [SDL2 udev types patch](patches/0015-udev-unref-return-types.patch)
+libudev's types, as SDL's main branch does since commit 9b230dfb36d2 (no
+SDL release has it yet). [SDL2 udev types patch](patches/0015-udev-unref-return-types.patch)
 
 `libudev.so` takes its libc from the program that loads it, so every SDL
-program exports the 32 libc functions it imports. `sdl2.pc`'s `Libs` carry
+program exports every libc function it imports (the list is
+`lib/libudev-imports.txt`). `sdl2.pc`'s `Libs` carry
 `-Wl,-u,<f> -Wl,--export=<f>` for each, from the list libudev-zero
 installs (`lib/libudev-imports.txt`, derived from the built module), and
 the build fails if one is missing. Programs that link `libSDL2.a` without
