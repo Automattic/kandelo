@@ -468,14 +468,17 @@ and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtrac
 An executable that can open a named side module declares
 `kandelo.loader.v1.__kandelo_map_module_v1`. Its arguments are a pointer
 to a request in process memory, a byte length and an action. Its result
-is an i32. Four pointer-width words form each request.
+is an i32. Four pointer-width words form each request; actions 1 to 6
+are defined.
 
 | Action | Request words | Result |
 | --- | --- | --- |
-| Inspect | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
-| Map | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
-| Advance | Token and three output words | Positive table slot to call, zero when finished, or negative error |
-| Retire | Guest mapping record and three reserved words | Zero on retirement or negative error |
+| Inspect (1) | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
+| Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
+| Advance (3) | Token and three output words | Positive table slot to call, zero when finished, or negative error |
+| Retire (4) | Guest mapping record and three reserved words | Zero on retirement or negative error |
+| Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
+| TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
 Inspection returns the module's needed names, import rows and symbol
 index in one transfer. Libc selects providers and builds a binding
@@ -485,6 +488,25 @@ mapping generation. Libc calls initializer slots from Wasm. Advance
 returns the memory and table bases and tracks the table high-water
 mark across Workers. Retire releases the process-selected mapping
 after libc has applied its lifetime rules and called finalizers.
+
+Reason copies the host's account of why it refused this Worker's last
+Map or Advance (a grouped process's missing variant, a variant naming
+other bytes, a link on the variant's path) into the buffer, and clears
+it. The text is truncated at a UTF-8 boundary to capacity minus one and
+always NUL-terminated; the result counts the bytes before the NUL. The
+host clears a pending reason at the next Map, so a reason never outlives
+the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
+appends the library's path when the reason does not name it.
+
+TLS base answers the calling thread's thread-local block for a mapped
+module: the base the loader gave this thread (in a fork child, the
+forking thread's). `dlsym` of a thread-local symbol adds the symbol's
+offset to it, so each thread names its own object, as POSIX requires.
+
+Both actions are additive within ABI 56. An older host answers either
+with `-EINVAL`; libc then keeps its generic "side module mapping failed"
+message, and `dlsym` of a thread-local symbol fails with "no thread-local
+block for symbol".
 
 The extension preserves the base program ABI. The runtime still
 recognizes artifacts using the ABI-56 host loader imports. SDK links
