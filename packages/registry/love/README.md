@@ -67,9 +67,12 @@ Pong, Snake, Breakout, and Asteroids have generated PCM effects for collisions,
 scores, pickups, shots, and explosions. Press **M** to mute these core games.
 The browser still requires a user gesture to enable its audio sink. Node uses
 Kandelo's existing paced headless sink, which does not output to Mac speakers.
-Each OSS `open()` is its own kernel-mixed stream, so LÖVE plays alongside
-other audio programs in the same computer (for example Freeciv). The backend
-reports device/decode failures as Lua errors.
+Each OSS `open()` is its own kernel-mixed stream, so LÖVE's audio plays
+alongside other programs' audio in the same computer, such as Freeciv's music
+or `ffplay`. The KMS console has one display owner, though: while Freeciv owns
+it, a second full-screen LÖVE game stops with
+`SDL2 video initialization failed: kmsdrm not available`. The backend reports
+device/decode failures as Lua errors.
 
 The wasm32 package and shell demo image have been rebuilt with this backend.
 Browser tests observe actual Web Audio samples from all six games. Older

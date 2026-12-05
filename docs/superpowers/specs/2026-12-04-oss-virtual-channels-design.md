@@ -115,6 +115,33 @@ A voice's horizon is the device position its queued data would reach.
 - **No fabricated silence.** Nothing is committed past the last frame any
   voice has. An idle device underruns truthfully.
 
+### Latency
+
+The same `dsp_mix_test` tones (2 s, SDL2's two-fragment, 512-frame request)
+ran on the production Node worker with the exclusive kernel built at the
+same `develop` base and with this kernel, three runs each. Each stream
+sampled `GETODELAY` after every write:
+
+| case | kernel | max GETODELAY | min GETODELAY after a write |
+|---|---|---:|---:|
+| one 48 kHz stream | exclusive | 21.3 ms | 8.8–9.5 ms |
+| one 48 kHz stream | mixer | 21.3 ms | 14.4–14.6 ms |
+| one 44.1 kHz stream | exclusive | 23.2 ms | 9.5–9.9 ms |
+| one 44.1 kHz stream | mixer | 23.2 ms | 16.4–16.6 ms |
+| two 48 kHz streams | exclusive | second `open()` fails | — |
+| two 48 kHz streams | mixer | 21.3 ms each | 14.1–14.7 ms |
+| three streams (2 × 48, 1 × 44.1 kHz) | mixer | 21.3 / 23.2 ms | 14.4–16.7 ms |
+
+The ceiling is unchanged: a stream's latency is still bounded by its own
+buffer, because delay and free space count mixed-but-unplayed bytes. Streams
+sit fuller between writes with the mixer, so a written sample waits a few
+milliseconds longer on average but is further from an underrun. In the
+browser, a lone stream's relayed device lead was the same before and after
+(99 % of relay ticks at 50–100 ms for ffplay's 93 ms buffer); with Freeciv's
+stream mixed in, the lead followed the shorter stream (63–69 % of ticks at
+20–50 ms). This is not materially worse than the single-stream path, so the
+per-stream-ring alternative was not pursued.
+
 ### Per-stream answers
 
 `GETODELAY` is the stream's written-but-unplayed bytes: its unmixed ring plus
@@ -150,6 +177,12 @@ the stream's played position, not the device's.
   The 17th open fails with `EBUSY`.
 - **Device rate.** 48 kHz. Browsers whose context runs at another rate are
   resampled once more by the worklet, as before.
+- **Display.** Audio streams no longer contend, but the KMS console still has
+  one display owner. With Freeciv on screen, a second full-screen game (for
+  example `love bytepath/`) now gets past audio and stops at
+  `SDL2 video initialization failed: kmsdrm not available`. That is the
+  display's boundary, not audio's; the browser test pairs Freeciv with a
+  headless LÖVE program instead.
 - **Fatal sink.** Device-wide, as before: writes and drains fail with `EIO`,
   poll reports `POLLERR`, orphaned tails are discarded.
 
