@@ -1969,9 +1969,11 @@ describe("producer-owned shared-memory image outputs", () => {
 
 // A library side module that a program loads by name (SDL's libudev.so.1):
 // the resolver hands its library file and grouped variant to the image
-// (tools/xtask/src/runtime_side_modules.rs), and the composer installs the
-// library at its declared path and the variant at the library's content
-// address, where a memory-group process's loader finds it.
+// (tools/xtask/src/runtime_side_modules.rs), each with its program-mirror
+// path, and the composer installs both as lazy files: the library at its
+// declared path and the variant at the library's content address, where a
+// memory-group process's loader finds it. No Wasm is stored eagerly, so the
+// shell's rule that it adds programs only as lazy files holds.
 describe("run-time library side modules", () => {
   function handoff() {
     const root = realpathSync(tempRoot());
@@ -1980,25 +1982,32 @@ describe("run-time library side modules", () => {
     writeFileSync(join(root, "libudev.so"), library);
     writeFileSync(join(root, "libudev-shared.wasm"), variant);
     const module: RuntimeSideModule = { packageName: "libudev-zero", guestPath: "/usr/lib/libudev.so.1",
-      library: { path: join(root, "libudev.so"), bytes: library.length, sha256: fixtureDigest(library) },
-      variant: { path: join(root, "libudev-shared.wasm"), bytes: variant.length, sha256: fixtureDigest(variant) } };
+      library: { path: join(root, "libudev.so"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev.so",
+        bytes: library.length, sha256: fixtureDigest(library) },
+      variant: { path: join(root, "libudev-shared.wasm"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev-shared.wasm",
+        bytes: variant.length, sha256: fixtureDigest(variant) } };
     const metadata = { schema: 1, kind: "kandelo-dependency-runtime-side-modules", consumerPackage: "shell", modules: [module] };
     const path = join(root, "runtime-side-modules.json");
     writeFileSync(path, JSON.stringify(metadata));
     return { module, metadata, path, library, variant };
   }
-  it("installs the library at its path and its variant at the library's content address", () => {
+  it("installs the library at its path and its variant at the library's content address, both lazy", () => {
     const { module, path, library, variant } = handoff();
     const fs = KandeloImageFs.create();
     try {
       const modules = loadRuntimeSideModules(path, "shell");
       // Two programs that load one library install it once.
       expect(installRuntimeSideModules(fs, [...modules, ...modules])).toBe(1);
-      expect(fs.readFile("/usr/lib/libudev.so.1")).toEqual(library);
-      expect(fs.stat("/usr/lib/libudev.so.1").mode & 0o777).toBe(0o755);
       const variantPath = sharedMemoryProgramPath(module.library.sha256);
       expect(variantPath).toBe(`/usr/libexec/kandelo/memory-group/${module.library.sha256}/program.wasm`);
-      expect(fs.readFile(variantPath)).toEqual(variant);
+      expect(fs.stat("/usr/lib/libudev.so.1").mode & 0o777).toBe(0o755);
+      expect(fs.stat(variantPath).mode & 0o777).toBe(0o755);
+      // Lazy files: the image records address, size and digest, not bytes.
+      expect(fs.getLazyEntry("/usr/lib/libudev.so.1")).toEqual({ size: library.length, deferred: true });
+      expect(fs.getLazyEntry(variantPath)).toEqual({ size: variant.length, deferred: true });
+      const lazy = new Map(fs.lazyEntries().files.map((entry) => [entry.path, entry.uri]));
+      expect(lazy.get("/usr/lib/libudev.so.1")).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev.so");
+      expect(lazy.get(variantPath)).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev-shared.wasm");
     } finally { fs.reset(); }
   });
   it("refuses a changed file, another library at the same path, and malformed handoffs", () => {
@@ -2015,5 +2024,11 @@ describe("run-time library side modules", () => {
     }
     writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], extra: true }] }));
     expect(() => loadRuntimeSideModules(path, "shell")).toThrow();
+    // A file without a program-mirror address cannot be lazy.
+    for (const resolverPath of [undefined, "lib/libudev.so", "programs/wasm32/../libudev.so", "programs/wasm32//x"]) {
+      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0],
+        library: { ...metadata.modules[0].library, resolverPath } }] }));
+      expect(() => loadRuntimeSideModules(path, "shell"), String(resolverPath)).toThrow();
+    }
   });
 });

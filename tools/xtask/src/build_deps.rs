@@ -3210,7 +3210,7 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
                 target.spec()
             ));
         }
-        let mut expected_members = if before.manifest.kind == ManifestKind::Program {
+        let mut expected_members = if before.manifest.projects_to_program_mirror() {
             program_projection_members(&before.manifest)?
                 .into_iter()
                 .map(|member| {
@@ -3673,7 +3673,7 @@ where
     AfterCopy: FnMut(&Path),
     BeforePublish: FnMut(&Path) -> Result<(), String>,
 {
-    if manifest.kind != ManifestKind::Program {
+    if !manifest.projects_to_program_mirror() {
         return Ok(Vec::new());
     }
     let output_root = canonical_real_directory(output_root, "source-only projection output root")?;
@@ -3790,7 +3790,7 @@ fn canonical_program_members(
     arch: TargetArch,
     cache_key_sha: &str,
 ) -> Result<Vec<MaterializedProgramMemberV1>, String> {
-    if manifest.kind != ManifestKind::Program {
+    if !manifest.projects_to_program_mirror() {
         return Ok(Vec::new());
     }
     let mut declarations = Vec::<(String, PathBuf, Option<u32>)>::new();
@@ -3801,7 +3801,7 @@ fn canonical_program_members(
             None,
         ));
     }
-    declarations.extend(manifest.runtime_files.iter().map(|runtime_file| {
+    declarations.extend(manifest.mirror_runtime_files().iter().map(|runtime_file| {
         (
             runtime_file.artifact.clone(),
             manifest.runtime_file_dest_rel_for(runtime_file),
@@ -4220,7 +4220,7 @@ where
                 None,
             ));
         }
-        declarations.extend(manifest.runtime_files.iter().map(|runtime_file| {
+        declarations.extend(manifest.mirror_runtime_files().iter().map(|runtime_file| {
             (
                 runtime_file.artifact.clone(),
                 manifest.runtime_file_dest_rel_for(runtime_file),
@@ -5860,7 +5860,7 @@ fn program_package_index_for_root_once(
                 manifest.name,
             ));
         }
-        if !matches!(manifest.kind, ManifestKind::Program) {
+        if !manifest.projects_to_program_mirror() {
             continue;
         }
         // The kernel is published as a root boot artifact
@@ -5898,7 +5898,7 @@ fn program_package_index_for_root_once(
                 mode: None,
             });
         }
-        for runtime_file in &manifest.runtime_files {
+        for runtime_file in manifest.mirror_runtime_files().iter() {
             let mirror_path = portable_projection_path(
                 &manifest,
                 &manifest.runtime_file_dest_rel_for(runtime_file),
@@ -6056,7 +6056,7 @@ pub(crate) fn source_only_program_package_index_for_nodes(
                 manifest.spec()
             ));
         }
-        if manifest.kind != ManifestKind::Program || manifest.uses_root_binary_mirror() {
+        if !manifest.projects_to_program_mirror() || manifest.uses_root_binary_mirror() {
             continue;
         }
         required_identities.insert(manifest.name.clone());
@@ -6202,7 +6202,7 @@ fn program_projection_members(
             mode: None,
         });
     }
-    for runtime_file in &manifest.runtime_files {
+    for runtime_file in manifest.mirror_runtime_files().iter() {
         let mirror_path = portable_projection_path(
             manifest,
             &manifest.runtime_file_dest_rel_for(runtime_file),
@@ -38924,6 +38924,79 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
         materialize_source_only_program_target(&manifest, &canonical, &output, TEST_ARCH)
             .expect_err("missing closure member");
         assert_eq!(fs::read(output.join(&members[0].mirror_path)).unwrap(), before);
+    }
+
+    /// A library's `[[side_modules]]` are projected into the program mirror
+    /// beside programs, so an image can install them as lazy files served
+    /// from there; its static archive and headers are not, and a library
+    /// without side modules projects nothing.
+    #[test]
+    fn library_side_modules_are_projected_into_the_program_mirror() {
+        let root = tempdir("library-side-module-projection");
+        let package = root.join("udev");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.toml"),
+            format!(
+                "kind = \"library\"\nname = \"udev\"\nversion = \"1.0\"\n\n[source]\n\
+                 url = \"https://example.test/udev.tar.gz\"\nsha256 = \"{}\"\n\n[license]\nspdx = \"MIT\"\n\n\
+                 [outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\nfiles = [\"lib/libudev-imports.txt\"]\n\n\
+                 [[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.1\"\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let registry = Registry { roots: vec![root.clone()] };
+        let manifest = registry.load("udev").unwrap();
+        let canonical = root.join("canonical");
+        fs::create_dir_all(canonical.join("lib")).unwrap();
+        for (path, bytes) in [
+            ("lib/libudev.a", b"archive".as_slice()),
+            ("lib/libudev.so", b"\0asm side module".as_slice()),
+            ("lib/libudev-shared.wasm", b"\0asm variant".as_slice()),
+            ("lib/libudev-imports.txt", b"calloc\n".as_slice()),
+        ] {
+            fs::write(canonical.join(path), bytes).unwrap();
+        }
+        let output = root.join("output");
+        fs::create_dir(&output).unwrap();
+        let members =
+            materialize_source_only_program_target(&manifest, &canonical, &output, TEST_ARCH).unwrap();
+        let paths: Vec<_> = members.iter().map(|member| member.mirror_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["programs/wasm32/udev/lib/libudev-shared.wasm", "programs/wasm32/udev/lib/libudev.so"]
+        );
+        for member in &members {
+            assert_eq!(member.mode & 0o777, 0o755);
+            let projected = fs::read(output.join(&member.mirror_path)).unwrap();
+            assert_eq!(projected, fs::read(canonical.join(&member.source_artifact)).unwrap());
+        }
+        assert!(!output.join("programs/wasm32/udev/lib/libudev.a").exists());
+        // The receipt path derives the same members without publishing.
+        assert_eq!(
+            members,
+            canonical_program_members(&manifest, &canonical, TEST_ARCH, &"0".repeat(64)).unwrap()
+        );
+        let index_members = program_projection_members(&manifest).unwrap();
+        assert!(index_members.iter().all(|member| member.kind == "runtime-file"
+            && member.guest_path.as_deref() == Some("/usr/lib/libudev.so.1")));
+
+        fs::write(
+            package.join("package.toml"),
+            fs::read_to_string(package.join("package.toml"))
+                .unwrap()
+                .split("\n[[side_modules]]")
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        let plain = registry.load("udev").unwrap();
+        assert!(
+            materialize_source_only_program_target(&plain, &canonical, &output, TEST_ARCH)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

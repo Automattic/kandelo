@@ -1580,7 +1580,54 @@ impl DepsManifest {
     /// Executable outputs and non-Wasm runtime files are one package identity:
     /// consumers must never mix either class across builds.
     pub fn program_closure_member_count(&self) -> usize {
-        self.program_outputs.len() + self.runtime_files.len()
+        self.program_outputs.len() + self.mirror_runtime_files().len()
+    }
+
+    /// Whether the program mirror (`programs/<arch>/`) carries this
+    /// package's files: every program, and a library that declares
+    /// `[[side_modules]]`.
+    ///
+    /// WHY a library: an image installs its side modules as lazy files
+    /// (`kandelo-lazy:programs/...`), like programs, so their bytes must be
+    /// served from the same mirror a deployment stages lazy bodies from.
+    pub fn projects_to_program_mirror(&self) -> bool {
+        match self.kind {
+            ManifestKind::Program => true,
+            ManifestKind::Library => !self.side_modules.is_empty(),
+            ManifestKind::Source => false,
+        }
+    }
+
+    /// The non-output files the program mirror projects for this package:
+    /// a program's `[[runtime_files]]`; for a library, each
+    /// `[[side_modules]]` module and its grouped variant
+    /// (`library_side_module_variant_path`), mode 0755.
+    ///
+    /// Both of a library's members carry the side module's installed name
+    /// as their guest path: the module is installed there, and its variant
+    /// at that module's content address
+    /// (`/usr/libexec/kandelo/memory-group/<sha256>/program.wasm`), which
+    /// only the built bytes determine. Derived here rather than written into
+    /// `runtime_files` so the library's cache key, which covers
+    /// `[[side_modules]]` already, does not change.
+    pub fn mirror_runtime_files(&self) -> std::borrow::Cow<'_, [RuntimeFile]> {
+        if self.kind != ManifestKind::Library {
+            return std::borrow::Cow::Borrowed(&self.runtime_files);
+        }
+        std::borrow::Cow::Owned(
+            self.side_modules
+                .iter()
+                .flat_map(|side_module| {
+                    [side_module.artifact.clone(), library_side_module_variant_path(&side_module.artifact)]
+                        .into_iter()
+                        .map(|artifact| RuntimeFile {
+                            artifact,
+                            guest_path: side_module.guest_path.clone(),
+                            mode: 0o755,
+                        })
+                })
+                .collect(),
+        )
     }
 
     /// Whether the resolver mirror must be owned by one package directory.

@@ -1028,8 +1028,9 @@ For an image recipe, the resolver walks the image's dependency closure and
 hands it every side module that a package in the closure lists, through
 `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
 private work directory: the library's guest path, and the library file and
-its variant from the library's validated cache entry, each with its size and
-SHA-256. The shell composer installs the library at its guest path and the
+its variant from the library's validated cache entry, each with its size,
+SHA-256 and program-mirror path. The shell composer installs both as lazy
+files, like every program it adds: the library at its guest path and the
 variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
 (`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
 library install it once, and different bytes at one path are refused. A
@@ -1037,9 +1038,18 @@ static link is not a run-time load: libinput links libudev.a and lists
 nothing, so a compositor image carries no `libudev.so.1` on its account.
 A partial image's closure holds only its selected programs, so it carries
 only what they load. Both declarations enter the declaring package's cache
-key. The installed files are eager: library outputs are not in the
-package-mirror projection that serves `kandelo-lazy:` members, so there is no
-lazy URL for them yet.
+key.
+
+A library with `[[side_modules]]` is the one kind of library the program
+mirror carries: each side module and its grouped variant are projected under
+`programs/<arch>/<library>/` (`programs/wasm32/libudev-zero/lib/libudev.so`
+and `lib/libudev-shared.wasm`) and listed in the program-package index as
+runtime-file members, both with the side module's guest path. The image
+records `kandelo-lazy:<mirror path>` for each, so the dev server, the Node
+host and a deployment's asset group serve them as they serve programs' lazy
+files. The projection is derived from `[[side_modules]]`
+(`DepsManifest::mirror_runtime_files`), so it adds nothing to the library's
+cache key.
 
 A side module takes its libc, and anything else it does not define, from the
 program that loads it: each function it imports from `env` and each symbol it

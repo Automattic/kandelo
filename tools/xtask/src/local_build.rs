@@ -2316,8 +2316,9 @@ fn source_only_program_projection_is_current(
             return false;
         }
     }
-    // The projection records the nodes that materialize members (programs and
-    // the root-mirrored kernel); libraries carry receipts but mirror nothing.
+    // The projection records the nodes that materialize members (programs,
+    // the root-mirrored kernel, and libraries with `[[side_modules]]`, which
+    // mirror those modules); other libraries carry receipts but mirror nothing.
     // Misclassifying here only fails safe: the finalizer re-derives and runs.
     let expected = receipts
         .iter()

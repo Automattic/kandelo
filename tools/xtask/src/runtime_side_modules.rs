@@ -124,24 +124,24 @@ fn closure_library_roots(
     arch: TargetArch,
     abi: u32,
     policy: ResolvePolicy,
-) -> Result<Vec<(DepsManifest, PathBuf)>, String> {
+) -> Result<Vec<(DepsManifest, TargetArch, PathBuf)>, String> {
     let mut roots = Vec::new();
     for (library, library_arch) in closure_runtime_libraries(target, registry, arch)? {
         let key = manifest_cache_key_sha_for_policy(&library, registry, library_arch, abi, policy)?;
         let root = canonical_path(cache, &library, library_arch, abi, &hex_to_32(&key)?);
         validate_cache_entry(&library, &root, library_arch, abi, &key)?;
         validate_library(&library, &root)?;
-        roots.push((library, root));
+        roots.push((library, library_arch, root));
     }
     Ok(roots)
 }
 
 /// Every symbol a program built from `target` must export to load the
 /// libraries its closure loads at run time, with the libraries named.
-fn closure_imports(roots: &[(DepsManifest, PathBuf)]) -> Result<(BTreeSet<String>, Vec<String>), String> {
+fn closure_imports(roots: &[(DepsManifest, TargetArch, PathBuf)]) -> Result<(BTreeSet<String>, Vec<String>), String> {
     let mut symbols = BTreeSet::new();
     let mut libraries = Vec::new();
-    for (library, root) in roots {
+    for (library, _, root) in roots {
         for side_module in &library.side_modules {
             symbols.extend(imports(library, root, &side_module.artifact)?);
             libraries.push(format!("{} ({})", library.name, side_module.guest_path));
@@ -150,10 +150,30 @@ fn closure_imports(roots: &[(DepsManifest, PathBuf)]) -> Result<(BTreeSet<String
     Ok((symbols, libraries))
 }
 
+/// The program-mirror path (`programs/wasm32/<library>/lib/libfoo.so`) of
+/// one of `library`'s projected side-module files: the address an image
+/// records for it as a lazy file (`kandelo-lazy:<path>`), which the dev
+/// server, the Node host and a deployment's asset group all serve from the
+/// mirror (`DepsManifest::mirror_runtime_files`).
+fn resolver_path(library: &DepsManifest, arch: TargetArch, artifact: &str) -> Result<String, String> {
+    let runtime_file = library
+        .mirror_runtime_files()
+        .iter()
+        .find(|file| file.artifact == artifact)
+        .cloned()
+        .ok_or_else(|| format!("{}: {artifact} is not a projected side-module file", library.name))?;
+    portable_projection_path(
+        library,
+        &program_projection_destination_relative(library, arch, &library.runtime_file_dest_rel_for(&runtime_file)),
+        "side-module mirror path",
+    )
+}
+
 /// One handoff record per `[[side_modules]]` entry of `library`, read from
 /// its cache entry at `root`. The variant must name the library's digest
-/// (`shared_memory_side_modules::validate_library`).
-pub(super) fn records(library: &DepsManifest, root: &Path) -> Result<Vec<serde_json::Value>, String> {
+/// (`shared_memory_side_modules::validate_library`). Each file carries its
+/// program-mirror path, so an image installs both as lazy files.
+pub(super) fn records(library: &DepsManifest, arch: TargetArch, root: &Path) -> Result<Vec<serde_json::Value>, String> {
     shared_memory_side_modules::validate_library(library, root)?;
     validate_library(library, root)?;
     let mut records = Vec::new();
@@ -167,7 +187,8 @@ pub(super) fn records(library: &DepsManifest, root: &Path) -> Result<Vec<serde_j
             }
             let bytes = std::fs::read(&path).map_err(|error| format!("{}: {artifact}: {error}", library.name))?;
             let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-            Ok(serde_json::json!({"path": path, "bytes": bytes.len(), "sha256": sha256}))
+            Ok(serde_json::json!({"path": path, "resolverPath": resolver_path(library, arch, artifact)?,
+                "bytes": bytes.len(), "sha256": sha256}))
         };
         records.push(serde_json::json!({
             "packageName": library.name,
@@ -219,8 +240,8 @@ pub(super) fn dependency_inputs(
 ) -> Result<Option<DependencyInputs>, String> {
     let roots = closure_library_roots(target, registry, cache, arch, abi, policy)?;
     let mut modules = Vec::new();
-    for (library, root) in &roots {
-        modules.extend(records(library, root)?);
+    for (library, library_arch, root) in &roots {
+        modules.extend(records(library, *library_arch, root)?);
     }
     if modules.is_empty() {
         return Ok(None);
@@ -382,22 +403,40 @@ mod tests {
         std::fs::write(root.join("lib/libudev.so"), &module).unwrap();
         std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\nfree\n").unwrap();
         // No variant: refused, never installed without one.
-        assert!(records(&library, root).is_err());
+        assert!(records(&library, TargetArch::Wasm32, root).is_err());
         let source_sha: String = Sha256::digest(&module).iter().map(|byte| format!("{byte:02x}")).collect();
         std::fs::write(root.join("lib/libudev-shared.wasm"),
             shared_memory_side_modules::tests::variant_naming(&module)).unwrap();
         // An import list that differs from the module is refused: consumers
         // link from it.
         std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\n").unwrap();
-        assert!(records(&library, root).unwrap_err().contains("does not list what"));
+        assert!(records(&library, TargetArch::Wasm32, root).unwrap_err().contains("does not list what"));
         std::fs::write(root.join("lib/libudev-imports.txt"), "calloc\nfree\n").unwrap();
-        let records = records(&library, root).unwrap();
+        let records = records(&library, TargetArch::Wasm32, root).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["guestPath"], "/usr/lib/libudev.so.1");
         assert_eq!(records[0]["packageName"], "udev");
         assert_eq!(records[0]["library"]["sha256"], source_sha);
         assert_eq!(records[0]["library"]["path"], root.join("lib/libudev.so").display().to_string());
         assert_eq!(records[0]["variant"]["path"], root.join("lib/libudev-shared.wasm").display().to_string());
+        // Both are served from the program mirror, where the library
+        // projects them, so an image records them as lazy files.
+        assert_eq!(records[0]["library"]["resolverPath"], "programs/wasm32/udev/lib/libudev.so");
+        assert_eq!(records[0]["variant"]["resolverPath"], "programs/wasm32/udev/lib/libudev-shared.wasm");
+        assert!(library.projects_to_program_mirror());
+        let projected: Vec<_> = library.mirror_runtime_files().iter().map(|file| file.artifact.clone()).collect();
+        assert_eq!(projected, ["lib/libudev.so", "lib/libudev-shared.wasm"]);
+        assert_eq!(library.program_closure_member_count(), 2);
+    }
+
+    /// A library without `[[side_modules]]` mirrors nothing, so learning
+    /// to project side modules changes no other package.
+    #[test]
+    fn only_a_library_with_side_modules_projects_to_the_program_mirror() {
+        let plain = DepsManifest::parse(
+            &manifest("library", "sdl", &[], &[], "[outputs]\nlibs = [\"lib/libSDL2.a\"]\n"), PathBuf::from("/x")).unwrap();
+        assert!(!plain.projects_to_program_mirror());
+        assert!(plain.mirror_runtime_files().is_empty());
     }
 
     #[test]
