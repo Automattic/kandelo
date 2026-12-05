@@ -4042,6 +4042,9 @@ export class DynamicLinker {
     for (const allocation of [...(library.allocations ?? [])].reverse())
       this.options.deallocateMemory?.(allocation.address, allocation.size);
     library.allocations = [];
+    // This Worker's own TLS block for the module, as the handle-based
+    // dlclose releases it: the guest-owned loader retires through here.
+    this.releaseThreadTls(library);
     this.rebuildDependencyBookkeeping();
     return true;
   }

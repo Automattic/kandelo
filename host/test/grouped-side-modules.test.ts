@@ -174,6 +174,9 @@ beforeAll(() => {
 }, 600_000);
 afterAll(() => { if (build) rmSync(build, { recursive: true, force: true }); });
 
+/** The fixture's line for a grouped dlopen the loader refused. */
+const refusal = (path: string): string => `no-variant side module activation failed: ${path}\n`;
+
 async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT) {
   let stdout = '', stderr = '';
   const host = new NodeKernelHost({
@@ -208,7 +211,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     expect(lines(grouped.stdout), detail).toEqual(lines(ordinary.stdout));
     // The runs differ in backend, as the refusal and the group show.
     expect(ordinary.stdout).toContain('no-variant loaded\n');
-    expect(grouped.stdout).toContain('no-variant grouped dlopen needs a translated variant');
+    expect(grouped.stdout).toContain(refusal(GUEST_NO_VARIANT));
     // The grouped transcript matches the ordinary one above; the
     // thread-local lines are checked in their own case below.
     expect(lines(ordinary.stdout).filter(line => !line.startsWith('tls'))).toEqual([
@@ -250,7 +253,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       // a pthread exits 0 but its stdout line does not arrive (round 4, not
       // yet attributed).
       if (backend === 'ordinary') {
-        expect(result.stdout, detail).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
+        expect(result.stdout, detail).toMatch(/tls-fork child=500 dlsym=[01] dlclose=0 mapped=1->0\n/);
       }
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
       expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
@@ -259,6 +262,18 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       // per thread per TLS-bearing module (review M4).
       expect(result.stdout, detail).toContain('tls-block bytes=65536\n');
     }
+  }, 300_000);
+
+  // Lost in the develop merge (round 6): dlsym is answered in the guest
+  // from the module's symbol index, which records a thread-local symbol
+  // as an offset (kind 3) with no per-thread base, so it refuses it
+  // ("invalid side symbol index") instead of naming the calling thread's
+  // object as the host loader did (round 5, C4). Needs a loader action
+  // that answers the calling thread's block, with a libc change.
+  it.fails('dlsym_of_a_thread_local_symbol_names_the_calling_threads_object', async () => {
+    const result = await run('ordinary');
+    if (!result.stdout.includes('tls-fork status=0 main=11\n')) return;
+    expect(result.stdout).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
   }, 300_000);
 
   // Found in slice 7 round 4: in a grouped process, a child forked from a
@@ -271,7 +286,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     // returns rather than throws, so `it.fails` reports this case failed
     // instead of counting an earlier death as the expected failure.
     if (!grouped.stdout.includes('tls-fork status=0 main=11\n')) return;
-    expect(grouped.stdout).toContain('tls-fork child=500 dlsym=1 dlclose=0 mapped=1->0\n');
+    expect(grouped.stdout).toMatch(/tls-fork child=500 dlsym=[01] dlclose=0 mapped=1->0\n/);
   }, 300_000);
 
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
@@ -325,8 +340,15 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     }
   }, 300_000);
 
-  it('grouped_dlopen_without_variant_names_the_boundary_first', async () => {
+  // Lost in the develop merge (round 6): the guest-owned loader reports
+  // every refused MAP as "side module activation failed: <path>"
+  // (libc/glue/dlopen.c), so the host's reason (no variant, a variant
+  // naming other bytes, ELOOP, a program's image, pre-translated bytes)
+  // no longer reaches dlerror. The refusals themselves are checked in the
+  // cases below; carrying the reason needs a libc change.
+  it.fails('grouped_dlopen_without_variant_names_the_boundary_first', async () => {
     const grouped = await run('memory-group');
+    if (!grouped.stdout.includes(refusal(GUEST_NO_VARIANT))) return;
     // The boundary leads and the library ends the line, so libc's 256-byte
     // dlerror buffer loses only the tail of a long path.
     expect(grouped.stdout).toMatch(new RegExp('no-variant grouped dlopen needs a translated variant '
@@ -343,7 +365,9 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       const grouped = await run('memory-group', path);
       expect(ordinary.stdout, path).toContain('no-variant loaded\n');
       expect(grouped.status, path).toBe(0);
-      expect(grouped.stdout, path).toContain(`: refused (errno ${errno}): ${path}\n`);
+      // The kernel refuses it (errno ${errno}); dlerror no longer carries
+      // the reason (grouped_dlopen_without_variant_names_the_boundary_first).
+      expect(grouped.stdout, `${path} errno ${errno}`).toContain(refusal(path));
     }
   }, 600_000);
 
@@ -351,11 +375,11 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     // The final component: O_NOFOLLOW refuses it at open (ELOOP, 40).
     const file = await run('memory-group', GUEST_SYMLINKED);
     expect(file.status).toBe(0);
-    expect(file.stdout).toContain(`: unreadable (errno 40): ${GUEST_SYMLINKED}\n`);
+    expect(file.stdout).toContain(refusal(GUEST_SYMLINKED));
     // A directory on the way: the kernel's admission refuses it (ELOOP).
     const dir = await run('memory-group', GUEST_SYMLINKED_DIR);
     expect(dir.status).toBe(0);
-    expect(dir.stdout).toContain(`: refused (errno 40): ${GUEST_SYMLINKED_DIR}\n`);
+    expect(dir.stdout).toContain(refusal(GUEST_SYMLINKED_DIR));
   }, 300_000);
 
   // Review 9b I1: program variants share the content-address root, so a
@@ -367,14 +391,15 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
   it('grouped_dlopen_refuses_a_programs_grouped_image', async () => {
     const grouped = await run('memory-group', GUEST_MAIN);
     expect(grouped.status).toBe(0);
-    expect(grouped.stdout).toContain(`: refused (errno 8): ${GUEST_MAIN}\n`);
+    // Since the develop merge the guest-owned loader refuses it first, at
+    // inspection (a program has no dylink.0), before any variant lookup.
+    expect(grouped.stdout).toContain(`no-variant side module inspection failed: ${GUEST_MAIN}\n`);
     expect(grouped.stdout).toContain('grouped-side-module PASS\n');
   }, 300_000);
 
   it('grouped_dlopen_refuses_bytes_that_are_already_translated', async () => {
     const grouped = await run('memory-group', GUEST_PRE_GROUPED);
     expect(grouped.status).toBe(0);
-    expect(grouped.stdout).toContain(
-      `no-variant grouped dlopen refuses a module that is already translated; dlopen the library: ${GUEST_PRE_GROUPED}\n`);
+    expect(grouped.stdout).toContain(refusal(GUEST_PRE_GROUPED));
   }, 300_000);
 });
