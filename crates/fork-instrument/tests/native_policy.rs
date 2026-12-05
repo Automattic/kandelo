@@ -362,3 +362,160 @@ fn sink_refinement_preserves_tail_paths_after_pruning_ordinary_calls() {
         );
     }
 }
+
+/// Where a threaded plugin host's guards land in each exported function:
+/// `G` a guard's reconcile call, `L` a loop, `C` a call_indirect, `E` the
+/// loop's end. Other instructions are omitted.
+fn guard_layout(functions: &str) -> std::collections::BTreeMap<String, String> {
+    use wasmparser::Operator as O;
+    let input = wat::parse_str(format!(
+        r#"(module
+        (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+        (import "kernel" "kernel_clone" (func))
+        (memory 1)
+        (table 4 funcref)
+        (export "__indirect_function_table" (table 0))
+        (type $cb (func (param i32) (result i32)))
+        (func $dl (export "dl") (result i32) i32.const 0 i32.const 0 call $load)
+        {functions})"#
+    ))
+    .unwrap();
+    let output = native::instrument(&input, &Options::default(), Default::default()).unwrap();
+    let bytes = output.bytes.bytes();
+    wasmparser::Validator::new_with_features(features())
+        .validate_all(bytes)
+        .unwrap();
+    let mut imported = 0;
+    let mut reconcile = None;
+    let mut exports = Vec::new();
+    let mut bodies = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        match payload.unwrap() {
+            wasmparser::Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    let import = import.unwrap();
+                    if matches!(import.ty, wasmparser::TypeRef::Func(_)) {
+                        if import.name == "__wpk_fork_module_state_table_reconcile" {
+                            reconcile = Some(imported);
+                        }
+                        imported += 1;
+                    }
+                }
+            }
+            wasmparser::Payload::ExportSection(section) => {
+                for export in section {
+                    let export = export.unwrap();
+                    if export.kind == wasmparser::ExternalKind::Func {
+                        exports.push((export.name.to_string(), export.index));
+                    }
+                }
+            }
+            wasmparser::Payload::CodeSectionEntry(body) => bodies.push(body),
+            _ => {}
+        }
+    }
+    let reconcile = reconcile.unwrap();
+    exports
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("t_"))
+        .map(|(name, index)| {
+            let mut layout = String::new();
+            let mut loops = Vec::new();
+            for op in bodies[(index - imported) as usize]
+                .get_operators_reader()
+                .unwrap()
+                .into_iter()
+            {
+                match op.unwrap() {
+                    O::Call { function_index } if function_index == reconcile => {
+                        layout.push('G')
+                    }
+                    O::CallIndirect { .. } => layout.push('C'),
+                    O::Loop { .. } => {
+                        layout.push('L');
+                        loops.push(true);
+                    }
+                    O::Block { .. } | O::If { .. } => loops.push(false),
+                    O::End => {
+                        if loops.pop() == Some(true) {
+                            layout.push('E');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (name, layout)
+        })
+        .collect()
+}
+
+#[test]
+fn table_guards_cover_unchanged_locals_once() {
+    // WHY: a guard makes every index this Worker already holds valid, so a
+    // pointer kept in an unchanged local needs one check, not one per call.
+    // See crates/fork-instrument/src/streaming/state/guards.rs.
+    let layout = guard_layout(
+        r#"
+        (func (export "t_param_loop") (param $f i32) (param $n i32) (result i32)
+          (local $acc i32)
+          (loop $l
+            (local.set $acc (call_indirect (type $cb) (local.get $acc) (local.get $f)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br_if $l (local.get $n)))
+          local.get $acc)
+        (func (export "t_reloaded_in_loop") (param $n i32) (result i32)
+          (local $acc i32) (local $f i32)
+          (loop $l
+            (local.set $f (i32.load (i32.const 0)))
+            (local.set $acc (call_indirect (type $cb) (local.get $acc) (local.get $f)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br_if $l (local.get $n)))
+          local.get $acc)
+        (func (export "t_loaded_index") (param $n i32) (result i32)
+          (local $acc i32)
+          (loop $l
+            (local.set $acc (call_indirect (type $cb) (local.get $acc) (i32.load (i32.const 0))))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br_if $l (local.get $n)))
+          local.get $acc)
+        (func (export "t_twice") (param $f i32) (result i32)
+          (call_indirect (type $cb) (call_indirect (type $cb) (i32.const 1) (local.get $f)) (local.get $f)))
+        (func (export "t_rewritten") (param $f i32) (result i32)
+          (local $x i32)
+          (local.set $x (call_indirect (type $cb) (i32.const 1) (local.get $f)))
+          (local.set $f (i32.load (i32.const 0)))
+          (call_indirect (type $cb) (local.get $x) (local.get $f)))
+        (func (export "t_one_branch") (param $f i32) (param $c i32) (result i32)
+          (local $x i32)
+          (if (local.get $c) (then (local.set $x (call_indirect (type $cb) (i32.const 1) (local.get $f)))))
+          (call_indirect (type $cb) (local.get $x) (local.get $f)))
+        (func (export "t_both_branches") (param $f i32) (param $c i32) (result i32)
+          (local $x i32)
+          (if (local.get $c)
+            (then (local.set $x (call_indirect (type $cb) (i32.const 1) (local.get $f))))
+            (else (local.set $x (call_indirect (type $cb) (i32.const 2) (local.get $f)))))
+          (call_indirect (type $cb) (local.get $x) (local.get $f)))
+        (func (export "t_branch_around") (param $f i32) (param $c i32) (result i32)
+          (block $b
+            (br_if $b (local.get $c))
+            (drop (call_indirect (type $cb) (i32.const 1) (local.get $f))))
+          (call_indirect (type $cb) (i32.const 2) (local.get $f)))
+        "#,
+    );
+    let expect = |name: &str, want: &str| assert_eq!(layout[name], want, "{name}");
+    // Checked once before the loop, then free in every iteration.
+    expect("t_param_loop", "GLCE");
+    // A pointer obtained inside the loop is checked where it is used.
+    expect("t_reloaded_in_loop", "LGCE");
+    expect("t_loaded_index", "LGCE");
+    // The second call through the same unchanged local needs no check.
+    expect("t_twice", "GCC");
+    // A rewritten local is checked again.
+    expect("t_rewritten", "GCGC");
+    // Only one path checked, so the join checks again.
+    expect("t_one_branch", "GCGC");
+    // Both paths checked, so the join needs none.
+    expect("t_both_branches", "GCGCC");
+    // A branch can skip the first check, so the block's end checks again.
+    expect("t_branch_around", "GCGC");
+}

@@ -59,6 +59,7 @@ impl FunctionTransform for Emitter<'_, '_> {
                 plan: &components.gc_plan,
                 constructors: &components.constructors,
                 state: &components.state.rewrites,
+                guards: None,
                 debug: self.debug.as_mut(),
             },
             limit,
@@ -148,6 +149,8 @@ struct Sources<'a> {
     plan: &'a NativeGcPlan,
     constructors: &'a FrozenGcConstructors,
     state: &'a FrozenStateRewrites,
+    /// Set only for a body emitted without continuation code.
+    guards: Option<GuardPlan>,
     debug: Option<&'a mut crate::debug_info::Recorder>,
 }
 impl Reencode for Sources<'_> {
@@ -162,6 +165,9 @@ impl Reencode for Sources<'_> {
     remap!(element_index, runtime);
 }
 impl NativeSourceHooks for Sources<'_> {
+    fn begin_plain_function(&mut self, body: &FunctionIr<'_>) {
+        self.guards = Some(self.state.plan_guards(body));
+    }
     fn record_source_range(
         &mut self,
         source: &SourceInstruction<'_>,
@@ -187,9 +193,13 @@ impl NativeSourceHooks for Sources<'_> {
             Some(helper) => Instruction::Call(helper),
             None => instruction,
         };
-        let range = self
-            .state
-            .emit_source_range(source, instruction, output, limit)?;
+        let range = self.state.emit_planned_source_range(
+            source,
+            instruction,
+            output,
+            limit,
+            self.guards.as_ref(),
+        )?;
         self.record_source_range(source, range.start, range.end)
     }
 }

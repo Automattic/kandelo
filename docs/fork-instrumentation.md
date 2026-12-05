@@ -657,6 +657,22 @@ sees the new value. A stale value is only possible for an index this Worker
 could not have obtained without a data race. A plain load also avoids the
 acquire barrier an atomic load needs on ARM.
 
+**A guard covers every index the Worker already holds.** After a guard
+runs, any table index this Worker obtained earlier names a current entry:
+later publications only add entries the Worker has not been handed yet, or
+reuse slots of unloaded modules, which a correct program no longer calls.
+So in a function that is never resumed mid-body, the instrumenter skips the
+guard on a read whose index comes straight from `local.get L` when a guard
+has run on every path since `L` was last written
+(`crates/fork-instrument/src/streaming/state/guards.rs`). Only a write to `L`
+undoes this. Calls, atomics and locks do not, because they cannot change
+the value in `L`. A loop that reads a table index from a local it never
+writes, such as a `qsort` comparator or a callback parameter, gets one
+guard before the loop instead of one per iteration. Pointers loaded from
+memory at each use, such as C++ virtual calls and dispatch tables, keep a
+guard per call. Functions that can be resumed by fork keep every guard,
+since a fork child resumes them past guards that ran in the parent.
+
 Table mutations keep their generated helpers, which take the process writer
 lock, mark dirty pages and publish. Generated transports, activation entries
 and loader activation still call the out-of-line reconcile helper; they run

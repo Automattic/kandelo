@@ -156,6 +156,7 @@ impl<'a> NativeActivations<'a> {
             self.limits.tails,
         )?;
         let Some(entry) = self.entries.get(&body.function) else {
+            hooks.begin_plain_function(body);
             let mut output = hooks.new_function_with_parsed_locals(&body.source)?;
             for source in &body.instructions {
                 let mapped = hooks.instruction(source.operation.clone())?;

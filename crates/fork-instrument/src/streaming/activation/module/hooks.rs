@@ -5,6 +5,9 @@ use wasm_encoder::reencode::Error;
 /// can compose constructor provenance and table/segment tracking at original
 /// program points without introducing a second instruction arena.
 pub trait NativeSourceHooks: Reencode {
+    /// Called before emitting a body that is never resumed mid-way, so its
+    /// source instructions are emitted in order with no continuation code.
+    fn begin_plain_function(&mut self, _body: &FunctionIr<'_>) {}
     /// A lowered source operation's exact emitted range. Generated activation
     /// setup, replay and helper bodies do not call this hook.
     fn record_source_range(
