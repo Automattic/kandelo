@@ -20,12 +20,18 @@
 //!   lists (`WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`), and fails a program
 //!   that can `dlopen` but does not export them (`missing_exports`).
 //!
-//! WHY these names are left out: the fork-instrumentation runtime imports
-//! (`__wpk_*`) and `env.fork` of an instrumented module come from the
-//! loader's activation, never from the program; `env` globals, tables, tags
-//! and memory are the loader's own (`__memory_base`, `__stack_pointer`, ...);
-//! and a symbol the module exports itself resolves to the module.
+//! Which imports a program provides is the loader's binding rule,
+//! `loader_v1::program_binding` (crates/program-abi), which the host's
+//! INSPECT reads too: `env` functions except the activation's (`env.fork`
+//! and `__wpk_fork_*` of an instrumented module), every `GOT.func`, and
+//! every `GOT.mem` except the module's own `__dso_handle`. `env` globals,
+//! tables, tags and memory are the loader's own (`__memory_base`,
+//! `__stack_pointer`, ...), and a symbol the module exports itself resolves
+//! to the module. WHY one rule: this list once kept `GOT.mem __dso_handle`,
+//! which every C++ side module imports and the loader never binds, so the
+//! check would have failed every correct program that loads one.
 use std::collections::BTreeSet;
+use wasm_posix_shared::program_extensions::loader_v1;
 use std::path::Path;
 use wasmparser::{Parser, Payload, TypeRef};
 
@@ -43,16 +49,9 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import.map_err(|error| error.to_string())?;
-                    let wanted = match import.module {
-                        "env" => {
-                            matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
-                                && import.name != "fork"
-                                && !import.name.starts_with("__wpk_")
-                        }
-                        "GOT.func" | "GOT.mem" => true,
-                        _ => false,
-                    };
-                    if wanted {
+                    let function = matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_));
+                    let global = matches!(import.ty, TypeRef::Global(_));
+                    if loader_v1::program_binding(import.module, import.name, function, global).is_some() {
                         needed.insert(import.name.to_string());
                     }
                 }
@@ -158,6 +157,7 @@ mod tests {
         (import "env" "__wpk_fork_frame_commit" (func))
         (import "env" "udev_new" (func))
         (import "GOT.mem" "stderr" (global (mut i32)))
+        (import "GOT.mem" "__dso_handle" (global (mut i32)))
         (import "GOT.func" "free" (global (mut i32)))
         (func (export "udev_new_impl"))
         (export "udev_new" (func 3)))"#;
@@ -168,6 +168,47 @@ mod tests {
         assert_eq!(program_symbols(&bytes).unwrap(), ["calloc", "free", "stderr"]);
         let program = wat::parse_str("(module)").unwrap();
         assert!(program_symbols(&program).unwrap_err().contains("not a side module"));
+    }
+
+    /// A C++ side module imports its own DSO handle (`GOT.mem
+    /// __dso_handle`, named by `__cxa_atexit`), which the loader supplies.
+    /// A program that loads it must pass the export check without
+    /// exporting `__dso_handle`.
+    #[test]
+    fn a_cpp_side_modules_dso_handle_is_not_a_program_export() {
+        let side_module = wat::parse_str(
+            r#"(module
+                (@custom "dylink.0" "")
+                (import "env" "memory" (memory 1))
+                (import "env" "__cxa_atexit" (func (param i32 i32 i32) (result i32)))
+                (import "GOT.mem" "__dso_handle" (global (mut i32))))"#,
+        )
+        .unwrap();
+        let needed: BTreeSet<String> = program_symbols(&side_module).unwrap().into_iter().collect();
+        assert_eq!(needed, BTreeSet::from(["__cxa_atexit".to_string()]));
+        let program = wat::parse_str(
+            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func))
+                (func $f) (export "__cxa_atexit" (func $f)))"#,
+        )
+        .unwrap();
+        assert!(loads_side_modules(&program).unwrap());
+        assert!(missing_exports(&program, &needed).unwrap().is_empty());
+    }
+
+    /// The rule is the loader's: `fork` and `__wpk_fork_*` come from the
+    /// activation, any other `env` function (a future `__wpk_` name
+    /// included) from the program.
+    #[test]
+    fn the_binding_rule_is_the_loaders() {
+        use loader_v1::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
+        assert_eq!(program_binding("env", "fork", true, false), None);
+        assert_eq!(program_binding("env", "__wpk_fork_frame_commit", true, false), None);
+        assert_eq!(program_binding("env", "__wpk_other", true, false), Some(BIND_DIRECT));
+        assert_eq!(program_binding("env", "__memory_base", false, true), None);
+        assert_eq!(program_binding("GOT.func", "free", false, true), Some(BIND_FUNCTION_POINTER));
+        assert_eq!(program_binding("GOT.mem", "stderr", false, true), Some(BIND_DATA));
+        assert_eq!(program_binding("GOT.mem", "__dso_handle", false, true), None);
+        assert_eq!(program_binding("other", "f", true, false), None);
     }
 
     #[test]

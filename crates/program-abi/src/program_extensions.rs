@@ -175,6 +175,33 @@ pub mod loader_v1 {
     pub const BIND_FUNCTION_POINTER: u32 = 2;
     pub const BIND_DATA: u32 = 3;
     pub const BIND_WEAK: u32 = 0x80;
+    /// `env` functions of a side module that its activation supplies
+    /// rather than the program: fork instrumentation's `fork` entry and
+    /// its runtime (`ACTIVATION_FUNCTION_PREFIX`).
+    pub const ACTIVATION_FUNCTIONS: &[&str] = &["fork"];
+    pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
+    /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
+    /// handle (C++ `__cxa_atexit` registrations name it), which is the
+    /// module's memory base, never a program symbol.
+    pub const LOADER_DATA: &[&str] = &["__dso_handle"];
+
+    /// How the loader binds a side module's import from the program that
+    /// maps it: the binding row INSPECT answers, or `None` when the
+    /// loader, the activation or the engine supplies it (memory, table,
+    /// `__memory_base`, ...). The one definition of which imports a
+    /// program must provide: the host's INSPECT reads the same constants
+    /// (generated into `host/src/generated/program-extensions.ts`), and
+    /// the build's export check (`xtask side-module-imports`) calls this.
+    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
+        match module {
+            "env" if function
+                && !ACTIVATION_FUNCTIONS.contains(&name)
+                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX) => Some(BIND_DIRECT),
+            "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
+            "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
+            _ => None,
+        }
+    }
     pub const WIRE: &[(&str, u32)] = &[
         ("INSPECT", INSPECT),
         ("MAP", MAP),

@@ -180,8 +180,11 @@ import {
   KLOG_IMPORT,
   KLOG_INVALID_ARGUMENT,
   KLOG_MODULE,
+  LOADER_ACTIVATION_FUNCTION_PREFIX,
+  LOADER_ACTIVATION_FUNCTIONS,
   LOADER_ADVANCE,
   LOADER_BIND_DATA,
+  LOADER_DATA,
   LOADER_BIND_DIRECT,
   LOADER_BIND_FUNCTION_POINTER,
   LOADER_BIND_WEAK,
@@ -1994,15 +1997,21 @@ export function buildDlopenImports(
     if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
     return processDataView(memory, address, guestRecordSize);
   };
+  // The imports a side module takes from its program: the loader binding
+  // rule `loader_v1::program_binding` (crates/program-abi), whose name
+  // lists are generated here. The build's export check calls the same rule,
+  // so a program that passes it binds every row this answers.
   const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
     const bindings: { name: string; kind: number }[] = [];
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
-          name !== "fork" && !name.startsWith("__wpk_fork_")) {
+          !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
+          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX)) {
         bindings.push({ name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
         bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
-      } else if (module === "GOT.mem" && kind === "global" && name !== "__dso_handle") {
+      } else if (module === "GOT.mem" && kind === "global" &&
+                 !(LOADER_DATA as readonly string[]).includes(name)) {
         bindings.push({ name, kind: LOADER_BIND_DATA });
       }
     }
@@ -2054,13 +2063,15 @@ export function buildDlopenImports(
         const metadata = parseDylinkSection(bytes);
         // A module that exports thread-local symbols loads: the host gives
         // each thread its own block (DynamicLinker's per-thread TLS), so its
-        // own thread_local accesses are per thread. Only naming such a
-        // symbol from outside is refused, by the guest index (kind 3:
-        // dlsym answers "invalid side symbol index", and a GOT.mem import
-        // of one fails to bind), since the index has no per-thread base.
-        // WHY not refused here: this check never fired until the dylink
-        // export-info TLS flag was read correctly (0x100, not 0x01), and
-        // refusing would reject every C++ module with an exported
+        // own thread_local accesses are per thread. dlsym of such a symbol
+        // answers the calling thread's object through TLS_BASE (the guest
+        // index reports kind 3 and libc adds the symbol's offset to this
+        // thread's block). Only two uses stay refused: a GOT.mem import of
+        // a thread-local symbol (libc's bind_imports: a data binding has no
+        // per-thread base), and dlsym of the executable's own thread-local
+        // symbols. WHY not refused here: this check never fired until the
+        // dylink export-info TLS flag was read correctly (0x100, not 0x01),
+        // and refusing would reject every C++ module with an exported
         // thread_local that loaded before.
         if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
