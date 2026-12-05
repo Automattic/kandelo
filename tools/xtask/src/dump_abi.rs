@@ -3617,6 +3617,38 @@ fn render_ts_module() -> String {
         shared::process_memory::FORK_SAVE_BUFFER_SIZE
     ));
     out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_LOCK_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_LOCK_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_GENERATION_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_GENERATION_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
         "export const PROCESS_MEMORY_MAIN_FORK_SAVE_PAGE = {} as const;\n",
         shared::process_memory::MAIN_FORK_SAVE_PAGE
     ));
@@ -7906,6 +7938,10 @@ fn memory_group_contract() -> Value {
             "fork_layout": fields(shared::group_operation::layout::FORK_FIELDS),
             "fork_layout_offset": shared::group_operation::layout::FORK_OFFSET,
             "fork_continuations": { "main": shared::group_operation::layout::MAIN, "thread": shared::group_operation::layout::THREAD },
+            // A child forked from a pthread runs on that thread's channel;
+            // the kernel copies these loader words of the process's save page
+            // to the child's (Storage::adopt_fork_loader_control).
+            "fork_loader_control_words_wasm32": shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32,
             "commands": shared::group_operation::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
             "kinds": { "mapping": shared::group_operation::kind::MAPPING, "ownedMapping": shared::group_operation::kind::OWNED_MAPPING, "clone": shared::group_operation::kind::CLONE, "fork": shared::group_operation::kind::FORK },
             "effects": shared::group_operation::DRIVER_EFFECTS.iter().chain(shared::group_operation::FORK_NATIVE_EFFECTS).copied().collect::<BTreeMap<_,_>>(),

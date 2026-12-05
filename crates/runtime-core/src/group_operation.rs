@@ -989,16 +989,35 @@ impl ProcessTable {
                                 let channel = layout.0[6];
                                 self.install_group_fork_entry(child, layout)?;
                                 operation.fork_layout = Some(layout);
+                                let main = self
+                                    .get(receipt.pid)
+                                    .and_then(|process| u32::try_from(process.main_channel_addr).ok())
+                                    .filter(|main| *main != 0)
+                                    .ok_or(Errno::EFAULT)?;
                                 let (store, admission) =
                                     self.memory_groups().storage_owner(child)?;
-                                store.initialize_fork_channel(
-                                    &mut HostMemory {
-                                        resource: store.resource(),
-                                        host,
-                                    },
-                                    admission,
-                                    channel,
-                                )
+                                let mut memory = HostMemory {
+                                    resource: store.resource(),
+                                    host,
+                                };
+                                store.initialize_fork_channel(&mut memory, admission, channel)?;
+                                // A child forked from a pthread runs on that
+                                // thread's channel: it gets the process's
+                                // dynamic-loader words there.
+                                if channel != main {
+                                    let save = |channel: u32| {
+                                        channel
+                                            .checked_sub(wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE)
+                                            .ok_or(Errno::EFAULT)
+                                    };
+                                    store.adopt_fork_loader_control(
+                                        &mut memory,
+                                        admission,
+                                        save(main)?,
+                                        save(channel)?,
+                                    )?;
+                                }
+                                Ok(())
                             })();
                             if let Err(error) = initialized {
                                 operation.failure = Some(error);

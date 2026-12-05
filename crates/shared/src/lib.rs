@@ -2293,6 +2293,36 @@ pub mod process_memory {
     /// together occupy exactly one dedicated 64 KiB scratch page.
     pub const FORK_SAVE_BUFFER_SIZE: u32 = WASM_PAGE_SIZE - FORK_SAVE_CONTROL_PREFIX_SIZE;
 
+    /// The host dynamic loader's control words in the control prefix of a
+    /// process main channel's fork save page, each named by its distance in
+    /// bytes below the save buffer (`channel - FORK_SAVE_BUFFER_SIZE`):
+    /// the archive head (a pointer), the archive writer lock, the staged
+    /// load's owner (u32 each) and the generation fence (u64). Fork's copy
+    /// carries them to the child, which walks the archive to replay each
+    /// loaded module. The host loader owns their meaning
+    /// (host/src/worker-main.ts); the kernel reads them only to give a child
+    /// that runs on another task's channel the process's words
+    /// (`Storage::adopt_fork_loader_control`).
+    pub const DLOPEN_HEAD_OFFSET_WASM32: u32 = 12;
+    pub const DLOPEN_HEAD_OFFSET_WASM64: u32 = 24;
+    pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
+    pub const DLOPEN_LOCK_OFFSET_WASM64: u32 = 40;
+    pub const DLOPEN_OWNER_OFFSET_WASM32: u32 = 24;
+    pub const DLOPEN_OWNER_OFFSET_WASM64: u32 = 36;
+    pub const DLOPEN_GENERATION_OFFSET_WASM32: u32 = 32;
+    pub const DLOPEN_GENERATION_OFFSET_WASM64: u32 = 48;
+
+    /// The 32-bit words of the wasm32 loader control slots, as distances
+    /// below the save buffer: head, lock, owner, and the generation fence's
+    /// two halves.
+    pub const DLOPEN_CONTROL_WORDS_WASM32: [u32; 5] = [
+        DLOPEN_HEAD_OFFSET_WASM32,
+        DLOPEN_LOCK_OFFSET_WASM32,
+        DLOPEN_OWNER_OFFSET_WASM32,
+        DLOPEN_GENERATION_OFFSET_WASM32,
+        DLOPEN_GENERATION_OFFSET_WASM32 - 4,
+    ];
+
     /// Main-thread fork-save/scratch page, relative to `controlBasePage`.
     pub const MAIN_FORK_SAVE_PAGE: u32 = 0;
 

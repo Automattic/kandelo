@@ -356,9 +356,15 @@ thread-local symbol names it). A module a pthread loads serves the main
 thread and later pthreads, each with its own block, and the main thread
 can close it (`pthread_dlopen_serves_every_thread`). A grouped child
 forked from a pthread runs on that thread's channel (the kernel's fork
-layout), so its Worker adopts the parent process's dynamic-loader archive
-words from the copied control page below the parent's main channel before
-replay; the ordinary child keeps the main channel and needs no copy. A C++ side module
+layout), whose save page holds none of the dynamic loader's control words
+(archive head, writer lock, staged-load owner, generation fence). When the
+kernel copies the child's memory it also copies those words, in the
+child's memory, from below the process main channel's save buffer to below
+the child's (`Storage::adopt_fork_loader_control`, at the fork's copy
+phase), so the child's Worker finds the loaded modules to replay and the
+host only transports the launch; the ordinary child keeps the main channel
+and needs no copy. The word offsets are `process_memory::DLOPEN_*` in
+`crates/shared`, generated for the host loader. A C++ side module
 with a catch handler links its own unwinder, because the Wasm unwinder's
 landing-pad context is thread-local and wasm-ld cannot relocate TLS
 against another module. PostgreSQL and Apache are later

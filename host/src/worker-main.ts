@@ -92,6 +92,14 @@ import {
   WPK_FORK_BOUNDARIES_SECTION,
   WPK_FORK_RESUME_SINK_EXPORT,
   type ProcessForkMode,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
 } from "./generated/abi";
 import { assertDeclaredEnvImports } from "./env-imports";
 import {
@@ -3113,40 +3121,16 @@ export function forkSaveBufferOverrun(
   return currentPos > bufferEnd ? currentPos - bufferEnd : 0;
 }
 
-/**
- * Copy the dynamic-loader control words (archive head, lock, owner and
- * generation fence) from one control page to another in the same memory.
- */
-function adoptForkProcessControl(
-  memory: ProcessMemorySource,
-  from: number,
-  to: number,
-  ptrWidth: 4 | 8,
-): void {
-  const view = processDataView(memory);
-  const wide = ptrWidth === 8;
-  const slots: [number, number][] = [
-    [wide ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32, ptrWidth],
-    [wide ? DLOPEN_LOCK_OFFSET_WASM64 : DLOPEN_LOCK_OFFSET_WASM32, 4],
-    [wide ? DLOPEN_OWNER_OFFSET_WASM64 : DLOPEN_OWNER_OFFSET_WASM32, 4],
-    [wide ? DLOPEN_GENERATION_OFFSET_WASM64 : DLOPEN_GENERATION_OFFSET_WASM32, 8],
-  ];
-  for (const [offset, size] of slots) {
-    if (from < offset || to < offset) {
-      throw new RangeError("fork process control page is below the slot offset");
-    }
-    for (let i = 0; i < size; i++) {
-      view.setUint8(to - offset + i, view.getUint8(from - offset + i));
-    }
-  }
-}
-
-// Host-private control slots below the process main channel's fork buffer.
+// Control slots below the process main channel's fork buffer, which this
+// loader owns (crates/shared process_memory::DLOPEN_*_OFFSET_*, generated).
 // Fork's memcpy carries the parent's dlopen archive into the child intact;
 // the child walks it to replay each module before wpk_fork rewind. These are
-// intentionally not relative to a pthread's rewind buffer.
-const DLOPEN_HEAD_OFFSET_WASM32 = 12;
-const DLOPEN_HEAD_OFFSET_WASM64 = 24;
+// intentionally not relative to a pthread's rewind buffer: a grouped child
+// forked from a pthread runs on that thread's channel, and the kernel copies
+// the process's words to it before launch
+// (Storage::adopt_fork_loader_control in runtime-core).
+const DLOPEN_HEAD_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32;
+const DLOPEN_HEAD_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64;
 // Atomic host-private reader/writer arbitration between process-main dlopen
 // and pthread fork. A negative value is the exclusive main-worker dlopen
 // writer; a positive value counts concurrent pthread forks from their
@@ -3154,19 +3138,19 @@ const DLOPEN_HEAD_OFFSET_WASM64 = 24;
 // This preserves Kandelo's existing concurrent-pthread-fork behavior while
 // preventing a new archive entry from racing any fork snapshot. A fork child
 // clears its copied value before replay because its memory is independent.
-const DLOPEN_LOCK_OFFSET_WASM32 = 20;
-const DLOPEN_LOCK_OFFSET_WASM64 = 40;
+const DLOPEN_LOCK_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32;
+const DLOPEN_LOCK_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64;
 // Positive identity of the Worker whose ordinary Wasm stack owns every live
 // staged loader transaction. Unlike the short archive writer, this lease spans
 // guest bootstrap/relocation/constructor calls. Same-owner fork is legal;
 // another pthread must wait because its child cannot inherit the owner's stack.
-const DLOPEN_OWNER_OFFSET_WASM32 = 24;
-const DLOPEN_OWNER_OFFSET_WASM64 = 36;
+const DLOPEN_OWNER_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32;
+const DLOPEN_OWNER_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64;
 // One fixed, naturally aligned u64 fence lets instrumented Wasm detect a
 // newer process table snapshot without crossing into JavaScript on the steady
 // state path. The archive header remains the authoritative validated value.
-const DLOPEN_GENERATION_OFFSET_WASM32 = 32;
-const DLOPEN_GENERATION_OFFSET_WASM64 = 48;
+const DLOPEN_GENERATION_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32;
+const DLOPEN_GENERATION_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64;
 const DLOPEN_MAX_CONTROL_OFFSET = Math.max(
   DLOPEN_HEAD_OFFSET_WASM32,
   DLOPEN_HEAD_OFFSET_WASM64,
@@ -3983,25 +3967,6 @@ export async function centralizedWorkerMain(
       let inheritedLaunchRoot = 0;
       let childArena: ForkModuleStateArena | null = null;
       if (initData.isForkChild) {
-        if (
-          !borrowedForkChild &&
-          initData.forkProcessControlAddr !== undefined &&
-          initData.forkProcessControlAddr !== dlopenArchiveControlAddr
-        ) {
-          // A grouped child forked from a pthread runs on that thread's
-          // channel (the kernel's fork layout), so its process control page
-          // is the thread's, which holds no dynamic-loader archive. Adopt the
-          // parent process's archive words from the copied memory before
-          // anything reads them; the lock and owner are reset below like any
-          // fork child's. Without this the child found no loaded modules and
-          // its replay failed ("module activation N has no declaration").
-          adoptForkProcessControl(
-            memory,
-            initData.forkProcessControlAddr,
-            dlopenArchiveControlAddr,
-            ptrWidth,
-          );
-        }
         if (
           !borrowedForkChild &&
           (initData.forkChildThreadFnPtr !== undefined
