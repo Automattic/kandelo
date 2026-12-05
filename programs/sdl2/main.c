@@ -960,14 +960,40 @@ int main(int argc, char **argv) {
                 if (a < 0.0f) a = 0.0f;
                 renderer_fill_rect(editor_w, 0, render_w, gl_h,
                                    0.05f, 0.05f, 0.08f, a);
-                const char *hint = "F1 image | F2 sound | Ctrl+L presets | ESC quit";
                 int tx = editor_w + (render_w - (int) strlen(title) * adv) / 2;
-                int hx = editor_w + (render_w - (int) strlen(hint) * adv) / 2;
                 if (tx < editor_w) tx = editor_w;
-                if (hx < editor_w) hx = editor_w;
                 int cy = gl_h / 2;
                 renderer_draw_textz(tx, cy - lh, title, 0.93f, 0.93f, 0.78f);
-                renderer_draw_textz(hx, cy + 6, hint, 0.78f, 0.81f, 0.85f);
+                /* The key hints, wrapped to the pane: as many items per
+                 * line as fit inside a 10 px margin on each side, each
+                 * line centred. At 1280 px the pane is half the window
+                 * and the one-line hint ran off its right edge. */
+                static const char *const hints[] = {
+                    "F1 image", "F2 sound", "Ctrl+L presets", "ESC quit",
+                };
+                static const char sep[] = " | ";
+                const int nhints = (int) (sizeof hints / sizeof hints[0]);
+                int room = (render_w - 20) / adv;
+                int hy = cy + 6;
+                for (int first = 0; first < nhints; ) {
+                    char line[64];
+                    size_t len = strlen(hints[first]);
+                    memcpy(line, hints[first], len);
+                    int last = first + 1;
+                    while (last < nhints &&
+                           (int) (len + strlen(sep) + strlen(hints[last])) <= room) {
+                        memcpy(line + len, sep, strlen(sep));
+                        len += strlen(sep);
+                        memcpy(line + len, hints[last], strlen(hints[last]));
+                        len += strlen(hints[last]);
+                        last++;
+                    }
+                    int hx = editor_w + (render_w - (int) len * adv) / 2;
+                    if (hx < editor_w) hx = editor_w;
+                    renderer_draw_text(hx, hy, line, len, 0.78f, 0.81f, 0.85f);
+                    hy += lh;
+                    first = last;
+                }
             }
         }
 
