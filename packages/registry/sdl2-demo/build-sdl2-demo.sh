@@ -36,7 +36,7 @@ SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the st
 # the resolver's list names (docs/package-management.md, "Run-time side
 # modules"). It links SDL without sdl2.pc, which carries the same flags.
 mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
-    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what sdl2's run-time libraries import}")
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")
 
 source "$REPO_ROOT/sdk/activate.sh"
 # The private sysroot is this build's own copy of the SDK sysroot, with

@@ -295,7 +295,7 @@ scummvm_make() {
 # the resolver's list names (docs/package-management.md, "Run-time side
 # modules"). The sdl2-config shim above does not carry sdl2.pc's flags.
 RUNTIME_LIBRARY_EXPORTS="$(awk '{ printf "-Wl,-u,%s -Wl,--export=%s ", $0, $0 }' \
-    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what sdl2's run-time libraries import}")"
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")"
 
 echo "==> Compiling ScummVM..."
 EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
