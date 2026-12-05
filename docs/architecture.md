@@ -2407,6 +2407,14 @@ Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
+### Host PTY output
+
+Node and browser workers attach the host's PTY output forwarding before an
+ordinary or grouped process starts. When a child inherits a PTY slave across
+fork, its writes reach the same master as the parent's writes. The kernel
+owns the descriptor and PTY buffers, and the host forwards bytes from the
+master.
+
 ### Activity terminal ownership
 
 Browser activity launches allocate a fresh logical PTY and attach the normal

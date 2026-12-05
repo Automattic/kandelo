@@ -58,6 +58,7 @@ import type {
 } from "./vfork-lifetime";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import { WASM_PAGE_SIZE } from "./constants";
+import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -142,6 +143,21 @@ export interface ProcessLifecycleHost<Info extends ProcessLifecycleInfo> {
 }
 
 // ── Host-independent helpers ────────────────────────────────────────────────
+
+/** Attach the kernel PTY and start forwarding its output before guest launch. */
+export async function prepareProcessPty(
+  kernel: CentralizedKernelWorker,
+  pid: number,
+  { ptyRows, ptyCols }: { ptyRows?: number; ptyCols?: number },
+  post: (message: PtyOutputMessage) => void,
+): Promise<number> {
+  const index = await retryKernelEntryResult(() => kernel.setupPty(pid));
+  if (ptyRows != null && ptyCols != null) {
+    kernel.ptySetWinsize(index, ptyRows, ptyCols);
+  }
+  kernel.onPtyOutput(index, data => post({ type: "pty_output", pid, data }));
+  return index;
+}
 
 /**
  * Retire exec's discarded image through the same owner as exit and terminate.

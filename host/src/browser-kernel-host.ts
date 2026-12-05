@@ -1040,10 +1040,6 @@ export class BrowserKernel {
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
 
-    if (options.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
-
     this.options.onProcessEvent?.({ kind: "spawn", pid });
     return { pid, exit };
   }
@@ -1115,11 +1111,6 @@ export class BrowserKernel {
 
     const exitPromise = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
 
-    // Register PTY output callback if pty was requested
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
-
     this.options.onProcessEvent?.({ kind: "spawn", pid });
 
     if (options?.onStarted) {
@@ -1179,10 +1170,6 @@ export class BrowserKernel {
     }) as number;
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
-
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
 
     return { pid, exit };
   }

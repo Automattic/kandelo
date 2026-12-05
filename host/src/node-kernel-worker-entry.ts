@@ -214,6 +214,7 @@ import {
   readNamespaceFileRangeWithRetry,
   retireSupersededExecGeneration,
   signalFromExitStatus,
+  prepareProcessPty,
   type ProcessGenerationOwnership,
   type VforkWorkspaceOwnership,
 } from "./process-lifecycle";
@@ -1614,8 +1615,7 @@ async function handleSpawn(msg: SpawnMessage) {
       if (groupedSession?.accepts(programModule)) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
         if (msg.pty) {
-          const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid)); ptyByPid.set(pid, ptyIdx);
-          if (msg.ptyCols != null && msg.ptyRows != null) kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
+          ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
         } else {
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
@@ -1670,18 +1670,7 @@ async function handleSpawn(msg: SpawnMessage) {
       }
 
       if (msg.pty) {
-        const ptyIdx = await retryKernelEntryResult(() => kernelWorker.setupPty(pid));
-        ptyByPid.set(pid, ptyIdx);
-        // Apply initial winsize before the wasm program starts. Without this,
-        // the program's first TIOCGWINSZ returns the kernel default (80x24)
-        // and TUI renderers (ink, blessed) cache the wrong width before the
-        // post-spawn pty_resize lands, causing redraw corruption.
-        if (msg.ptyCols != null && msg.ptyRows != null) {
-          kernelWorker.ptySetWinsize(ptyIdx, msg.ptyRows, msg.ptyCols);
-        }
-        kernelWorker.onPtyOutput(ptyIdx, (data: Uint8Array) => {
-          post({ type: "pty_output", pid, data });
-        });
+        ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
       } else {
         // fd 0 becomes a kernel pipe the host writes into, so children that
         // inherit it share the stream (and read offset) as POSIX requires.

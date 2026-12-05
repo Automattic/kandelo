@@ -475,6 +475,7 @@ host/test/program-originals.test.ts	prepared-product
 host/test/program-policy-worker.test.ts	prepared-product
 host/test/psync-semantics.test.ts	prepared-product
 host/test/pthread-channel-reuse.test.ts	prepared-product
+host/test/pthread-process-model.test.ts	prepared-product
 host/test/pthread-shared-memory-growth.test.ts	prepared-product
 host/test/pthread-trap-semantics.test.ts	prepared-product
 host/test/pthread.test.ts	prepared-product
