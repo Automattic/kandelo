@@ -2,7 +2,7 @@ kind = "program"
 name = "composer-docs"
 version = "2.10.3"
 kernel_abi = 56
-depends_on = ["composer@2.10.3", "php@8.5.12", "bash@5.2.37", "kernel@0.1.0", "rootfs@0.1.0"]
+depends_on = ["composer@2.10.3", "php@8.5.13", "bash@5.2.37", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual page for composer, generated from what the program
 # prints for --help and --version while running inside Kandelo: the

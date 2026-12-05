@@ -66,7 +66,7 @@ depends_on = [
   "npm-docs@11.20.0",
   "patch-docs@2.8",
   "perl-docs@5.40.3",
-  "php-docs@8.5.12",
+  "php-docs@8.5.13",
   "pkgconf-docs@3.0.10",
   "proc-docs@0.1.0",
   "redis-docs@7.2.5",

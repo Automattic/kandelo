@@ -98,7 +98,7 @@
     },
     {
       "name": "php",
-      "version": "8.5.12",
+      "version": "8.5.13",
       "role": "lazy-file"
     },
     {
@@ -723,7 +723,7 @@
     },
     {
       "name": "php-docs",
-      "version": "8.5.12",
+      "version": "8.5.13",
       "role": "lazy-archive"
     },
     {

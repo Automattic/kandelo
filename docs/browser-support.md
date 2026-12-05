@@ -4044,7 +4044,7 @@ The command set includes jq 1.8.2 at `/usr/bin/jq` (also `/bin/jq`),
 with its bundled Oniguruma regular expressions and decimal-number support.
 Its executable stays lazy until first use, including for commands such as
 `printf '%s\n' '{"answer":42}' | jq '.answer'`.
-PHP 8.5.12's CLI is also a lazy executable at `/usr/bin/php` (with a
+PHP 8.5.13's CLI is also a lazy executable at `/usr/bin/php` (with a
 `/bin/php` alias). Running `php -r 'echo 6 * 7, PHP_EOL;'` fetches it on
 first use. PHP 8.5 includes OPcache in the executable; caching stays disabled
 by default. The PHP-FPM images explicitly enable its file-cache-only mode
