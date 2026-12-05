@@ -134,8 +134,9 @@ Every status that changed from slice 5:
   `R8`/`RG8` `glTexImage2D` disagreement ruled at Task 4: the driver
   follows `EXT_texture_rg`, which takes only unsized `RED_EXT`/`RG_EXT`
   internal formats, and dEQP passes the sized ones. In slice 5, before
-  the driver listed the extension, they passed. Recorded for slice 7
-  (whether dEQP gates them on `OES_required_internalformat`).
+  the driver listed the extension, they passed. Slice 7 Task 10 read
+  dEQP's table to see whether it gates them on
+  `GL_OES_required_internalformat`; it does not (below).
 - **1 Pass to QualityWarning on every engine:**
   `fbo.completeness.renderable.texture.color0.rgb_half_float_oes`, "could
   have checked as complete but did not". The driver makes an RGB
@@ -302,6 +303,33 @@ and 1 QualityWarning, against the run above.
   are renderbuffer formats), so the driver answers `GL_INVALID_VALUE`, as
   GLES 2.0 §3.7.1 says for any other internal format. The unsized RED and
   RG textures dEQP also lists pass.
+
+  Slice 7 Task 10 checked which extension dEQP gates these rows on. The
+  ES2 completeness test adds the shared table `s_esExtFormats`
+  (`es2fFboCompletenessTests.cpp:350-353`). Its `GL_R8` and `GL_RG8`
+  entries (`s_extTextureRgRboFormats`, `glsFboCompletenessTests.cpp:120-123`)
+  are `REQUIRED_RENDERABLE | COLOR_RENDERABLE | RENDERBUFFER_VALID |
+  TEXTURE_VALID` under `"GL_EXT_texture_rg"` alone (`:236-237`). A row
+  applies only if every extension it names is supported
+  (`glsFboUtil.cpp:233-269`), and the test creates the texture with
+  `glTexImage2D(target, level, internalFormat, …)`
+  (`glsFboUtil.cpp:337-345`), so the sized enum reaches `internalformat`.
+  `GL_OES_required_internalformat` appears in the table only for other
+  formats (RGB5_A1, RGBA8, RGBA4, RGB565, DEPTH_COMPONENT16, RGB8, packed
+  depth-stencil, 24- and 32-bit depth, 10-bit), never with R8 or RG8. The
+  ES2 file's own sized R8/RG8 row requires `DEQP_gles3_core_compatible`
+  (`es2fFboCompletenessTests.cpp:110-112, 168-170`), which an ES 2.0
+  context is not.
+
+  Side by side, `EXT_texture_rg` adds `RED_EXT` and `RG_EXT` as texture
+  formats (unsized internal formats for `TexImage2D`) and `R8_EXT` and
+  `RG8_EXT` only as `RenderbufferStorage` formats. dEQP's
+  `TEXTURE_VALID` on the sized pair is therefore wider than the
+  extension it names. The driver keeps following the extension, and the
+  six cases stay a recorded disagreement. Exposing
+  `GL_OES_required_internalformat`, which would make sized internal
+  formats legal in `glTexImage2D`, would change this; it is not exposed
+  in iteration 1, because no target program uses it.
 
 Evidence: `.context/s6t4/cts-ff/` (summary and `cases.tsv`).
 
