@@ -970,7 +970,12 @@ fn kms_connector_reports_a_kandelo_edid() {
     assert_eq!(&bytes[..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
     assert_eq!(bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
     assert_eq!((bytes[18], bytes[19]), (1, 4));
-    let mode = kms_test_mode();
+    // The connector's first mode: the preferred mode derived from the
+    // host's display report, DEFAULT_MODE before any (dri/modes.rs).
+    // `kms_test_mode` is the first standard mode, which leads only when no
+    // preferred mode is published.
+    let mode = kms::preferred_mode();
+    assert_eq!((mode.hdisplay, mode.vdisplay), (1920, 1080));
     let hactive = u16::from(bytes[56]) | u16::from(bytes[58] >> 4) << 8;
     let vactive = u16::from(bytes[59]) | u16::from(bytes[61] >> 4) << 8;
     assert_eq!((hactive, vactive), (mode.hdisplay, mode.vdisplay));
