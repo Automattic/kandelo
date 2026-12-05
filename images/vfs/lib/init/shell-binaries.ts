@@ -254,6 +254,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "man-index", resolverPath: "programs/man-index.db", vfsPath: "/usr/share/man/mandoc.db", symlinks: [], mode: 0o644 },
   { id: "wasm-fork-instrument", resolverPath: "programs/wasm-fork-instrument.wasm", vfsPath: "/usr/bin/wasm-fork-instrument", symlinks: [] },
   { id: "php", resolverPath: "programs/php/php.wasm", vfsPath: "/usr/bin/php", symlinks: [] },
+  { id: "php-gd", dependency: "php", resolverPath: "programs/php/gd.so", vfsPath: "/usr/lib/php/extensions/gd.so", symlinks: [], mode: 0o644 },
   { id: "ffmpeg", resolverPath: "programs/ffmpeg/ffmpeg.wasm", vfsPath: "/usr/bin/ffmpeg", symlinks: [] },
   { id: "ffprobe", dependency: "ffmpeg", resolverPath: "programs/ffmpeg/ffprobe.wasm", vfsPath: "/usr/bin/ffprobe", symlinks: [] },
   { id: "ffplay", dependency: "ffmpeg", resolverPath: "programs/ffmpeg/ffplay.wasm", vfsPath: "/usr/bin/ffplay", symlinks: [] },

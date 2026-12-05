@@ -339,6 +339,9 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   the helpers used by Wasm setjmp and longjmp. Imports search the executable
   and global modules first, then the importing module and its dependencies.
   Direct function imports and GOT function pointers use the same binding order.
+  Like the stack pointer, stack guard imports bind to the executable's Wasm
+  globals and overflow trampoline. They bypass the guest dynamic symbol index
+  so the side module checks the active thread's stack bounds.
   In grouped memory, Node's approved Amaro and Undici modules use the installed
   translated variant selected by the ordinary module's digest.
   `dylink.0` carries dependencies for side modules. Cyclic dependencies

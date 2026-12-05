@@ -24,6 +24,9 @@ test("the More menu opens and closes the credits dialog", async ({ page }) => {
       await expect(link).toHaveAttribute("href", entry.url);
     }
   }
+  const notices = dialog.locator("section", { hasText: "Third-party license notices" });
+  await expect(notices.getByRole("link", { name: "libjpeg-turbo", exact: true })).toBeVisible();
+  await expect(notices.getByText("This software is based in part on the work of the Independent JPEG Group.", { exact: true })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

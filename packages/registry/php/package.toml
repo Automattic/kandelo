@@ -3,7 +3,7 @@ name = "php"
 version = "8.5.13"
 kernel_abi = 52
 # CLI, FPM, and shared extensions use the current fork/side-module ABI.
-depends_on = ["zlib@1.3.1", "openssl@3.3.2", "sqlite@3.49.1", "libxml2@2.13.8", "libiconv@1.17", "libzip@1.11.4", "libcurl@8.11.1", "icu@74.2", "libcxx@23.1.3"]
+depends_on = ["zlib@1.3.1", "openssl@3.3.2", "sqlite@3.49.1", "libxml2@2.13.8", "libiconv@1.17", "libzip@1.11.4", "libcurl@8.11.1", "icu@74.2", "libcxx@23.1.3", "libpng@1.6.43", "libjpeg-turbo@3.2.1"]
 # wasm32 only: build-php.sh invokes the wasm32 SDK explicitly. If a wasm64 PHP
 # build is introduced later, make the recipe architecture-aware and validate
 # every CLI, FPM, and extension output before advertising that architecture.
@@ -67,6 +67,13 @@ wasm = "zend_test.so"
 [[outputs]]
 name = "zip"
 wasm = "zip.so"
+
+# ext/gd is an opt-in shared module built from PHP's bundled libgd with PNG
+# and JPEG support. gd.so absorbs the PIC libpng and libjpeg-turbo archives;
+# zlib and libc resolve against php.wasm at dlopen time.
+[[outputs]]
+name = "gd"
+wasm = "gd.so"
 
 # intl is a normal, opt-in PHP extension. It statically absorbs the ICU and
 # PIC libc++ archives. PHP copies the exact resolved ICU common-data bytes into

@@ -2056,6 +2056,40 @@ describe("side-module fork contract", () => {
 });
 
 describe("dylink symbol interposition", () => {
+  it("shares the executable's stack guard globals and overflow trampoline", () => {
+    const bytes = buildDylinkWat(`
+      (module
+        (import "env" "__stack_limit" (global $limit (mut i32)))
+        (import "env" "__stack_base" (global $base (mut i32)))
+        (import "env" "__stack_check_suspend" (global $suspend (mut i32)))
+        (import "env" "__kandelo_stack_overflow" (func $overflow (param i32)))
+        (func (export "probe")
+          global.get $limit
+          global.get $base
+          i32.add
+          call $overflow
+          i32.const 1
+          global.set $suspend))
+    `, "shared-stack-guard");
+    const options = createSideForkLoadOptions();
+    const limit = new WebAssembly.Global({ value: "i32", mutable: true }, 32);
+    const base = new WebAssembly.Global({ value: "i32", mutable: true }, 128);
+    const suspend = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+    const faults: number[] = [];
+    options.stackGuardExports = {
+      __stack_limit: limit,
+      __stack_base: base,
+      __stack_check_suspend: suspend,
+      __kandelo_stack_overflow: (pointer: number) => { faults.push(pointer); },
+    };
+    const side = loadSharedLibrarySync("libshared-stack-guard.so", bytes, options);
+
+    limit.value = 64;
+    (side.exports.probe as () => void)();
+    expect(faults).toEqual([192]);
+    expect(suspend.value).toBe(1);
+  });
+
   it("preserves first-definition GOT bindings for duplicate function and data exports", () => {
     const firstBytes = buildDylinkWat(`
       (module

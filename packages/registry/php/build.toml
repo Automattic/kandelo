@@ -19,6 +19,7 @@ commit      = "UNPUBLISHED"
 # single CLI/FPM runtime and its shared extensions to PHP 8.5.12, including
 # built-in, opt-in OPcache with a deterministic file-cache arena (19), then
 # move to PHP 8.5.13, whose file cache loads attributed constants on 32-bit
-# targets (22).
-revision = 22
+# targets (22), then add the shared GD extension with PNG and JPEG support
+# (23).
+revision = 23
 publication_state = "pending"
