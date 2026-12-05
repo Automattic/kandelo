@@ -6432,7 +6432,16 @@ checkpoint's missing acknowledgement.
 Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
 for headless execution, so callbacks cannot run at CPU speed. Its running tick
 follows the device stream's 256-frame period, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle.
+and falls back to 10 ms polling while idle. Each clock update first lets the
+mixer supply the frames it is about to take, then consumes; it does not mix
+again until the next update, so the sink reads exactly the consumed bytes for
+its optional observer after the update returns.
+
+`SYNC` and explicit close complete only when the voice's converter has emitted
+every frame it took (with a non-48 kHz stream it holds one input frame for
+interpolation) and the clock has played them. Free space counts that held
+frame as consumed, so a program that waits for its whole buffer to be free
+before writing again still makes progress.
 
 A permanent sink failure is distinct from recoverable browser suspension. The
 host latches a shared fatal flag and wakes the kernel: writes and drains fail
