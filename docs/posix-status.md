@@ -589,7 +589,7 @@ while the numeric encodings below are specifically Kandelo's wasm32 ABI.
 | `SNDCTL_DSP_NONBLOCK` (`SOUND_PCM_NONBLOCK`) | `0x0000500e` | Sets `O_NONBLOCK` on the shared OFD. `fcntl()`/`FIONBIO` may subsequently manage that status flag through the normal descriptor path. |
 | `SNDCTL_DSP_GETCAPS` (`SOUND_PCM_GETCAPS`) | `0x8004500f` | Returns only `PCM_CAP_OUTPUT | PCM_CAP_VIRTUAL | PCM_CAP_DEFAULT`. It does not advertise capture, duplex, mmap or trigger capabilities. |
 | `SNDCTL_DSP_GETOPTR` (`SOUND_PCM_GETOPTR`) | `0x800c5012` | Returns `count_info`: low 32 bits of audio-clock-consumed bytes, fragment transitions since the previous query on this stream, and the consumer byte offset modulo active capacity. `RESET` discards do not advance it; drain padding counts when played. |
-| `SNDCTL_DSP_GETODELAY` | `0x80045017` | Returns this stream's written but not yet played bytes, in its own format: bytes still queued plus bytes already mixed that the audio clock has not played, including terminal-frame padding once a drain begins. |
+| `SNDCTL_DSP_GETODELAY` | `0x80045017` | Returns this stream's written but not yet played bytes, in its own format: bytes still queued plus bytes already mixed that the audio clock has not played, plus the one input frame a resampled stream's converter may hold, including terminal-frame padding once a drain begins. |
 
 The SDK header also defines the canonical FreeBSD OSS format identifiers for
 mu-law, A-law, IMA ADPCM, signed 8-bit, unsigned 16/24/32-bit, signed

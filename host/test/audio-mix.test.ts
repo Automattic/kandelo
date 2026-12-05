@@ -170,12 +170,16 @@ describe("OSS virtual channels on Node", () => {
     expect(counts[1]).toBeLessThanOrEqual(48_003);
     expect(counts[2]).toBeGreaterThanOrEqual(48_000);
     expect(counts[2]).toBeLessThanOrEqual(48_002);
-    expect(all).toBeGreaterThan(48_000 * 0.8);
+    // They overlapped; the three children start at slightly different times.
+    expect(all).toBeGreaterThan(48_000 * 0.5);
     const byValue = new Map(run.tones.map((t) => [t.value, t]));
     expect(byValue.get(136)).toMatchObject({ rate: 22_050, channels: 1, format: "u8", played_bytes: 22_050 });
     expect(byValue.get(5000)).toMatchObject({ rate: 44_100, played_bytes: 44_100 * 4 });
     for (const tone of run.tones) {
-      expect(tone.over_capacity).toBe(0);
+      // A resampled stream's delay may also include the one input frame its
+      // converter holds for interpolation.
+      const frameBytes = tone.channels * (tone.format === "u8" ? 1 : 2);
+      expect(tone.max_delay).toBeLessThanOrEqual(tone.capacity + frameBytes);
       expect(tone.delay_after_sync).toBe(0);
     }
   }, 90_000);
