@@ -400,6 +400,12 @@ static struct guest_module *load_side(const char *path)
             : "rebuild as a wasm32 Kandelo loader v1 side module: ", path);
         goto fail;
     }
+    if (size == -EOPNOTSUPP) {
+        // Each pthread Worker has its own function table; only the
+        // instrumenter's table barriers keep them in step with mappings.
+        __kandelo_loader_set_error("threaded program needs wasm-fork-instrument table barriers to load ", path);
+        goto fail;
+    }
     if (size < 12 || (uint32_t)size > metadata_limit) {
         __kandelo_loader_set_error("side module inspection failed: ", path);
         goto fail;

@@ -1,0 +1,121 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tryResolveBinary } from "../src/binary-resolver";
+import { FORK_CAP_DYLINK_MAIN, readForkInstrumentCapabilities } from "../src/dylink";
+import { runCentralizedProgram } from "./centralized-test-helper";
+import {
+  buildNoForkDlopenFixture,
+  NO_FORK_DLOPEN_FORKS,
+  NO_FORK_DLOPEN_FORKS_RAW,
+  NO_FORK_DLOPEN_INSTRUMENTED,
+  NO_FORK_DLOPEN_PLAIN,
+  type NoForkDlopenFixture,
+} from "./no-fork-dlopen-fixture";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const hasPrerequisites =
+  existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
+  && tryResolveBinary("kernel.wasm") !== null;
+// The loader reports a generic dlerror; host/test/dylink.test.ts checks the
+// host's reason ("this program cannot fork ...") for each refusal.
+const REFUSED = "refused: side module activation failed";
+
+// WHY: a program that can dlopen keeps the fork entry only when linked with
+// -ldl. Without it, wasm-fork-instrument makes no function resumable and
+// emits only the table barriers that reconcile each pthread Worker's table
+// (docs/fork-instrumentation.md, "Fork sinks and compiler facts"). The hosts
+// must then load instrumented and plain side modules, refuse any that import
+// env.fork, and let every thread call into a module another thread mapped.
+// Browser twin: apps/browser-demos/test/dlopen-no-fork-main.spec.ts.
+describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", () => {
+  let fixture: NoForkDlopenFixture;
+  beforeAll(() => {
+    fixture = buildNoForkDlopenFixture();
+  }, 300_000);
+  afterAll(() => fixture?.cleanup());
+
+  it("links no fork entry and makes no main-program function resumable", () => {
+    for (const [path, report, threaded] of [
+      [fixture.programPath, fixture.sinkReports.program, false],
+      [fixture.threadsPath, fixture.sinkReports.threads, true],
+      [fixture.declaredPath, fixture.sinkReports.declared, false],
+    ] as const) {
+      const module = new WebAssembly.Module(new Uint8Array(readFileSync(path)) as unknown as BufferSource);
+      const imports = WebAssembly.Module.imports(module).map((imp) => `${imp.module}.${imp.name}`);
+      expect(imports, path).not.toContain("kernel.kernel_fork");
+      expect(imports, path).toContain("kandelo.loader.v1.__kandelo_map_module_v1");
+      expect(imports.includes("kernel.kernel_clone"), path).toBe(threaded);
+      expect(report.split("\n")[0], path).toBe("source\tno-fork-entry");
+      expect(report, path).not.toMatch(/^A\t/m);
+      expect(readForkInstrumentCapabilities(module) & FORK_CAP_DYLINK_MAIN, path).toBe(0);
+    }
+  });
+
+  // -ldl alone keeps fork for plugins; -Wl,--no-kandelo-fork-for-plugins
+  // after it declares that they never fork, so the program links like one
+  // without -ldl and the host admits the same plugins.
+  it.each([
+    ["without -ldl", () => fixture.programPath],
+    ["declaring its plugins never fork", () => fixture.declaredPath],
+  ])("loads plain and instrumented side modules and refuses ones that fork (%s)", async (_, path) => {
+    const result = await runCentralizedProgram({
+      programPath: path(),
+      argv: [
+        "no-fork-dlopen-main",
+        NO_FORK_DLOPEN_PLAIN,
+        NO_FORK_DLOPEN_INSTRUMENTED,
+        NO_FORK_DLOPEN_FORKS,
+        NO_FORK_DLOPEN_FORKS_RAW,
+      ],
+      execPrograms: new Map(fixture.libraries),
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+    expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
+    const lines = result.stdout.trimEnd().split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(`${NO_FORK_DLOPEN_PLAIN} value 42`);
+    expect(lines[1]).toBe(`${NO_FORK_DLOPEN_INSTRUMENTED} value 42`);
+    expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${REFUSED}`);
+    expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${REFUSED}`);
+  }, 60_000);
+
+  for (const [mode, library, expected] of [
+    ["late", NO_FORK_DLOPEN_INSTRUMENTED, "late value 42"],
+    ["early", NO_FORK_DLOPEN_INSTRUMENTED, "early value 42"],
+    ["peer", NO_FORK_DLOPEN_INSTRUMENTED, "peer value 42"],
+    ["late", NO_FORK_DLOPEN_PLAIN, "late value 42"],
+    ["late", NO_FORK_DLOPEN_FORKS, `late ${REFUSED}`],
+  ] as const) {
+    it(`threads call a side module across Workers (${mode}, ${library})`, async () => {
+      const result = await runCentralizedProgram({
+        programPath: fixture.threadsPath,
+        argv: ["no-fork-dlopen-threads", mode, library],
+        execPrograms: new Map(fixture.libraries),
+        useDefaultRootfs: false,
+        timeout: 30_000,
+      });
+      expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain(expected);
+    }, 60_000);
+  }
+
+  // Without the barriers a Worker would call an empty table slot, so the
+  // hosts refuse every mapping in an uninstrumented program that can start
+  // threads (dylinkRefusesMapping in host/src/dylink.ts), and dlerror() says why.
+  it("refuses to map modules into an uninstrumented threaded program", async () => {
+    const result = await runCentralizedProgram({
+      programPath: fixture.threadsRawPath,
+      argv: ["no-fork-dlopen-threads", "late", NO_FORK_DLOPEN_PLAIN],
+      execPrograms: new Map(fixture.libraries),
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+    expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain(
+      `late refused: threaded program needs wasm-fork-instrument table barriers to load ${NO_FORK_DLOPEN_PLAIN}`,
+    );
+  }, 60_000);
+});

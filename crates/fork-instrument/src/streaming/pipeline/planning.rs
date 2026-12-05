@@ -115,6 +115,11 @@ pub(super) fn plan<'a>(
         &mut module,
         &mut cursor,
         limits,
+        options.side_module,
+        reaching
+            .activations
+            .iter()
+            .any(|&function| function >= scan.imported_functions),
     )?;
     let boundary = boundary
         .map(|ordinal| {
@@ -132,9 +137,9 @@ pub(super) fn plan<'a>(
         ActivationModuleOptions {
             shared_codecs: options.shared_codecs,
             table_guards: state
-                .tables
-                .synchronized_tables()
-                .into_iter()
+                .guarded
+                .iter()
+                .copied()
                 .map(|table| (table, state.tables.reconcile))
                 .collect(),
             boundaries: options

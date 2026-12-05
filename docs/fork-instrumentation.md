@@ -596,10 +596,71 @@ each emitted helper enforce metadata, work and output limits.
 Dirty markers cache repeated single-page marks but publish every successful
 nonempty mutation. Empty ranges and failed grows abort the writer transaction.
 Source traps escaping a mutation still require the host's normal execution
-boundary to release active transactions. Consumer guards use an atomic fence
-load for shared process memory and a normal aligned load for unshared memory.
-They cache the exact generation returned by reconciliation, so a concurrent
-newer publication remains visible to the next guard.
+boundary to release active transactions. Guards cache the exact generation
+returned by reconciliation, so a concurrent newer publication remains visible
+to the next guard.
+
+### Inline table guards
+
+Each pthread Worker instantiates its own copy of every synchronized table,
+because Wasm cannot share a table between threads. When one Worker maps a
+module, it publishes the new entries and bumps a process-wide generation word
+in process memory. Every other Worker must apply that publication before it
+calls through an index into the new entries. So before each read of a
+synchronized table (`call_indirect`, `return_call_indirect`, `table.get` and
+`table.size`), the instrumenter writes this sequence in place
+(`InlineTableGuard` in `crates/fork-instrument/src/streaming/state.rs`):
+
+| Instruction | Bytes | Purpose |
+|---|---|---|
+| `global.get $generation_addr` | 2 | Address of the generation word (immutable i64 global import) |
+| `i32.wrap_i64` | 1 | wasm32 only: narrow the address |
+| `i64.load offset=0` | 3 | Read the process generation |
+| `global.get $last_generation` | 2 | This instance's last applied generation |
+| `i64.ne` | 1 | |
+| `if` | 2 | Taken only after another Worker published |
+| `call $reconcile` | 2 | Host import: apply the publication, return its generation |
+| `global.set $last_generation` | 2 | |
+| `end` | 1 | |
+
+That is 16 bytes on wasm32 and 15 on wasm64, followed by the original
+instruction. The normal case runs one load, one compare and one untaken
+branch, with no call.
+
+**The byte counts need small indices.** Wasm encodes every function and global
+index as LEB128: an index below 128 takes one byte, below 16,384 two, and so on.
+The sequence repeats at every guarded site (about 37,000 in the in-guest
+clang), so each extra byte of index costs tens of kilobytes. The layout keeps
+all three indices small:
+
+- The slow path calls the host import `__wpk_fork_module_state_table_reconcile`
+  directly. Function imports take the lowest indices: source imports first,
+  then the instrumenter's appended imports. A generated local helper would sit
+  after every source function and usually need three bytes (the in-guest clang
+  has about 67,000 functions). In the in-guest clang the import is function 26.
+- `$generation_addr` is an appended global import, so its index is the number
+  of source global imports plus its position among the appended ones.
+- `$last_generation` is a module global. wasm-ld output defines few globals.
+
+A program with enough function imports to push the reconcile import past 127,
+or a side module that imports many `GOT.*` globals, gets two-byte indices and
+a correspondingly longer guard. It still works. Moving these imports ahead of the source imports
+would make the indices one byte in every module, but it would renumber every
+source import; the instrumenter does not do that today.
+
+**The load is a plain load.** A Worker can only hold a table index into newly
+mapped entries after synchronizing with the Worker that mapped them: through
+the loader's process lock, or through the guest's own lock or atomic that
+handed the pointer over. The mapping Worker stores the new generation before
+that synchronization, so the Wasm memory model guarantees a plain load after it
+sees the new value. A stale value is only possible for an index this Worker
+could not have obtained without a data race. A plain load also avoids the
+acquire barrier an atomic load needs on ARM.
+
+Table mutations keep their generated helpers, which take the process writer
+lock, mark dirty pages and publish. Generated transports, activation entries
+and loader activation still call the out-of-line reconcile helper; they run
+far less often than source indirect calls.
 
 `NativeModuleState` composes the full module-state save/restore/finish exports
 and the table-only checkpoint exports. Save captures roots and canonical tables;
@@ -1146,9 +1207,14 @@ section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
 
 - bit 0 (`0x01`): the module was instrumented with `--entry env.fork`, so an
   `env.fork`-importing side module has complete side-entry coverage;
-- bit 1 (`0x02`): a default-entry main module imported Kandelo's dynamic-linker
-  functions and conservatively instrumented every `call_indirect` boundary
-  plus its direct callers;
+- bit 1 (`0x02`): a default-entry main module imported both Kandelo's
+  dynamic-linker functions and the fork entry, and was instrumented for
+  side-module entries as its `--side-modules` contract records. Hosts
+  coordinate a side module's `env.fork` only in a main program with this bit.
+  A fork-instrumented main program without it and without the fork entry
+  hosts side modules without fork (see "Fork sinks and compiler facts"); any
+  other main program without it refuses a fork-instrumented side module at
+  `dlopen`;
 - bit 2 (`0x04`, `WPK_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
   emitted and validated the complete ABI 43 activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
@@ -2461,10 +2527,47 @@ Which analysis runs:
 |---|---|
 | wasm32 main module, `kernel.kernel_fork` entry, facts with a matching hash | with facts |
 | main module that cannot dlopen, facts absent, unsupported, unhashed or stale, or wasm64 | without facts |
-| main module that can dlopen, no usable facts | none (full closure) |
+| main module that can dlopen, no fork entry, `--side-modules=traced-entries` | none needed: no function made resumable (`no-fork-entry`) |
+| main module that can dlopen, no usable facts, or no fork entry with `assume-all-entries-fork-returning` | none (full closure) |
 | side module (`dylink.0` or `--entry env.fork`) | none (full closure) |
 
-A module that can dlopen is analysed with facts too. In such a module
+A main program that can dlopen but has no fork entry needs no analysis
+under the default `traced-entries`: no function in it can fork, and the
+hosts refuse a side module that imports `env.fork` into it. So no
+main-program frame can be on a fork path, and the instrumenter makes no
+function resumable. It still emits module state, which owns the
+activations of fork-instrumented side modules, and in a program that
+imports `kernel.kernel_clone` it emits the table barriers too: each
+pthread Worker has its own function table, and the barriers reconcile it
+before an indirect call can reach a function another thread mapped. A
+program that cannot start threads runs on one Worker, whose table the
+loader writes directly, so its indirect calls get no barrier. Each
+barrier is a load, a compare and an untaken branch written in place before
+the indirect call ([Inline table guards](#inline-table-guards)). On a
+`qsort` benchmark it cost 4-9% over an uninstrumented build across Node and
+the three browsers.
+It also rewrites historical loader imports and records the fork metadata.
+The package installer's `auto` policy therefore instruments every
+executable that imports the module mapper, with or without the fork
+entry. The hosts refuse every mapping in an uninstrumented program that
+imports `kernel.kernel_clone` (`dylinkRefusesMapping` in
+`host/src/dylink.ts`): a thread there would call an empty table slot.
+The mapper answers with `EOPNOTSUPP`, and `dlerror()` reports that the
+threaded program lacks table barriers.
+
+The linker keeps the fork entry in a program that can map modules only when
+the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked
+with `-ldl`) and no later `--no-kandelo-fork-for-plugins` cancels it;
+threads alone do not keep it. Compilers that launch their tools with
+`posix_spawn` and can load plugins, such as clang and rustc, land here:
+LLVM's CMake links with `-ldl`, so the clang recipe passes the negation. The hosts infer this role from the main program itself: it is
+fork-instrumented and imports no `kernel.kernel_fork`
+(`dylinkActivationOwnerRole` in `host/src/dylink.ts`). They then own side
+activations without fork, so fork-instrumented side modules load with
+inert instrumentation and uninstrumented ones load as before.
+
+A main program that can dlopen and has the fork entry is analysed with facts
+too. In such a module
 every function export is a possible target of indirect calls through
 `__indirect_function_table`, even with no element segment naming it:
 `dlsym(RTLD_DEFAULT, name)` and a side module's `GOT.func` relocation
@@ -2518,7 +2621,10 @@ Flags:
   and that the facts bind to at least one linked function.
 - `--no-effective-types` applies C's effective-type rule nowhere.
 - `--side-modules=traced-entries|assume-all-entries-fork-returning` (above).
-- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts>`),
+  When the module can dlopen but the analysis that honours `traced-entries`
+  cannot run (no usable facts, `--no-sinks`), the instrumenter says so on
+  stderr and instruments for every side-module entry.
+- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts|no-fork-entry>`),
   the facts' coverage, and the instrumented set and boundaries as
   `A\t<name>`/`B\t<name>` rows.
 - `--explain FUNCTION` (hidden, with `--sink-report`, repeatable) adds the

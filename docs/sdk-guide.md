@@ -389,9 +389,25 @@ lookup-only executable can still use `-ldl` without retaining it.
 Run the instrumenter on the executable and on every plugin a
 fork-instrumented process loads so the host can restore its side-module
 boundaries. This applies even to plugins that never call `fork`.
-An executable that can both load plugins and start pthreads also needs
-instrumentation. That link retains the continuation support that keeps
-the Workers' indirect tables consistent.
+An executable that can load plugins is instrumented even without `fork`,
+so that it can load instrumented plugins. If it can also start threads,
+the instrumenter adds table barriers: each pthread Worker has its own
+function table, and the barriers bring a Worker's table up to date before
+it calls through a pointer into a plugin another thread loaded. A
+single-threaded program gets no barriers and keeps its indirect calls at
+full speed. Without `fork` no function is made resumable, and that
+program loads instrumented and uninstrumented plugins alike. It refuses a plugin that imports `fork`: link the
+executable with `-ldl` if its plugins may fork. Package installs
+instrument such an executable automatically. If you build one outside
+the package system, run the instrumenter on it: the hosts refuse every
+`dlopen` in an uninstrumented program that can start threads, because
+its threads could not call into the loaded module.
+
+Build systems often add `-ldl` as soon as they find `dlopen`, so `-ldl`
+alone keeps `fork` for plugins. If the program's plugins never fork,
+declare it with `-Wl,--no-kandelo-fork-for-plugins` among the link flags:
+the program then links without `fork`, like one without `-ldl`. The clang
+package does this, because LLVM's CMake links every tool with `-ldl`.
 
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and

@@ -186,6 +186,13 @@ is an i32. Four pointer-width words form each request.
 | Advance | Token and three output words | Positive table slot to call, zero when finished, or negative error |
 | Retire | Guest mapping record and three reserved words | Zero on retirement or negative error |
 
+A negative result is a negated errno. `ENOEXEC` means the module is
+not a loader v1 side module for the program's pointer width.
+`EOPNOTSUPP` means the program cannot map modules: it can start threads
+but lacks the instrumenter's table barriers
+([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
+Libc's `dlerror()` names both causes.
+
 Inspection returns the module's needed names, import rows and symbol
 index in one transfer. Libc selects providers and builds a binding
 vector before calling Map. The stable record contains addresses for

@@ -57,6 +57,19 @@ pub(super) fn run(
             "wasm-fork-instrument: compiler facts not used ({error}); using bounded native baseline"
         );
     }
+    if options.side_modules == fork_instrument::SideModules::TracedEntries
+        && output.decision.dynamic_linker
+        && !output.decision.side_module
+        && output.decision.source == fork_instrument::PlanSource::Closure
+    {
+        // WHY: the flag is the default, so ignoring it silently would hide
+        // that this program was instrumented for every side-module entry.
+        eprintln!(
+            "wasm-fork-instrument: --side-modules=traced-entries does not apply (source {}); \
+             instrumenting for every side-module entry",
+            output.decision.source.as_str()
+        );
+    }
     let mut artifact = output.bytes;
     let mut source_map = output.source_map;
     let instrumented = output.decision.participates;
