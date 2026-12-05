@@ -101,4 +101,22 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
       expect(result.stdout).toContain(expected);
     }, 60_000);
   }
+
+  // Without the barriers a Worker would call an empty table slot, so the
+  // hosts refuse every mapping in an uninstrumented program that can start
+  // threads (dylinkMappingRefusal in host/src/dylink.ts).
+  it("refuses to map modules into an uninstrumented threaded program", async () => {
+    const result = await runCentralizedProgram({
+      programPath: fixture.threadsRawPath,
+      argv: ["no-fork-dlopen-threads", "late", NO_FORK_DLOPEN_PLAIN],
+      execPrograms: new Map(fixture.libraries),
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+    expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
+    // The hosts refuse before inspecting the module's imports.
+    expect(result.stdout).toContain(
+      `late refused: side module inspection failed: ${NO_FORK_DLOPEN_PLAIN}`,
+    );
+  }, 60_000);
 });

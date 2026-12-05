@@ -20,6 +20,8 @@ export interface NoForkDlopenFixture {
    * never fork.
    */
   readonly declaredPath: string;
+  /** no-fork-dlopen-threads.c left uninstrumented. */
+  readonly threadsRawPath: string;
   /** Guest path -> host path of each side module. */
   readonly libraries: ReadonlyMap<string, string>;
   /** `wasm-fork-instrument --sink-report` of each linked main program. */
@@ -78,6 +80,7 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       source: string,
       flags: string[],
       name = source,
+      instrumented = true,
     ): { path: string; report: string } => {
       const path = join(buildDir, `${name}.wasm`);
       execFileSync(cc, ["-O2", ...flags, join(testDir, "fixtures", `${source}.c`), "-o", path], {
@@ -87,8 +90,10 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
-      execFileSync(instrument, [path, "-o", `${path}.out`], { stdio: "pipe" });
-      renameSync(`${path}.out`, path);
+      if (instrumented) {
+        execFileSync(instrument, [path, "-o", `${path}.out`], { stdio: "pipe" });
+        renameSync(`${path}.out`, path);
+      }
       stampFixtureAbiContract(path);
       return { path, report };
     };
@@ -99,10 +104,12 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       ["-ldl", "-Wl,--no-kandelo-fork-for-plugins"],
       "no-fork-dlopen-declared",
     );
+    const threadsRaw = main("no-fork-dlopen-threads", ["-pthread"], "no-fork-dlopen-threads-raw", false);
     return {
       programPath: program.path,
       threadsPath: threads.path,
       declaredPath: declared.path,
+      threadsRawPath: threadsRaw.path,
       libraries,
       sinkReports: {
         program: program.report,

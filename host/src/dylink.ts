@@ -275,6 +275,33 @@ export function dylinkActivationOwnerRole(
   return importsForkEntry ? undefined : "non-forking";
 }
 
+/**
+ * Why this main program cannot map modules, or `undefined` when it can.
+ *
+ * Each pthread Worker has its own function table. In a program that can
+ * start threads, wasm-fork-instrument's table barriers bring a Worker's
+ * table up to date before it calls through a pointer into a module another
+ * thread mapped (docs/fork-instrumentation.md, "Fork sinks and compiler
+ * facts"). Without them that call reaches an empty slot, so the hosts refuse
+ * the mapping instead. A program that cannot start threads has one table.
+ *
+ * Covered by the TypeScript policy exception documented on
+ * `dylinkActivationOwnerRole`.
+ */
+export function dylinkMappingRefusal(
+  module: WebAssembly.Module,
+  hasForkInstrumentation: boolean,
+): string | undefined {
+  if (hasForkInstrumentation) return undefined;
+  const startsThreads = WebAssembly.Module.imports(module).some((imp) =>
+    imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
+  );
+  return startsThreads
+    ? "this program starts threads but is not fork-instrumented, so its threads "
+      + "cannot call into a loaded module; run wasm-fork-instrument on the program"
+    : undefined;
+}
+
 export interface DylinkMetadata {
   /** Bytes of linear memory this module needs */
   memorySize: number;

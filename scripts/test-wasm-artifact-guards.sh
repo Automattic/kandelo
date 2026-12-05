@@ -1302,4 +1302,19 @@ if WASM_POSIX_FORK_INSTRUMENT="$missing_inventory_tool" \
     exit 1
 fi
 
+cat >"$work/mapper.wat" <<'WAT'
+(module
+  (import "kandelo.loader.v1" "__kandelo_map_module_v1"
+    (func (param i32 i32 i32) (result i32))))
+WAT
+wat2wasm "$work/mapper.wat" -o "$work/mapper.wasm"
+if ! wasm_imports_module_mapper "$work/mapper.wasm"; then
+    echo "ERROR: module mapper import was not detected" >&2
+    exit 1
+fi
+if wasm_imports_module_mapper "$work/abi.wasm"; then
+    echo "ERROR: module mapper import was invented" >&2
+    exit 1
+fi
+
 echo "test-wasm-artifact-guards.sh: ok"

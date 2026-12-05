@@ -920,6 +920,24 @@ wasm_imports_kernel_fork() {
     grep -a -q 'kernel_fork' "$path" 2>/dev/null
 }
 
+# Return 0 when a main program imports the module mapper libc's dlopen uses
+# (`kandelo.loader.v1.__kandelo_map_module_v1`), so it can map modules.
+wasm_imports_module_mapper() {
+    local path="${1:-}"
+    wasm_is_binary "$path" || return 1
+    if command -v wasm-objdump >/dev/null 2>&1; then
+        _wasm_stream_awk '
+            /<- kandelo\.loader\.v1\.__kandelo_map_module_v1$/ { found = 1 }
+            END { exit(found ? 0 : 1) }
+        ' wasm-objdump -x -j Import "$path"
+        return
+    fi
+    # Without a decoder an unrelated string can match. Treat a match as
+    # present: instrumenting a program that cannot map modules only costs
+    # its table barriers.
+    grep -a -q '__kandelo_map_module_v1' "$path" 2>/dev/null
+}
+
 # Return 0 only for the `env.fork` import used by a dynamically linked Wasm
 # side module. Main process modules use `kernel.kernel_fork` instead.
 wasm_imports_side_module_fork() {

@@ -2478,6 +2478,11 @@ function resumable. It still emits the table barriers and module state:
 each pthread Worker has its own function table, and the barriers reconcile
 it before an indirect call can reach a function another thread mapped. It
 also rewrites historical loader imports and records the fork metadata.
+The package installer's `auto` policy therefore instruments every
+executable that imports the module mapper, with or without the fork
+entry. The hosts refuse every mapping in an uninstrumented program that
+imports `kernel.kernel_clone` (`dylinkMappingRefusal` in
+`host/src/dylink.ts`): a thread there would call an empty table slot.
 
 The linker keeps the fork entry in a program that can map modules only when
 the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked

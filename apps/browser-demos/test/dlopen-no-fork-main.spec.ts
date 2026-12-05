@@ -83,3 +83,15 @@ for (const [mode, library, expected] of [
     expect(result.stdout).toContain(expected);
   });
 }
+
+test("an uninstrumented threaded program refuses to map modules", async ({ page }) => {
+  const result = await run(page, fixture!.threadsRawPath, [
+    "no-fork-dlopen-threads",
+    "late",
+    NO_FORK_DLOPEN_PLAIN,
+  ]);
+  expect(result.exitCode, `stderr:\n${result.stderr}`).toBe(0);
+  expect(result.stdout).toContain(
+    `late refused: side module inspection failed: ${NO_FORK_DLOPEN_PLAIN}`,
+  );
+});
