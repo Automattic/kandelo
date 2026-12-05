@@ -30,6 +30,12 @@ longer set it. If `libudev.so.1` cannot be loaded, SDL's evdev input does
 not start and the program gets no keys: that is the real boundary, not a
 fallback.
 
+SDL 2.32.10 calls libudev's four unref functions through pointers
+declared as returning `void`, while libudev returns the object. Native
+code ignores the mismatch; a WebAssembly indirect call checks the whole
+signature and trapped in SDL's first device scan. The port declares
+libudev's types, as SDL3 does. [SDL2 udev types patch](patches/0015-udev-unref-return-types.patch)
+
 `libudev.so` takes its libc from the program that loads it, so every SDL
 program exports the 32 libc functions it imports. `sdl2.pc`'s `Libs` carry
 `-Wl,-u,<f> -Wl,--export=<f>` for each, from the list libudev-zero

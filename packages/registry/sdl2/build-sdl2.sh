@@ -112,6 +112,9 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-sh
 # Upstream's fix for Wayland_DestroyWindow on a window with no data, which a
 # failed GL renderer start reaches (patch header).
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0014-wayland-destroy-window-without-window-data.patch"
+# libudev's unref functions return their object; SDL2 calls them through
+# void-returning pointers, which a Wasm indirect call refuses (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0015-udev-unref-return-types.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe

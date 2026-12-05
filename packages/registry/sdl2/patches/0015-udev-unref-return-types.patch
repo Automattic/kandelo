@@ -1,0 +1,57 @@
+# Purpose: src/core/linux/SDL_udev.h, SDL_UDEV_Symbols declares the four
+# libudev unref functions it loads with dlsym (udev_device_unref,
+# udev_enumerate_unref, udev_monitor_unref, udev_unref) with libudev's
+# own return types (the object pointer) instead of void, as SDL3 does.
+#
+# Reason: libudev.h declares each unref function as returning its object
+# pointer; SDL2 2.32.10 calls them through void-returning pointers. Since
+# SDL opens libudev.so.1 (slice 7 round 5c), SDL_UDEV_Scan's first
+# udev_device_unref call trapped on Kandelo with "null function or
+# function signature mismatch", ending every SDL program that starts the
+# KMSDRM video driver (the SDL2 playground, LÖVE, ffplay) before its
+# first frame. Programs on the Wayland driver never start SDL's udev code.
+#
+# Justification: an upstream defect, not a Kandelo gap. Calling a function
+# through a pointer of an incompatible type is undefined behavior (C11
+# 6.3.2.3p8); native ABIs happen to ignore the unused return value, but a
+# WebAssembly call_indirect checks the full signature. SDL3 already
+# declares the right types (src/core/linux/SDL_udev.h on SDL main).
+# Covered by packages/registry/sdl2/test/runtime.test.ts ("evdev
+# preserves text ...", which loads libudev.so.1 and traps without this
+# patch) and host/test/kgpu-demos.test.ts (SDL2 playground, LÖVE, ffplay).
+#
+# @suggest-upstream
+#
+# Exit: drop it when the packaged SDL2 declares these pointers with
+# libudev's return types, or when the port moves to SDL3.
+
+--- a/src/core/linux/SDL_udev.h
++++ b/src/core/linux/SDL_udev.h
+@@ -63,13 +63,13 @@
+     const char *(*udev_device_get_property_value)(struct udev_device *, const char *);
+     const char *(*udev_device_get_sysattr_value)(struct udev_device *udev_device, const char *sysattr);
+     struct udev_device *(*udev_device_new_from_syspath)(struct udev *, const char *);
+-    void (*udev_device_unref)(struct udev_device *);
++    struct udev_device *(*udev_device_unref)(struct udev_device *);
+     int (*udev_enumerate_add_match_property)(struct udev_enumerate *, const char *, const char *);
+     int (*udev_enumerate_add_match_subsystem)(struct udev_enumerate *, const char *);
+     struct udev_list_entry *(*udev_enumerate_get_list_entry)(struct udev_enumerate *);
+     struct udev_enumerate *(*udev_enumerate_new)(struct udev *);
+     int (*udev_enumerate_scan_devices)(struct udev_enumerate *);
+-    void (*udev_enumerate_unref)(struct udev_enumerate *);
++    struct udev_enumerate *(*udev_enumerate_unref)(struct udev_enumerate *);
+     const char *(*udev_list_entry_get_name)(struct udev_list_entry *);
+     struct udev_list_entry *(*udev_list_entry_get_next)(struct udev_list_entry *);
+     int (*udev_monitor_enable_receiving)(struct udev_monitor *);
+@@ -77,9 +77,9 @@
+     int (*udev_monitor_get_fd)(struct udev_monitor *);
+     struct udev_monitor *(*udev_monitor_new_from_netlink)(struct udev *, const char *);
+     struct udev_device *(*udev_monitor_receive_device)(struct udev_monitor *);
+-    void (*udev_monitor_unref)(struct udev_monitor *);
++    struct udev_monitor *(*udev_monitor_unref)(struct udev_monitor *);
+     struct udev *(*udev_new)(void);
+-    void (*udev_unref)(struct udev *);
++    struct udev *(*udev_unref)(struct udev *);
+     struct udev_device *(*udev_device_new_from_devnum)(struct udev *udev, char type, dev_t devnum);
+     dev_t (*udev_device_get_devnum)(struct udev_device *udev_device);
+ } SDL_UDEV_Symbols;

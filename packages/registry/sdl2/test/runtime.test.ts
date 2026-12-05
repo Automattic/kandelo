@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");
@@ -54,10 +55,13 @@ afterAll(() => {
 it("evdev preserves text, event order, overflow recovery, and inclusive pointer bounds", async () => {
   let output = "";
   const record = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({ onStdout: record, onStderr: record });
+  // The root image carries libudev.so.1 where SDL's dlopen searches.
+  const image = KandeloImageFs.create();
+  for (const dir of ["/usr", "/usr/lib", "/tmp"]) image.mkdir(dir, dir === "/tmp" ? 0o1777 : 0o755);
+  image.writeFile("/usr/lib/libudev.so.1", udevLibrary, 0o755);
+  const host = new NodeKernelHost({ onStdout: record, onStderr: record, rootfsImage: await image.saveImage() });
   try {
     await host.init();
-    await host.writeFileToVfs("/usr/lib/libudev.so.1", udevLibrary, 0o755);
     let pid = 0;
     const exit = host.spawn(new Uint8Array(readFileSync(join(temp, "text-input.wasm"))).buffer, ["sdl-text-input"], {
       onStarted: started => { pid = started; },
