@@ -65,18 +65,37 @@ Kandelo does not expose. The failure remains visible in the test suite.
 
 ## Compiling Zig programs inside Kandelo
 
-From the Kandelo dev shell with the wasm32 SDK built, use a clean Zig 0.17.1
-release source tree to build the experimental guest compiler.
+The canonical shell carries the experimental guest compiler as
+`/usr/bin/zig`, from the `zig-toolchain` package's lazy `zig.zip` archive,
+with its standard library under `/usr/lib/zig`. The guest compiler also
+uses the shell's C/C++ SDK (`wasm32posix-cc --print-kandelo-sdk`,
+`wasm32posix-ar`) and guest `wasm-fork-instrument`.
+On a partial shell with those packages
+(`./run.sh partial shell kandelo-sdk-browser-bundle wasm-fork-instrument zig-toolchain`),
+`host/test/zig-in-guest.test.ts` builds and runs the sample below on
+Node.js, and `apps/browser-demos/test/zig-partial-image.spec.ts` does the
+same through the browser app's login terminal. Both `zig build-exe` and
+`zig build` pass on Node.js, Chromium and Firefox. In WebKit, `zig build-exe`
+passes and `zig build` exhausts the engine's native Wasm call stack while
+compiling the build runner; see
+[Compiler engine limits](../../docs/browser-support.md#compiler-engine-limits).
+
+Open defect: in one of four Node.js runs of `zig-in-guest.test.ts`, the
+guest `wasm-opt -Os` that `wasm-fork-instrument` runs on Zig's output
+trapped with an out-of-bounds memory access (reported as SIGSEGV), and
+the build failed. Twenty direct guest `wasm-opt -Os` runs on a Zig output,
+with and without `BINARYEN_CORES=1`, and three further full test runs did
+not reproduce it. The cause is not yet known.
+
+To build the same tree outside the package resolver, from the Kandelo dev
+shell with the wasm32 SDK built, use a clean Zig 0.17.1 release source tree.
 
 ```bash
 sdk/zig/build-guest-compiler.sh /path/to/zig-0.17.1 .scratch/guest-zig
 ```
 
 The output has `bin/zig` and `lib/zig`. Place the tree in the guest, for
-example under `/opt/zig`. The guest also needs the C/C++ SDK with
-`wasm32posix-cc --print-kandelo-sdk` support, `wasm32posix-ar`, and the guest
-`wasm-fork-instrument` on `PATH`. The compiler is currently built and
-installed separately from the Kandelo images.
+example under `/opt/zig`.
 
 Zig emits LLVM bitcode in the guest and uses the SDK's Clang to lower it to
 relocatable Wasm objects. The SDK archives `compiler_rt` and performs the

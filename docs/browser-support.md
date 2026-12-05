@@ -5143,6 +5143,15 @@ every engine, by moving older activations into linear memory with the fork
 continuation machinery, is described as possible future work in
 [fork-instrumentation.md](fork-instrumentation.md#possible-future-work-spilling-activations-off-the-engine-stack).
 
+The guest Zig compiler meets the same boundary in WebKit. `zig build-exe`
+compiles and runs a program, but `zig build` compiles its build runner
+inside the `zig` process, and that semantic analysis exhausts the native
+Wasm call stack: the worker reports `Maximum call stack size exceeded`
+for `argv=["zig","build","-j1"]` and the process exits with SIGSEGV
+(status 139). Chromium and Firefox complete `zig build`.
+`apps/browser-demos/test/zig-partial-image.spec.ts` checks this exact
+diagnostic and status in WebKit.
+
 ### Text-mode web browsing (ELinks) in the browser
 
 The shell image ships ELinks, a text-mode web browser, built with the

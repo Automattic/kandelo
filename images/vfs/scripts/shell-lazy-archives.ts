@@ -313,6 +313,13 @@ export const SHELL_LAZY_ARCHIVE_SPECS = withArchiveAddresses([
     mountPrefix: "/usr/",
     requiredMember: "lib/go/bin/go",
   },
+  {
+    id: "zig",
+    dependency: "zig-toolchain",
+    resolverPath: "programs/wasm32/zig.zip",
+    mountPrefix: "/usr/",
+    requiredMember: "bin/zig",
+  },
   // Autoconf, Automake, Libtool and the other build tools' scripts and data
   // (images/vfs/lib/init/dev-tools.ts).
   ...DEV_TOOL_ARCHIVE_SPECS,
