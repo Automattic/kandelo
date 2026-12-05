@@ -66,6 +66,23 @@ void *tls_thread(void *argument) {
   return nullptr;
 }
 
+// dlsym of a thread-local symbol on a pthread names that thread's object,
+// not the main thread's.
+struct DlsymThread {
+  const SideApi *api;
+  void *handle;
+  void *main_address;
+  int named = 0;
+};
+
+void *dlsym_thread(void *argument) {
+  auto *probe = static_cast<DlsymThread *>(argument);
+  void *exported = dlsym(probe->handle, "side_tls_exported");
+  probe->named = exported != nullptr && exported == probe->api->exported_tls_address() &&
+                 exported != probe->main_address;
+  return nullptr;
+}
+
 // Bytes the process has mapped, from /proc/self/maps; -1 if unreadable.
 long mapped_bytes() {
   FILE *maps = fopen("/proc/self/maps", "r");
@@ -183,10 +200,9 @@ void *fork_thread(void *argument) {
     int closed = dlclose(forking->handle);
     int after = mapped(block);
     printf("tls-fork child=%d dlsym=%d dlclose=%d mapped=%d->%d\n", value, named, closed, before, after);
-    // `named` is reported, not required: since the develop merge's
-    // guest-owned loader, dlsym of a thread-local symbol is refused
-    // (test: dlsym_of_a_thread_local_symbol_names_the_calling_threads_object).
-    _exit(value == 500 && closed == 0 && before == 1 && after == 0 ? 0 : 1);
+    // `named` is reported, and checked by
+    // dlsym_of_a_thread_local_symbol_names_the_calling_threads_object.
+    _exit(value == 500 && named && closed == 0 && before == 1 && after == 0 ? 0 : 1);
   }
   int status = 0;
   waitpid(child, &status, 0);
@@ -328,6 +344,15 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 2; i++) pthread_join(threads[i], nullptr);
   printf("tls main=%d t0=%d->%d t1=%d->%d\n", api->tls_get(), results[0].initial, results[0].after,
          results[1].initial, results[1].after);
+
+  // dlsym of a thread-local symbol names the calling thread's object.
+  void *main_exported = dlsym(handle, "side_tls_exported");
+  DlsymThread probe = {api, handle, main_exported};
+  pthread_t probe_id;
+  pthread_create(&probe_id, nullptr, dlsym_thread, &probe);
+  pthread_join(probe_id, nullptr);
+  printf("tls-dlsym main=%d thread=%d\n",
+         main_exported != nullptr && main_exported == api->exported_tls_address(), probe.named);
 
   // Thread exit unmaps the thread's block: threads that come and go leave
   // the process's mappings as they were.

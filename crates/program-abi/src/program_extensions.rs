@@ -158,6 +158,18 @@ pub mod loader_v1 {
     pub const MAP: u32 = 2;
     pub const ADVANCE: u32 = 3;
     pub const RETIRE: u32 = 4;
+    /// `[buffer, capacity, 0, 0]`: copy the reason the host refused this
+    /// Worker's last MAP or ADVANCE into `buffer` (NUL-terminated,
+    /// truncated to `capacity`) and clear it. Returns the copied length,
+    /// or zero when no refusal is pending. Additive within ABI 56: libc
+    /// keeps its generic message when an older host answers -EINVAL.
+    pub const REASON: u32 = 5;
+    /// `[module, 0, 0, 0]`: write the calling thread's thread-local block
+    /// base for the mapped module into field 1 and return zero, or
+    /// -ENOENT when this thread has no block for it. dlsym of a
+    /// thread-local symbol adds the symbol's offset to it. Additive
+    /// within ABI 56.
+    pub const TLS_BASE: u32 = 6;
     pub const MAX_IMPORTS: u32 = 8192;
     pub const BIND_DIRECT: u32 = 1;
     pub const BIND_FUNCTION_POINTER: u32 = 2;
@@ -168,6 +180,8 @@ pub mod loader_v1 {
         ("MAP", MAP),
         ("ADVANCE", ADVANCE),
         ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
         ("MAX_IMPORTS", MAX_IMPORTS),
         ("BIND_DIRECT", BIND_DIRECT),
         ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),

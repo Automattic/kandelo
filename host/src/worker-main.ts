@@ -182,6 +182,8 @@ import {
   LOADER_MAX_IMPORTS,
   LOADER_RETIRE,
   LOADER_MODULE,
+  LOADER_REASON,
+  LOADER_TLS_BASE,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -1983,6 +1985,29 @@ export function buildDlopenImports(
     }
     return bindings;
   };
+  const guestModulePath = (moduleName: string): string | undefined => {
+    if (!guestRecord(moduleName)) return undefined;
+    const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
+    const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
+    const view = processDataView(memory, field.offset, field.length);
+    const path = readGuestWord(view, guestPathOffset / ptrWidth);
+    const length = view.getUint32(guestRecordSize, true);
+    if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
+    const range = guestRange(path, length + 1, "guest mapping path");
+    const bytes = readProcessBytes(memory, range.offset, range.length);
+    if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
+    return decoder.decode(bytes.subarray(0, length));
+  };
+  // The reason the linker refused this Worker's last MAP or ADVANCE, kept
+  // for the guest's REASON request (libc's dlerror). A message names a
+  // guest mapping by its internal key; the guest reads the module's path.
+  let guestRefusal: string | undefined;
+  const recordGuestRefusal = (message: string | null | undefined): void => {
+    if (!message) return;
+    guestRefusal = message.replace(/\0kandelo\.loader\.v1\/\d+\/\d+/g, (key) => {
+      try { return guestModulePath(key) ?? key; } catch { return key; }
+    });
+  };
   let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
 
@@ -2055,7 +2080,35 @@ export function buildDlopenImports(
         inspected = { source: source.offset, bytes, module: compiled };
         return size;
       }
+      if (action === LOADER_REASON) {
+        const output = guestRange(readField(0), readField(1), "guest loader reason");
+        const reason = guestRefusal;
+        guestRefusal = undefined;
+        if (!reason || !output.length) return 0;
+        const text = encoder.encode(reason);
+        // Truncate at a UTF-8 boundary, leaving room for the NUL.
+        let length = Math.min(text.length, output.length - 1);
+        while (length > 0 && length < text.length && (text[length]! & 0xc0) === 0x80) length--;
+        const bytes = new Uint8Array(length + 1);
+        bytes.set(text.subarray(0, length));
+        writeProcessBytes(memory, output.offset, bytes);
+        return length;
+      }
       const linker = getLinker();
+      if (action === LOADER_TLS_BASE) {
+        // POSIX dlsym of a thread-local object names the calling thread's
+        // instance: this Worker's own instance of the module holds the
+        // thread's block base in its mutable __tls_base (the block the
+        // linker gave this thread, or the forking thread's in a fork child).
+        const library = loadedLibraries.get(guestMappingName(readField(0)));
+        const tlsBase = library?.instance.exports.__tls_base;
+        if (!library || library.loadState === "initializing" || !(tlsBase instanceof WebAssembly.Global))
+          return -ERRNO.ENOENT;
+        const base = Number(tlsBase.value);
+        if (!base) return -ERRNO.ENOENT;
+        writeGuestWord(request, 1, base);
+        return 0;
+      }
       if (action === LOADER_RETIRE) {
         const retired = linker.retireGuestMapping(guestMappingName(readField(0)));
         if (retired) notifyCommit(forkArchive.sync(linker.forkState()));
@@ -2075,8 +2128,10 @@ export function buildDlopenImports(
           readProcessBytes(memory, source.offset, source.length);
         linker.guestTableHighWater(readField(3));
         claimLoaderOwnership();
+        guestRefusal = undefined;
         transaction = linker.beginDlopenSync(name, bytes, false);
         if (transaction <= 0) {
+          recordGuestRefusal(linker.dlerror());
           releaseLoaderOwnershipIfIdle();
           return -22;
         }
@@ -2101,6 +2156,7 @@ export function buildDlopenImports(
       if (!mapped) {
         preparedGuestModule = undefined;
         linker.abortDlopenTransaction(transaction);
+        recordGuestRefusal(linker.dlerror());
       }
       ownedDlopenTransactions.delete(transaction);
       releaseLoaderOwnershipIfIdle();
@@ -2113,6 +2169,7 @@ export function buildDlopenImports(
       if (transaction && ownedDlopenTransactions.delete(transaction)) {
         preparedGuestModule = undefined;
         getLinker().abortDlopenTransaction(transaction, error);
+        recordGuestRefusal(getLinker().dlerror());
         releaseLoaderOwnershipIfIdle();
         notifyCommit(forkArchive.sync(getLinker().forkState()));
       }
@@ -2194,19 +2251,7 @@ export function buildDlopenImports(
         return compiled;
       },
       guestModuleGeneration: (moduleName) => guestRecord(moduleName)?.getUint32(guestGenerationOffset, true),
-      guestModulePath: (moduleName) => {
-        if (!guestRecord(moduleName)) return undefined;
-        const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
-        const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
-        const view = processDataView(memory, field.offset, field.length);
-        const path = readGuestWord(view, guestPathOffset / ptrWidth);
-        const length = view.getUint32(guestRecordSize, true);
-        if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
-        const range = guestRange(path, length + 1, "guest mapping path");
-        const bytes = readProcessBytes(memory, range.offset, range.length);
-        if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
-        return decoder.decode(bytes.subarray(0, length));
-      },
+      guestModulePath,
       guestModuleDependencies: (moduleName, expectedCount) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;

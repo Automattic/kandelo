@@ -175,7 +175,9 @@ static int find_module_symbol(const struct guest_module *module, const char *nam
 {
     int found = __kandelo_loader_find_symbol(module->index, module->index_size, name,
                             address, kind, definition);
-    if (found == 1) {
+    /* A thread-local symbol's offset stays relative to the thread's block;
+     * only dlsym resolves it (thread_local_address). */
+    if (found == 1 && *kind != 3) {
         uintptr_t base = *kind == 1 ? module->table_base : module->memory_base;
         if (*address > UINTPTR_MAX - base) return -1;
         *address += base;
@@ -337,6 +339,23 @@ static struct guest_module *existing_module(struct guest_module *module, const c
     return 0;
 }
 
+/* The host's reason for refusing a MAP or ADVANCE, which leads with the
+ * boundary (a grouped process's missing variant, a variant naming other
+ * bytes, a link on the variant's path) and ends with the module's path.
+ * Without one, the caller's generic message stands. */
+static void set_refusal(const char *generic, const char *path)
+{
+    char reason[sizeof(__kandelo_loader_error.text)];
+    uintptr_t packet[] = {(uintptr_t)reason, sizeof(reason), 0, 0};
+    int length = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_REASON);
+    if (length > 0 && (size_t)length < sizeof(reason)) {
+        reason[length] = 0;
+        __kandelo_loader_set_error(reason, 0);
+    } else {
+        __kandelo_loader_set_error(generic, path);
+    }
+}
+
 static struct guest_module *load_side(const char *path)
 {
     if (path[0] == '/') {
@@ -452,7 +471,7 @@ static struct guest_module *load_side(const char *path)
     packet[3] = table_high_water;
     int transaction = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_MAP);
     if (transaction <= 0) {
-        __kandelo_loader_set_error("side module mapping failed: ", path);
+        set_refusal("side module mapping failed: ", path);
         goto fail;
     }
     free(bytes);
@@ -465,7 +484,7 @@ static struct guest_module *load_side(const char *path)
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
         if (entry < 0) {
-            __kandelo_loader_set_error("side module activation failed: ", path);
+            set_refusal("side module activation failed: ", path);
             goto fail;
         }
         if (entry == 0) break;
@@ -590,6 +609,21 @@ finish:
     return handle;
 }
 
+/* POSIX dlsym of a thread-local object names the calling thread's instance.
+ * The host knows the calling thread's block for each mapped module (the
+ * module's __tls_base in this thread's instance). */
+static void *thread_local_address(struct guest_module *module, uintptr_t offset,
+                                  const char *name)
+{
+    uintptr_t packet[] = {(uintptr_t)module, 0, 0, 0};
+    if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
+        !packet[1] || offset > UINTPTR_MAX - packet[1]) {
+        __kandelo_loader_set_error("no thread-local block for symbol: ", name);
+        return 0;
+    }
+    return (void *)(packet[1] + offset);
+}
+
 static struct guest_module *resolve_handle(const void *handle)
 {
     for (struct guest_module *module = modules; module; module = module->next)
@@ -613,14 +647,20 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
             return 0;
         }
         found = find_module_symbol(module, name, &address, &kind, 0);
+        if (found) provider = module;
         if (found == 0)
             found = find_in_scope(module->dependencies, module->dependency_count,
                                   name, &address, &kind, 0, &provider);
     }
+    void *result = 0;
+    if (found == 1 && kind == 3)
+        result = thread_local_address(provider, address, name);
+    else if (found == 1)
+        result = (void *)address;
+    else
+        __kandelo_loader_set_error(found < 0 ? "invalid side symbol index: " : "symbol not found: ", name);
     unlock_modules();
-    if (found == 1) return (void *)address;
-    __kandelo_loader_set_error(found < 0 ? "invalid side symbol index: " : "symbol not found: ", name);
-    return 0;
+    return result;
 }
 
 static int close_side(void *handle)
