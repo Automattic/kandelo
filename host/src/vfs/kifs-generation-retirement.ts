@@ -6,9 +6,11 @@ export function createRetirementReceipt(files: OverlayGenerationFiles, source: S
   const digest = (file: SelectedOverlayGeneration["journal"]) => digestOverlayStoragePrefix(files.sealCodec, file, file.len());
   const receipt = files.activationCodec.retirementReceipt(crypto.getRandomValues(new Uint8Array(32)),
     digest(source.journal), source.index && digest(source.index));
+  const crcSuccessor = new DataView(receipt.buffer, receipt.byteOffset, receipt.byteLength).getUint32(4, true) === 2;
+  if (crcSuccessor) return { receipt, nonce: files.activationCodec.retirementBinding(receipt), crcSuccessor };
   const hash = files.sealCodec.hasher();
   hash.update(receipt);
-  return { receipt, nonce: hash.finish() };
+  return { receipt, nonce: hash.finish(), crcSuccessor };
 }
 
 export async function stageRetirementReceipt(
@@ -69,6 +71,11 @@ export async function finishKifsRetirement(
       return;
     }
   }
+  // 2026-11-27: Confirm the active names before unlinking an older journal
+  // and persist those removals before consuming the retry receipt.
+  files.flushDirectory?.();
   for (const [kind] of expected) await files.remove(source.slot, kind);
+  files.flushDirectory?.();
   await files.remove(active.slot, "retirement");
+  files.flushDirectory?.();
 }

@@ -1722,6 +1722,24 @@ impl ProcessTable {
         crate::owned_resource::finish_mapping(proc,locks,host,tid,token,transaction,errno)
     }
 
+    /// Route a PTY input signal to the terminal's foreground process group.
+    pub fn signal_pty_foreground_group(&mut self, pgid: u32, signum: u32) {
+        let mut previous = 0;
+        while let Some(pid) = self.next_pid_in_group(pgid, previous) {
+            previous = pid;
+            let Some(proc) = self.get_mut(pid) else { continue };
+            proc.raise_signal(signum);
+            // A reader may be waiting on a host retry. Record a deliverable
+            // default stop before the PTY ingress drains wake events, so the
+            // parent's wait can finish even if the retry stays blocked.
+            if let Some(tid) = proc.pick_thread_for_shared_signal(signum) {
+                if proc.next_deliverable_signal(tid) == Some(signum) {
+                    crate::signal::deliver_default_stop(proc, tid, signum);
+                }
+            }
+        }
+    }
+
     /// Host terminal resize uses the same storage and group routing as ioctl.
     /// The host's rows/cols-only interface historically clears pixel sizes but
     /// signals only when the cell dimensions change; retain that contract.
@@ -1952,7 +1970,7 @@ impl ProcessTable {
         caller_tid: u32,
         mode: wasm_posix_shared::fork_contract::Mode,
     ) -> Result<u32, Errno> {
-        let (serialized_parent, caller_blocked, mut dri_mappings, memory_group) = {
+        let (serialized_parent, caller_blocked, caller_alt_stack, caller_handler_depth, mut dri_mappings, memory_group) = {
             let parent = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?;
             if parent.prepared_exec_targets.has_retiring() {
                 return Err(Errno::EBUSY);
@@ -1994,6 +2012,8 @@ impl ProcessTable {
             (
                 serialize_fork_state_with_growing_buffer(parent)?,
                 parent.blocked_for(caller_tid),
+                parent.thread_signals(caller_tid).ok_or(Errno::ESRCH)?.alt_stack.clone(),
+                parent.caught_handler_depth_for(caller_tid),
                 mappings,
                 memory_group,
             )
@@ -2044,6 +2064,8 @@ impl ProcessTable {
         // the mask of the task that called fork rather than the process
         // leader's mask.
         child.signals.blocked = caller_blocked;
+        child.main_thread_signals.alt_stack = caller_alt_stack;
+        child.caught_handler_depth = caller_handler_depth;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
@@ -4459,7 +4481,7 @@ mod tests {
             &mut ResizeFixture::size(40, 60, 0, 0),
         )
         .unwrap();
-        assert!(crate::wait_park::settle(&f.table));
+        crate::wait_park::settle_signals(&mut f.table);
         crate::wait_park::with(|parks| {
             let mut completed = parks.take_completions();
             completed.sort_by_key(|event| event.pid);

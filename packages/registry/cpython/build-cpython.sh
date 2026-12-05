@@ -365,7 +365,7 @@ mkdir -p "$RUNTIME_STAGE/$DYNLOAD_DIR"
 
 RUNTIME_ZIP="$WORK_DIR/python-runtime.zip"
 rm -f "$RUNTIME_ZIP"
-"$HOST_PYTHON" - "$RUNTIME_STAGE" "$RUNTIME_ZIP" "$DYNLOAD_DIR" <<'PY'
+python3.14 - "$RUNTIME_STAGE" "$RUNTIME_ZIP" "$DYNLOAD_DIR" <<'PY'
 from pathlib import Path
 import stat
 import sys
@@ -375,7 +375,7 @@ root = Path(sys.argv[1])
 output = Path(sys.argv[2])
 dynload = sys.argv[3]
 timestamp = (2023, 11, 14, 22, 13, 20)
-with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED, strict_timestamps=True) as archive:
+with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_ZSTANDARD, strict_timestamps=True) as archive:
     # A ZIP carries an empty directory only as an explicit entry.
     info = zipfile.ZipInfo(dynload + "/", date_time=timestamp)
     info.create_system = 3
@@ -387,7 +387,8 @@ with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED, strict_timesta
         info = zipfile.ZipInfo(relative, date_time=timestamp)
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
-        info.compress_type = zipfile.ZIP_STORED
+        info.compress_type = zipfile.ZIP_ZSTANDARD
+        info.compress_level = 9
         archive.writestr(info, path.read_bytes())
 PY
 

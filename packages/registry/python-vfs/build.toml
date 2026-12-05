@@ -1,5 +1,6 @@
 script_path = "packages/registry/python-vfs/build-python-vfs.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "images/vfs/scripts/filesystem-layout.ts",
 
   "host/src/native-artifact-identity.ts",

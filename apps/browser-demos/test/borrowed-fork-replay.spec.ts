@@ -466,6 +466,7 @@ test("borrowed side-module reconstruction does not write parent memory", async (
         return {
           parentBefore,
           childValue: childResult.value,
+          parentTableLength: parentLoaderState.tableLength,
           childLoaderState: childResult.privateLoaderState,
           dataUnchanged,
           parentAfter: (parent.exports.get_counter as () => number)(),
@@ -490,10 +491,11 @@ test("borrowed side-module reconstruction does not write parent memory", async (
     expect(result, browserName).toEqual({
       parentBefore: 42,
       childValue: 42,
+      parentTableLength: expect.any(Number),
       childLoaderState: {
         stackPointer: 77_777,
-        tableLengthBeforeMutation: 3,
-        tableLengthAfterMutation: 4,
+        tableLengthBeforeMutation: result.parentTableLength,
+        tableLengthAfterMutation: result.parentTableLength + 1,
         hasGlobalSymbol: true,
         hasGotEntry: true,
         hasLoadedLibrary: true,

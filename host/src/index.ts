@@ -101,3 +101,5 @@ export type {
 } from "./node-kernel-protocol";
 
 export type { ProcessGenerationEvent } from "./process-generation-observation";
+
+export type { LinuxOptions, LinuxDistro, LinuxEngine } from "./linux/engine";

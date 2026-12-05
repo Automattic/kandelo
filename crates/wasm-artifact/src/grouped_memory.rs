@@ -8,7 +8,7 @@ use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use serde::Deserialize;
 use wasm_posix_program_abi::program_extensions::{
     klog_v1, loader_v1, memory_group_growth_v1 as growth, memory_group_v3 as G, stack_v1,
-    psync_v1, stat_cache_v1,
+    psync_v1, stack_fault_v1, stat_cache_v1,
 };
 use wasmparser::{Parser, Payload, TypeRef};
 
@@ -19,6 +19,7 @@ const SUPPORTED: &[&str] = &[
     loader_v1::MODULE,
     psync_v1::MODULE,
     stat_cache_v1::MODULE,
+    stack_fault_v1::MODULE,
     G::MODULE,
     growth::MODULE,
 ];

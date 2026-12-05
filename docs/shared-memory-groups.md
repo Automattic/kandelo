@@ -6,7 +6,9 @@ experimental: repeated live desktop replacement can time out during Worker
 retirement, leaving the computer locked because storage quiescence is unconfirmed.
 Native Safari and iOS remain untested. The
 [scanner and landing receipt](measurements/2026-11-25-shared-memory-scanner.md)
-records current validation, measurements and limits; the earlier
+records validation, measurements and limits for the initial feature. The
+[Worker startup and retirement receipt](measurements/2026-11-25-grouped-worker-startup.md)
+records the follow-up and its comparison with develop. The earlier
 [WebKit qualification](measurements/2026-11-25-shared-memory-webkit-qualification.md)
 retains the successful runs preceding the reproduced failure.
 The [historical evidence index](measurements/shared-memory-evidence.md) preserves
@@ -32,6 +34,14 @@ and defaults are outside this feature's integration scope.
 
 The Rust kernel owns group identity, membership, budgets and backing leases, physical allocation and page custody, image roots, per-task scratch, shared objects, mapping publication, barriers and retirement. The owner is part of `ProcessTable`; it is not a separate helper module managed by the host. The host retains the corresponding `WebAssembly.Memory`, Worker and native Promise instances.
 
+| Owner | Lifetime and changes |
+| --- | --- |
+| `ProcessTable` process and thread records | POSIX identity, guest wait state, descriptors, logical mappings and thread entry. Fork and clone add identities, exec replaces the image, and exit and reap advance guest state. |
+| `MemoryGroups` group, image and task records | Group budgets and exact execution admissions. Preparation charges them. Publication, cancellation, stop and retirement advance or release those charges. An image may outlive its guest process record. |
+| Physical storage | Page tables and private frames belong to an image. Scratch belongs to a replica. Shared object pages remain charged while descriptors or mappings retain them. Each native wait pins its exact storage until that observation settles. |
+| Kernel continuations | Mapping and execution operations retain preconditions and pending effects through asynchronous progress. Exit publication holds a parent's event through execution stop. Retirement advances transport, reference and physical release. The completion owner retains terminal mailbox authority through its last publication or cancellation. |
+| Host transport and Worker objects | Channel and memory views, import endpoints, native Workers and observation promises serve the exact kernel receipt. Reference disposal closes endpoints and observers. Worker termination and native wait settlement report separate platform facts. |
+
 Page-table scans use a stateless Rust Wasm adjunct instantiated once for each
 backing inside the disposable kernel Worker. It imports that existing memory
 and performs bounded sequential atomic reads directly, returning the next
@@ -39,20 +49,43 @@ nonzero entry and its index. It has no allocation, writes, scratch memory,
 platform callbacks or lifecycle state. The main kernel retains the existing
 locks and validates every returned entry before publication or reclamation;
 this is not a coherent snapshot of concurrently changing tables. TypeScript
-retains the instance's callable function with the exact backing resource.
+retains the instance's callable function with the exact backing resource. Fork uses
+the same scanner under the parent pause and growth lock. It checks the full
+table, including holes beyond the live extent, before allocating child frames.
+[Grouped fork measurement](measurements/2026-11-26-grouped-fork-scan.md)
 `xtask dump-abi` generates/checks the embedded scanner, including a read-only
-instruction check. This kernel-host interface requires adapter 40 and leaves
-program ABI 56 unchanged.
+instruction check. Host adapter 40 introduced the scanner. The kernel manifest
+requires an exact adapter version. The program ABI remains 56.
+
+Mapping setup and reclamation read the backing size once for each root-locked
+page-table scan. Physical WebAssembly memory can only grow. When checking a
+live peer, Rust reads the size again if it sees a frame beyond the last known
+extent. A frame outside the current backing still fails validation.
+The [mapping scan measurements](measurements/2026-11-26-group-mapping-extent.md)
+count these queries during a real terminal launch.
+
+For a host byte transfer, the Rust access helper checks each virtual page
+while finding contiguous physical spans. The host finishes collecting those
+spans before it reads or writes any bytes. A range-only permission check asks
+Rust to validate the range directly. Both operations check the live image
+binding. [Grouped transfer measurements](measurements/2026-11-26-grouped-transfer-scan.md)
 
 Image-mutating mappings, fork and pthread-control reservations enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. Host promises wake continuations, which must recheck Rust readiness before proceeding.
 
+Rust combines adjacent frames when clearing a pool selection. Fork copies a
+run only when both the parent and child physical pages are consecutive.
+Private aliases refer to the same child copy, and shared mappings still
+refer to the original shared frames. Root launch, exec and fork use the
+same bounded writes for an unpublished page table and publish its extent
+after the table is complete.
+
 Root preparation, mapping, fork, exec replacement and pthread preparation use kernel-owned continuations. Rust computes grouped layouts from the SDK artifact and retains exact admissions through allocator contention and cancellation. Normal executable commits retain the parsed layout metadata; direct byte-supplied roots read their attached executable once before admission. The host receives copied layouts and transport descriptors.
 
-After exec commit, the retained Rust controller selects detachment, exact stop observation, native Worker termination/join, replacement installation or signal cancellation, old-image retirement, replacement binding/start and final publication. The host executes the issued effect and reports its completion with the exact future receipt and effect identity. Out-of-order or repeated completions cannot advance the operation. A failed platform action retains custody; it does not become proof of Worker absence, stop or reference release. Registration still reports actual platform bindings through the kernel entry gate.
+After exec commit, the retained Rust controller selects detachment, exact stop observation, native Worker termination/join, replacement installation or signal cancellation, old-image retirement, replacement binding/start and final publication. At the join effect the kernel adapter uses the existing Worker bindings for the exact predecessor group, process and generation. A binding already detached has passed its own containment. The host reports completion with the exact future receipt and effect identity. Out-of-order or repeated completions cannot advance the operation. A failed platform action retains custody; it does not become proof of Worker absence, stop or reference release. Registration still reports actual platform bindings through the kernel entry gate.
 
 Worker terminal fences, native exit/join observations and sealed never-started handles are reported as distinct facts to the actual Rust group owner. Rust uses the bound platform capability to decide whether a native exit is a join; a browser's synthetic exit leaves execution custody intact. One host object holder retains real endpoints, callbacks and native observations, without deciding release eligibility.
 
-Normal image/thread retirement first detaches and settles its transport. Rust then selects each remaining task's reference disposer and retains the corresponding charge until JavaScript acknowledges that exact disposal. Stopped scratch and image pages cannot be reclaimed while references remain bound or a disposer is outstanding. A failed disposer retains custody and is not silently retried as successful cleanup.
+Normal image/thread retirement first detaches and settles its transport. Rust then authorizes an exact task's reference disposal and retains the corresponding charge until JavaScript acknowledges it. The issued effect and launch rollback share the same pending host disposer. An independent rollback requests authorization before disposal. Stopped scratch and image pages remain charged until the exact disposal and native-wait observations settle. A disposer failure remains attached to that Worker and leaves the kernel's acknowledgement outstanding.
 
 Post-construction image and thread retirement also use kernel-owned continuations. Rust checks eligibility and exact receipts, identifies exec futures requiring cancellation, and waits for actual host detachment before reclaiming storage. Native retry replies carry an observation identity and backing resource, without granting an execution descriptor after source revocation.
 
@@ -61,13 +94,24 @@ A reaped process-group leader retained in `Limbo` carries identity, not live exe
 
 Grouped completion authority also belongs to the actual `ProcessTable`. It retains the exact task/channel/request, full-width result, prepared signal and native observation identity. Rust consumes flags and grants dispatch, publication, stop holds, interruption, discard and the terminal unwind selected by actual thread exit, process exit or exec commit. Native Promise settlement grants no publication or reuse permission. A completion holds physical controls independently of native pins until Rust accepts its final acknowledgement; physical release prunes idle metadata without a later host callback. Ordinary signal dequeue and direct host transfer publication cannot bypass this owner for grouped tasks.
 
-The actual Rust root, fork, exec and pthread owners select execution transactions and cancellation. Rust also selects Worker containment before reference disposal and orders pthread retirement against whole-image retirement. An accepted Node native join or sealed constructor absence already satisfies containment; a browser terminal fence still requires the requested platform termination. References and physical frames remain charged until their distinct acknowledgements and native waits settle.
+Rust preflights all destination words before writing a signal record or publishing a result. Consecutive words on the same virtual page reuse the private-frame translation for that synchronous operation. Publication validates the entire locked SDK wait queue, records the first matching waiter, then writes the result and wakes that waiter. An unlinked node stays allocated until its waiting task returns.
+
+The kernel Worker holds one physical atomic-word view per group backing. The view covers a prefix of the shared memory. When Rust requests a word beyond it, the adapter checks the current extent and refreshes the view. Per-process translation and exact native-wait pins still follow the current mapping and the Rust-issued receipt. See the [grouped completion and desktop measurements](measurements/2026-11-26-grouped-syscall-desktop-latency.md).
+
+For a grouped process launch, the kernel Worker can send the compiled WebAssembly module it already holds for the exact, privately owned executable bytes. The process Worker accepts this optional value through the prepared launch channel and still validates the artifact, including its imports, group layout and absence of a start section, before instantiating it. A cache miss compiles the bytes in the new Worker. Pthreads continue to prepare their thread-entry variant. [Firefox launch measurements](measurements/2026-11-26-grouped-process-module.md)
+
+The actual Rust root, fork, exec and pthread owners select execution transactions and cancellation. Rust also selects Worker containment before reference disposal and orders pthread retirement against whole-image retirement. Image retirement joins existing pthread retirements before selecting transport detachment. A later pthread retirement joins that exact image retirement. For natural pthread exit, the host starts retirement from the logical `SYS_EXIT` notification and waits for the exact Worker stop observation. An accepted Node native join or sealed constructor absence already satisfies containment; a browser terminal fence still requires the requested platform termination. References and physical frames remain charged until their distinct acknowledgements and native waits settle.
 
 Group shutdown seals admission and selects current members in the actual Rust `ProcessTable`, using normal signal delivery. Native creator draining starts after that stop request, so a pending or stopped launch cannot hold the shutdown open indefinitely. A constructed root awaiting readiness or backing delivery receives exact scalar-only cancellation and must return a real terminal fence. An already completed native retirement can satisfy its late acknowledgement. TypeScript retains genuine platform objects, native observations and pending platform operations. Existing IPC, fork serialization, dynamic loading, graphics presentation and build/lazy-loading helpers remain in their normal layers unless this feature placed group policy there. Moving ordinary algorithms to Rust is not a requirement of this feature.
 
 Host address translation and ordered queue notification execute shared stateless Rust SDK primitives against the admitted foreign memory; that extraction owns no pages, membership or lifecycle. Its bounded publication callback reports failure as data so Rust releases its own queue lock. The normal generator rejects start/data initialization, memory growth and mutable instance writes. Platform objects and native completion observations remain host responsibilities.
 
 Grouped mappings must enter the Rust physical/PTE transaction owner. The ordinary direct/synthetic mmap, munmap, mremap and mprotect entries refuse grouped images; direct brk leaves the break unchanged. SysV attachment to a grouped image is unsupported and is refused by the kernel before attachment accounting, rather than entering the legacy synthetic-mmap and byte-mirror path. Ordinary processes retain that path. This refusal does not add SysV sharing to the grouped preview.
+
+Mapping publication and rollback verify the whole live page table against
+the transaction's expected snapshot while the image is paused and the
+growth lock is held. They write only blocks that differ between the
+transaction's before and after tables.
 
 The kernel and a group's backing are separate Wasm memories. Raw host imports perform Rust-requested bounded byte and atomic operations; they do not choose frames or authorize reuse. Rust retains the actual logical memory-manager and driver plans through physical publication and commit, rather than asking TypeScript to reconstruct their effects. SDK private growth sends only its unsigned page delta through the admitted syscall channel. The actual kernel storage owner allocates and zeroes frames through its existing pool, retains image custody before publishing page-table entries, and publishes the new virtual extent last. Contention retries through the existing completion owner; stopped tasks cannot grow, and uncertain publication contains the image without dropping its charges. No SDK or TypeScript allocator chooses frames. A native wait's timeout permits a retry, never page reuse. After a fatal uncertainty, a copied snapshot captured before the fatal latch may describe retained charges; it does not reopen the failed kernel for inspection.
 Inspection and UI consume that state; they do not invent group membership or
@@ -135,6 +179,20 @@ launch delivery after checking the exact execution and pending default signals.
 A stopped operation stays pending in Rust. TypeScript retains native objects
 and executes each granted effect in the same kernel-entry transaction; grouped
 starts never enter the ordinary host deferred-constructor registry.
+
+Root, fork, exec and pthread effects use the same host Worker object for
+scalar-only preparation, readiness observation and memory delivery. The
+readiness observer matches the exact expectation sent to the Worker. A memory
+delivery requires a started backing Worker on that same deferred handle and
+fails if the handle has retired. Reference disposal cancels any pending
+readiness observation. Rust still selects the sequencing and failure path of
+each operation, including fork replay and old-image exec retirement.
+
+The launch transport carries scalar identity and the backing envelope. The
+kernel Worker uses the registered image's translated address-space view for
+syscall and device access. Each guest Worker constructs its own view upon
+receiving the envelope. The session reads a process's PID and replica handle
+from its Worker owner.
 
 Exec readiness and memory delivery are separate kernel-selected effects. While
 handoff is pending, the actual exec owner retains a replacement's normal or
@@ -386,7 +444,11 @@ at `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`; it needs no
 separate program list or desktop package. Ordinary executables retain their
 original bytes and guest paths. The host locates a candidate by source digest;
 the kernel validates and binds the retained source and implementation descriptors
-for an explicit shared launch. The embedding host configures the backend and
+for an explicit shared launch. Both sides remember the source digest of a
+kernel-attested file version or archive extent, so relaunching an unchanged
+program does not hash it again. The kernel still checks every candidate's
+recorded source digest, and it copies the candidate snapshot it already read
+instead of reading the file again while that file's version is unchanged. The embedding host configures the backend and
 budget. Image metadata or URL parameters cannot grant it.
 
 For development, compose a normal partial shell containing the desktop
@@ -494,8 +556,8 @@ in-memory shared objects and compatible participants; it does not complete gener
 shared-file growth/truncation, persistent writable sharing or mixed graphical clients.
 
 Validation must distinguish native, Node, browser, ABI, conformance and resource
-results. Chromium, Firefox and WebKit are preview targets within the
-[current qualification scope](measurements/2026-11-25-shared-memory-webkit-qualification.md).
+results. Chromium and Firefox are supported preview targets. WebKit remains
+experimental within the [landing receipt's scope](measurements/2026-11-25-shared-memory-scanner.md).
 Playwright WebKit is not native Safari evidence. Record failed
 and unrun checks, and distinguish the pinned tested runtime from later source
 integration. A matched ordinary control measures group costs; it does not replace
@@ -529,7 +591,8 @@ pool still charges. Control pages, scratch, pool high-water, `maximum_pages`,
 and group-wide `allocatedPages` are not this number.
 
 A live ordinary process has no page table of guest frames. Its `VmRSS` line
-is the literal `unavailable`. Its `VmSize` line stays the historical `0 kB`
+is `0 kB`. That zero is the count of resident guest frames, so it is not the
+linear reservation. Its `VmSize` line stays the historical `0 kB`
 placeholder; that placeholder is not an extent. A zombie whose grouped image
 is already gone reports `VmRSS` and `VmSize` as `0 kB`. While the image still
 exists, including after exit and before retirement, the report is that table.
@@ -538,13 +601,13 @@ publication was in progress. `EIO` means the pool or a page-table entry was
 not something the image could own. Neither becomes a zero.
 
 `/proc/<pid>/stat` `vsize`/`rss` and `ru_maxrss` stay the historical zeros.
-That fixed record cannot represent `unavailable`, so it is not this
-measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
+That fixed record is not this measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
 process RSS is a different quantity. Reading another process uses the same
 procfs visibility rules as the other `/proc/<pid>` files. No new syscall or
 host-adapter import carries this value. `uv_resident_set_memory` reads the
-calling process's `VmRSS` line. `unavailable` stays `UV_ENOSYS` and does not
-become the linear reservation. `N kB` is returned as `N * 1024` bytes. Peak
+calling process's `VmRSS` line. `0 kB` is 0 bytes. The literal `unavailable`
+stays `UV_ENOSYS` and does not become the linear reservation. `N kB` is
+returned as `N * 1024` bytes. Peak
 RSS remains `uv_getrusage`'s unsupported `ru_maxrss`, not this measurement.
 
 ## SDK contract checks

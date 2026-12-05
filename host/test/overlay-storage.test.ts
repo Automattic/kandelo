@@ -1,11 +1,54 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { HostFileSystem } from "../src/vfs/host-fs";
+import { openNodeOverlayStorage } from "../src/vfs/node-overlay-storage";
 import { OpfsOverlayStorageFile, OverlayStorageFile, OverlayStorageUnexpectedEofError } from "../src/vfs/overlay-storage";
 import type { FileSystemBackend } from "../src/vfs/types";
 import { StorageCloseLedger } from "../src/storage-close-ledger";
+
+describe("private Node overlay storage", () => {
+  it("keeps positioned writes and flushes on the underlying file until ledger close", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-private-overlay-"));
+    const ledger = new StorageCloseLedger();
+    try {
+      const first = openNodeOverlayStorage(root, "volume", true, ledger);
+      first.writeAllAt(4n, Uint8Array.of(7, 8));
+      first.writeAllAt(1n, Uint8Array.of(3));
+      first.truncate(5n);
+      first.flush();
+      ledger.closeAll();
+      expect(() => first.len()).toThrow("EBADF");
+      const reopened = openNodeOverlayStorage(root, "volume", false);
+      try {
+        const bytes = new Uint8Array(reopened.len());
+        reopened.readExactAt(0n, bytes);
+        expect([...bytes]).toEqual([0, 3, 0, 0, 7]);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      ledger.closeAll();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!constants.O_NOFOLLOW)("refuses ambiguous names, final symlinks and multiply linked volumes", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-private-overlay-"));
+    try {
+      expect(() => openNodeOverlayStorage(root, "../volume", true)).toThrow(/one file name/);
+      const first = openNodeOverlayStorage(root, "volume", true);
+      first.close();
+      symlinkSync("volume", join(root, "symlink"));
+      expect(() => openNodeOverlayStorage(root, "symlink", false)).toThrow(/ELOOP/);
+      linkSync(join(root, "volume"), join(root, "link"));
+      expect(() => openNodeOverlayStorage(root, "volume", false)).toThrow(/multiple hard links/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("OverlayStorageFile", () => {
   it.each([false, true])("retains all Node maintenance acquisitions before publication and keeps failed closes unproven (%s)", (closeFails) => {
@@ -293,5 +336,45 @@ describe("OpfsOverlayStorageFile", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each([[0xffff_fff8, "ENOSPC"], [0xffff_fff0, "EIO"], [2, "EIO"]] as const)(
+    "maps invalid OPFS write count %d to %s",
+    async (written, code) => {
+      const write = vi.fn(() => written);
+      const file = { createSyncAccessHandle: async () => ({ write, close() {} }) };
+      const storage = await OpfsOverlayStorageFile.openHandle(file as unknown as FileSystemFileHandle);
+      try {
+        expect(() => storage.writeAllAt(0, Uint8Array.of(1))).toThrow(expect.objectContaining({ code }));
+        expect(write).toHaveBeenCalledOnce();
+      } finally { storage.close(); }
+    },
+  );
+
+  it("continues OPFS short writes at the accepted prefix and preserves quota failure", async () => {
+    const saved = new Uint8Array(8);
+    const positions: number[] = [];
+    let constrained = true;
+    const access = {
+      write(source: Uint8Array, { at }: { at: number }) {
+        positions.push(at);
+        if (constrained && at === 5) throw new DOMException("quota exhausted", "QuotaExceededError");
+        const count = Math.min(2, source.length);
+        saved.set(source.subarray(0, count), at);
+        return count;
+      },
+      close() {},
+    };
+    const file = { createSyncAccessHandle: async () => access } as unknown as FileSystemFileHandle;
+    const storage = await OpfsOverlayStorageFile.openHandle(file);
+    try {
+      const payload = Uint8Array.of(11, 22, 33, 44, 55);
+      expect(() => storage.writeAllAt(3, payload)).toThrow(/ENOSPC/);
+      expect([...saved]).toEqual([0, 0, 0, 11, 22, 0, 0, 0]);
+      constrained = false;
+      storage.writeAllAt(3, payload);
+      expect(positions).toEqual([3, 5, 3, 5, 7]);
+      expect([...saved]).toEqual([0, 0, 0, 11, 22, 33, 44, 55]);
+    } finally { storage.close(); }
   });
 });

@@ -10,7 +10,7 @@ The public Kandelo UI is available at:
 https://automattic.github.io/kandelo/
 ```
 
-It boots computers from filesystem images in the browser. Open **Library**
+It starts computers from disk images in the browser. Open **Library**
 to create or reopen a computer, then use **Activities** to start installed
 apps without rebooting it.
 
@@ -108,15 +108,15 @@ Click **Save** on the output card that appears. See
 [Move files into and out of Kandelo](./moving-files.md) for directories,
 streaming exports, command options, and agent instructions.
 
-## Direct VFS Links
+## Direct Disk Image Links {#direct-vfs-links}
 
-The UI can boot a direct VFS image URL without a gallery manifest:
+A direct disk image URL can start a computer from a hosted file.
 
 ```text
-https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.vfs.zst
+https://automattic.github.io/kandelo/?vfs=https://example.com/images/site.kandelo-disk
 ```
 
-Accepted image URL schemes are `http` and `https`. The image should be a `.vfs` or `.vfs.zst` file produced by Kandelo's VFS tooling.
+Accepted image URL schemes are `http` and `https`. Kandelo opens `.kandelo-disk` files and legacy `.vfs` or `.vfs.zst` files.
 
 The host serving the image must allow the browser to fetch it from a cross-origin-isolated page. Use CORS or compatible cross-origin resource policy headers.
 
@@ -137,7 +137,7 @@ the fragment; it does not carry that script into the selected computer.
 
 The demo app exposes only repository-defined gallery entries. It does not
 request third-party software manifests. To launch an externally published
-image, use a [direct VFS link](#direct-vfs-links).
+image, use a [direct disk image link](#direct-vfs-links).
 
 ## Network Behavior
 

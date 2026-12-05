@@ -39,7 +39,7 @@ fi
 trap 'rm -rf "$STAGING" "$EXTRACT"' EXIT
 
 echo "==> Extracting ruby-runtime.zip..."
-unzip -q "$RUNTIME_ZIP" -d "$EXTRACT"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$EXTRACT"
 # runtime zip is rooted at usr/ — strip that prefix.
 [ -d "$EXTRACT/usr/lib/ruby" ] || { echo "runtime zip missing usr/lib/ruby" >&2; exit 1; }
 [ -d "$EXTRACT/usr/bin" ] || { echo "runtime zip missing usr/bin" >&2; exit 1; }

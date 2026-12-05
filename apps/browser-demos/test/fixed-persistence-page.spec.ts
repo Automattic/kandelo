@@ -17,7 +17,7 @@ const fixturePath = resolve(repoRoot, "local-binaries/test-fixtures/wasm32/persi
 const programPath = existsSync(fixturePath) ? fixturePath : null;
 const fullBrowserProductsReady = [
   "programs/wasm32/bash/bash.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
 ].every((path) => {
   try {
     return tryResolveBinary(path) !== null;
@@ -89,7 +89,7 @@ for (const { sourceEncoding, withHeadroom } of sourceCases) {
     }
     const fixtureDirectory = resolve(repoRoot, ".scratch");
     mkdirSync(fixtureDirectory, { recursive: true });
-    const imagePath = resolve(fixtureDirectory, `persistence-page-probe-${crypto.randomUUID()}.vfs${sourceEncoding === "zstd" ? ".zst" : ""}`);
+    const imagePath = resolve(fixtureDirectory, `persistence-page-probe-${crypto.randomUUID()}.kandelo-disk`);
     writeFileSync(imagePath, sourceEncoding === "zstd" ? zstdCompressSync(Buffer.from(image)) : image);
     const sourceUrl = new URL(`/@fs/${imagePath}`, baseURL).href;
     const pageUrl = new URL("/", baseURL);

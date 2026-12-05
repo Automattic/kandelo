@@ -1,4 +1,4 @@
-use sha2::{Digest, Sha256};
+use crate::kifs_v3::checksum::Checksum;
 use wasm_posix_shared::Errno;
 mod kifs_generation;
 
@@ -15,6 +15,7 @@ pub struct ActivationRecord {
     pub slot: Option<u64>,
     pub base_digest: [u8; 32],
     pub seal_digest: [u8; 32],
+    pub(crate) checksum: Checksum,
 }
 
 impl ActivationRecord {
@@ -33,27 +34,37 @@ impl ActivationRecord {
     pub(crate) fn same_identity(&self, other: &Self) -> bool {
         self.generation == other.generation && self.slot == other.slot
             && self.base_digest == other.base_digest && self.seal_digest == other.seal_digest
+            && self.checksum == other.checksum
     }
 
     pub fn encode(&self) -> Result<[u8; RECORD_BYTES], Errno> {
         self.validate()?;
         let mut bytes = [0u8; RECORD_BYTES];
         bytes[..4].copy_from_slice(b"KOGA");
-        bytes[4..8].copy_from_slice(&1u32.to_le_bytes());
+        // 2026-12-01: A CRC activation uses a versioned record so a
+        // legacy generation and its repair retain their original format.
+        let version = if self.checksum == Checksum::Crc32c { 2u32 } else { 1 };
+        bytes[4..8].copy_from_slice(&version.to_le_bytes());
         bytes[8..16].copy_from_slice(&self.sequence.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.generation.to_le_bytes());
         bytes[24..32].copy_from_slice(&self.slot.map_or(0, |slot| slot + 1).to_le_bytes());
         bytes[32..64].copy_from_slice(&self.base_digest);
         bytes[64..96].copy_from_slice(&self.seal_digest);
-        let digest = Sha256::digest(&bytes[..96]);
+        let digest = self.checksum.digest(&bytes[..96]);
         bytes[96..].copy_from_slice(&digest);
         Ok(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Errno> {
-        if bytes.len() != RECORD_BYTES || &bytes[..4] != b"KOGA"
-            || read_u32(bytes, 4) != 1 || Sha256::digest(&bytes[..96])[..] != bytes[96..]
-        {
+        if bytes.len() != RECORD_BYTES || &bytes[..4] != b"KOGA" {
+            return Err(Errno::EIO);
+        }
+        let checksum = match read_u32(bytes, 4) {
+            1 => Checksum::Sha256,
+            2 => Checksum::Crc32c,
+            _ => return Err(Errno::EIO),
+        };
+        if checksum.digest(&bytes[..96])[..] != bytes[96..] {
             return Err(Errno::EIO);
         }
         let slot = read_u64(bytes, 24);
@@ -62,6 +73,7 @@ impl ActivationRecord {
             slot: slot.checked_sub(1),
             base_digest: bytes[32..64].try_into().map_err(|_| Errno::EIO)?,
             seal_digest: bytes[64..96].try_into().map_err(|_| Errno::EIO)?,
+            checksum,
         };
         record.validate().map_err(|_| Errno::EIO)?;
         Ok(record)
@@ -136,16 +148,22 @@ pub(crate) fn parse_wire_slot(slot: &[u8]) -> Result<Option<u64>, Errno> {
 }
 
 pub(crate) fn from_wire(bytes: &[u8]) -> Result<ActivationRecord, Errno> {
-    if bytes.len() != WIRE_BYTES || read_u32(bytes, 20) != 32 || read_u32(bytes, 24) != 32 || read_u32(bytes, 28) != 0 {
+    if bytes.len() != WIRE_BYTES || read_u32(bytes, 20) != 32 || read_u32(bytes, 24) != 32 {
         return Err(Errno::EINVAL);
     }
     let length = read_u32(bytes, 16) as usize;
     if length > 24 { return Err(Errno::EINVAL); }
     let slot = parse_wire_slot(&bytes[96..96 + length])?;
+    let checksum = match read_u32(bytes, 28) {
+        0 => Checksum::Sha256,
+        1 => Checksum::Crc32c,
+        _ => return Err(Errno::EINVAL),
+    };
     Ok(ActivationRecord {
         sequence: wire_integer(bytes, 0)?, generation: wire_integer(bytes, 8)?, slot,
         base_digest: bytes[32..64].try_into().map_err(|_| Errno::EINVAL)?,
         seal_digest: bytes[64..96].try_into().map_err(|_| Errno::EINVAL)?,
+        checksum,
     })
 }
 
@@ -155,6 +173,7 @@ fn to_wire(record: &ActivationRecord) -> [u8; WIRE_BYTES] {
     bytes[8..16].copy_from_slice(&(record.generation as f64).to_le_bytes());
     bytes[20..24].copy_from_slice(&32u32.to_le_bytes());
     bytes[24..28].copy_from_slice(&32u32.to_le_bytes());
+    bytes[28..32].copy_from_slice(&u32::from(record.checksum == Checksum::Crc32c).to_le_bytes());
     bytes[32..64].copy_from_slice(&record.base_digest);
     bytes[64..96].copy_from_slice(&record.seal_digest);
     let length = match record.slot {
@@ -227,7 +246,7 @@ pub unsafe fn codec_ffi(operation: u32, input: *const u8, input_length: u32, out
         13..=16 => crate::overlay_recovery::codec(operation, input, output),
         19 | 20 => crate::image_binding::codec(operation, input, output),
         21..=25 => crate::overlay_generation_policy::codec(operation, input, output),
-        26..=30 => kifs_generation::codec(operation, input, output),
+        26..=31 => kifs_generation::codec(operation, input, output),
         10 if input == [0] && output.len() >= 8 => {
             output[..8].copy_from_slice(b"KOSC\x02\x00\x00\x00");
             Ok(8)
@@ -243,19 +262,22 @@ pub unsafe fn codec_ffi(operation: u32, input: *const u8, input_length: u32, out
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn initial() -> ActivationRecord {
-        ActivationRecord { sequence: 1, generation: 0, slot: None, base_digest: [7; 32], seal_digest: [0; 32] }
+        ActivationRecord { sequence: 1, generation: 0, slot: None, base_digest: [7; 32], seal_digest: [0; 32], checksum: Checksum::Sha256 }
     }
 
     fn sealed() -> ActivationRecord {
-        ActivationRecord { sequence: 2, generation: 1, slot: Some(0), base_digest: [7; 32], seal_digest: [9; 32] }
+        ActivationRecord { sequence: 2, generation: 1, slot: Some(0), base_digest: [7; 32], seal_digest: [9; 32], checksum: Checksum::Sha256 }
     }
 
     #[test]
     fn records_round_trip_and_every_single_byte_damage_refuses() {
-        for record in [initial(), sealed(), ActivationRecord { slot: Some(MAX_SAFE_INTEGER - 1), ..sealed() }] {
+        for record in [initial(), sealed(), ActivationRecord { slot: Some(MAX_SAFE_INTEGER - 1), ..sealed() },
+            ActivationRecord { checksum: Checksum::Crc32c, ..sealed() }] {
             let bytes = record.encode().unwrap();
+            assert_eq!(from_wire(&to_wire(&record)), Ok(record.clone()));
             assert_eq!(ActivationRecord::decode(&bytes), Ok(record));
             for index in 0..bytes.len() {
                 let mut damaged = bytes;

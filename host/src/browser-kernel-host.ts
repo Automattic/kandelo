@@ -1,3 +1,8 @@
+import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxOptions } from "./linux/engine";
+import { browserLinuxEngine } from "./linux/browser-engine";
+import { startLinuxWorkerService } from "./linux/worker-service";
+import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
 import bitmapDisplayWorkerUrl from "./dri/kms-bitmap-display-worker.ts?worker&url";
 import { startKmsBitmapDisplay } from "./dri/kms-bitmap-display-bootstrap";
@@ -6,6 +11,13 @@ import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./pr
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
+import {
+  HostTcpServiceEndpoint,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+  type HostTcpConnection,
+  type HostTcpService,
+} from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
@@ -44,7 +56,7 @@ import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
 } from "./networking/browser-cors-proxy";
-import type { InputEvent, InputSource } from "./input/input-source";
+import type { InputEvent, InputSource, MouseInputPacket } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 
 export type { HttpRequest, HttpResponse };
@@ -115,6 +127,8 @@ export interface BrowserKernelOptions {
    * shared URL, or image file.
    */
   exchange?: { activation?: "on-demand" | "off" };
+  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
+  linux?: boolean | LinuxOptions;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Maximum concurrent workers (default: 4) */
@@ -236,12 +250,13 @@ export interface BrowserKernelBootOptions {
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
   /**
    * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.vfs.zst`
+   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
    * shipped with the worker entry. The worker takes ownership; the main
    * thread no longer has FS access.
    */
@@ -292,6 +307,7 @@ export interface BrowserKernelOwnedImageInitOptions {
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -357,7 +373,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
 }
 
 /**
- * Decode a zstd-compressed VFS image (`rootfs.vfs.zst`, `*.vfs.zst`) into one
+ * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
  * whole ordinary ArrayBuffer view; return any other image unchanged.
  *
  * The kernel's image reader takes decoded bytes — zstd is a host-side
@@ -404,7 +420,9 @@ export class BrowserKernel {
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
   private initialized = false;
+  private linuxService?: Promise<LinuxService>;
   private rootfsFormatVersion: number | undefined;
+  private rootfsJournalEnabled = false;
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
@@ -600,6 +618,7 @@ export class BrowserKernel {
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
     kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -633,6 +652,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -670,6 +690,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
@@ -701,6 +722,7 @@ export class BrowserKernel {
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
       kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -716,6 +738,7 @@ export class BrowserKernel {
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
     kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
@@ -864,6 +887,7 @@ export class BrowserKernel {
           }
           if (e.data?.type === "ready") {
             this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
+            this.rootfsJournalEnabled = (e.data as ReadyMessage).rootfsJournalEnabled === true;
             settleResolve();
           } else if (e.data?.type === "init_error") {
             if (this.releasePersistentJournalLease !== null) {
@@ -910,6 +934,7 @@ export class BrowserKernel {
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
           kifsUpgradeProfile: opts.kifsUpgradeProfile,
+          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
@@ -953,6 +978,30 @@ export class BrowserKernel {
         }
         worker.postMessage(initMsg, transfer);
       });
+      this.initialized = true;
+      const linux = this.options.linux;
+      if (linux && (typeof linux !== "object" || !linux.requireGuestPackage ||
+        Boolean(await this.statVfsPath("/usr/bin/linux-run")))) {
+        const settings = linux === true ? {} : linux;
+        if (settings.engine) {
+          this.linuxService = startLinuxService(settings, browserLinuxEngine(settings.webSdkUrl),
+            (address, port, accept) => this.serveHostTcp(address, port, accept));
+        } else {
+          const worker = new Worker(linuxWorkerUrl, { type: "module" });
+          this.linuxService = startLinuxWorkerService({
+            initialize: (data, ports) => worker.postMessage(data, ports),
+            onFailure: fail => {
+              worker.onerror = event => fail(new Error(event.message));
+              worker.onmessageerror = () => fail(new Error("The Linux worker sent an unreadable message"));
+            },
+            terminate: () => worker.terminate(),
+          }, settings, (address, port, socket) => this.registerHostTcpService(address, port, socket), {
+            corsProxy: this.options.corsProxy,
+            dnsAliases: this.options.dnsAliases,
+          });
+        }
+        await this.linuxService;
+      }
     } catch (error) {
       // WHY: an init_error leaves no usable kernel, but the browser worker
       // remains alive unless the host explicitly releases it. Mirror Node:
@@ -960,7 +1009,6 @@ export class BrowserKernel {
       await this.destroy();
       throw error;
     }
-    this.initialized = true;
   }
 
   /**
@@ -991,10 +1039,6 @@ export class BrowserKernel {
     }) as number;
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
-
-    if (options.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
 
     this.options.onProcessEvent?.({ kind: "spawn", pid });
     return { pid, exit };
@@ -1067,11 +1111,6 @@ export class BrowserKernel {
 
     const exitPromise = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
 
-    // Register PTY output callback if pty was requested
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
-
     this.options.onProcessEvent?.({ kind: "spawn", pid });
 
     if (options?.onStarted) {
@@ -1132,10 +1171,6 @@ export class BrowserKernel {
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
 
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
-
     return { pid, exit };
   }
 
@@ -1164,6 +1199,10 @@ export class BrowserKernel {
     return this.rootfsFormatVersion;
   }
 
+  getRootfsJournalEnabled(): boolean {
+    return this.rootfsJournalEnabled;
+  }
+
   /**
    * Return the kernel Wasm instance's current size in 64 KiB pages.
    * This is kernel allocator telemetry, not guest process memory. Mirrors
@@ -1179,6 +1218,12 @@ export class BrowserKernel {
       throw new Error(`kernel worker returned an invalid memory-page count: ${String(result)}`);
     }
     return result;
+  }
+
+  /** Configured memory of active and starting Linux instances, in bytes. */
+  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
+    const service = await this.linuxService;
+    return service?.memoryUsage() ?? null;
   }
 
   /** Read independent admission/backing counters for this machine's opted-in
@@ -1499,6 +1544,11 @@ export class BrowserKernel {
    */
   injectMouseEvent(dx: number, dy: number, buttons: number): void {
     this.sendToKernel({ type: "mouse_inject", dx, dy, buttons });
+  }
+
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
+    this.sendToKernel({ type: "mouse_inject", packets });
   }
 
   /**
@@ -2024,6 +2074,22 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress);
+  }
+
+  /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
+  async exportBootableImage(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress, true);
+  }
+
+  async #exportRootfsFile(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+    portable?: true,
+  ): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -2035,6 +2101,7 @@ export class BrowserKernel {
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
+        ...(portable ? { portable } : {}),
       });
       if (!isStagedRootfsImageIntegrity(result)) {
         throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -2081,6 +2148,44 @@ export class BrowserKernel {
     }
   }
 
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
+    try {
+      await this.registerHostTcpService(address, port, port2);
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  private async registerHostTcpService(address: string, port: number, servicePort: MessagePort): Promise<void> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const requestId = this.nextRequestId++;
+    try {
+      await this.request(requestId, {
+        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
+      }, [servicePort]);
+    } catch (error) {
+      this.pendingRequests.delete(requestId);
+      throw error;
+    }
+  }
+
   /** Leave the session. Its address disappears and its streams reset. */
   async leaveRemoteNetwork(): Promise<void> {
     const requestId = this.nextRequestId++;
@@ -2109,6 +2214,10 @@ export class BrowserKernel {
       return;
     }
     this.shuttingDown = true;
+    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
+      console.warn("Linux service shutdown failed", error);
+    });
+    this.linuxService = undefined;
     const rejectedPersistentInitialization =
       this.rejectedPersistentInitializationWorker === this.kernelWorkerHandle;
     this.rejectedPersistentInitializationWorker = null;
@@ -2134,6 +2243,7 @@ export class BrowserKernel {
     this.kmsBitmapWorkers.clear();
     this.initialized = false;
     this.rootfsFormatVersion = undefined;
+    this.rootfsJournalEnabled = false;
     await this.pcmDriver?.close().catch(error => {
       const audioFailure = `PCM output shutdown failed: ${formatHostErrorDiagnostic(error)}`;
       gracefulDetachFailure = gracefulDetachFailure === undefined
@@ -2283,6 +2393,7 @@ export class BrowserKernel {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();
     for (const { reject } of this.exitResolvers.values()) reject(error);

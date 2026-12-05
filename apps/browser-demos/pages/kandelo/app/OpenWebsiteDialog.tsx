@@ -3,6 +3,7 @@ import { useKernelHost } from "../kernel-host/react";
 import { parseWebPreviewAddress, type WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
 import type { RemoteSessionSnapshot } from "../../../../../host/src/networking/remote-segment-runtime";
 import { useDialogDismiss } from "./use-dialog-dismiss";
+import { countUsage } from "./usage-events";
 
 export const OpenWebsiteDialog: React.FC<{ session: RemoteSessionSnapshot | null; initialTarget?: WebPreviewTarget; onClose: () => void }> = ({ session, initialTarget, onClose }) => {
   const host = useKernelHost();
@@ -38,7 +39,10 @@ export const OpenWebsiteDialog: React.FC<{ session: RemoteSessionSnapshot | null
         const target = parseWebPreviewAddress(`http://${hostname}:${port}${path}`);
         if (!host.openWebPreview) throw new Error("This computer cannot open a web preview");
         setBusy(true);
-        void host.openWebPreview(target).then(() => { if (mounted.current) onClose(); }, failure => {
+        void host.openWebPreview(target).then(() => {
+          countUsage("preview.opened", { via: "dialog", target: hostname === "localhost" ? "localhost" : "peer" });
+          if (mounted.current) onClose();
+        }, failure => {
           if (mounted.current) { setError(failure instanceof Error ? failure.message : String(failure)); setBusy(false); }
         });
       } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }

@@ -4017,6 +4017,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
+        shared::extension_requests::STACK_FAULT_V1));
     out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
     out.push_str("  return ");
     for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
@@ -6994,6 +6996,7 @@ fn extension_requests() -> Value {
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
+    requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),
@@ -9183,7 +9186,23 @@ fn classify_host_adapter(
                 .push(format!("removed host_adapter field {key:?}"));
             continue;
         };
-        if key == "optional_kernel_exports" {
+        if key == "required_kernel_exports" {
+            // Consumers look up exports by name. Ordering only makes the
+            // generated lists deterministic.
+            let section = "host_adapter.required_kernel_exports";
+            let export_name = |entry: &Value| {
+                entry.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+                    format!("{section} entry must be a string: {entry}")
+                })
+            };
+            if keyed_array(section, &old_obj[key], &export_name)?
+                != keyed_array(section, new_value, &export_name)?
+            {
+                report
+                    .breaking
+                    .push(format!("changed host_adapter field {key:?}"));
+            }
+        } else if key == "optional_kernel_exports" {
             classify_additive_array(
                 "host_adapter.optional_kernel_exports",
                 &old_obj[key],
@@ -11419,6 +11438,20 @@ mod tests {
                 "added host_adapter.optional_kernel_exports entry \"kernel_get_process_exit_signal\"",
             ],
         );
+    }
+
+    #[test]
+    fn reordering_required_host_adapter_exports_is_compatible() {
+        let mut old = base_snapshot();
+        old["host_adapter"]["required_kernel_exports"] =
+            json!(["kernel_reap_exited_child", "__abi_version"]);
+        let mut new = old.clone();
+        new["host_adapter"]["required_kernel_exports"] =
+            json!(["__abi_version", "kernel_reap_exited_child"]);
+
+        let report = classify_compat_change(&old, &new).unwrap();
+        assert!(report.breaking.is_empty(), "{report:?}");
+        assert!(report.additive.is_empty(), "{report:?}");
     }
 
     #[test]

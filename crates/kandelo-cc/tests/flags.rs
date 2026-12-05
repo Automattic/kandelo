@@ -684,11 +684,9 @@ fn stack_size_honours_an_explicit_stack_below_the_floor_and_warns() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "child failed:\n{stderr}");
     assert!(stderr.contains("stack-size=65536"), "{stderr}");
-    let lower = stderr.to_lowercase();
-    assert!(
-        lower.contains(".bss") || lower.contains("guard page") || lower.contains("corrupt"),
-        "{stderr}"
-    );
+    // The warning names the consequence: a smaller stack overflows sooner,
+    // and the overflow is a SIGSEGV, not silent corruption.
+    assert!(stderr.contains("SIGSEGV"), "{stderr}");
 }
 
 #[test]

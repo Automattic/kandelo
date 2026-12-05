@@ -88,8 +88,8 @@ conformance_require_rootfs() {
         "$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs >/dev/null
     else
         "$REPO_ROOT/scripts/resolve-binary.sh" --check-candidates \
-            rootfs.vfs.zst programs/rootfs.vfs.zst >/dev/null
-    fi || conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'
+            rootfs.kandelo-disk programs/rootfs.kandelo-disk >/dev/null
+    fi || conformance_setup_error 'unavailable rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'
 }
 
 conformance_preflight() {
@@ -122,7 +122,7 @@ conformance_check_browser_artifacts() {
     # Resolve the tools as a batch, sharing one program index freshness check.
     local rootfs artifacts
     rootfs=$("$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs) ||
-        { conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
+        { conformance_setup_error 'unavailable rootfs.kandelo-disk. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
     artifacts=$("$REPO_ROOT/scripts/resolve-binary.sh" \
         kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
         programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \

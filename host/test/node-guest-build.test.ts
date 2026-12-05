@@ -98,7 +98,7 @@ describe("parseGuestBuildArgs", () => {
   it("parses the full flag set and the command after --", () => {
     expect(parseGuestBuildArgs([
       "--kernel", "/k.wasm",
-      "--image", "/img.vfs.zst",
+      "--image", "/img.kandelo-disk",
       "--workspace", "/w",
       "--input", "/deps/ncurses=/abs/ncurses",
       "--input", "/deps/zlib=/abs/zlib",
@@ -110,7 +110,7 @@ describe("parseGuestBuildArgs", () => {
       "--", "/bin/sh", "-c", "make -j2",
     ])).toEqual({
       kernel: "/k.wasm",
-      image: "/img.vfs.zst",
+      image: "/img.kandelo-disk",
       log: "/w/guest.log",
       request: {
         workspace: "/w",

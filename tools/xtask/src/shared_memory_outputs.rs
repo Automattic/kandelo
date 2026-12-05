@@ -131,7 +131,8 @@ pub(super) fn finalize(
                 .map_err(|error| format!("create shared-memory archive: {error}"))?;
             let mut archive = zip::ZipWriter::new(file);
             let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_method(zip::CompressionMethod::Zstd)
+                .compression_level(Some(9))
                 .last_modified_time(zip::DateTime::default())
                 .unix_permissions(0o755);
             archive

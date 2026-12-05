@@ -32,4 +32,4 @@ script_path = "packages/registry/perl-vfs/build-perl-vfs.sh"
 
 [[outputs]]
 name = "perl-vfs"
-wasm = "perl-vfs.vfs.zst"
+wasm = "perl-vfs.kandelo-disk"

@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { performance as clock } from 'node:perf_hooks';
@@ -55,9 +55,7 @@ for (const engine of (process.env.KPERF_NATIVE_ENGINES ?? 'chromium,firefox,webk
       waiters.splice(i, 1); reject(new Error('Native frame/control timeout')); }, 10000); waiters.push(w); }));
   };
   try {
-    const profile = mkdtempSync(join(out, `${engine}-profile-`));
-    const env = engine === 'firefox' ? { ...process.env, CFFIXED_USER_HOME: profile } : undefined;
-    server = await pw[engine].launchServer({ headless: false, ...(env ? { env } : {}) });
+    server = await pw[engine].launchServer({ headless: false });
     browser = await pw[engine].connect(server.wsEndpoint());
     const context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
     const page = await context.newPage();

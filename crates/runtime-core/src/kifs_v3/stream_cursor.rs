@@ -1,4 +1,4 @@
-//! Resume a contiguous block lookup at the previous authenticated path.
+//! Resume a contiguous block lookup at the previous verified path.
 use super::{
     BLOCK_UNITS, Bounds, EncodedKey, IoBuffer, Key, PAGE_BYTES, Page, PageRef, PositionedStorage,
     Superblock, Tree, decode_key,

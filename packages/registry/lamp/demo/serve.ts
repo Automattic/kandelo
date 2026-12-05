@@ -23,8 +23,8 @@ async function main() {
   console.log("Booting LAMP VFS with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/lamp.vfs.zst",
-      publicFile: "lamp.vfs.zst",
+      relPath: "programs/lamp.kandelo-disk",
+      publicFile: "lamp.kandelo-disk",
       buildHint: "./run.sh build lamp-vfs",
     },
     target: "nginx",

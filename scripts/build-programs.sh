@@ -967,6 +967,7 @@ done
 # These probes serve both host and browser suites. The browser build must
 # produce its own test fixtures on a clean checkout.
 build_program "$REPO_ROOT/host/test/fixtures/kms-cursor.c" "$TEST_FIXTURE_DIR/wasm32"
+build_program "$REPO_ROOT/host/test/fixtures/host-tcp-service-client.c" "$TEST_FIXTURE_DIR/wasm32"
 build_program "$REPO_ROOT/host/test/fixtures/fork-memory-clone.c" "$TEST_FIXTURE_DIR/wasm32"
 
 # libinput smoke — real libinput 1.25.0. Dedicated compile/link (not

@@ -54,6 +54,27 @@ in the ABI needs an explicit ownership review. Explain the platform primitive
 that needs the host and how a host without it reports failure. Removals pass
 the check automatically.
 
+## Targeted PR checks
+
+The Targeted PR checks workflow runs on pull requests into `develop`. It
+uses the full diff against the PR merge base to pick fast checks and runs
+them on GitHub's PR merge commit. The selection job reports why checks
+ran or were skipped, with matching path examples and any unmapped paths.
+Documentation edits outside the published guide get a whitespace check.
+A shared input can select several affected lanes.
+
+The initial checks cover published docs, workflow syntax, change-detection
+rules, selected Rust crates, host types, browser unit tests that run without
+compiled artifacts, SDK configure defaults, proxy unit tests, package
+configuration, and shell syntax. They use the runner's Python and Bash,
+Node 24 for JavaScript, and the toolchain from `rust-toolchain.toml` for
+Rust. Workflow lint uses the tools pinned in `flake.lock`.
+
+The daily gate covers ABI validation with both musl sysroots, SDK compiler
+and linker tests, browser tests that need compiled artifacts, guest tests,
+and conformance. Keep the PR checks advisory while measuring turnaround and
+coverage.
+
 ## Daily validation and promotion
 
 The following is the required design for the replacement CI, not a claim

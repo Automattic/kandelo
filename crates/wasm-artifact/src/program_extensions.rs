@@ -5,7 +5,7 @@ use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, klog_v1 as klog, stack_v1 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
-    loader_v1 as loader, psync_v1 as psync,
+    loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -16,7 +16,9 @@ pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
     })
 }
 
-pub const IMPLEMENTED: &[&str] = &[stack::MODULE, klog::MODULE, loader::MODULE, psync::MODULE, stat_cache::MODULE];
+pub const IMPLEMENTED: &[&str] = &[
+    stack::MODULE, klog::MODULE, loader::MODULE, psync::MODULE, stat_cache::MODULE, stack_fault::MODULE,
+];
 
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.

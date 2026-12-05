@@ -258,7 +258,7 @@ async function rootfsFixture(options: { withLazyFile?: boolean } = {}) {
   const imageDigest = createHash("sha256").update(image).digest("hex");
   const manifestPath = "/a/vfs-groups/release-1/manifest.json";
   const imageUrl =
-    "https://kandelo.invalid/a/vfs-groups/release-1/images/rootfs.vfs.zst";
+    "https://kandelo.invalid/a/vfs-groups/release-1/images/rootfs.kandelo-disk";
   const manifest = new TextEncoder().encode(JSON.stringify({
     assets: [],
     kind: "kandelo-vfs-asset-group",
@@ -268,7 +268,7 @@ async function rootfsFixture(options: { withLazyFile?: boolean } = {}) {
       id: "platform-rootfs",
       image: {
         bytes: image.byteLength,
-        path: "images/rootfs.vfs.zst",
+        path: "images/rootfs.kandelo-disk",
         sha256: imageDigest,
       },
       lazy_groups: [],
@@ -285,7 +285,7 @@ async function rootfsFixture(options: { withLazyFile?: boolean } = {}) {
       bytes: image.byteLength,
       id: "platform-rootfs",
       load: "eager",
-      path: `/a/products/platform-rootfs/sha256-${imageDigest}/platform-rootfs-42.vfs.zst`,
+      path: `/a/products/platform-rootfs/sha256-${imageDigest}/platform-rootfs-42.kandelo-disk`,
       sha256: imageDigest,
     },
     image,

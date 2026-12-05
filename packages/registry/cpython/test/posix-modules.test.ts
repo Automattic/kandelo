@@ -17,7 +17,7 @@ async function pythonImage(): Promise<Uint8Array> {
   const partial = process.env.KANDELO_CPYTHON_PARTIAL_ROOTFS;
   if (partial) return new Uint8Array(readFileSync(partial));
   const fs = KandeloImageFs.create();
-  fs.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.vfs.zst"))));
+  fs.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.kandelo-disk"))));
   expandArchiveUnderUsr(fs, new Uint8Array(readFileSync(resolveBinary(PYTHON_ZIP))), "python archive");
   return fs.saveImage();
 }

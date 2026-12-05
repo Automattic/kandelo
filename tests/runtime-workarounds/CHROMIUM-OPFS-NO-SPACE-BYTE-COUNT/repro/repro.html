@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>OPFS sync handle write after an origin quota refusal</title>
+<script>
+const source = `
+async function probe(quota) {
+  const size = 16 * 1024;
+  const at = 64 * 1024;
+  if (!(quota >= size && quota < at)) throw new Error('Unexpected origin quota ' + quota);
+  const root = await navigator.storage.getDirectory();
+  const file = await root.getFileHandle('quota-probe', { create: true });
+  const initial = await file.createSyncAccessHandle();
+  try {
+    initial.truncate(size);
+    initial.flush();
+  } finally { initial.close(); }
+  const handle = await file.createSyncAccessHandle();
+  try {
+    if (handle.getSize() !== size || handle.write(Uint8Array.of(57), { at: size - 1 }) !== 1) {
+      throw new Error('The prepared extent was not writable');
+    }
+    handle.flush();
+    let value;
+    let exception;
+    try { value = handle.write(Uint8Array.of(58), { at }); }
+    catch (error) { exception = error.name; }
+    const length = handle.getSize();
+    const reproduced = value === 0xfffffff8 && length === size;
+    const fixed = exception === 'QuotaExceededError' && length === size;
+    return {
+      verdict: reproduced ? 'reproduced' : fixed ? 'not-reproduced' : 'inconclusive',
+      details: JSON.stringify({ quota, at, value, exception, length }),
+    };
+  } finally { handle.close(); }
+}
+onmessage = ({ data }) => {
+  probe(data).then(result => postMessage(result), error => postMessage({ verdict: 'inconclusive', details: String(error) }));
+};
+`;
+const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+const worker = new Worker(url);
+worker.onmessage = ({ data }) => {
+  window.__reproVerdict = data;
+  worker.terminate();
+  URL.revokeObjectURL(url);
+};
+worker.onerror = ({ message }) => { window.__reproVerdict = { verdict: 'inconclusive', details: message }; };
+Promise.resolve().then(() => window.__reproApplyOriginQuota())
+  .then(quota => worker.postMessage(quota), error => {
+    window.__reproVerdict = { verdict: 'inconclusive', details: String(error) };
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  });
+</script>

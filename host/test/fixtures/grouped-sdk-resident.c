@@ -130,17 +130,17 @@ int main(int argc, char **argv) {
         CHECK(strcmp(value, "0 kB") == 0);
         char rss[64];
         CHECK(field(status, "VmRSS", rss, sizeof rss) == 0);
-        CHECK(strcmp(rss, "unavailable") == 0);
+        CHECK(strcmp(rss, "0 kB") == 0);
         unsigned char *page = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(page != MAP_FAILED);
         page[0] = 1;
         CHECK(munmap(page, PAGE) == 0);
         CHECK(read_status("/proc/self/status", status, sizeof status) == 0);
         CHECK(field(status, "VmRSS", rss, sizeof rss) == 0);
-        CHECK(strcmp(rss, "unavailable") == 0);
+        CHECK(strcmp(rss, "0 kB") == 0);
         CHECK(field(status, "VmSize", value, sizeof value) == 0);
         CHECK(strcmp(value, "0 kB") == 0);
-        puts("ordinary-vmrss-unavailable");
+        puts("ordinary-vmrss-zero");
         puts("grouped-sdk-resident PASS");
         return 0;
     }

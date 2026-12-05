@@ -69,9 +69,9 @@ skips a local fixture, rerun it under the normal policy; the skip is not
 evidence for the fixture's runtime behavior.
 
 Also check the canonical image when switching back to the ordinary Node
-runner. `resolveRootfsArtifact()` tries the `programs/rootfs.vfs.zst`
-package request first and falls back to `rootfs.vfs.zst`, so an older
-`host/wasm/rootfs.vfs.zst` is used only when no package rootfs resolves.
+runner. `resolveRootfsArtifact()` tries the `programs/rootfs.kandelo-disk`
+package request first and falls back to `rootfs.kandelo-disk`, so an older
+`host/wasm/rootfs.kandelo-disk` is used only when no package rootfs resolves.
 Refresh it with `scripts/dev-shell.sh bash scripts/build-rootfs.sh` before
 the broad host run. Outside SourceOnly, that package request runs the
 program-index freshness check on every call, which takes seconds in a
@@ -384,9 +384,10 @@ WebKit runner, a new nonpersistent context can reject even
 `navigator.storage.getDirectory()` with an `UnknownError`; a subsequent
 cleanup request can then stall. Diagnose the fixture's storage access before
 attributing that failure to filesystem recovery or masking it with retries.
-Firefox retains a separate home directory: macOS privacy
-protection can reject traversal of its standard user directories, even in
-an isolated home. Do not bypass those protections with a blanket sweeper.
+Firefox and Chromium launch with the user's real home directory.
+Playwright 1.65 and later bundle Firefox 159, which no longer needs a
+substitute home to start on macOS 27 without Full Disk Access
+([microsoft/playwright#42768](https://github.com/microsoft/playwright/issues/42768)).
 
 WebKit also creates `FileSystemWritableStream*` staging copies in the macOS
 temporary directory's
@@ -682,7 +683,7 @@ part of the task. Build what is missing:
    outputs and refreshing the graphics archives, then builds the
    kernel, every supported package, and the rootfs, producing
    `local-binaries/source-only-v1/kernel.wasm` (the binary resolver prefers
-   the published tree over `binaries/`) and `host/wasm/rootfs.vfs.zst`.
+   the published tree over `binaries/`) and `host/wasm/rootfs.kandelo-disk`.
    The default rootfs records lazy-file sizes from that same published
    tree, including the programs' ABI-contract stamps:
    ```bash
@@ -813,7 +814,7 @@ OLD kernel code. The supported paths:
   the images built inside a Kandelo machine such as `nethack`, `lamp` and
   `wordpress`; it lists each "dropping ... from the published projection").
   Node Vitest and the conformance runners, which need only the kernel,
-  programs, test fixtures and `host/wasm/rootfs.vfs.zst`, run immediately;
+  programs, test fixtures and `host/wasm/rootfs.kandelo-disk`, run immediately;
   browser specs and demos need `./run.sh prepare-browser` (or setup) first.
   Pass `KANDELO_CACHE_GC_AUTO=0` if the shared cache must not be collected
   during the build. If its musl freshness check rebuilds a sysroot, rerun

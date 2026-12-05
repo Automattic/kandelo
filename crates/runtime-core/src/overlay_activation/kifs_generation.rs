@@ -1,10 +1,15 @@
 //! A saved KIFS generation has a mutable volume and an immutable lineage seal.
-//! KOGA authenticates the seal. Its SHA-256 is also the expected volume identity.
+//! KOGA binds the seal and supplies the expected volume identity.
 use super::{ActivationRecord, WIRE_BYTES, from_wire, next_activation, read_u64, to_wire};
-use sha2::{Digest, Sha256};
+use crate::kifs_v3::{NEW_VOLUME_CHECKSUM, checksum::Checksum};
 use wasm_posix_shared::Errno;
 
 const SEAL_BYTES: usize = 136;
+const JOURNALED_FROM_SHA: u32 = 4;
+const JOURNALED_FROM_CRC: u32 = 5;
+// The verified source response uses the existing wire flags field. The
+// journal requirement belongs to the selected seal, not the predecessor.
+const REQUIRED_JOURNAL: u32 = 2;
 
 // These two slots contain only KIFS volume files. Legacy journals and
 // checkpoints in the same numbered slots use separate filenames.
@@ -12,16 +17,40 @@ fn target_slot(source: &ActivationRecord) -> u64 {
     u64::from(source.slot == Some(0))
 }
 
-fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord), Errno> {
-    if seal.len() != SEAL_BYTES || seal[..4] != *b"KIFG" || seal[4..8] != 1u32.to_le_bytes() {
+fn binding(checksum: Checksum, bytes: &[u8], entropy: &[u8]) -> [u8; 32] {
+    let mut tag = checksum.digest(bytes);
+    if checksum == Checksum::Crc32c {
+        // 2026-12-01: Volume identities still need entropy. Keep 224
+        // random bits while using the remaining bytes to check the seal.
+        let crc: [u8; 4] = tag[..4].try_into().unwrap();
+        tag[..28].copy_from_slice(&entropy[..28]);
+        tag[28..].copy_from_slice(&crc);
+    }
+    tag
+}
+
+fn seal_format(seal: &[u8]) -> Result<(Checksum, Checksum), Errno> {
+    if seal.len() != SEAL_BYTES || seal[..4] != *b"KIFG" {
         return Err(Errno::EIO);
     }
+    let version = u32::from_le_bytes(seal[4..8].try_into().unwrap());
+    match version {
+        1 => Ok((Checksum::Sha256, Checksum::Sha256)),
+        2 | JOURNALED_FROM_SHA => Ok((Checksum::Sha256, Checksum::Crc32c)),
+        3 | JOURNALED_FROM_CRC => Ok((Checksum::Crc32c, Checksum::Crc32c)),
+        _ => Err(Errno::EIO),
+    }
+}
+
+fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord), Errno> {
+    let (previous_checksum, checksum) = seal_format(seal)?;
     let source = ActivationRecord {
         sequence: read_u64(seal, 16),
         generation: read_u64(seal, 24),
         slot: read_u64(seal, 32).checked_sub(1),
         base_digest: seal[40..72].try_into().unwrap(),
         seal_digest: seal[72..104].try_into().unwrap(),
+        checksum: previous_checksum,
     };
     let slot = target_slot(&source);
     if read_u64(seal, 8) != slot { return Err(Errno::EIO); }
@@ -31,23 +60,43 @@ fn lineage(seal: &[u8]) -> Result<(ActivationRecord, ActivationRecord), Errno> {
         generation: source.generation + 1,
         slot: Some(slot),
         base_digest: source.base_digest,
-        seal_digest: Sha256::digest(seal).into(),
+        seal_digest: binding(checksum, seal, &seal[104..]),
+        checksum,
     })?;
     Ok((source, next))
 }
 
+fn retirement_binding(receipt: &[u8], checksum: Checksum) -> Result<[u8; 32], Errno> {
+    let revision = if checksum == Checksum::Sha256 { 1u32 } else { 2 };
+    if !matches!(receipt.len(), 72 | 104) || receipt[..4] != *b"KIFR"
+        || receipt[4..8] != revision.to_le_bytes()
+    {
+        return Err(Errno::EIO);
+    }
+    Ok(binding(checksum, receipt, &receipt[8..40]))
+}
+
 pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
-    // KIFR v1 carries fresh entropy and SHA-256 of the complete predecessor
-    // journal and optional index. KIFG binds the receipt through its nonce
-    // field. The predecessor KOGA already authenticates any KOVL seal.
+    // KIFR carries fresh entropy and the digests of the complete legacy
+    // predecessor journal and optional index. KIFG binds the receipt
+    // through its nonce field.
     if op == 29 {
         if !matches!(input.len(), 64 | 96) || output.len() < 8 + input.len() {
             return Err(Errno::EINVAL);
         }
         output[..4].copy_from_slice(b"KIFR");
-        output[4..8].copy_from_slice(&1u32.to_le_bytes());
+        // 2026-12-01: Match the staged volume's creation policy in the
+        // receipt so the activation names the new checksum and still
+        // identifies the exact legacy predecessor.
+        let revision = if NEW_VOLUME_CHECKSUM == Checksum::Sha256 { 1u32 } else { 2 };
+        output[4..8].copy_from_slice(&revision.to_le_bytes());
         output[8..8 + input.len()].copy_from_slice(input);
         return Ok(8 + input.len());
+    }
+    if op == 31 {
+        let nonce = retirement_binding(input, Checksum::Crc32c)?;
+        output.get_mut(..32).ok_or(Errno::EINVAL)?.copy_from_slice(&nonce);
+        return Ok(32);
     }
     if input.len() < WIRE_BYTES { return Err(Errno::EINVAL); }
     let authority = from_wire(&input[..WIRE_BYTES])?;
@@ -55,17 +104,27 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
     let payload = &input[WIRE_BYTES..];
     match op {
         26 => {
-            if payload.len() != 32 || output.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
+            let version = match (authority.checksum, payload.get(32..)) {
+                (Checksum::Sha256, Some([])) => 1u32,
+                (Checksum::Sha256, Some([1])) if NEW_VOLUME_CHECKSUM == Checksum::Crc32c => 2,
+                (Checksum::Crc32c, Some([])) => 3,
+                // 2026-12-02: Bind replay support to the selected seal.
+                // Older readers can select its control and refuse the mount.
+                (Checksum::Sha256, Some([2])) => JOURNALED_FROM_SHA,
+                (Checksum::Crc32c, Some([2])) => JOURNALED_FROM_CRC,
+                _ => return Err(Errno::EINVAL),
+            };
+            if output.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
             let out = &mut output[..SEAL_BYTES];
             out[..4].copy_from_slice(b"KIFG");
-            out[4..8].copy_from_slice(&1u32.to_le_bytes());
+            out[4..8].copy_from_slice(&version.to_le_bytes());
             out[8..16].copy_from_slice(&target_slot(&authority).to_le_bytes());
             out[16..24].copy_from_slice(&authority.sequence.to_le_bytes());
             out[24..32].copy_from_slice(&authority.generation.to_le_bytes());
             out[32..40].copy_from_slice(&authority.slot.map_or(0, |slot| slot + 1).to_le_bytes());
             out[40..72].copy_from_slice(&authority.base_digest);
             out[72..104].copy_from_slice(&authority.seal_digest);
-            out[104..].copy_from_slice(payload);
+            out[104..].copy_from_slice(&payload[..32]);
             Ok(SEAL_BYTES)
         }
         27 | 28 => {
@@ -77,14 +136,18 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
                 _ => return Err(Errno::EIO),
             };
             output[..WIRE_BYTES].copy_from_slice(&to_wire(&record));
+            let version = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+            if op == 27 && matches!(version, JOURNALED_FROM_SHA | JOURNALED_FROM_CRC) {
+                let flags = u32::from_le_bytes(output[28..32].try_into().unwrap());
+                output[28..32].copy_from_slice(&(flags | REQUIRED_JOURNAL).to_le_bytes());
+            }
             Ok(WIRE_BYTES)
         }
         30 => {
             if payload.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
             let (seal, receipt) = payload.split_at(SEAL_BYTES);
-            if !matches!(receipt.len(), 72 | 104) || receipt[..4] != *b"KIFR"
-                || receipt[4..8] != 1u32.to_le_bytes()
-                || lineage(seal)?.1 != authority || Sha256::digest(receipt)[..] != seal[104..]
+            if lineage(seal)?.1 != authority
+                || retirement_binding(receipt, authority.checksum)?[..] != seal[104..]
             {
                 return Err(Errno::EIO);
             }
@@ -109,6 +172,7 @@ mod tests {
             slot,
             base_digest: [7; 32],
             seal_digest: if slot.is_some() { [9; 32] } else { [0; 32] },
+            checksum: Checksum::Sha256,
         }
     }
 
@@ -157,15 +221,58 @@ mod tests {
             let length = codec(29, &input, &mut receipt).unwrap();
             let receipt = &receipt[..length];
             let mut seal = [0; SEAL_BYTES];
-            let nonce = Sha256::digest(receipt);
-            codec(26, &[&to_wire(&source)[..], &nonce[..]].concat(), &mut seal).unwrap();
-            let (_, active) = lineage(&seal).unwrap();
+            assert_eq!(receipt[4..8], 2u32.to_le_bytes());
+            let nonce = retirement_binding(receipt, Checksum::Crc32c).unwrap();
+            codec(26, &[&to_wire(&source)[..], &nonce[..], &[1]].concat(), &mut seal).unwrap();
+            assert_eq!(seal[4..8], 2u32.to_le_bytes());
+            let (previous, active) = lineage(&seal).unwrap();
+            assert_eq!(previous, source);
+            assert_eq!(active.checksum, Checksum::Crc32c);
             let mut proof = [&to_wire(&active)[..], &seal, receipt].concat();
             let mut files = [0; 64];
             assert_eq!(codec(30, &proof, &mut files), Ok(size - 32));
             assert_eq!(&files[..size - 32], &input[32..]);
             *proof.last_mut().unwrap() ^= 1;
             assert_eq!(codec(30, &proof, &mut files), Err(Errno::EIO));
+        }
+    }
+
+    #[test]
+    fn crc_lineage_keeps_generation_identity_entropy_and_requires_the_expected_seal() {
+        let source = ActivationRecord { checksum: Checksum::Crc32c, ..predecessor(Some(0)) };
+        let seal = stage(&source, 7);
+        assert_eq!(seal[4..8], 3u32.to_le_bytes());
+        let (previous, active) = lineage(&seal).unwrap();
+        assert_eq!(previous, source);
+        assert_eq!(active.checksum, Checksum::Crc32c);
+        assert_eq!(active.seal_digest[..28], [7; 28]);
+
+        let mut damaged = seal;
+        damaged[135] ^= 1;
+        let input = [to_wire(&active).as_slice(), &damaged].concat();
+        assert_eq!(codec(27, &input, &mut [0; WIRE_BYTES]), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn journal_requirement_is_bound_to_the_selected_generation() {
+        for (checksum, revision) in [(Checksum::Sha256, JOURNALED_FROM_SHA),
+                                      (Checksum::Crc32c, JOURNALED_FROM_CRC)] {
+            let source = ActivationRecord { checksum, ..predecessor(Some(0)) };
+            let mut seal = [0; SEAL_BYTES];
+            let input = [to_wire(&source).as_slice(), &[7; 32], &[2]].concat();
+            assert_eq!(codec(26, &input, &mut seal), Ok(SEAL_BYTES));
+            assert_eq!(seal[4..8], revision.to_le_bytes());
+            let (_, active) = lineage(&seal).unwrap();
+            assert_eq!(active.checksum, Checksum::Crc32c);
+            let mut response = [0; WIRE_BYTES];
+            let verify = |seal: &[u8], out: &mut [u8]| {
+                codec(27, &[to_wire(&active).as_slice(), seal].concat(), out)
+            };
+            assert_eq!(verify(&seal, &mut response), Ok(WIRE_BYTES));
+            let flags = u32::from_le_bytes(response[28..32].try_into().unwrap());
+            assert_eq!(flags & REQUIRED_JOURNAL, REQUIRED_JOURNAL);
+            seal[4..8].copy_from_slice(&(revision - 2).to_le_bytes());
+            assert_eq!(verify(&seal, &mut response), Err(Errno::EIO));
         }
     }
 

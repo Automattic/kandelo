@@ -1,0 +1,1 @@
+**See program output in grouped terminals.** Node and browser hosts forward output from grouped programs and their forked children through the terminal's PTY, including when the program exits before the terminal attaches.

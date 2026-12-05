@@ -13,6 +13,9 @@
 //! 2. A `WasmHostIO` struct implementing the `HostIO` trait via those imports.
 //! 3. Process-table backed kernel state.
 //! 4. Export functions for syscall dispatch and process lifecycle.
+//!
+//! Decisions about blocked calls, parks, and stops live in `runtime-core`.
+//! An export encodes the answer it was given. It does not choose one.
 
 extern crate alloc;
 
@@ -119,6 +122,9 @@ unsafe extern "C" {
     // Native validation rejected these transport bytes. Eviction only;
     // the failed read still returns EIO and does not automatically retry.
     fn host_discard_deferred(uri_ptr: *const u8, uri_len: u32);
+    fn host_resolve_export_lazy_url(
+        uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
+    ) -> i32;
     // Bytes of a Kandelo exchange input at `offset`, from the host side that
     // offered its source. -EAGAIN while the host fetches them; the host wakes
     // the blocked syscall when they arrive. `source` and `offset` are 64-bit
@@ -253,7 +259,15 @@ unsafe extern "C" {
         mtime_nsec: i64,
         flags: u32,
     ) -> i32;
-    fn host_net_connect(handle: i32, addr_ptr: *const u8, addr_len: u32, port: u32) -> i32;
+    fn host_net_connect(
+        handle: i32,
+        addr_ptr: *const u8,
+        addr_len: u32,
+        port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
+    ) -> i32;
     fn host_net_connect_from(
         handle: i32,
         addr_ptr: *const u8,
@@ -261,6 +275,9 @@ unsafe extern "C" {
         port: u32,
         source: u32,
         source_port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
     ) -> i32;
     fn host_net_connect_status(handle: i32) -> i32;
     fn host_net_send(handle: i32, buf_ptr: *const u8, buf_len: u32, flags: u32) -> i32;
@@ -992,10 +1009,15 @@ impl HostIO for WasmHostIO {
         }
     }
 
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
-        let result =
-            unsafe { host_net_connect(handle, addr.as_ptr(), addr.len() as u32, port as u32) };
-        i32_to_result(result)
+    fn host_net_connect(
+        &mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno> {
+        i32_to_result(unsafe {
+            host_net_connect(
+                handle, addr.as_ptr(), addr.len() as u32, port as u32,
+                peer.pid, peer.uid, peer.gid,
+            )
+        })
     }
 
     fn host_net_connect_from(
@@ -1005,6 +1027,7 @@ impl HostIO for WasmHostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         i32_to_result(unsafe {
             host_net_connect_from(
@@ -1014,6 +1037,9 @@ impl HostIO for WasmHostIO {
                 port as u32,
                 u32::from_be_bytes(source),
                 source_port as u32,
+                peer.pid,
+                peer.uid,
+                peer.gid,
             )
         })
     }
@@ -2447,6 +2473,7 @@ struct HostOverlayStorage;
 
 /// Open an explicitly selected standalone KIFS v3 root using the active
 /// positioned-storage imports. No legacy loader is consulted.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_mount_kifs_v3(
     identity0: u32,
@@ -2460,7 +2487,28 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3(
 ) -> i32 {
     let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
     match crate::rootfs::mount_kifs_v3(Box::new(HostOverlayStorage), identity) {
-        Ok(()) => 0,
+        Ok(crc32c) => i32::from(crc32c),
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Open an explicitly selected disposable checkpoint with a journal in slot 2.
+/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
+    initialize: u32,
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    if initialize > 1 { return -(Errno::EINVAL as i32); }
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::mount_kifs_v3_journaled(
+        Box::new(HostOverlayStorage),
+        Box::new(HostOverlayCompactionStorage),
+        identity,
+        initialize == 1,
+    ) {
+        Ok(crc32c) => i32::from(crc32c),
         Err(error) => -(error as i32),
     }
 }
@@ -2495,6 +2543,21 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
+/// Flush the initial log without replacing the mounted legacy source.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::initialize_saved_kifs_journal(
+        HostOverlayStorage, HostOverlayCompactionStorage, identity,
+    ) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_kifs_compaction_needed() -> i32 {
     match crate::rootfs::kifs_compaction_needed() {
@@ -2523,6 +2586,41 @@ pub extern "C" fn kernel_rootfs_activate_kifs_handoff() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_cancel_kifs_handoff() -> i32 {
     match crate::rootfs::cancel_kifs_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+/// Prepare a journal checkpoint in the existing spare overlay slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
+    id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    let result = fence_all_mapped_files().and_then(|()| {
+        crate::rootfs::prepare_kifs_journal_checkpoint(
+            Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
+        )
+    });
+    match result { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_prepare_kifs_journal_log() -> i32 {
+    match crate::rootfs::prepare_kifs_journal_log(
+        Box::new(HostOverlayTargetStorage), Box::new(HostOverlayCompactionStorage),
+    ) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_cancel_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::cancel_kifs_journal_handoff() { Ok(()) => 0, Err(error) => -(error as i32) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_activate_kifs_journal_handoff() -> i32 {
+    match crate::rootfs::finish_kifs_journal_handoff(Ok(())) {
+        Ok(()) => 0, Err(error) => -(error as i32),
+    }
 }
 
 /// Copy the quiescent mounted KIFS v3 namespace to an empty, positioned target.
@@ -3519,6 +3617,32 @@ pub extern "C" fn kernel_rootfs_export_container_read(
             return -(error as i32);
         }
     }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, None)
+}
+
+/// Read the bootable image of the published rootfs. Process memory stays live
+/// and unpublished MAP_SHARED stores are outside the snapshot.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_export_portable_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+) -> i32 {
+    fn resolve(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut url = crate::IoBuffer::try_filled(crate::sdef::MAX_URI_LEN as usize, 0)?;
+        let status = unsafe {
+            host_resolve_export_lazy_url(uri.as_ptr(), uri.len() as u32, url.as_mut_ptr(), url.len() as u32)
+        };
+        let length = checked_host_transfer_result(status, url.len())?;
+        url.truncate(length);
+        if url.is_empty() { return Err(Errno::EINVAL); }
+        Ok(url)
+    }
+    rootfs_export_container_read(offset_lo, offset_hi, buf_ptr, buf_len, Some(&resolve))
+}
+
+fn rootfs_export_container_read(
+    offset_lo: u32, offset_hi: i32, buf_ptr: usize, buf_len: usize,
+    resolve: Option<&crate::rootfs::ExportLazyUrlResolver>,
+) -> i32 {
     if buf_len > i32::MAX as usize {
         return -(Errno::EOVERFLOW as i32);
     }
@@ -3532,7 +3656,7 @@ pub extern "C" fn kernel_rootfs_export_container_read(
     };
     let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
     let mut host = WasmHostIO;
-    match crate::rootfs::export_container_read(offset, buf, &mut |req, b| match req {
+    match crate::rootfs::export_container_read_with_urls(offset, buf, resolve, &mut |req, b| match req {
         crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);
@@ -5800,6 +5924,38 @@ pub extern "C" fn kernel_exec_target_size(owner_pid: u32, target: u32) -> i64 {
     }
 }
 
+/// Write the identity of the prepared byte observation. Zero means no proof,
+/// eight bytes carry a LE kernel-local file version, and 32 a portable archive key.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_target_content_identity(
+    owner_pid: u32, target: u32, out_ptr: usize, out_len: usize,
+) -> i32 {
+    if out_ptr == 0 || out_len < 32 || out_ptr.checked_add(32).is_none() {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(owner_pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    use crate::exec_target::ExecContentIdentity;
+    let identity = match crate::exec_target::content_identity(proc, owner_pid, target) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return 0,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, 32) };
+    match identity {
+        ExecContentIdentity::FileVersion(id) => {
+            out[..8].copy_from_slice(&id.get().to_le_bytes());
+            8
+        }
+        ExecContentIdentity::Archive(key) => {
+            out.copy_from_slice(&key);
+            32
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_target_read(
     owner_pid: u32,
@@ -6046,31 +6202,8 @@ fn activate_blocking_retry_for_current_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
-    proc.blocked_retries.begin_dispatch(tid)?;
-    let activation = if retry_token == 0 {
-        // A task holding a binding is blocked in a retried call, so it issues
-        // no other syscall. The one request a host sends on its behalf is the
-        // cancellation that ends a kernel-parked call (whose binding the
-        // park owns and releases when the cancellation completes it).
-        if proc.blocked_retries.has_binding_for_tid(tid)
-            && syscall_nr != syscall_numbers::SYS_THREAD_CANCEL
-        {
-            Err(Errno::EBUSY)
-        } else {
-            Ok(())
-        }
-    } else if retry_token < 0 {
-        Err(Errno::EINVAL)
-    } else {
-        match crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr) {
-            Ok(operation) => proc.blocked_retries.activate(tid, retry_token, operation),
-            Err(error) => Err(error),
-        }
-    };
-    if activation.is_err() {
-        proc.blocked_retries.clear_dispatch();
-    }
-    activation
+    proc.blocked_retries
+        .begin_host_dispatch(proc.pid, tid, syscall_nr, retry_token)
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -7410,6 +7543,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
         }
         wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
+        wasm_posix_shared::extension_requests::STACK_FAULT_V1 => {
+            let (_gkl, proc, locks) = unsafe { get_process_and_advisory_locks() };
+            let tid = syscalls::current_tid_for_process(proc);
+            crate::signal::request_stack_fault(proc, locks, &mut WasmHostIO, tid, args[0] as u64, a2 == 1);
+            0
+        }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
             // SYS_REALPATH: (path, buf, buf_len)
@@ -7860,12 +7999,17 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         ), // SYS_GETRESGID
         135 => {
             let size = process_size_u32!(0);
-            let list_pointer = if size == 0 {
-                core::ptr::null_mut()
+            let (list_pointer, capacity) = if size == 0 {
+                (core::ptr::null_mut(), 0)
             } else {
-                channel_mut_ptr!(1, u32)
+                // The host lends at most NGROUPS_MAX entries and forwards the
+                // caller's count unchanged (see `descriptor_size`).
+                match validated_scratch.len(1) {
+                    Ok(capacity) => (channel_mut_ptr!(1, u32), capacity as u32),
+                    Err(error) => return -(error as i32),
+                }
             };
-            kernel_getgroups(size, list_pointer)
+            getgroups_into(size, list_pointer, capacity)
         } // SYS_GETGROUPS
         136 => kernel_setgroups(process_size_u32!(0), channel_const_ptr!(1, u32)), // SYS_SETGROUPS
 
@@ -8465,15 +8609,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
 
         // SYS_RT_SIGRETURN: signal handler return — clean up alt stack state
         208 => {
-            let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+            let (_gkl, proc, _) = unsafe { get_process_and_advisory_locks() };
             proc.return_from_caught_handler_for(syscalls::current_tid_for_process(proc));
-            if proc.alt_stack_depth > 0 {
-                proc.alt_stack_depth -= 1;
-                if proc.alt_stack_depth == 0 {
-                    const SS_ONSTACK: u32 = 1;
-                    proc.alt_stack_flags &= !SS_ONSTACK;
-                }
-            }
             0
         }
 
@@ -10792,30 +10929,10 @@ fn execute_transfer_io_for_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.bind_current_tid(pid, tid)?;
     let activation = (|| {
-        let operation =
-            crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
+        crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        proc.blocked_retries.begin_dispatch(tid)?;
-        if retry_token == 0 {
-            let result = if proc.blocked_retries.has_binding_for_tid(tid) {
-                Err(Errno::EBUSY)
-            } else {
-                Ok(())
-            };
-            if result.is_err() {
-                proc.blocked_retries.clear_dispatch();
-            }
-            return result;
-        }
-        if retry_token < 0 {
-            proc.blocked_retries.clear_dispatch();
-            return Err(Errno::EINVAL);
-        }
-        let result = proc.blocked_retries.activate(tid, retry_token, operation);
-        if result.is_err() {
-            proc.blocked_retries.clear_dispatch();
-        }
-        result
+        proc.blocked_retries
+            .begin_host_dispatch(pid, tid, original_syscall, retry_token)
     })();
     if let Err(error) = activation {
         table.clear_current_tid_binding();
@@ -12001,7 +12118,7 @@ pub fn kernel_sigaltstack(
     process_pointer_width: i64,
 ) -> i32 {
     use crate::process_wire::{
-        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel, SIGALTSTACK_SS_DISABLE,
+        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel,
     };
 
     let model = match ProcessDataModel::from_width(process_pointer_width) {
@@ -12010,12 +12127,13 @@ pub fn kernel_sigaltstack(
     };
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
 
+    let tid = syscalls::current_tid_for_process(proc);
+    let alt_stack = &mut proc.thread_signals_mut(tid).expect("sigaltstack has a live task").alt_stack;
     let new_stack = if ss_ptr.is_null() {
         None
     } else {
         // POSIX: cannot modify alt stack while executing on it (SS_ONSTACK)
-        const SS_ONSTACK: u32 = 1;
-        if proc.alt_stack_flags & SS_ONSTACK != 0 {
+        if alt_stack.is_active() {
             return -(Errno::EPERM as i32);
         }
         // WHY: the host proved this exact record fits the kernel-owned scratch
@@ -12035,9 +12153,9 @@ pub fn kernel_sigaltstack(
 
     if !oss_ptr.is_null() {
         let old_stack = NativeSigaltstack {
-            sp: proc.alt_stack_sp,
-            flags: proc.alt_stack_flags,
-            size: proc.alt_stack_size,
+            sp: alt_stack.sp,
+            flags: alt_stack.flags(),
+            size: alt_stack.size,
         };
         let mut encoded = alloc::vec![0; model.sigaltstack_size()];
         if let Err(error) = crate::process_wire::write_sigaltstack(&mut encoded, old_stack, model) {
@@ -12050,15 +12168,7 @@ pub fn kernel_sigaltstack(
     }
 
     if let Some(stack) = new_stack {
-        if stack.flags & SIGALTSTACK_SS_DISABLE != 0 {
-            proc.alt_stack_sp = 0;
-            proc.alt_stack_flags = SIGALTSTACK_SS_DISABLE;
-            proc.alt_stack_size = 0;
-        } else {
-            proc.alt_stack_sp = stack.sp;
-            proc.alt_stack_flags = stack.flags;
-            proc.alt_stack_size = stack.size;
-        }
+        alt_stack.replace(stack);
     }
 
     let mut host = WasmHostIO;
@@ -12442,6 +12552,11 @@ pub fn kernel_utimensat(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // WHY: a null path with length zero is the futimens form of utimensat.
     // Rust still requires raw slice pointers to be non-null when empty.
+    if path_ptr.is_null() && path_len == 0 {
+        if let Err(e) = syscalls::check_utimensat_null_path(dirfd) {
+            return -(e as i32);
+        }
+    }
     let path = if path_len == 0 {
         &[]
     } else if path_ptr.is_null() {
@@ -12631,6 +12746,13 @@ pub fn kernel_getresgid(
 /// getgroups — get supplementary group IDs.
 /// Returns count on success, negative errno on error.
 fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), Errno> {
+    // A negative int size is EINVAL (POSIX: smaller than the number of
+    // groups) whatever the destination; runtime-core's sys_getgroups owns
+    // the same rule. Checking it first keeps a NULL list from turning the
+    // answer into EFAULT.
+    if (size as i32) < 0 {
+        return Err(Errno::EINVAL);
+    }
     if size > 0 && list_ptr.is_null() {
         return Err(Errno::EFAULT);
     }
@@ -12639,18 +12761,27 @@ fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), E
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_getgroups(size: u32, list_ptr: *mut u32) -> i32 {
+    // WHY: a direct caller lends size * sizeof(gid_t), bounded to
+    // NGROUPS_MAX entries (no list is longer).
+    getgroups_into(
+        size,
+        list_ptr,
+        size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+    )
+}
+
+/// getgroups with the caller's count and the bytes actually lent at
+/// `list_ptr`. A count-only query never names or inspects a destination.
+fn getgroups_into(size: u32, list_ptr: *mut u32, capacity: u32) -> i32 {
     if let Err(error) = validate_getgroups_destination(size, list_ptr) {
         return -(error as i32);
     }
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_getgroups(proc, size) {
-        // WHY: the host lends size * sizeof(gid_t), bounded to NGROUPS_MAX
-        // entries (no list is longer). Count-only queries never name or
-        // inspect a destination.
         Ok(groups) => match syscalls::copy_getgroups_to_destination(
             size,
             list_ptr,
-            size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+            capacity,
             groups,
         ) {
             Ok(count) => count as i32,
@@ -14963,7 +15094,7 @@ pub extern "C" fn kernel_umask(mask: u32) -> u32 {
 pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_uname(buf) {
+    let result = match syscalls::sys_uname(buf, proc.pointer_width) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
@@ -16884,6 +17015,14 @@ fn announce_exits() {
     crate::wait_park::requeue_exit_notices(deferred);
 }
 
+/// Revisit child waits if the signal sweep recorded a new stop.
+fn settle_parks() -> bool {
+    if crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() }) {
+        settle_child_waits();
+    }
+    crate::wait_park::with(|parks| parks.pending_completions() != 0)
+}
+
 /// Re-decide every parked `wait4`/`waitid` once a child's waitable state has
 /// changed (`wait_park::note_children_changed`). Runs at the start of every
 /// wake-event and completion drain; with no change since the last pass it is
@@ -18340,19 +18479,12 @@ pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_
         }
     }
 
-    // Deliver any signals to the foreground process group (same pattern as SIGWINCH).
+    // Hand input signals to the process table after the PTY borrow ends.
     if signal_count > 0 {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        for i in 0..signal_count {
-            let (signum, fg_pgid) = pending_signals[i];
+        for &(signum, fg_pgid) in &pending_signals[..signal_count] {
             if fg_pgid > 0 {
-                let mut after = 0;
-                while let Some(pid) = table.next_pid_in_group(fg_pgid as u32, after) {
-                    after = pid;
-                    if let Some(proc) = table.get_mut(pid) {
-                        proc.raise_signal(signum);
-                    }
-                }
+                table.signal_pty_foreground_group(fg_pgid as u32, signum);
             }
         }
     }
@@ -18515,8 +18647,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
             settle_epoll_waits(now);
         }
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
@@ -18601,16 +18732,15 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_retry_waits();
     if let Some(now) = now {
         settle_epoll_waits(now);
-    }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    let drained = crate::wait_park::with(|parks| {
-        if let Some(now) = now {
+        crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
                 crate::image_build_determinism::credit_task_wait(pid, tid, ns);
             }
-        }
-        parks.sweep_signals(table);
+        });
+    }
+    settle_parks();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let drained = crate::wait_park::with(|parks| {
         // Nothing decided: no record to write and no pin to release.
         if parks.pending_completions() == 0 {
             return 0;
@@ -18687,8 +18817,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
 /// as before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_park_followup() -> i64 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         return -2;
     }
     match kernel_wait_next_timeout_ns() {

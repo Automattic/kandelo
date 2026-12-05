@@ -103,7 +103,9 @@
     },
     "./wasm": "./wasm/kernel.wasm",
     "./kernel.wasm": "./wasm/kernel.wasm",
-    "./rootfs.vfs.zst": "./wasm/rootfs.vfs.zst",
+    "./rootfs.kandelo-disk": "./wasm/rootfs.kandelo-disk",
+    "./rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
+    "./wasm/rootfs.vfs.zst": "./wasm/rootfs.kandelo-disk",
     "./wasm/*": "./wasm/*",
     "./package.json": "./package.json"
   },
@@ -127,7 +129,7 @@
     "prepack": "npm run build && bash ../scripts/prepare-host-package.sh"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.3.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "esbuild": "^0.28.2",
@@ -141,6 +143,7 @@
   "dependencies": {
     "@noble/hashes": "2.4.0",
     "fflate": "^0.8.3",
-    "fzstd": "^0.1.1"
+    "fzstd": "^0.1.1",
+    "unkernel": "0.3.0-261130-3ef745b"
   }
 }

@@ -203,7 +203,7 @@ kandelo_man_pages_capture_help() {
     local repo_root kernel rootfs tsx_tmp status=0
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
-    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.vfs.zst"
+    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
     [ -f "$kernel" ] || { echo "kandelo_man_pages_capture_help: no $kernel" >&2; return 2; }
     [ -f "$rootfs" ] || { echo "kandelo_man_pages_capture_help: no $rootfs" >&2; return 2; }
     rm -rf "$out"

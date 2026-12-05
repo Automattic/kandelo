@@ -1,6 +1,6 @@
 // Credits for the open source projects that have helped Kandelo.
 //
-// One list feeds both the docs site's Credits page
+// The common list feeds both the docs site's Credits page
 // (docs-site/reference/credits.md) and the browser app's Credits dialog, so
 // the two cannot drift apart. Licenses for third-party code kept in the
 // repository are tracked in LICENSE, not here.
@@ -120,3 +120,25 @@ export const CREDITS: readonly CreditSection[] = [
     ],
   },
 ];
+
+/** Shown for computers built with the optional linux-run package. */
+export const LINUX_RUN_CREDITS: CreditSection = {
+  title: "Optional Linux support",
+  entries: [
+    {
+      name: "Unkernel",
+      url: "https://github.com/pithings/unkernel",
+      use: "Runs the Linux kernel in WebAssembly for the linux-run package.",
+    },
+    {
+      name: "Alpine Linux",
+      url: "https://www.alpinelinux.org/",
+      use: "Provides the default Linux userspace.",
+    },
+    {
+      name: "Debian",
+      url: "https://www.debian.org/",
+      use: "Provides an additional Linux userspace.",
+    },
+  ],
+};

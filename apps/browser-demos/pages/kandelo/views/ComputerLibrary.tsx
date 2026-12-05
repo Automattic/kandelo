@@ -28,7 +28,7 @@ const DeleteComputerDialog: React.FC<{
     <header className="kpopin-heading"><h2>Delete computer</h2><button type="button" className="kshare-x" aria-label="Cancel deletion" disabled={busy} onClick={close}>×</button></header>
     <p>Delete <strong>{title}</strong> and all its local data? This cannot be undone. Other computers will not be changed.</p>
     {error && <p role="alert" className="kcomputer-error">{error}</p>}
-    <form onSubmit={event => { event.preventDefault(); if (!busy && (!requireName || confirmation === title)) onDelete(); }}>
+    <form className="kcomputer-delete-form" onSubmit={event => { event.preventDefault(); if (!busy && (!requireName || confirmation === title)) onDelete(); }}>
       {requireName && <label>Type the computer name to confirm<input autoFocus autoComplete="off" spellCheck={false} value={confirmation} disabled={busy} onChange={event => setConfirmation(event.target.value)} /></label>}
       <button type="submit" className="kshare-btn" disabled={busy || requireName && confirmation !== title}>{busy ? "Deleting…" : "Delete computer"}</button>
     </form>
@@ -86,9 +86,10 @@ export const ComputerLibraryView: React.FC<{
   library: ComputerLibrary | undefined;
   onOpened: () => void;
   onCreate: (item: GalleryItem, retention: ComputerRetention, title: string) => Promise<void>;
+  onImportImage?: () => void;
   running: boolean;
   initialScreen?: "computers" | "templates";
-}> = ({ library, onOpened, onCreate, running, initialScreen = "computers" }) => {
+}> = ({ library, onOpened, onCreate, onImportImage, running, initialScreen = "computers" }) => {
   const snapshot = useComputerLibrary(library);
   const { items, loading } = useGalleryItems("presets");
   const templates = React.useMemo(() => computerTemplates(items), [items]);
@@ -143,6 +144,7 @@ export const ComputerLibraryView: React.FC<{
         {screen === "create" && <p>{template?.title} · choose what starts when this computer boots.</p>}
       </div>
       {screen === "computers" && <button className="kshare-btn kshare-btn-primary" type="button" disabled={busy} onClick={newComputer}>+ New computer</button>}
+      {screen === "templates" && onImportImage && <button className="kshare-btn" type="button" disabled={busy} onClick={onImportImage}>Import disk image…</button>}
     </div>
     {(screen === "computers" || screen === "templates") && <div className="kcomputer-browse-tools">
       <input type="search" aria-label={screen === "templates" ? "Find starting computers" : "Find computers"} placeholder={screen === "templates" ? "Find a computer or startup option…" : "Find a computer…"} value={filter} onChange={event => setFilter(event.target.value)} />
@@ -196,7 +198,7 @@ export const ComputerLibraryView: React.FC<{
       <ul className={`kcomputer-list kcomputer-layout-${layout}`} aria-label="Stored computers">
         {visibleComputers.map(computer => {
           const initialTemplate = computerTemplateFor(computer, templates);
-          const imageType = initialTemplate?.title ?? "VFS image";
+          const imageType = initialTemplate?.title ?? "Disk image";
           return <li key={computer.id} data-computer-id={computer.id} aria-current={snapshot.current?.id === computer.id ? "true" : undefined}>
           <ComputerArtwork item={initialTemplate?.representative} />
           <div className="kcomputer-details">

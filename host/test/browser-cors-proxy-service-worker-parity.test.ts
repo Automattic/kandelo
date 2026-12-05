@@ -153,7 +153,7 @@ function serviceWorkerDispatch(answer: (sent: SentRequest) => Response) {
     "fetch",
     `${section}; return fetchThroughCorsProxy;`,
   )(
-    { location: new URL("https://kandelo.test/") },
+    { location: new URL("https://kandelo.test/"), navigator: { userAgent: "Chromium fixture" } },
     { warn: (message: string) => warnings.push(message) },
     fakeFetch,
   ) as (request: Request, outgoingUrl: string, targetUrl: string) => Promise<Response>;

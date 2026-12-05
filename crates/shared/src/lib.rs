@@ -95,6 +95,9 @@ pub mod extension_requests {
     /// Ordinary channel request negotiated by kandelo.psync.v1.
     pub const PSYNC_V1: u32 = 602;
 
+    /// Synchronous linear-memory stack fault from a stackless guest import.
+    pub const STACK_FAULT_V1: u32 = 603;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -1883,6 +1886,7 @@ pub mod signal {
     pub const SIGBUS: u32 = 7;
     pub const SIGFPE: u32 = 8;
     pub const SIGKILL: u32 = 9;
+    pub const SIGSEGV: u32 = 11;
     pub const SIGUSR1: u32 = 10;
     pub const SIGUSR2: u32 = 12;
     pub const SIGPIPE: u32 = 13;
@@ -2417,7 +2421,11 @@ pub mod abi {
     /// 42: publish a kernel-owned transfer bound for the deferred byte import.
     /// 43: detach fragmented SysV attachments through the ordinary channel.
     /// 44: register and transport the negotiated process-shared POSIX requests.
-    pub const HOST_ADAPTER_VERSION: u32 = 44;
+    /// 45: publish the admitted executable's content identity.
+    /// 46: resolve deferred asset URLs while writing a portable disk image.
+    /// 47: carry guest peer credentials on external TCP connection requests.
+    /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
+    pub const HOST_ADAPTER_VERSION: u32 = 48;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2571,6 +2579,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_commit"),
         HostAdapterKernelExport::required("kernel_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
+        HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
         HostAdapterKernelExport::required("kernel_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
@@ -2623,7 +2632,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_process"),
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_task"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
-        HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
@@ -2665,6 +2673,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
+        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
@@ -2673,21 +2682,28 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
         HostAdapterKernelExport::required("kernel_rootfs_deferred_transfer_size_address"),
+        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
         HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
         HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
         HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
-        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
-        HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
-        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::optional("kernel_set_mmap_base"),
         HostAdapterKernelExport::required("kernel_spawn_exec_commit"),

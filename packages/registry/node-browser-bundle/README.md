@@ -1,16 +1,17 @@
 # SpiderMonkey Node runtime bundle
 
-This package produces `spidermonkey-node.zip`, served through the package
-resolver at `programs/wasm32/spidermonkey-node.zip`. The shell lazily mounts
-its contents at `/usr/` on first use.
+The shell installs this package's three lazy assets from
+`programs/wasm32/node-browser-bundle/`:
 
-The archive contains the real `bin/spidermonkey-node` executable, a relative
-`bin/node` symlink, the native Amaro and Undici helpers, and upstream npm.
-Grouped translations of those two helpers are stored at
+- `spidermonkey-node.wasm.zst` provides `/usr/bin/spidermonkey-node`.
+- `node-native.zip` provides the native Amaro and Undici helpers. The shell
+  installs the `/usr/bin/node` symlink from the ZIP at image-build time.
+- `npm.zip` provides upstream npm and npx with their runtime files. Their
+  shebangs find the interpreter through `/usr/bin/node`.
+
+The native ZIP includes grouped translations at
 `libexec/kandelo/memory-group/<sha256 of the ordinary library>/program.wasm`.
-The node executable's own grouped variant remains its producer archive.
-The archive name identifies the engine; the `node` command preserves standard
-shebangs and npm compatibility.
+The Node executable's grouped variant remains in its producer archive.
 
 Build a focused image with `./run.sh partial shell node-browser-bundle`.
 See [npm regressions](test/README.md) for the maintained package checks.

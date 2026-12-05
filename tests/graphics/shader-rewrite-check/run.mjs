@@ -5,7 +5,7 @@
 // Writes <output-dir>/<engine>.json (default: $TMPDIR/kandelo-shader-rewrite-check)
 // and exits nonzero if any check fails. "inconclusive" results are checks the
 // engine also fails on unrewritten shaders (a recorded "engine-defect" control).
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -34,11 +34,6 @@ mkdirSync(out, { recursive: true });
 let failed = 0;
 for (const engine of engines) {
   const options = { headless: true };
-  // Same macOS launch isolation as apps/browser-demos/playwright.config.ts
-  // (firefoxLaunchEnv): bundled Firefox otherwise resolves the protected
-  // ~/Library/Application Support/Firefox and hangs at launch.
-  if (engine === "firefox" && process.platform === "darwin")
-    options.env = { ...process.env, CFFIXED_USER_HOME: mkdtempSync(join(tmpdir(), "shader-rewrite-firefox-")) };
   const browser = await playwright[engine].launch(options);
   let report;
   try {

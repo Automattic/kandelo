@@ -181,7 +181,7 @@ outputs locally by content hash — exactly as it does for first-party
 recipes.
 
 To make a package source's VFS image launchable in a browser, build the
-`.vfs`/`.vfs.zst` image and host it at a URL; users launch it through the
+`.vfs`/`.kandelo-disk` image and host it at a URL; users launch it through the
 Kandelo UI's `vfs` query parameter (see "Kandelo Demo Metadata" below).
 Demo presentation metadata belongs inside the image at
 `/etc/kandelo/demo.json`, not in a separately published manifest.
@@ -288,10 +288,10 @@ request third-party manifests, including URLs supplied through the former
 
 Direct VFS image links do not need a gallery manifest. The Kandelo UI
 also accepts a `vfs` query parameter whose value is an `http` or `https`
-URL to a `.vfs` or `.vfs.zst` image:
+URL to a `.vfs` or `.kandelo-disk` image:
 
 ```text
-/?vfs=https://example.com/images/site.vfs.zst
+/?vfs=https://example.com/images/site.kandelo-disk
 ```
 
 Gallery launches update this `vfs` parameter and reload the Kandelo app

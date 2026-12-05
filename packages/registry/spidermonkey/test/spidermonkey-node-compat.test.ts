@@ -21,7 +21,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageBuild = join(__dirname, "../bin/node.wasm");
 const nodeWasm =
-  tryResolveBinary("programs/spidermonkey-node.wasm") ??
+  tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm") ??
   (existsSync(packageBuild) ? packageBuild : null);
 const npmDist = join(__dirname, "../../../../packages/registry/npm/dist");
 const hasNpm = existsSync(join(npmDist, "lib/cli.js"));

@@ -34,9 +34,9 @@ async function main() {
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
       relPath: useWasm64
-        ? "programs/wasm64/mariadb-vfs.vfs.zst"
-        : "programs/mariadb-vfs.vfs.zst",
-      publicFile: useWasm64 ? "mariadb-64.vfs.zst" : "mariadb.vfs.zst",
+        ? "programs/wasm64/mariadb-vfs.kandelo-disk"
+        : "programs/mariadb-vfs.kandelo-disk",
+      publicFile: useWasm64 ? "mariadb-64.kandelo-disk" : "mariadb.kandelo-disk",
       buildHint: useWasm64
         ? "./run.sh build mariadb64-vfs"
         : "./run.sh build mariadb-vfs",

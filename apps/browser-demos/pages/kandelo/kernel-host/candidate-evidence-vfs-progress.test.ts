@@ -26,7 +26,7 @@ function source(
     profile: "shell",
     pagesLoad,
     sourceKind: "protected-local-candidate-vfs",
-    url: "http://127.0.0.1:4173/candidate/browser-shell/product.vfs.zst",
+    url: "http://127.0.0.1:4173/candidate/browser-shell/product.kandelo-disk",
     sha256: digest,
     bytes: image.byteLength,
   };

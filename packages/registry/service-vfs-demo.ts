@@ -15,7 +15,7 @@ export const SERVICE_DEMO_ENV = [
 ];
 
 export interface ServiceVfsImageRef {
-  /** Resolver path, for example `programs/nginx-vfs.vfs.zst`. */
+  /** Resolver path, for example `programs/nginx-vfs.kandelo-disk`. */
   relPath: string;
   /** Fallback filename under apps/browser-demos/public for local builds. */
   publicFile: string;

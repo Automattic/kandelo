@@ -22,7 +22,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 const ELF = process.env.CLAUDE_BUN_ELF ?? "/tmp/cc-inspect/lx259/package/claude";
 
 describe("bun-run: real Claude Code ELF end-to-end on spidermonkey-node", () => {
-  const nodeWasm = tryResolveBinary("programs/spidermonkey-node.wasm");
+  const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   const extractWasm = tryResolveBinary("programs/bun-extract.wasm");
   const shWasm = tryResolveBinary("programs/sh.wasm");
   const ready = nodeWasm != null && existsSync(nodeWasm)

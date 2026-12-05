@@ -35,7 +35,7 @@ fi
 trap 'rm -rf "$STAGING"' EXIT
 
 echo "==> Extracting perl-runtime.zip..."
-unzip -q "$RUNTIME_ZIP" -d "$STAGING"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$STAGING"
 # runtime zip is rooted at lib/perl5 (no usr/ prefix).
 [ -d "$STAGING/lib/perl5" ] || { echo "runtime zip missing lib/perl5" >&2; exit 1; }
 

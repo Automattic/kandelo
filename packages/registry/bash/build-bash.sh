@@ -83,26 +83,12 @@ if [ ! -f Makefile ]; then
     # Only override bash-specific cache here.
 
     # Bash-specific cache — configure probes these with runtime tests we can't execute
-    export bash_cv_dup2_broken=no
-    export bash_cv_pgrp_pipe=no
-    export bash_cv_sys_siglist=no
-    export bash_cv_under_sys_siglist=no
-    export bash_cv_getenv_redef=yes
-    export bash_cv_printf_a_format=yes
     export bash_cv_mail_dir=/var/mail
-    export bash_cv_func_sigsetjmp=present
-    export bash_cv_func_strcoll_broken=no
-    export bash_cv_must_reinstall_sighandlers=no
     export bash_cv_job_control_missing=present
-    export bash_cv_sys_named_pipes=present
-    export bash_cv_unusable_rtsigs=no
     export bash_cv_type_rlimit=quad_t
-    export bash_cv_wcontinued_broken=no
     export bash_cv_fpurge_missing=yes
-    export bash_cv_fnmatch_equiv_fallback=yes
     export bash_cv_sys_errlist=yes
     export bash_cv_func_strcasestr=yes
-    export bash_cv_getcwd_malloc=yes
     export bash_cv_mkfifo_supported=yes
     export bash_cv_termcap_lib=libtinfo
     export bash_cv_struct_timespec_in_time_h=yes

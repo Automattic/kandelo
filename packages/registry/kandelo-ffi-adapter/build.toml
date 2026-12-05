@@ -8,6 +8,7 @@ inputs = [
   "crates/kandelo-ffi-adapter",
   "crates/fork-instrument-capi",
   "crates/fork-instrument",
+  "crates/stack-check",
   "crates/program-abi",
   "crates/wasm-artifact",
   "Cargo.toml",

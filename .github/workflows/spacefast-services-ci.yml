@@ -7,6 +7,7 @@ on:
       - ".github/actions/setup-nix/**"
       - "apps/spacefast-cors-proxy/**"
       - "apps/signalling/**"
+      - "apps/usage-stats/**"
       - "flake.nix"
       - "flake.lock"
       - "package.json"
@@ -21,6 +22,7 @@ on:
       - ".github/actions/setup-nix/**"
       - "apps/spacefast-cors-proxy/**"
       - "apps/signalling/**"
+      - "apps/usage-stats/**"
       - "flake.nix"
       - "flake.lock"
       - "package.json"
@@ -43,6 +45,8 @@ jobs:
         run: scripts/dev-shell.sh npm ci --no-audit --no-fund
       - name: Verify proxy policy, transport, rate limiting and packaging
         run: scripts/dev-shell.sh npm --prefix apps/spacefast-cors-proxy test
+      - name: Verify the usage-stats catalog and its README
+        run: scripts/dev-shell.sh npm --prefix apps/usage-stats test
       - name: Verify proxy SQL and signalling against real MariaDB and PHP
         run: |
           set -euo pipefail
@@ -51,3 +55,5 @@ jobs:
             npm --prefix apps/spacefast-cors-proxy run test:database
           scripts/dev-shell.sh env KANDELO_SIGNALLING_TEST_TOOLS="$signalling_tools" \
             npm --prefix apps/signalling/spacefast test
+          scripts/dev-shell.sh env KANDELO_SIGNALLING_TEST_TOOLS="$signalling_tools" \
+            npm --prefix apps/usage-stats run test:database

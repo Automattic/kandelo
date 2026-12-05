@@ -18,5 +18,5 @@ script_path = "packages/registry/web-stack-vfs/build.sh"
 
 [[outputs]]
 name = "web-stack-vfs"
-wasm = "web-stack-vfs.vfs.zst"
+wasm = "web-stack-vfs.kandelo-disk"
 fork_instrumentation = "disabled"

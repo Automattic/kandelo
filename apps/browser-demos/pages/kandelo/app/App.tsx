@@ -16,11 +16,13 @@ import { MachineProgressOverlay } from "../panes/MachineProgressOverlay";
 import { descriptorFromGalleryItem } from "../gallery-descriptor";
 import { ComputerLibraryView, useComputerLibrary } from "../views/ComputerLibrary";
 import type { ComputerRetention } from "../../../../../web-libs/kandelo-session/src/computer-library";
-import { DEFAULT_COMPUTER_RETENTION } from "../../../../../web-libs/kandelo-session/src/computer-library";
+import { DEFAULT_COMPUTER_RETENTION, isLocalVfsImage } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { OpenWebsiteDialog } from "./OpenWebsiteDialog";
 import type { WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
 import { HelpDialog } from "./HelpDialog";
 import { ExportFilesDialog } from "./ExportFilesDialog";
+import { BootableImageExportDialog, useBootableImageExport } from "./BootableImageExport";
+import { VfsImageImportDialog } from "./VfsImageImportDialog";
 import { CreditsDialog } from "./CreditsDialog";
 import { PersistenceWarningDialog } from "./PersistenceReleaseWarning";
 import { isMachineProgressBlocking } from "../panes/machine-progress-format";
@@ -45,6 +47,7 @@ import { NetworkPanel } from "./NetworkPanel";
 import { ExchangeToasts, useExchangePicker } from "./ExchangeToasts";
 import { ActivitiesPanel } from "./ActivitiesPanel";
 import { activityConflicts } from "./activity-launcher";
+import { countUsage, markNextCreationSource, recordActivityLaunched } from "./usage-events";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
 import { useExchangeConsumer } from "../kernel-host/react";
 
@@ -123,6 +126,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   const [shareOpen, setShareOpen] = React.useState(false);
   const [helpOpen, setHelpOpen] = React.useState(false);
   const [exportFilesOpen, setExportFilesOpen] = React.useState(false);
+  const [imageImportOpen, setImageImportOpen] = React.useState(false);
+  const imageExport = useBootableImageExport(host);
   const [openWebsite, setOpenWebsite] = React.useState(false);
   const [websiteTarget, setWebsiteTarget] = React.useState<WebPreviewTarget | undefined>();
   const changeWebTarget = React.useCallback((target?: WebPreviewTarget) => {
@@ -364,7 +369,10 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     return terminal;
   }, []);
 
-  const onAddTerminal = React.useCallback(() => { createTerminal(true); }, [createTerminal]);
+  const onAddTerminal = React.useCallback(() => {
+    countUsage("terminal.created", { via: "dock" });
+    createTerminal(true);
+  }, [createTerminal]);
 
   type ManagedActivity = { job: string; terminal: ShellTerminal; identity: string; display: boolean; ports: number[] };
   const activityTerminals = React.useRef(new Map<string, ManagedActivity>());
@@ -419,6 +427,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       if (!host.openWebPreview) throw new Error("This computer cannot open a web preview");
       await host.openWebPreview({ hostname: procedure.host === "network.host" ? "host" : "localhost", port: procedure.port, path: procedure.path, label: title });
       assertCurrent();
+      recordActivityLaunched(identity, procedure);
+      countUsage("preview.opened", { via: "activity", target: procedure.host === "network.host" ? "peer" : "localhost" });
       closeDockPane();
       flushSync(() => surface.requestActivityWeb());
       return;
@@ -468,6 +478,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       }
     } });
     assertCurrent();
+    recordActivityLaunched(identity, procedure);
     } finally { activityTransition.current = false; }
   };
   const packageSessions = usePackageSessions(host, networkSession, launchActivity, CANONICAL_SHELL_IMAGE_URL ?? undefined);
@@ -495,6 +506,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
   useWebMcp({
     host, terminals, activeTerminalId,
     createTerminal: (activate) => {
+      countUsage("terminal.created", { via: "webmcp" });
       let terminal!: ShellTerminal;
       flushSync(() => {
         terminal = createTerminal(activate);
@@ -505,10 +517,16 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     selectTerminal: (id) => {
       flushSync(() => { setActiveTerminalId(id); selectMachineView("terminal"); });
     },
-    launch: launchGalleryItem,
+    launch: (item) => {
+      // The library creation that follows is counted with this source.
+      markNextCreationSource("webmcp");
+      return launchGalleryItem(item);
+    },
+    exportBootableImage: imageExport.start,
     navigatePreview: (path) => {
       if (!webMcpPreview.current) return false;
       webMcpPreview.current.navigate(path);
+      countUsage("preview.opened", { via: "webmcp", target: "localhost" });
       selectMachineView("web");
       return true;
     },
@@ -549,7 +567,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     ? (
       <InternalsPopup
         activeTab={internalsTab}
-        onTab={(tab) => setInternalsTab(tab as InternalsTab)}
+        onTab={(tab) => { countUsage("internals.tab", { tab }); setInternalsTab(tab as InternalsTab); }}
 
       />
     )
@@ -568,6 +586,17 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     dockLayout.collapsed ? "is-dock-collapsed" : "",
     reserveDockSpace ? "is-dock-space-reserved" : "is-dock-overlay",
   ].filter(Boolean).join(" ");
+  // Count each pane or dialog when it opens, whichever control opened it.
+  useCountOpened(dockPane, dockPane ?? undefined);
+  useCountOpened(internalsOpen, "internals");
+  useCountOpened(shareOpen, "share");
+  useCountOpened(helpOpen, "help");
+  useCountOpened(exportFilesOpen, "export");
+  useCountOpened(creditsOpen, "credits");
+  useCountOpened(servicesOpen, "services");
+  useCountOpened(networkSession.open, "network");
+  useCountOpened(demoGuideOpen, "demo_guide");
+
   const onDockLayoutChange = React.useCallback((layout: DockLayoutState) => {
     setDockLayout((current) => (
       current.collapsed === layout.collapsed && current.fullWidth === layout.fullWidth
@@ -588,6 +617,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
               onLaunchItem={onLaunchGalleryItem}
               onBrowseAll={() => setDockPane("gallery")}
               onApplyDescriptor={applyDescriptor}
+              onImportImage={host.computers ? () => setImageImportOpen(true) : undefined}
             />
           ) : (
             <MachineView
@@ -626,7 +656,14 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
             >
               {(dockPane === "gallery" || dockPane === "library") && <>
                 {computerError && <p className="kcomputer-error" role="alert">{computerError}</p>}
-                <ComputerLibraryView library={host.computers} running={surface.status === "running"} onOpened={closeDockPane} onCreate={launchGalleryItem} initialScreen={dockPane === "gallery" ? "templates" : "computers"} />
+                <ComputerLibraryView
+                  library={host.computers}
+                  running={surface.status === "running"}
+                  onOpened={closeDockPane}
+                  onCreate={launchGalleryItem}
+                  onImportImage={host.computers ? () => setImageImportOpen(true) : undefined}
+                  initialScreen={dockPane === "gallery" ? "templates" : "computers"}
+                />
               </>}
               {dockPane === "activities" && <ActivitiesPanel session={networkSession} activity={packageSessions} running={surface.status === "running"} onStarted={closeDockPane}
                 onShare={(selection, imageId) => { setNetworkInitialActivity({ activity: selection, imageId }); networkSession.setOpen(true); }} />}
@@ -667,7 +704,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
           internalsAvailable={!isEmpty && surface.canUseInternals}
           internalsOpen={!isEmpty && surface.canUseInternals && internalsOpen}
           themeOpen={themeOpen}
-          shareAvailable={!isEmpty}
+          shareAvailable={!isEmpty && !isLocalVfsImage(desc)}
           status={surface.status}
           machineTitle={library.current === null ? desc.title : `${library.current.title} · ${library.current.retention === "saved" ? "Saved on this device" : "Temporary"}`}
           temporary={library.current?.retention === "temporary"}
@@ -679,13 +716,14 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
             terminal: !surface.canUseTerminal,
           }}
           onSelectPane={selectDockPane}
-          onSelectView={selectMachineView}
+          onSelectView={(view) => { countUsage("view.selected", { view }); selectMachineView(view); }}
           onToggleGuide={toggleDemoGuide}
           onToggleInternals={toggleInternals}
           onToggleTheme={toggleTheme}
           onOpenShare={() => setShareOpen(true)}
           onOpenHelp={() => setHelpOpen(true)}
           onExportFiles={() => setExportFilesOpen(true)}
+          onExportImage={() => void imageExport.start().catch(() => {})}
           servicesAvailable={services.entries.length > 0 || services.starting || services.error !== null}
           onOpenServices={() => setServicesOpen(true)}
           onOpenCredits={() => setCreditsOpen(true)}
@@ -702,6 +740,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       {openWebsite && <OpenWebsiteDialog session={networkSession.state.snapshot} initialTarget={websiteTarget} onClose={() => setOpenWebsite(false)} />}
       {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
       {exportFilesOpen && <ExportFilesDialog onClose={() => setExportFilesOpen(false)} />}
+      {imageImportOpen && host.computers && <VfsImageImportDialog importImage={host.computers.importImage} onClose={() => setImageImportOpen(false)} />}
+      {imageExport.open && <BootableImageExportDialog image={imageExport} />}
       {creditsOpen && <CreditsDialog onClose={() => setCreditsOpen(false)} />}
       {servicesOpen && <ServicesPanel controls={services} onClose={() => setServicesOpen(false)} onStarted={service => {
         const preview = host.getWebPreview();
@@ -813,7 +853,7 @@ const ThemePopup: React.FC<{
               aria-label={autoResolved ? `${item.label}, current system mode` : item.label}
               aria-pressed={theme.mode === item.mode}
               data-auto-resolved={autoResolved ? "true" : undefined}
-              onClick={() => onThemeChange((current) => ({ ...current, mode: item.mode }))}
+              onClick={() => { countUsage("theme.set", { mode: item.mode }); onThemeChange((current) => ({ ...current, mode: item.mode })); }}
             >
               {item.label}
             </button>
@@ -823,3 +863,10 @@ const ThemePopup: React.FC<{
     </section>
   </div>
 );
+
+/** Count a pane each time it changes from closed to open. */
+function useCountOpened(open: unknown, pane: string | undefined): void {
+  React.useEffect(() => {
+    if (open && pane !== undefined) countUsage("pane.opened", { pane });
+  }, [open, pane]);
+}

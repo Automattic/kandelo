@@ -19,6 +19,7 @@ pub mod channel_scratch;
 pub mod clipboard;
 pub mod console_device;
 pub mod credentials;
+mod crc32c;
 pub mod descriptor_backing;
 pub mod exchange;
 pub mod devfs;
@@ -132,6 +133,7 @@ pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;
 mod zip_stream;
+mod zstd;
 
 // The engine-agnostic capability contract. `HostCapabilities` is the forward
 // name for the Rust-first design; `HostIO` is kept as the primary name to

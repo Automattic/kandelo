@@ -7,6 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -50,6 +51,8 @@ export interface PreparedExecKernel {
   ): number;
   execTargetCancel(ownerPid: number, target: number): number;
   execTargetAdmit(ownerPid: number, target: number, expectedAbi: number): ExecTargetAdmission;
+  /** Attest the exact fully observed bytes of a kernel-owned file version. */
+  execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The next settlement of a deferred fetch in flight, or `null` when none
    *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
@@ -118,7 +121,7 @@ export async function readPreparedExecTarget(
   kernel: PreparedExecKernel,
   ownerPid: number,
   target: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   try {
     const size = await retryKernelEntryResult(() => kernel.execTargetSize(ownerPid, target));
     if (size < 0n) {
@@ -140,7 +143,7 @@ export async function readPreparedExecTarget(
       );
     }
 
-    let output: Uint8Array;
+    let output: Uint8Array<ArrayBuffer>;
     try {
       // This is the sole target-sized allocation. Every kernel read is copied
       // into a bounded view of this exact destination.
@@ -277,9 +280,10 @@ export interface PreparedExecLaunchOptions {
   /** Only the shared launcher sees the retained token. Backend preparation
    * returns an opaque context, never commit/target authority to callbacks. */
   readonly prepareBackend?: (target: number, bytes: ArrayBuffer) => PreparedExecBackend | Promise<PreparedExecBackend>;
-  /** Bind a descriptor-backed SDK implementation before final admission. */
+  /** Bind a descriptor-backed SDK implementation before final admission.
+   * Return the exact bytes the kernel bound, or null when no variant exists. */
   readonly prepareImage?: (target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number) => Promise<boolean>;
+    prepareImageTarget: (path: string) => number) => Promise<Uint8Array<ArrayBuffer> | null>;
   /** Initial launch only: Rust independently validates the exact target under
    * its explicitly selected group. This grants no allocation or commit. */
   readonly supportedProgramExtensions?: ReadonlySet<string>;
@@ -287,6 +291,7 @@ export interface PreparedExecLaunchOptions {
 
 export type CompileWasmModule = (
   bytes: ArrayBuffer,
+  identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
 /** Decode the record `kernel_exec_target_admit` writes. */
@@ -313,10 +318,6 @@ function preparedTargetToken(result: number): number {
     "prepared exec target creation failed",
     result < 0 ? errnoFromNegativeResult(result) : EIO,
   );
-}
-
-function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer as ArrayBuffer;
 }
 
 export async function launchPreparedExecTarget(
@@ -379,11 +380,16 @@ export async function launchPreparedExecTarget(
         );
       }
     }
-    if (options.prepareImage && await options.prepareImage(target, exactArrayBuffer(bytes), options.prepareInterpreterTarget)) {
-      bytes = await readPreparedExecTarget(options.kernel, options.ownerPid, target);
-      admission = await admit();
+    if (options.prepareImage) {
+      const boundImage = await options.prepareImage(
+        target, bytes.buffer, options.prepareInterpreterTarget,
+      );
+      if (boundImage) {
+        bytes = boundImage;
+        admission = await admit();
+      }
     }
-    const targetBytes = exactArrayBuffer(bytes);
+    const targetBytes = bytes.buffer;
     if (admission.kind !== "refused" && options.prepareBackend) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
     }
@@ -401,11 +407,14 @@ export async function launchPreparedExecTarget(
       );
     }
 
-    // Every admission check above ran on these exact bytes; the cache only
-    // replaces the compile step, never the checks.
+    // All admission checks still run on these bytes. The kernel can attest
+    // their verified archive extent or identify a previously hashed version.
     let targetModule: WebAssembly.Module;
     try {
-      targetModule = await options.compileModule(targetBytes);
+      const identity = options.kernel.execTargetContentIdentity
+        ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
+        : undefined;
+      targetModule = await options.compileModule(targetBytes, identity);
     } catch (cause) {
       if (cause instanceof WebAssembly.CompileError) {
         throw new PreparedExecTargetError(

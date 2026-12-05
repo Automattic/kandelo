@@ -200,6 +200,11 @@ fn entry_problems(
 
     let mut declared: BTreeSet<&str> = BTreeSet::new();
     for repro in &entry.repro {
+        if let Some(quota) = repro.origin_quota_bytes {
+            if quota == 0 || repro.kind != ReproKind::BrowserPage || repro.targets != ["chromium"] {
+                problem("origin_quota_bytes requires a positive quota and a Chromium browser-page repro".into());
+            }
+        }
         if repro.chromium_gpu_restart
             && (repro.kind != ReproKind::BrowserPage || repro.targets != ["chromium"])
         {

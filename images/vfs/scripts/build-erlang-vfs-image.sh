@@ -12,7 +12,7 @@ OTP_ROOT="$WORK_DIR/otp-runtime"
 mkdir -p "$OTP_ROOT" apps/browser-demos/public
 tar --zstd -xf "$OTP_ARCHIVE" -C "$OTP_ROOT"
 KANDELO_ERLANG_OTP_ROOT="$OTP_ROOT" \
-KANDELO_ERLANG_VFS_OUT="$REPO_ROOT/apps/browser-demos/public/erlang.vfs.zst" \
+KANDELO_ERLANG_VFS_OUT="$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk" \
     npx tsx "$SCRIPT_DIR/build-erlang-vfs-image.ts"
 echo "==> Done."
-ls -lh apps/browser-demos/public/erlang.vfs.zst
+ls -lh apps/browser-demos/public/erlang.kandelo-disk

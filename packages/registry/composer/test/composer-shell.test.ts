@@ -5,7 +5,7 @@ import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import type { LazyDownloadEvent } from "../../../../host/src/vfs/lazy-download-event";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
-const names = ["kernel.wasm", "programs/wasm32/shell.vfs.zst"];
+const names = ["kernel.wasm", "programs/wasm32/shell.kandelo-disk"];
 const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
 const artifacts = sourceOnly
   ? createSourceOnlyBinarySnapshotSession().snapshots(names, 128 * 1024 * 1024)

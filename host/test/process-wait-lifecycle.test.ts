@@ -967,14 +967,18 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.parkedChannelCompletions.has(channel)).toBe(true);
   });
 
-  it("defers an exact stopped channel and re-arms it on continuation", async () => {
+  it.each(["fresh", "host retry", "kernel park"] as const)("resumes a stopped channel through its %s owner", async (owner) => {
     const channel = createChannel(42, createSharedMemory());
     const worker = createWorkerHarness({});
     worker.processes = new Map([[42, { channels: [channel], memory: channel.memory, source: channel.source }]]);
     worker.stoppedPids = new Set([42]);
     worker.deferredStoppedChannels = new Map();
     worker.parkedChannelCompletions = new Map();
-    const relistenChannel = observeRelisten(worker);
+    const relistenChannel = vi.fn();
+    const retrySyscall = vi.fn();
+    configureBoundaryHooks(worker, { relistenChannel, retrySyscall });
+    if (owner === "host retry") worker.blockingRetrySnapshots.set(channel, { retryToken: 7n });
+    if (owner === "kernel park") channel.kernelWaitGeneration = 9;
     markPending(channel);
     new DataView(channel.memory.buffer).setUint32(
       CH_SYSCALL,
@@ -987,7 +991,9 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(worker.deferredStoppedChannels.has(channel)).toBe(true);
     expect(worker.testAuthority.resumeStoppedProcessForTest(42)).toBe(true);
     await drainLifecycleGate();
-    expect(relistenChannel).toHaveBeenCalledWith(channel);
+    expect(relistenChannel.mock.calls).toEqual(owner === "fresh" ? [[channel]] : []);
+    expect(retrySyscall.mock.calls).toEqual(owner === "host retry" ? [[channel]] : []);
+    if (owner === "kernel park") expect(channel.kernelWaitGeneration).toBe(9);
   });
 
   it("replaces parked and deferred completions with terminal retirement on signal death", () => {

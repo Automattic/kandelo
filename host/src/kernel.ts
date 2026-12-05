@@ -49,6 +49,8 @@ import type {
   PlatformIO,
   StatResult,
   StatfsResult,
+  GuestTcpPeer,
+  NetworkAddress,
 } from "./types";
 import { checkedHostFileOffset } from "./file-offset";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
@@ -1005,6 +1007,7 @@ export class WasmPosixKernel {
     | undefined = undefined;
   /** Evict only the transport resource rejected by native validation. */
   #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
+  #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
    * and returns the count, `-EAGAIN` while the bytes are being fetched from
@@ -1861,6 +1864,10 @@ export class WasmPosixKernel {
     this.#rootfsDeferredInvalidator = invalidator;
   }
 
+  setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
+    this.#rootfsExportLazyResolver = resolve;
+  }
+
   setExchangeSourceProvider(
     provider: ((source: bigint, offset: bigint, dest: Uint8Array) => number) | undefined,
   ): void {
@@ -1884,6 +1891,22 @@ export class WasmPosixKernel {
 
   setPersistentOverlayCompactionStorage(storage: PersistentOverlayStorage | null): void {
     this.#persistentOverlayCompactionStorage = storage;
+  }
+
+  withInactiveKifsPair<Result>(
+    checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage, run: () => Result,
+  ): Result {
+    // 2026-12-02: Boot can verify a staged pair in a synchronous entry
+    // while the legacy mount keeps its exact storage slots for retry.
+    const previousCheckpoint = this.#persistentOverlayStorage;
+    const previousRedo = this.#persistentOverlayCompactionStorage;
+    this.#persistentOverlayStorage = checkpoint;
+    this.#persistentOverlayCompactionStorage = redo;
+    try { return run(); }
+    finally {
+      this.#persistentOverlayStorage = previousCheckpoint;
+      this.#persistentOverlayCompactionStorage = previousRedo;
+    }
   }
 
   constructor(
@@ -2804,6 +2827,27 @@ export class WasmPosixKernel {
             return -14; // EFAULT
           }
         },
+        host_resolve_export_lazy_url: (
+          uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,
+        ): number => {
+          let resolved: URL | undefined;
+          let destination: RustLentKernelDestination;
+          try {
+            destination = this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination");
+            const uri = this.#readComponentFromMemory(uriPtr, uriLen);
+            try { resolved = this.#rootfsExportLazyResolver?.(uri); }
+            catch { return -95; } // ENOTSUP: the source has no portable address.
+            if (!resolved || !["https:", "http:"].includes(resolved.protocol) || resolved.username || resolved.password) {
+              return -95;
+            }
+            const bytes = new TextEncoder().encode(resolved.href);
+            if (bytes.byteLength > destination.capacity) return NEG_ERRNO_BY_NAME.ENAMETOOLONG;
+            this.#writeKernelBytes(destination, bytes);
+            return bytes.byteLength;
+          } catch {
+            return NEG_ERRNO_BY_NAME.EFAULT;
+          }
+        },
         host_image_read: (
           bufPtr: KernelPointer,
           bufLen: number,
@@ -3209,9 +3253,12 @@ export class WasmPosixKernel {
             dir, namePtr, nameLen, atimeSec, atimeNsec, mtimeSec, mtimeNsec, flags,
           );
         },
-        host_net_connect: (handle: number, addrPtr: KernelPointer, addrLen: number, port: number): number => {
-          return this.#hostNetConnect(handle, addrPtr, addrLen, port);
-        },
+        host_net_connect: (
+          handle: number, addrPtr: KernelPointer, addrLen: number, port: number,
+          pid: number, uid: number, gid: number,
+        ): number => this.#hostNetConnect(handle, addrPtr, addrLen, port, {
+          pid: pid >>> 0, uid: uid >>> 0, gid: gid >>> 0,
+        }),
         host_net_send: (handle: number, bufPtr: KernelPointer, bufLen: number, flags: number): number => {
           return this.#hostNetSend(handle, bufPtr, bufLen, flags);
         },
@@ -3238,9 +3285,14 @@ export class WasmPosixKernel {
         host_net_readiness: (handle: number): number => {
           return this.#hostNetReadiness(handle);
         },
-        host_net_connect_from: (handle: number, addrPtr: KernelPointer, addrLen: number, port: number, source: number, sourcePort: number): number => {
-          return this.#hostNetConnect(handle,addrPtr,addrLen,port,{addr:new Uint8Array([source >>> 24,(source >>> 16)&255,(source >>> 8)&255,source&255]),port:sourcePort});
-        },
+        host_net_connect_from: (
+          handle: number, addrPtr: KernelPointer, addrLen: number, port: number,
+          source: number, sourcePort: number, pid: number, uid: number, gid: number,
+        ): number => this.#hostNetConnect(
+          handle, addrPtr, addrLen, port,
+          { pid: pid >>> 0, uid: uid >>> 0, gid: gid >>> 0 },
+          { addr: new Uint8Array([source >>> 24, source >>> 16, source >>> 8, source]), port: sourcePort },
+        ),
         host_net_connect_status: (handle: number): number => {
           return this.#hostNetConnectStatus(handle);
         },
@@ -6675,7 +6727,8 @@ export class WasmPosixKernel {
     addrPtr: KernelPointer,
     addrLen: number,
     port: number,
-    source?: import("./types").NetworkAddress,
+    peer: GuestTcpPeer,
+    source?: NetworkAddress,
   ): number {
     if (!this.io.network) return -111; // -ECONNREFUSED
     let addr: Uint8Array;
@@ -6685,7 +6738,7 @@ export class WasmPosixKernel {
       return -14; // EFAULT
     }
     try {
-      this.io.network.connect(handle, addr, port, source);
+      this.io.network.connect(handle, addr, port, source, peer);
       return 0;
     } catch (error: any) {
       if (Number.isInteger(error?.errno) && error.errno > 0 && error.errno <= 4095) return -error.errno;

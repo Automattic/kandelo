@@ -1605,7 +1605,17 @@ so these historical measurements are constraints on generated shape, not a
 current performance claim.
 
 Synthetic scalar locals include only call arguments and operand-stack
-carryovers that cannot be replayed directly. Catch code uses one exact-arm
+carryovers that cannot be replayed directly. Call sites share them: a call's
+saved arguments and carryovers are written just before that call and read
+only while it is in flight (to re-push them after it returns, to capture
+them when it unwinds, or to replay that one landing), and an activation has
+at most one call in flight. So the n-th saved operand of a given scalar type
+uses the same local at every call site (`FrameBuilder::saved_call_operand`),
+and a function declares as many of them per type as its busiest call site
+needs rather than one per site. Reference operands keep a local per site,
+because each one is typed by what it refers to and feeds the reference
+recipe; region inputs keep their own locals, because they stay live across a
+whole region rather than one call. Catch code uses one exact-arm
 selector per function and one typed operand-scratch union sized to the maximum
 simultaneously selected payload, not one tuple per static arm or region.
 Reference-bearing and untagged exceptions are retained through the complete
@@ -1653,16 +1663,19 @@ decoded value on entry.
 ## Scratch-frame spill storage
 
 Synthetic scalar spills (per-call arguments, operand-stack carryovers,
-SubRegion/IfElse carryovers) are structurally co-live as Wasm locals: each
-spill's `local.set`→`local.get` straddles its call's state-gate region, and
-the regions chain across every fork-reaching call site. Baseline-tier
+SubRegion/IfElse carryovers) are structurally co-live as Wasm locals: the
+one unwind handler per function reads every saved local, so no optimizer can
+prove two of them disjoint. Call operands are shared between call sites by
+construction (see [Frame format](#frame-format)); region carryovers are not.
+Baseline-tier
 engines (V8 Liftoff) reserve one native stack slot per *declared* local, so
 a call-site-heavy function pays that co-liveness in native frame bytes.
 CPython's `_PyEval_EvalFrameDefault` (~583 sites) gained ~2,676 spill
 locals and a ~21.6 KB Liftoff frame; its ~26-deep import recursion needed
 ~0.82 MB of worker stack, overflowing browser Web Worker stacks.
 `wasm-opt --coalesce-locals` cannot help (measured: ~2,705 co-live locals
-remain either way).
+remain either way). That measurement predates shared call-operand locals,
+which leave fewer functions above the threshold below.
 
 A function whose scalar spill region is at least
 `SCRATCH_SPILL_THRESHOLD_BYTES` (256) therefore stores those spills in a
@@ -1797,8 +1810,13 @@ A fork-using program goes through Binaryen's `wasm-opt` once or twice:
    it as `wasm-ld` wrote it, so the compiler facts still describe the
    linked functions (see "Links" in the
    [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). Some
-   recipes (bash, git's `git-remote-http`, php, vim) run their own
-   `wasm-opt -O2` before instrumenting. Inlining, dead-function removal and
+   recipes (CPython, Git's `git-remote-http`, PHP, Vim) run their own
+   `wasm-opt -O2` before instrumenting. A recipe can also use a
+   [fork optimization profile](package-management.md#fork-optimization-profiles)
+   to request the pre-pass through the installer. The instrumenter drops
+   the original call-type and source-location sections before this pass and
+   uses the full fork closure. Inlining can erase the source-level patterns
+   that the sink analysis uses. Inlining, dead-function removal and
    identical-function merging shrink the call graph the instrumenter has
    to cover. Quickshell's raw link has 108,860 functions on the fork path;
    after `wasm-opt -O2` it has 51,960.
@@ -1807,6 +1825,28 @@ A fork-using program goes through Binaryen's `wasm-opt` once or twice:
    (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
    simplifies the dispatch and frame code the transform adds, merges or
    removes generated helpers, and drops runtime imports nothing calls.
+
+`xtask audit-fork-optimization` compares one package output across
+optimization profiles. Capture the raw link and the input that the recipe
+passes to the instrumenter from the same source build. Use the raw link for
+both inputs if the recipe passes it through unchanged. Supply any existing
+instrumenter flags after the output directory. Run inside `scripts/dev-shell.sh bash`.
+
+```sh
+mkdir -p .scratch
+host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+cargo run -q -p xtask --target "$host_target" -- audit-fork-optimization \
+    vim vim.wasm vim-linked.wasm vim-pre-O2.wasm .scratch/vim-audit --no-facts
+```
+
+The new directory contains the resolver's output declaration, input hashes,
+plan reports, final binaries and a `summary.tsv` with plan source, binding
+count, instrumented function count, boundary count and final bytes. The
+candidates use the raw link with final `Os`, `O2` or `Oz`, or a shared
+pre-`O2` or pre-`Oz` pass with final `Os`. The audit also runs any
+declared [program workloads](profiling.md#program-workloads) that cover
+the output. Test promising variants with the relevant runtime workload
+before selecting a package profile.
 
 The post-instrumentation run skips Binaryen's `constraint-analysis` pass,
 which Binaryen 133 schedules at `-O3`, `-O4`, `-Os` and `-Oz`; the CLI
@@ -1838,6 +1878,15 @@ Instrumenting the raw link instead (last column) gives up step 1: every
 function of the unoptimized graph gets instrumented, and wasm-opt does not
 recover that afterwards. On C programs the difference is small; on Qt
 programs it is large.
+
+In a matched ABI 56 build of Vim 9.1.0900 at `c2a3365cf` with Binaryen
+133, the recipe's `-O2` pre-pass followed by instrumentation and final
+`-Os` gave a 5,133,557-byte module with 3,496 instrumented functions.
+Instrumentation of the same raw link bound compiler facts to 5,733 of
+5,736 functions and instrumented 4,374. The facts-first module was
+5,148,560 bytes with final `-Os` and 5,165,049 bytes with final `-O2`.
+Vim explicitly uses `--no-facts` after pre-optimization to select analysis
+of that rewritten input.
 
 Why a pass after instrumentation is safe:
 
@@ -2176,7 +2225,13 @@ the fork closure remain untouched. Within a live activation, the generated
 representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
-- `funcref` values use an activation-scoped immutable function catalog;
+- `funcref` values use an activation-scoped immutable function catalog.
+  Each registry snapshots the instrumenter's fixed function ordinals on
+  activation registration. Fork capture, replay, peer-table checkpoints and
+  short table patches share that snapshot. Registration and removal require
+  an idle registry. The inverse index is built on the first non-null encode
+  after a membership change. Unregister and clear release the snapshots.
+  [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
 - static references use the fresh instance's static-root catalog;
 - concrete and abstract GC references use versioned typed struct/array/i31
   recipes with graph identity established before recursive fields, preserving
@@ -2457,7 +2512,10 @@ unchanged.
 
 Flags:
 
-- `--no-facts` ignores the facts (diagnosis).
+- `--no-facts` selects analysis without compiler facts. Use it for
+  diagnosis or when the recipe intentionally plans from rewritten Wasm.
+- `--require-facts` requires that the instrumentation plan use compiler facts
+  and that the facts bind to at least one linked function.
 - `--no-effective-types` applies C's effective-type rule nowhere.
 - `--side-modules=traced-entries|assume-all-entries-fork-returning` (above).
 - `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts>`),
@@ -2681,6 +2739,23 @@ measured costs), so every local the instrumenter adds to a recursive
 function costs depth on every activation. Only functions that a fork can
 return or unwind through get those locals. A program with no fork path,
 such as the guest D compiler (`sdk/d/README.md`), is left unchanged.
+
+Sharing call operands between call sites ([Frame format](#frame-format))
+matters most where the instrumented set is large. Measured on 16 programs
+built from their packages on 2026-11-26 (tcl, nginx, vim, bash, git and
+`git-remote-http`, sqlite, PHP, php-fpm and five PHP extension modules,
+CPython, Ruby), it removed 21% of all declared locals and 4.4% of code
+bytes. Programs whose compiler facts narrow the instrumented set to a
+handful of functions (git, nginx, tclsh, sqlite) were unchanged. In the
+rest, locals fell 15–45%, the 99th-percentile locals per function fell by
+about a third, and functions declaring more than 64 locals roughly halved.
+A few functions gained locals: their spill had been at least 256 bytes and
+went to shadow-stack scratch (see
+[Scratch-frame spill storage](#scratch-frame-spill-storage)); smaller
+shared spills now fall under that threshold and stay in Wasm locals, as in
+vim, where the largest function grew from 100 to 140. On an earlier guest
+D compiler instrumented through nearly all of its code, the smallest Node
+worker stack that one compile passed with fell from 0.44 MB to 0.36 MB.
 
 ### Possible future work: spilling activations off the engine stack
 

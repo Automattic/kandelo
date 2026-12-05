@@ -458,7 +458,16 @@ Any time a ported program needs more than a handful of runtime files that togeth
 
 ### How it works
 
-At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a zip's central directory, then creates deferred inodes for each file under `mountPrefix` and records the archive URL in the image. At runtime the kernel owns those inodes: on first read of any member it asks the host for the archive through `host_fetch_deferred`, keeps the archive and the members it extracts in kernel memory, and serves later reads from there. `stat` alone never downloads content. The fetch happens once per booted machine; nothing is evicted while the machine runs, which is why large archives count against the kernel's memory budget (see `docs/agent-guidance/host-runtime.md`).
+At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a ZIP's central directory, creates deferred inodes under `mountPrefix`, and records the archive URL. On first read of a member the kernel fetches the archive and decodes the requested member. A persistent rootfs can read the compressed object through bounded positioned reads. `stat` alone never downloads content.
+
+The package ZIPs use Zstandard (ZIP method 93) for regular files. Directory
+records and symlink targets are stored. `registerLazyZstdFile` serves one
+guest file from a standalone `.zst` asset containing one Zstandard frame.
+It declares the decoded file size and mode and verifies the compressed bytes
+with the same SHA-256 check as the ZIPs. Keep the frame's decoder window at or
+below 8 MiB. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
+helpers are in `node-native.zip`, and the npm and npx launchers and modules
+are in `npm.zip`. Both launchers use `/usr/bin/node`.
 
 The URL a shell archive records is its package-mirror path in the
 `kandelo-lazy:` grammar, such as `kandelo-lazy:programs/wasm32/vim.zip`,
@@ -490,7 +499,11 @@ Bundle builders must create the archive through
 `images/vfs/scripts/create-deterministic-zip.sh`. The helper gives independent
 package and image builds the same byte identity by sorting entry paths,
 normalizing distribution modes and ZIP-compatible timestamps, and stripping
-host-specific extra fields. Both the bundle wrapper and every helper that
+host-specific extra fields. Use `python3.14 images/vfs/scripts/extract-deterministic-zip.py`
+when a build recipe needs to unpack a package ZIP with Unix modes and symlinks.
+The Kandelo dev shell provides Python 3.14 with method 93 support. The guest
+`unzip` command also reads method 93, including the downloadable Rust SDK. Both the
+bundle wrapper and every helper that
 determines its bytes belong in the bundle package's `build.toml` `inputs`.
 
 Programs whose runtime files are small enough to version in-tree (NetHack's `nhdat` after DLB packing, for instance) can skip step 2 and have the zip script pull directly from the build's `out/` directory.
@@ -1112,7 +1125,7 @@ Once the package is in the canonical shell's contract (its role in
 shell carrying the rootfs base and only your package:
 
 ```bash
-./run.sh partial shell myprog             # local-binaries/partial/shell-partial.vfs.zst
+./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
 ./run.sh browser --partial                # boot it as its own gallery machine
 ```
@@ -1164,7 +1177,7 @@ executable example:
 ```toml
 # images/vfs/products/browser-ruby-todo.toml
 id = "browser-ruby-todo"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 ```
 
 ```toml
@@ -1173,7 +1186,7 @@ name = "ruby-todo-vfs"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
@@ -1222,6 +1235,12 @@ Locally, iterate against a partial image (step 4), then run
 `./run.sh browser` (or `./run.sh local-build`) once to build the package
 through the local SourceOnly graph and its dependent canonical VFS
 products, and verify the result there before opening the PR.
+
+Include reader-facing news for a new port or a meaningful capability change.
+Explain what people can now do inside Kandelo, where the port is available,
+and how to try it; link to usage and validation evidence. Nominate significant
+new workflows for automatic highlighting using the optional fragment front
+matter. See [changelog writing and highlight guidance](changelog.md#write-about-what-people-can-do).
 
 ### 6. Register in `run.sh` (optional)
 

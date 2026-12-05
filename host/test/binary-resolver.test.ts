@@ -263,7 +263,7 @@ function fixtureClosureRelPaths(names: readonly string[]): string[] {
   return names.map((name) => `${dir}/${name}`);
 }
 
-function fixtureRelPath(extension: ".wasm" | ".vfs" | ".vfs.zst" | ".dat"): string {
+function fixtureRelPath(extension: ".wasm" | ".vfs" | ".kandelo-disk" | ".dat"): string {
   return fixtureClosureRelPaths([`artifact${extension}`])[0];
 }
 
@@ -1523,7 +1523,7 @@ describe("binary resolver artifact policy", () => {
     expect(findRepoRoot(installedModule)).toBe(consumer);
   });
 
-  // No `.vfs`/`.vfs.zst` tier-choice cases: the resolver no longer reads an
+  // No `.vfs`/`.kandelo-disk` tier-choice cases: the resolver no longer reads an
   // image's declared kernel ABI. The kernel refuses an image built for another
   // ABI when it loads it (`image_policy::check_declared_abi`, reached from
   // `rootfs::load_image`), which is the layer that owns that contract. Wasm
@@ -3118,7 +3118,9 @@ exit 2
     chmodSync(xtask, 0o755);
 
     for (const relPath of [
-      "host/wasm/rootfs.vfs.zst",
+      "local-binaries/test-fixtures/wasm32/kms-cursor.wasm",
+      "local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm",
+      "host/wasm/rootfs.kandelo-disk",
       "examples/gencat.wasm",
       "examples/pthread_channel_reuse_test.wasm",
       "examples/wait_lifecycle_test.wasm",

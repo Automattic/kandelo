@@ -313,7 +313,7 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
     }
 }
 
-/// Return content for dynamic files that cannot be owned by rootfs.vfs.zst.
+/// Return content for dynamic files that cannot be owned by rootfs.kandelo-disk.
 ///
 /// Static `/etc` policy and data, including OpenSSL configuration and trust
 /// roots, belong to the mounted image. `/etc/mtab` is the exception because it
@@ -1356,10 +1356,8 @@ fn commit_exec_state_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
-    proc.alt_stack_sp = 0;
-    proc.alt_stack_flags = 2; // SS_DISABLE
-    proc.alt_stack_size = 0;
-    proc.alt_stack_depth = 0;
+    proc.main_thread_signals.alt_stack = Default::default();
+    proc.main_thread_signals.stack_fault = None;
     for timer_id in 0..proc.posix_timers.len() as u32 {
         proc.remove_posix_timer_notification(timer_id);
     }
@@ -3687,9 +3685,34 @@ fn namespace_lstat_raw(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<WasmStat, Errno> {
+    namespace_lstat_step(proc, host, path, None).map(|(stat, _)| stat)
+}
+
+/// Where a path walk stands in a filesystem that can look up one name in a
+/// directory it has reached. Valid only within the walk that produced it.
+#[derive(Clone, Copy, Debug)]
+enum NamespaceCursor {
+    Tmpfs(crate::tmpfs::TmpfsCursor),
+    Rootfs(crate::rootfs::RootfsCursor),
+}
+
+/// `namespace_lstat_raw` for a walk that visits a path's ancestors first.
+/// `parent` is the cursor the walk returned for `parent_path(path)`; with
+/// it, a tmpfs or rootfs path costs one directory lookup rather than a walk
+/// from the root, so a walk of d components costs O(d), not O(d^2). The
+/// backend that serves `path` is chosen exactly as without a cursor; a
+/// cursor from another backend or mount is ignored.
+fn namespace_lstat_step(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    parent: Option<NamespaceCursor>,
+) -> Result<(WasmStat, Option<NamespaceCursor>), Errno> {
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(b"");
+    let parent = parent.filter(|_| !matches!(name, b"" | b"." | b".."));
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
         crate::procfs::validate_entry(proc, &entry)?;
-        return Ok(crate::procfs::procfs_stat(&entry, 0, false));
+        return Ok((crate::procfs::procfs_stat(&entry, 0, false), None));
     }
     // `/proc` is wholly kernel-owned. Unknown names must not fall through to
     // a rootfs backend where they could expose or mutate a hidden inode.
@@ -3698,7 +3721,7 @@ fn namespace_lstat_raw(
     }
     if crate::sysfs::is_namespace_path(path) {
         return crate::sysfs::lookup(path)
-            .map(|node| crate::sysfs::stat(&node))
+            .map(|node| (crate::sysfs::stat(&node), None))
             .ok_or(Errno::ENOENT);
     }
     // `/dev/shm` is a higher-priority writable host mount on both Node and
@@ -3706,7 +3729,7 @@ fn namespace_lstat_raw(
     // synthetic devfs directory fallback.
     if path == b"/dev/shm" {
         match fs_lstat(host, path) {
-            Ok(stat) if stat.st_mode & S_IFMT == S_IFDIR => return Ok(stat),
+            Ok(stat) if stat.st_mode & S_IFMT == S_IFDIR => return Ok((stat, None)),
             Ok(_) | Err(Errno::ENOENT) => {}
             Err(error) => return Err(error),
         }
@@ -3716,23 +3739,22 @@ fn namespace_lstat_raw(
         proc.effective_uid(),
         proc.effective_gid(),
     ) {
-        return Ok(st);
+        return Ok((st, None));
     }
     if let Some(dev) = match_virtual_device(path) {
-        return Ok(virtual_device_stat(
-            dev,
-            proc.effective_uid(),
-            proc.effective_gid(),
+        return Ok((
+            virtual_device_stat(dev, proc.effective_uid(), proc.effective_gid()),
+            None,
         ));
     }
     if let Some(st) = match_pty_stat(path) {
-        return Ok(st);
+        return Ok((st, None));
     }
     if match_dev_fd(path).is_some() {
-        return Ok(dev_fd_path_stat(proc));
+        return Ok((dev_fd_path_stat(proc), None));
     }
     if let Some(st) = synthetic_file_stat(path, proc.effective_uid(), proc.effective_gid())? {
-        return Ok(st);
+        return Ok((st, None));
     }
     // Like procfs, kernel devfs owns its namespace. `/dev/shm` is the one
     // explicit host-backed subtree; unknown names elsewhere must not reveal a
@@ -3741,19 +3763,29 @@ fn namespace_lstat_raw(
         return Err(Errno::ENOENT);
     }
     if let Some(st) = fifo_path_stat_raw(host, path, false)? {
-        return Ok(st);
+        return Ok((st, None));
     }
     // In-kernel tmpfs owns the scratch mounts (/tmp, /var/*, ...). Serve their
     // metadata from Rust; the host is never consulted for these paths.
     if crate::tmpfs::claims_path(path) {
-        return crate::tmpfs::lstat(path);
+        let parent = match parent {
+            Some(NamespaceCursor::Tmpfs(cursor)) => Some(cursor),
+            _ => None,
+        };
+        let (stat, cursor) = crate::tmpfs::lstat_from(path, parent)?;
+        return Ok((stat, Some(NamespaceCursor::Tmpfs(cursor))));
     }
     // The in-kernel rootfs overlay owns `/` (everything not tmpfs-owned) when
     // enabled; the host is never consulted for its metadata.
     if crate::rootfs::claims_path(path) {
-        return crate::rootfs::lstat(path);
+        let parent = match parent {
+            Some(NamespaceCursor::Rootfs(cursor)) => Some(cursor),
+            _ => None,
+        };
+        let (stat, cursor) = crate::rootfs::lstat_from(path, parent)?;
+        return Ok((stat, Some(NamespaceCursor::Rootfs(cursor))));
     }
-    fs_lstat(host, path)
+    fs_lstat(host, path).map(|stat| (stat, None))
 }
 
 fn namespace_readlink_raw(
@@ -3873,7 +3905,7 @@ fn resolve_namespace_path_from(
     }
     require_directory |= matches!(last, Some(b"." | b".."));
 
-    let root_stat = namespace_lstat_raw(proc, host, b"/")?;
+    let (root_stat, root_cursor) = namespace_lstat_step(proc, host, b"/", None)?;
     if root_stat.st_mode & S_IFMT != S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
@@ -3898,6 +3930,9 @@ fn resolve_namespace_path_from(
     let mut final_stat = Some(root_stat);
     let mut symlink_count = 0u32;
     let mut searched_ancestors = true;
+    // Where the walk stands in the filesystem serving `resolved`, so each
+    // component is one lookup in its parent (`namespace_lstat_step`).
+    let mut cursor = root_cursor;
 
     loop {
         let owned = expansion.pop_front();
@@ -3911,7 +3946,8 @@ fn resolve_namespace_path_from(
         if component == b".." {
             searched_ancestors = false;
             pop_path_component(&mut resolved);
-            let stat = namespace_lstat_raw(proc, host, &resolved)?;
+            let (stat, parent_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+            cursor = parent_cursor;
             if !is_final {
                 if stat.st_mode & S_IFMT != S_IFDIR {
                     return Err(Errno::ENOTDIR);
@@ -3929,9 +3965,13 @@ fn resolve_namespace_path_from(
         }
 
         let parent_len = resolved.len();
+        let parent_cursor = cursor;
         append_path_component(&mut resolved, component);
-        let stat = match namespace_lstat_raw(proc, host, &resolved) {
-            Ok(stat) => stat,
+        let stat = match namespace_lstat_step(proc, host, &resolved, parent_cursor) {
+            Ok((stat, child_cursor)) => {
+                cursor = child_cursor;
+                stat
+            }
             Err(Errno::ENOENT) if is_final && options.allow_missing_final => {
                 let bindable_devfs_name = options.create_bindable_devfs_socket
                     && crate::devfs::is_bindable_socket_path(&resolved);
@@ -3974,7 +4014,9 @@ fn resolve_namespace_path_from(
                 Some(crate::procfs::ProcfsEntry::ThreadSelfLink)
             ) {
                 resolved = alloc::format!("/proc/{}", proc.pid).into_bytes();
-                final_stat = Some(namespace_lstat_raw(proc, host, &resolved)?);
+                let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+                final_stat = Some(stat);
+                cursor = process_cursor;
                 continue;
             }
             // `/proc/<pid>/fd/N` is a Linux-style magic link whose OFD may not
@@ -4016,8 +4058,10 @@ fn resolve_namespace_path_from(
                 resolved.clear();
                 resolved.push(b'/');
                 final_stat = Some(root_stat);
+                cursor = root_cursor;
             } else {
                 resolved.truncate(parent_len);
+                cursor = parent_cursor;
             }
             let target_components: Vec<Vec<u8>> = target
                 .split(|&byte| byte == b'/')
@@ -4414,16 +4458,26 @@ fn check_search_path(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
 }
 
 fn check_search_dir_chain(proc: &Process, host: &mut dyn HostIO, dir: &[u8]) -> Result<(), Errno> {
-    check_search_dir(proc, host, b"/")?;
+    let searchable = |st: &WasmStat| {
+        if st.st_mode & S_IFMT != S_IFDIR {
+            return Err(Errno::ENOTDIR);
+        }
+        check_access(proc, st, X_OK)
+    };
+    let (root, mut cursor) = namespace_lstat_step(proc, host, b"/", None)?;
+    searchable(&root)?;
     if dir == b"/" {
         return Ok(());
     }
 
+    // Each ancestor is one lookup in the one before it.
     let mut current = Vec::new();
     for component in dir.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
         current.push(b'/');
         current.extend_from_slice(component);
-        check_search_dir(proc, host, &current)?;
+        let (st, next) = namespace_lstat_step(proc, host, &current, cursor)?;
+        searchable(&st)?;
+        cursor = next;
     }
     Ok(())
 }
@@ -9719,6 +9773,14 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
             let ofd_ref = entry.ofd_ref;
+            // POSIX: EINVAL when the minimum is negative or not below
+            // {OPEN_MAX}, which for a process is its RLIMIT_NOFILE soft
+            // limit (sysconf(_SC_OPEN_MAX) reports the same value). EMFILE
+            // is only for "no free descriptor at or above a valid minimum".
+            let min_fd = arg as i32;
+            if min_fd < 0 || min_fd as usize >= proc.fd_table.max_fds() {
+                return Err(Errno::EINVAL);
+            }
 
             proc.ofd_table.inc_ref(ofd_ref.0);
 
@@ -10479,8 +10541,29 @@ fn tmpfs_rmdir(resolved: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// POSIX: `rmdir` fails when the path's final component (trailing slashes
+/// ignored) is dot or dot-dot. Dot is EINVAL. Dot-dot names the parent, which
+/// is not empty (it holds the directory the path came through), so it is
+/// ENOTEMPTY. The root is in use by the system: EBUSY. Path resolution
+/// normalizes these components away, so the raw path is checked once the rest
+/// has resolved; a missing prefix still reports its own error first.
+fn check_rmdir_final_component(path: &[u8]) -> Result<(), Errno> {
+    let end = path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let trimmed = &path[..end];
+    if trimmed.is_empty() {
+        return Err(Errno::EBUSY);
+    }
+    let last = trimmed.rsplit(|&b| b == b'/').next().unwrap_or(trimmed);
+    match last {
+        b"." => Err(Errno::EINVAL),
+        b".." => Err(Errno::ENOTEMPTY),
+        _ => Ok(()),
+    }
+}
+
 pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    check_rmdir_final_component(path)?;
     let resolved = resolution.path.as_slice();
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, resolved)?;
@@ -12754,6 +12837,18 @@ fn resolve_file_time(seconds: i64, nanos: i64, current: (u64, u32), now: (u64, u
 }
 
 /// Set file timestamps. Delegates to host.
+/// `utimensat(dirfd, NULL, ...)` is the futimens form: it names `dirfd`
+/// itself. musl implements `futimens(fd, ...)` this way, so
+/// `futimens(AT_FDCWD, ...)` arrives as `(AT_FDCWD, NULL)`. POSIX gives
+/// futimens on a value that is not an open descriptor EBADF. An empty,
+/// non-NULL path is a different call, and POSIX makes it ENOENT.
+pub fn check_utimensat_null_path(dirfd: i32) -> Result<(), Errno> {
+    if dirfd == wasm_posix_shared::flags::AT_FDCWD {
+        return Err(Errno::EBADF);
+    }
+    Ok(())
+}
+
 pub fn sys_utimensat(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -18022,9 +18117,14 @@ fn sys_connect_impl(
                 let net_handle = if let Some(handle) = sock.host_net_handle { handle } else { crate::socket::allocate_host_net_handle()? };
                 let was_connecting = sock.state == SocketState::Connecting;
                 if !was_connecting {
-                    if sock.bind_port != 0 || sock.bind_addr != [0;4] {
-                        host.host_net_connect_from(net_handle,&ip,port,sock.bind_addr,sock.bind_port)?;
-                    } else {host.host_net_connect(net_handle, &ip, port)?;}
+                    let peer = socket_peer_cred(proc);
+                    if sock.bind_port != 0 || sock.bind_addr != [0; 4] {
+                        host.host_net_connect_from(
+                            net_handle, &ip, port, sock.bind_addr, sock.bind_port, peer,
+                        )?;
+                    } else {
+                        host.host_net_connect(net_handle, &ip, port, peer)?;
+                    }
                     let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.state = SocketState::Connecting;
                     sock.host_net_handle = Some(net_handle);
@@ -19218,6 +19318,14 @@ fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::o
 /// Resolve a path relative to a directory fd through the global namespace.
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
+///
+/// POSIX makes an empty path ENOENT. When `dirfd` is also not a directory,
+/// both ENOENT and ENOTDIR describe the call and POSIX lets either be
+/// reported; the empty name is checked first, so the answer describes the
+/// path itself whatever `dirfd` is. Checking `dirfd` first had turned
+/// `readlinkat(fd of a regular file, "")` into ENOTDIR, which gnulib's
+/// `fchmodat` emulation took as a hard failure on every file. `AT_EMPTY_PATH`
+/// callers, which give an empty path a meaning, handle it before this.
 fn resolve_at_path(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -19227,7 +19335,10 @@ fn resolve_at_path(
 ) -> Result<ResolvedNamespacePath, Errno> {
     use wasm_posix_shared::flags::AT_FDCWD;
 
-    if !path.is_empty() && path[0] == b'/' {
+    if path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    if path[0] == b'/' {
         return resolve_namespace_path(proc, host, path, options);
     }
     if dirfd == AT_FDCWD {
@@ -19598,6 +19709,7 @@ pub fn sys_unlinkat(
     // fallback but a lookup in a filesystem that does not contain the file.
     if flags & AT_REMOVEDIR != 0 {
         // Mirrors `sys_rmdir`.
+        check_rmdir_final_component(path)?;
         if crate::tmpfs::claims_path(resolved) {
             check_may_delete(proc, host, resolved)?;
             return tmpfs_rmdir(resolved);
@@ -22548,33 +22660,135 @@ pub fn sys_umask(proc: &mut Process, mask: u32) -> u32 {
     old
 }
 
+/// Bytes in one `struct utsname` field, terminating NUL included.
+const UTSNAME_FIELD_LEN: usize = 65;
+
 /// uname — get system identification
+///
 /// Writes 5 null-terminated strings of 65 bytes each (325 bytes total):
-/// sysname, nodename, release, version, machine
-pub fn sys_uname(buf: &mut [u8]) -> Result<(), Errno> {
-    if buf.len() < 325 {
+/// sysname, nodename, release, version, machine, plus an empty domainname
+/// when the caller's buffer holds musl's 6-field (390-byte) layout.
+///
+/// WHY these values: each field reports a fact the kernel actually has, so
+/// portable software that branches on `uname` sees the real system rather
+/// than an imitation of Linux.
+/// - sysname is the operating system's name.
+/// - release identifies the interfaces this kernel serves, as
+///   `<program ABI>.<host adapter>-<extensions>` (see [`uname_release`]).
+///   Kandelo has no release numbering of its own; these three are what
+///   actually changes when the system a program runs on changes.
+/// - version names the program extensions the kernel serves (see
+///   [`uname_version`]), the way Linux's version field carries build traits.
+/// - machine is the calling process's architecture: one kernel serves both
+///   wasm32 and wasm64 images, so it comes from the process's pointer width.
+/// nodename stays "localhost" until sethostname is implemented.
+pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
+    if buf.len() < 5 * UTSNAME_FIELD_LEN {
         return Err(Errno::EINVAL);
     }
     // Zero out buffer (up to 6 fields for _GNU_SOURCE domainname)
-    let fill_len = buf.len().min(390);
+    let fill_len = buf.len().min(6 * UTSNAME_FIELD_LEN);
     for b in buf[..fill_len].iter_mut() {
         *b = 0;
     }
+    let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+        .iter()
+        .map(|(module, _)| *module)
+        .collect();
+    let release = uname_release(
+        wasm_posix_shared::ABI_VERSION,
+        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
+        uname_extension_digest(modules.iter().copied()),
+    );
+    let version = uname_version(&modules);
+    let machine: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
     let fields: [&[u8]; 6] = [
-        b"wasm-posix", // sysname
-        b"localhost",  // nodename
-        b"1.0.0",      // release
-        b"kandelo",    // version
-        b"wasm32",     // machine
-        b"",           // domainname (empty)
+        b"Kandelo",         // sysname
+        b"localhost",       // nodename
+        release.as_bytes(), // release
+        version.as_bytes(), // version
+        machine,            // machine
+        b"",                // domainname (empty)
     ];
-    let num_fields = if buf.len() >= 390 { 6 } else { 5 };
+    let num_fields = if buf.len() >= 6 * UTSNAME_FIELD_LEN { 6 } else { 5 };
     for (i, field) in fields[..num_fields].iter().enumerate() {
-        let offset = i * 65;
-        let len = field.len().min(64);
+        let offset = i * UTSNAME_FIELD_LEN;
+        let len = field.len().min(UTSNAME_FIELD_LEN - 1);
         buf[offset..offset + len].copy_from_slice(&field[..len]);
     }
     Ok(())
+}
+
+/// The `uname` release: `<program ABI>.<host adapter>-<extensions>`, e.g.
+/// `56.44-f0b16798`. The extension-set digest belongs here because the
+/// release is the field scripts compare, so it must change whenever the
+/// served extensions do. The leading `major.minor` stays numeric so scripts
+/// that split a release on dots keep working.
+fn uname_release(abi: u32, host_adapter: u32, extensions: u32) -> alloc::string::String {
+    alloc::format!("{abi}.{host_adapter}-{extensions:08x}")
+}
+
+/// The `uname` version: the extension-set digest, then the extensions by
+/// name, e.g. `f0b16798 klog.v1 loader.v1 psync.v1 stack.v1 stat-cache.v1`.
+///
+/// WHY both: each extension is identified by its versioned module name and
+/// there is no set-wide version. The names are what a person wants to read,
+/// but a 64-byte field holds only a handful of them, so the digest (see
+/// [`uname_extension_digest`]) always leads and identifies the whole set.
+/// Names follow in sorted order without the shared `kandelo.` prefix while
+/// they fit; when the next name would leave no room to say how many are
+/// missing, the list ends with `+N` for the N names left out. Names are never
+/// cut partway, so every name shown is a real module name.
+fn uname_version(modules: &[&str]) -> alloc::string::String {
+    let capacity = UTSNAME_FIELD_LEN - 1;
+    let prefix = wasm_posix_shared::program_extensions::RESERVED_MODULE_PREFIX;
+    let mut names: Vec<&str> = modules
+        .iter()
+        .map(|module| module.strip_prefix(prefix).unwrap_or(module))
+        .collect();
+    names.sort_unstable();
+    let mut version = alloc::format!(
+        "{:08x}",
+        uname_extension_digest(modules.iter().copied())
+    );
+    for (i, name) in names.iter().enumerate() {
+        let left_after = names.len() - i - 1;
+        // Room for " +<left_after>" in case the following name does not fit.
+        let reserve = if left_after == 0 {
+            0
+        } else {
+            2 + alloc::format!("{left_after}").len()
+        };
+        if version.len() + 1 + name.len() + reserve > capacity {
+            // The previous step reserved room for exactly this marker.
+            version.push_str(&alloc::format!(" +{}", names.len() - i));
+            break;
+        }
+        version.push(' ');
+        version.push_str(name);
+    }
+    version
+}
+
+/// Identifies the set of program extensions the kernel serves.
+///
+/// WHY a digest: each extension is versioned by its own module name
+/// (`kandelo.klog.v1`, ...) and there is no set-wide version, while the
+/// names together soon outgrow a 64-byte `uname` field. FNV-1a (32-bit)
+/// over the full module names, sorted and each followed by a newline, gives
+/// a fixed-width value that changes whenever an extension is added, removed
+/// or re-versioned, and that anyone can recompute from the list.
+fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
+    let mut modules: Vec<&str> = modules.collect();
+    modules.sort_unstable();
+    let mut hash: u32 = 0x811c_9dc5;
+    for module in modules {
+        for &byte in module.as_bytes().iter().chain(b"\n") {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    }
+    hash
 }
 
 /// sysconf — get configurable system variables
@@ -24331,8 +24545,9 @@ pub fn sys_getresgid(proc: &Process) -> (u32, u32, u32) {
 pub fn sys_getgroups(proc: &Process, size: u32) -> Result<&[u32], Errno> {
     // POSIX: EINVAL only when a nonzero size is smaller than the number of
     // groups. A larger buffer is always enough; NGROUPS_MAX bounds the count,
-    // not the caller's buffer.
-    if size != 0 && (size as usize) < proc.supplementary_groups().len() {
+    // not the caller's buffer. `gidsetsize` is an `int`, so a negative size
+    // (which arrives here as a large unsigned value) is smaller than any count.
+    if (size as i32) < 0 || (size != 0 && (size as usize) < proc.supplementary_groups().len()) {
         return Err(Errno::EINVAL);
     }
     Ok(proc.supplementary_groups())
@@ -27385,7 +27600,7 @@ mod tests {
             }
             Ok(buf.len())
         }
-        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             self.net_connect_calls.push((handle, addr.to_vec(), port));
             self.net_connect_result
         }
@@ -28331,11 +28546,15 @@ mod tests {
             sys_getgroups(&proc, ordered.len() as u32 - 1),
             Err(Errno::EINVAL),
         );
-        // A buffer larger than NGROUPS_MAX is valid, as on Linux.
+        // A buffer larger than NGROUPS_MAX is valid: POSIX only rejects a
+        // nonzero size smaller than the number of groups.
         assert_eq!(
             sys_getgroups(&proc, crate::credentials::NGROUPS_MAX as u32 + 32),
             Ok(ordered.as_slice()),
         );
+        // A negative int size is smaller than any count, so POSIX makes it
+        // EINVAL (gnulib's getgroups probe passes -1).
+        assert_eq!(sys_getgroups(&proc, -1i32 as u32), Err(Errno::EINVAL));
 
         assert_eq!(proc.seteuid(1000), Ok(()));
         let before = proc.credentials().clone();
@@ -29049,6 +29268,76 @@ mod tests {
         // F_DUPFD with arg=10 should return fd >= 10.
         let new_fd = sys_fcntl(&mut proc, fd, F_DUPFD, 10).unwrap();
         assert!(new_fd >= 10);
+    }
+
+    #[test]
+    fn test_fcntl_dupfd_rejects_minimum_outside_descriptor_range() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/dupfd-range", O_RDWR, 0o644).unwrap();
+        let limit = proc.fd_table.max_fds() as u32;
+        for cmd in [F_DUPFD, F_DUPFD_CLOEXEC, F_DUPFD_CLOFORK] {
+            // A negative minimum arrives as a large unsigned argument.
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, -1i32 as u32), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, limit), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, i32::MAX as u32), Err(Errno::EINVAL));
+        }
+        // The highest valid minimum still succeeds, and a bad fd stays EBADF.
+        assert_eq!(sys_fcntl(&mut proc, fd, F_DUPFD, limit - 1), Ok(limit as i32 - 1));
+        assert_eq!(sys_fcntl(&mut proc, 9999, F_DUPFD, u32::MAX), Err(Errno::EBADF));
+    }
+
+    #[test]
+    fn test_rmdir_rejects_dot_dotdot_and_root_final_components() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot", 0o755).unwrap();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child", 0o755).unwrap();
+        for path in [&b"/tmp/rmdir-dot/."[..], b"/tmp/rmdir-dot/./", b"/tmp/rmdir-dot/child/.//"] {
+            assert_eq!(sys_rmdir(&mut proc, &mut host, path), Err(Errno::EINVAL));
+        }
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/.."), Err(Errno::ENOTEMPTY));
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/"), Err(Errno::EBUSY));
+        assert_eq!(
+            sys_unlinkat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/tmp/rmdir-dot/./", wasm_posix_shared::flags::AT_REMOVEDIR),
+            Err(Errno::EINVAL)
+        );
+        // A missing prefix still reports the lookup failure first.
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-missing/."), Err(Errno::ENOENT));
+        // Nothing was removed, and a plain path still works.
+        assert!(sys_stat(&mut proc, &mut host, b"/tmp/rmdir-dot/child").is_ok());
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/"), Ok(()));
+    }
+
+    #[test]
+    fn test_deep_relative_operations_cost_linear_lookups() {
+        // Each mkdir/chdir one level deeper resolves the cwd's path again.
+        // That walk, and the search check over its ancestors, must take one
+        // directory lookup per component: O(depth) per operation, not the
+        // O(depth^2) of walking every prefix from the mount root.
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/deep-lookups", 0o755).unwrap();
+        sys_chdir(&mut proc, &mut host, b"/tmp/deep-lookups").unwrap();
+        let mut per_level = Vec::new();
+        for depth in 1..=200u64 {
+            let before = crate::tmpfs::WALK_LOOKUPS.with(|count| count.get());
+            sys_mkdir(&mut proc, &mut host, b"d", 0o755).unwrap();
+            sys_chdir(&mut proc, &mut host, b"d").unwrap();
+            let lookups = crate::tmpfs::WALK_LOOKUPS.with(|count| count.get()) - before;
+            if depth == 50 || depth == 200 {
+                per_level.push(lookups);
+            }
+        }
+        // Four times the depth should cost about four times the lookups;
+        // quadratic growth would cost sixteen.
+        assert!(per_level[1] <= per_level[0] * 5, "lookups per level: {per_level:?}");
+        let mut cwd = vec![0u8; 1024];
+        let len = sys_getcwd(&proc, &mut host, &mut cwd).unwrap();
+        let cwd = &cwd[..len];
+        assert!(cwd.strip_suffix(b"\0").unwrap_or(cwd).ends_with(b"/d/d"));
     }
 
     #[test]
@@ -41194,21 +41483,102 @@ mod tests {
     #[test]
     fn test_uname_returns_fields() {
         let mut buf = [0u8; 325];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert!(result.is_ok());
-        // sysname at offset 0
-        assert_eq!(&buf[0..10], b"wasm-posix");
-        assert_eq!(buf[10], 0); // null terminated
-                                // nodename at offset 65
-        assert_eq!(&buf[65..74], b"localhost");
-        // machine at offset 260
-        assert_eq!(&buf[260..266], b"wasm32");
+        let field = |i: usize| {
+            let f = &buf[i * 65..(i + 1) * 65];
+            let end = f.iter().position(|&b| b == 0).expect("NUL-terminated");
+            core::str::from_utf8(&f[..end]).unwrap().to_owned()
+        };
+        let abi = wasm_posix_shared::ABI_VERSION;
+        let host = wasm_posix_shared::abi::HOST_ADAPTER_VERSION;
+        let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+            .iter()
+            .map(|(m, _)| *m)
+            .collect();
+        assert_eq!(field(0), "Kandelo");
+        assert_eq!(field(1), "localhost");
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(field(2), alloc::format!("{abi}.{host}-{digest:08x}"));
+        assert_eq!(field(3), uname_version(&modules));
+        assert_eq!(field(4), "wasm32");
+        // The version leads with the digest and every name is a served module.
+        let mut words = field(3).split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words.remove(0), alloc::format!("{digest:08x}"));
+        for word in &words {
+            if !word.starts_with('+') {
+                assert!(modules.contains(&alloc::format!("kandelo.{word}").as_str()), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_uname_extension_digest_tracks_the_set_not_its_order() {
+        let base = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(base.iter().copied());
+        // FNV-1a 32 over "kandelo.klog.v1\nkandelo.stack.v1\n".
+        let mut expected: u32 = 0x811c_9dc5;
+        for &b in b"kandelo.klog.v1\nkandelo.stack.v1\n" {
+            expected = (expected ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+        assert_eq!(digest, expected);
+        assert_eq!(uname_extension_digest(base.iter().rev().copied()), digest);
+        assert_ne!(
+            uname_extension_digest(["kandelo.stack.v1", "kandelo.klog.v2"].into_iter()),
+            digest
+        );
+        assert_ne!(uname_extension_digest(["kandelo.stack.v1"].into_iter()), digest);
+        assert_eq!(uname_release(56, 44, 0xabc), "56.44-00000abc");
+    }
+
+    #[test]
+    fn test_uname_version_lists_sorted_names_after_the_digest() {
+        let modules = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            uname_version(&modules),
+            alloc::format!("{digest:08x} klog.v1 stack.v1")
+        );
+        assert_eq!(uname_version(&[]), alloc::format!("{:08x}", 0x811c_9dc5u32));
+    }
+
+    #[test]
+    fn test_uname_version_counts_the_names_that_do_not_fit() {
+        // 15-byte names: the digest plus three fit, with room for " +9".
+        let owned: Vec<alloc::string::String> = (0..12)
+            .map(|i| alloc::format!("kandelo.extension-{i:02}.v1"))
+            .collect();
+        let modules: Vec<&str> = owned.iter().map(|m| m.as_str()).collect();
+        let version = uname_version(&modules);
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            version,
+            alloc::format!("{digest:08x} extension-00.v1 extension-01.v1 extension-02.v1 +9")
+        );
+        assert!(version.len() < 65);
+
+        // When the last name fits exactly, no marker is needed.
+        let exact = ["kandelo.0123456789012345678901234567890123456789012345678901234"];
+        assert_eq!(uname_version(&exact).len(), 64);
+        assert!(!uname_version(&exact).contains('+'));
+        // One byte more and the name gives way to the count.
+        let over = ["kandelo.01234567890123456789012345678901234567890123456789012345"];
+        assert!(uname_version(&over).ends_with(" +1"));
+    }
+
+    #[test]
+    fn test_uname_machine_follows_process_pointer_width() {
+        let mut buf = [0xffu8; 390];
+        sys_uname(&mut buf, 8).unwrap();
+        assert_eq!(&buf[260..267], b"wasm64\0");
+        // The 6-field layout gets an empty, NUL-filled domainname.
+        assert!(buf[325..390].iter().all(|&b| b == 0));
     }
 
     #[test]
     fn test_uname_buffer_too_small() {
         let mut buf = [0u8; 100];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert_eq!(result, Err(Errno::EINVAL));
     }
 
@@ -44103,6 +44473,30 @@ mod tests {
     }
 
     #[test]
+    fn test_at_calls_reject_empty_path_before_dirfd_type() {
+        // POSIX makes an empty path ENOENT. With a non-directory or closed
+        // dirfd, ENOTDIR or EBADF would also describe the call; Kandelo
+        // reports the empty name. gnulib's fchmodat emulation probes files
+        // with readlinkat(fd, "") and treated ENOTDIR as a failure.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
+        let mut buf = [0u8; 64];
+        let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
+        let path_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_PATH | O_NOFOLLOW, 0).unwrap();
+        let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
+        for dirfd in [file_fd, path_fd, dir_fd, AT_FDCWD, 9999] {
+            assert_eq!(sys_fchmodat(&mut proc, &mut host, dirfd, b"", 0o600, 0), Err(Errno::ENOENT), "fchmodat dirfd={dirfd}");
+            assert_eq!(sys_faccessat(&mut proc, &mut host, dirfd, b"", 0, 0), Err(Errno::ENOENT), "faccessat dirfd={dirfd}");
+            assert!(matches!(sys_openat(&mut proc, &mut host, dirfd, b"", O_RDONLY, 0), Err(Errno::ENOENT)), "openat dirfd={dirfd}");
+            assert_eq!(sys_readlinkat(&mut proc, &mut host, dirfd, b"", &mut buf), Err(Errno::ENOENT), "readlinkat dirfd={dirfd}");
+        }
+        // A non-empty relative name still needs a directory dirfd.
+        assert_eq!(sys_fchmodat(&mut proc, &mut host, file_fd, b"name", 0o600, 0), Err(Errno::ENOTDIR));
+        assert_eq!(sys_readlinkat(&mut proc, &mut host, file_fd, b"name", &mut buf), Err(Errno::ENOTDIR));
+    }
+
+    #[test]
     fn test_readlinkat_real_dirfd_invalid() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -44917,6 +45311,7 @@ impl HostIO for TrackingHostIO {
             _handle: i32,
             _addr: &[u8],
             _port: u16,
+            _: crate::socket::PeerCred,
         ) -> Result<(), Errno> {
             Err(Errno::ECONNREFUSED)
         }
@@ -46074,7 +46469,7 @@ impl HostIO for NetMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52413,7 +52808,7 @@ impl HostIO for SymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52619,7 +53014,7 @@ impl HostIO for LoopMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52822,7 +53217,7 @@ impl HostIO for RelSymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {

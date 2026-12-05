@@ -27,7 +27,7 @@ WORK_DIR="$(cd "$WASM_POSIX_DEP_WORK_DIR" && pwd -P)"
 SDK_ZIP="$WASM_POSIX_DEP_KANDELO_SDK_BROWSER_BUNDLE_DIR/kandelo-sdk.zip"
 [ -f "$SDK_ZIP" ] || { echo "ERROR: $SDK_ZIP not found" >&2; exit 2; }
 
-EAGER_ROOTFS="$WORK_DIR/rootfs-eager.vfs.zst"
+EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
 # The rootfs lets a package or an output choose to install lazily (fetched
 # on first use). A build inside Kandelo has nothing to fetch from, so drop
 # those choices and let --default-install eager decide every output.
@@ -54,9 +54,9 @@ trap 'rm -rf -- "$TSX_TMP"' EXIT
 TMPDIR="$TSX_TMP" node "$REPO_ROOT/node_modules/tsx/dist/cli.mjs" \
     "$REPO_ROOT/images/vfs/scripts/build-kandelo-build-image.ts" \
     "$EAGER_ROOTFS" "$SDK_ZIP" "$WASM_POSIX_DEP_CLANG_DIR" \
-    "$OUT_DIR/kandelo-build-image.vfs.zst"
+    "$OUT_DIR/kandelo-build-image.kandelo-disk"
 
-[ -f "$OUT_DIR/kandelo-build-image.vfs.zst" ] || {
-    echo "ERROR: kandelo-build-image.vfs.zst was not produced" >&2
+[ -f "$OUT_DIR/kandelo-build-image.kandelo-disk" ] || {
+    echo "ERROR: kandelo-build-image.kandelo-disk was not produced" >&2
     exit 1
 }

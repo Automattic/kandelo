@@ -12,7 +12,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 const repoRoot = join(import.meta.dirname, "../..");
 const sourceOnly = join(repoRoot, "local-binaries/source-only-v1");
-const shellImage = join(sourceOnly, "programs/wasm32/shell.vfs.zst");
+const shellImage = join(sourceOnly, "programs/wasm32/shell.kandelo-disk");
 const coreutils = join(sourceOnly, "programs/wasm32/coreutils/coreutils.wasm");
 const bash = join(sourceOnly, "programs/wasm32/bash/bash.wasm");
 const kernel = join(sourceOnly, "kernel.wasm");
@@ -72,7 +72,8 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
         await expect(oversized.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
       } finally { await oversized.destroy(); closed = true; }
       expect(existsSync(journal)).toBe(false);
-      expect(existsSync(`${journal}.lock`)).toBe(false);
+      // The SQLite lock file persists. The retry below proves its
+      // exclusive transaction was released after the refusal.
       const retry = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(false),
         kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
       closed = false;

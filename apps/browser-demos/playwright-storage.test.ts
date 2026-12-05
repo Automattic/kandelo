@@ -6,14 +6,12 @@ import test from "node:test";
 import { browserStorageHome, ownedBrowserStorageRoot, removeBrowserStorageRoot,
   removeNewWritableStreams, writableStreamFiles } from "./playwright-storage";
 
-test("browser homes share one owned root and are removed together", async () => {
+test("the browser home lives in one owned root and is removed with it", async () => {
   const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   delete process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
   try {
-    const firefox = browserStorageHome("firefox");
     const webkit = browserStorageHome("webkit");
     const root = ownedBrowserStorageRoot()!;
-    assert.equal(firefox, join(root, "firefox"));
     assert.equal(webkit, join(root, "webkit"));
     assert.equal(browserStorageHome("webkit"), webkit);
     writeFileSync(join(webkit, "storage"), "persistent");

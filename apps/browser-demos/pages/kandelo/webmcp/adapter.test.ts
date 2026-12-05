@@ -53,6 +53,7 @@ async function mounted() {
     createTerminal: () => terminal,
     selectTerminal: () => {},
     launch: async () => {},
+    exportBootableImage: async () => ({ name: "computer.kandelo-disk", bytes: 1024, sha256: "a".repeat(64), downloadReady: true }),
     navigatePreview: () => false,
   } as AppBindings;
   const dispose = registerWebMcp(() => bindings);
@@ -61,6 +62,19 @@ async function mounted() {
     JSON.parse(await tools.get(`kandelo_${name}`)!.execute(args, { signal: new AbortController().signal }));
   return { call, attached, started, dispose, setStatus: (next: MachineStatus) => { status = next; } };
 }
+
+test("disk image export delegates to Kandelo and returns the staged artifact", async () => {
+  const app = await mounted();
+  try {
+    assert.deepEqual(await app.call("export_disk_image", {}), {
+      ok: true, name: "computer.kandelo-disk", bytes: 1024, sha256: "a".repeat(64), downloadReady: true,
+    });
+    app.setStatus("booting");
+    assert.equal((await app.call("export_disk_image", {})).error.code, "NOT_READY");
+  } finally {
+    app.dispose();
+  }
+});
 
 test("a dock terminal stays unattached until a terminal tool call", async () => {
   const { call, attached, dispose } = await mounted();
