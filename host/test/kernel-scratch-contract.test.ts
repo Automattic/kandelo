@@ -1347,6 +1347,42 @@ const auditAllowances: AuditAllowance[] = [
     why: "The independent offset/split/atomic/overflow oracle instantiates only its translated fixture in its own bounded Worker-local test memory. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
   },
   {
+    key: "crates/shared-memory-instrument/tests/fixtures/fast-path-node.mjs::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: 64, maximum: 128, shared: true })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The translator's inline single-page path oracle owns at most 128 pages of independent test memory in a disposable Node Worker. No Rust kernel or persistent browser/audio realm receives its storage; only copied check names leave the Worker.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/fast-path-node.mjs::<module>::wasm-instance-authority::WebAssembly.instantiate(await readFile(workerData), { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in fast-path fixture'); } } })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The inline single-page path oracle instantiates only its translated fixture in its own bounded Worker-local test memory. Instance exports and views remain in that disposable Worker; no kernel memory participates.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::ordinary::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The translator micro-benchmark's ordinary build owns its own fixed-size test memory in a disposable Worker (Node or browser). No Rust kernel or persistent realm receives it; only copied timings and checksums leave the Worker.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::ordinary::wasm-instance-authority::WebAssembly.instantiate(bytes, { env: { memory } })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The micro-benchmark instantiates only its ordinary fixture against that Worker-local memory; exports stay in the disposable Worker and no kernel memory participates.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::grouped::wasm-memory-authority::new WebAssembly.Memory({ initial: FRAME0 + pages, maximum: FRAME0 + pages, shared: true })",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The micro-benchmark's translated build owns a fixed protocol address space (root, scratch, replica and frames) in its own test memory in a disposable Worker. No Rust kernel or persistent realm receives it; only copied timings and checksums leave the Worker.",
+  },
+  {
+    key: "crates/shared-memory-instrument/tests/fixtures/bench-runner.mjs::grouped::wasm-instance-authority::WebAssembly.instantiate(bytes, imports)",
+    disposition: "non-kernel",
+    authorityOwner: "shared-memory",
+    why: "The micro-benchmark instantiates only its translated fixture against that Worker-local memory and a growth import that throws; exports stay in the disposable Worker and no kernel memory participates.",
+  },
+  {
     key: "host/src/dri/byte-snapshot.ts::<module>::wasm-authority-escape::WebAssembly.Memory.prototype",
     disposition: "kernel-read",
     why: "Captures only the native buffer getter for authenticating the original mapped process Memory and the independent device baseline; no Memory or buffer is captured at module scope.",

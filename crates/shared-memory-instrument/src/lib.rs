@@ -394,9 +394,7 @@ impl Rewrite<'_> {
         // Only source-function entries and source loop headers call this.
         // Appended address/queue helpers finish before a source safe point;
         // physical address temporaries never survive this call.
-        function.instruction(&I::GlobalGet(self.root()));
-        function.instruction(&I::GlobalGet(self.replica()));
-        function.instruction(&I::Call(self.helper_function("vm_checkpoint")));
+        function.instruction(&I::Call(self.poll()));
         self.stop_polls += 1;
     }
     fn source_function_index(&self, index: u32) -> u32 {
@@ -432,6 +430,20 @@ impl Rewrite<'_> {
         // The side entry stays after them so those indices do not move.
         self.init() + 1 + self.wrappers.len() as u32
     }
+    fn poll_type(&self) -> u32 {
+        self.side_init_type() + u32::from(self.side_module)
+    }
+    fn poll(&self) -> u32 {
+        // The safe-point poll follows the side entry, then the outlined
+        // access paths, one per wrapper.
+        self.side_init() + u32::from(self.side_module)
+    }
+    fn outlined_access(&self, wrapper: usize) -> u32 {
+        self.poll() + 1 + wrapper as u32
+    }
+    fn wrapper_type(&self, wrapper: usize) -> u32 {
+        self.helper.type_base + self.helper.shape.types.len() as u32 + 2 + wrapper as u32
+    }
     fn helper_function(&self, name: &str) -> u32 {
         self.helper.function_base + self.helper.shape.exports[name].1
     }
@@ -448,7 +460,7 @@ impl Rewrite<'_> {
             ts.ty().function(
                 std::iter::once(V::I32)
                     .chain(w.access.values.iter().copied())
-                    .chain(std::iter::once(V::I64))
+                    .chain(std::iter::once(V::I32))
                     .collect::<Vec<_>>(),
                 w.access.result,
             );
@@ -456,6 +468,7 @@ impl Rewrite<'_> {
         if self.side_module {
             ts.ty().function([], []);
         }
+        ts.ty().function([], []);
         self.types_done = true;
     }
     fn add_functions(&mut self, fs: &mut enc::FunctionSection) {
@@ -473,16 +486,123 @@ impl Rewrite<'_> {
         }
         fs.function(self.helper.type_base + self.helper.shape.types.len() as u32);
         for i in 0..self.wrappers.len() {
-            fs.function(
-                self.helper.type_base + self.helper.shape.types.len() as u32 + 2 + i as u32,
-            );
+            fs.function(self.wrapper_type(i));
         }
         if self.side_module {
             fs.function(self.side_init_type());
         }
+        fs.function(self.poll_type());
+        for i in 0..self.wrappers.len() {
+            fs.function(self.wrapper_type(i));
+        }
         self.functions_done = true;
     }
-    fn access_wrapper(&self, wrapper: &AccessWrapper) -> enc::Function {
+    fn access_wrapper(&self, index: usize, wrapper: &AccessWrapper) -> enc::Function {
+        let a = &wrapper.access;
+        // Parameters: base, the operation's values, the memarg offset (an
+        // i32 bit pattern of the unsigned u32). Locals: root, address, entry.
+        let mut f = enc::Function::new([(3, V::I32)]);
+        let offset = 1 + a.values.len() as u32;
+        let (root, p, entry) = (offset + 1, offset + 2, offset + 3);
+        let n = 1u32 << a.memarg.max_align;
+        let page_mask = layout::PAGE_BYTES as i32 - 1;
+        // Fast path: an access inside one virtual page whose page is within
+        // the current extent and whose entry grants the access's rights.
+        // It makes the outlined helper's checks (bound root; offset width
+        // and no wrap; extent by an acquire load of the root's page count;
+        // the entry's rights and frame; atomic alignment) and yields the
+        // same physical address, without a call. Every other access (a
+        // page-crossing span, scratch staging, a failed check) calls the
+        // unchanged outlined path, which traps where it must. Kept small:
+        // engines inline small wrappers at their call sites.
+        f.instruction(&I::Block(enc::BlockType::Empty));
+        f.instruction(&I::GlobalGet(self.root()));
+        f.instruction(&I::LocalTee(root));
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        // p = base + offset; p < base exactly when the unsigned sum
+        // exceeds u32::MAX (the helper's 64-bit width and wrap checks).
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(offset));
+        f.instruction(&I::I32Add);
+        f.instruction(&I::LocalTee(p));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::I32LtU);
+        f.instruction(&I::BrIf(0));
+        if a.atomic {
+            // Atomic alignment, which also keeps the access in one page.
+            f.instruction(&I::LocalGet(p));
+            f.instruction(&I::I32Const(n as i32 - 1));
+            f.instruction(&I::I32And);
+            f.instruction(&I::BrIf(0));
+        } else if n > 1 {
+            // The n bytes stay in one page: (p mod PAGE) <= PAGE - n.
+            f.instruction(&I::LocalGet(p));
+            f.instruction(&I::I32Const(page_mask));
+            f.instruction(&I::I32And);
+            f.instruction(&I::I32Const((layout::PAGE_BYTES - n) as i32));
+            f.instruction(&I::I32GtU);
+            f.instruction(&I::BrIf(0));
+        }
+        // Within one page, p + n <= pages * PAGE exactly when the page index
+        // is below the current page count (root word 0, acquire load).
+        f.instruction(&I::LocalGet(p));
+        f.instruction(&I::I32Const(layout::PAGE_BYTES.trailing_zeros() as i32));
+        f.instruction(&I::I32ShrU);
+        f.instruction(&I::LocalTee(entry));
+        f.instruction(&I::LocalGet(root));
+        f.instruction(&I::I32AtomicLoad(enc::MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
+        f.instruction(&I::I32GeU);
+        f.instruction(&I::BrIf(0));
+        // The page's entry, in the table after the root header. The slot of
+        // a page below the extent lies inside the root's table.
+        f.instruction(&I::LocalGet(root));
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(2));
+        f.instruction(&I::I32Shl);
+        f.instruction(&I::I32Add);
+        f.instruction(&I::I32Load(enc::MemArg {
+            offset: layout::ROOT_HEADER_BYTES.into(),
+            align: 2,
+            memory_index: 0,
+        }));
+        // Refuse a missing right or a missing frame (entry < PAGE).
+        f.instruction(&I::LocalTee(entry));
+        f.instruction(&I::I32Const(a.rights as i32));
+        f.instruction(&I::I32And);
+        f.instruction(&I::I32Const(a.rights as i32));
+        f.instruction(&I::I32Ne);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(layout::PAGE_BYTES as i32));
+        f.instruction(&I::I32LtU);
+        f.instruction(&I::BrIf(0));
+        // frame | page offset; a direct address, so a store needs no commit.
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(!page_mask));
+        f.instruction(&I::I32And);
+        f.instruction(&I::LocalGet(p));
+        f.instruction(&I::I32Const(page_mask));
+        f.instruction(&I::I32And);
+        f.instruction(&I::I32Or);
+        self.access_operation(&mut f, wrapper);
+        f.instruction(&I::Return);
+        f.instruction(&I::End);
+        // Every other access: the outlined path, a separate function so
+        // this one stays small.
+        for local in 0..=offset {
+            f.instruction(&I::LocalGet(local));
+        }
+        f.instruction(&I::Call(self.outlined_access(index)));
+        f.instruction(&I::End);
+        f
+    }
+    /// The checked outlined access, as before the fast path existed.
+    fn outlined_access_path(&self, wrapper: &AccessWrapper) -> enc::Function {
         let a = &wrapper.access;
         let mut f = enc::Function::new([(2, V::I32)]);
         let offset = 1 + a.values.len() as u32;
@@ -492,6 +612,7 @@ impl Rewrite<'_> {
             f.instruction(&I::LocalTee(base));
         }
         f.instruction(&I::LocalGet(offset));
+        f.instruction(&I::I64ExtendI32U);
         f.instruction(&I::I32Const(1 << a.memarg.max_align));
         if a.atomic {
             f.instruction(&I::I32Const(a.rights as i32));
@@ -510,6 +631,31 @@ impl Rewrite<'_> {
         if a.write && !a.atomic {
             f.instruction(&I::LocalTee(base + 1));
         }
+        self.access_operation(&mut f, wrapper);
+        if a.write && !a.atomic {
+            // vm_write_commit returns at once unless the helper chose
+            // scratch; test that here and call it only for staged stores.
+            f.instruction(&I::LocalGet(base + 1));
+            f.instruction(&I::GlobalGet(self.scratch()));
+            f.instruction(&I::I32Eq);
+            f.instruction(&I::If(enc::BlockType::Empty));
+            f.instruction(&I::LocalGet(base));
+            f.instruction(&I::LocalGet(offset));
+            f.instruction(&I::I64ExtendI32U);
+            f.instruction(&I::I32Const(1 << a.memarg.max_align));
+            f.instruction(&I::GlobalGet(self.root()));
+            f.instruction(&I::GlobalGet(self.scratch()));
+            f.instruction(&I::LocalGet(base + 1));
+            f.instruction(&I::Call(self.helper_function("vm_write_commit")));
+            f.instruction(&I::End);
+        }
+        f.instruction(&I::End);
+        f
+    }
+    /// With the physical address on the stack, push the operation's values
+    /// and perform it (waits and notify through their queue helpers).
+    fn access_operation(&self, f: &mut enc::Function, wrapper: &AccessWrapper) {
+        let a = &wrapper.access;
         for i in 0..a.values.len() {
             f.instruction(&I::LocalGet(1 + i as u32));
         }
@@ -532,15 +678,50 @@ impl Rewrite<'_> {
                 f.raw(wrapper.instruction.iter().copied());
             }
         }
-        if a.write && !a.atomic {
-            f.instruction(&I::LocalGet(base));
-            f.instruction(&I::LocalGet(offset));
-            f.instruction(&I::I32Const(1 << a.memarg.max_align));
-            f.instruction(&I::GlobalGet(self.root()));
-            f.instruction(&I::GlobalGet(self.scratch()));
-            f.instruction(&I::LocalGet(base + 1));
-            f.instruction(&I::Call(self.helper_function("vm_write_commit")));
-        }
+    }
+    /// The safe-point poll at every source function entry and loop header.
+    /// It reads what vm_checkpoint reads, in the same order (the group's
+    /// run word, the replica's run word, its stop request: acquire loads)
+    /// and returns when the replica runs with no request pending. Anything
+    /// else (an unbound root or replica, a stop, a request to acknowledge)
+    /// calls vm_checkpoint, which parks or traps as before.
+    fn safe_point_poll(&self) -> enc::Function {
+        let mut f = enc::Function::new([(2, V::I32)]);
+        let (root, replica) = (0, 1);
+        let load = |f: &mut enc::Function, local: u32, at: u32| {
+            f.instruction(&I::LocalGet(local));
+            if at != 0 {
+                f.instruction(&I::I32Const(at as i32));
+                f.instruction(&I::I32Add);
+            }
+            f.instruction(&I::I32AtomicLoad(enc::MemArg {
+                offset: 0,
+                align: 2,
+                memory_index: 0,
+            }));
+        };
+        f.instruction(&I::Block(enc::BlockType::Empty));
+        f.instruction(&I::GlobalGet(self.root()));
+        f.instruction(&I::LocalTee(root));
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::GlobalGet(self.replica()));
+        f.instruction(&I::LocalTee(replica));
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        load(&mut f, root, layout::ROOT_RUN);
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        load(&mut f, replica, layout::REPLICA_RUN);
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        load(&mut f, replica, layout::REPLICA_REQUEST);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::Return);
+        f.instruction(&I::End);
+        f.instruction(&I::LocalGet(root));
+        f.instruction(&I::LocalGet(replica));
+        f.instruction(&I::Call(self.helper_function("vm_checkpoint")));
         f.instruction(&I::End);
         f
     }
@@ -902,11 +1083,15 @@ impl Reencode for Rewrite<'_> {
             cs.function(&self.data_initializer(segment));
         }
         cs.function(&self.initialize());
-        for wrapper in &self.wrappers {
-            cs.function(&self.access_wrapper(wrapper));
+        for (index, wrapper) in self.wrappers.iter().enumerate() {
+            cs.function(&self.access_wrapper(index, wrapper));
         }
         if self.side_module {
             cs.function(&self.side_initialize());
+        }
+        cs.function(&self.safe_point_poll());
+        for wrapper in &self.wrappers {
+            cs.function(&self.outlined_access_path(wrapper));
         }
         Ok(())
     }
@@ -934,9 +1119,12 @@ impl Reencode for Rewrite<'_> {
                 let a = a.map_err(E::UserError)?;
                 *self.counts.entry(a.name.into()).or_default() += 1;
                 let key = operation_key(op).map_err(E::UserError)?;
-                // Preserve the full unsigned effective-address addition in the
-                // existing helper. Casting changes only the i64 bit pattern.
-                f.instruction(&I::I64Const(a.memarg.offset as i64));
+                // A memory32 memarg offset fits in 32 bits (validated). Pass
+                // its bit pattern; the wrapper adds it unsigned and the
+                // outlined path zero-extends it for the 64-bit helper sum.
+                let memarg_offset = u32::try_from(a.memarg.offset)
+                    .map_err(|_| error("memory32 offset wider than 32 bits"))?;
+                f.instruction(&I::I32Const(memarg_offset as i32));
                 f.instruction(&I::Call(self.init() + 1 + self.wrapper_indices[&key]));
                 continue;
             }

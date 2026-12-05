@@ -61,9 +61,8 @@ AI uint32_t page(uint32_t p, uint32_t rights, uint32_t root) {
     if ((e & rights) != rights || !(e & -PAGE)) fail();
     return (e & -PAGE) | (p & (PAGE - 1));
 }
-EXPORT("vm_span")
-uint32_t vm_span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
-    (void)effective(p, 0, n, root);
+// The span of an already checked effective range [p, p + n).
+AI uint32_t span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
     if (!n) return 0;
     uint32_t first = page(p, rights, root), contiguous = 1;
     uint64_t end = (uint64_t)p + n;
@@ -73,10 +72,15 @@ uint32_t vm_span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
     }
     return contiguous ? first : 0;
 }
+EXPORT("vm_span")
+uint32_t vm_span(uint32_t p, uint32_t n, uint32_t rights, uint32_t root) {
+    return span(effective(p, 0, n, root), n, rights, root);
+}
+// The access helpers check the effective range once, then find its span.
 EXPORT("vm_read_address")
 uint32_t vm_read_address(uint32_t base, uint64_t offset, uint32_t n, uint32_t root, uint32_t scratch) {
     uint32_t p = effective(base, offset, n, root);
-    uint32_t a = vm_span(p, n, 1, root);
+    uint32_t a = span(p, n, 1, root);
     if (a) return a;
     if (n > 16) fail();
     for (uint32_t i = 0; i < n; i++)
@@ -86,7 +90,7 @@ uint32_t vm_read_address(uint32_t base, uint64_t offset, uint32_t n, uint32_t ro
 EXPORT("vm_write_address")
 uint32_t vm_write_address(uint32_t base, uint64_t offset, uint32_t n, uint32_t root, uint32_t scratch) {
     uint32_t p = effective(base, offset, n, root);
-    uint32_t a = vm_span(p, n, 2, root);
+    uint32_t a = span(p, n, 2, root);
     if (a) return a;
     if (n > 16) fail();
     return scratch;
@@ -102,7 +106,7 @@ EXPORT("vm_atomic_address")
 uint32_t vm_atomic_address(uint32_t base, uint64_t offset, uint32_t n, uint32_t rights, uint32_t root) {
     uint32_t p = effective(base, offset, n, root);
     if (p & (n - 1)) fail();
-    uint32_t a = vm_span(p, n, rights, root);
+    uint32_t a = span(p, n, rights, root);
     if (!a) fail();
     return a;
 }

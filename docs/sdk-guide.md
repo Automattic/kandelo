@@ -1707,9 +1707,13 @@ logical page limits. Physical memory is group storage; host consumers must use
 explicit virtual-memory operations rather than treat its buffer as guest memory.
 The translator uses outlined checked accesses. Wrappers share an operation,
 alignment and lane while receiving each instruction's original constant offset
-as a private i64 argument. The checked helper still validates the complete
-effective address and permissions; this changes no public artifact interface.
-Other research optimization variants remain separate.
+as a private argument. A wrapper resolves an access that stays in one virtual
+page inline, with the checked helper's own checks (bound root, no address
+wrap, the extent by an acquire load of the page count, the entry's rights and
+frame, atomic alignment); every other access calls the unchanged checked
+helper, which validates the complete effective address and permissions. This
+changes no public artifact interface. Other research optimization variants
+remain separate.
 
 Bulk copies validate both complete virtual ranges before writing. Contiguous
 physical spans use an ordinary Wasm copy. Fragmented ranges can exceed the
