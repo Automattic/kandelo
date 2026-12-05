@@ -1,11 +1,11 @@
 //! Kandelo Rust guest fixture (P3): std::process::Command.
 //! The parent spawns itself with `--child` and checks the child's exit
-//! status. Exercises std::process (which prefers posix_spawn on musl) and
+//! status. Exercises std::process (which uses posix_spawn on Kandelo) and
 //! process-lifecycle (spawn/wait/exit) through Kandelo.
 //!
-//! REQUIRES fork instrumentation: std::process on musl uses fork+exec
-//! (the module imports kernel_fork + kernel_execve), and the kernel
-//! refuses to exec a non-instrumented artifact. Build, then run:
+//! REQUIRES fork instrumentation: std keeps a fork+exec fallback for
+//! commands posix_spawn cannot express, so the module imports kernel_fork,
+//! and the kernel refuses to exec a non-instrumented artifact. Build, then run:
 //!   scripts/run-wasm-fork-instrument.sh <build>.wasm -o <build>.inst.wasm
 //!   npx tsx examples/run-wasm.ts <build>.inst.wasm
 //! wasm-fork-instrument is verified to work on Rust/LLVM codegen.
