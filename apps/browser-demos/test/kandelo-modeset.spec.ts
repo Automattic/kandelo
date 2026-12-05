@@ -65,11 +65,25 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
   await expect.poll(async () => coloredPixels(await fluidPixels(page, canvas)),
     { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBe(0);
   const flips = async () => Number(/(\d+)\s+flips/i.exec(await modesetControls.innerText())?.[1] ?? 0);
-  const box = (await canvas.boundingBox())!;
+  // The drag runs between two mode pixels, aimed through the published
+  // geometry, and its dye must be there: modeset reads relative PS/2
+  // motion, so dye anywhere else means the pane's estimate of its cursor
+  // is off (it once started at a fixed 1920 x 1080 centre, and every drag
+  // landed up and to the left on a pane-sized mode).
+  const { mode } = await kmsGeometry(page);
+  const aimA = { x: Math.round(mode.width * 0.45), y: Math.round(mode.height * 0.55) };
+  const aimB = { x: Math.round(mode.width * 0.51), y: Math.round(mode.height * 0.51) };
+  const centre = { x: Math.round((aimA.x + aimB.x) / 2), y: Math.round((aimA.y + aimB.y) / 2) };
+  const half = Math.round(Math.min(mode.width, mode.height) * 0.1);
+  const dyeAtDrag = async () =>
+    coloredPixels(await modePixels(page, canvas, centre.x - half, centre.y - half, 2 * half, 2 * half));
+  const pointA = await modePixelToClient(page, canvas, aimA.x, aimA.y);
+  const pointB = await modePixelToClient(page, canvas, aimB.x, aimB.y);
   await canvas.focus();
-  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55);
+  await page.mouse.move(pointA.x, pointA.y);
   let first: number[] = [];
   let right = true;
+  let near = 0;
   try {
     await page.mouse.down();
     // A fast DOWN/move/UP can fit between guest frames: drain_mouse then
@@ -77,14 +91,19 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
     // held and observe real PAGE_FLIPs before releasing, without a sleep.
     await expect.poll(async () => {
       const beforeMotion = await flips();
-      await page.mouse.move(box.x + box.width * (right ? 0.51 : 0.45),
-        box.y + box.height * (right ? 0.51 : 0.55), { steps: 8 });
+      const target = right ? pointB : pointA;
+      await page.mouse.move(target.x, target.y, { steps: 8 });
       right = !right;
       await expect.poll(flips, { timeout: 10_000, intervals: [50, 100, 250] })
         .toBeGreaterThan(beforeMotion + 1);
       first = await fluidPixels(page, canvas);
-      return coloredPixels(first);
-    }, { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBeGreaterThan(16);
+      near = await dyeAtDrag();
+      return Math.min(coloredPixels(first), near);
+    }, { timeout: 60_000, intervals: [1_000, 2_000, 5_000], message: "dye at the drag" }).toBeGreaterThan(16);
+    // The replay ends with the dye at the drag, where this spec put it.
+    // Marked after the later "changed pixels" check, the dye had advected
+    // by the time of the mark (Task 11's first recording).
+    await markReplayCapture(page, "modeset-frame");
   } finally {
     await page.mouse.up();
   }
@@ -92,7 +111,6 @@ test("Kandelo modeset demo commits PAGE_FLIPs through /dev/dri/card0", async ({ 
     .poll(async () => changedPixels(first, await fluidPixels(page, canvas)),
       { timeout: 60_000, intervals: [1_000, 2_000, 5_000] })
     .toBeGreaterThan(16);
-  await markReplayCapture(page, "modeset-frame");
 });
 
 // Play-through (Rust GPU slice 7 Task 6): a person resizes the browser

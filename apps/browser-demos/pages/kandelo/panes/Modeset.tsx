@@ -211,11 +211,11 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   // Pointer events cover mouse, touch, and pen with one listener set; a
   // touch acts as a left-button mouse. The wasm side has no
   // absolute-cursor input — it integrates int8 deltas from PS/2 packets
-  // — so we mirror the wasm cursor estimate here (centered at the FB
+  // — so we mirror the wasm cursor estimate here (centered at the mode's
   // midpoint, matching modeset.c's initial `cursor_x/y = CANVAS_W/H / 2`)
   // and snap it to the OS pointer on pointerenter (or a touch press)
   // with a synthetic teleport delta. Browser Y grows down, PS/2 dy is
-  // positive-up, so flip once in `sendDelta`. Large jumps get chunked
+  // positive-up, so flip once in `handlePointerAt`. Large jumps get chunked
   // into legal i8 packets — without that, a fast drag wraps
   // `(int8_t)pkt[1]` and `drain_mouse()` interprets it as the opposite
   // direction.
@@ -224,8 +224,14 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     if (!canvas) return;
 
     let closed = false;
-    let wasmCursorX = MODESET_FB_W / 2;
-    let wasmCursorY = MODESET_FB_H / 2;
+    // The estimate starts where modeset.c starts its cursor, the centre of
+    // the mode it scans out (`CANVAS_W / 2`, integer division), once the
+    // first frame says what that mode is. WHY not the seed constants: on a
+    // kgpu display machine the mode follows the pane (1280 x 606, say),
+    // and an estimate started at 960, 540 put every drag's dye 320 px left
+    // and 237 px up of the pointer (slice 7 round 10, the modeset replay).
+    let wasmCursorX: number | null = null;
+    let wasmCursorY = 0;
     let buttons = 0;
     let lastPointerType = "";
     let activePointerId: number | null = null;
@@ -263,16 +269,20 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
       // to the nearest mode edge.
       return kmsClientToModePixel(canvas.getBoundingClientRect(), geometry, clientX, clientY);
     };
-    const sendDelta = (dx: number, dy: number) => {
+    const handlePointerAt = (canvasX: number, canvasY: number) => {
+      if (wasmCursorX === null) {
+        const dims = fbDims();
+        if (!dims) return;
+        wasmCursorX = Math.floor(dims.w / 2);
+        wasmCursorY = Math.floor(dims.h / 2);
+      }
+      // Difference rounded positions, not rounded deltas: repeated fractional
+      // steps must accumulate identically in the absolute and PS/2 devices.
+      const dx = Math.round(canvasX) - wasmCursorX, dy = Math.round(canvasY) - wasmCursorY;
       if (dx === 0 && dy === 0) return;
       injectChunkedMouseMotion(sink, dx, -dy, buttons);
       wasmCursorX += dx;
       wasmCursorY += dy;
-    };
-    const handlePointerAt = (canvasX: number, canvasY: number) => {
-      // Difference rounded positions, not rounded deltas: repeated fractional
-      // steps must accumulate identically in the absolute and PS/2 devices.
-      sendDelta(Math.round(canvasX) - wasmCursorX, Math.round(canvasY) - wasmCursorY);
     };
     // Absolute-position pointer feed for evdev consumers (SDL2's
     // KMSDRM backend reads `/dev/input/event1`, which the PS/2
