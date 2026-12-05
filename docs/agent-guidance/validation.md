@@ -384,9 +384,10 @@ WebKit runner, a new nonpersistent context can reject even
 `navigator.storage.getDirectory()` with an `UnknownError`; a subsequent
 cleanup request can then stall. Diagnose the fixture's storage access before
 attributing that failure to filesystem recovery or masking it with retries.
-Firefox retains a separate home directory: macOS privacy
-protection can reject traversal of its standard user directories, even in
-an isolated home. Do not bypass those protections with a blanket sweeper.
+Firefox and Chromium launch with the user's real home directory.
+Playwright 1.65 and later bundle Firefox 159, which no longer needs a
+substitute home to start on macOS 27 without Full Disk Access
+([microsoft/playwright#42768](https://github.com/microsoft/playwright/issues/42768)).
 
 WebKit also creates `FileSystemWritableStream*` staging copies in the macOS
 temporary directory's

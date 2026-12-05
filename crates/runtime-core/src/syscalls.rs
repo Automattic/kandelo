@@ -1356,10 +1356,8 @@ fn commit_exec_state_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
-    proc.alt_stack_sp = 0;
-    proc.alt_stack_flags = 2; // SS_DISABLE
-    proc.alt_stack_size = 0;
-    proc.alt_stack_depth = 0;
+    proc.main_thread_signals.alt_stack = Default::default();
+    proc.main_thread_signals.stack_fault = None;
     for timer_id in 0..proc.posix_timers.len() as u32 {
         proc.remove_posix_timer_notification(timer_id);
     }
@@ -18121,9 +18119,14 @@ fn sys_connect_impl(
                 let net_handle = if let Some(handle) = sock.host_net_handle { handle } else { crate::socket::allocate_host_net_handle()? };
                 let was_connecting = sock.state == SocketState::Connecting;
                 if !was_connecting {
-                    if sock.bind_port != 0 || sock.bind_addr != [0;4] {
-                        host.host_net_connect_from(net_handle,&ip,port,sock.bind_addr,sock.bind_port)?;
-                    } else {host.host_net_connect(net_handle, &ip, port)?;}
+                    let peer = socket_peer_cred(proc);
+                    if sock.bind_port != 0 || sock.bind_addr != [0; 4] {
+                        host.host_net_connect_from(
+                            net_handle, &ip, port, sock.bind_addr, sock.bind_port, peer,
+                        )?;
+                    } else {
+                        host.host_net_connect(net_handle, &ip, port, peer)?;
+                    }
                     let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.state = SocketState::Connecting;
                     sock.host_net_handle = Some(net_handle);
@@ -27599,7 +27602,7 @@ mod tests {
             }
             Ok(buf.len())
         }
-        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             self.net_connect_calls.push((handle, addr.to_vec(), port));
             self.net_connect_result
         }
@@ -45310,6 +45313,7 @@ impl HostIO for TrackingHostIO {
             _handle: i32,
             _addr: &[u8],
             _port: u16,
+            _: crate::socket::PeerCred,
         ) -> Result<(), Errno> {
             Err(Errno::ECONNREFUSED)
         }
@@ -46467,7 +46471,7 @@ impl HostIO for NetMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52806,7 +52810,7 @@ impl HostIO for SymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -53012,7 +53016,7 @@ impl HostIO for LoopMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -53215,7 +53219,7 @@ impl HostIO for RelSymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {

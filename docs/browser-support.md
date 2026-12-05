@@ -107,7 +107,7 @@ Native Safari has not been checked for this reproduction.
 
 ### Key Design Decisions
 
-- **Kernel in dedicated worker**: Browser syscall notification remains event-driven through `Atomics.waitAsync`; it does not poll channels. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue, allowing syscall handling and worker messages to keep progressing together under multi-process bridge load. Node.js keeps its native/default batching unchanged. The immediate queue yields after
+- **Kernel in dedicated worker**. Browser syscall notification uses `Atomics.waitAsync`. The browser schedules each channel relisten through its MessageChannel-backed `setImmediate` queue. A syscall that is already pending runs in that task. A pending syscall observed at registration or after a native wait schedules a dispatch task so Worker messages and timers can run. Node.js keeps its default batching. The immediate queue yields after
   four milliseconds of continuous work through `scheduler.yield()` where
   available, otherwise through the timer queue. A rejected scheduler yield
   also falls back to a timer. This keeps device clocks, blocked
@@ -138,7 +138,6 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
-- **Kernel in dedicated worker**: Browser syscall notification remains event-driven through `Atomics.waitAsync`; it does not poll channels. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue, allowing syscall handling and worker messages to keep progressing together under multi-process bridge load. Node.js keeps its native/default batching unchanged.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,
@@ -315,6 +314,7 @@ pipe pair.
 - Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
 - IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
 - `LocalVirtualNetwork` attaches multiple browser Kandelo machines to virtual IPv4 addresses in one browser session
+- A page can use `BrowserKernel.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
 - The network lab at `/pages/network/` is intended to run GNU Netcat (`nc`)
   and `curl` against those virtual sockets. Its current browser verification is

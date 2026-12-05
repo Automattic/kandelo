@@ -10,6 +10,8 @@ import {
   RESERVED_MODULE_PREFIX,
   STACK_IMPORT,
   STACK_MODULE,
+  STACK_FAULT_IMPORT,
+  STACK_FAULT_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
   MEMORY_GROUP_MODULE,
@@ -32,6 +34,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [LOADER_MODULE, LOADER_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],
+  [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
 ]);
 /** The grouped SDK's kernel requests: one `(i32) -> i32` function per module. */
 const GROUPED_KERNEL_IMPORTS: ReadonlyMap<string, string> = new Map([

@@ -1214,6 +1214,7 @@ prepared_files=(
     target/fixture-host/release/xtask
     local-binaries/kernel.wasm
     local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+    local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
     local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
     host/wasm/rootfs.kandelo-disk
     examples/gencat.wasm

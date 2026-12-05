@@ -41,6 +41,7 @@
 #include <sys/msg.h>
 #include <sys/shm.h>
 #include <sys/sem.h>
+#include <sys/resource.h>
 #include <bits/kandelo_channel_scalars.h>
 #include <bits/kandelo_process_layouts.h>
 #include <bits/kandelo_syscall_marshal.h>
@@ -174,6 +175,7 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                               long long a4, long long a5, long long a6,
                               int cancellation_point,
                               uint32_t extra_request_flags);
+extern void __kandelo_note_stack_rlimit(uintptr_t rlim_ptr);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
@@ -554,8 +556,14 @@ _Static_assert(offsetof(siginfo_t, si_overrun)
  * threads' pointer arithmetic into the same memory region. */
 #if __SIZEOF_POINTER__ == 8
 __asm__(".globaltype __channel_base, i64\n");
+__asm__(
+	".globaltype __stack_limit, i64\n"
+	".globaltype __stack_base, i64\n");
 #else
 __asm__(".globaltype __channel_base, i32\n");
+__asm__(
+	".globaltype __stack_limit, i32\n"
+	".globaltype __stack_base, i32\n");
 #endif
 
 static inline uintptr_t get_channel_base(void) {
@@ -741,7 +749,7 @@ int vfork(void)
 extern long __syscall_cp_check(long r);
 extern int __syscall_cp_cancel_wake_allowed(void);
 
-static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
+static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered, int already_switched)
 {
     *delivered = 0;
     uint32_t *sig_signum_ptr  = (uint32_t *)(uintptr_t)(base + CH_SIG_SIGNUM);
@@ -826,16 +834,34 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
     /* Clear signal delivery area before calling handler */
     *sig_signum_ptr = 0;
 
-    /* Save the current shadow stack pointer and switch to alt stack
-     * if the kernel told us to.  We use inline asm to access the wasm
-     * __stack_pointer global directly.  The saved_sp local lives in a
-     * wasm register (not on the shadow stack) so it survives the switch. */
+    /* Save the shadow-stack window and switch to the alt stack when the
+     * kernel told us to. Limit and base move first, in this same function:
+     * a helper that returned would fault on its epilogue, because the
+     * caller's pointer is outside the new window. The saved values live in
+     * wasm registers, so they survive the switch. */
+    uintptr_t saved_limit = 0;
+    uintptr_t saved_base = 0;
     void *saved_sp = 0;
-    if (alt_sp != 0) {
-        __asm__ volatile("global.get __stack_pointer\nlocal.set %0" : "=r"(saved_sp));
-        void *new_sp = (void *)(uintptr_t)(alt_sp + alt_size);
-        /* Shadow stack grows downward — set to top of alt stack buffer */
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(new_sp));
+    int switched = alt_sp != 0 && !already_switched;
+    if (switched) {
+        uintptr_t alt_low = alt_sp;
+        uintptr_t alt_high = (alt_sp + alt_size) & ~(uintptr_t)15;
+        __asm__ volatile(
+            "global.get __stack_limit\n"
+            "local.set %0\n"
+            "global.get __stack_base\n"
+            "local.set %1\n"
+            "global.get __stack_pointer\n"
+            "local.set %2\n"
+            "local.get %3\n"
+            "global.set __stack_limit\n"
+            "local.get %4\n"
+            "global.set __stack_base\n"
+            "local.get %4\n"
+            "global.set __stack_pointer\n"
+            : "=&r"(saved_limit), "=&r"(saved_base), "=&r"(saved_sp)
+            : "r"(alt_low), "r"(alt_high)
+            : "memory");
     }
 
     kandelo_caught_handler_depth++;
@@ -864,6 +890,9 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
         if (si_code == SI_TIMER) {
             info.si_timerid = siginfo_word_1;
             info.si_overrun = siginfo_word_2;
+        } else if (signum == SIGSEGV && si_code == SEGV_MAPERR) {
+            uint64_t address = (uint32_t)siginfo_word_1 | ((uint64_t)(uint32_t)siginfo_word_2 << 32);
+            info.si_addr = (void *)(uintptr_t)address;
         } else {
             info.si_pid = (pid_t)siginfo_word_1;
             info.si_uid = (uid_t)(uint32_t)siginfo_word_2;
@@ -884,9 +913,24 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
         sa((int)signum);
     }
 
-    /* Restore shadow stack before making further syscalls */
-    if (saved_sp != 0) {
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(saved_sp));
+    /* The fault trampoline terminates if its handler returns. Keep the
+     * alternate stack marked active until that terminal request. */
+    if (already_switched)
+        return flags;
+
+    /* Restore the previous window before the next shadow-stack assignment.
+     * Limit and base move first so that assignment is inside the window. */
+    if (switched) {
+        __asm__ volatile(
+            "local.get %0\n"
+            "global.set __stack_limit\n"
+            "local.get %1\n"
+            "global.set __stack_base\n"
+            "local.get %2\n"
+            "global.set __stack_pointer\n"
+            :
+            : "r"(saved_limit), "r"(saved_base), "r"(saved_sp)
+            : "memory");
     }
 
     /* Notify kernel that signal handler has returned.
@@ -901,6 +945,14 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
                  (long)(uintptr_t)&old_mask, 0, 8, 0, 0);
 
     return flags;
+}
+
+/* The stackless fault entry has already switched to the kernel-selected
+ * alternate stack. Use the same frame bookkeeping as a syscall signal. */
+void __kandelo_deliver_stack_fault(void)
+{
+    int delivered;
+    __deliver_pending_signal(get_channel_base(), &delivered, 1);
 }
 
 /* ================================================================== */
@@ -1897,7 +1949,8 @@ restart_wait_syscall:
      * semantics (raise() doesn't return until signal handler completes). */
     delivered_flags = __deliver_pending_signal(
         get_channel_base(),
-        &delivered_signal
+        &delivered_signal,
+        0
     );
 
     /* A host-deferred blocking operation or slow PCM drain completes the
@@ -1941,6 +1994,8 @@ restart_wait_syscall:
     if (err) {
         return -(long)err;
     }
+    if (n == SYS_prlimit64 && a1 == 0 && a2 == RLIMIT_STACK && a3 != 0)
+        __kandelo_note_stack_rlimit((uintptr_t)a3);
     return result;
 }
 

@@ -24,6 +24,16 @@ function copy(bytes: ArrayBuffer): ArrayBuffer {
 
 const noRetention = { maxBytes: 0, idleMs: 0 };
 
+/**
+ * A kernel file version, as each exec of one unchanged file presents it.
+ * Separate calls name separate files.
+ */
+let lastFileVersion = 0n;
+async function fileVersion(): Promise<{ kernel: WebAssembly.Instance; version: bigint }> {
+  const kernel = new WebAssembly.Instance(await WebAssembly.compile(moduleBytes("kernel")));
+  return { kernel, version: ++lastFileVersion };
+}
+
 function forceGc(): () => void {
   setFlagsFromString("--expose-gc");
   return runInNewContext("gc") as () => void;
@@ -212,6 +222,108 @@ describe("WasmModuleCache", () => {
     // A module larger than the whole bound is never retained.
     await cache.programModule(moduleBytes("big", 40));
     expect(cache.stats()).toMatchObject({ retainedEntries: 2 });
+  });
+
+  it("retains large modules in their own pool without evicting small ones", async () => {
+    const small = moduleBytes("s");
+    const large = moduleBytes("L", 40);
+    const cache = new WasmModuleCache({
+      retention: {
+        maxBytes: small.byteLength * 2,
+        largeMaxBytes: large.byteLength * 2,
+        idleMs: 60_000,
+      },
+    });
+    // A large module joins its pool at its second launch of the same file.
+    const twice = async (bytes: ArrayBuffer) => {
+      const file = await fileVersion();
+      await cache.programModule(copy(bytes), file);
+      await cache.programModule(copy(bytes), file);
+    };
+
+    await cache.programModule(moduleBytes("a"));
+    await cache.programModule(moduleBytes("b"));
+    await twice(moduleBytes("L1", 39));
+    await twice(moduleBytes("L2", 39));
+    expect(cache.stats()).toMatchObject({
+      retainedEntries: 4,
+      retainedBytes: small.byteLength * 2 + large.byteLength * 2,
+      retainedLargeBytes: large.byteLength * 2,
+    });
+    // A third large module evicts the oldest large one, never a small one.
+    await twice(moduleBytes("L3", 39));
+    expect(cache.stats()).toMatchObject({
+      retainedEntries: 4,
+      retainedLargeBytes: large.byteLength * 2,
+    });
+    // A third small module evicts the oldest small one, never a large one.
+    await cache.programModule(moduleBytes("c"));
+    expect(cache.stats()).toMatchObject({
+      retainedEntries: 4,
+      retainedLargeBytes: large.byteLength * 2,
+    });
+    // A module larger than the large pool is never retained.
+    await twice(moduleBytes("huge", 100));
+    expect(cache.stats()).toMatchObject({ retainedEntries: 4 });
+  });
+
+  it("holds a large module only once it is launched again within the window", async () => {
+    vi.useFakeTimers();
+    const cache = new WasmModuleCache({
+      retention: { maxBytes: 8, largeMaxBytes: 1 << 20, idleMs: 30_000 },
+      now: () => Date.now(),
+    });
+    const bytes = moduleBytes("L", 40);
+    const file = await fileVersion();
+    await cache.programModule(copy(bytes), file);
+    expect(cache.stats().retainedEntries).toBe(0);
+    // A launch after the window closed is again a first use.
+    await vi.advanceTimersByTimeAsync(30_001);
+    await cache.programModule(copy(bytes), file);
+    expect(cache.stats().retainedEntries).toBe(0);
+    await vi.advanceTimersByTimeAsync(29_000);
+    await cache.programModule(copy(bytes), file);
+    expect(cache.stats()).toMatchObject({
+      retainedEntries: 1,
+      retainedLargeBytes: bytes.byteLength,
+    });
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(cache.stats()).toMatchObject({
+      retainedEntries: 0,
+      retainedBytes: 0,
+      retainedLargeBytes: 0,
+    });
+  });
+
+  it("restarts the window when the host releases a module", async () => {
+    vi.useFakeTimers();
+    const compile = vi.fn((bytes: ArrayBuffer) => WebAssembly.compile(bytes));
+    const cache = new WasmModuleCache({
+      compile,
+      retention: { maxBytes: 8, largeMaxBytes: 1 << 20, idleMs: 30_000 },
+      now: () => Date.now(),
+    });
+    const bytes = moduleBytes("L", 40);
+    const file = await fileVersion();
+    // The first run outlives the window; its end still counts as a use.
+    const module = await cache.programModule(copy(bytes), file);
+    await vi.advanceTimersByTimeAsync(45_000);
+    cache.released(module);
+    await vi.advanceTimersByTimeAsync(20_000);
+    // The second launch within the window of that end joins the pool.
+    expect(await cache.programModule(copy(bytes), file)).toBe(module);
+    expect(cache.stats().retainedEntries).toBe(1);
+    // The second run also outlives the window; its end renews it.
+    await vi.advanceTimersByTimeAsync(45_000);
+    cache.released(module);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(cache.stats().retainedEntries).toBe(1);
+    expect(compile).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(cache.stats().retainedEntries).toBe(0);
+    // A module the cache did not produce is ignored.
+    cache.released(await WebAssembly.compile(moduleBytes("x")));
+    expect(cache.stats().retainedEntries).toBe(0);
   });
 
   it("releases retained modules once their idle window passes", async () => {

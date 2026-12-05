@@ -603,6 +603,12 @@ fn build_clang_args_internal(
     // flags went unused.
     let assembly_only_inputs =
         !has_source_files && parsed.other_args.iter().any(|a| is_assembly_input(a));
+    if !parsed.preprocess_only
+        && !assembly_only_inputs
+        && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
+    {
+        args.extend(crate::flags::no_red_zone_flags());
+    }
     if let Some(plugin) = &toolchain.calltypes_plugin {
         if !requests_cfi(&filtered)
             && !parsed.preprocess_only
@@ -1276,8 +1282,27 @@ pub fn run_compiler_driver(
             return Ok(exit_code);
         }
     }
+    // Fork-capable modules return above, still unoptimized: fork-instrument
+    // inserts this same check after its own wasm-opt. Doing it here would
+    // shift indices the instrumenter records.
+    apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
+}
+
+/// Reject a `__stack_pointer` that would leave the thread's stack window
+/// before the assignment is committed. Relocatable objects are left alone.
+fn apply_stack_guard(output: &str) -> Result<()> {
+    let Ok(module) = std::fs::read(output) else {
+        return Ok(());
+    };
+    if !is_wasm_module(&module) || is_relocatable(&module)? {
+        return Ok(());
+    }
+    if let Some(guarded) = stack_check::guard_stack_pointer(&module, true)? {
+        write_output(output, &guarded)?;
+    }
+    Ok(())
 }
 
 /// Guidance for a link that failed on a symbol Kandelo deliberately leaves

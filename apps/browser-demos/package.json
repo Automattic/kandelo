@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "@babel/parser": "^8.0.6",
-    "@playwright/test": "^1.63.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.4.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

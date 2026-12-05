@@ -1573,9 +1573,10 @@
   "extension_requests": {
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
-    "MEMORY_GROUP_BREAK_COW_V1": 603,
+    "MEMORY_GROUP_BREAK_COW_V1": 604,
     "MEMORY_GROUP_GROW_V1": 601,
     "PSYNC_V1": 602,
+    "STACK_FAULT_V1": 603,
     "descriptors": {
       "600": [
         {
@@ -1610,7 +1611,8 @@
             "type": "kernel-dereferenced"
           }
         }
-      ]
+      ],
+      "603": []
     }
   },
   "gl_buffer_snapshot_draw": {
@@ -2524,7 +2526,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 47,
+      "required_host_adapter_version": 49,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2778,7 +2780,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 47,
+    "version": 49,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6257,13 +6259,13 @@
       "kind": "func",
       "module": "env",
       "name": "host_net_connect",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
       "name": "host_net_connect_from",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

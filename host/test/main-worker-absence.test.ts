@@ -1,3 +1,4 @@
+import { WasmModuleCache } from "../src/wasm-module-cache";
 import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
@@ -92,6 +93,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
     CH_TOTAL_SIZE, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, SIGSEGV: 11,
     kernelWorker: {
+      wasmModules: new WasmModuleCache(),
       shouldLaunchPendingChild: () => true, registerProcess() {}, inheritProcessSharedMappings() {}, reserveHostRegionAt() {},
       processSecureExec: () => false, getKernelAbiVersion: () => 56, getKernelAbiContractDigest: () => "source-control",
       finalizePendingChildTermination: () => 0, killBlockedProcessForTeardown: async () => {},

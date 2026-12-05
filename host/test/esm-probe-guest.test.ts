@@ -212,7 +212,7 @@ describe("spidermonkey-node ESM probe", () => {
   const nodeWasm =
     (envNode && existsSync(envNode))
       ? envNode
-      : (tryResolveBinary("programs/spidermonkey-node.wasm") ??
+      : (tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm") ??
         (() => {
           const pkg = join(__dirname, "../../packages/registry/spidermonkey/bin/node.wasm");
           return existsSync(pkg) ? pkg : null;

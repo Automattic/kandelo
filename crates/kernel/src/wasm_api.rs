@@ -13,6 +13,9 @@
 //! 2. A `WasmHostIO` struct implementing the `HostIO` trait via those imports.
 //! 3. Process-table backed kernel state.
 //! 4. Export functions for syscall dispatch and process lifecycle.
+//!
+//! Decisions about blocked calls, parks, and stops live in `runtime-core`.
+//! An export encodes the answer it was given. It does not choose one.
 
 extern crate alloc;
 
@@ -256,7 +259,15 @@ unsafe extern "C" {
         mtime_nsec: i64,
         flags: u32,
     ) -> i32;
-    fn host_net_connect(handle: i32, addr_ptr: *const u8, addr_len: u32, port: u32) -> i32;
+    fn host_net_connect(
+        handle: i32,
+        addr_ptr: *const u8,
+        addr_len: u32,
+        port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
+    ) -> i32;
     fn host_net_connect_from(
         handle: i32,
         addr_ptr: *const u8,
@@ -264,6 +275,9 @@ unsafe extern "C" {
         port: u32,
         source: u32,
         source_port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
     ) -> i32;
     fn host_net_connect_status(handle: i32) -> i32;
     fn host_net_send(handle: i32, buf_ptr: *const u8, buf_len: u32, flags: u32) -> i32;
@@ -995,10 +1009,15 @@ impl HostIO for WasmHostIO {
         }
     }
 
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
-        let result =
-            unsafe { host_net_connect(handle, addr.as_ptr(), addr.len() as u32, port as u32) };
-        i32_to_result(result)
+    fn host_net_connect(
+        &mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno> {
+        i32_to_result(unsafe {
+            host_net_connect(
+                handle, addr.as_ptr(), addr.len() as u32, port as u32,
+                peer.pid, peer.uid, peer.gid,
+            )
+        })
     }
 
     fn host_net_connect_from(
@@ -1008,6 +1027,7 @@ impl HostIO for WasmHostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         i32_to_result(unsafe {
             host_net_connect_from(
@@ -1017,6 +1037,9 @@ impl HostIO for WasmHostIO {
                 port as u32,
                 u32::from_be_bytes(source),
                 source_port as u32,
+                peer.pid,
+                peer.uid,
+                peer.gid,
             )
         })
     }
@@ -6263,31 +6286,8 @@ fn activate_blocking_retry_for_current_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
-    proc.blocked_retries.begin_dispatch(tid)?;
-    let activation = if retry_token == 0 {
-        // A task holding a binding is blocked in a retried call, so it issues
-        // no other syscall. The one request a host sends on its behalf is the
-        // cancellation that ends a kernel-parked call (whose binding the
-        // park owns and releases when the cancellation completes it).
-        if proc.blocked_retries.has_binding_for_tid(tid)
-            && syscall_nr != syscall_numbers::SYS_THREAD_CANCEL
-        {
-            Err(Errno::EBUSY)
-        } else {
-            Ok(())
-        }
-    } else if retry_token < 0 {
-        Err(Errno::EINVAL)
-    } else {
-        match crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr) {
-            Ok(operation) => proc.blocked_retries.activate(tid, retry_token, operation),
-            Err(error) => Err(error),
-        }
-    };
-    if activation.is_err() {
-        proc.blocked_retries.clear_dispatch();
-    }
-    activation
+    proc.blocked_retries
+        .begin_host_dispatch(proc.pid, tid, syscall_nr, retry_token)
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -7628,6 +7628,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
         }
         wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
+        wasm_posix_shared::extension_requests::STACK_FAULT_V1 => {
+            let (_gkl, proc, locks) = unsafe { get_process_and_advisory_locks() };
+            let tid = syscalls::current_tid_for_process(proc);
+            crate::signal::request_stack_fault(proc, locks, &mut WasmHostIO, tid, args[0] as u64, a2 == 1);
+            0
+        }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
             // SYS_REALPATH: (path, buf, buf_len)
@@ -8689,15 +8695,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
 
         // SYS_RT_SIGRETURN: signal handler return — clean up alt stack state
         208 => {
-            let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+            let (_gkl, proc, _) = unsafe { get_process_and_advisory_locks() };
             proc.return_from_caught_handler_for(syscalls::current_tid_for_process(proc));
-            if proc.alt_stack_depth > 0 {
-                proc.alt_stack_depth -= 1;
-                if proc.alt_stack_depth == 0 {
-                    const SS_ONSTACK: u32 = 1;
-                    proc.alt_stack_flags &= !SS_ONSTACK;
-                }
-            }
             0
         }
 
@@ -11020,30 +11019,10 @@ fn execute_transfer_io_for_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.bind_current_tid(pid, tid)?;
     let activation = (|| {
-        let operation =
-            crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
+        crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        proc.blocked_retries.begin_dispatch(tid)?;
-        if retry_token == 0 {
-            let result = if proc.blocked_retries.has_binding_for_tid(tid) {
-                Err(Errno::EBUSY)
-            } else {
-                Ok(())
-            };
-            if result.is_err() {
-                proc.blocked_retries.clear_dispatch();
-            }
-            return result;
-        }
-        if retry_token < 0 {
-            proc.blocked_retries.clear_dispatch();
-            return Err(Errno::EINVAL);
-        }
-        let result = proc.blocked_retries.activate(tid, retry_token, operation);
-        if result.is_err() {
-            proc.blocked_retries.clear_dispatch();
-        }
-        result
+        proc.blocked_retries
+            .begin_host_dispatch(pid, tid, original_syscall, retry_token)
     })();
     if let Err(error) = activation {
         table.clear_current_tid_binding();
@@ -12232,7 +12211,7 @@ pub fn kernel_sigaltstack(
     process_pointer_width: i64,
 ) -> i32 {
     use crate::process_wire::{
-        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel, SIGALTSTACK_SS_DISABLE,
+        validate_sigaltstack_range, NativeSigaltstack, ProcessDataModel,
     };
 
     let model = match ProcessDataModel::from_width(process_pointer_width) {
@@ -12241,12 +12220,13 @@ pub fn kernel_sigaltstack(
     };
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
 
+    let tid = syscalls::current_tid_for_process(proc);
+    let alt_stack = &mut proc.thread_signals_mut(tid).expect("sigaltstack has a live task").alt_stack;
     let new_stack = if ss_ptr.is_null() {
         None
     } else {
         // POSIX: cannot modify alt stack while executing on it (SS_ONSTACK)
-        const SS_ONSTACK: u32 = 1;
-        if proc.alt_stack_flags & SS_ONSTACK != 0 {
+        if alt_stack.is_active() {
             return -(Errno::EPERM as i32);
         }
         // WHY: the host proved this exact record fits the kernel-owned scratch
@@ -12266,9 +12246,9 @@ pub fn kernel_sigaltstack(
 
     if !oss_ptr.is_null() {
         let old_stack = NativeSigaltstack {
-            sp: proc.alt_stack_sp,
-            flags: proc.alt_stack_flags,
-            size: proc.alt_stack_size,
+            sp: alt_stack.sp,
+            flags: alt_stack.flags(),
+            size: alt_stack.size,
         };
         let mut encoded = alloc::vec![0; model.sigaltstack_size()];
         if let Err(error) = crate::process_wire::write_sigaltstack(&mut encoded, old_stack, model) {
@@ -12281,15 +12261,7 @@ pub fn kernel_sigaltstack(
     }
 
     if let Some(stack) = new_stack {
-        if stack.flags & SIGALTSTACK_SS_DISABLE != 0 {
-            proc.alt_stack_sp = 0;
-            proc.alt_stack_flags = SIGALTSTACK_SS_DISABLE;
-            proc.alt_stack_size = 0;
-        } else {
-            proc.alt_stack_sp = stack.sp;
-            proc.alt_stack_flags = stack.flags;
-            proc.alt_stack_size = stack.size;
-        }
+        alt_stack.replace(stack);
     }
 
     let mut host = WasmHostIO;
@@ -17145,6 +17117,14 @@ fn announce_exits() {
     crate::wait_park::requeue_exit_notices(deferred);
 }
 
+/// Revisit child waits if the signal sweep recorded a new stop.
+fn settle_parks() -> bool {
+    if crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() }) {
+        settle_child_waits();
+    }
+    crate::wait_park::with(|parks| parks.pending_completions() != 0)
+}
+
 /// Re-decide every parked `wait4`/`waitid` once a child's waitable state has
 /// changed (`wait_park::note_children_changed`). Runs at the start of every
 /// wake-event and completion drain; with no change since the last pass it is
@@ -18603,19 +18583,12 @@ pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_
         }
     }
 
-    // Deliver any signals to the foreground process group (same pattern as SIGWINCH).
+    // Hand input signals to the process table after the PTY borrow ends.
     if signal_count > 0 {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        for i in 0..signal_count {
-            let (signum, fg_pgid) = pending_signals[i];
+        for &(signum, fg_pgid) in &pending_signals[..signal_count] {
             if fg_pgid > 0 {
-                let mut after = 0;
-                while let Some(pid) = table.next_pid_in_group(fg_pgid as u32, after) {
-                    after = pid;
-                    if let Some(proc) = table.get_mut(pid) {
-                        proc.raise_signal(signum);
-                    }
-                }
+                table.signal_pty_foreground_group(fg_pgid as u32, signum);
             }
         }
     }
@@ -18778,8 +18751,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
             settle_epoll_waits(now);
         }
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
@@ -18865,16 +18837,15 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_retry_waits();
     if let Some(now) = now {
         settle_epoll_waits(now);
-    }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    let drained = crate::wait_park::with(|parks| {
-        if let Some(now) = now {
+        crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
                 crate::image_build_determinism::credit_task_wait(pid, tid, ns);
             }
-        }
-        parks.sweep_signals(table);
+        });
+    }
+    settle_parks();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let drained = crate::wait_park::with(|parks| {
         // Nothing decided: no record to write and no pin to release.
         if parks.pending_completions() == 0 {
             return 0;
@@ -18954,8 +18925,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
 /// as before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_park_followup() -> i64 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         return -2;
     }
     match kernel_wait_next_timeout_ns() {

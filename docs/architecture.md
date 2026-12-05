@@ -86,7 +86,7 @@ copy-on-write. Every writer breaks such a page through the kernel before it
 stores. Host writes, atomic stores, read-modify-writes and notifies through a
 grouped source call the Rust access helper's `private` first, which breaks
 each copy-on-write page of the range and translates it again; reads and
-preflight checks never break. A process Worker sends request 603 on its own
+preflight checks never break. A process Worker sends request 604 on its own
 idle channel. The kernel Worker calls the `kernel_memory_group_break_cow`
 export through the scoped instance of the entry that makes the write. Rust
 copy-outs inside a kernel entry break at write time through
@@ -2425,6 +2425,14 @@ Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
+### Host PTY output
+
+Node and browser workers attach the host's PTY output forwarding before an
+ordinary or grouped process starts. When a child inherits a PTY slave across
+fork, its writes reach the same master as the parent's writes. The kernel
+owns the descriptor and PTY buffers, and the host forwards bytes from the
+master.
+
 ### Activity terminal ownership
 
 Browser activity launches allocate a fresh logical PTY and attach the normal
@@ -2556,16 +2564,67 @@ flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
 launches with the same executable identity share one in-flight compilation.
 
-On top of that a bounded retention window keeps recently launched modules
-strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
-seconds after its most recent launch, least recently launched evicted first.
-Modules larger than the bound (Quickshell at 75 MB, Waybar at 51 MB,
-qtgallery at 23 MB) are never retained past their last user. The window exists
-because weak references alone lose short-lived programs to the garbage
-collector between runs: a shell running coreutils `ls` 20 times compiled
-coreutils 10–13 times with weak references only, and once with the window
-(Node 24, measured). The bound keeps the retained code small next to the
-2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
+On top of that a bounded retention window keeps recently used modules
+strongly referenced, each for 30 seconds after its most recent use, in two
+pools evicted least recently used first. A use is a launch, or the end of a
+process running the module: both hosts report each process exit and each
+exec replacement to `WasmModuleCache.released`, so the window measures idle
+time and a program that runs longer than 30 seconds is still retained after
+it ends.
+
+| Pool | Holds | Bound |
+|---|---|---|
+| small | modules of at most 16 MiB | 16 MiB of Wasm bytes in total |
+| large | modules over 16 MiB (the guest `ldc2` at 26 MB, Waybar at 51 MB, Quickshell at 75 MB, the guest `clang` at 110 MB) launched at least twice within the window | 128 MiB of Wasm bytes in total |
+
+A module evicts only modules from its own pool, so one large program never
+pushes out the short programs a shell reuses, and many small programs never
+fill the large budget. A large module joins its pool at its second launch of
+the same executable identity (one archive extent, or one unchanged VFS file
+version); a launch without kernel provenance has an identity of its own and
+never repeats. Until then the cache remembers only its key, so a big
+application run once does not hold engine code after it exits. Once it has
+joined, each later launch or exit re-admits it, even when its window closed
+while a long run was still using it. The cache remembers at most 64 keys
+of each kind. A module over 128 MiB is never retained past its last user.
+
+The small pool exists because weak references alone lose short-lived
+programs to the garbage collector between runs: a shell running coreutils
+`ls` 20 times compiled coreutils 10–13 times with weak references only, and
+once with the window (Node 24, measured).
+
+The large pool exists for big programs a build runs again and again, such as
+a compiler driven by `make` or `dub`. With weak references alone the garbage
+collector drops such a module soon after each run, so every launch compiles
+it again. Measured on 2026-11-26 with Playwright's Chromium, Firefox and
+WebKit, one page per engine: the guest C compiler (`wasm32posix-cc` running
+the 110 MB guest `clang`) compiled a small C file six times back to back and
+twice more after 20 seconds idle.
+
+| Engine | Per launch, weak references only | Per launch, large pool (third launch on) | Engine compiles, weak only / large pool |
+|---|---|---|---|
+| Chromium | 1,140–1,195 ms | 645–683 ms | 12 / 5 |
+| Firefox | 879–1,594 ms | 826–969 ms | 10 / 4 |
+| WebKit | 2,549–2,938 ms | 2,434–2,522 ms | 9 / 3 |
+
+The engine compile counts cover the whole page, including `ldc2` runs before
+the C compiles. The guest `ldc2` (26 MB) gained little in the same runs: its
+module mostly survived between back-to-back launches anyway. With `clang`
+retained, the 128 MiB budget has no room for `ldc2` as well, so the least
+recently used of the two is evicted. These are single runs per engine on one
+Apple silicon Mac.
+
+Its cost is the retained engine code of at most 128 MiB of Wasm for 30
+seconds after the last use, next to SpiderMonkey's 2 GiB code arena. That
+is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
+ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
+keeps a Node kernel worker alive.
+
+A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
+`clang` (110 MB) and `ldc2` (26 MB) together, so a build that alternates
+between them evicts one at each switch. A larger budget would keep both at
+the cost of more retained engine code. Changing the default needs its own
+measurement, including engine memory on WebKit.
 
 **Cost.** A verified archive launch hashes only the small identity record
 for cache and fork-template lookup. The kernel still verifies the archive
@@ -3486,10 +3545,11 @@ Aggregate recovery and whole-process memory acceptance remain unfinished, so
 this is not yet general production persistent POSIX storage. Browser sessions use
 an OPFS `FileSystemSyncAccessHandle` in the kernel worker;
 its exclusive handle provides the single-writer lease and is closed on destroy.
-Node sessions use an absolute journal path and a sibling `.lock` directory;
-concurrent Node sessions fail closed, and a crash may require manual removal
-of a stale lock after confirming no writer remains. Journal paths must be
-private; neither adapter protects against an external writer. Offsets must
+Node sessions use an absolute journal path and an exclusive SQLite transaction
+on a sibling `.lock` file. Concurrent Node sessions fail closed. Closing the
+connection or exiting the process releases the lock, and the lock file stays
+in place for future sessions. Keep journal paths private because both adapters
+assume exclusive access by Kandelo. Offsets must
 fit JavaScript's safe-integer range. Nonpersistent boots still materialize
 source bytes. Journal-tail maps are admitted separately from namespace state;
 indexed checkpoints do not retain a location for every changed block in RAM.
@@ -5724,10 +5784,11 @@ WebRTC or proxy-based external transports should attach as additional `NetworkIO
 star segment: one `10.89.0.0/24` link whose hosting computer is `10.89.0.1` and
 forwards every packet between the computers that join it. A session starts and
 ends while machines run. Each kernel worker installs a `SessionNetwork` for the
-machine's whole life; without a session it behaves exactly like the backend it
-wraps (or like an absent network), and `RemoteSegmentRuntime` attaches and
-detaches segments through worker messages. Hosting assigns `10.89.0.1`; joining
-waits for the host's directory to assign the next free address. Wildcard UDP
+machine's whole life. It handles host TCP services and routes traffic to the
+session or the configured fallback backend.
+`RemoteSegmentRuntime` attaches and detaches segments through worker messages.
+Hosting assigns `10.89.0.1`. Joining waits for the host's directory to assign
+the next free address. Wildcard UDP
 sockets and TCP listeners opened before a session are replayed into it, so a
 program that was already listening hears the session. Leaving removes the
 address, resets streams that used it, and keeps wildcard sockets for the next
@@ -5738,6 +5799,34 @@ Both `NodeKernelHost` and `BrowserKernel` expose `hostRemoteNetwork`,
 kernel workers. Address ownership, forwarding, bindings and error decisions stay
 in the worker. Paired Node MessagePorts exercise the same segment. Node has no
 built-in WebRTC implementation; the RTC adapter is a browser transport boundary.
+
+A **host TCP service** lets an embedder accept its machine's guest TCP
+connections on an IPv4 address and port, like QEMU user networking's
+`guestfwd`. The embedder registers it with
+`BrowserKernel.serveHostTcp(address, port, onConnection)` or the matching
+`NodeKernelHost` method. The callback receives each connection as a
+`ReadableStream` and a `WritableStream`. Closing the writable stream
+half-closes the connection. Calling `connection.abort()` resets it.
+Each connection's `peer` reports the guest process ID and effective user
+and group IDs at `connect()` time. The kernel supplies those values in the
+service's private opening message. Closing the service unregisters it and
+resets its open connections.
+
+`SessionNetwork` routes connects to registered endpoints before the session
+and the internet backend. Services are private to the registering machine
+and stay outside the session's routing and listener directory. TCP connects
+to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
+registered for the destination port. The guest end of a service connection
+uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
+broadcast addresses, addresses in the session subnet, and duplicate endpoints.
+
+Both ends use `RemoteTcpEngine` over a MessagePort bounded by
+`SegmentPortBridge`, sharing the session's rules for flow control, half-close
+and reset. The kernel decides readiness from the engine's reported state.
+`host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
+and a Node guest's blocking connect, `poll` and half-close.
+`apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
+the browser host.
 
 The browser adapter carries raw unreliable UDP frames and reliable directory
 messages through bounded port bridges. Each direction admits at most 128 frames

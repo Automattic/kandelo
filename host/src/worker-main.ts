@@ -69,6 +69,7 @@ import {
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
   EXTENSION_REQUEST_PSYNC_V1,
+  EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
@@ -181,6 +182,8 @@ import {
   PSYNC_REQUEST_OFFSET,
   PSYNC_VERSION,
   PSYNC_VERSION_OFFSET,
+  STACK_FAULT_IMPORT,
+  STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
   STAT_CACHE_IMPORT,
@@ -1252,6 +1255,16 @@ export function buildDlopenImports(
         : () => 0,
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [STACK_FAULT_MODULE]: {
+      [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
+        // This caller has a stackless signal trampoline ready to consume the
+        // completion record immediately. Other host imports defer delivery.
+        const { errno } = invokeChannelSyscall(EXTENSION_REQUEST_STACK_FAULT_V1, [
+          BigInt.asUintN(ptrWidth * 8, BigInt(address)), mayCatch, reserved,
+        ], false);
+        return -errno;
+      },
+    },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
@@ -1512,6 +1525,7 @@ export function buildDlopenImports(
   const invokeChannelSyscall = (
     syscall: number,
     args: readonly (number | bigint)[],
+    deferSignals = true,
   ): { result: number; errno: number } => {
     const view = processDataView(memory);
     const base = channelOffset;
@@ -1523,7 +1537,8 @@ export function buildDlopenImports(
         true,
       );
     }
-    markDeferredSignalDelivery(view, base);
+    if (deferSignals) markDeferredSignalDelivery(view, base);
+    else clearDeferredSignalDelivery(view, base);
     channel.publishAndWait();
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const errno = view.getUint32(base + CH_ERRNO, true);

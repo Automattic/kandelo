@@ -7,6 +7,7 @@ host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
 host/test/advisory-lock-retry.test.ts	source-only
 host/test/append-contract.test.ts	source-only
+host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
@@ -135,6 +136,7 @@ host/test/exec-retirement-marker.test.ts	source-only
 host/test/exec-state-tracking.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
 host/test/execution-backend.test.ts	source-only
+host/test/fchmodat-gnulib-probe.test.ts	prepared-product
 host/test/fetch-backend.test.ts	source-only
 host/test/fifo-lifecycle-guest.test.ts	prepared-product
 host/test/file-read-buffer.test.ts	source-only
@@ -257,6 +259,7 @@ host/test/host-file-offset.test.ts	source-only
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
 host/test/host-stdin-pipe.test.ts	prepared-product
+host/test/host-tcp-service.test.ts	prepared-product
 host/test/http-preview-readiness.test.ts	source-only
 host/test/http-request-admission.test.ts	source-only
 host/test/http-retirement.test.ts	prepared-product
@@ -331,6 +334,9 @@ host/test/libkwl-smoke.test.ts	prepared-product
 host/test/libudev-input-id-smoke.test.ts	prepared-product
 host/test/libwayland-smoke.test.ts	prepared-product
 host/test/libxkbcommon-smoke.test.ts	prepared-product
+host/test/linux-run-http-egress.test.ts	source-only
+host/test/linux-run-integration.test.ts	prepared-product
+host/test/linux-run.test.ts	source-only
 host/test/locale-info.test.ts	prepared-product
 host/test/lock-kernel-wait.test.ts	prepared-product
 host/test/login.test.ts	prepared-product
@@ -428,6 +434,7 @@ host/test/php-browser-kernel-owned-vfs.test.ts	source-only
 host/test/php-phpt-harness.test.ts	prepared-product
 host/test/php-test-fixtures.test.ts	prepared-product
 host/test/php-test-lazy-assets.test.ts	prepared-product
+host/test/pipe-stop-continue.test.ts	prepared-product
 host/test/pixman-smoke.test.ts	prepared-product
 host/test/plain-catch-payload-lifetime.test.ts	source-only
 host/test/platform-node.test.ts	source-only
@@ -437,6 +444,7 @@ host/test/playwright-audio-policy.test.ts	source-only
 host/test/poll-timeout-preserves-pollfds.test.ts	prepared-product
 host/test/popen-daemon-regression.test.ts	prepared-product
 host/test/positioned-image-targets.test.ts	source-only
+host/test/posix-edge-errnos.test.ts	prepared-product
 host/test/posix-timer-thread.test.ts	prepared-product
 host/test/prepared-exec-target.test.ts	source-only
 host/test/prepared-memory-group-execution.test.ts	prepared-product
@@ -468,6 +476,7 @@ host/test/program-originals.test.ts	prepared-product
 host/test/program-policy-worker.test.ts	prepared-product
 host/test/psync-semantics.test.ts	prepared-product
 host/test/pthread-channel-reuse.test.ts	prepared-product
+host/test/pthread-process-model.test.ts	prepared-product
 host/test/pthread-shared-memory-growth.test.ts	prepared-product
 host/test/pthread-trap-semantics.test.ts	prepared-product
 host/test/pthread.test.ts	prepared-product
@@ -563,9 +572,11 @@ host/test/spawn-host-parity.test.ts	source-only
 host/test/spawn-pid-authority.test.ts	prepared-product
 host/test/sqlite-test-image.test.ts	prepared-product
 host/test/sqlite-testrunner-patch.test.ts	source-only
+host/test/stack-overflow-guard-guest.test.ts	prepared-product
 host/test/staged-rootfs-image.test.ts	source-only
 host/test/startup-crt-contract.test.ts	source-only
 host/test/startup-metadata-capacity.test.ts	source-only
+host/test/stat-lease.test.ts	source-only
 host/test/storage-close-ledger.test.ts	source-only
 host/test/storage-memory-budget.test.ts	source-only
 host/test/subprocess-seam-guest.test.ts	prepared-product
@@ -761,6 +772,7 @@ host/test/zip.test.ts	source-only
 packages/registry/bash/test/bash.test.ts	prepared-product
 packages/registry/bzip2/test/bzip2.test.ts	prepared-product
 packages/registry/composer/test/composer-shell.test.ts	prepared-product
+packages/registry/coreutils/test/coreutils-tree.test.ts	prepared-product
 packages/registry/coreutils/test/coreutils.test.ts	prepared-product
 packages/registry/cpython/test/posix-modules.test.ts	prepared-product
 packages/registry/curl/test/curl.test.ts	prepared-product

@@ -3118,6 +3118,8 @@ exit 2
     chmodSync(xtask, 0o755);
 
     for (const relPath of [
+      "local-binaries/test-fixtures/wasm32/kms-cursor.wasm",
+      "local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm",
       "host/wasm/rootfs.kandelo-disk",
       "examples/gencat.wasm",
       "examples/pthread_channel_reuse_test.wasm",

@@ -11,6 +11,9 @@ case "$check" in
         nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
         ;;
     scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
+    changelog)
+        scripts/dev-shell.sh --shell changelog-render python3 -m unittest discover -s tests/changelog -v
+        ;;
     docs)
         npm ci --no-audit --no-fund
         npm run docs:build

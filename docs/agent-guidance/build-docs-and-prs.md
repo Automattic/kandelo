@@ -17,6 +17,10 @@ scripts/dev-shell.sh ./run.sh setup
 scripts/dev-shell.sh bash
 ```
 
+For a focused check, use `scripts/dev-shell.sh --shell NAME <command>` with
+a named shell from `flake.nix`. The changelog checks use this option to
+select their native tooling independently of the Kandelo SDK.
+
 `./run.sh setup` checks both musl sysroots against their source and
 toolchain inputs and recorded installed core outputs. It rebuilds missing,
 stale, or altered cores through `scripts/build-musl.sh --ensure`, using
@@ -159,6 +163,20 @@ Vitest/conformance, so rebuild with `./run.sh setup` after any kernel Rust edit.
 
 ## Documentation And PRs
 
+Include a `changelog.d/` fragment with meaningful user or contributor changes.
+Lead with what someone can do or which problem is fixed; explain significant
+capabilities with concrete examples and a next step. During update review,
+choose a descriptive title and a few reader-relevant highlights. Give each
+distinct experience its own clear opening in language a junior developer
+can follow. Follow the editorial guidance in the changelog workflow below.
+For substantial additions, nominate a highlight in the fragment's optional
+`headline` and `highlight` front matter; update preparation collects those
+nominations automatically. Keep availability, limits, and evidence explicit.
+Use one primary category per outcome; breaking entries need migration
+instructions and limits. Follow the [changelog workflow](../changelog.md)
+for filenames, categories, validation, dated updates, and publishing. Edit
+canonical update files rather than the generated root `CHANGELOG.md`.
+
 PR titles and commit subjects must begin with a concise purpose prefix in the
 form `Area: Purpose`. Use the primary contract or capability affected, not a
 mechanical verb or team name. Common prefixes include:
@@ -188,9 +206,22 @@ A PR description explains what is changing in Kandelo and why the change
 matters to users or maintainers. Write for a developer who has not followed
 the work. Keep the title and description short, plain, and specific.
 
+Before drafting, describe the change from the user's perspective or in
+terms of the purpose Kandelo serves as a platform. Start with what people
+are trying to accomplish or what the platform needs to make possible.
+Explain how the change advances that purpose. For a batch, explain what
+the changes accomplish together.
+
+For example, someone opening a terminal should be able to keep typing in
+another window. Terminal startup and desktop input share the kernel Worker.
+Reusing an unchanged executable's validation result reduces launch work on
+that shared Worker. Measure input latency to establish whether the desktop
+responds sooner.
+
 **Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
 the PR delivers. A reader scanning the history should understand what became
-possible, correct, or more reliable.
+possible, correct, or more reliable, or what part of that outcome this PR
+delivers.
 
 **Description.** Use these headings in order.
 
@@ -205,6 +236,10 @@ possible, correct, or more reliable.
   help the reader find the relevant code.
 - `## Validation`. State which checks ran, what they showed, and which
   relevant checks did not run.
+
+When omitting a changelog fragment, put the note at the end of the PR
+description. Use the format in the changelog workflow. Add a
+`## Changelog` heading if the note needs a section of its own.
 
 A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its

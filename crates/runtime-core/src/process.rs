@@ -328,7 +328,13 @@ pub trait HostIO {
     ) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
     }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno>;
+    fn host_net_connect(
+        &mut self,
+        handle: i32,
+        addr: &[u8],
+        port: u16,
+        peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno>;
     fn host_net_connect_from(
         &mut self,
         handle: i32,
@@ -336,11 +342,12 @@ pub trait HostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         if source != [0; 4] || source_port != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
-        self.host_net_connect(handle, addr, port)
+        self.host_net_connect(handle, addr, port, peer)
     }
     /// Query the status of a host-delegated connect that was previously
     /// kicked off via `host_net_connect`. Returns `Ok(())` once the TCP
@@ -1413,13 +1420,6 @@ pub struct Process {
     pub next_ephemeral_port: u16,
     /// POSIX timers (timer_create / timer_settime).
     pub posix_timers: crate::IoBuffer<Option<PosixTimerState>>,
-    /// Alternate signal stack (sigaltstack): ss_sp, ss_flags, ss_size.
-    pub alt_stack_sp: u64,
-    pub alt_stack_flags: u32,
-    pub alt_stack_size: u64,
-    /// Number of nested signal handlers running with SA_ONSTACK on alt stack.
-    /// When > 0, SS_ONSTACK is set in alt_stack_flags.
-    pub alt_stack_depth: u32,
     /// Pipe FD pairs inherited from parent, for replay during fork child
     /// re-execution. Each entry is (read_fd, write_fd). sys_pipe pops
     /// from this list to return the correct FDs when the child re-runs
@@ -1828,10 +1828,6 @@ impl Process {
             fork_fd_actions: crate::IoBuffer::new(),
             next_ephemeral_port: 49152,
             posix_timers: crate::IoBuffer::new(),
-            alt_stack_sp: 0,
-            alt_stack_flags: 2, // SS_DISABLE
-            alt_stack_size: 0,
-            alt_stack_depth: 0,
             fork_pipe_replay: crate::io_buffer::IoBuffer::new(),
             has_exec: false,
             fb_binding: None,
@@ -2859,6 +2855,22 @@ impl Process {
         }
     }
 
+    pub fn thread_signals(&self, tid: u32) -> Option<&PerThreadSignalState> {
+        if self.is_main_thread(tid) {
+            Some(&self.main_thread_signals)
+        } else {
+            self.get_thread(tid).map(|thread| &thread.signals)
+        }
+    }
+
+    pub fn thread_signals_mut(&mut self, tid: u32) -> Option<&mut PerThreadSignalState> {
+        if self.is_main_thread(tid) {
+            Some(&mut self.main_thread_signals)
+        } else {
+            self.get_thread_mut(tid).map(|thread| &mut thread.signals)
+        }
+    }
+
     fn set_caught_handler_depth_for(&mut self, tid: u32, depth: u32) {
         if self.is_main_thread(tid) {
             self.caught_handler_depth = depth;
@@ -2970,6 +2982,9 @@ impl Process {
         if depth == 0 {
             return false;
         }
+        if let Some(state) = self.thread_signals_mut(tid) {
+            state.alt_stack.leave_handler(depth);
+        }
         self.set_caught_handler_depth_for(tid, depth - 1);
         if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
             returned.push(depth);
@@ -3041,11 +3056,17 @@ impl Process {
     /// cancellation.  The delivery record therefore restores the current
     /// replacement mask after the handler, preserving one logical restarted
     /// wait without exposing the caller's pre-wait mask between attempts.
-    pub fn install_caught_handler_mask_for(
+    #[cfg(test)]
+    pub fn install_caught_handler_mask_for(&mut self, tid: u32, action_mask: u64, signum: u32) -> u64 {
+        self.install_handler_mask_with_defer(tid, action_mask, signum, true)
+    }
+
+    pub fn install_handler_mask_with_defer(
         &mut self,
         tid: u32,
         action_mask: u64,
         signum: u32,
+        defer: bool,
     ) -> u64 {
         use crate::signal::SignalMaskWaitState;
 
@@ -3075,7 +3096,7 @@ impl Process {
         }
         self.set_blocked_for(
             tid,
-            handler_base_mask | action_mask | crate::signal::sig_bit(signum),
+            handler_base_mask | action_mask | if defer { crate::signal::sig_bit(signum) } else { 0 },
         );
         restore_mask
     }
@@ -3252,7 +3273,7 @@ pub mod test_host {
             }
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -3450,8 +3471,10 @@ pub mod test_host {
             b.fill(if self.entropy_fill_calls { self.entropy_calls as u8 } else { 0 });
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, h: i32, a: &[u8], p: u16) -> Result<(), Errno> {
-            NoopHost.host_net_connect(h, a, p)
+        fn host_net_connect(
+            &mut self, h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred,
+        ) -> Result<(), Errno> {
+            NoopHost.host_net_connect(h, a, p, peer)
         }
         fn host_net_connect_status(&mut self, h: i32) -> Result<(), Errno> {
             NoopHost.host_net_connect_status(h)

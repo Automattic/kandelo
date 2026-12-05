@@ -16,9 +16,43 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Guest TCP peer identity
+
+Host-adapter 47 adds the guest process ID and effective user and group IDs
+to the `host_net_connect` and `host_net_connect_from` imports. The host uses
+those scalars to identify new connections to embedder services. Rebuild the
+kernel and host together. Existing programs continue to use program ABI 56.
+
+## Caller-sized getgroups capacity
+
+Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
+still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
+from the shared descriptor's result bound. Before, the host rewrote a larger
+count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
+arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
+kernel would refuse the unclamped count, so rebuild the kernel and host
+together. Program ABI 56 and its digest are unchanged.
+
+## Synchronous stack-fault request
+
+Host-adapter 48 transports extension request 603, the channel request behind
+the `kandelo.stack-fault.v1` program extension (see
+[program-extensions.md](program-extensions.md#stack-fault-version-1)). A
+program whose linear-memory stack check fails calls that import with no shadow
+frame. Rust decides, under the kernel lock, whether the faulting task can run
+its `SIGSEGV` handler on its alternate stack; otherwise it records death by
+`SIGSEGV` through the ordinary signal-exit path. An older kernel answers
+request 603 with `ENOSYS`, so rebuild the kernel and host together. Program
+ABI 56 and its digest are unchanged: old programs import none of this, and a
+new program declares the extension explicitly.
+
+The per-task alternate stack moved from `Process` into
+`PerThreadSignalState`. POSIX gives each thread its own `sigaltstack`, and the
+overflow decision needs the faulting task's own stack and `SS_ONSTACK` state.
+
 ## Kernel-broken grouped copy-on-write
 
-Host-adapter 47 adds kernel-host extension request 603,
+Host-adapter 49 adds kernel-host extension request 604,
 `MEMORY_GROUP_BREAK_COW_V1`, for the grouped SDK interface
 `kandelo.memory-group-cow.v1`. Its exact function
 `__kandelo_memory_group_break_cow_v1(i32) -> i32` takes a virtual address in
@@ -43,7 +77,7 @@ breaks the same way. The host's access helper, compiled from
 and exports `private`, which breaks every copy-on-write page of a range
 before the write is translated. It adds rights bit `PRIVATE` (4) for wait
 and notify, and result code `NO_MEMORY` (-6). A process Worker serves each
-break as request 603 on its own idle channel. The kernel Worker calls the new
+break as request 604 on its own idle channel. The kernel Worker calls the new
 optional kernel export `kernel_memory_group_break_cow(pid, address) -> i64`
 for writes it makes between kernel entries: the physical address, or
 `-ENOMEM`, `-EFAULT` or `-ESRCH`. Copy-outs the kernel makes itself, inside
@@ -53,16 +87,6 @@ gate. A copy-out refused for lack of a frame fails with `ENOMEM`. Program
 ABI 56, its digest, the base syscall table and the supported-program
 baseline are unchanged. See
 [copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
-
-## Caller-sized getgroups capacity
-
-Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
-still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
-from the shared descriptor's result bound. Before, the host rewrote a larger
-count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
-arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
-kernel would refuse the unclamped count, so rebuild the kernel and host
-together. Program ABI 56 and its digest are unchanged.
 
 ## Positioned root filesystem
 
@@ -3300,6 +3324,8 @@ captures:
 - `host_adapter` — Rust-owned boot manifest metadata consumed by host
   adapters: manifest layout, host adapter protocol version, required
   worker feature bits, and required/optional kernel exports.
+  Export requirements are compared by name. Reordering the lists preserves
+  compatibility.
 - `process_memory_layout` — Rust-owned process memory layout metadata:
   Wasm page size, default process memory settings, main control pages,
   pthread slot page offsets, and the process-wasm thread-slot declaration

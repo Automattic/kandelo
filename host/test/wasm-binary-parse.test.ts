@@ -1776,7 +1776,7 @@ describe("wasm artifact policy helpers", () => {
 });
 
 const builtNodeBinary =
-  tryResolveBinary("programs/spidermonkey-node.wasm") ??
+  tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm") ??
   join(process.cwd(), "..", "packages/registry/spidermonkey-node/bin/node.wasm");
 
 describe.skipIf(!existsSync(builtNodeBinary))("built node.wasm artifact policy", () => {

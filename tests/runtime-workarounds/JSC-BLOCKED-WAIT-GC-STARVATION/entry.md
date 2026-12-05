@@ -67,7 +67,7 @@ pending, and writes the image-wide `heap_safepoint_bound_ns` only after it
 resets the channel to IDLE. Between the PENDING publication and the IDLE
 reset, the guest may store to no page but its channel. A grouped fork can
 leave any other private page copy-on-write, and breaking that alias needs
-request 603 on the same, still-busy channel. A store there failed grouped
+`MEMORY_GROUP_BREAK_COW_V1` on the same, still-busy channel. A store there failed grouped
 fork whenever a blocked thread's first timeout came after the fork (V8), or
 on any timeout (JSC). `host/test/channel-syscall-pending-window.test.ts`
 checks the linked glue for stores in that window.

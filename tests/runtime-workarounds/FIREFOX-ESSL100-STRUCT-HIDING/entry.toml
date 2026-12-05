@@ -20,3 +20,12 @@ reproduced = true
 date = 2026-11-05
 source = "suite"
 released = false
+
+[[observed]]
+runtime = "firefox"
+version = "159.0"
+os = "macos"
+reproduced = false
+date = 2026-12-04
+source = "suite"
+released = false

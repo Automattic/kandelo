@@ -280,7 +280,7 @@ impl ProcessTable {
         // Host ACK alone cannot prove that the guest already read it.
         // One exception: libc resets IDLE before it copies out the data
         // words and reads the record, and a store there to a copy-on-write
-        // page publishes request 603 first. That request has flags 0 and
+        // page publishes MEMORY_GROUP_BREAK_COW_V1 first. That request has flags 0 and
         // REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, so no signal is prepared and
         // its publication writes neither the signal area nor the data
         // words; the prior record survives for libc to read. An
@@ -292,7 +292,7 @@ impl ProcessTable {
         // that store through the CH_IDLE reset (the completion wait and
         // its heap-safepoint call) it makes no store except the CH_IDLE
         // reset itself, not even to the channel, because the kernel owns
-        // this channel and it could not carry request 603. The
+        // this channel and it could not carry MEMORY_GROUP_BREAK_COW_V1. The
         // heap-safepoint bound is stored after the reset for that reason.
         binding.signal = None;
         binding.signal_written = false;

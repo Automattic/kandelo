@@ -7,8 +7,7 @@
 // native ES 1.00 compile, the host path (ES 1.00 compile, translation,
 // ESSL 3.00 compile) and a lone ESSL 3.00 compile of the translation,
 // timed through getShaderParameter(COMPILE_STATUS).
-import { readdirSync, readFileSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +60,6 @@ const page = await esbuild.build({ stdin: { contents: `
   };`, resolveDir: root, loader: "ts" }, bundle: true, write: false, format: "iife", platform: "browser", logLevel: "error" });
 for (const engine of engines) {
   const options = { headless: true };
-  if (engine === "firefox" && process.platform === "darwin") options.env = { ...process.env, CFFIXED_USER_HOME: mkdtempSync(join(tmpdir(), "essl3-bench-ff-")) };
   const browser = await playwright[engine].launch(options);
   const p = await browser.newPage();
   await p.setContent("<!doctype html><body></body>");

@@ -167,7 +167,7 @@ refusal. A grouped artifact without either exact import is rejected. These
 identities come from `crates/program-abi/src/program_extensions.rs` and the
 normal SDK translator; readers must validate them, rather than infer
 compatibility from a report title.
-Program ABI 56, host adapter 47, kernel group protocol 1 and mapping-description
+Program ABI 56, host adapter 49, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the
@@ -391,11 +391,11 @@ Every writer into grouped memory breaks first:
 
 - Translated guest code calls the
   [`kandelo.memory-group-cow.v1` import](program-extensions.md#shared-memory-execution-private-growth-and-copy-on-write).
-  The kernel serves it as request 603 on the task's own channel. A paused
-  image retries; a refusal traps.
+  The kernel serves it as request 604 (`MEMORY_GROUP_BREAK_COW_V1`) on the
+  task's own channel. A paused image retries; a refusal traps.
 - Host code in a process Worker, such as the loader and fork replay, breaks
   through the host access helper's `private` (`kandelo.host-memory.v3`),
-  which sends request 603 on that Worker's own channel.
+  which sends `MEMORY_GROUP_BREAK_COW_V1` on that Worker's own channel.
 - The kernel Worker, writing between kernel entries, calls the
   `kernel_memory_group_break_cow(pid, address)` export. A completion with
   several outputs breaks them all before it writes the first, so a refused
@@ -419,7 +419,7 @@ and the syscall fails with `EFAULT`.
 
 ### Syscall channel invariant
 
-Request 603 travels on the caller's own syscall channel. A store that needs
+`MEMORY_GROUP_BREAK_COW_V1` travels on the caller's own syscall channel. A store that needs
 a break may therefore happen only while that channel carries nothing. Any
 runtime's syscall glue must keep three windows before it can run grouped:
 
@@ -431,7 +431,7 @@ runtime's syscall glue must keep three windows before it can run grouped:
    need a busy channel. The process Worker refuses it, and the process
    fails.
 3. After the `CH_IDLE` reset, while it copies out data words and reads the
-   signal record, a break may send request 603. That request carries flags
+   signal record, a break may send `MEMORY_GROUP_BREAK_COW_V1`. That request carries flags
    0, the kernel marks it `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`, and its
    publication writes neither the signal record nor `CH_DATA`. The prior
    completion survives.
@@ -474,8 +474,8 @@ built as grouped alternatives today and must fix this first.
   the break import cannot break an alias. Admission refuses it, and it must
   be rebuilt through the normal SDK. There is no eager-copy fallback.
 
-Host adapter 47 adds request 603, the `kernel_memory_group_break_cow`
-export and host-memory v3 (see
+Host adapter 49 adds request 604 (`MEMORY_GROUP_BREAK_COW_V1`), the
+`kernel_memory_group_break_cow` export and host-memory v3 (see
 [ABI versioning](abi-versioning.md#kernel-broken-grouped-copy-on-write)).
 Program ABI 56 is unchanged.
 

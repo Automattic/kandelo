@@ -38,6 +38,25 @@
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
+        changelogTools = with pkgs; [ bash gitMinimal python3 ];
+        changelogRenderTools = changelogTools ++ (with pkgs; [
+          openssl pkg-config
+          # The changelog crates build native binaries. Only the workspace's
+          # Rust channel applies here, without its Wasm targets or components.
+          (rust-bin.fromRustupToolchain {
+            inherit ((builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain) channel;
+            profile = "minimal";
+          })
+        ]);
+        mkChangelogShell = mkShell: packages: mkShell {
+          inherit packages;
+          shellHook = ''
+            export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+            export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+          '';
+        };
+
         llvmPkg = pkgs.llvmPackages_23;
         llvmVersion = llvmPkg.llvm.version;
         kandeloLld = llvmPkg.lld.overrideAttrs (old: {
@@ -438,6 +457,10 @@
           name = "kandelo-d-llvm-${pkgs.llvmPackages_22.llvm.version}";
           paths = [ pkgs.llvmPackages_22.llvm pkgs.llvmPackages_22.llvm.dev ];
         };
+        devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
+        devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
+        devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);
+
         devShells.default = pkgs.mkShell {
           packages = devShellPackages;
 

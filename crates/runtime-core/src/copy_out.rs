@@ -147,8 +147,8 @@ impl HostIO for CopyOutHost<'_> {
     fn host_set_posix_timer(&mut self, timer_id: i32, signo: i32, value_ms: i64, interval_ms: i64) -> Result<(), Errno> { self.host.host_set_posix_timer(timer_id, signo, value_ms, interval_ms) }
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno> { self.host.host_getrandom(buf) }
     fn host_utimensat(&mut self, dir: i64, name: &[u8], atime_sec: i64, atime_nsec: i64, mtime_sec: i64, mtime_nsec: i64, flags: u32) -> Result<(), Errno> { self.host.host_utimensat(dir, name, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags) }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> { self.host.host_net_connect(handle, addr, port) }
-    fn host_net_connect_from(&mut self, handle: i32, addr: &[u8], port: u16, source: [u8; 4], source_port: u16) -> Result<(), Errno> { self.host.host_net_connect_from(handle, addr, port, source, source_port) }
+    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred) -> Result<(), Errno> { self.host.host_net_connect(handle, addr, port, peer) }
+    fn host_net_connect_from(&mut self, handle: i32, addr: &[u8], port: u16, source: [u8; 4], source_port: u16, peer: crate::socket::PeerCred) -> Result<(), Errno> { self.host.host_net_connect_from(handle, addr, port, source, source_port, peer) }
     fn host_net_connect_status(&mut self, handle: i32) -> Result<(), Errno> { self.host.host_net_connect_status(handle) }
     fn host_net_send(&mut self, handle: i32, data: &[u8], flags: u32) -> Result<usize, Errno> { self.host.host_net_send(handle, data, flags) }
     fn host_net_recv(&mut self, handle: i32, len: u32, flags: u32, buf: &mut [u8]) -> Result<usize, Errno> { self.host.host_net_recv(handle, len, flags, buf) }

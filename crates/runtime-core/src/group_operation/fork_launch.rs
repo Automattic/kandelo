@@ -830,7 +830,7 @@ mod tests {
 
     /// libc resets its channel to IDLE and only then copies a completion's
     /// data words into caller buffers and reads the signal record. A store
-    /// there to a copy-on-write page asks for request 603 on the same
+    /// there to a copy-on-write page asks for MEMORY_GROUP_BREAK_COW_V1 on the same
     /// channel. That nested request must leave the prior record intact.
     #[test]
     fn copy_on_write_break_keeps_the_prior_signal_record_and_data() {
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(published[published.len() - 2..], [37, 91]);
         // libc set IDLE and the host acknowledged the completion (capture
         // refuses a new request until it does). Before libc read the
-        // record, a store to a copy-on-write page sent request 603.
+        // record, a store to a copy-on-write page sent MEMORY_GROUP_BREAK_COW_V1.
         clone_word(&mut f, channel + CH::STATUS_OFFSET as u32, Some(wasm_posix_shared::ChannelStatus::Idle as u32));
         f.process.table.acknowledge_group_channel_completion(f.parent, ordinary.token).unwrap();
         assert_eq!(record(&mut f), published);
@@ -1418,7 +1418,7 @@ mod tests {
         fn host_set_alarm(s: u32) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
-        fn host_net_connect(h: i32, a: &[u8], p: u16) -> Result<(), Errno>;
+        fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
         fn host_net_connect_status(h: i32) -> Result<(), Errno>;
         fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
         fn host_net_close(h: i32) -> Result<(), Errno>;
@@ -1454,7 +1454,7 @@ mod tests {
         fn host_set_alarm(s: u32) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
-        fn host_net_connect(h: i32, a: &[u8], p: u16) -> Result<(), Errno>;
+        fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
         fn host_net_connect_status(h: i32) -> Result<(), Errno>;
         fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
         fn host_net_close(h: i32) -> Result<(), Errno>;

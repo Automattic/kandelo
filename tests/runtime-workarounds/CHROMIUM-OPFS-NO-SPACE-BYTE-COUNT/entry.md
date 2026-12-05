@@ -23,3 +23,5 @@ Kandelo's positioned OPFS writer maps the exact out-of-range value to
 `ENOSPC`. All other invalid counts still map to `EIO`. Remove the mapping
 when the reproduction stops reproducing on the supported released runtime
 and older affected releases leave support.
+
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's Chromium 159.0.8154.6 (build `chromium-1255`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Chrome must also stop reproducing before the status changes.

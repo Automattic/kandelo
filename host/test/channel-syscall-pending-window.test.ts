@@ -17,7 +17,7 @@ import {
 /*
  * Static guard over the built libc glue (libc/glue/channel_syscall.c).
  *
- * WHY: request 603 (a copy-on-write break) travels on the task's own
+ * WHY: MEMORY_GROUP_BREAK_COW_V1 (a copy-on-write break) travels on the task's own
  * channel, so __do_syscall_impl must keep two windows free of stores that
  * could need one (docs/shared-memory-groups.md, "Syscall channel
  * invariant"):

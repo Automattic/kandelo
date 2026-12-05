@@ -357,6 +357,12 @@ pub const GROUPED_KERNEL_IMPORTS: &[(&str, &str)] = &[
     (memory_group_cow_v1::MODULE, memory_group_cow_v1::IMPORT),
 ];
 
+/// Report a synchronous fault without requiring space on the faulting stack.
+pub mod stack_fault_v1 {
+    pub const MODULE: &str = "kandelo.stack-fault.v1";
+    pub const IMPORT: &str = "__kandelo_stack_fault_v1";
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -365,6 +371,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (loader_v1::MODULE, loader_v1::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
+    (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.
