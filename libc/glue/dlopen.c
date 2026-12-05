@@ -341,8 +341,10 @@ static struct guest_module *existing_module(struct guest_module *module, const c
 
 /* The host's reason for refusing a MAP or ADVANCE, which leads with the
  * boundary (a grouped process's missing variant, a variant naming other
- * bytes, a link on the variant's path) and ends with the module's path.
- * Without one, the caller's generic message stands. */
+ * bytes, a link on the variant's path). A grouped refusal ends with the
+ * module's path; a reason that does not name it (an engine's link error)
+ * gets ": <path>" appended, so dlerror always says which library failed.
+ * Without a reason, the caller's generic message stands. */
 static void set_refusal(const char *generic, const char *path)
 {
     char reason[sizeof(__kandelo_loader_error.text)];
@@ -350,7 +352,13 @@ static void set_refusal(const char *generic, const char *path)
     int length = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_REASON);
     if (length > 0 && (size_t)length < sizeof(reason)) {
         reason[length] = 0;
-        __kandelo_loader_set_error(reason, 0);
+        if (strstr(reason, path)) {
+            __kandelo_loader_set_error(reason, 0);
+        } else {
+            /* set_error truncates the path to what fits after ": ". */
+            if ((size_t)length + 2 < sizeof(reason)) memcpy(reason + length, ": ", 3);
+            __kandelo_loader_set_error(reason, path);
+        }
     } else {
         __kandelo_loader_set_error(generic, path);
     }
@@ -526,8 +534,9 @@ static void promote_global(struct guest_module *module)
  * search to the implementation; this is musl's (ldso/dynlink.c,
  * load_library and path_open): LD_LIBRARY_PATH unless the process is
  * set-user-ID or set-group-ID, then /lib:/usr/local/lib:/usr/lib. A
- * directory where the file is missing, not a directory or not searchable
- * is skipped; any other open failure ends the search, as in musl. Not read:
+ * directory where the file is missing, not a directory, not searchable
+ * or whose name is too long is skipped; any other open failure ends the
+ * search, as in musl. Not read:
  * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
  * it does not know where the system put it: SDL opens libudev.so.1 this
  * way. A side module's own dependencies keep load_needed's search, which
@@ -564,7 +573,8 @@ static struct guest_module *load_searched(const char *name)
                     free(path);
                     return loaded;
                 }
-                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES) {
+                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES &&
+                    errno != ENAMETOOLONG) {
                     __kandelo_loader_set_error("cannot open side module: ", path);
                     free(path);
                     return 0;

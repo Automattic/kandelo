@@ -1069,7 +1069,8 @@ runtime-core's side-module variant admission).
 A side module takes its libc, and anything else it does not define, from the
 program that loads it: each function it imports from `env` and each symbol it
 imports through `GOT.func` or `GOT.mem` must be an export of the program, or
-`dlopen` fails ("function import requires a callable"). A static program links
+`dlopen` fails ("unresolved side module binding: <symbol>", from libc's
+loader as it binds the module's imports). A static program links
 only the libc members it calls, so it must be linked with
 `-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
 (`tools/xtask/src/side_module_imports.rs`):

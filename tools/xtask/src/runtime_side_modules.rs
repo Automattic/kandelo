@@ -265,7 +265,7 @@ pub(super) fn dependency_inputs(
 /// Fail a build whose program can `dlopen` (it imports the SDK's loader) and
 /// whose closure loads a library at run time, but which does not export
 /// every symbol that library imports: the program would build and then fail
-/// at `dlopen` with "function import requires a callable". Programs that
+/// at `dlopen` with "unresolved side module binding: <name>". Programs that
 /// cannot load modules (ffmpeg's CLI beside ffplay) are not checked.
 ///
 /// WHY here and in this shape: it takes the needed symbols as a set, so a

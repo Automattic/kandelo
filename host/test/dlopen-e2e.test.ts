@@ -208,6 +208,11 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     const env = await run(["LD_LIBRARY_PATH=/nonexistent::/opt/lib"]);
     expect(env.exitCode, `stdout=${env.stdout}\nstderr=${env.stderr}`).toBe(0);
     expect(env.stdout).toContain("bare=2\n");
+    // So is an element whose component exceeds NAME_MAX: open fails with
+    // ENAMETOOLONG, which musl's path_open skips like ENOENT.
+    const long = await run([`LD_LIBRARY_PATH=/${"x".repeat(300)}:/opt/lib`]);
+    expect(long.exitCode, `stdout=${long.stdout}\nstderr=${long.stderr}`).toBe(0);
+    expect(long.stdout).toContain("bare=2\n");
   });
 
   // The libudev that SDL opens: libudev-zero's side module, installed as
@@ -218,7 +223,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
   // libc is linked into the program, not shared, so a program that opens
   // libudev must export every function libudev imports from env (read from
   // the module, not listed here). Without the exports the load fails with
-  // "Import #8 "env" "calloc": function import requires a callable".
+  // "unresolved side module binding: calloc".
   const programExportsFor = (sideModule: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(sideModule)))
     .filter(entry => entry.module === "env" && entry.kind === "function" && !entry.name.startsWith("__wpk_fork_"))
     .map(entry => entry.name);
@@ -457,6 +462,49 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
 
     expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
     expect(result.stdout).toMatch(/^dlerror: .*kandelo_symbol_nothing_defines/m);
+  });
+
+  // A refusal the engine reports (here, instantiation finds no import
+  // object for a module the side module names) does not mention the
+  // library; dlerror must still say which library failed to load.
+  it("names the library in dlerror when the host's refusal does not", { timeout: 30_000 }, async () => {
+    const soPath = buildSharedLib(
+      `
+      __attribute__((import_module("kandelo_no_such_module"), import_name("absent")))
+      int absent(void);
+      int calls_absent(void) { return absent(); }
+      `,
+      "libforeignimport",
+    );
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+
+      int main(int argc, char **argv) {
+        void *lib = dlopen(argv[1], RTLD_NOW);
+        if (lib) {
+          printf("unexpectedly loaded\\n");
+          return 1;
+        }
+        const char *err = dlerror();
+        printf("dlerror: %s\\n", err ? err : "(null)");
+        return 0;
+      }
+      `,
+      "test-dlopen-foreign-import",
+    );
+
+    const result = await runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-dlopen-foreign-import", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
+      timeout: 10_000,
+    });
+
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toMatch(/^dlerror: .*kandelo_no_such_module.*: \/usr\/lib\/test\.so$/m);
   });
 
   it("dlsym returns null for non-existent symbol", { timeout: 30_000 }, async () => {

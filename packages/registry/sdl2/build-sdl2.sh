@@ -305,7 +305,7 @@ rm -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc.bak"
 # module's libc imports resolve only against the loading program's exports.
 # A static program links only the libc members it calls, so each function
 # libudev.so imports gets -Wl,-u (link it) and -Wl,--export (export it).
-# Without them dlopen fails ("function import requires a callable"), and
+# Without them dlopen fails ("unresolved side module binding: <name>"), and
 # SDL starts no evdev input at all: no keys, no mouse.
 sdl2_pc="$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
 RUNTIME_EXPORT_FLAGS="$(sed 's/.*/-Wl,-u,& -Wl,--export=&/' "$RUNTIME_LIBRARY_IMPORTS" | paste -sd ' ' -)"
