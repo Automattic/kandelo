@@ -1,0 +1,28 @@
+# Kandelo patch rationale (O24, c-ares part)
+#
+# Purpose: deps/cares/cares.gyp selects config/kandelo/ares_config.h for the
+# Kandelo OS, as it does config/linux for Linux.
+# Reason: Node's c-ares GYP target knows only its listed platforms; without
+# an entry, Kandelo builds get no ares_config.h and c-ares does not compile.
+# Justification: prepare-cares-target.py generates that header with c-ares's
+# original CMake probes against the Kandelo SDK, so the target describes
+# Kandelo truthfully instead of claiming Linux identity.
+# Exit: drop when upstream Node's c-ares GYP target can use generated
+# configuration for platforms it does not list.
+#
+# Moved unchanged from spidermonkey-node's 0004-kandelo-provider-targets.patch
+# when Node's c-ares became this separately cached package.
+
+--- a/deps/cares/cares.gyp
++++ b/deps/cares/cares.gyp
+@@ -217,6 +217,10 @@
+             '--std=gnu11'
+           ],
+         }],
++        [ 'OS=="kandelo"', {
++          'include_dirs': [ 'config/kandelo' ],
++          'sources': [ 'config/kandelo/ares_config.h' ]
++        }],
+         [ 'OS=="linux"', {
+           'include_dirs': [ 'config/linux' ],
+           'sources': [ 'config/linux/ares_config.h' ]

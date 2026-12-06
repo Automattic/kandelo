@@ -1,0 +1,47 @@
+kind = "library"
+name = "node-openssl"
+version = "3.5.9"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["node-core-source@26.13.0"]
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "Apache-2.0"
+url = "https://github.com/nodejs/node/blob/v26.13.0/deps/openssl/openssl/LICENSE.txt"
+
+[build]
+script_path = "packages/registry/node-openssl/build.sh"
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "make"
+version_constraint = ">=4.0"
+probe = { args = ["--version"], version_regex = "GNU Make (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "perl"
+version_constraint = ">=5.0.0"
+probe = { args = ["-e", "print $^V"], version_regex = "v(\\d+\\.\\d+\\.\\d+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[outputs]
+libs = ["lib/libopenssl.a"]
+headers = ["include/openssl"]
+pkgconfig = ["lib/pkgconfig/openssl.pc"]
+files = ["share/licenses/node-openssl/LICENSE.txt"]
