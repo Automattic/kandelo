@@ -1,0 +1,1 @@
+Ruby now includes its OpenSSL extension. Use `require "openssl"` to access OpenSSL cryptography and TLS APIs from the Kandelo Ruby runtime.

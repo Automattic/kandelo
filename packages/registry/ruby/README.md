@@ -3,6 +3,13 @@
 CRuby built for Kandelo through the SDK (`build-ruby.sh`), with its standard
 library and gems in the `ruby-runtime` archive.
 
+## OpenSSL
+
+`require "openssl"` loads the Ruby OpenSSL library from the runtime archive
+and the native extension linked into `ruby.wasm`. The extension uses the
+Kandelo OpenSSL package's `libssl` and `libcrypto`, with `/etc/ssl` as its
+default configuration and certificate directory.
+
 ## Memory protection
 
 Kandelo has no page protection (`docs/posix-status.md`, "No page
