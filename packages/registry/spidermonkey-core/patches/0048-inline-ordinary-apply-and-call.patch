@@ -1,0 +1,229 @@
+# Reuse the interpreter's existing expanded-call frames for call and for apply
+# with ordinary arguments objects. The JITless Node embedding otherwise enters
+# the native interpreter recursively through these common callback wrappers.
+# Keep ordinary apply property lookup, debugger hooks and all stack limits.
+
+--- a/js/src/vm/Interpreter.cpp
++++ b/js/src/vm/Interpreter.cpp
+@@ -1787,33 +1787,54 @@
+ #endif
+ 
+ #ifdef JS_CODEGEN_NONE
+-enum class PackedCallStatus { Fallback, Entered, Error };
+-
+-static PackedCallStatus TryInlinePackedCall(JSContext* cx, InterpreterRegs& regs,
+-                                            HandleValue target, HandleValue receiver,
+-                                            HandleValue list) {
++enum class ExpandedCallStatus { Fallback, Entered, Error };
++
++static ExpandedCallStatus TryInlineExpandedCall(
++    JSContext* cx, InterpreterRegs& regs, HandleValue target,
++    HandleValue receiver, uint32_t actual,
++    mozilla::FunctionRef<Value(uint32_t)> getArgument) {
+   JSFunction* fun;
+   if (!IsFunctionObject(target, &fun) || !fun->isInterpreted() ||
+       fun->isClassConstructor() || fun->realm() != cx->realm() ||
+       cx->realm()->isDebuggee() || cx->realm()->debuggerObservesNativeCall() ||
+-      !list.isObject() ||
+-      !IsPackedArray(&list.toObject())) {
+-    return PackedCallStatus::Fallback;
+-  }
+-  Rooted<ArrayObject*> args(cx, &list.toObject().as<ArrayObject>());
+-  if (args->length() > ARGS_LENGTH_MAX) {
+-    return PackedCallStatus::Fallback;
+-  }
++      actual > ARGS_LENGTH_MAX) {
++    return ExpandedCallStatus::Fallback;
++  }
++
+   RootedFunction callee(cx, fun);
+   if (!cx->checkEmbedderScriptExecution()) {
+-    return PackedCallStatus::Error;
++    return ExpandedCallStatus::Error;
+   }
+   RootedScript script(cx, JSFunction::getOrCreateScript(cx, callee));
+-  if (!script || !cx->interpreterStack().pushPackedCallFrame(
+-                     cx, regs, callee, script, receiver, args)) {
+-    return PackedCallStatus::Error;
+-  }
+-  return PackedCallStatus::Entered;
++  if (!script || !cx->interpreterStack().pushExpandedCallFrame(
++                     cx, regs, callee, script, receiver, actual, getArgument)) {
++    return ExpandedCallStatus::Error;
++  }
++  return ExpandedCallStatus::Entered;
++}
++
++static ExpandedCallStatus TryInlineArrayLikeCall(
++    JSContext* cx, InterpreterRegs& regs, HandleValue target,
++    HandleValue receiver, HandleValue list, bool allowArgumentsObject) {
++  if (!list.isObject()) {
++    return ExpandedCallStatus::Fallback;
++  }
++  RootedObject args(cx, &list.toObject());
++  if (IsPackedArray(args)) {
++    return TryInlineExpandedCall(
++        cx, regs, target, receiver, args->as<ArrayObject>().length(),
++        [&](uint32_t i) { return args->as<ArrayObject>().getDenseElement(i); });
++  }
++  // Apply takes an array-like object. Spread has already handled iteration.
++  if (allowArgumentsObject && args->is<ArgumentsObject>()) {
++    const auto& arguments = args->as<ArgumentsObject>();
++    if (!arguments.hasOverriddenLength() && !arguments.hasOverriddenElement()) {
++      return TryInlineExpandedCall(
++          cx, regs, target, receiver, arguments.initialLength(),
++          [&](uint32_t i) { return args->as<ArgumentsObject>().element(i); });
++    }
++  }
++  return ExpandedCallStatus::Fallback;
+ }
+ #endif
+ 
+@@ -3266,12 +3287,13 @@
+ 
+ #ifdef JS_CODEGEN_NONE
+       if (JSOp(*REGS.pc) == JSOp::SpreadCall) {
+-        switch (TryInlinePackedCall(cx, REGS, callee, thisv, arr)) {
+-          case PackedCallStatus::Entered:
++        switch (TryInlineArrayLikeCall(cx, REGS, callee, thisv, arr,
++                                       /* allowArgumentsObject = */ false)) {
++          case ExpandedCallStatus::Entered:
+             goto enter_inline_call;
+-          case PackedCallStatus::Error:
++          case ExpandedCallStatus::Error:
+             goto error;
+-          case PackedCallStatus::Fallback:
++          case ExpandedCallStatus::Fallback:
+             break;
+         }
+       }
+@@ -3326,14 +3348,23 @@
+ #ifdef JS_CODEGEN_NONE
+       if ((op == JSOp::Call || op == JSOp::CallContent ||
+            op == JSOp::CallIgnoresRv) &&
+-          isFunction && maybeFun->maybeNative() == fun_apply &&
+-          maybeFun->realm() == cx->realm() && args.length() == 2) {
+-        switch (TryInlinePackedCall(cx, REGS, args.thisv(), args[0], args[1])) {
+-          case PackedCallStatus::Entered:
++          isFunction && maybeFun->realm() == cx->realm()) {
++        auto status = ExpandedCallStatus::Fallback;
++        if (maybeFun->maybeNative() == fun_apply && args.length() == 2) {
++          status = TryInlineArrayLikeCall(cx, REGS, args.thisv(), args[0],
++                                         args[1], /* allowArgumentsObject = */ true);
++        } else if (maybeFun->maybeNative() == fun_call) {
++          uint32_t actual = args.length() == 0 ? 0 : args.length() - 1;
++          status = TryInlineExpandedCall(
++              cx, REGS, args.thisv(), args.get(0), actual,
++              [&](uint32_t i) { return args[i + 1].get(); });
++        }
++        switch (status) {
++          case ExpandedCallStatus::Entered:
+             goto enter_inline_call;
+-          case PackedCallStatus::Error:
++          case ExpandedCallStatus::Error:
+             goto error;
+-          case PackedCallStatus::Fallback:
++          case ExpandedCallStatus::Fallback:
+             break;
+         }
+       }
+--- a/js/src/vm/Stack.cpp
++++ b/js/src/vm/Stack.cpp
+@@ -393,7 +393,7 @@
+ 
+ // Unlike the other methods of this class, this method is defined here so that
+ // we don't have to #include jsautooplen.h in vm/Stack.h.
+-unsigned InterpreterRegs::packedCallerArgSlots(const jsbytecode* pc) {
++unsigned InterpreterRegs::expandedCallerArgSlots(const jsbytecode* pc) {
+   if (JSOp(*pc) == JSOp::SpreadCall) {
+     return 1;
+   }
+@@ -402,12 +402,11 @@
+   return GET_ARGC(pc);
+ }
+ 
+-bool InterpreterStack::pushPackedCallFrame(
++bool InterpreterStack::pushExpandedCallFrame(
+     JSContext* cx, InterpreterRegs& regs, HandleFunction callee,
+-    HandleScript script, HandleValue receiver, Handle<ArrayObject*> args) {
++    HandleScript script, HandleValue receiver, uint32_t actual,
++    mozilla::FunctionRef<Value(uint32_t)> getArgument) {
+   MOZ_ASSERT(script->realm() == cx->realm());
+-  MOZ_ASSERT(IsPackedArray(args));
+-  size_t actual = args->length();
+   size_t padded = std::max<size_t>(callee->nargs(), actual);
+   // Keep the expanded arguments with the frame. Caller stack tracing and
+   // exception unwinding must still see the original call-site operands.
+@@ -426,14 +425,14 @@
+   argv[-2] = ObjectValue(*callee);
+   argv[-1] = receiver;
+   for (size_t i = 0; i < actual; i++) {
+-    argv[i] = args->getDenseElement(i);
++    argv[i] = getArgument(i);
+   }
+   SetValueRangeToUndefined(argv + actual, padded - actual);
+   InterpreterFrame* fp = reinterpret_cast<InterpreterFrame*>(argv + padded);
+   fp->mark_ = mark;
+   fp->initCallFrame(regs.fp(), regs.pc, regs.sp, *callee, script, argv,
+-                    args->length(), NO_CONSTRUCT);
+-  fp->flags_ |= InterpreterFrame::HAS_PACKED_CALL_ARGS;
++                    actual, NO_CONSTRUCT);
++  fp->flags_ |= InterpreterFrame::HAS_EXPANDED_CALL_ARGS;
+   regs.prepareToRun(*fp, script);
+   return true;
+ }
+--- a/js/src/vm/Stack.h
++++ b/js/src/vm/Stack.h
+@@ -5,6 +5,7 @@
+ #ifndef vm_Stack_h
+ #define vm_Stack_h
+ 
++#include "mozilla/FunctionRef.h"
+ #include "mozilla/HashFunctions.h"
+ #include "mozilla/MemoryReporting.h"
+ 
+@@ -302,8 +303,8 @@
+      */
+     HAS_CACHED_SAVED_FRAME = 0x200,
+ 
+-    // argv was expanded from an array. The caller retains its original operands.
+-    HAS_PACKED_CALL_ARGS = 0x400,
++    // argv was expanded from the call operands still held by the caller.
++    HAS_EXPANDED_CALL_ARGS = 0x400,
+   };
+ 
+   mutable uint32_t flags_; /* bits described by Flags */
+@@ -762,8 +763,8 @@
+     // In the case of modules, we don't have arguments, so we can't use
+     // numActualArgs, which asserts 'hasArgs'.
+     unsigned nActualArgs = fp_->isModuleFrame() ? 0 : fp_->numActualArgs();
+-    if (fp_->flags_ & InterpreterFrame::HAS_PACKED_CALL_ARGS) {
+-      nActualArgs = packedCallerArgSlots(pc);
++    if (fp_->flags_ & InterpreterFrame::HAS_EXPANDED_CALL_ARGS) {
++      nActualArgs = expandedCallerArgSlots(pc);
+     }
+     sp = fp_->prevsp() - nActualArgs - 1 - spForNewTarget;
+     fp_ = fp_->prev();
+@@ -775,7 +776,7 @@
+     fp_ = &fp;
+   }
+ 
+-  static unsigned packedCallerArgSlots(const jsbytecode* pc);
++  static unsigned expandedCallerArgSlots(const jsbytecode* pc);
+   void setToEndOfScript();
+ 
+   MutableHandleValue stackHandleAt(int i) {
+@@ -837,9 +838,10 @@
+                        const CallArgs& args, HandleScript script,
+                        MaybeConstruct constructing);
+ 
+-  bool pushPackedCallFrame(JSContext* cx, InterpreterRegs& regs,
+-                           HandleFunction callee, HandleScript script,
+-                           HandleValue receiver, Handle<ArrayObject*> args);
++  bool pushExpandedCallFrame(JSContext* cx, InterpreterRegs& regs,
++                             HandleFunction callee, HandleScript script,
++                             HandleValue receiver, uint32_t actual,
++                             mozilla::FunctionRef<Value(uint32_t)> getArgument);
+   void popInlineFrame(InterpreterRegs& regs);
+ 
+   bool resumeGeneratorCallFrame(JSContext* cx, InterpreterRegs& regs,

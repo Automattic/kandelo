@@ -1,0 +1,35 @@
+# Preserve the current host context when an embedding opts into job data.
+# Custom thenables can run an ordinary Promise callback in another realm.
+# Reuse the existing job metadata path so the embedding can restore its
+# context before the callback runs.
+
+--- a/js/src/builtin/Promise.cpp
++++ b/js/src/builtin/Promise.cpp
+@@ -3004,15 +3004,20 @@
+   RootedField<JSObject*, 3> promise(roots, &promiseToResolve.toObject());
+ 
+   RootedField<JSObject*, 4> hostDefinedGlobalRepresentative(roots);
+-
+-  if (!GetIncumbentGlobalRepresentative(cx, &hostDefinedGlobalRepresentative)) {
+-    return false;
+-  }
+-  RootedField<JSObject*, 5> optionalHostDefinedDataIsOptimizedOut(roots,
+-                                                                  nullptr);
++  RootedField<JSObject*, 5> optionalHostDefinedData(roots);
++  if (cx->jobQueue && cx->jobQueue->preservesHostDefinedData()) {
++    if (!GetObjectFromHostDefinedData(cx, &hostDefinedGlobalRepresentative,
++                                      &optionalHostDefinedData)) {
++      return false;
++    }
++  } else if (!GetIncumbentGlobalRepresentative(
++                 cx, &hostDefinedGlobalRepresentative)) {
++    return false;
++  }
++
+   ThenableJob* thenableJob = NewThenableJob(
+       cx, ThenableJob::PromiseResolveThenableJob, promise, thenable, then,
+-      hostDefinedGlobalRepresentative, optionalHostDefinedDataIsOptimizedOut);
++      hostDefinedGlobalRepresentative, optionalHostDefinedData);
+   if (!thenableJob) {
+     return false;
+   }
