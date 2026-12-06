@@ -1403,7 +1403,13 @@ paired wait context through the existing `rt_sigreturn` and exact-task
 cancellation operations. `siglongjmp` then applies the jump environment's
 saved mask when requested; an application using `longjmp` from a catcher must
 restore its signal mask as POSIX requires. An ordinary jump outside a catcher
-has no handler context to retire. A finite restarted `ppoll`
+has no handler context to retire. An exception that leaves a catcher (a C++
+`throw` or another language's Wasm exception) is retired the same way: libc
+calls every handler inside a `try_table` trampoline whose `catch_all_ref`
+retires that handler frame through the same helper, restores the
+shadow-stack window the delivery replaced, and rethrows the exception
+unchanged with `throw_ref`. A `__c_longjmp` crossing the trampoline has
+already been retired by `longjmp` and passes through untouched. A finite restarted `ppoll`
 keeps its absolute deadline in the libc call frame rather than host channel
 state. Nested calls and later same-argument calls therefore have independent
 deadlines, while catcher time is still charged to the interrupted call. The
@@ -7969,7 +7975,11 @@ Signals are delivered at syscall boundaries. When a process has a pending signal
    separate contexts. `sigsuspend` and `pause` use that same exact
    post-handler cancellation to restore their pre-wait mask before returning
    `EINTR`. `longjmp` and `siglongjmp` retire abandoned handler/wait contexts;
-   `siglongjmp` then applies the jump buffer's saved mask when requested.
+   `siglongjmp` then applies the jump buffer's saved mask when requested. An
+   exception leaving the handler is caught by libc's handler trampoline,
+   which retires the frame the way `longjmp` does, restores the shadow-stack
+   window, and rethrows it. As on Linux, where the exception skips
+   `rt_sigreturn`, the handler's mask stays installed.
 5. If the signal interrupted a blocking syscall, EINTR is returned
 
 A terminating default signal is checked before it consumes its queued

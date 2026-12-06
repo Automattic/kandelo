@@ -696,7 +696,9 @@ guard page**. The SDK inserts a check on every `__stack_pointer` assignment
 instead. If the new pointer would leave that thread's `[__stack_limit,
 __stack_base]`, the assignment is not committed and the thread receives
 `SIGSEGV` before any store through the bad pointer. A handler installed with
-`SA_ONSTACK` runs on the alternate stack and may `siglongjmp` out. Without
+`SA_ONSTACK` runs on the alternate stack and may leave with `siglongjmp` or by
+throwing an exception, as a runtime that turns `SIGSEGV` into a language
+exception does. Without
 one, the process dies with `SIGSEGV`, the same outcome Linux produces when it
 cannot push a signal frame. Each pthread has its own window. The engine's
 own call stack is a separate limit: running it out is an uncatchable host

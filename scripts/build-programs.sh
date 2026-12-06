@@ -1493,6 +1493,25 @@ if [ -f "$SYSROOT64/lib/libc.a" ]; then
             -o "$TEST_FIXTURE_DIR/wasm64/sjlj_noexcept_boundary.raw.wasm"
         record_built_program_output "$TEST_FIXTURE_DIR/wasm64/sjlj_noexcept_boundary.raw.wasm"
     fi
+
+    # The signal-handler exception trampoline in libc/glue has a separate
+    # memory64 encoding. Leave out the fork mode, which needs the wasm32
+    # instrumented program, so this raw fixture is not a fork artifact.
+    signal_exception_src="$REPO_ROOT/programs/signal_handler_exception.cpp"
+    if [ -f "$signal_exception_src" ]; then
+        LIBCXX_PREFIX_64="$(resolve_libcxx_prefix wasm64)"
+        mkdir -p "$TEST_FIXTURE_DIR/wasm64"
+        echo "  Compiling signal_handler_exception (raw wasm64 test fixture)..."
+        # shellcheck disable=SC2046
+        "$WASM64_CXX" \
+            -O2 \
+            -DKANDELO_SIGNAL_EXCEPTION_NO_FORK \
+            $(libcxx_flags "$LIBCXX_PREFIX_64") \
+            "$signal_exception_src" \
+            -lc++ -lc++abi \
+            -o "$TEST_FIXTURE_DIR/wasm64/signal_handler_exception.raw.wasm"
+        record_built_program_output "$TEST_FIXTURE_DIR/wasm64/signal_handler_exception.raw.wasm"
+    fi
 fi
 
 # WHY: the package build engine stamps every wasm member it installs with this
