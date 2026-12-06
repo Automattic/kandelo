@@ -38,6 +38,9 @@ def inventory(root):
         ('spidermonkey-core', registry / 'spidermonkey-core/patches'),
         ('spidermonkey-node', registry / 'spidermonkey-node/patches'),
         ('spidermonkey-node', bridge / 'native-source-patches'),
+        ('node-openssl', registry / 'node-openssl/patches'),
+        ('node-icu', registry / 'node-icu/patches'),
+        ('node-cares', registry / 'node-cares/patches'),
     ]:
         for path in sorted(directory.glob('*.patch')):
             patches.append({**identity(path), 'owner': owner,

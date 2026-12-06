@@ -51,6 +51,9 @@ def prepare(args):
             raise ValueError('Engine header changed: ' + str(header))
     headers = []
     include = args.bridge / 'include/kandelo-node-engine'
+    engine_headers = args.sysroot / 'include/mozjs-153'
+    if engine_headers.exists() or engine_headers.is_symlink():
+        raise ValueError('Node-side sysroot includes SpiderMonkey headers')
     for row in bridge['sourceInterfaceHeaders']:
         header = include / relative_path(row['path'])
         if digest(header) != row['sha256']:
@@ -89,7 +92,7 @@ Name: Kandelo SpiderMonkey source bridge for Node
 Description: Actual incomplete engine integration inputs; no SDK/runtime certification
 Version: 153.7.0
 Libs: -L${{libdir}} -lkandelo-node-bridge -lmozjs-153 -ljsrust -lv8-tracing -luv -lc++ -lc++abi -lpthread -lm -lkandelo-mprotect
-Cflags: -I${{includedir}}/kandelo-node-engine -I${{includedir}}/mozjs-153 -I${{includedir}}
+Cflags: -I${{includedir}}/kandelo-node-engine -I${{includedir}}
 ''')
     # The declared libuv package installs the static pkg-config name; Node's
     # original configure requests the unsuffixed name even for static linkage.

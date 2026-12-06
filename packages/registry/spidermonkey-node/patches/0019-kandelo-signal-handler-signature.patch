@@ -1,0 +1,14 @@
+diff --git a/src/node.cc b/src/node.cc
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -485,6 +485,10 @@
+   memset(&sa, 0, sizeof(sa));
+   sa.sa_sigaction = handler;
+   sa.sa_flags = reset_handler ? SA_RESETHAND : 0;
++#ifdef __kandelo__
++  // The Wasm table requires the registered callback's exact signature.
++  sa.sa_flags |= SA_SIGINFO;
++#endif
+   sigfillset(&sa.sa_mask);
+   CHECK_EQ(sigaction(signal, &sa, nullptr), 0);
+ }
