@@ -1,6 +1,6 @@
 # Landing the first Node core-compatibility iteration
 
-This page tracks landing draft PR #1832 (`node/core-compatibility`) on
+This page tracks landing PR #1832 (`node/core-compatibility`) on
 `develop` as one batch with a rebase merge. Update the status column as each
 step finishes. Campaign evidence (receipts, ledgers, closure records) stays in
 the maintainer's retained `.context/node-core-b6/` tree; this page records
@@ -9,10 +9,10 @@ only the identities needed to find it.
 ## What lands
 
 - **Families gated on Chromium.** Streams: 380 clean passes and one matched
-  upstream known issue of 381. Async: 301 clean passes and 17 approved
+  upstream known issue of 381. Async: 302 clean passes and 16 approved
   dispositions of 318 (12 matched upstream WPT statuses, two V8-only timer
-  deferrals, one RSS deferral, and the two Async Hooks stack-overflow catch
-  originals accepted as a platform difference).
+  deferrals, and the two Async Hooks stack-overflow catch originals accepted
+  as a platform difference).
 - **Platform fixes the port needed.** VFS watcher indexing, tmpfs hard
   links, timestamp targets, directory inodes, wide dense-file positions and
   directory permissions; positioned I/O validation on both the vector and
@@ -67,22 +67,45 @@ the lazy-rootfs, SDK, file and DOS launcher fixture paths.
   those assets.
 - `develop`'s guest RSS turns `test-stream-readable-to-web` from an approved
   deferral into a pass.
+- `develop` moved four commits while the gates ran (to `9c1c94398f`), so the
+  series was rebased again. #1896 conflicted twice in
+  `host/src/worker-main.ts`: its import-failure guard and this series'
+  startup permit are independent, so the resolution keeps both. #1897 changed
+  libc, which rebuilt every package, so the gates ran again on the new head.
+- `develop` then gained 29 commits (to `76333cff38`), including the Rust GPU
+  stack, flat `MANIFEST` images, buffered stdio reads, the Kandelo configure
+  host and deferred resources. The series rebased onto them without textual
+  conflicts. The new package recipes already use the Kandelo CMake platform
+  and toolchain. One collision git could not see: `develop`'s
+  `/proc/PID/comm` and this series' `/proc/net/if_inet6` both took procfs
+  entry type 26, so the two files shared an inode and a regular-file object
+  identity. `if_inet6` now uses 27, and a runtime-core test checks that every
+  listed procfs entry has its own inode and that readdir and stat agree.
 
 ## Steps
 
 | # | Step | Status |
 |---|---|---|
 | 1 | Record this plan on the PR branch | Done 2026-12-05 |
-| 2 | Rebase onto `develop` as 12 area commits on `node/core-compatibility-iteration-1`: merge the PR head into `develop` once, resolve the 13 conflicts, and split the result by area | Done 2026-12-05 |
+| 2 | Rebase onto `develop` as area commits on `node/core-compatibility-iteration-1`: merge the PR head into `develop` once, resolve the 13 conflicts, and split the result by area | Done 2026-12-05 as 14 commits; rebased again onto `9c1c94398f` on 2026-12-06 and onto `76333cff38` on 2026-12-07 |
 | 3 | Check the rebased tree against the PR head file by file; explain every difference as a `develop` change | Done 2026-12-05: 517 of 552 PR files match the PR head. The other 35 are three-way merges with `develop` changes, the dropped duplicates above, and two combined resolutions: vectored positioned I/O keeps the PR form, which covers the guest channel path as well as the vector path, and `posix-status.md` keeps `develop`'s rows plus the dense tmpfs limits |
 | 4 | Node-specific checks on the rebased head: partial shell with `node-browser-bundle`, smoke comparison, export list | Done 2026-12-06: all 26 crypto, ICU, DNS, compression, HTTP/2 and `package.json` checks match a develop build except the expected `process.config` flags; exports only gain `develop`'s stack-guard symbols |
-| 5 | Re-run the Streams and Async Chromium closing runs on the rebased head; `test-stream-readable-to-web` should pass with `develop`'s guest RSS | In progress: rerun on the series with the launch-delay commit |
-| 6 | Decide how #1825, #1827 and #1831 (folded into this PR, still open) close | Pending |
-| 7 | Replace the PR head with the curated branch after maintainer review, keeping the old head on a backup branch | Pending |
-| 8 | Rewrite the PR description to Purpose / Approach / Validation, linking the closure records | Pending |
+| 5 | Re-run the Streams and Async Chromium closing runs on the rebased head; `test-stream-readable-to-web` should pass with `develop`'s guest RSS | Done 2026-12-07 on `b2ac378829` (Chromium 159.0.8154.6, Node `215a7038`): Streams 380 clean passes and the matched known issue of 381; Async 302 clean passes and 16 approved dispositions of 318. All 98 Streams and 85 Async shard attempts finished cleanly. The same totals held on the earlier head `045e02a2e0` (Node `cd9a17b5`). The rebased build's 27 smoke results match the split build's. The later rebase onto `76333cff38` changes libc and the SDK configure host, which rebuild every package; those `develop` changes and the procfs id fix are covered by the maintainer's verification on `develop` (step 9), not by these runs. |
+| 6 | Decide how #1825, #1827 and #1831 (folded into this PR, still open) close | Done 2026-12-06: closed, each with a comment naming the series commit that carries it |
+| 7 | Replace the PR head with the curated branch after maintainer review, keeping the old head on a backup branch | Done 2026-12-07: the old head `c7cd3f01d5` is kept on `backup/node-core-compatibility-c7cd3f01d5` |
+| 8 | Rewrite the PR description to Purpose / Approach / Validation, naming the closure records | Done 2026-12-07 |
 | 9 | Maintainer runs full verification on `develop` after the rebase merge | Maintainer |
 
 ## Known follow-ups
+
+- Two builds of the same Node sources produced different `node.wasm`
+  bytes (`0a33e3aa` and `cd9a17b5`). Find the non-reproducible input
+  before relying on byte identity across rebuilds.
+- #1872 was closed as superseded: this series accepts
+  `--no-concurrent-array-buffer-sweeping`, and option names are normalized
+  from underscores to hyphens, so the underscore spelling matches too. Its
+  standalone option test was not carried; the flag is covered only by the
+  upstream originals in the closing runs.
 
 - Port `dea1017a33` (exact retirement during cold Worker preparation) from
   the Streams candidate. It is written against a different startup-admission
