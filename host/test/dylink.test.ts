@@ -33,6 +33,10 @@ import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
 import {
+  FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+} from "../src/generated/program-extensions";
+import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
 } from "../src/fork-unwind-transport";
@@ -235,7 +239,9 @@ interface TestForkActivationOwner {
  *
  * The real worker binds state arenas and typed codecs. These fixtures never
  * execute a continuation, so inert functions are sufficient; tables and the
- * private exception tag still use their exact WebAssembly types.
+ * private exception tag still use their exact WebAssembly types. The owner
+ * serves both fork-table forms: ABI-56 `env` tables and the
+ * `kandelo.fork-tables.v1` namespace that current instrumentation imports.
  */
 function createTestForkActivationOwner(
   firstActivationId = 1,
@@ -256,6 +262,14 @@ function createTestForkActivationOwner(
 
   const owner: DylinkForkActivationOwner = {
     processForks: true,
+    programExtensionImports: {
+      [FORK_TABLES_MODULE]: {
+        [FORK_TABLES_RESUME_PEEK]: () => {
+          throw new Error("test fork owner never replays a continuation");
+        },
+        ...gcTransit.accessors,
+      },
+    },
     prepare(request) {
       const activationId = request.replayActivationId ?? nextActivationId++;
       prepares.push(request);
@@ -831,8 +845,15 @@ describe.skipIf(!hasCompiler())("synchronous loading (loadSharedLibrarySync)", (
 
 });
 
+/**
+ * Loader options whose extension imports come from the assigned activation
+ * owner, as `buildDlopenImports` composes them for a process Worker.
+ */
 function createSideForkLoadOptions(): LoadSharedLibraryOptions {
   return {
+    get programExtensionImports() {
+      return this.forkActivationOwner?.programExtensionImports;
+    },
     memory: new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true }),
     table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
     stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
@@ -1638,6 +1659,7 @@ describe("side-module fork contract", () => {
     const observedTables: unknown[] = [];
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1704,6 +1726,7 @@ describe("side-module fork contract", () => {
     options.globalSymbols.set("main_callback", callback);
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1755,6 +1778,7 @@ describe("side-module fork contract", () => {
     options.globalSymbols.set("main_callback", callback);
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1790,6 +1814,7 @@ describe("side-module fork contract", () => {
     const index = options.table.length;
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1833,6 +1858,7 @@ describe("side-module fork contract", () => {
     options.got.set("main_callback", new WebAssembly.Global({ value: "i32", mutable: true }, 0));
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return { ...testOwner.owner.prepare(request), replayImportState: "resolved" };
       },
@@ -1864,6 +1890,7 @@ describe("side-module fork contract", () => {
     options.globalSymbols.set("main_callback", () => 0);
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1913,6 +1940,7 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1951,6 +1979,7 @@ describe("side-module fork contract", () => {
     options.table.grow(1);
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -2082,6 +2111,7 @@ describe("side-module fork contract", () => {
     options.globalSymbols.set("fork", () => 123);
     options.forkActivationOwner = {
       processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         const { fork: _fork, ...envWithoutFork } = prepared.env;
