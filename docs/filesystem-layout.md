@@ -138,3 +138,64 @@ would hide those host-backed inputs beneath scratch storage. This validation
 does not resolve arbitrary symlinks in custom images.
 
 SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.
+
+## Image content manifests
+
+A MANIFEST is a whitespace-delimited file with one declaration per line.
+Blank lines and comments beginning with `#` after whitespace are ignored.
+Guest paths are canonical absolute POSIX paths. The following lines declare
+a directory, a file, a symlink and two devices.
+
+```text
+/path d 0755 0 0
+/path f 0644 src=repo/path/to/file
+/path l 0777 target=/other/path
+/path c 0600 major=1 minor=3
+/path b 0600 major=8 minor=0
+```
+
+Modes are octal. Decimal UID and GID are optional and default to zero.
+A regular file without `src=` or `artifact=` comes from the source tree at
+its guest path. `src=` on a file names a repository-relative source.
+`artifact=` names a built output that the builder resolves using its
+`package=` owner. In the rootfs staging step, `artifact_src=` can specify the
+path inside the producer's output directory when it differs from the
+published artifact name.
+
+```text
+/usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
+/usr/bin/tool-alias l 0777 target=/usr/bin/tool package=tool
+archive url=programs/tool-data.zip base=/usr fmode=0644 dmode=0755 package=tool
+lazy-archive url=kandelo-lazy:programs/wasm32/tool.zip base=/usr required=bin/tool,share/tool/help.txt package=tool
+```
+
+`lazy_url=` records the address fetched at runtime. With `artifact=`, the
+builder calculates the size and SHA-256 from the artifact. Generated
+fragments may carry `lazy_size=` and `lazy_sha256=` in place of `artifact=`
+when the resolver has already calculated them. Keep aliases as ordinary
+symlink lines with the same package owner as the program.
+
+`archive` expands its ZIP at build time. It defaults to file mode 0644 and
+directory mode 0755. `fmode_policy=preserve-executable` adds the trusted Unix
+execute bits to `fmode=`, and `fmode_policy=preserve` keeps the ZIP's file
+mode. `lazy-archive` indexes the built ZIP and records its exact byte size
+and SHA-256 for verified first-use loading on Node.js and in the browser.
+ZIP modes are preserved by default for deferred archives. Use `fmode=`,
+`dmode=`, `uid=`, or `gid=` to override the defaults for newly installed
+members. Both forms accept `base=` as the mount prefix, which defaults to
+`/`. The comma-separated `required=` list is mandatory for a lazy archive.
+Each name must identify a regular member that the image can open lazily.
+`format=zstd` declares a standalone compressed file with one required member
+and a `.zst` address. The builder looks up a lazy archive by `src=` when
+specified, or by its address with the `kandelo-lazy:` prefix removed.
+
+The mkrootfs CLI accepts repeatable `--manifest-fragment` arguments in
+declaration order. It checks duplicate node paths and collisions across
+fragment boundaries, including conflicts with archive members and descendants
+of files or symlinks. An explicit file with `src=` may override an eager
+archive file, with an audit message. Shared directories can be supplied by
+several archives. For an overlay on an existing image, supported shell
+entries use `replaces=` to name inherited paths they supersede. Those paths
+must belong to the replacement entry. `id=` gives an entry a stable name for
+builder lookups, and `package=` controls whether the same entry is installed
+in a partial shell.

@@ -1,3 +1,4 @@
+import { writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { describe, it, expect } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -536,13 +537,9 @@ describe("mkrootfs build — happy paths", () => {
       expect(r.status).toBe(0);
 
       const mfs = readBack(new Uint8Array(readFileSync(out)));
-      const fd = mfs.open("/large.bin", 0x0001 | 0x0040 | 0x0200, 0o644);
-      try {
-        const data = new Uint8Array(5 * 1024 * 1024);
-        expect(mfs.write(fd, data, null, data.length)).toBe(data.length);
-      } finally {
-        mfs.close(fd);
-      }
+      const data = new Uint8Array(5 * 1024 * 1024);
+      writeVfsBinary(mfs, "/large.bin", data, 0o644);
+      expect(mfs.stat("/large.bin").size).toBe(data.length);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -696,7 +693,7 @@ describe("mkrootfs build — error handling", () => {
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(
-        'invalid fmode_policy "inherit-all" (expected fixed or preserve-executable)',
+        'invalid fmode_policy "inherit-all"',
       );
       expect(result.stderr).not.toContain("archive not found");
       expect(existsSync(output)).toBe(false);

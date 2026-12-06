@@ -28,7 +28,7 @@ depends_on = [
 ]
 
 # Canonical base VFS image. The source is the repository's MANIFEST,
-# images/rootfs/ tree, and images/rootfs/PACKAGES.toml package mapping.
+# images/rootfs/ tree, and images/rootfs/PACKAGES.MANIFEST package mapping.
 [source]
 url = "https://github.com/brandonpayton/kandelo"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

@@ -1,0 +1,4 @@
+# The guest compiler and the interpreters used by its build tools are resident.
+archive url=programs/wasm32/kandelo-sdk.zip base=/usr fmode_policy=preserve package=kandelo-sdk-browser-bundle
+archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=perl-browser-bundle
+archive url=programs/wasm32/python-browser-bundle/python.zip base=/usr fmode_policy=preserve package=python-browser-bundle

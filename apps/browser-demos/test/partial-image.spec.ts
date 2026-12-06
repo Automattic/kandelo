@@ -70,12 +70,18 @@ test("the partial image boots as its own machine with only its activities", asyn
   // The named packages' programs run from the image; an unselected one is absent.
   for (const [pkg, command, expected] of [
     ["tmux", "tmux -V", /tmux \d/],
+    ["vim-browser-bundle", "vim --version | head -n 1", /VIM - Vi IMproved/],
+    ["kandelo-sdk-browser-bundle", "cc --version", /clang version/i],
     ["less", "less --version | head -n 1", /less \d+/],
     ["dosbox-pure", "dosbox-pure --info", /CPU: x86 interpreter/],
   ] as const) {
     if (!manifest!.packages.includes(pkg)) continue;
     expect((await runTerminalCommand(page, command)).output).toMatch(expected);
   }
+  const cert = await runTerminalCommand(page, "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt");
+  expect(cert.exitCode).toBe(0);
+  expect(cert.output).toContain("-----BEGIN CERTIFICATE-----");
+
   // This suite accepts any selected package set. Presence must follow the
   // manifest; assuming ffmpeg is absent rejects valid graphics partials.
   const ffmpeg = (await runTerminalCommand(page, "command -v ffmpeg || echo NO_FFMPEG")).output;

@@ -3,10 +3,12 @@ inputs = [
   "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/lazy-archive.ts",
+  "tools/mkrootfs/src/lazy-file.ts",
   "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
@@ -46,6 +48,7 @@ inputs = [
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",
   "images/vfs/scripts/shell-runtime-layout.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
   # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
   # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and

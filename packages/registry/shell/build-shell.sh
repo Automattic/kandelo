@@ -24,13 +24,9 @@ OUT_DIR="${WASM_POSIX_DEP_OUT_DIR:-}"
 WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-}"
 ROOTFS_DIR="${WASM_POSIX_DEP_ROOTFS_DIR:-}"
 BASH_DIR="${WASM_POSIX_DEP_BASH_DIR:-}"
-DESKTOP_DATA_DIR="${WASM_POSIX_DEP_DESKTOP_DATA_DIR:-}"
-ESPEAK_NG_DIR="${WASM_POSIX_DEP_ESPEAK_NG_DIR:-}"
 TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-}"
 DECLARED_TOOL_PATH="${KANDELO_DEV_SHELL_TOOL_PATH:-}"
-DEPENDENCY_CONTRACT="$SCRIPT_DIR/source-rootfs-shell-dependencies.json"
 DEPENDENCY_CONTRACT_READER="$SCRIPT_DIR/source-rootfs-shell-dependency-contract.mjs"
-PACKAGE_MANIFEST="$SCRIPT_DIR/package.toml"
 
 fail() {
     echo "build-shell: $*" >&2
@@ -80,15 +76,13 @@ unset GH_TOKEN GITHUB_TOKEN \
     ALL_PROXY HTTPS_PROXY HTTP_PROXY NO_PROXY \
     all_proxy https_proxy http_proxy no_proxy
 
-require_regular_file "source-rootfs dependency contract" "$DEPENDENCY_CONTRACT"
 require_regular_file \
     "source-rootfs dependency contract reader" "$DEPENDENCY_CONTRACT_READER"
-require_regular_file "source-rootfs package manifest" "$PACKAGE_MANIFEST"
 NODE_BIN="$(PATH="$DECLARED_TOOL_PATH" type -P node || true)"
 [ -n "$NODE_BIN" ] || fail "node is not available from KANDELO_DEV_SHELL_TOOL_PATH"
 dependency_lines="$(
     PATH="$DECLARED_TOOL_PATH" "$NODE_BIN" "$DEPENDENCY_CONTRACT_READER" \
-        --print-resolver-owned "$DEPENDENCY_CONTRACT" "$PACKAGE_MANIFEST"
+        --print-resolver-owned
 )" || fail "could not read the source-rootfs dependency contract"
 EXTENDED_DEPENDENCIES=()
 while IFS= read -r dependency; do
@@ -134,30 +128,7 @@ ROOTFS="$ROOTFS_DIR/rootfs.kandelo-disk"
 CA_BUNDLE="$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip"
 require_regular_file "CA bundle dependency output" "$CA_BUNDLE"
 BASH="$BASH_DIR/bash.wasm"
-# Thread eager programs/scripts and package data archives to the composer.
-# Other programs (fbdoom, modeset, sdl2, espeak-ng, the desktops' programs)
-# are lazy files it resolves from the dependency's declared directory.
-#
-# Inputs only the packages that own them bring: the Wayland desktops'
-# launchers (a package runtime_file is NOT installed into the shell image by
-# the composer, so it has to be threaded explicitly), their data, libinput's
-# device quirks (unpacked at /usr/share/libinput), lazy xkeyboard-config
-# rules at /usr/share/X11/xkb, and the speech data.
 SELECTED_INPUTS=()
-if selected desktop-data; then
-    [ -n "$DESKTOP_DATA_DIR" ] || fail "WASM_POSIX_DEP_DESKTOP_DATA_DIR is required"
-    require_real_directory WASM_POSIX_DEP_DESKTOP_DATA_DIR "$DESKTOP_DATA_DIR"
-    for input in desktop-data:kandelo-desktop-data.zip libinput-quirks:libinput-quirks.zip xkeyboard-config:xkeyboard-config.zip; do
-        require_regular_file "${input%%:*} dependency output" "$DESKTOP_DATA_DIR/${input#*:}"
-        SELECTED_INPUTS+=("--${input%%:*}" "$DESKTOP_DATA_DIR/${input#*:}")
-    done
-fi
-if selected espeak-ng; then
-    [ -n "$ESPEAK_NG_DIR" ] || fail "WASM_POSIX_DEP_ESPEAK_NG_DIR is required"
-    require_real_directory WASM_POSIX_DEP_ESPEAK_NG_DIR "$ESPEAK_NG_DIR"
-    require_regular_file "espeak-ng data dependency output" "$ESPEAK_NG_DIR/espeak-ng-data.zip"
-    SELECTED_INPUTS+=(--espeak-ng-data "$ESPEAK_NG_DIR/espeak-ng-data.zip")
-fi
 if [ -n "$SELECTION_FILE" ]; then
     SELECTED_INPUTS+=(--selection "$SELECTION_FILE")
 fi
@@ -199,7 +170,6 @@ TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     --demo-config "$DEMO_CONFIG" \
     --demo-profile-overlay "$DEMO_PROFILE_OVERLAY" \
     --eager-budget "$EAGER_BUDGET" \
-    --dependency-contract "$DEPENDENCY_CONTRACT" \
     --out "$VFS"
 
 require_regular_file "composed shell VFS" "$VFS"

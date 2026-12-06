@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+if [ "$#" = 1 ] && [ "$1" = --help ]; then
+  printf '%s
+' 'Usage: kandelo-preview http://localhost:PORT/path' 'Also accepts host, peer-N, or a connected 10.89.0.N guest.' 'Requires an attached Kandelo terminal. Requests a preview; connection errors appear in Web.'
+  exit 0
+fi
+if [ "$#" != 1 ]; then
+  printf '%s
+' 'Usage: kandelo-preview http://localhost:PORT/path' >&2
+  exit 2
+fi
+if [ ! -t 1 ]; then
+  printf '%s
+' 'kandelo-preview: standard output must be an attached Kandelo terminal' >&2
+  exit 1
+fi
+address=$1
+if [ "${#address}" -gt 4096 ]; then
+  printf '%s
+' 'kandelo-preview: address is too long' >&2
+  exit 2
+fi
+case "$address" in
+  *[![:print:]]*|*\\*) printf '%s
+' 'kandelo-preview: use an address without control characters or backslashes' >&2; exit 2 ;;
+esac
+printf '\033]777;kandelo-preview;1;%s\007' "$address"
+printf 'Preview requested: %s
+' "$address"

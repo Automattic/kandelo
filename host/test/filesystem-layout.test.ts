@@ -1,34 +1,35 @@
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
-import { COREUTILS_NAMES, coreutilsCommandPath } from "../../images/vfs/lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../../images/vfs/lib/init/shell-binaries";
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
-import { populateShellRuntimeLayout } from "../src/shell-runtime-layout";
+import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
 import { ensureDirRecursive, symlink, writeVfsFile } from "../src/vfs/image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.toml", import.meta.url), "utf8");
-    const coreutils = manifest.split('name = "coreutils"')[1].split("[[packages]]")[0];
-    const installed = [...coreutils.matchAll(/"(\/(?:usr\/)?(?:s?bin)\/[^\"]+)"/g)].map(m => m[1]);
-    const expected = ["/bin/coreutils", ...[...COREUTILS_NAMES, "["].map(coreutilsCommandPath)];
+    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+    const installed = parseManifest(manifest).flatMap(entry =>
+      entry.kind === "node" && entry.package === "coreutils" ? [entry.path] : []);
+    const expected = ["/bin/coreutils", ...COREUTILS_ALIASES];
     expect(installed.sort()).toEqual([...expected].sort());
     expect(SHELL_LAZY_BINARY_SPECS.find(s => s.id === "coreutils")?.symlinks).toEqual(expected.slice(1));
-    expect(coreutilsCommandPath("ls")).toBe("/bin/ls");
-    expect(coreutilsCommandPath("sha256sum")).toBe("/usr/bin/sha256sum");
-    expect(coreutilsCommandPath("chroot")).toBe("/usr/sbin/chroot");
+    expect(installed).toContain("/bin/ls");
+    expect(installed).toContain("/usr/bin/sha256sum");
+    expect(installed).toContain("/usr/sbin/chroot");
   });
 
   it("preserves multicall aliases and empty administrator directories", () => {
     const fs = KandeloImageFs.create();
     populateShellRuntimeLayout(fs);
     writeVfsFile(fs, "/bin/coreutils", "multicall", 0o755);
-    for (const name of [...COREUTILS_NAMES, "["]) symlink(fs, "/bin/coreutils", coreutilsCommandPath(name));
+    for (const path of COREUTILS_ALIASES) symlink(fs, "/bin/coreutils", path);
     expect(() => assertKandeloFilesystemLayout(fs)).not.toThrow();
     expect(fs.readlink("/var/run")).toBe("/run");
     expect(fs.readlink("/var/lock")).toBe("/run/lock");
@@ -37,10 +38,10 @@ describe("Kandelo FHS image layout", () => {
   });
 
   it("keeps installed FHS recovery tools in /bin", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.toml", import.meta.url), "utf8");
+    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
     for (const command of ["more", "ed"]) {
-      expect(manifest).toContain(`path = "/bin/${command}"`);
-      expect(manifest).not.toContain(`"/usr/bin/${command}"`);
+      expect(manifest).toMatch(new RegExp(`^/bin/${command} f `, "m"));
+      expect(manifest).not.toMatch(new RegExp(`^/usr/bin/${command} `, "m"));
     }
     for (const [id, paths] of [["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip", "/bin/gunzip", "/bin/zcat"]]] as const) {
       const spec = SHELL_LAZY_BINARY_SPECS.find(s => s.id === id)!;

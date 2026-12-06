@@ -1,3 +1,4 @@
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1485,13 +1486,13 @@ describe("image-relative lazy asset paths", () => {
   });
 
   it("matches the image builder's lazy_url_prefix", () => {
-    const packagesToml = readFileSync(
-      new URL("../../images/rootfs/PACKAGES.toml", import.meta.url),
-      "utf8",
+    const manifest = readFileSync(
+      new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8",
     );
-    expect(packagesToml).toMatch(
-      new RegExp(`^lazy_url_prefix = "${LAZY_BINARIES_URL_PREFIX}"$`, "m"),
-    );
+    const lazy = parseManifest(manifest).flatMap(entry =>
+      entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
+    expect(lazy.length).toBeGreaterThan(0);
+    expect(lazy.every(url => url.startsWith(LAZY_BINARIES_URL_PREFIX))).toBe(true);
   });
 });
 

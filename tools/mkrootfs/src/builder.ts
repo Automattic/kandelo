@@ -16,7 +16,7 @@
 // collisions, archive-vs-explicit overlaps) runs ahead of any FS work — see
 // `./validate.ts`.
 
-import { createHash } from "node:crypto";
+import { lazyFileReference } from "./lazy-file.ts";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -190,9 +190,11 @@ function buildFiles(
   for (const f of files) {
     if (f.lazyUrl !== undefined) {
       const bytes = f.artifact === undefined ? undefined : readFileSync(artifactPath(opts, f.artifact, f.package));
-      const size = bytes?.length ?? f.lazySize!;
-      const digest = bytes === undefined ? f.lazyDigest : createHash("sha256").update(bytes).digest("hex");
-      mfs.registerLazyFile(f.path, f.lazyUrl, size, f.mode, digest);
+      const reference = bytes === undefined
+        ? { url: f.lazyUrl, size: f.lazySize!, sha256: f.lazyDigest }
+        : lazyFileReference(f.lazyUrl, bytes);
+      // Original mkrootfs call order preserves mode after assigning ownership.
+      mfs.registerLazyFile(f.path, reference.url, reference.size, f.mode, reference.sha256);
       mfs.chown(f.path, f.uid, f.gid);
       mfs.chmod(f.path, f.mode);
       continue;

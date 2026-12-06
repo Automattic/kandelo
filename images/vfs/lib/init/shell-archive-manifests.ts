@@ -1,5 +1,4 @@
-import { fileURLToPath } from "node:url";
-import { loadManifestFiles } from "../../../../tools/mkrootfs/src/manifest-files.ts";
+import { readShellManifestFragment } from "./shell-manifest-files.ts";
 import type { ManifestArchive } from "../../../../tools/mkrootfs/src/manifest.ts";
 import { lazyArchiveArtifact } from "../../../../tools/mkrootfs/src/lazy-archive.ts";
 import { validateManifestEntries } from "../../../../tools/mkrootfs/src/validate.ts";
@@ -18,9 +17,8 @@ export function shellLazyArchiveAddress(resolverPath: string): string {
   return `kandelo-lazy:${resolverPath}`;
 }
 
-function loadArchives(...fragments: string[]): ShellLazyArchiveSpec[] {
-  const entries = loadManifestFiles(fragments.map(name =>
-    fileURLToPath(new URL(`../../manifests/shell/${name}.MANIFEST`, import.meta.url))));
+function loadArchives(fragment: "archives" | "dev-archives" | "data"): ShellLazyArchiveSpec[] {
+  const entries = readShellManifestFragment(fragment);
   validateManifestEntries(entries);
   return entries.map(entry => {
     if (entry.kind !== "lazy-archive" || !entry.id || !entry.package || !entry.requiredMembers?.length) {
@@ -47,3 +45,11 @@ export const SHELL_CA_BUNDLE = {
   uri: caArchive.archiveUrl,
   guestPaths: caArchive.manifest!.replaces!,
 };
+
+export const SHELL_EAGER_ARCHIVES = readShellManifestFragment("eager-archives").map(entry => {
+  if (entry.kind !== "archive" || !entry.package || !entry.id) {
+    throw new Error(`${entry.source} line ${entry.lineNumber}: expected a named package-owned eager archive`);
+  }
+  return { ...entry, package: entry.package, id: entry.id };
+});
+validateManifestEntries(SHELL_EAGER_ARCHIVES);

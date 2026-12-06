@@ -353,12 +353,12 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
       );
     });
 
-    it.each(["", "archive", "preserve", "fixed,legacy"])(
+    it.each(["", "archive", "fixed,legacy"])(
       "rejects invalid archive fmode_policy=%j",
       (policy) => {
         expect(() =>
           parseManifest(`archive  url=./x.zip  fmode_policy=${policy}\n`),
-        ).toThrow(/invalid fmode_policy.*expected fixed or preserve-executable/);
+        ).toThrow(/invalid fmode_policy.*expected fixed, preserve-executable or preserve/);
       },
     );
 
@@ -429,7 +429,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
       ]);
       // Discriminator narrows: archive entries have url, nodes have path.
       const archives = entries.filter((e) => e.kind === "archive");
-      expect(archives.map((a) => a.url)).toEqual(["./system.zip", "./vim.zip"]);
+      expect(archives.map((a) => a.kind !== "node" ? a.url : undefined)).toEqual(["./system.zip", "./vim.zip"]);
       const nodes = entries.filter((e) => e.kind === "node");
       expect(nodes.map((n) => n.path)).toEqual(["/etc", "/etc/passwd", "/dev/null"]);
     });

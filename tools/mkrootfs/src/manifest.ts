@@ -3,12 +3,14 @@
 // Grammar (one entry per non-blank, non-comment line):
 //
 //   <path>  <type>  <mode>  [<uid>]  [<gid>]  [key=value ...]
-//   archive  url=<path>  [base=/prefix] [fmode=<octal>]
-//            [fmode_policy=fixed|preserve-executable]
+//   archive  url=<path> [base=/prefix] [required=<member>[,<member>...]]
+//            [fmode=<octal>]
+//            [fmode_policy=fixed|preserve-executable|preserve]
 //            [dmode=<octal>] [uid=<n>] [gid=<n>]
 //   lazy-archive url=<address> [src=<artifact>] [base=/prefix]
 //                required=<member>[,<member>...] [format=zip|zstd]
-//                [fmode=<octal>] [dmode=<octal>] [uid=<n>] [gid=<n>]
+//                [fmode=<octal>] [fmode_policy=fixed|preserve-executable|preserve]
+//                [dmode=<octal>] [uid=<n>] [gid=<n>]
 //
 // Pass additional fragments to the builder in declaration order. All nodes
 // and archive members participate in the combined path collision checks.
@@ -28,15 +30,17 @@
 //       — URL-backed file stub, fetched on demand
 //   f   artifact=<resolver path> [lazy_url=<url>]
 //       — resolve built bytes; if lazy_url is present, compute size and digest
-//   l   aliases of a lazy program are ordinary symlink entries
+//   f   artifact_src=<package-relative path>
+//       — override the package staging path when it differs from artifact=
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
 // Archive directive fields:
-//   url=<path or URL>                  — required; archive to ingest (zip/tar)
+//   url=<path>                        — required; ZIP to ingest
 //   base=<absolute mount prefix>       — defaults to "/"; must be absolute
 //   fmode=<octal>                      — file mode for archive entries (default 0644)
-//   fmode_policy=<policy>              — fixed (default) or preserve-executable
+//   fmode_policy=<policy>              — fixed, preserve-executable or preserve
+//   required=<member>[,<member>...]    — regular members the archive must contain
 //   dmode=<octal>                      — directory mode (default 0755)
 //   uid=<n>  gid=<n>                   — owner applied to all entries (default 0:0)
 //
@@ -53,7 +57,7 @@
 // Blank lines are skipped.
 
 export type NodeType = "d" | "f" | "l" | "c" | "b";
-export type ArchiveFileModePolicy = "fixed" | "preserve-executable";
+export type ArchiveFileModePolicy = "fixed" | "preserve-executable" | "preserve";
 
 export interface ManifestNode {
   kind: "node";
@@ -67,6 +71,7 @@ export interface ManifestNode {
   source?: string;
   src?: string;
   artifact?: string;
+  artifactSource?: string;
   package?: string;
   id?: string;
   replaces?: string[];
@@ -169,7 +174,6 @@ function parseArchive(
         archive.src = value;
         break;
       case "required":
-        if (kind !== "lazy-archive") throw err(lineNumber, sourcePath, "required= only applies to lazy archives");
         archive.requiredMembers = value.split(",");
         if (new Set(archive.requiredMembers).size !== archive.requiredMembers.length ||
             archive.requiredMembers.some((member) =>
@@ -237,7 +241,7 @@ function parseArchive(
         (archive.requiredMembers.length !== 1 || !archive.url.endsWith(".zst"))) {
       throw err(lineNumber, sourcePath, "format=zstd requires a .zst URL and exactly one required member");
     }
-    if (archive.fmodePolicy !== "fixed" &&
+    if (archive.fmodePolicy === "preserve-executable" &&
         (archive.fmode === undefined || archive.format === "zstd")) {
       throw err(lineNumber, sourcePath, "lazy-archive fmode_policy=preserve-executable requires fmode= and ZIP format");
     }
@@ -250,13 +254,13 @@ function parseArchiveFileModePolicy(
   lineNumber: number,
   sourcePath: string | undefined,
 ): ArchiveFileModePolicy {
-  if (value === "fixed" || value === "preserve-executable") {
+  if (value === "fixed" || value === "preserve-executable" || value === "preserve") {
     return value;
   }
   throw err(
     lineNumber,
     sourcePath,
-    `invalid fmode_policy "${value}" (expected fixed or preserve-executable)`,
+    `invalid fmode_policy "${value}" (expected fixed, preserve-executable or preserve)`,
   );
 }
 
@@ -297,6 +301,7 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
       case "replaces": node.replaces = parseReplacements(value, lineNumber, sourcePath); break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "artifact": node.artifact = value; break;
+      case "artifact_src": node.artifactSource = value; break;
       case "src": node.src = value; break;
       case "lazy_url": node.lazyUrl = value; break;
       case "lazy_size": node.lazySize = parseDecimal(value, lineNumber, sourcePath, "lazy_size"); break;
@@ -323,6 +328,11 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   }
   if (node.src === "") {
     throw err(lineNumber, sourcePath, `"${node.path}" has empty src=`);
+  }
+  if (node.artifactSource !== undefined && (!node.artifact || !node.package ||
+      /[\\\0]/.test(node.artifactSource) ||
+      node.artifactSource.split("/").some(part => !part || part === "." || part === ".."))) {
+    throw err(lineNumber, sourcePath, "artifact_src= requires a canonical package-relative path, artifact=, and package=");
   }
   if (node.artifact !== undefined && (!node.artifact || node.type !== "f" || node.src !== undefined ||
       node.lazySize !== undefined || node.lazyDigest !== undefined)) {

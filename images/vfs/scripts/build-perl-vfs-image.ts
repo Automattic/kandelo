@@ -9,12 +9,14 @@
  */
 import { readFileSync, readdirSync, lstatSync, statSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { registerManifestLazyFile } from "../../../tools/mkrootfs/src/lazy-file.ts";
+import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import {
   writeVfsBinary,
   ensureDir,
-  ensureDirRecursive,
   exactVfsImageMetadata,
   saveImage,
   type ExactVfsImageAbi,
@@ -167,17 +169,17 @@ export async function buildPerlVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(16 * 1024 * 1024);
 
-  // Create standard directories
-  ensureDir(fs, "/tmp");
-  fs.chmod("/tmp", 0o1777);
-  ensureDir(fs, "/home");
-  ensureDirRecursive(fs, "/home/maker");
-  fs.chown("/home/maker", 1000, 1000);
-  ensureDir(fs, "/usr");
-  ensureDir(fs, "/usr/bin");
-  ensureDir(fs, "/usr/lib");
-  ensureDir(fs, "/usr/lib/perl5");
-  ensureDir(fs, "/usr/lib/perl5/5.40.3");
+  const entries = loadManifestFiles([
+    fileURLToPath(new URL("../manifests/perl.MANIFEST", import.meta.url)),
+  ]);
+  validateManifestEntries(entries);
+  const program = entries.find(entry => entry.kind === "node" && entry.type === "f");
+  if (program?.kind !== "node" || !program.lazyUrl) throw new Error("Perl manifest is missing its program");
+  for (const entry of entries) {
+    if (entry.kind === "node" && entry.type === "d") {
+      fs.mkdirWithOwner(entry.path, entry.mode, entry.uid, entry.gid);
+    }
+  }
 
   // Write all deduped files to VFS
   console.log(`Writing ${fileMap.size} files to VFS...`);
@@ -193,12 +195,9 @@ export async function buildPerlVfsImage(
   }
 
   if (inputs.perl !== undefined) {
-    fs.registerLazyFile(
-      "/usr/bin/perl",
-      inputs.perl.reference,
-      inputs.perl.bytes,
-      0o755,
-    );
+    // The exact-input Perl builder already supplies its resolved URI and
+    // length. Preserve the reference representation of existing products.
+    registerManifestLazyFile(fs, program, { url: inputs.perl.reference, size: inputs.perl.bytes });
   }
 
   // Save image

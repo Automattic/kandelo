@@ -1,3 +1,4 @@
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -265,29 +266,16 @@ describe("rootfs retained original programs", () => {
 
 describe("generate-rootfs-package-manifest artifact provenance", () => {
   it("keeps login eager while sudo implementations remain lazy", () => {
-    const packages = readFileSync(
-      join(repoRoot, "images", "rootfs", "PACKAGES.toml"),
-      "utf8",
-    );
-    const loginBlock = packages.match(
-      /\[\[packages\]\]\s*name = "login"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-    const sudoLiteBlock = packages.match(
-      /\[\[packages\]\]\s*name = "sudo-lite"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-    const sudoBlock = packages.match(
-      /\[\[packages\]\]\s*name = "sudo"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-
-    expect(loginBlock).toContain('install = "eager"');
-    expect(loginBlock).toContain('path = "/bin/login"');
-    expect(loginBlock).toContain('mode = "4755"');
-    expect(sudoLiteBlock).not.toContain('install = "eager"');
-    expect(sudoLiteBlock).toContain('path = "/usr/bin/sudo-lite"');
-    expect(sudoLiteBlock).toContain('mode = "4755"');
-    expect(sudoBlock).not.toContain('install = "eager"');
-    expect(sudoBlock).toContain('path = "/usr/bin/sudo"');
-    expect(sudoBlock).toContain('mode = "4755"');
+    const packages = parseManifest(readFileSync(join(repoRoot, "images/rootfs/PACKAGES.MANIFEST"), "utf8"));
+    const nodes = packages.filter(entry => entry.kind === "node");
+    const login = nodes.find(entry => entry.path === "/bin/login");
+    expect(login).toMatchObject({ package: "login", mode: 0o4755 });
+    expect(login?.lazyUrl).toBeUndefined();
+    for (const path of ["/usr/bin/sudo", "/usr/bin/sudo-lite"]) {
+      expect(nodes.find(entry => entry.path === path)).toMatchObject({
+        mode: 0o4755, lazyUrl: expect.stringMatching(/^binaries\//),
+      });
+    }
   });
 
   it("owns the experimental auto-login policy in the rootfs image", () => {

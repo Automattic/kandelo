@@ -1,36 +1,53 @@
-import { installImageSessions } from "./image-session-files";
 /** Image composition selects capabilities; packages own their procedures. */
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readPackageRuntimeFileContract } from "../../../scripts/package-runtime-file";
-import { parsePackageSessions, PACKAGE_SESSIONS_DIR } from "../../../web-libs/kandelo-session/src/package-sessions";
+import { parsePackageSessions } from "../../../web-libs/kandelo-session/src/package-sessions";
+import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { ensureDirRecursive, writeVfsBinary } from "./vfs-image-helpers";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import type { ShellLazyArchiveResolver } from "./shell-lazy-archives";
 
-export const SHELL_SESSION_PACKAGES = ["fbdoom", "termchat", "tyrquake", "freeciv-browser-bundle", "netcat", "python-browser-bundle", "php"] as const;
+const clients = readShellManifestFragment("session-clients").map(entry => {
+  if (entry.kind !== "node" || entry.type !== "f" || !entry.src || !entry.id) {
+    throw new Error(`${entry.source} line ${entry.lineNumber}: expected a client session file with src= and id=`);
+  }
+  return { path: entry.path, mode: entry.mode, src: entry.src, owner: entry.id };
+});
 
-export const SHELL_SESSION_IMAGE_PACKAGES = ["nginx-vfs", "nginx-php-vfs", "nginx-python-vfs", "wordpress", "lamp", "ruby-todo-vfs", "redis-vfs", "web-stack-vfs", "wordpress-family-vfs"] as const;
+const sessions = readShellManifestFragment("sessions").map(entry => {
+  if (entry.kind !== "node" || entry.type !== "f" || !entry.artifact || !entry.package) {
+    throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned session artifact`);
+  }
+  return { path: entry.path, mode: entry.mode, artifact: entry.artifact, owner: entry.package };
+});
+
+export const SHELL_SESSION_PACKAGES = sessions.map(entry => entry.owner);
 
 export function installPackageSessionFiles(
   fs: KandeloImageFs,
   resolveArtifact: ShellLazyArchiveResolver,
   includesPackage: (pkg: string) => boolean = () => true,
 ): void {
-  for (const name of SHELL_SESSION_IMAGE_PACKAGES) installImageSessions(fs, name, true);
-  const root = fileURLToPath(new URL("../../../", import.meta.url));
-  for (const name of SHELL_SESSION_PACKAGES) {
-    // A partial shell carries only its selected packages' activities.
-    if (!includesPackage(name)) continue;
-    // Activity helper programs (doom-activity, quake-data, ...) are lazy files
-    // in SHELL_LAZY_BINARY_SPECS; only the session manifest is eager.
-    const contract = readPackageRuntimeFileContract(root, name, "sessions.json");
-    const bytes = new Uint8Array(readFileSync(resolveArtifact(`programs/${contract.mirrorPath}`, name)));
-    const manifest = parsePackageSessions(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    if (manifest.package !== name || contract.guestPath !== `${PACKAGE_SESSIONS_DIR}/${name}.json` || contract.mode !== 0o644) {
-      throw new Error(`Invalid package session installation contract for ${name}`);
-    }
-    ensureDirRecursive(fs, PACKAGE_SESSIONS_DIR);
-    writeVfsBinary(fs, contract.guestPath, bytes, contract.mode);
+  for (const entry of clients) {
+    installSessionFile(fs, entry, fileURLToPath(new URL(`../../../${entry.src}`, import.meta.url)));
   }
+  for (const entry of sessions) {
+    if (!includesPackage(entry.owner)) continue;
+    installSessionFile(fs, entry, resolveArtifact(entry.artifact, entry.owner));
+  }
+}
+
+function installSessionFile(
+  fs: KandeloImageFs,
+  entry: { path: string; mode: number; owner: string },
+  source: string,
+): void {
+  const bytes = readFileSync(source);
+  const manifest = parsePackageSessions(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (manifest.package !== entry.owner) {
+    throw new Error(`${source} has the wrong activity owner for ${entry.path}`);
+  }
+  ensureDirRecursive(fs, dirname(entry.path));
+  writeVfsBinary(fs, entry.path, bytes, entry.mode);
 }

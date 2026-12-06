@@ -1,0 +1,4 @@
+# Terminfo is needed by every terminal application. The compositor reads
+# libinput's small device-quirk database at startup.
+archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve required=share/terminfo/x/xterm-256color package=ncurses id=terminfo
+archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput fmode=0644 package=desktop-data id=libinput-quirks

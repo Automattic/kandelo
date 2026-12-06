@@ -1,4 +1,4 @@
-import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
 /**
  * Build a fully-bootable VFS image for the MariaDB browser demo.
  * dinit, the first user process, brings up the selected engine's service tree:
@@ -53,7 +53,6 @@ import { ensureSourceExtract } from "./source-extract-helper";
 // in the shell demo without waiting for a lazy-load fetch. Not strictly
 // required by the bootstrap wrapper (which is just `exec mariadbd < sql`).
 
-const COREUTILS_SYMLINK_NAMES = [...COREUTILS_NAMES, "["];
 
 function commonMariadbArgs(engine: string): string[] {
   return [
@@ -167,8 +166,8 @@ export async function buildMariadbVfsImage(
   writeVfsBinary(fs, "/bin/dash", inputs.dash);
   ensureDirRecursive(fs, "/usr/sbin");
   writeVfsBinary(fs, "/bin/coreutils", inputs.coreutils);
-  for (const name of COREUTILS_SYMLINK_NAMES) {
-    symlink(fs, "/bin/coreutils", coreutilsCommandPath(name));
+  for (const path of COREUTILS_ALIASES) {
+    symlink(fs, "/bin/coreutils", path);
   }
 
   console.log("  Writing mariadbd binary...");

@@ -29,6 +29,8 @@ import { ABI_VERSION } from "../../../host/src/generated/abi";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { ensureDir, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../lib/init/dev-tools";
 import { displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
@@ -70,6 +72,10 @@ export function installGuestToolchain(fs: KandeloImageFs, sdkZip: Uint8Array): v
  * between archives; a file may not replace one already in the image.
  */
 export function expandArchiveUnderUsr(fs: KandeloImageFs, zip: Uint8Array, label: string): void {
+  expandArchive(fs, zip, label, GUEST_TOOLCHAIN_PREFIX);
+}
+
+function expandArchive(fs: KandeloImageFs, zip: Uint8Array, label: string, prefix: string): void {
   const entries = parseZipCentralDirectory(zip);
 
   // Directories first, so every member's parent exists before it is written.
@@ -79,9 +85,9 @@ export function expandArchiveUnderUsr(fs: KandeloImageFs, zip: Uint8Array, label
   for (const entry of ordered) {
     const relative = entry.fileName.replace(/\/$/, "");
     if (relative === "" || relative.split("/").some((part) => part === ".." || part === ".")) {
-      throw new Error(`${label} entry escapes ${GUEST_TOOLCHAIN_PREFIX}: ${entry.fileName}`);
+      throw new Error(`${label} entry escapes ${prefix}: ${entry.fileName}`);
     }
-    const path = `${GUEST_TOOLCHAIN_PREFIX}${relative}`;
+    const path = `${prefix}${relative}`;
     const parent = path.slice(0, path.lastIndexOf("/"));
     for (let at = parent.indexOf("/", 1); at !== -1; at = parent.indexOf("/", at + 1)) {
       ensureDir(fs, parent.slice(0, at));
@@ -194,19 +200,19 @@ async function main(argv: string[]): Promise<void> {
   if (baseAbi !== ABI_VERSION) {
     throw new Error(`rootfs was built for kernel ABI ${baseAbi}, this tree is ABI ${ABI_VERSION}`);
   }
-  installGuestToolchain(fs, new Uint8Array(readFileSync(sdkZipPath)));
-  // Perl, which Autoconf, Automake, help2man and texi2any run.
-  expandArchiveUnderUsr(
-    fs,
-    new Uint8Array(readFileSync(join(dependencyDirFromEnv("perl-browser-bundle"), "perl.zip"))),
-    "perl archive",
-  );
-  // Python, which Meson runs.
-  expandArchiveUnderUsr(
-    fs,
-    new Uint8Array(readFileSync(join(dependencyDirFromEnv("python-browser-bundle"), "python.zip"))),
-    "python archive",
-  );
+  requireNothingDeferred(fs);
+  const archives = loadManifestFiles([fileURLToPath(new URL("../manifests/build-archives.MANIFEST", import.meta.url))]);
+  validateManifestEntries(archives);
+  for (const entry of archives) {
+    if (entry.kind !== "archive" || !entry.package || entry.fmodePolicy !== "preserve") {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned eager archive that preserves modes`);
+    }
+    const source = entry.package === "kandelo-sdk-browser-bundle"
+      ? sdkZipPath
+      : join(dependencyDirFromEnv(entry.package), basename(entry.url));
+    const prefix = entry.base === "/" ? "/" : `${entry.base}/`;
+    expandArchive(fs, new Uint8Array(readFileSync(source)), entry.url, prefix);
+  }
   installLlvmBinaryTools(fs, clangDir);
   installArchiveTools(fs, dependencyDirFromEnv);
   installDevTools(fs, dependencyDirFromEnv);
@@ -216,7 +222,7 @@ async function main(argv: string[]): Promise<void> {
       kernelAbi: ABI_VERSION,
       createdBy: "build-kandelo-build-image",
     },
-    // No materializeAll: installGuestToolchain already refused a base with
+    // No materializeAll: requireNothingDeferred already refused a base with
     // deferred files, so every byte is resident in the tree being saved.
     normalizeTimestampsMs: Number(epoch) * 1000,
   });

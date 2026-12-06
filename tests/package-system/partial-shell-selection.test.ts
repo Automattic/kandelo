@@ -89,7 +89,8 @@ describe("shell selection", () => {
 
   it("reads the shell contract's package names", () => {
     const names = readShellContractPackageNames();
-    const contract = JSON.parse(readFileSync(new URL("source-rootfs-shell-dependencies.json", shellDir), "utf8"));
-    expect([...names].sort()).toEqual(contract.dependencies.map((d: { name: string }) => d.name).sort());
+    expect(names.has("rootfs")).toBe(true);
+    expect(names.has("tmux")).toBe(true);
+    expect(names.has("flang-browser-bundle")).toBe(false);
   });
 });

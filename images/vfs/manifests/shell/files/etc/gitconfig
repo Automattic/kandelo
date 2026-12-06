@@ -1,0 +1,11 @@
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[core]
+	pager = cat
+[user]
+	name = Maker
+	email = maker@wasm.local
+[init]
+	defaultBranch = main

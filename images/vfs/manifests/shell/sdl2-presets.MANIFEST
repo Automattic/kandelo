@@ -1,0 +1,11 @@
+# Repository-owned shader presets used by the SDL2 playground.
+/usr/share/shaders/image d 0755 package=sdl2-demo
+/usr/share/shaders/sound d 0755 package=sdl2-demo
+/usr/share/shaders/image/plasma.frag f 0644 src=programs/sdl2/presets/image/plasma.frag package=sdl2-demo
+/usr/share/shaders/image/audio_bars.frag f 0644 src=programs/sdl2/presets/image/audio_bars.frag package=sdl2-demo
+/usr/share/shaders/image/tunnelwisp.frag f 0644 src=programs/sdl2/presets/image/tunnelwisp.frag package=sdl2-demo
+/usr/share/shaders/sound/tunnelwisp.frag f 0644 src=programs/sdl2/presets/sound/tunnelwisp.frag package=sdl2-demo
+/usr/share/shaders/sound/sine.frag f 0644 src=programs/sdl2/presets/sound/sine.frag package=sdl2-demo
+/usr/share/shaders/sound/fm_bell.frag f 0644 src=programs/sdl2/presets/sound/fm_bell.frag package=sdl2-demo
+/usr/share/shaders/sound/noise_sweep.frag f 0644 src=programs/sdl2/presets/sound/noise_sweep.frag package=sdl2-demo
+/usr/share/shaders/sound/chord.frag f 0644 src=programs/sdl2/presets/sound/chord.frag package=sdl2-demo

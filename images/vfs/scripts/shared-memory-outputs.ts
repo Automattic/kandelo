@@ -1,9 +1,9 @@
 /** Install ordinary producer-owned shared-memory outputs through normal lazy archives. */
-import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { readBuildInputs } from './read-build-inputs';
-import { parseZipCentralDirectory } from '../../../host/src/vfs/zip';
+import { loadLazyArchive, registerManifestLazyArchive } from '../../../tools/mkrootfs/src/lazy-archive.ts';
+import type { ManifestArchive } from '../../../tools/mkrootfs/src/manifest.ts';
 import { sharedMemoryProgramPath } from '../../../host/src/shared-memory-program';
 import type { KandeloImageFs } from '../lib/kandelo-image-fs';
 
@@ -47,15 +47,23 @@ export function installSharedMemoryOutputs(fs: KandeloImageFs, outputs: readonly
       if (previous !== archive.sha256) throw Error('Conflicting shared-memory variants for one executable');
       continue;
     }
-    const bytes = new Uint8Array(readFileSync(archive.path));
-    if (bytes.length !== archive.bytes || createHash('sha256').update(bytes).digest('hex') !== archive.sha256)
-      throw Error('Shared-memory package output changed');
-    const entries = parseZipCentralDirectory(bytes);
-    if (entries.length !== 1 || entries[0].fileName !== 'program.wasm' || entries[0].isDirectory || entries[0].isSymlink)
-      throw Error('Invalid shared-memory package archive');
     const path = sharedMemoryProgramPath(sourceSha256);
-    fs.registerLazyArchive({ url: 'kandelo-lazy:' + archive.resolverPath, entries,
-      mountPrefix: path.slice(0, -'program.wasm'.length), integrity: { sha256: archive.sha256, bytes: archive.bytes } });
+    const declaration: ManifestArchive = {
+      kind: "lazy-archive",
+      url: `kandelo-lazy:${archive.resolverPath}`,
+      base: path.slice(0, -"/program.wasm".length),
+      package: output.packageName,
+      requiredMembers: ["program.wasm"],
+      fmodePolicy: "fixed",
+      uid: 0,
+      gid: 0,
+      lineNumber: 0,
+    };
+    const loaded = loadLazyArchive(declaration, archive.path);
+    if (loaded.integrity.bytes !== archive.bytes || loaded.integrity.sha256 !== archive.sha256)
+      throw Error('Shared-memory package output changed');
+    if (loaded.zipEntries.length !== 1) throw Error('Invalid shared-memory package archive');
+    registerManifestLazyArchive(fs, loaded);
     fs.chmod(path, 0o755);
     installed.set(sourceSha256, archive.sha256);
   }

@@ -1,3 +1,5 @@
+import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { installManifestNodes } from "./install-manifest-nodes";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
@@ -17,7 +19,8 @@ import {
   registerManifestLazyArchive,
 } from "../../../tools/mkrootfs/src/lazy-archive.ts";
 import type { ManifestArchive } from "../../../tools/mkrootfs/src/manifest.ts";
-import type { ShellLazyArchiveSpec } from "../lib/init/shell-archive-manifests";
+import { SHELL_EAGER_ARCHIVES, type ShellLazyArchiveSpec } from "../lib/init/shell-archive-manifests";
+import { validateAndPlanArchives } from "../../../tools/mkrootfs/src/validate.ts";
 export {
   SHELL_CA_BUNDLE,
   SHELL_LAZY_ARCHIVE_SPECS,
@@ -26,199 +29,17 @@ export {
   type ShellLazyArchiveSpec,
 } from "../lib/init/shell-archive-manifests";
 
-/**
- * Every `/etc/profile.d` script the shell image ships, in one call.
- *
- * WHY THIS EXISTS AS A SINGLE ENTRY POINT: two builders produce shell-family
- * images — `shell-vfs-build.ts` (the layered service-demo base) and
- * `source-rootfs-shell-overlay.ts` (the `browser-main-shell` product the
- * browser actually boots). When they each listed the individual
- * `register*ShellProfile` calls, adding one script to the set updated only
- * the builder the author happened to be editing: `00-kandelo-shell.sh` was
- * added to the first and shipped absent from the second, so every
- * shell-family machine lost the maker account's prompt, history file, locale,
- * terminal type, and TLS trust anchors. Adding a script here reaches both
- * images by construction; there is no second list to keep in step.
- */
+const profiles = readShellManifestFragment("profiles");
+
+/** Guest paths of the scripts the shell installs in /etc/profile.d. */
+export const SHELL_PROFILE_SCRIPT_PATHS = profiles.flatMap(entry =>
+  entry.kind === "node" && entry.type === "f" ? [entry.path] : []);
+
 export function registerShellProfileScripts(
   fs: VfsImageFilesystem,
   includesPackage: (pkg: string) => boolean = () => true,
 ): void {
-  for (const script of SHELL_PROFILE_SCRIPTS) {
-    // A partial shell (images/vfs/scripts/shell-selection.ts) omits a script
-    // whose package it does not carry: node.sh configuring an absent npm
-    // would describe software the image does not have.
-    if ("owner" in script && !includesPackage(script.owner)) continue;
-    script.register(fs);
-  }
-}
-
-/**
- * The one list. Each entry pairs the guest path with the registrar that
- * writes it, so "what the images ship" and "what a test may assert" are the
- * same declaration rather than two that can disagree.
- */
-const SHELL_PROFILE_SCRIPTS = [
-  {
-    path: "/etc/profile.d/linux-run.sh",
-    register: registerLinuxRunShellProfile,
-    owner: "linux-run",
-  },
-  {
-    path: "/etc/profile.d/00-kandelo-shell.sh",
-    register: registerDemoShellProfile,
-  },
-  {
-    path: "/etc/profile.d/node.sh",
-    register: registerNodeShellProfile,
-    owner: "node-browser-bundle",
-  },
-  {
-    path: "/etc/profile.d/man.sh",
-    register: registerManShellProfile,
-    owner: "mandoc-browser-bundle",
-  },
-  {
-    path: "/etc/profile.d/rust.sh",
-    register: registerRustShellProfile,
-    owner: "kandelo-rustc",
-  },
-] as const satisfies ReadonlyArray<{
-  path: string;
-  register: (fs: VfsImageFilesystem) => void;
-  /** The package the script configures, when it configures one. */
-  owner?: string;
-}>;
-
-/** Guest paths of every script `registerShellProfileScripts` writes. */
-export const SHELL_PROFILE_SCRIPT_PATHS: readonly string[] =
-  SHELL_PROFILE_SCRIPTS.map((script) => script.path);
-
-export function registerLinuxRunShellProfile(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/etc/profile.d");
-  writeVfsFile(fs, "/etc/profile.d/linux-run.sh", [
-    'if [ -n "$HOME" ]; then',
-    '  _linux_run_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"',
-    '  case $_linux_run_data_dir in /*) ;; *) _linux_run_data_dir="$HOME/.local/share";; esac',
-    '  _linux_run_bin="$_linux_run_data_dir/linux-run/current/bin"',
-    '  case :$PATH: in',
-    '    *:"$_linux_run_bin":*) ;;',
-    '    *) PATH="${PATH:+$PATH:}$_linux_run_bin"; export PATH;;',
-    '  esac',
-    '  unset _linux_run_bin _linux_run_data_dir',
-    'fi',
-    '',
-  ].join("\n"), 0o644);
-}
-
-export function registerRustShellProfile(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/etc/profile.d");
-  // The prebuilt standard library uses musl's time64 ABI on this target.
-  writeVfsFile(fs, "/etc/profile.d/rust.sh",
-    "export RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1\n", 0o644);
-}
-
-// The maker account's interactive identity: prompt, history file, locale,
-// terminal type, and the TLS trust anchors curl/wget/etc. expect at their
-// well-known paths. `/bin/login -p -f maker` (the image's
-// experimental-terminal-session initial program) sets HOME/USER/LOGNAME/PATH
-// from /etc/passwd and preserves the caller's TERM, but nothing sets these
-// the rest of the way — that used to be the browser app's job (a SHELL_ENV
-// array baked into live-setup.ts); it belongs here instead, so every host
-// that boots this image (not just the one browser app) gets the same
-// interactive shell. Named with a "00-" prefix so it runs before any other
-// profile.d script that wants to override a piece of this baseline (e.g.
-// the node image's PS1) for its own derived identity.
-export function registerDemoShellProfile(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/etc/profile.d");
-  writeVfsFile(
-    fs,
-    "/etc/profile.d/00-kandelo-shell.sh",
-    "# The demo account's interactive shell identity. login sets HOME/USER/\n" +
-      "# LOGNAME/PATH from /etc/passwd already; this fills in the rest.\n" +
-      'if [ "${HOME:-}" = /home/maker ]; then\n' +
-      "  export PS1='\\u@\\h:\\W\\$ '\n" +
-      '  export HISTFILE="$HOME/.bash_history"\n' +
-      "  export TMPDIR=/tmp\n" +
-      "  export LANG=en_US.UTF-8\n" +
-      "  export TERM=xterm-256color\n" +
-      "  export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n" +
-      "  export SSL_CERT_DIR=/etc/ssl/certs\n" +
-      "fi\n",
-    0o644,
-  );
-}
-
-/**
- * npm's settings for this image.
- *
- * `node`, `npm` and `npx` come from the `node` lazy-archive above, so they
- * are part of the shell image on every machine it carries, and so are the
- * settings npm needs to run here. The cache goes to `/tmp` because that is
- * the ephemeral scratch mount — npm's default (`$HOME/.npm`) would spend the
- * image's own live-filesystem budget on a package cache. The rest turn off
- * npm's interactive decoration: the funding/audit summaries, the progress
- * bar, and the "new version available" check, which needs a network round
- * trip to the registry that has nothing to do with the command being run.
- *
- * WHY THESE ARE IMAGE-WIDE AND NOT PER-MACHINE: the shell image ships one
- * `/etc/profile.d` shared by every profile it declares. These settings are
- * true of npm wherever it runs in this image; the parts of the old
- * node-image profile that named ONE machine — a `spidermonkey-node$` prompt
- * and a seeded `package.json` in `$HOME` — are deliberately not here. A
- * machine's name now comes from its `identity.title` in
- * `/etc/kandelo/demo.json`, and a bare-shell user must not find a stray
- * `package.json` in their home directory.
- */
-export function registerNodeShellProfile(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/etc/profile.d");
-  writeVfsFile(
-    fs,
-    "/etc/profile.d/node.sh",
-    "# npm settings for this image. node/npm/npx arrive from the node\n" +
-      "# lazy-archive on first use; the cache lives on the ephemeral /tmp\n" +
-      "# scratch mount rather than spending the image's own space, and the\n" +
-      "# interactive decoration (funding/audit summaries, progress bar,\n" +
-      "# update check) is off.\n" +
-      "# Native addons remain explicitly deferred in this initial runtime.\n" +
-      "export NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--no-addons\"\n" +
-      "if [ -r /etc/ssl/certs/ca-certificates.crt ]; then\n" +
-      "  export NODE_EXTRA_CA_CERTS=\"${NODE_EXTRA_CA_CERTS:-/etc/ssl/certs/ca-certificates.crt}\"\n" +
-      "fi\n" +
-      "export npm_config_cache=/tmp/.npm-cache\n" +
-      "export npm_config_registry=https://registry.npmjs.org/\n" +
-      "export npm_config_fund=false\n" +
-      "export npm_config_audit=false\n" +
-      "export npm_config_progress=false\n" +
-      "export npm_config_update_notifier=false\n" +
-      "export NPM_CONFIG_FUND=false\n" +
-      "export NPM_CONFIG_AUDIT=false\n" +
-      "export NPM_CONFIG_PROGRESS=false\n" +
-      "export NPM_CONFIG_UPDATE_NOTIFIER=false\n",
-    0o644,
-  );
-}
-
-// mandoc's `man` front-end pipes to a pager when stdout is a terminal. Page
-// through `less -R` (raw mode so mandoc's bold/overstrike and any SGR escape
-// sequences render correctly instead of printing as literal escapes); less
-// is a shipped shell lazy-archive dependency and lazy-loads on first use,
-// same as coreutils' cat. /etc/man.conf gives the manpath root the docs
-// archives fill.
-export function registerManShellProfile(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/etc/profile.d");
-  writeVfsFile(
-    fs,
-    "/etc/profile.d/man.sh",
-    "# mandoc: page formatted output through less (raw mode so mandoc's\n" +
-      "# bold/overstrike and any SGR escape sequences render correctly\n" +
-      "# instead of printing as literal escapes); less is a shell\n" +
-      "# lazy-archive dependency and lazy-loads on first use, just like\n" +
-      "# coreutils' cat. Search /usr/share/man for man pages.\n" +
-      "export MANPAGER='less -R'\n" +
-      "export MANPATH=/usr/share/man\n",
-    0o644,
-  );
+  installManifestNodes(fs, profiles, includesPackage);
 }
 
 export interface DeclaredShellLazyArchive {
@@ -370,65 +191,39 @@ function readVfsText(fs: VfsImageFilesystem, path: string): string {
 // rather than through the lazy-archive/deferred-tree machinery above — is
 // the simplest honest fit.
 
+const terminfo = SHELL_EAGER_ARCHIVES.find(entry => entry.id === "terminfo")!;
 export const NCURSES_TERMINFO_RUNTIME_FILE = {
-  dependency: "ncurses",
-  resolverPath: "programs/ncurses/terminfo.zip",
-  /** Zip members are rooted at share/terminfo/..., mounted under /usr/. */
-  mountPrefix: "/usr/",
-  requiredEntry: "share/terminfo/x/xterm-256color",
-} as const;
+  dependency: terminfo.package,
+  resolverPath: terminfo.url,
+  requiredEntry: terminfo.requiredMembers![0],
+};
 
-/**
- * Eagerly materialize the package-owned ncurses terminfo database into the
- * image at /usr/share/terminfo. The archive is ncurses's `[[runtime_files]]
- * terminfo.zip` artifact (see packages/registry/ncurses/build-ncurses.sh); the
- * shell composer must never recompile or curate it — it only unpacks the
- * exact declared bytes.
- */
 export function populateTerminfoDatabase(
   fs: VfsImageFilesystem,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const sourcePath = resolveArtifact(
-    NCURSES_TERMINFO_RUNTIME_FILE.resolverPath,
-    NCURSES_TERMINFO_RUNTIME_FILE.dependency,
-  );
-  const bytes = new Uint8Array(readFileSync(sourcePath));
-  let entries: ZipEntry[];
-  try {
-    entries = parseZipCentralDirectory(bytes);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `ncurses terminfo output ${sourcePath} is not a valid ZIP: ${message}`,
-    );
-  }
+  installEagerDataArchive(fs, terminfo, resolveArtifact(terminfo.url, terminfo.package));
+}
 
-  const requiredEntries = entries.filter(
-    (entry) =>
-      entry.fileName === NCURSES_TERMINFO_RUNTIME_FILE.requiredEntry &&
-      !entry.isDirectory &&
-      !entry.isSymlink,
-  );
-  if (requiredEntries.length !== 1) {
-    throw new Error(
-      `ncurses terminfo output ${sourcePath} must contain exactly one ` +
-        `regular ${NCURSES_TERMINFO_RUNTIME_FILE.requiredEntry}; ` +
-        `found ${requiredEntries.length}`,
-    );
-  }
-
-  for (const entry of entries) {
-    if (entry.isDirectory) continue;
-    if (entry.isSymlink) {
-      throw new Error(
-        `ncurses terminfo output ${sourcePath} has an unexpected symlink ` +
-          `entry ${entry.fileName}`,
-      );
+/** Install runtime data in ZIP order, creating directories as their files arrive. */
+export function installEagerDataArchive(
+  fs: VfsImageFilesystem,
+  archive: ManifestArchive,
+  sourcePath: string,
+): void {
+  const bytes = readFileSync(sourcePath);
+  const zipEntries = parseZipCentralDirectory(bytes);
+  const plan = validateAndPlanArchives([], [{ archive, zipEntries }]);
+  const members = plan.membersByArchive.get(archive)!;
+  for (const member of members) {
+    if (member.kind === "symlink") {
+      throw new Error(`${archive.package} data archive ${sourcePath} has an unexpected symlink ${member.archivePath}`);
     }
-    const destPath = `${NCURSES_TERMINFO_RUNTIME_FILE.mountPrefix}${entry.fileName}`;
-    ensureDirRecursive(fs, dirname(destPath));
-    const data = extractZipEntry(bytes, entry);
-    writeVfsBinary(fs, destPath, data, (entry.mode & 0o777) || 0o644);
+  }
+  ensureDirRecursive(fs, archive.base);
+  for (const member of members) {
+    if (member.kind !== "file") continue;
+    ensureDirRecursive(fs, dirname(member.vfsPath));
+    writeVfsBinary(fs, member.vfsPath, extractZipEntry(bytes, member.entry), (member.fileMode & 0o777) || 0o644);
   }
 }

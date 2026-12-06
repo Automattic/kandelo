@@ -1,0 +1,43 @@
+/bin d 0755 0 0
+/usr d 0755 0 0
+/usr/bin d 0755 0 0
+/usr/local d 0755 0 0
+/usr/local/bin d 0755 0 0
+/usr/share d 0755 0 0
+/usr/share/misc d 0755 0 0
+/usr/share/file d 0755 0 0
+/etc d 0755 0 0
+/root d 0700 0 0
+/tmp d 01777 0 0
+/home d 0755 0 0
+/home/maker d 0755 1000 1000
+/home/projects d 0755 1000 1000
+/dev d 0755 0 0
+/sbin d 0755 0 0
+/lib d 0755 0 0
+/usr/sbin d 0755 0 0
+/usr/lib d 0755 0 0
+/usr/libexec d 0755 0 0
+/srv d 0755 0 0
+/run d 0755 0 0
+/run/lock d 0755 0 0
+/run/user d 0755 0 0
+/run/user/1000 d 0700 1000 1000
+/var d 0755 0 0
+/var/lib d 0755 0 0
+/var/log d 0755 0 0
+/var/cache d 0755 0 0
+/var/tmp d 01777 0 0
+/media d 0755 0 0
+/mnt d 0755 0 0
+/opt d 0755 0 0
+/usr/local/sbin d 0755 0 0
+/usr/local/lib d 0755 0 0
+/usr/local/share d 0755 0 0
+/var/run l 0777 0 0 target=/run
+/var/lock l 0777 0 0 target=/run/lock
+/etc/gitconfig f 0644 0 0 src=images/vfs/manifests/shell/files/etc/gitconfig
+/usr/bin/kandelo-preview f 0755 0 0 src=images/vfs/manifests/shell/files/usr/bin/kandelo-preview
+/etc/elinks d 0755 0 0
+/etc/elinks/elinks.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/elinks/elinks.conf
+/etc/profile f 0644 0 0 replaces=/etc/profile src=images/vfs/manifests/shell/files/etc/profile

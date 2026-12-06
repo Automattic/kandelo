@@ -1,4 +1,4 @@
-import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
 /** Build the SQLite upstream Tcl test VFS from explicit or legacy inputs. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -19,7 +19,6 @@ import {
   walkAndWrite,
 } from "./vfs-image-helpers";
 
-const COREUTILS_SYMLINK_NAMES = [...COREUTILS_NAMES, "["];
 
 export interface SqliteTestVfsInputs {
   sqlite3: Uint8Array;
@@ -78,8 +77,8 @@ export async function buildSqliteTestVfsImage(
     }
     ensureDirRecursive(fs, "/usr/sbin");
     writeVfsBinary(fs, "/bin/coreutils", inputs.coreutils);
-    for (const name of COREUTILS_SYMLINK_NAMES) {
-      symlink(fs, "/bin/coreutils", coreutilsCommandPath(name));
+    for (const path of COREUTILS_ALIASES) {
+      symlink(fs, "/bin/coreutils", path);
     }
   }
   walkAndWrite(fs, inputs.tclLibraryDirectory, "/usr/lib/tcl8.6");

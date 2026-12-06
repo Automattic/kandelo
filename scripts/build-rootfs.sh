@@ -83,7 +83,7 @@ fi
 PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.MANIFEST}"
 ROOTFS_SAB_SIZE="${ROOTFS_SAB_SIZE:-16777216}"
 ROOTFS_MAX_SIZE="${ROOTFS_MAX_SIZE:-536870912}"
-ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/PACKAGES.toml}"
+ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/PACKAGES.MANIFEST}"
 ROOTFS_BUILD_REPO_ROOT="${ROOTFS_REPO_ROOT:-$REPO_ROOT}"
 
 generator_args=(
@@ -236,21 +236,14 @@ if [ "${ROOTFS_SKIP_PACKAGE_RESOLVE:-0}" != "1" ]; then
     }
 
     echo "==> Resolving rootfs packages from $ROOTFS_PACKAGES..."
-    awk '
-        /^\[\[packages\]\]/ { in_pkg = 1; next }
-        /^\[/ { in_pkg = 0; next }
-        in_pkg && /^name[[:space:]]*=/ {
-            line = $0
-            sub(/^[^=]*=[[:space:]]*/, "", line)
-            gsub(/["[:space:]]/, "", line)
-            if (line != "" && !seen[line]++) print line
-        }
-    ' "$ROOTFS_PACKAGES" | while IFS= read -r pkg; do
+    rootfs_package_names="$(node scripts/generate-rootfs-package-manifest.mjs --packages "$ROOTFS_PACKAGES" --print-packages)"
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] || continue
         echo "  resolve $pkg (wasm32)"
         cargo run --release -p xtask --target "$HOST_TARGET" --quiet -- \
             build-deps --arch wasm32 --binaries-dir "$REPO_ROOT/binaries" \
             resolve "$pkg" >/dev/null
-    done
+    done <<<"$rootfs_package_names"
 else
     echo "==> Skipping package resolution (ROOTFS_SKIP_PACKAGE_RESOLVE=1)"
 fi

@@ -1352,21 +1352,11 @@ the compiler entry point, which prepares Rust executable outputs before
 Cargo runs build scripts or programs. C/C++ links retain their normal
 explicit preparation step.
 
-The experimental wasm32 Fortran toolchain uses a second lazy archive,
-`flang.zip`. It contains `/usr/bin/flang`, the `flang(1)` manual, and the
-static runtime and intrinsic modules under `/usr/lib/kandelo/fortran`.
-Flang compiles Fortran source in the guest and delegates the final link
-to the C/C++ SDK, which has its own lazy archive. Select both packages
-to build a partial shell for Fortran.
-
-```sh
-./run.sh partial shell kandelo-sdk-browser-bundle flang-browser-bundle
-```
-
-The guest smoke test in `host/test/partial-image.test.ts` compiles a
-Fortran program and a C helper, links them with `flang` in the guest, and
-checks formatted file I/O, scalar and array record lengths, and
-`BIND(C)` interoperability.
+The experimental wasm32 Fortran toolchain is built by
+`flang-browser-bundle`. Its `flang.zip` contains the compiler, the
+`flang(1)` manual, the static runtime and the intrinsic modules.
+The canonical shell currently omits this bundle, so it is unavailable
+through `./run.sh partial shell`.
 
 Programs linked here carry the `kandelo.abi.contract` digest, as programs
 linked by the build machine's SDK do: `cc` stamps it on every executable

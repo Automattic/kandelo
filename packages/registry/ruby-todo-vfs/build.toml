@@ -17,6 +17,10 @@ inputs = [
   # gains an import.
   "images/vfs/scripts",
   "images/vfs/lib/init/shell-binaries.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
+  "images/vfs/manifests/shell/programs.MANIFEST",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
   "images/vfs/lib/init/dev-tools.ts",
   "images/vfs/ruby-todo-app",
   "images/rootfs/etc/services",

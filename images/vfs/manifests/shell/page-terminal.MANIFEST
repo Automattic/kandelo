@@ -1,0 +1,2 @@
+# The ROM exchange handler asks the browser to open a terminal through this command.
+/usr/bin/kandelo-page-terminal f 0755 src=images/vfs/manifests/shell/files/usr/bin/kandelo-page-terminal

@@ -1,0 +1,4 @@
+/usr/bin/bc f 0755 artifact=programs/bc.wasm package=bc
+/usr/bin/file f 0755 artifact=programs/file/file.wasm package=file
+/usr/bin/m4 f 0755 artifact=programs/m4.wasm package=m4
+/usr/bin/make f 0755 artifact=programs/make.wasm package=make

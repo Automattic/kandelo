@@ -325,12 +325,24 @@ rebuilding unaffected packages. Unknown non-doc paths should also run
 the non-package test gate as a fail-safe, but should not trigger a
 package rebuild unless they are package build inputs.
 
-### Current package-backed root and shell images (2026-08-24)
+### Current package-backed root and shell images
 
-The package registry owns both the base rootfs and browser shell. Rootfs
-revision 11 composes only declared Kandelo package outputs. Shell revision 29
-extends that exact rootfs package artifact with shell demo assets and records
-the base artifact's digest, byte length, and kernel ABI.
+The base rootfs composes the repository's `MANIFEST` and
+`images/rootfs/PACKAGES.MANIFEST`. The rootfs generator resolves the latter's
+declared artifacts and writes a build-local fragment with their exact lazy
+addresses, sizes, and digests. The shell extends the resolved rootfs artifact
+and preserves its kernel ABI.
+
+The shell's ordered fragments live in `images/vfs/manifests/shell/`. Use
+`artifact=` and `package=` on files and `target=` on symlinks. Add
+`lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
+`lazy-archive` with `required=` for a deferred bundle. Deferred bundle
+registration records the size and digest from the built package output,
+which both hosts verify when downloading it. Keep locked dependency versions in
+`packages/registry/shell/package.toml`. The shell checks the recipe graph
+against the same MANIFEST ownership fields used to select partial contents.
+See [image content manifests](filesystem-layout.md#image-content-manifests)
+for the grammar and fragment collision rules.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
@@ -358,18 +370,6 @@ replacing the browser session's `/etc/ssl/certs/ca-certificates.crt`
 does not change `/etc/ssl/cert.pem`. The base rootfs still embeds its
 trust roots. Terminal definitions and libinput device quirks remain
 eager.
-
-The shell, CA data, and new login packages are pending publication while
-this change is under review. Their `commit = "UNPUBLISHED"` placeholders
-must be stamped with the truthful producer commit before release.
-Changes to the base image, shell composition, or terminal declaration
-rebuild the reverse-dependent image closure:
-
-- `rootfs` revision 11;
-- `shell` revision 29;
-- `lamp` revision 17;
-- `wordpress` revision 18; and
-- `nginx-vfs` and `nginx-php-vfs` revision 7.
 
 Each derived image verifies and records the exact package-shell digest and
 bytes. It therefore cannot silently combine a new Node, nginx, PHP, or
@@ -418,11 +418,8 @@ explanatory `why`, `measurement` and `raising` fields.
 
 When the build fails on the budget:
 
-1. Ask whether the new content can be lazy. Programs belong in
-   `SHELL_LAZY_BINARY_SPECS` and optional data trees in
-   `SHELL_LAZY_DATA_ARCHIVE_SPECS`
-   (`images/vfs/scripts/shell-lazy-archives.ts`); both are fetched on
-   first read on Node and in the browser.
+1. Ask whether the new content can be lazy. The shell fragments declare
+   deferred programs and data, fetched on first read on Node and in the browser.
 2. If it must be present at boot, raise the limits and update `measured`
    to the new image's totals in a commit whose message names the content,
    its size, and why it must be eager. The failure message prints the
@@ -1229,7 +1226,7 @@ a second `sh` resolver output; guest images own their explicit `/bin/sh`
 symlink. That symlink always targets bash: every Kandelo image installs
 `/bin/bash` and links `/bin/sh` to it, and bash
 honors POSIX mode when invoked as `sh`. The base rootfs declares the binding
-as bash's `aliases` in `images/rootfs/PACKAGES.toml`; images composed on it
+as a symlink in `images/rootfs/PACKAGES.MANIFEST`, and images composed on it
 (the source-rootfs shell image) inherit it and assert that `/bin/bash`
 and `/bin/sh` both resolve to the image's
 bash; images built from scratch (the MariaDB, MariaDB-test and SQLite-test
@@ -2020,7 +2017,7 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `LLVM_BINARY_TOOL_SPECS` in `images/vfs/lib/init/shell-binaries.ts`).
+  `images/vfs/manifests/shell/llvm-programs.MANIFEST`).
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
@@ -2397,21 +2394,17 @@ What it contains:
 - the `rootfs` package's closure (bash, coreutils, grep, sed, gawk,
   findutils, diffutils, make, login, sudo, ...) and `ca-certificates`;
 - each named package, installed exactly as the canonical shell installs it:
-  the same role from `packages/registry/shell/source-rootfs-shell-dependencies.json`,
-  the same lazy file or archive entry, wrappers, exchange rules and
+  the same MANIFEST entries, wrappers, exchange rules and
   `/etc/profile.d` script;
 - only the activities whose `requires` packages are present (see
   [docs/package-sessions.md](package-sessions.md) "Activity catalog and game
   data"). The command prints every activity it left out and the packages
   that activity needs, e.g. `left out scummvm: needs scummvm, curl, unzip`.
 
-A package must already be in the canonical shell to go into a partial
-image: its role in `source-rootfs-shell-dependencies.json`, the same
-`name@version` in `packages/registry/shell/package.toml` `depends_on`, and
-the composer table entry that installs it (`SHELL_LAZY_BINARY_SPECS` in
-`images/vfs/lib/init/shell-binaries.ts` or `SHELL_LAZY_ARCHIVE_SPECS` in
-`images/vfs/scripts/shell-lazy-archives.ts`). The command refuses any other
-name and lists those three places. Naming a base package is a no-op.
+A partial image can select packages already declared by the canonical shell.
+Add the content with `package=` ownership to the shell MANIFEST fragments
+and lock the dependency in `packages/registry/shell/package.toml`.
+Naming a base package is a no-op.
 
 How it is built: `xtask partial-image` builds the kernel, SDK and member
 packages (and, for a derived image, its packages that do not embed the

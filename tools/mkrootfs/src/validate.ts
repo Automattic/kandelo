@@ -134,6 +134,7 @@ export function validateAndPlanArchives(
   for (const { archive, zipEntries } of bundles) {
     const base = archiveBasePrefix(archive);
     const members = zipEntries.map((entry) => planMember(archive, base, entry));
+    requireArchiveMembers(archive, zipEntries, archive.url);
     membersByArchive.set(archive, members);
     skipByArchive.set(archive, new Set());
 
@@ -222,6 +223,16 @@ export function validateAndPlanArchives(
   return { membersByArchive, skipByArchive, warnings };
 }
 
+export function requireArchiveMembers(archive: ManifestArchive, entries: ZipEntry[], context: string): void {
+  for (const member of archive.requiredMembers ?? []) {
+    const matches = entries.filter(entry =>
+      entry.fileName === member && !entry.isDirectory && !entry.isSymlink);
+    if (matches.length !== 1) {
+      throw new Error(`${context} must contain exactly one regular member ${member}; found ${matches.length}`);
+    }
+  }
+}
+
 function planMember(
   archive: ManifestArchive,
   base: string,
@@ -281,7 +292,7 @@ function archiveFileMode(
   archive: ManifestArchive,
   entry: ZipEntry,
 ): number {
-  if (archive.fmode === undefined) return entry.mode & 0o7777;
+  if (archive.fmodePolicy === "preserve" || archive.fmode === undefined) return entry.mode & 0o7777;
   if (archive.fmodePolicy === "fixed") return archive.fmode;
 
   // Only a Unix central-directory entry carries authoritative POSIX mode

@@ -1,0 +1,6 @@
+/etc/profile.d d 0755 0 0
+/etc/profile.d/linux-run.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/linux-run.sh package=linux-run
+/etc/profile.d/00-kandelo-shell.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/00-kandelo-shell.sh
+/etc/profile.d/node.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/node.sh package=node-browser-bundle
+/etc/profile.d/man.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/man.sh package=mandoc-browser-bundle
+/etc/profile.d/rust.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/rust.sh package=kandelo-rustc

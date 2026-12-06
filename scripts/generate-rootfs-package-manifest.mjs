@@ -15,6 +15,9 @@ import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { parseManifest } from "../tools/mkrootfs/src/manifest.ts";
+import { validateManifestEntries } from "../tools/mkrootfs/src/validate.ts";
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function usage() {
@@ -22,7 +25,8 @@ function usage() {
     "Usage: node scripts/generate-rootfs-package-manifest.mjs [options]",
     "",
     "Options:",
-    "  --packages <path>  package mapping TOML (default: images/rootfs/PACKAGES.toml)",
+    "  --packages <path>  package fragment (default: images/rootfs/PACKAGES.MANIFEST)",
+    "  --print-packages   list the packages that own entries in the fragment",
     "  --binaries-dir <path>",
     "                     resolve outputs only from this artifact tree",
     "  --stage-resolver-binaries <path>",
@@ -47,7 +51,8 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  let packages = "images/rootfs/PACKAGES.toml";
+  let packages = "images/rootfs/PACKAGES.MANIFEST";
+  let printPackages = false;
   let binariesDir;
   let stageResolverBinaries;
   let resolvedOutputMap;
@@ -60,6 +65,10 @@ function parseArgs(argv) {
     if (arg === "--packages") {
       packages = argv[++i];
       if (!packages) throw new Error("--packages requires a value");
+      continue;
+    }
+    if (arg === "--print-packages") {
+      printPackages = true;
       continue;
     }
     if (arg === "--out") {
@@ -105,7 +114,7 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  if (!out) throw new Error("--out is required");
+  if (!out && !printPackages) throw new Error("--out is required");
   if ([binariesDir, stageResolverBinaries, resolvedOutputMap].filter(Boolean).length > 1) {
     throw new Error(
       "--binaries-dir, --stage-resolver-binaries, and --resolved-output-map are mutually exclusive",
@@ -113,6 +122,7 @@ function parseArgs(argv) {
   }
   return {
     packages,
+    printPackages,
     binariesDir,
     stageResolverBinaries,
     resolvedOutputMap,
@@ -199,6 +209,53 @@ function parsePackagesToml(text) {
   }
 
   return root;
+}
+
+function readPackageFragment(path) {
+  const text = readFileSync(path, "utf8");
+  // External callers may still pass a TOML mapping to --packages. The shipped
+  // base image uses the same flat declarations as the other image builders.
+  if (path.endsWith(".toml")) return parsePackagesToml(text);
+
+  const entries = parseManifest(text, path);
+  validateManifestEntries(entries);
+  const packages = new Map();
+  const files = new Map();
+  for (const entry of entries) {
+    if (entry.kind === "node" && entry.type === "l") continue;
+    if (entry.kind !== "node" || entry.type !== "f" || !entry.artifact || !entry.package) {
+      throw new Error(`${path} line ${entry.lineNumber}: expected a package-owned artifact`);
+    }
+    let pkg = packages.get(entry.package);
+    if (!pkg) {
+      pkg = { name: entry.package, outputs: [] };
+      packages.set(entry.package, pkg);
+    }
+    const output = {
+      binary: entry.artifact,
+      source_artifact: entry.artifactSource,
+      output: entry.id,
+      path: entry.path,
+      mode: entry.mode.toString(8).padStart(4, "0"),
+      uid: entry.uid,
+      gid: entry.gid,
+      lazy_url: entry.lazyUrl,
+      install: entry.lazyUrl === undefined ? "eager" : undefined,
+      aliases: [],
+    };
+    pkg.outputs.push(output);
+    files.set(entry.path, { owner: entry.package, output });
+  }
+  for (const entry of entries) {
+    if (entry.kind !== "node" || entry.type !== "l") continue;
+    const file = files.get(entry.target);
+    if (!file || entry.package !== file.owner ||
+        entry.uid !== file.output.uid || entry.gid !== file.output.gid) {
+      throw new Error(`${path} line ${entry.lineNumber}: alias must match its artifact's package and ownership`);
+    }
+    file.output.aliases.push(entry.path);
+  }
+  return { default_install: "lazy", packages: [...packages.values()] };
 }
 
 function asArray(value, name) {
@@ -815,8 +872,12 @@ try {
   }
 
   const packagesPath = resolve(repoRoot, args.packages);
+  const config = readPackageFragment(packagesPath);
+  if (args.printPackages) {
+    for (const pkg of config.packages) console.log(pkg.name);
+    process.exit(0);
+  }
   const outPath = resolve(repoRoot, args.out);
-  const config = parsePackagesToml(readFileSync(packagesPath, "utf8"));
   const binariesDir = args.stageResolverBinaries
     ? stageResolverOutputs(config, args.stageResolverBinaries)
     : args.binariesDir;
