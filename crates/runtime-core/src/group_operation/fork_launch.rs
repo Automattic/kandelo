@@ -494,7 +494,9 @@ mod tests {
         resource: u64,
         child_control: u32,
     }
-    fn fixture() -> Fixture<impl HostIO> {
+    /// A started, published grouped process that has not forked.
+    fn unforked() -> (ProcessFixture, impl HostIO, crate::memory_group::GroupAdmission,
+        crate::memory_group::ReplicaDescriptor, Layout) {
         let mut process = ProcessFixture::new();
         let table = &mut process.table;
         table.memory_groups().configure(2048, 1).unwrap();
@@ -534,6 +536,11 @@ mod tests {
         table
             .install_group_memory_layout(layout.record(parent.record()))
             .unwrap();
+        (process, host, parent, descriptor, layout)
+    }
+    fn fixture() -> Fixture<impl HostIO> {
+        let (mut process, mut host, parent, descriptor, layout) = unforked();
+        let table = &mut process.table;
         // A real caller is blocked in its mailbox while the kernel copies it.
         // Seed both channel pages so the operation tests catch stale requests.
         for address in [

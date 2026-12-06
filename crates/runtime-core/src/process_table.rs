@@ -772,7 +772,7 @@ impl ProcessTable {
         let Some(generation) = self.processes.get(&pid).map(|process| process.exec_generation) else {
             return copy(host);
         };
-        copy(&mut crate::copy_out::CopyOutHost::new(host, &mut self.memory_groups, pid, generation))
+        copy(&mut *crate::copy_out::FrameHost::new(host, &mut self.memory_groups, pid, generation))
     }
 
     /// The kernel Worker's copy-on-write break for one page it writes
@@ -1757,7 +1757,8 @@ impl ProcessTable {
             let (proc, locks, mut copy_out) = self
                 .current_process_locks_and_copy_out()
                 .ok_or(Errno::ESRCH)?;
-            let host = &mut copy_out.host(host, proc);
+            let mut host = copy_out.host(host, proc);
+            let host = &mut *host;
             if request==wasm_posix_shared::dri_owned::REQUEST {
                 crate::owned_resource::ioctl(proc,locks,host,fd,buf)
             } else {crate::syscalls::sys_ioctl_local(proc, host, fd, request, buf, &mut effects)}

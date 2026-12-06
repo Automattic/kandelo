@@ -248,10 +248,10 @@ fn an_epoll_copy_out_breaks_the_alias_it_lands_in() {
     let (proc, _, mut copy_out) = f.process.table.process_locks_and_copy_out(pid).unwrap();
     let mut host = copy_out.host(&mut guest, proc);
     let (read, write) = crate::syscalls::sys_pipe(proc).unwrap();
-    assert_eq!(crate::syscalls::sys_write(proc, &mut host, write, b"z"), Ok(1));
+    assert_eq!(crate::syscalls::sys_write(proc, &mut *host, write, b"z"), Ok(1));
     let epoll = crate::syscalls::sys_epoll_create1(proc, 0).unwrap();
     crate::syscalls::sys_epoll_ctl(proc, epoll, EPOLL_CTL_ADD, read, EPOLLIN, 0x1234).unwrap();
-    let outcome = crate::wait_epoll::Request::start(proc, &mut [], &mut host, task, epoll,
+    let outcome = crate::wait_epoll::Request::start(proc, &mut [], &mut *host, task, epoll,
         u64::from(address), 4, 0, 0, 0);
     assert_eq!(outcome, Ok(crate::syscalls::ParkOutcome::Done(1)));
     let record = image_bytes(&mut f, false, address, 16);
@@ -272,11 +272,11 @@ fn a_getrandom_copy_out_breaks_every_alias_it_spans() {
     let mut guest = Guest { host: &mut f.host, resource: f.resource, root, pid };
     let (proc, _, mut copy_out) = f.process.table.process_locks_and_copy_out(pid).unwrap();
     let mut host = copy_out.host(&mut guest, proc);
-    let mut read = crate::entropy_read::EntropyRead::prepare(proc, &mut host, tid,
+    let mut read = crate::entropy_read::EntropyRead::prepare(proc, &mut *host, tid,
         wasm_posix_shared::abi::extended_syscalls::SYS_GETRANDOM, -1, u64::from(address), 16)
         .unwrap()
         .unwrap();
-    assert_eq!(read.step(proc, &mut host, false), 16);
+    assert_eq!(read.step(proc, &mut *host, false), 16);
     assert_eq!(image_bytes(&mut f, false, address, 8), [0x42; 8]);
     assert_eq!(image_bytes(&mut f, false, (page + 1) * PAGE, 8), [0x42; 8]);
     assert_broken(&mut f, page..page + 2, &before);
@@ -325,4 +325,33 @@ fn a_copy_out_host_leaves_other_processes_to_the_host() {
     });
     assert_eq!(written, -(Errno::EFAULT as i32));
     assert_eq!(entries(&mut f, page..page + 1), before);
+}
+
+/// A frame copies out through its own host unless its image can hold a
+/// copy-on-write page. A pid with no grouped image (an ordinary process, or
+/// a grouped pid after exec into an ungrouped image) and a grouped process
+/// that has not forked take the plain host. A forked parent takes the
+/// breaking host while it shares frames with its child.
+#[test]
+fn a_frame_breaks_copy_on_write_only_while_its_image_can_hold_an_alias() {
+    let (mut process, mut host, parent, _, _) = unforked();
+    let pid = parent.record().pid;
+    let generation = process.table.get(pid).unwrap().exec_generation;
+    assert!(!process.table.memory_groups().kernel_copy_out_may_break(pid, generation));
+    {
+        let (proc, _, mut copy_out) = process.table.process_locks_and_copy_out(pid).unwrap();
+        assert!(!copy_out.host(&mut host, proc).breaks_copy_on_write());
+    }
+
+    let mut f = clone_fixture();
+    let (pid, child) = (f.parent.pid, f.child.pid);
+    let generation = f.process.table.get(pid).unwrap().exec_generation;
+    let child_generation = f.process.table.get(child).unwrap().exec_generation;
+    let groups = f.process.table.memory_groups();
+    assert!(groups.kernel_copy_out_may_break(pid, generation));
+    assert!(groups.kernel_copy_out_may_break(child, child_generation));
+    assert!(!groups.kernel_copy_out_may_break(pid, generation + 1));
+    assert!(!groups.kernel_copy_out_may_break(child + pid + 1, 0));
+    let (proc, _, mut copy_out) = f.process.table.process_locks_and_copy_out(pid).unwrap();
+    assert!(copy_out.host(&mut f.host, proc).breaks_copy_on_write());
 }
