@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createForkExternrefImportMailbox,
   defineForkExternrefImport,
@@ -326,6 +326,37 @@ describe("fork externref host-import mailbox", () => {
     expect(childToken).not.toBe(parentToken);
     expect(childTokens.encode(childToken)).toBe(handle);
     expect(state.broker.authorize(child, handle!)).toBe(ownerError);
+  });
+
+  it("routes mailbox failures separately from the owner's exception", () => {
+    const descriptor = defineForkExternrefImport(2, ["i32"], ["i32"]);
+    const ownerException = new TypeError("owner's exception");
+    const state = harness([[descriptor, (_context, arg) => {
+      if (arg === 1) throw ownerException;
+      return undefined; // Invalid i32 result, reported as a protocol failure.
+    }]]);
+    const failure = new Error("platform failure handler");
+    const onFailure = vi.fn((_error: unknown): never => { throw failure; });
+    const call = state.caller.bind(descriptor, onFailure);
+
+    let exception: unknown;
+    try {
+      call(1);
+    } catch (error) {
+      exception = error;
+    }
+    const handle = state.tokens.encode(exception);
+    expect(handle).not.toBeNull();
+    expect(state.broker.authorize(state.generation, handle!)).toBe(ownerException);
+    expect(onFailure).not.toHaveBeenCalled();
+
+    expect(() => call()).toThrow(failure);
+    expect(onFailure).toHaveBeenLastCalledWith(expect.any(TypeError));
+    expect(() => call(2)).toThrow(failure);
+    expect(onFailure).toHaveBeenLastCalledWith(expect.any(ForkExternrefImportRemoteFailure));
+    state.endpoint.close(ForkExternrefImportFailureCode.Teardown);
+    expect(() => call(1)).toThrow(failure);
+    expect(onFailure).toHaveBeenLastCalledWith(expect.any(ForkExternrefImportClosedError));
   });
 
   it("gives thrown null a nonzero owner handle instead of the null sentinel", () => {

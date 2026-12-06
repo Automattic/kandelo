@@ -1,0 +1,1 @@
+Kandelo now stops programs that hit an internal host-import failure and reports the original diagnostic in Node.js and browsers. Guest exception handlers still receive exceptions that Kandelo deliberately replays.

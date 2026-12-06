@@ -76,7 +76,7 @@ export interface ForkExternrefRecipeProvider {
 
 export interface ForkExceptionSlotProvider {
   /** Throw the exact exnref held in a Wasm-only scratch slot. */
-  throwSlot(slot: number): never;
+  throwSlot(slot: number): void;
   /** Release every Wasm scratch-table root after replay or abort. */
   clearSlots(): void;
 }

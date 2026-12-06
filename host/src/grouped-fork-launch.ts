@@ -83,7 +83,11 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
             else {
               if (messages.length === MEMORY_GROUP_PROTOCOL.driver.native_event_limit) throw new MemoryGroupProtocolFault('Unconsumed native fork messages');
               messages.push(message);
-              if (message.type === 'error' || message.type === 'exit' || message.type === 'memory_quiescent') replayError(Error('Grouped fork Worker terminated before replay commit'));
+              if (message.type === 'error') {
+                replayError(Error(message.message));
+              } else if (message.type === 'exit' || message.type === 'memory_quiescent') {
+                replayError(Error('Grouped fork Worker terminated before replay commit'));
+              }
             }
           }
         } catch (cause) {

@@ -22,6 +22,14 @@ describe("pthread worker failure disposition", () => {
     });
   });
 
+  it("treats an import trap as process-fatal while preserving its diagnostic", () => {
+    expect(threadWorkerFailureDisposition("loader lock released without ownership", "unreachable")).toEqual({
+      kind: "guest-fatal-trap",
+      exitStatus: signalExitStatus(SIGILL),
+      signum: SIGILL,
+    });
+  });
+
   it("does not misclassify host/setup failures as guest signal traps", () => {
     expect(
       threadWorkerFailureDisposition("Thread worker failed: No __indirect_function_table export"),

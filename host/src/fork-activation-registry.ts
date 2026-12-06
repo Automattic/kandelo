@@ -116,7 +116,7 @@ export interface ForkActivationTableReplication {
 
 export interface ForkActivationExceptionProvider {
   /** Throw the exact exception currently rooted in an activation-local slot. */
-  throwSlot(slot: number): never;
+  throwSlot(slot: number): void;
   /** Throw an exception reconstructed from the process recipe graph. */
   throwRecipe(recipeId: number): never;
   /** Route a host/JSTag ingress token into the process recipe graph. */

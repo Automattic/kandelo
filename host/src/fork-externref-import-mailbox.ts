@@ -596,6 +596,11 @@ export class ForkExternrefImportClosedError extends Error {
   }
 }
 
+// Only ExceptionReady can produce this private completion marker.
+class OwnerImportException {
+  constructor(readonly value: unknown) {}
+}
+
 /**
  * One synchronous caller per process or pthread Worker.
  *
@@ -631,13 +636,28 @@ export class ForkExternrefImportWorkerCaller {
 
   bind(
     descriptor: ForkExternrefImportDescriptor,
+    onFailure?: (error: unknown) => never,
   ): (...args: ForkExternrefImportValue[]) => unknown {
     this.validateDescriptor(descriptor);
     return (...args: ForkExternrefImportValue[]) =>
-      this.call(descriptor, args);
+      this.call(descriptor, args, onFailure);
   }
 
   call(
+    descriptor: ForkExternrefImportDescriptor,
+    args: readonly ForkExternrefImportValue[],
+    onFailure?: (error: unknown) => never,
+  ): unknown {
+    try {
+      return this.request(descriptor, args);
+    } catch (error) {
+      if (error instanceof OwnerImportException) throw error.value;
+      if (onFailure) return onFailure(error);
+      throw error;
+    }
+  }
+
+  private request(
     descriptor: ForkExternrefImportDescriptor,
     args: readonly ForkExternrefImportValue[],
   ): unknown {
@@ -814,7 +834,7 @@ export class ForkExternrefImportWorkerCaller {
           this.view,
           HeaderWord.ExceptionHandle,
         );
-        throw handle === 0 ? null : this.tokens.materialize(handle);
+        throw new OwnerImportException(handle === 0 ? null : this.tokens.materialize(handle));
       }
       if (status === MailboxStatus.Failed) {
         const code = readHeaderU32(this.view, HeaderWord.FailureCode);

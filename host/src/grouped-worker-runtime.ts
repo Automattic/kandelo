@@ -4,6 +4,7 @@ import { MemoryGroupImportGuard } from './memory-group-import-guard';
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 import { decodeProcessMemoryDescriptor, type GroupReplicaMemoryExpectation, type GroupReplicaMemoryDescriptor } from './process-memory-descriptor';
 import { GroupProcessAddressSpace } from './process-address-space';
+import type { ProcessImportFailures } from './process-import-failure';
 import { trapProcessWorker } from './fork-worker-import-exceptions';
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from './worker-channel-ipc';
 import { wasmModuleImports } from './wasm-module-reflection';
@@ -117,14 +118,21 @@ export class GroupedWorkerRuntime {
     assertDeferredGroupedStart(programBytes);
     this.validatedModule = module;
   }
-  imports(imports: WebAssembly.Imports, channelOffset: number): WebAssembly.Imports {
+  imports(
+    imports: WebAssembly.Imports,
+    channelOffset: number,
+    failures?: ProcessImportFailures,
+  ): WebAssembly.Imports {
     if (!this.validatedModule) return fail('Grouped imports require validated program metadata');
     const channel = new WorkerChannelIPC(this.source, channelOffset, this.wait32);
     // Guard the SDK request too: a stop while blocked must escape guest
     // handlers before any source continuation can touch the old address space.
+    const growPrivate = (delta: number) => channel.growPrivate(delta);
     const guarded = this.guard.wrap({ ...imports,
-      [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: (delta: number) => channel.growPrivate(delta) },
-    });
+      [G.MEMORY_GROUP_GROWTH_MODULE]: {
+        [G.MEMORY_GROUP_GROWTH_IMPORT]: failures?.wrap(growPrivate) ?? growPrivate,
+      },
+    }, failures?.trap);
     if (guarded.env) delete (guarded.env as Record<string, unknown>).memory;
     guarded[G.MEMORY_GROUP_MODULE] = { [G.MEMORY_GROUP_IMPORT]: this.memory };
     return guarded;

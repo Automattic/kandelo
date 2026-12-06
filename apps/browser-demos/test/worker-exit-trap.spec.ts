@@ -76,3 +76,41 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
   });
   expect(result).toEqual({ caught: 1, trapped: true, marker: true });
 });
+
+test("platform failures trap while replayed exceptions and WASI exit keep their behavior", async ({ page, baseURL }) => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  await page.goto("/trap-signal-test.html");
+  const result = await page.evaluate(async (fixtureUrl) => {
+    const { runWorkerImportGuest, runExceptionReplayGuest } = await import(/* @vite-ignore */ fixtureUrl);
+    return {
+      loader: (await runWorkerImportGuest("loader-range")).messages,
+      retiringLoader: (await runWorkerImportGuest("loader-range", true)).messages,
+      wasiStub: (await runWorkerImportGuest("wasi-stub")).messages,
+      wasiRange: (await runWorkerImportGuest("wasi-range")).messages,
+      wasiExit: (await runWorkerImportGuest("wasi-exit")).messages,
+      replayed: runExceptionReplayGuest(1),
+      missingRecipe: runExceptionReplayGuest(2),
+    };
+  }, new URL(`/@fs/${repoRoot}/host/test/support/process-import-failure-guest.ts`, baseURL).href);
+  for (const [messages, diagnostic] of [
+    [result.loader, "__wasm_dlopen_prepare bytes: memory range"],
+    [result.retiringLoader, "__wasm_dlopen_prepare bytes: memory range"],
+    [result.wasiStub, "Unimplemented WASI env import: missing_wasi_service"],
+    [result.wasiRange, "syscall result 9007199254740993 cannot be represented exactly"],
+  ]) {
+    expect(messages).toEqual([
+      { type: "ready", pid: 71 },
+      expect.objectContaining({
+        type: "error",
+        importFailureTrap: "unreachable",
+        message: expect.stringContaining(diagnostic),
+      }),
+    ]);
+  }
+  expect(result.wasiExit).toEqual([
+    { type: "ready", pid: 71 },
+    { type: "exit", pid: 71, status: 23 },
+  ]);
+  expect(result.replayed).toEqual({ caught: true });
+  expect(result.missingRecipe).toEqual({ trapped: true, diagnostic: "unknown exception recipe 2" });
+});

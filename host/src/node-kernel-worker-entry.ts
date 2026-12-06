@@ -188,6 +188,7 @@ import type { PlatformIO } from "./types";
 import type {
   CentralizedWorkerInitMessage,
   CentralizedThreadInitMessage,
+  WorkerErrorMessage,
   WorkerToHostMessage,
 } from "./worker-protocol";
 import type {
@@ -474,7 +475,7 @@ function installProcessWorkerListeners(
       return;
     }
     if (message.type === "error" && message.pid === pid) {
-      finalizeProcessWorkerError(pid, worker, message.message, message.wasmIndirectCallTrap);
+      finalizeProcessWorkerError(pid, worker, message);
     } else if (message.type === "exit" && message.pid === pid) {
       void finalizeProcessWorker(pid, worker, message.status ?? 0);
     } else if (
@@ -736,19 +737,18 @@ function unexpectedWorkerCrashDisposition(reason: unknown): {
 function finalizeProcessWorkerError(
   pid: number,
   worker: ReturnType<NodeWorkerAdapter["createWorker"]>,
-  message: string | undefined,
-  trap?: WasmIndirectCallTrap,
+  { message, importFailureTrap, wasmIndirectCallTrap }: WorkerErrorMessage,
 ): void {
   if (intentionallyTerminated.has(worker as object)) return;
   if (processes.get(pid)?.worker !== worker) return;
-  const { exitStatus, signum } = processWorkerErrorDisposition(message);
+  const { exitStatus, signum } = processWorkerErrorDisposition(importFailureTrap ?? message);
   reportHostDiagnostic({
     pid,
     status: exitStatus,
     source: "worker-main error message",
     message: `[process-worker] ${message ?? "unknown error"}`,
   });
-  void finalizeProcessWorker(pid, worker, exitStatus, signum, trap);
+  void finalizeProcessWorker(pid, worker, exitStatus, signum, wasmIndirectCallTrap);
 }
 
 function finalizeUnexpectedWorkerError(
@@ -3487,12 +3487,17 @@ async function handleClone(
   const isCurrentThreadGeneration = () =>
     !intentionallyTerminated.has(threadWorker as object)
     && belongsToCurrentProcessImage();
-  const failThread = (reason: string, awaitQuiescence = false, trap?: WasmIndirectCallTrap) => {
+  const failThread = (
+    reason: string,
+    awaitQuiescence = false,
+    trap?: WasmIndirectCallTrap,
+    importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
+  ) => {
     if (!isCurrentThreadGeneration()) {
       void terminateThreadEntry();
       return;
     }
-    const disposition = threadWorkerFailureDisposition(reason);
+    const disposition = threadWorkerFailureDisposition(reason, importFailureTrap);
     reportHostDiagnostic({
       pid,
       status: disposition.kind === "guest-fatal-trap"
@@ -3526,7 +3531,7 @@ async function handleClone(
       threadEntry.workerQuiescence.settle();
       void terminateThreadEntry();
     } else if (m.type === "error") {
-      failThread(m.message, true, m.wasmIndirectCallTrap);
+      failThread(m.message, true, m.wasmIndirectCallTrap, m.importFailureTrap);
     } else if (m.type === "vm_interrupt_timer") {
       if (isCurrentThreadGeneration() && m.pid === pid) {
         handleVmInterruptTimer(m, pid, processInfo);

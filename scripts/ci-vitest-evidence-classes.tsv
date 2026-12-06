@@ -456,6 +456,7 @@ host/test/process-generation-detach.test.ts	source-only
 host/test/process-generation-observation.test.ts	source-only
 host/test/process-generation-proxy-observation.test.ts	prepared-product
 host/test/process-group-leader-timer.test.ts	prepared-product
+host/test/process-import-failure.test.ts	source-only
 host/test/process-memory-allocator.test.ts	source-only
 host/test/process-memory-async-allocation.test.ts	source-only
 host/test/process-memory-creator-gate.test.ts	source-only

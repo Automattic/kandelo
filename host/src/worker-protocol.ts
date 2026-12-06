@@ -248,6 +248,8 @@ export interface WorkerErrorMessage {
   type: "error";
   pid: number;
   message: string;
+  /** A native trap whose message has been replaced with the platform diagnostic. */
+  importFailureTrap?: "unreachable";
   wasmIndirectCallTrap?: WasmIndirectCallTrap;
 }
 

@@ -1,3 +1,5 @@
+import { isForkExceptionReraiseImport } from "./fork-exception-provider";
+import type { TrapImportFailure } from "./process-import-failure";
 import {
   readWasmFunctionImports,
   type WasmFunctionImportType,
@@ -29,6 +31,11 @@ export interface ForkOwnerImportWireRegistration {
   readonly module: string;
   readonly name: string;
   readonly descriptor: ForkExternrefImportDescriptor;
+}
+
+interface ForkHostImportWorkerOptions
+  extends ForkWorkerLocalImportExceptionNormalizerOptions {
+  readonly onMailboxFailure?: TrapImportFailure;
 }
 
 export interface ForkHostImportWorkerInit {
@@ -368,8 +375,7 @@ export class ForkHostImportWorkerRuntime {
     generationId: number,
     tokens: ForkExternrefTokenCache,
     notifyOwner: (wake: ForkExternrefImportWake) => void,
-    normalizerOptions:
-      ForkWorkerLocalImportExceptionNormalizerOptions = {},
+    private readonly options: ForkHostImportWorkerOptions = {},
   ) {
     const binding: ForkExternrefImportBinding = {
       pid,
@@ -385,7 +391,7 @@ export class ForkHostImportWorkerRuntime {
     this.localExceptions = new ForkWorkerLocalImportExceptionNormalizer(
       this.caller,
       tokens,
-      normalizerOptions,
+      options,
     );
     for (const raw of init.ownerImports) {
       validateImportName(raw.module, "fork owner import module");
@@ -427,7 +433,12 @@ export class ForkHostImportWorkerRuntime {
           + `not match artifact signature ${signatureText(imported.signature)}`,
         );
       }
-      return this.caller.bind(owner.descriptor);
+      return this.caller.bind(owner.descriptor, this.options.onMailboxFailure);
+    }
+    if (imported.module === "env" && isForkExceptionReraiseImport(imported.name)) {
+      // The broker handles lookup failures itself. Even a RuntimeError may
+      // be an intentionally replayed host value on these imports.
+      return localImplementation;
     }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {
       // WHY: wrapping creates a JavaScript host function. The JS embedding
