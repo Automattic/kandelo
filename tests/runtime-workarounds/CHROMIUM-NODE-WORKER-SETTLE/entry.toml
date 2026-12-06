@@ -1,0 +1,6 @@
+id = "CHROMIUM-NODE-WORKER-SETTLE"
+kind = "bug"
+status = "suspected"
+runtimes = ["chromium"]
+summary = "Suspected overlap between termination and a subsequent Node guest launch"
+reports = "human-only"
