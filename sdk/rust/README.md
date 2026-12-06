@@ -179,6 +179,28 @@ the upstream portability issue and retain the crate's runtime contract.
 Carry narrow changes suitable for upstream review; do not replace an event
 backend merely to avoid implementing an API Kandelo already exposes.
 
+#### SDK-owned crate ports
+
+Some crates need the same Kandelo port in every package that locks them.
+Those patches live in `sdk/rust/crate-patches/<crate>-<exact-version>.patch`,
+with the same headers as package patches. The helper applies each one
+whose version the package's `Cargo.lock` selects, together with the
+package's own patches. Once the SDK ports a crate at one version, a lockfile
+that selects another version of it fails the build until that version is
+ported too. A package must not carry its own copy of an SDK-owned patch.
+
+`psm` is ported this way. It switches `stacker`'s stack segments, and on
+Kandelo a stack switch must move the thread's shadow-stack window with
+`__stack_pointer` (see the
+[SDK guide](../../docs/sdk-guide.md#why-an-8-mib-main-thread-stack)).
+Upstream `psm` moves only the pointer, so the first switch raises `SIGSEGV`.
+`stacker` cannot read the stack limit on Kandelo, so every `maybe_grow`
+switches on its outermost call. Registry packages through this helper get the port.
+`wasm32posix-cargo` and the in-guest `cargo` resolve crates from the
+registry without these patches, so a project they build that grows its
+stack through `stacker` still fails this way. librsvg's own environment
+script does not apply them either; its lockfile does not select `psm`.
+
 The helper keeps patched path dependencies below the staged application's
 workspace root and the libc fork inside the private Rust sysroot. It excludes
 the `.kandelo-rust`, `.kandelo-patched-crates`, and `.kandelo-vendor` directory

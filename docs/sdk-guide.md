@@ -749,6 +749,20 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+Code that runs on a stack it allocated itself must move the window with the
+pointer. Before it assigns `__stack_pointer` into the new stack, it sets
+`__stack_limit` to that stack's lowest address and `__stack_base` to its top.
+To switch back, it restores the caller's window first and then the caller's
+pointer. Nothing may assign `__stack_pointer` between the two steps.
+Otherwise the first assignment into the new stack is rejected as an overflow.
+Overflowing the new stack then raises `SIGSEGV` like any other. libc's
+`longjmp` and the overflow trampoline follow the same order. Upstream Rust
+`psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
+Kandelo port of each `psm` version a registry package locks, in
+`sdk/rust/crate-patches/`, and the shared Rust package helper applies it to
+every package (see [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
+`ucontext` stays unsupported.
+
 POSIX does **not** mandate a default stack size — it is implementation-defined,
 with `RLIMIT_STACK` governing the main thread. We reserve **8 MiB** because that
 is the de-facto default soft `RLIMIT_STACK` on Linux/glibc (and macOS), so the

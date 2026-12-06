@@ -2,6 +2,8 @@
 # Source inside a subshell: these Cargo overrides must not escape to the
 # repository's host Cargo (including install_local_binary).
 # Usage: kandelo_package_rust_build_env REPO SRC WORK PATCHES
+# PATCHES holds package-local <crate>-<version>.patch files. SDK-owned
+# ports in REPO/sdk/rust/crate-patches apply to every package too.
 # Keep helper-owned dependency trees out of any upstream Cargo workspace.
 # Path dependencies stay below src for reproducible crate identities, but
 # must not become workspace members (including the private std/libc tree).
@@ -85,13 +87,39 @@ kandelo_package_rust_build_env() {
     (cd "$src" && cargo vendor --locked --versioned-dirs "$vendor" > "$work/vendor-config.toml") || return
     export CARGO_NET_OFFLINE=true
     mkdir -p "$patched"
+    # SDK-owned crate ports apply to every package whose Cargo.lock selects
+    # that exact version. A crate the SDK ports at one version is ported at
+    # every locked version: an unported one fails here, not at run time.
+    local sdk_patches="$repo/sdk/rust/crate-patches" locked applied=" "
+    for patch in "$sdk_patches"/*.patch; do
+        [ -f "$patch" ] || continue
+        entry="$(basename "$patch" .patch)"
+        crate="${entry%-*}"
+        for locked in "$vendor/$crate"-[0-9]*; do
+            [ -d "$locked" ] || continue
+            [ -f "$sdk_patches/$(basename "$locked").patch" ] || {
+                echo "ERROR: Cargo.lock selects $(basename "$locked"), which has no Kandelo port in sdk/rust/crate-patches" >&2
+                return 1
+            }
+        done
+    done
     local -a updates=()
-    for patch in "$patches"/*.patch; do
+    for patch in "$sdk_patches"/*.patch "$patches"/*.patch; do
         [ -f "$patch" ] || continue
         entry="$(basename "$patch" .patch)"
         crate="${entry%-*}"
         version="${entry##*-}"
-        [ -d "$vendor/$entry" ] || { echo "ERROR: patch $entry is absent from Cargo.lock" >&2; return 1; }
+        if [ ! -d "$vendor/$entry" ]; then
+            [ "$patch" = "$sdk_patches/$entry.patch" ] && continue
+            echo "ERROR: patch $entry is absent from Cargo.lock" >&2
+            return 1
+        fi
+        case "$applied" in
+            *" $entry "*)
+                echo "ERROR: $entry is patched by sdk/rust/crate-patches; remove the package copy" >&2
+                return 1 ;;
+        esac
+        applied+="$entry "
         cp -R "$vendor/$entry" "$patched/$entry"
         rm -f "$patched/$entry/.cargo-checksum.json"
         patch -d "$patched/$entry" -p1 < "$patch" || return

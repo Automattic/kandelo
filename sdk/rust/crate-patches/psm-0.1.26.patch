@@ -1,0 +1,176 @@
+# Purpose: give psm 0.1.26 a wasm32 stack switch for target_os = "kandelo".
+#   build.rs assembles the new src/arch/wasm32_kandelo.s for that target
+#   instead of the prebuilt src/arch/wasm32.o. src/lib.rs passes the new
+#   stack's low address to rust_psm_on_stack and rust_psm_replace_stack,
+#   as it already does on Windows. The new assembly sets __stack_limit and
+#   __stack_base to the new stack before it moves __stack_pointer there,
+#   and on_stack restores the caller's window before moving back.
+# Reason: Kandelo checks every __stack_pointer assignment against the
+#   running thread's [__stack_limit, __stack_base] window and raises
+#   SIGSEGV outside it (docs/sdk-guide.md, "Why an 8 MiB main-thread
+#   stack"). stacker, which grows the stack through psm, has no
+#   stack-limit probe for Kandelo, so its first maybe_grow always
+#   switches to a heap segment. Upstream rust_psm_on_stack moves
+#   __stack_pointer onto that segment without moving the window, so the
+#   first switch raises SIGSEGV. The in-guest wasm-fork-instrument died
+#   with SIGSEGV (exit 139) on every input, faulting in rust_psm_on_stack.
+#   Registry users of this version: rustc, whose ensure_sufficient_stack
+#   calls stacker::maybe_grow throughout the compiler.
+# Justification: the window is Kandelo's per-thread record of the active
+#   stack. Code that switches stacks must update it, as libc's longjmp and
+#   the stack-fault trampoline do; psm is that code for Rust. The patch is
+#   SDK-owned: scripts/package-rust-build-env.sh applies it to every Rust
+#   package whose Cargo.lock selects this version and rejects a lockfile
+#   that selects a psm version without a port here. Checking stays enabled
+#   on the segment, so overflowing it still raises SIGSEGV. Covered by
+#   host/test/guest-program-preparation.test.ts (Node) and
+#   apps/browser-demos/test/program-compatibility.spec.ts (browsers).
+# Exit: drop when upstream psm supports target_os = "kandelo" with the
+#   same window protocol, or when Kandelo no longer checks the window.
+--- a/build.rs
++++ b/build.rs
+@@ -51,6 +51,9 @@
+         ("sparc", _, _, _) => Some(("src/arch/sparc_sysv.s", true)),
+         ("riscv32", _, _, _) => Some(("src/arch/riscv.s", true)),
+         ("riscv64", _, _, _) => Some(("src/arch/riscv64.s", true)),
++        // Kandelo checks `__stack_pointer` against a per-thread window that a
++        // stack switch must move with it, so it assembles its own variant.
++        ("wasm32", _, "kandelo", _) => Some(("src/arch/wasm32_kandelo.s", true)),
+         ("wasm32", _, _, _) => Some(("src/arch/wasm32.o", true)),
+         ("loongarch64", _, _, _) => Some(("src/arch/loongarch64.s", true)),
+         _ => None,
+--- /dev/null
++++ b/src/arch/wasm32_kandelo.s
+@@ -0,0 +1,78 @@
++#include "psm.h"
++
++# Kandelo checks every `__stack_pointer` assignment against the running
++# thread's shadow-stack window, `[__stack_limit, __stack_base]`, and raises
++# SIGSEGV for a pointer outside it (see Kandelo's docs/sdk-guide.md). A
++# stack switch must therefore publish the new stack's window before it
++# moves `__stack_pointer` into it, and restore the previous window before
++# moving back. Kandelo's libc defines both globals in every executable.
++
++.globaltype __stack_pointer, i32
++.globaltype __stack_limit, i32
++.globaltype __stack_base, i32
++
++.globl rust_psm_stack_direction
++.type rust_psm_stack_direction,@function
++rust_psm_stack_direction:
++.functype rust_psm_stack_direction () -> (i32)
++    i32.const STACK_DIRECTION_DESCENDING
++    end_function
++
++.globl rust_psm_stack_pointer
++.type rust_psm_stack_pointer,@function
++rust_psm_stack_pointer:
++.functype rust_psm_stack_pointer () -> (i32)
++    global.get __stack_pointer
++    end_function
++
++# (data, return_ptr, callback, sp, stack_base): `sp` is the top of the new
++# stack and `stack_base` its lowest address.
++.globl rust_psm_on_stack
++.type rust_psm_on_stack,@function
++rust_psm_on_stack:
++.functype rust_psm_on_stack (i32, i32, i32, i32, i32) -> ()
++    .local i32, i32, i32
++    global.get __stack_pointer
++    local.set 5
++    global.get __stack_limit
++    local.set 6
++    global.get __stack_base
++    local.set 7
++
++    local.get 4
++    global.set __stack_limit
++    local.get 3
++    global.set __stack_base
++    local.get 3
++    global.set __stack_pointer
++
++    local.get 0
++    local.get 1
++    local.get 2
++    call_indirect (i32, i32) -> ()
++
++    # Restore the caller's window, then its pointer, which lies inside it.
++    local.get 6
++    global.set __stack_limit
++    local.get 7
++    global.set __stack_base
++    local.get 5
++    global.set __stack_pointer
++    end_function
++
++# (data, callback, sp, stack_base): never returns to the old stack.
++.globl rust_psm_replace_stack
++.type rust_psm_replace_stack,@function
++rust_psm_replace_stack:
++.functype rust_psm_replace_stack (i32, i32, i32, i32) -> ()
++    local.get 3
++    global.set __stack_limit
++    local.get 2
++    global.set __stack_base
++    local.get 2
++    global.set __stack_pointer
++    local.get 0
++    local.get 1
++    call_indirect (i32) -> ()
++    unreachable
++    end_function
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -63,14 +63,14 @@
+     #[cfg(asm)]
+     fn rust_psm_stack_pointer() -> *mut u8;
+ 
+-    #[cfg(all(switchable_stack, not(target_os = "windows")))]
++    #[cfg(all(switchable_stack, not(any(target_os = "windows", target_os = "kandelo"))))]
+     #[link_name="rust_psm_replace_stack"]
+     fn _rust_psm_replace_stack(
+         data: usize,
+         callback: extern_item!(unsafe fn(usize) -> !),
+         sp: *mut u8
+     ) -> !;
+-    #[cfg(all(switchable_stack, not(target_os = "windows")))]
++    #[cfg(all(switchable_stack, not(any(target_os = "windows", target_os = "kandelo"))))]
+     #[link_name="rust_psm_on_stack"]
+     fn _rust_psm_on_stack(
+         data: usize,
+@@ -78,14 +78,14 @@
+         callback: extern_item!(unsafe fn(usize, usize)),
+         sp: *mut u8,
+     );
+-    #[cfg(all(switchable_stack, target_os = "windows"))]
++    #[cfg(all(switchable_stack, any(target_os = "windows", target_os = "kandelo")))]
+     fn rust_psm_replace_stack(
+         data: usize,
+         callback: extern_item!(unsafe fn(usize) -> !),
+         sp: *mut u8,
+         stack_base: *mut u8
+     ) -> !;
+-    #[cfg(all(switchable_stack, target_os = "windows"))]
++    #[cfg(all(switchable_stack, any(target_os = "windows", target_os = "kandelo")))]
+     fn rust_psm_on_stack(
+         data: usize,
+         return_ptr: usize,
+@@ -95,7 +95,7 @@
+     );
+ } }
+ 
+-#[cfg(all(switchable_stack, not(target_os = "windows")))]
++#[cfg(all(switchable_stack, not(any(target_os = "windows", target_os = "kandelo"))))]
+ #[inline(always)]
+ unsafe fn rust_psm_replace_stack(
+     data: usize,
+@@ -106,7 +106,7 @@
+     _rust_psm_replace_stack(data, callback, sp)
+ }
+ 
+-#[cfg(all(switchable_stack, not(target_os = "windows")))]
++#[cfg(all(switchable_stack, not(any(target_os = "windows", target_os = "kandelo"))))]
+ #[inline(always)]
+ unsafe fn rust_psm_on_stack(
+     data: usize,
