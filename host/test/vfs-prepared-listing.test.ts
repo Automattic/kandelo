@@ -65,6 +65,7 @@ describe("worker-side VFS listing and stat", () => {
     expect(result.input!.map((entry) => entry.name)).toEqual(["mice", "event0", "event1"]);
     expect(result.dri!.map((entry) => entry.name)).toEqual(["card0", "renderD128"]);
     expect(result.kandelo!.map((entry) => entry.name).sort()).toEqual(["clipboard", "fs-events"]);
+    expect(result.kandelo!.find((entry) => entry.name === "fs-events")!.mode & 0o170000).toBe(0o020000);
     expect(result.shm).toEqual([]);
     expect(result.pts!.length).toBe(result.initialPts!.length + 2);
     expect(result.closedPts!.length).toBe(result.initialPts!.length + 1);

@@ -1088,7 +1088,9 @@ pub fn read(handle: i64, offset: i64, buf: &mut [u8], source_read: &mut SourceRe
         if inode.group_storage.as_ref().is_some_and(|g| g.committed) { return Err(Errno::EOPNOTSUPP); }
         match &inode.kind {
             InodeKind::Regular(data) => {
-                let start = offset as usize;
+                let Ok(start) = usize::try_from(offset) else {
+                    return Ok(Err(0));
+                };
                 if start >= data.len() {
                     return Ok(Err(0));
                 }
@@ -1345,16 +1347,17 @@ fn write_mutation(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> 
         return Err(Errno::EINVAL);
     }
     TMPFS.with(|state| {
-        let (st_dev, growth) = {
+        let (st_dev, growth, start, end) = {
             let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
             inode.discard_abandoned_group_storage();
             if inode.group_storage.is_some() { return Err(Errno::EOPNOTSUPP); }
-            let end = (offset as usize).checked_add(buf.len()).ok_or(Errno::EFBIG)?;
+            let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+            let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
             let current = match &inode.kind {
                 InodeKind::Regular(data) => data.len(),
                 _ => end,
             };
-            (inode.st_dev, end.saturating_sub(current) as u64)
+            (inode.st_dev, end.saturating_sub(current) as u64, start, end)
         };
         if !state.get(idx).ok_or(Errno::EBADF)?.frozen {
             state.charge(st_dev, growth)?;
@@ -1369,8 +1372,6 @@ fn write_mutation(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> 
                 InodeKind::HostBacked { .. } => return Err(Errno::EPERM),
                 _ => return Err(Errno::EISDIR),
             };
-            let start = offset as usize;
-            let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
             if end > data.len() {
                 if let Err(error) = grow_file_bytes(data, end, Errno::ENOSPC) {
                     state.credit(st_dev, growth);
@@ -1973,12 +1974,13 @@ fn rename_mutation(old: &[u8], new: &[u8]) -> Result<(), Errno> {
                     return Err(Errno::ENOTEMPTY);
                 }
             }
-            // Detach and free the replaced destination.
+            // A replaced file loses one name. Its other names and open
+            // descriptions continue to refer to the same inode.
             if let Some(InodeKind::Dir(entries)) = state.get_mut(new_parent).map(|i| &mut i.kind) {
                 entries.remove(&new_name);
             }
             if let Some(inode) = state.get_mut(existing) {
-                inode.nlink = 0;
+                inode.nlink = if new_is_dir { 0 } else { inode.nlink.saturating_sub(1) };
             }
             state.maybe_free(existing);
         }
@@ -2058,6 +2060,19 @@ fn link_mutation(old: &[u8], new: &[u8]) -> Result<(), Errno> {
     })
 }
 
+
+/// Pin the directory inode until its last open description reference is dropped.
+pub(crate) fn retain_directory(path: &[u8]) -> Result<(i64, WasmStat), Errno> {
+    let index = walk_to_inode(path)?;
+    TMPFS.with(|state| {
+        let inode = state.get_mut(index).ok_or(Errno::ENOENT)?;
+        if !matches!(inode.kind, InodeKind::Dir(_)) {
+            return Err(Errno::ENOTDIR);
+        }
+        inode.open_count = inode.open_count.checked_add(1).ok_or(Errno::EOVERFLOW)?;
+        Ok((inode_to_file_handle(index), inode.stat()))
+    })
+}
 
 // Directory descriptions retain the dev/inode observed when opened. Validate
 // that identity even if the pathname was renamed and replaced before binding.
@@ -2282,13 +2297,13 @@ pub fn utimensat(
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
     let path_entry = crate::vfs_events::Entry::capture(path, lstat);
-    let result = utimensat_mutation(path, atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)?;
+    set_inode_times(walk_to_inode(path)?, atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)?;
     if let Some(entry) = path_entry { entry.committed(true); }
-    Ok(result)
+    Ok(())
 }
 
-fn utimensat_mutation(
-    path: &[u8],
+pub fn futimens(
+    handle: i64,
     atime_sec: u64,
     atime_nsec: u32,
     mtime_sec: u64,
@@ -2296,7 +2311,20 @@ fn utimensat_mutation(
     ctime_sec: u64,
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
-    let idx = walk_to_inode(path)?;
+    set_inode_times(file_handle_to_inode(handle)?, atime_sec, atime_nsec, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec)?;
+    publish_handle_change(handle);
+    Ok(())
+}
+
+fn set_inode_times(
+    idx: u32,
+    atime_sec: u64,
+    atime_nsec: u32,
+    mtime_sec: u64,
+    mtime_nsec: u32,
+    ctime_sec: u64,
+    ctime_nsec: u32,
+) -> Result<(), Errno> {
     TMPFS.with(|state| {
         let inode = state.get_mut(idx).ok_or(Errno::ENOENT)?;
         inode.check_mutable()?;
@@ -3004,6 +3032,36 @@ mod tests {
     }
 
     #[test]
+    fn rename_over_file_preserves_other_names_for_replaced_inode() {
+        let old = b"/tmp/rename-over-hardlink-old";
+        let alias = b"/tmp/rename-over-hardlink-alias";
+        let replacement = b"/tmp/rename-over-hardlink-new";
+        let original = open(old, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        write(original, 0, b"original").unwrap();
+        link(old, alias).unwrap();
+        let incoming = open(replacement, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        write(incoming, 0, b"replacement").unwrap();
+        release_handle(incoming);
+
+        rename(replacement, old).unwrap();
+        let original_ino = fstat(original).unwrap().st_ino;
+        assert_eq!(fstat(original).unwrap().st_nlink, 1);
+        assert_ne!(lstat(old).unwrap().st_ino, original_ino);
+        release_handle(original);
+        let survivor = open(alias, O_RDONLY, 0, 0, 0).unwrap();
+        assert_eq!(fstat(survivor).unwrap().st_ino, original_ino);
+        assert_eq!(read_all(survivor), b"original");
+        release_handle(survivor);
+        let moved = open(old, O_RDONLY, 0, 0, 0).unwrap();
+        assert_eq!(read_all(moved), b"replacement");
+        release_handle(moved);
+        assert_eq!(lstat(replacement).unwrap_err(), Errno::ENOENT);
+
+        unlink(alias).unwrap();
+        unlink(old).unwrap();
+    }
+
+    #[test]
     fn timestamps_track_create_write_and_utimensat() {
         set_now(1000, 5);
         let h = open(b"/tmp/ts", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
@@ -3174,6 +3232,23 @@ mod tests {
         unlink(b"/run/rd/f").unwrap();
         rmdir(b"/run/rd").unwrap();
         assert_eq!(lstat(b"/run/rd").unwrap_err(), Errno::ENOENT);
+    }
+
+    #[test]
+    fn tmpfs_positioned_read_above_wasm32_address_space_returns_eof() {
+        let path = b"/tmp/positioned-wide-offset";
+        let handle = open(path, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        write(handle, 0, b"xy").unwrap();
+
+        let mut byte = [b'?'];
+        for offset in [1_i64 << 32, (1_i64 << 32) + 1] {
+            assert_eq!(read(handle, offset, &mut byte, &mut no_source), Ok(0));
+            assert_eq!(byte, [b'?']);
+        }
+        assert_eq!(read_all(handle), b"xy");
+
+        release_handle(handle);
+        unlink(path).unwrap();
     }
 
     #[test]
