@@ -126,8 +126,8 @@ function sameOriginFixtureUrl(baseURL: string, name: string): string {
 
 // The in-kernel rootfs is the sole `/` authority and its lazy-archive decoder
 // is ZIP-only. Every lazy group is registered as a ZIP lazy archive, which the
-// kernel fetches through `host_fetch_deferred` (host side:
-// `buildRootfsLazyWiring`) and decodes itself.
+// host resolves through `host_resolve_resource` (host side:
+// `buildRootfsResolution`) and the kernel stores, checks and decodes itself.
 async function lazyImage(groups: Array<{
   url: string;
   archive: Uint8Array;
@@ -292,7 +292,7 @@ test("Browser retries a transient lazy-tree response before surfacing EIO", asyn
 
 // There is no test of read-time byte transformation of lazy archive members:
 // the in-kernel rootfs fetches raw archive bytes and decodes ZIP members
-// verbatim (`buildRootfsLazyWiring` has no transform hook), so lazy read-time
+// verbatim (`buildRootfsResolution` has no transform hook), so lazy read-time
 // materialization is not a served behavior.
 
 test("browser workers proxy external lazy archives under cross-origin isolation", async ({

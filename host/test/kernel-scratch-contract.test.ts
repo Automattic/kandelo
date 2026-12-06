@@ -605,6 +605,21 @@ const reviewedScalarKernelExportCall = (
 
 const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   {
+    key: "host/src/kernel.ts::WasmPosixKernel.resolveRestart::kernel-export-direct-use::restart(request)",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_resolve_restart takes one Rust-issued resolution request id and restarts its received count; it returns an i32 status. No kernel pointer, byte range or scratch reservation crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.resolveEnd::kernel-export-direct-use::end(request, status)",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns step flags or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.backgroundStep::kernel-export-direct-use::step()",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.createMemoryGroupBacking::kernel-export-direct-use::create(group, initialPages)',
     disposition: 'kernel-control', count: 1,
     why: 'Host27 constructs the one physical resource for an already admitted group. Rust validates initial extent against its budget, retains the backing lease and owns rollback; the host receives only status and stages no kernel pointers.',
@@ -2057,9 +2072,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host_exchange_source_read import binds the untouched Rust pointer and capacity formals before the exchange source cache copies at most that capacity of offered bytes.",
   },
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_fetch_deferred destination", )',
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(bufPtr, bufLen, "host_resolved_store_read destination")',
     disposition: "rust-lent",
-    why: "The host_fetch_deferred Wasm import binds the untouched Rust pointer and capacity formals before invoking the deferred-resource byte producer.",
+    why: "The host_resolved_store_read Wasm import binds the untouched Rust pointer and capacity formals before staging at most that capacity of store bytes outside kernel memory and publishing them once.",
   },
   {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination")',
@@ -2176,11 +2191,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel.ts::WasmPosixKernel.ioctl::kernel-pointer-export-bypass::fn( fd, request, this.toKernelPtr(scalarArgument), bufLen, 4, )",
     disposition: "kernel-control",
     why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
-  },
-  {
-    key: "host/src/kernel.ts::WasmPosixKernel.#bindDeferredTransferSize::kernel-export-direct-use::address()",
-    disposition: "kernel-read",
-    why: "This exact no-argument export returns the address of the kernel's static deferred-transfer size word. The wrapper checks the fixed eight-byte range, keeps the pointer private to the current instance, and copies only that word before calling the deferred reader. No address, view, or write authority crosses the provider boundary.",
   },
   // Rootfs/tmpfs boot path. `#maybeLoadKernelRootfs` stages host-authored
   // trusted boot config (the NUL-separated foreign mount prefixes) into a

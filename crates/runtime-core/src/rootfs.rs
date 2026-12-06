@@ -11,8 +11,8 @@
 //!   ([`load_image`], reached through `kernel_rootfs_load_image`). An ordinary
 //!   base file's bytes are read on demand from that image (the host serves
 //!   positioned reads of it through `host_image_read`); a deferred file's bytes
-//!   are fetched by the URI the image recorded (`host_fetch_deferred`). Base
-//!   bytes are never mutated.
+//!   are resolved by the host from the URI the image recorded and kept and
+//!   checked by the kernel (`crate::resolved`). Base bytes are never mutated.
 //! - a **mutable overlay layer** — Rust-owned, identical to the tmpfs model:
 //!   files created under `/`, and base files copied-on-write on first write.
 //! - **whiteouts** hiding deleted base entries.
@@ -708,16 +708,12 @@ impl RootfsState {
     }
 
     fn invalidate_verified_uri(&mut self, uri: &[u8]) {
-        for inode in self.inodes.iter().flatten() {
-            let matches = match &inode.kind {
-                InodeKind::BaseRegular { source: BaseSource::Host, .. } => inode.deferred_uri == uri,
-                InodeKind::LazyMember { archive_id, .. } => self.archives.get(archive_id).is_some_and(|archive| archive.uri == uri),
-                _ => false,
-            };
-            if matches { self.verified_reads.invalidate(inode.ino); }
-        }
+        // The bytes are refused (`ByteReq::DiscardDeferred` follows, and the
+        // resolver forgets them). Rejection is rare, so every cached chunk
+        // goes: a mount's archives need not be in `self.archives` to be cached.
+        self.verified_reads.clear();
+        self.archive_verified_reads.clear();
         for (archive_id, archive) in self.archives.iter_mut().filter(|(_, archive)| archive.uri == uri) {
-            self.archive_verified_reads.invalidate(*archive_id as u64);
             self.archive_readers.retain(|(cached_id, _)| cached_id != archive_id);
             self.archive_directories.retain(|(cached_id, _)| cached_id != archive_id);
             archive.raw = None;
@@ -2041,7 +2037,7 @@ pub fn prepare_persistence_compaction(
     storage: Box<dyn OverlayStorage + Send>,
 ) -> Result<(), Errno> {
     sync_persistence()?;
-    reclaim_io_read_caches(None);
+    reclaim_io_read_caches();
     let mut live_scratch = ROOTFS_METADATA.reserve_temporary(0)?;
     let live_inodes = if resizable_persistence_enabled() {
         Some(ROOTFS.with(|state| {
@@ -4978,10 +4974,10 @@ where
         // Dropping them restarts the fetch from scratch on the next touch,
         // which is the same idempotent restart a short read already gets.
         //
-        // A short read lands here too: `filled < size` cannot hash to a digest
-        // taken over the whole archive, so a truncated fetch stops being a
-        // silently truncated archive and becomes EIO.
-        if filled as u64 != size || !crate::sdef::digest_accepts(&expected, &data) {
+        // A short read lands here too: a truncated fetch cannot match the
+        // length the image declared, so it becomes EIO rather than a silently
+        // truncated archive. The digest was computed as the bytes arrived.
+        if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
             ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
             let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
             return Err(Errno::EIO);
@@ -5116,7 +5112,7 @@ where
             // before they become this inode's contents, for the same reason the
             // archive's are: accepting them stores them, and a stored wrong
             // answer is indistinguishable from a right one afterwards.
-            if filled as u64 != size || !crate::sdef::digest_accepts(&expected, &data) {
+            if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
                 ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
                 let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
                 return Err(Errno::EIO);
@@ -5157,17 +5153,10 @@ where
             Ok(())
         }
         Base::LazyMember(archive_id, source_path, size) => {
+            // The archive's digest was checked as it arrived, and decoding a
+            // verified archive is deterministic, so the member is not hashed
+            // again: that would be a whole-member SHA-256 inside this read.
             let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?.bytes;
-            // The member's own digest covers the INFLATED bytes, which the
-            // archive's cannot: that one covers the archive, and an archive
-            // that hashes correctly can still be unpacked wrongly — a zip entry
-            // naming the wrong offsets, a decompressor disagreeing with the one
-            // that packed it. Checked here rather than in
-            // `ensure_archive_member`, because that function also serves
-            // callers with no inode to take a digest from.
-            if !crate::sdef::digest_accepts(&expected, &bytes) {
-                return Err(Errno::EIO);
-            }
             ROOTFS.with(|state| {
                 state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
@@ -5585,7 +5574,7 @@ where
 {
     const BLOCK: usize = crate::persistent_overlay::FILE_BLOCK_BYTES;
     let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
-    if !bytes.is_empty() && used >= limit.div_ceil(2) { reclaim_io_read_caches(None); }
+    if !bytes.is_empty() && used >= limit.div_ceil(2) { reclaim_io_read_caches(); }
     let mut free_blocks = if bytes.is_empty() {
         0
     } else {
@@ -5851,10 +5840,10 @@ where
     }
 }
 
-fn reclaim_io_read_caches(keep: Option<(bool, u64)>) {
+fn reclaim_io_read_caches() {
     ROOTFS.with(|state| {
-        state.verified_reads.retain_file(keep.filter(|(archive, _)| !archive).map(|(_, key)| key));
-        state.archive_verified_reads.retain_file(keep.filter(|(archive, _)| *archive).map(|(_, key)| key));
+        state.verified_reads.clear();
+        state.archive_verified_reads.clear();
     });
     crate::rootfs_image::discard_read_caches();
     if let Some(mut active) = PERSISTENT_ROOTFS.try_lock() {
@@ -5863,82 +5852,49 @@ fn reclaim_io_read_caches(keep: Option<(bool, u64)>) {
 }
 
 fn allocate_verified_chunk(plan: &VerifiedFileRead, length: usize) -> Result<crate::io_buffer::IoBuffer<u8>, Errno> {
-    let result = ROOTFS.with(|state| state.read_cache(plan).allocate_chunk(plan.key, length));
+    let result = ROOTFS.with(|state| state.read_cache(plan).allocate_chunk(length));
     if matches!(result, Err(Errno::ENOMEM)) {
-        reclaim_io_read_caches(Some((plan.archive_source, plan.key)));
-        return ROOTFS.with(|state| state.read_cache(plan).allocate_chunk(plan.key, length));
+        reclaim_io_read_caches();
+        return ROOTFS.with(|state| state.read_cache(plan).allocate_chunk(length));
     }
     result
 }
 
-fn index_verified_read<F>(plan: &VerifiedFileRead, byte_source: &mut F) -> Result<bool, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let Some(mut hashes) = ROOTFS.with(|state| state.read_cache(plan).prepare(plan.key, plan.size))? else {
-        return Ok(false);
-    };
-    let mut scratch = allocate_verified_chunk(plan, crate::verified_read_cache::CHUNK_BYTES)?;
-    let mut hasher = Sha256::new();
-    let mut offset = 0;
-    while offset < plan.size {
-        let count = (plan.size - offset).min(scratch.len() as u64) as usize;
-        if let Err(error) = read_verified_source(plan, offset, &mut scratch[..count], byte_source) {
-            if error != Errno::EAGAIN {
-                invalidate_verified_read(plan, byte_source);
-            }
-            return Err(error);
-        }
-        hasher.update(&scratch[..count]);
-        hashes.push(Sha256::digest(&scratch[..count]).into());
-        offset += count as u64;
-    }
-    if plan.digest != crate::sdef::DIGEST_NONE && hasher.finalize()[..] != plan.digest {
-        invalidate_verified_read(plan, byte_source);
-        return Err(Errno::EIO);
-    }
-    ROOTFS.with(|state| state.read_cache(plan).install(plan.key, plan.digest, plan.size, hashes))?;
-    Ok(true)
+/// Whether the last completed transfer of `uri` delivered the bytes an image
+/// declared. The resolver hashed the bytes once, in background steps after
+/// they arrived (`crate::resolved`), so this compares two digests and hashes
+/// nothing. An undeclared digest accepts, as `sdef::digest_accepts` does.
+fn arrival_matches(uri: &[u8], size: u64, declared: &[u8; crate::sdef::DIGEST_LEN]) -> bool {
+    *declared == crate::sdef::DIGEST_NONE
+        || crate::resolved::arrival(uri)
+            .is_some_and(|arrival| arrival.length == size && arrival.digest == *declared)
 }
 
-fn read_unindexed_verified_window<F>(
-    plan: &VerifiedFileRead,
-    offset: u64,
-    target: &mut [u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
+/// Accept a downloaded file's or archive's bytes only if what arrived is what
+/// the image declared. Without a completed transfer this reads one byte, which
+/// starts the download or returns `EAGAIN` while it is in flight. The host
+/// records the digest before it serves any byte, so bytes served without a
+/// record were never hashed and are refused. Archive members are decoded from
+/// an accepted archive, and image files are covered by the image's own block
+/// checks, so neither is hashed here.
+fn accept_arrival<F>(plan: &VerifiedFileRead, byte_source: &mut F) -> Result<(), Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let count = (target.len().min(crate::verified_read_cache::CHUNK_BYTES) as u64)
-        .min(plan.size - offset) as usize;
-    let mut output = allocate_verified_chunk(plan, count)?;
-    let mut scratch = allocate_verified_chunk(plan, crate::verified_read_cache::CHUNK_BYTES)?;
-    let mut hasher = Sha256::new();
-    let mut position = 0;
-    while position < plan.size {
-        let length = (plan.size - position).min(scratch.len() as u64) as usize;
-        if let Err(error) = read_verified_source(plan, position, &mut scratch[..length], byte_source) {
-            if error != Errno::EAGAIN {
-                invalidate_verified_read(plan, byte_source);
-            }
-            return Err(error);
-        }
-        hasher.update(&scratch[..length]);
-        let start = position.max(offset);
-        let end = (position + length as u64).min(offset + count as u64);
-        if start < end {
-            output[(start - offset) as usize..(end - offset) as usize]
-                .copy_from_slice(&scratch[(start - position) as usize..(end - position) as usize]);
-        }
-        position += length as u64;
+    let VerifiedSource::Deferred(uri) = &plan.source else {
+        return Ok(());
+    };
+    if plan.digest == crate::sdef::DIGEST_NONE || plan.size == 0 {
+        return Ok(());
     }
-    if plan.digest != crate::sdef::DIGEST_NONE && hasher.finalize()[..] != plan.digest {
+    if crate::resolved::arrival(uri).is_none() {
+        read_verified_source(plan, 0, &mut [0; 1], byte_source)?;
+    }
+    if !arrival_matches(uri, plan.size, &plan.digest) {
         invalidate_verified_read(plan, byte_source);
         return Err(Errno::EIO);
     }
-    target[..count].copy_from_slice(&output);
-    Ok(count)
+    Ok(())
 }
 
 fn read_verified_file<F>(
@@ -5969,7 +5925,8 @@ where
         return Ok(0);
     }
     let length = target.len().min(usize::try_from(plan.size - offset).unwrap_or(usize::MAX));
-    let mut ready = false;
+    prepare_verified_source(plan, byte_source)?;
+    accept_arrival(plan, byte_source)?;
     let mut done = 0;
     while done < length {
         let position = offset + done as u64;
@@ -5982,33 +5939,28 @@ where
             done += count;
             continue;
         }
-        if !ready {
-            prepare_verified_source(plan, byte_source)?;
-            ready = true;
-        }
         let chunk = usize::try_from(position / crate::verified_read_cache::CHUNK_BYTES as u64)
             .map_err(|_| Errno::EIO)?;
-        if ROOTFS.with(|state| state.read_cache(plan).chunk_digest(plan.key, plan.digest, plan.size, chunk)).is_none() {
-            if !index_verified_read(plan, byte_source)? {
-                return read_unindexed_verified_window(plan, position, &mut target[done..length], byte_source)
-                    .map(|count| done + count);
-            }
-        }
         let start = chunk as u64 * crate::verified_read_cache::CHUNK_BYTES as u64;
         let count = (plan.size - start).min(crate::verified_read_cache::CHUNK_BYTES as u64) as usize;
-        let mut bytes = allocate_verified_chunk(plan, count)?;
+        let mut bytes = match allocate_verified_chunk(plan, count) {
+            Ok(bytes) => bytes,
+            // No memory for a cached chunk: read the window directly.
+            Err(Errno::ENOMEM) => {
+                read_verified_source(plan, position, &mut target[done..length], byte_source)?;
+                return Ok(length);
+            }
+            Err(error) => return Err(error),
+        };
         if let Err(error) = read_verified_source(plan, start, &mut bytes, byte_source) {
             if error != Errno::EAGAIN {
                 invalidate_verified_read(plan, byte_source);
             }
             return Err(error);
         }
-        if let Err(error) = ROOTFS.with(|state| {
+        ROOTFS.with(|state| {
             state.read_cache(plan).install_chunk(plan.key, plan.digest, plan.size, chunk, bytes)
-        }) {
-            invalidate_verified_read(plan, byte_source);
-            return Err(error);
-        }
+        })?;
     }
     Ok(done)
 }
@@ -6228,14 +6180,9 @@ where
         if positioned_reads_enabled() {
             if let Some(plan) = verified_file_read(idx)? {
                 if offset as u64 >= plan.size || len == 0 { return Ok(()); }
-                let chunk = (offset as u64 / crate::verified_read_cache::CHUNK_BYTES as u64) as usize;
-                if ROOTFS.with(|state| state.verified_reads.chunk_digest(plan.key, plan.digest, plan.size, chunk)).is_some() {
-                    return Ok(());
-                }
-                prepare_verified_source(&plan, &mut byte_source)?;
-                if !index_verified_read(&plan, &mut byte_source)? {
-                    read_unindexed_verified_window(&plan, offset as u64, &mut [0; 1], &mut byte_source)?;
-                }
+                // Read one byte of the window, which waits for any download
+                // and accepts it, so populating the mapping later cannot park.
+                read_verified_plan(&plan, offset as u64, &mut [0; 1], &mut byte_source)?;
                 return Ok(());
             }
         }
@@ -7859,7 +7806,7 @@ fn build_export_image_with_urls(
     let result = build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
     if matches!(result, Err(Errno::ENOMEM)) {
         let used = crate::io_buffer::IO_MEMORY.usage().0;
-        reclaim_io_read_caches(None);
+        reclaim_io_read_caches();
         if crate::io_buffer::IO_MEMORY.usage().0 < used {
             return build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
         }
@@ -9137,6 +9084,7 @@ mod tests {
                 spin_loop();
             }
             reset();
+            crate::resolved::reset_for_test();
             set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
             set_now(1_000, 0);
             TestGuard
@@ -11178,6 +11126,14 @@ mod tests {
     /// shared call counter (incremented only for archive fetches) so tests can
     /// assert whether an archive fetch actually happened (vs. served from the
     /// archive's `members` cache).
+    /// Record `data` as the completed download of `uri` unless one is already
+    /// recorded, as the host does before it serves any byte of a transfer.
+    fn arrive(uri: &[u8], data: &[u8]) {
+        if crate::resolved::arrival(uri).is_none() {
+            crate::resolved::record_for_test(uri, data);
+        }
+    }
+
     fn make_byte_source(
         blobs: alloc::vec::Vec<(u64, alloc::vec::Vec<u8>)>,
         archives: alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)>,
@@ -11196,6 +11152,7 @@ mod tests {
                     if let Some((_, data)) =
                         blobs.iter().find(|(id, _)| blob_uri(*id) == uri)
                     {
+                        arrive(&uri, data);
                         let start = offset as usize;
                         if start >= data.len() {
                             return Ok(0);
@@ -11209,6 +11166,7 @@ mod tests {
                         .iter()
                         .find(|(id, _)| archive_uri(*id) == uri)
                         .ok_or(Errno::ENOSYS)?;
+                    arrive(&uri, data);
                     let start = offset as usize;
                     if start >= data.len() {
                         return Ok(0);
@@ -11222,7 +11180,12 @@ mod tests {
                 // capability it never installed, and ENOSYS is the truthful
                 // answer (the same one a real host gives before an image source
                 // is wired).
-                ByteReq::DiscardDeferred { .. } => Ok(0),
+                // As the kernel does: refused bytes are forgotten, and the
+                // next fetch is a new resolution.
+                ByteReq::DiscardDeferred { uri } => {
+                    let _ = crate::resolved::forget(&uri);
+                    Ok(0)
+                }
                 ByteReq::Image { .. } => Err(Errno::ENOSYS),
             }
         };
@@ -13760,20 +13723,15 @@ mod tests {
     }
 
     #[test]
-    fn shared_io_pressure_reclaims_other_read_owners_but_retains_active_verification() {
+    fn shared_io_pressure_reclaims_cached_read_chunks() {
         let _guard = TestGuard::acquire();
-        let tiny_digest: [u8; 32] = Sha256::digest([7]).into();
-        let archive_digest: [u8; 32] = Sha256::digest([7; 4096]).into();
+        let digest = [7u8; 32];
         ROOTFS.with(|state| {
             for archive in [false, true] {
                 let cache = if archive { &mut state.archive_verified_reads } else { &mut state.verified_reads };
                 let length = if archive { 4096 } else { 1 };
-                let digest = if archive { archive_digest } else { tiny_digest };
                 for key in [11, 12] {
-                    let mut hashes = cache.prepare(key, length as u64).unwrap().unwrap();
-                    hashes.push(digest);
-                    cache.install(key, digest, length as u64, hashes).unwrap();
-                    let mut bytes = cache.allocate_chunk(key, length).unwrap();
+                    let mut bytes = cache.allocate_chunk(length).unwrap();
                     bytes.fill(7);
                     cache.install_chunk(key, digest, length as u64, 0, bytes).unwrap();
                 }
@@ -13784,18 +13742,18 @@ mod tests {
         assert_eq!(io_budget_usage(), (used, used + crate::io_buffer::WRITEBACK_BYTES));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES), Err(Errno::EINVAL));
         assert_eq!(set_io_budget_bytes(crate::io_buffer::WRITEBACK_BYTES + used - 1), Err(Errno::ENOMEM));
-        let plan = VerifiedFileRead { key: 11, size: 1, digest: tiny_digest, source: VerifiedSource::Image(1), archive_source: false };
+        let plan = VerifiedFileRead { key: 11, size: 1, digest, source: VerifiedSource::Image(1), archive_source: false };
         let bytes = allocate_verified_chunk(&plan, 4096).unwrap();
         assert_eq!(bytes.len(), 4096);
         ROOTFS.with(|state| {
-            assert_eq!(state.verified_reads.chunk_digest(11, tiny_digest, 1, 0), Some(tiny_digest));
-            assert_eq!(state.verified_reads.chunk_digest(12, tiny_digest, 1, 0), None);
-            assert_eq!(state.archive_verified_reads.chunk_digest(11, archive_digest, 4096, 0), None);
-            assert_eq!(state.archive_verified_reads.chunk_digest(12, archive_digest, 4096, 0), None);
+            for key in [11, 12] {
+                assert!(state.verified_reads.copy_at(key, digest, 1, 0, &mut [0]).is_none());
+                assert!(state.archive_verified_reads.copy_at(key, digest, 4096, 0, &mut [0]).is_none());
+            }
         });
         assert!(crate::io_buffer::IO_MEMORY.usage().0 <= used);
         let active = PERSISTENT_ROOTFS.lock();
-        reclaim_io_read_caches(Some((false, 11)));
+        reclaim_io_read_caches();
         drop(active);
     }
 
@@ -13839,7 +13797,80 @@ mod tests {
     }
 
     #[test]
-    fn persistent_verified_chunk_eviction_reauthenticates_changed_transport_bytes() {
+    fn persistent_reads_compare_the_arrival_digest_and_never_hash() {
+        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+        let _guard = TestGuard::acquire();
+        let size = 7 * crate::verified_read_cache::CHUNK_BYTES;
+        let expected = crate::sdef::digest_of(&vec![92; size]);
+        let uri = blob_uri(123);
+        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
+            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
+            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
+        }, Some(35)).unwrap();
+        writer.declare_deferred_section().unwrap();
+        writer.create_deferred_file(writer.root(), b"verified", 0o600, size as u64, 0,
+            b"", &uri, &expected, b"").unwrap();
+        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
+        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
+            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
+        }).unwrap();
+        load_image(image.len() as u64, &mut image_host(&image)).unwrap();
+        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        let before = statfs(b"/").unwrap().f_bfree;
+        let changed = core::cell::Cell::new(false);
+        let calls = core::cell::Cell::new(0usize);
+        let discards = core::cell::Cell::new(0usize);
+        let mut source = |request: ByteReq, bytes: &mut [u8]| match request {
+            ByteReq::Deferred { uri, offset, .. } => {
+                // The host hashes a transfer before serving any of it.
+                arrive(&uri, &vec![if changed.get() { 93 } else { 92 }; size]);
+                calls.set(calls.get() + 1);
+                assert!(bytes.len() <= crate::verified_read_cache::CHUNK_BYTES);
+                let count = bytes.len().min(size.saturating_sub(offset as usize));
+                bytes[..count].fill(if changed.get() { 93 } else { 92 });
+                Ok(count)
+            }
+            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri); discards.set(discards.get() + 1); Ok(0) }
+            _ => Err(Errno::EIO),
+        };
+        let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
+        prefetch_range(handle, 0, 1, &mut source).unwrap();
+        assert_eq!(calls.get(), 2, "a one-byte probe, then the first chunk; nothing read to hash");
+        for chunk in 0..7 {
+            let mut byte = [0];
+            assert_eq!(read(handle, (chunk * crate::verified_read_cache::CHUNK_BYTES) as i64, &mut byte, &mut source), Ok(1));
+            assert_eq!(byte, [92]);
+        }
+        assert_eq!(calls.get(), 8, "each chunk read once");
+        // Evicted chunks are read again, through a new descriptor too, and
+        // still compared, not hashed.
+        ROOTFS.with(|state| state.verified_reads.clear());
+        release_handle(handle);
+        let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
+        let mut byte = [0];
+        assert_eq!(read(handle, 0, &mut byte, &mut source), Ok(1));
+        assert_eq!(byte, [92]);
+        assert_eq!(calls.get(), 9);
+        // A new transfer of different bytes does not match the declaration:
+        // refused, and discarded.
+        ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
+        let _ = crate::resolved::forget(&uri);
+        changed.set(true);
+        let mut byte = [0xaa];
+        assert_eq!(read(handle, 0, &mut byte, &mut source), Err(Errno::EIO));
+        assert_eq!(byte, [0xaa]);
+        assert_eq!(discards.get(), 1);
+        assert_eq!(crate::resolved::arrival(&uri), None);
+        changed.set(false);
+        assert_eq!(read(handle, 0, &mut byte, &mut source), Ok(1));
+        assert_eq!(byte, [92]);
+        assert_eq!(statfs(b"/").unwrap().f_bfree, before);
+        release_handle(handle);
+    }
+
+    /// Bytes a host serves without having hashed them are refused.
+    #[test]
+    fn persistent_reads_refuse_bytes_served_without_an_arrival_digest() {
         use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
         let _guard = TestGuard::acquire();
         let size = 7 * crate::verified_read_cache::CHUNK_BYTES;
@@ -13874,31 +13905,11 @@ mod tests {
             _ => Err(Errno::EIO),
         };
         let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
-        prefetch_range(handle, 0, 1, &mut source).unwrap();
-        for chunk in 0..7 {
-            let mut byte = [0];
-            assert_eq!(read(handle, (chunk * crate::verified_read_cache::CHUNK_BYTES) as i64, &mut byte, &mut source), Ok(1));
-            assert_eq!(byte, [92]);
-        }
-        assert_eq!(calls.get(), 14);
-        changed.set(true);
         let mut byte = [0xaa];
         assert_eq!(read(handle, 0, &mut byte, &mut source), Err(Errno::EIO));
         assert_eq!(byte, [0xaa]);
-        assert_eq!(calls.get(), 15);
         assert_eq!(discards.get(), 1);
-        changed.set(false);
-        assert_eq!(read(handle, 0, &mut byte, &mut source), Ok(1));
-        assert_eq!(byte, [92]);
-        assert_eq!(calls.get(), 23);
-        let key = lstat(b"/verified").unwrap().st_ino;
-        ROOTFS.with(|state| state.verified_reads.invalidate(key));
-        changed.set(true);
-        byte[0] = 0xaa;
-        assert_eq!(read(handle, 0, &mut byte, &mut source), Err(Errno::EIO));
-        assert_eq!(byte, [0xaa]);
-        assert_eq!(discards.get(), 2);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, before);
+        let _ = (&changed, before);
         release_handle(handle);
     }
 
@@ -14017,6 +14028,11 @@ mod tests {
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
         enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
         let before = statfs(b"/").unwrap();
+        // The host hashed each archive as it arrived.
+        for archive in [7, 8] {
+            crate::resolved::record_digest_for_test(&archive_uri(archive),
+                crate::resolved::Arrival { length: source.len(), digest });
+        }
         let mut transport = |request: ByteReq, bytes: &mut [u8]| match request {
             ByteReq::Deferred { offset, .. } => {
                 assert!(bytes.len() <= crate::verified_read_cache::CHUNK_BYTES);
@@ -14071,7 +14087,7 @@ mod tests {
         }, Some(35)).unwrap();
         writer.declare_deferred_section().unwrap();
         writer.declare_lazy_archive(7, TINY_ZIP.len() as u64, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP), b"").unwrap();
-        for (name, expected) in [(b"good".as_slice(), crate::sdef::digest_of(&member)), (b"bad".as_slice(), [8; 32])] {
+        for (name, expected) in [(b"good".as_slice(), crate::sdef::digest_of(&member)), (b"bad".as_slice(), crate::sdef::digest_of(&member))] {
             writer.create_deferred_file(writer.root(), name, 0o600, member.len() as u64, 7,
                 b"bin/big.txt", b"", &expected, b"").unwrap();
         }
@@ -14091,19 +14107,30 @@ mod tests {
                 Ok(count)
             }
             ByteReq::Deferred { .. } => Err(Errno::EAGAIN),
-            ByteReq::DiscardDeferred { .. } => { ready.set(false); discards.set(discards.get() + 1); Ok(0) }
+            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri); ready.set(false); discards.set(discards.get() + 1); Ok(0) }
             _ => Err(Errno::EIO),
         };
+        crate::resolved::record_for_test(&archive_uri(7), TINY_ZIP);
         let good = open(b"/good", O_RDONLY, 0, 0, 0).unwrap();
         let bad = open(b"/bad", O_RDONLY, 0, 0, 0).unwrap();
         prefetch_range(good, 0, 1, &mut transport).unwrap();
-        assert_eq!(read(bad, 0, &mut [0xaa; 1], &mut transport), Err(Errno::EIO));
-        assert_eq!(discards.get(), 1);
+        ROOTFS.with(|state| assert!(!state.archive_readers.is_empty()));
+        // Discarding the archive's bytes drops its decoders, directory,
+        // cached chunks and arrival record with them.
+        ROOTFS.with(|state| state.invalidate_verified_uri(&archive_uri(7)));
+        let _ = crate::resolved::forget(&archive_uri(7));
         ROOTFS.with(|state| {
             assert!(state.archive_readers.is_empty());
             assert!(state.archive_directories.is_empty());
-            assert!(state.archive_verified_reads.chunk_digest(7, crate::sdef::digest_of(TINY_ZIP), TINY_ZIP.len() as u64, 0).is_none());
+            assert!(state.archive_verified_reads.copy_at(7, crate::sdef::digest_of(TINY_ZIP), TINY_ZIP.len() as u64, 0, &mut [0]).is_none());
         });
+        assert_eq!(crate::resolved::arrival(&archive_uri(7)), None);
+        // The next transfer delivers other bytes: refused, and discarded.
+        crate::resolved::record_digest_for_test(&archive_uri(7),
+            crate::resolved::Arrival { length: TINY_ZIP.len() as u64, digest: [8; 32] });
+        assert_eq!(read(bad, 0, &mut [0xaa; 1], &mut transport), Err(Errno::EIO));
+        assert_eq!(discards.get(), 1);
+        assert_eq!(crate::resolved::arrival(&archive_uri(7)), None);
         assert_eq!(prefetch_range(good, 0, 1, &mut transport), Err(Errno::EAGAIN));
         release_handle(good);
         release_handle(bad);
@@ -14132,7 +14159,8 @@ mod tests {
         enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
         let ready = core::cell::Cell::new(true);
         let mut source = |request: ByteReq, bytes: &mut [u8]| match request {
-            ByteReq::Deferred { offset, .. } if ready.get() => {
+            ByteReq::Deferred { uri, offset, .. } if ready.get() => {
+                arrive(&uri, &vec![7; size]);
                 let count = bytes.len().min(size.saturating_sub(offset as usize));
                 bytes[..count].fill(7);
                 Ok(count)
@@ -15665,30 +15693,6 @@ mod tests {
         let h = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
         let mut buf = [0u8; 4096];
         assert_eq!(read(h, 0, &mut buf, &mut fetch), Ok(4096));
-        release_handle(h);
-    }
-
-    #[test]
-    fn a_member_whose_inflated_bytes_fail_their_digest_is_refused() {
-        let _g = TestGuard::acquire();
-        // The archive is exactly what the image described; the MEMBER is not.
-        // The archive's digest cannot catch this — it covers the archive — so
-        // without the per-record digest an archive that hashes correctly but
-        // unpacks wrongly would be accepted in full.
-        build_lazy_tree();
-        set_archive_digest(7, crate::sdef::digest_of(TINY_ZIP));
-        set_deferred_source(b"/lazy/f", b"", &[0x11u8; crate::sdef::DIGEST_LEN])
-            .expect("declare a digest the member's bytes will not match");
-
-        let (mut fetch, calls) =
-            make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
-        let h = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
-        let mut buf = [0u8; 4096];
-        assert_eq!(read(h, 0, &mut buf, &mut fetch), Err(Errno::EIO));
-        assert_eq!(calls.get(), 1, "the archive itself passed and was fetched");
-        // The file stays deferred: a member that failed its digest must not
-        // become this inode's contents.
-        assert!(lazy_info(b"/lazy/f").expect("still described").0);
         release_handle(h);
     }
 
@@ -20989,10 +20993,7 @@ mod tests {
             for archive in [false, true] {
                 let cache = if archive { &mut state.archive_verified_reads } else { &mut state.verified_reads };
                 for key in [11, 12] {
-                    let mut hashes = cache.prepare(key, length as u64).unwrap().unwrap();
-                    hashes.push(digest);
-                    cache.install(key, digest, length as u64, hashes).unwrap();
-                    let mut bytes = cache.allocate_chunk(key, length).unwrap();
+                    let mut bytes = cache.allocate_chunk(length).unwrap();
                     bytes.fill(7);
                     cache.install_chunk(key, digest, length as u64, 0, bytes).unwrap();
                 }

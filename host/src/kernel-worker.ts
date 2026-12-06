@@ -153,8 +153,11 @@ import {
 } from "./exec-target";
 import {
   type DeferredFetchSettled,
+  type ResolutionKernel,
+  type RootfsResolution,
   waitForDeferredFetch,
 } from "./vfs/rootfs-lazy-archives";
+import type { ResolvedStore } from "./vfs/resolved-store";
 import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
   decodeNotifications,
@@ -3246,34 +3249,20 @@ export class CentralizedKernelWorker {
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
   /**
-   * Deferred-resource byte provider. The worker entry (which holds the `/`
-   * image bytes and the lazy transports) hands this in via
+   * Deferred-resource resolution: the host half of what the `/` image does not
+   * carry, addressed by the URI the image recorded, and the scratch store the
+   * kernel keeps resolved bytes in. The worker entry hands both in via
    * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
-   * installs it once the kernel instance exists.
-   *
-   * It answers for what the `/` image does not carry, addressed by the URI the
-   * image recorded. An image-backed file is not deferred and never reaches it —
-   * the kernel reads those bytes out of the image itself. Null until
-   * configured.
-   *
-   * Type-only participation: this worker stores the provider and forwards it to
-   * `setRootfsDeferredProvider`, and does not call it.
+   * installs them once the kernel instance exists. The kernel owns the bytes
+   * from the first one (`runtime-core::resolved`). Null until configured.
    */
-  #rootfsDeferredProvider:
-    | ((
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number)
-    | null = null;
+  #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
   /**
-   * The settlement signal of the same pipe as `#rootfsDeferredProvider`, for a
-   * host-side reader that got `EAGAIN` from a deferred file and must wait for
-   * its fetch. Null until configured, or when the pipe offers none.
+   * The settlement signal of the same resolution, for a host-side reader that
+   * got `EAGAIN` from a deferred file and must wait for it. Null until
+   * configured, or when the resolution offers none.
    */
   #rootfsDeferredSettled: DeferredFetchSettled | null = null;
-  #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
   /**
    * Canonical mount points of the host filesystems still mounted under the
    * kernel-owned `/` (for example session-seed host mounts and extra
@@ -3301,7 +3290,7 @@ export class CentralizedKernelWorker {
    * host resolves no names: the kernel mounts the image's own filesystem, walks
    * it, and reads the image's own deferred-file section (`SDEF`; an image
    * still carrying the retired `KLZY` section is refused). What the host still supplies is bytes the image does not carry — a URL-backed lazy file's
-   * and a lazy archive's — through `#rootfsDeferredProvider`.
+   * and a lazy archive's — through `#rootfsResolution`.
    *
    * An image that declares no `SDEF` section is refused by the kernel, which
    * cannot tell "no lazy files" from "lazy files recorded only in the host-side
@@ -3336,8 +3325,8 @@ export class CentralizedKernelWorker {
    *    data, and unmodified file content stays in the image source.
    *  - *Immutable bytes.* Nothing on the host writes to the image after boot.
    *    Guest writes land in the kernel's copy-on-write overlay, and a
-   *    URL-backed lazy file's bytes come from `host_fetch_deferred` because
-   *    the image does not carry them.
+   *    URL-backed lazy file's bytes are resolved by the host
+   *    (`host_resolve_resource`) because the image does not carry them.
    */
   #rootfsImageRead: ((offset: number, dest: Uint8Array) => number) | null = null;
   readonly #rootfsTransportMetadata: StorageMemoryBudget;
@@ -5669,7 +5658,7 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Hand the kernel's rootfs the `/` image and its byte provider. Called by the
+   * Hand the kernel's rootfs the `/` image and its deferred resolution. Called by the
    * worker entry, which owns the image byte source, before {@link init}.
    * `#maybeLoadKernelRootfs` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
    * entry simply never calls this).
@@ -5677,12 +5666,8 @@ export class CentralizedKernelWorker {
    * The kernel parses the image itself. The host supplies bytes, not a tree.
    */
   configureRootfsOverlay(
-    deferredProvider: (
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number,
+    resolution: RootfsResolution,
+    store: ResolvedStore,
     foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     imageLength: number,
@@ -5690,16 +5675,14 @@ export class CentralizedKernelWorker {
      *  than a whole-body callback, so a backend need not hold the body as one
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
-    /** When a fetch `deferredProvider` started settles; see
-     *  {@link deferredFetchSettled}. */
+    /** When a resolution settles; see {@link deferredFetchSettled}. */
     deferredSettled?: DeferredFetchSettled,
-    deferredInvalidator?: (uri: string) => void,
     deferredDispose?: () => void,
     persistentImageBinding?: PersistentImageReadBinding,
   ): void {
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(deferredProvider, foreignMountPrefixes, rootNosuid, deferredSettled,
-      deferredInvalidator, deferredDispose);
+    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, deferredSettled,
+      deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
     }
@@ -5709,24 +5692,38 @@ export class CentralizedKernelWorker {
   }
 
   configureRootfsTransport(
-    deferredProvider: (uri: string, offset: bigint, destination: Uint8Array, size: number) => number,
+    resolution: RootfsResolution,
+    store: ResolvedStore,
     foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     deferredSettled?: DeferredFetchSettled,
-    deferredInvalidator?: (uri: string) => void,
     deferredDispose?: () => void,
   ): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = deferredDispose;
-    this.#rootfsDeferredProvider = deferredProvider;
+    this.#rootfsResolution = { resolution, store };
     this.#rootfsDeferredSettled = deferredSettled ?? null;
-    this.#rootfsDeferredInvalidator = deferredInvalidator;
     this.#rootfsForeignPrefixes = foreignMountPrefixes ?? [];
     this.#rootfsNosuid = rootNosuid === true;
   }
 
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
     this.#kernel.setRootfsExportLazyResolver(resolve);
+  }
+
+  /**
+   * The kernel calls a deferred-resource resolution feeds: resolved bytes,
+   * restarts and outcomes, and background steps run on this Worker's
+   * immediate queue (the one syscall retries use), between other work.
+   */
+  rootfsResolutionKernel(): ResolutionKernel {
+    return {
+      resolveData: (request, bytes) => this.#kernel.resolveData(request, bytes),
+      resolveRestart: (request) => this.#kernel.resolveRestart(request),
+      resolveEnd: (request, status) => this.#kernel.resolveEnd(request, status),
+      backgroundStep: () => this.#kernel.backgroundStep(),
+      schedule: (work) => { this.#registerImmediate(work); },
+    };
   }
 
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
@@ -6354,9 +6351,9 @@ export class CentralizedKernelWorker {
     this.#rootfsChecksum = undefined;
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
-    const provider = this.#rootfsDeferredProvider;
+    const resolution = this.#rootfsResolution;
     const volume = this.#positionedRootfs;
-    if (volume === null && (imageLength === 0 || provider === null)) return;
+    if (volume === null && (imageLength === 0 || resolution === null)) return;
     if (volume === null && imageRead === null) throw new Error("rootfs image has no byte reader");
     const memory = this.#kernelMemory;
     if (memory === null) return;
@@ -6491,9 +6488,8 @@ export class CentralizedKernelWorker {
           : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
     }
-    if (provider !== null) {
-      this.#kernel.setRootfsDeferredProvider(provider);
-      this.#kernel.setRootfsDeferredInvalidator(this.#rootfsDeferredInvalidator);
+    if (resolution !== null) {
+      this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
     }
     // Tell the overlay which sibling mounts still live under `/` so it does not
     // greedily claim their paths (which would shadow session-seed host mounts

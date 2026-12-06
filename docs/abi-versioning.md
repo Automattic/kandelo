@@ -16,6 +16,22 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Deferred resource resolution
+
+Host-adapter 49 moves deferred resources (files and lazy archives an image
+names but does not carry) to the kernel from their first byte. The kernel
+asks the host to resolve a URI with the new `host_resolve_resource(request,
+uri, size_lo, size_hi, reload)` import and can stop it with
+`host_resolve_cancel`; the host hands every byte over through the required
+`kernel_resolve_data` export, restarts with `kernel_resolve_restart`, and
+reports the outcome through `kernel_resolve_end`. The kernel keeps the bytes
+in a scratch store the host provides through `host_resolved_store_read` and
+`host_resolved_store_write`, and checks them against the image's SHA-256 in
+background steps the host runs through the required `kernel_background_step`
+export. `host_resolution_rejected` reports refused bytes to the operator. This removes `host_fetch_deferred`, `host_discard_deferred` and
+`kernel_rootfs_deferred_transfer_size_address` (host-adapter 42). Rebuild the
+kernel and host together. Program ABI 56 and its digest are unchanged.
+
 ## Guest TCP peer identity
 
 Host-adapter 47 adds the guest process ID and effective user and group IDs

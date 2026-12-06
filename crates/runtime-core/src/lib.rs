@@ -103,6 +103,7 @@ pub mod procfs;
 pub mod pshared;
 pub mod psync;
 pub mod pty;
+pub mod resolved;
 pub mod rootfs;
 mod rootfs_image;
 mod verified_read_cache;

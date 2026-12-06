@@ -813,7 +813,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 48 as const;
+export const HOST_ADAPTER_VERSION = 49 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -834,6 +834,7 @@ export const HOST_ADAPTER_WORKER_FEATURES = {
 export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "__abi_version",
   "kernel_alloc_scratch",
+  "kernel_background_step",
   "kernel_blocking_retry_release",
   "kernel_blocking_retry_token",
   "kernel_commit_process_exit",
@@ -923,7 +924,9 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_reap_exited_child",
   "kernel_remove_process",
   "kernel_reset_tcp_connection",
-  "kernel_rootfs_deferred_transfer_size_address",
+  "kernel_resolve_data",
+  "kernel_resolve_end",
+  "kernel_resolve_restart",
   "kernel_rootfs_take_compaction_request",
   "kernel_set_current_tid",
   "kernel_set_cwd",

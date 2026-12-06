@@ -190,7 +190,7 @@ fn pressure_reclaims_verified_base_pages_without_losing_binding_or_skipping_reve
     assert_eq!(&actual, &MARKER[..31]);
     let before = io_budget_usage().0;
     fixture.bytes.lock()[fixture.corruption_offset] ^= 1;
-    reclaim_io_read_caches(None);
+    reclaim_io_read_caches();
     assert!(io_budget_usage().0 < before);
     assert_eq!(persistent_image_binding(), Some(fixture.identity));
     let reads = PHYSICAL_READ_BYTES.load(Ordering::SeqCst);

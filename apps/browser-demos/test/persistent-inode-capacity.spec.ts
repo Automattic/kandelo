@@ -933,36 +933,80 @@ test("OPFS deferred byte storage reclaims terminated owners and preserves live s
   expect(result).toEqual({ before: 2, after: 2, bytes: [7, 8, 9], remaining: 0, unrelated: "unrelated" });
 });
 
-test("OPFS deferred byte transport isolates deployment aliases", async ({ page, baseURL }) => {
+test("OPFS deferred resolution isolates deployment aliases", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
-    ["spool", "host/src/vfs/deferred-byte-spool.ts"],
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
+    ["budget", "host/src/vfs/storage-memory-budget.ts"],
     ["lifecycle", "host/src/process-lifecycle.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
     const script = new Blob([`
       self.onmessage = async ({ data }) => {
-        let spool;
+        const stores = [];
         try {
-          const { DeferredByteSpool } = await import(data.spool);
           const { openOpfsDeferredByteStorage } = await import(data.storage);
+          const { StorageMemoryBudget } = await import(data.budget);
           const { configureRootfsOverlayFromImage } = await import(data.lifecycle);
-          spool = new DeferredByteSpool(await openOpfsDeferredByteStorage());
-          let provider;
+          // A kernel stand-in: resolved bytes go into the real OPFS store at
+          // per-resource offsets, as the kernel's resolver lays them out.
+          const store = await openOpfsDeferredByteStorage();
+          stores.push(store);
+          const writes = [];
+          const requests = new Map();
+          const resources = new Map();
+          let end = 0;
+          const kernel = {
+            resolveData(request, bytes) {
+              const resource = requests.get(request);
+              writes.push([...bytes]);
+              store.writeAt(resource.offset + resource.length, bytes);
+              resource.length += bytes.byteLength;
+              return 0;
+            },
+            resolveRestart(request) { requests.get(request).length = 0; return 0; },
+            resolveEnd(request, status) {
+              const resource = requests.get(request);
+              resource.state = status === 0 ? "ready" : "failed";
+              resource.errno = status;
+              return 2;
+            },
+            backgroundStep: () => 0,
+            schedule: work => setTimeout(work, 0),
+          };
+          let resolution;
           let settled;
+          let next = 1;
+          const read = (uri, size, bytes) => {
+            let resource = resources.get(uri);
+            if (resource === undefined) {
+              resource = { offset: end, length: 0, state: "resolving" };
+              end += size;
+              const request = next++;
+              resources.set(uri, resource);
+              requests.set(request, resource);
+              resolution.resolve(request, uri, size, false);
+              return -11;
+            }
+            if (resource.state === "resolving") return -11;
+            if (resource.state === "failed") return resource.errno;
+            return store.readAt(resource.offset, bytes.subarray(0, resource.length));
+          };
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value, prefixes, nosuid, length, read, wait) {
-              provider = value;
+            configureRootfsOverlay(value, valueStore, prefixes, nosuid, length, imageRead, wait) {
+              resolution = value;
               settled = wait;
             },
+            setRootfsExportLazyResolver() {},
             rootfsLazyResourceLimits: () => new Map([["first", 8], ["second", 8]]),
+            rootfsTransportMetadataBudget: () => new StorageMemoryBudget(),
+            rootfsResolutionKernel: () => kernel,
           };
           configureRootfsOverlayFromImage(native, {
             imageRead: () => 0, imageLength: 0, foreignPrefixes: [], nosuid: true,
-            deferredByteSpool: spool,
+            resolvedStore: store,
             lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
             lazyFetcher: async address => {
               addresses.push(address);
@@ -972,17 +1016,17 @@ test("OPFS deferred byte transport isolates deployment aliases", async ({ page, 
           const reads = [];
           for (const uri of ["first", "second", "first"]) {
             const bytes = new Uint8Array(8);
-            let count = provider(uri, 0n, bytes);
+            let count = read(uri, 8, bytes);
             if (count === -11) {
               await settled();
-              count = provider(uri, 0n, bytes);
+              count = read(uri, 8, bytes);
             }
             reads.push({ count, bytes: [...bytes] });
           }
-          await spool.close();
+          for (const opened of stores) await opened.close();
           self.postMessage({ reads, addresses });
         } catch (error) {
-          await spool?.close().catch(() => {});
+          for (const opened of stores) await opened.close().catch(() => {});
           self.postMessage({ error: String(error) });
         }
       };
@@ -1006,46 +1050,93 @@ test("OPFS deferred byte transport isolates deployment aliases", async ({ page, 
   });
 });
 
-test("OPFS deferred transport deadlines release stalled work without late writes", async ({ page, baseURL }) => {
+test("OPFS deferred resolution deadlines release stalled work without late writes", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
-    ["spool", "host/src/vfs/deferred-byte-spool.ts"],
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
     ["wiring", "host/src/vfs/rootfs-lazy-archives.ts"],
+    ["transfer", "host/src/vfs/lazy-fetch-bytes.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
     const script = new Blob([`
       self.onmessage = async ({ data }) => {
-        let spool;
+        const stores = [];
         try {
-          const { DeferredByteSpool } = await import(data.spool);
           const { openOpfsDeferredByteStorage } = await import(data.storage);
-          const { buildRootfsLazyWiring } = await import(data.wiring);
-          const storage = await openOpfsDeferredByteStorage();
+          const { buildRootfsResolution } = await import(data.wiring);
+          const { streamLazyResourceBytes } = await import(data.transfer);
+          // A kernel stand-in: resolved bytes go into the real OPFS store at
+          // per-resource offsets, as the kernel's resolver lays them out.
+          const store = await openOpfsDeferredByteStorage();
+          stores.push(store);
           const writes = [];
-          spool = new DeferredByteSpool({
-            ...storage,
-            writeAt(offset, bytes) { writes.push([...bytes]); return storage.writeAt(offset, bytes); },
-          }, 1000);
+          const requests = new Map();
+          const resources = new Map();
+          let end = 0;
+          const kernel = {
+            resolveData(request, bytes) {
+              const resource = requests.get(request);
+              writes.push([...bytes]);
+              store.writeAt(resource.offset + resource.length, bytes);
+              resource.length += bytes.byteLength;
+              return 0;
+            },
+            resolveRestart(request) { requests.get(request).length = 0; return 0; },
+            resolveEnd(request, status) {
+              const resource = requests.get(request);
+              resource.state = status === 0 ? "ready" : "failed";
+              resource.errno = status;
+              return 2;
+            },
+            backgroundStep: () => 0,
+            schedule: work => setTimeout(work, 0),
+          };
+          let resolution;
+          let settled;
+          let next = 1;
+          const read = (uri, size, bytes) => {
+            let resource = resources.get(uri);
+            if (resource === undefined) {
+              resource = { offset: end, length: 0, state: "resolving" };
+              end += size;
+              const request = next++;
+              resources.set(uri, resource);
+              requests.set(request, resource);
+              resolution.resolve(request, uri, size, false);
+              return -11;
+            }
+            if (resource.state === "resolving") return -11;
+            if (resource.state === "failed") return resource.errno;
+            return store.readAt(resource.offset, bytes.subarray(0, resource.length));
+          };
           let finish;
-          const wiring = buildRootfsLazyWiring(uri => spool.fetch(async () => {
-            if (uri === "headers") return new Promise(resolve => { finish = resolve; });
-            if (uri === "body") return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }));
-            return new Response(new Uint8Array(8).fill(uri === "first" ? 7 : 9));
-          }, uri, 8));
+          let started;
+          const active = new Promise(resolve => { started = resolve; });
+          const signals = new Map();
+          const built = buildRootfsResolution((uri, size, reload, sink, progress, signal) => {
+            signals.set(uri, signal);
+            return streamLazyResourceBytes(async () => {
+              if (uri === "headers") return new Promise(resolve => { finish = resolve; });
+              if (uri === "body") return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }));
+              if (uri === "shutdown") { started(); return new Promise(() => {}); }
+              return new Response(new Uint8Array(8).fill(uri === "first" ? 7 : 9));
+            }, uri, size, sink, progress, { signal, idleTimeoutMs: 1000 });
+          }, () => kernel);
+          resolution = built.resolution;
+          settled = built.whenSettles;
           const drain = async () => {
             for (;;) {
-              const pending = wiring.whenFetchSettles();
+              const pending = settled();
               if (pending === null) return;
               await pending;
             }
           };
           const target = new Uint8Array(8);
-          wiring.deferredProvider("headers", 0n, target);
-          wiring.deferredProvider("first", 0n, target);
+          read("headers", 8, target);
+          read("first", 8, target);
           await drain();
-          const headers = wiring.deferredProvider("headers", 0n, target);
-          const first = wiring.deferredProvider("first", 0n, target);
+          const headers = read("headers", 8, target);
+          const first = read("first", 8, target);
           const firstBytes = [...target];
           let discarded;
           const late = new Promise(resolve => { discarded = resolve; });
@@ -1054,23 +1145,20 @@ test("OPFS deferred transport deadlines release stalled work without late writes
             cancel() { discarded(); },
           })));
           await late;
-          wiring.deferredProvider("body", 0n, target);
-          wiring.deferredProvider("second", 0n, target);
+          read("body", 8, target);
+          read("second", 8, target);
           await drain();
-          const body = wiring.deferredProvider("body", 0n, target);
-          const second = wiring.deferredProvider("second", 0n, target);
+          const body = read("body", 8, target);
+          const second = read("second", 8, target);
           const secondBytes = [...target];
-          let started;
-          const active = new Promise(resolve => { started = resolve; });
-          const shutdown = spool.fetch(async () => { started(); return new Promise(() => {}); }, "shutdown", 1);
-          const queued = spool.fetch(async () => new Response(new Uint8Array([1])), "queued", 1);
-          const closing = Promise.allSettled([shutdown, queued]);
+          read("shutdown", 1, target);
           await active;
-          await spool.close();
-          const closed = (await closing).map(result => result.status);
+          built.dispose();
+          const closed = signals.get("shutdown").aborted;
+          for (const opened of stores) await opened.close();
           self.postMessage({ headers, first, firstBytes, body, second, secondBytes, writes, closed });
         } catch (error) {
-          await spool?.close().catch(() => {});
+          for (const opened of stores) await opened.close().catch(() => {});
           self.postMessage({ error: String(error) });
         }
       };
@@ -1092,6 +1180,6 @@ test("OPFS deferred transport deadlines release stalled work without late writes
     headers: -110, first: 8, firstBytes: new Array(8).fill(7),
     body: -110, second: 8, secondBytes: new Array(8).fill(9),
     writes: [new Array(8).fill(7), new Array(8).fill(9)],
-    closed: ["rejected", "rejected"],
+    closed: true,
   });
 });

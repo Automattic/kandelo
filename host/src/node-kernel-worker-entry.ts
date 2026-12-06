@@ -42,7 +42,7 @@ import {
 } from "node:fs";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
-import { DeferredByteSpool } from "./vfs/deferred-byte-spool";
+import type { ResolvedStore } from "./vfs/resolved-store";
 import { openNodeDeferredByteStorage } from "./vfs/node-deferred-byte-storage";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -273,10 +273,10 @@ let vfsExecIO: PlatformIO | null = null;
 /** The transport this boot resolves the `/` image's deferred addresses
  *  through: a closed-asset bundle, a closed-asset source, or the dev fallback
  *  in `buildVirtualPlatformIO`. Handed to the kernel's rootfs in `handleInit`
- *  as the fetcher behind `host_fetch_deferred`. */
+ *  as the fetcher behind `host_resolve_resource`. */
 let rootfsLazyFetcher: LazyFetch | undefined;
 let rootfsLazyPrepare: LazyPrepare | undefined;
-let deferredByteSpool: DeferredByteSpool | undefined;
+let resolvedStore: ResolvedStore | undefined;
 /** Canonical mount points of the host filesystems mounted beneath the
  *  kernel-owned `/` (session-seed trees, extra host mounts). Handed to the
  *  kernel's rootfs so it does not claim their paths. */
@@ -1033,7 +1033,7 @@ function cleanupSessionDir(): Promise<void> {
   sessionCleanup ??= closeKernelRealmStorageAsync([
     () => { overlayGenerationMetadata?.dispose(); overlayGenerationMetadata = null; },
     () => kernelWorker?.disposeRootfsDeferredTransport(),
-    async () => { await deferredByteSpool?.close(); deferredByteSpool = undefined; },
+    async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
     () => { persistentOverlay?.close(); persistentOverlay = null; },
     () => { persistentOverlayIndex?.close(); persistentOverlayIndex = null; },
@@ -1374,7 +1374,7 @@ async function handleInit(msg: InitMessage) {
       : new Uint8Array(msg.rootfsImage);
     if (v3Identity !== undefined || msg.experimentalFixedPersistencePath !== undefined || msg.experimentalResizablePersistencePath !== undefined) {
       if (sessionDir === null) throw new Error("Persistent rootfs byte storage requires a session directory");
-      deferredByteSpool = await DeferredByteSpool.open(() => openNodeDeferredByteStorage(sessionDir!), kernelWorker.rootfsTransportMetadataBudget());
+      resolvedStore = openNodeDeferredByteStorage(sessionDir!);
     }
     finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
       ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
@@ -1389,7 +1389,7 @@ async function handleInit(msg: InitMessage) {
       nosuid: rootImage.nosuid(),
       lazyFetcher: rootfsLazyFetcher,
       lazyPrepare: rootfsLazyPrepare,
-      deferredByteSpool,
+      resolvedStore,
       lazyUrlBase: msg.rootfsLazyUrlBase,
       lazyAssetDirectory: msg.rootfsLazyAssetDirectory,
     });
@@ -4008,7 +4008,7 @@ async function handleDestroy(msg: { requestId: number }) {
       await groupedShutdown;
       return performDestroy();
     });
-    deferredByteSpool?.cancelTransfers();
+    kernelWorker?.disposeRootfsDeferredTransport();
     // Pending lazy exec reads may hold a creator token. Cancel their resolver
     // after closing admission, before waiting for that token to drain.
     const resolverClosed = repoLazyAssetResolver?.close();

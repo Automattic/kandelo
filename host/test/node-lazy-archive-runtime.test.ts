@@ -49,7 +49,7 @@ describe.skipIf(!available)("Node lazy archive runtime paths", () => {
   // caches the raw archive after the first fetch), and (b) fail CLOSED — a real
   // guest read fails with EIO — when the archive's transport URL is not bound
   // to any allowed source. ZIP (`registerLazyArchive` ->
-  // `buildRootfsLazyWiring` -> `host_fetch_deferred`) is the only lazy-archive
+  // `buildRootfsResolution` -> `host_resolve_resource`) is the only lazy-archive
   // format the kernel decodes.
   it("fetches a closed source only once and fails closed for an unbound archive", async () => {
     const probeBytes = new Uint8Array(readFileSync(mountProbe));

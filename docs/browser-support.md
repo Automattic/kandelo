@@ -3218,8 +3218,9 @@ Reopening a saved computer reports an OPFS restore rather than a download.
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
    loads it with `kernel_rootfs_load_image`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only
-   names (lazy files and lazy archives) are fetched by the host on first
-   read through `host_fetch_deferred`. The image is never rewritten: an
+   names (lazy files and lazy archives) are resolved by the host on first
+   read (`host_resolve_resource`) and kept and checked by the kernel. The
+   image is never rewritten: an
    address in the image-owned grammar (`binaries/programs/...` or
    `kandelo-lazy:programs/...`, each naming its package-mirror path)
    resolves to its package member under `lazyAssetDirectory`, `lazyUrlMap` can still pin an

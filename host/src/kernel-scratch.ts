@@ -223,6 +223,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_pty_master_write",
   "kernel_read_proc_maps",
   "kernel_recv",
+  "kernel_resolve_data",
   "kernel_rootfs_export_container_read",
   "kernel_rootfs_export_portable_read",
   "kernel_rootfs_mkdir_parents",
@@ -387,6 +388,9 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exchange_stream_push":
     case "kernel_exchange_stream_start":
       return REQUIRED_POINTER_0;
+    case "kernel_resolve_data":
+      // request at arg 0, the resolved bytes at arg 1.
+      return REQUIRED_POINTER_1;
     case "kernel_exchange_output_end":
     case "kernel_exchange_stream_read":
       // the ID at arg 0, the buffer out at arg 2.
@@ -567,6 +571,7 @@ function isKernelScratchExportName(
     case "kernel_pty_master_write":
     case "kernel_read_proc_maps":
     case "kernel_recv":
+    case "kernel_resolve_data":
     case "kernel_rootfs_export_container_read":
     case "kernel_rootfs_export_portable_read":
     case "kernel_rootfs_mkdir_parents":

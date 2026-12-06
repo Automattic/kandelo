@@ -41,8 +41,8 @@
  * holds, rather than a browser-specific quirk the Node entry appears to be
  * missing.
  */
-import { fetchLazyResourceBytes, type DeferredByteProgress, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
-import type { DeferredByteSpool } from "./vfs/deferred-byte-spool";
+import { streamLazyResourceBytes, type LazyPrepare } from "./vfs/lazy-fetch-bytes";
+import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
 import { StorageMetadataMap } from "./vfs/storage-memory-budget";
 import type { PersistentImageReadBinding } from "./vfs/image-integrity";
 
@@ -65,9 +65,10 @@ import type { LazyFetch } from "./vfs/lazy-download-event";
 import { resolveLazyUrl } from "./vfs/lazy-url";
 import { resolveImageOwnedLazyAsset } from "./vfs/vfs-asset-group-reference";
 import {
-  buildRootfsLazyWiring,
+  buildRootfsResolution,
   waitForDeferredFetch,
   type DeferredProgress,
+  type ResolveBytes,
 } from "./vfs/rootfs-lazy-archives";
 
 /** Bytes one pthread slot (TLS, stack and channel pages) occupies. */
@@ -401,7 +402,9 @@ export function configureRootfsOverlayFromImage(
     lazyFetcher?: LazyFetch;
     /** Local work before `lazyFetcher` can fetch an address; see `LazyPrepare`. */
     lazyPrepare?: LazyPrepare;
-    deferredByteSpool?: DeferredByteSpool;
+    /** Scratch storage for resolved deferred bytes: an OPFS or session-directory
+     *  file. Without one, resolved bytes are kept in this worker's memory. */
+    resolvedStore?: ResolvedStore;
     lazyUrlBase?: string;
     /** Where the deployment serves an address the image records; consulted
      *  before `lazyUrlBase`. See `lazyUrlMap` in `browser-kernel-protocol.ts`. */
@@ -418,8 +421,7 @@ export function configureRootfsOverlayFromImage(
 ): (standalone?: boolean) => Map<string, number> {
   let declaredSizes = "standaloneVolume" in options;
   let resourceLimits: Map<string, number> | undefined;
-  const rejectedResources = new Set<string>();
-  const metadataBudget = options.deferredByteSpool?.metadataBudget ?? kernel.rootfsTransportMetadataBudget();
+  const metadataBudget = kernel.rootfsTransportMetadataBudget();
   const installedLazyFetcher = options.lazyFetcher;
   const installedLazyPrepare = options.lazyPrepare;
   const onLazyProgress = options.onLazyProgress;
@@ -443,29 +445,29 @@ export function configureRootfsOverlayFromImage(
     if (!uri) throw new Error("The lazy resource has no address");
     return new URL(resolveAddress(uri), globalThis.location?.href);
   });
-  const fetchUrlBytes =
-    installedLazyFetcher
-      ? async (url: string, onProgress?: DeferredByteProgress, size?: number) => {
-        const resolved = resolveAddress(url);
-        const limit = declaredSizes ? size : resourceLimits?.get(url);
-        if (limit === undefined) throw new Error(`No native lazy resource bound for ${url}`);
-        const prepare: LazyPrepare | undefined = installedLazyPrepare === undefined
-          ? undefined
-          : (_address, signal) => installedLazyPrepare(resolved, signal);
-        return options.deferredByteSpool === undefined
-          ? fetchLazyResourceBytes(installedLazyFetcher, resolved, limit, onProgress, { prepare, ...(rejectedResources.has(url) ? { cache: "reload" as const } : {}) })
-          : options.deferredByteSpool.fetch(
-            (_address, init) => installedLazyFetcher(resolved,
-              rejectedResources.has(url) ? { ...init, cache: "reload" } : init), url, limit, onProgress, prepare,
-          );
-      }
-      : async () => {
-        // With no transport installed a lazy read genuinely cannot succeed;
-        // the kernel reports EIO to the guest rather than hanging.
-        throw new Error("no lazy transport configured");
-      };
-  const { deferredProvider, whenFetchSettles, discardDeferred, dispose } = buildRootfsLazyWiring(
-    fetchUrlBytes,
+  // Resolve an address the image records: map it to where this deployment
+  // serves it and stream it to the kernel, which owns the bytes from there.
+  const resolveBytes: ResolveBytes = async (url, size, reload, sink, onProgress, signal) => {
+    if (installedLazyFetcher === undefined) {
+      // With no transport installed a lazy read genuinely cannot succeed;
+      // the kernel reports EIO to the guest rather than hanging.
+      throw new Error("no lazy transport configured");
+    }
+    const resolved = resolveAddress(url);
+    const limit = declaredSizes ? size : resourceLimits?.get(url);
+    if (limit === undefined) throw new Error(`No native lazy resource bound for ${url}`);
+    const prepare: LazyPrepare | undefined = installedLazyPrepare === undefined
+      ? undefined
+      : (_address, prepareSignal) => installedLazyPrepare(resolved, prepareSignal);
+    return streamLazyResourceBytes(
+      (_address, init) => installedLazyFetcher(resolved, reload ? { ...init, cache: "reload" } : init),
+      url, limit, sink, onProgress, { prepare, signal },
+    );
+  };
+  const store = options.resolvedStore ?? memoryResolvedStore();
+  const { resolution, whenSettles, dispose } = buildRootfsResolution(
+    resolveBytes,
+    () => kernel.rootfsResolutionKernel(),
     onLazyProgress === undefined
       ? undefined
       : (event) => onLazyProgress({
@@ -479,26 +481,26 @@ export function configureRootfsOverlayFromImage(
     if (disposed) return;
     disposed = true;
     dispose();
+    // A memory store is this transport's own; a file store's owner closes it.
+    if (options.resolvedStore === undefined) void store.close();
     if (resourceLimits instanceof StorageMetadataMap) resourceLimits.dispose();
     else resourceLimits?.clear();
     resourceLimits = undefined;
-    rejectedResources.clear();
   };
-  const reject = (uri: string) => { rejectedResources.add(uri); discardDeferred(uri); };
   if ("standaloneVolume" in options) {
-    kernel.configureRootfsTransport(deferredProvider, options.foreignPrefixes, options.nosuid,
-      whenFetchSettles, reject, close);
+    kernel.configureRootfsTransport(resolution, store, options.foreignPrefixes, options.nosuid,
+      whenSettles, close);
     // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
     return () => new Map<string, number>();
   }
   kernel.configureRootfsOverlay(
-    deferredProvider,
+    resolution,
+    store,
     options.foreignPrefixes,
     options.nosuid,
     options.imageLength,
     options.imageRead,
-    whenFetchSettles,
-    reject,
+    whenSettles,
     close,
     options.persistentImageBinding,
   );
