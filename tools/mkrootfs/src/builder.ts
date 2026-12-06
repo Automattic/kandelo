@@ -106,6 +106,11 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
 
   // Phase 1: text-only validation (no FS). Catches duplicate manifest paths.
   validateManifestEntries(entries);
+  for (const entry of entries) {
+    if (entry.kind === "node" && entry.type === "d" && entry.artifact) {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: directory artifacts require a product overlay builder`);
+    }
+  }
   if (entries.some(entry => entry.replaces !== undefined)) {
     throw new Error("replaces= requires an overlay builder with an imported base image");
   }

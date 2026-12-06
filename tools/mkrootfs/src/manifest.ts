@@ -16,6 +16,7 @@
 // and archive members participate in the combined path collision checks.
 // Any entry may specify package=<name> to identify its owning package.
 // id=<name> labels an entry for builders that compose several fragments.
+// requires=<package>[,<package>...] guards a node in package-selected overlays.
 // replaces=<path>[,<path>...] identifies inherited paths an overlay replaces.
 // Replacements apply to the imported base, never to another fragment.
 //
@@ -32,6 +33,8 @@
 //       — resolve built bytes; if lazy_url is present, compute size and digest
 //   f   artifact_src=<package-relative path>
 //       — override the package staging path when it differs from artifact=
+//   d   artifact=<input tree> [artifact_src=<relative path>]
+//       — mount a staged directory tree in a product overlay
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
@@ -72,6 +75,7 @@ export interface ManifestNode {
   src?: string;
   artifact?: string;
   artifactSource?: string;
+  requires?: string[];
   package?: string;
   id?: string;
   replaces?: string[];
@@ -300,6 +304,12 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
       case "id": node.id = parseName(key, value, lineNumber, sourcePath); break;
       case "replaces": node.replaces = parseReplacements(value, lineNumber, sourcePath); break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
+      case "requires":
+        node.requires = value.split(",").map(name => parseName(key, name, lineNumber, sourcePath));
+        if (new Set(node.requires).size !== node.requires.length) {
+          throw err(lineNumber, sourcePath, "requires= repeats a package");
+        }
+        break;
       case "artifact": node.artifact = value; break;
       case "artifact_src": node.artifactSource = value; break;
       case "src": node.src = value; break;
@@ -329,14 +339,17 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   if (node.src === "") {
     throw err(lineNumber, sourcePath, `"${node.path}" has empty src=`);
   }
+  if (node.requires && !node.package) {
+    throw err(lineNumber, sourcePath, "requires= needs an owning package=");
+  }
   if (node.artifactSource !== undefined && (!node.artifact || !node.package ||
       /[\\\0]/.test(node.artifactSource) ||
       node.artifactSource.split("/").some(part => !part || part === "." || part === ".."))) {
     throw err(lineNumber, sourcePath, "artifact_src= requires a canonical package-relative path, artifact=, and package=");
   }
-  if (node.artifact !== undefined && (!node.artifact || node.type !== "f" || node.src !== undefined ||
+  if (node.artifact !== undefined && (!node.artifact || (node.type !== "f" && node.type !== "d") || node.src !== undefined ||
       node.lazySize !== undefined || node.lazyDigest !== undefined)) {
-    throw err(lineNumber, sourcePath, "artifact= requires a regular file and cannot be combined with src=, lazy_size= or lazy_sha256=");
+    throw err(lineNumber, sourcePath, "artifact= requires a file or directory and cannot be combined with src=, lazy_size= or lazy_sha256=");
   }
   if (node.lazyDigest !== undefined && node.lazyUrl === undefined) {
     throw err(lineNumber, sourcePath, "lazy_sha256= requires lazy_url=");

@@ -490,7 +490,7 @@ describe("package-backed manifest entries", () => {
     ["lazy-archive url=x.tar required=x format=tar", /format=/],
     ["lazy-archive url=x.zip required=x lazy_sha256=123", /unknown archive field/],
     ["/bin/app f 0755 artifact=app src=other", /cannot be combined/],
-    ["/bin/app l 0777 target=/bin/other artifact=app", /regular file/],
+    ["/bin/app l 0777 target=/bin/other artifact=app", /file or directory/],
     ["/bin/app f 0755 artifact=app package=../app", /invalid package/],
   ] as const)("rejects %s", (line, error) => {
     expect(() => parseManifest(line, "test.MANIFEST")).toThrow(error);
@@ -502,4 +502,41 @@ it("parses named overlay entries and validates replacement paths", () => {
     .toMatchObject({ id: "tool", replaces: ["/bin/tool", "/bin/alias"] });
   expect(() => parseManifest("/bin/tool f 0755 replaces=/usr/../bin/tool"))
     .toThrow(/canonical absolute paths/);
+});
+
+describe("product overlay inputs", () => {
+  it("parses a staged directory and its package-relative source", () => {
+    expect(parseManifest("/usr/share/tool d 0750 12 34 artifact=runtime artifact_src=share/tool package=tool")).toMatchObject([
+      { kind: "node", path: "/usr/share/tool", type: "d", mode: 0o750, uid: 12, gid: 34,
+        artifact: "runtime", artifactSource: "share/tool", package: "tool" },
+    ]);
+  });
+
+  it.each(["", "/usr/share", "../share", "share//tool", "share/./tool", "share/tool/", "share\\tool"])(
+    "rejects a noncanonical artifact source %j",
+    source => {
+      expect(() => parseManifest(`/target d 0755 artifact=runtime artifact_src=${source} package=tool`)).toThrow(/canonical package-relative path/);
+    },
+  );
+
+  it("requires a bound artifact and package for a staged source", () => {
+    expect(() => parseManifest("/target d 0755 artifact_src=share/tool package=tool")).toThrow(/artifact_src=/);
+    expect(() => parseManifest("/target d 0755 artifact=runtime artifact_src=share/tool")).toThrow(/artifact_src=/);
+    expect(() => parseManifest("/target d 0755 artifact=runtime lazy_url=kandelo-lazy:runtime package=tool")).toThrow(/only apply to regular files/);
+  });
+
+  it("parses additional package requirements on an owned overlay node", () => {
+    expect(parseManifest("/rule f 0644 src=rule package=importer requires=python,unzip")).toMatchObject([
+      { package: "importer", requires: ["python", "unzip"] },
+    ]);
+  });
+
+  it.each([
+    "/rule f 0644 src=rule requires=python",
+    "/rule f 0644 src=rule package=importer requires=",
+    "/rule f 0644 src=rule package=importer requires=python,python",
+    "/rule f 0644 src=rule package=importer requires=python,../unzip",
+  ])("rejects invalid package requirements in %s", line => {
+    expect(() => parseManifest(line)).toThrow(/requires/);
+  });
 });
