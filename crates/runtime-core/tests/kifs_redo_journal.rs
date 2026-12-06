@@ -226,7 +226,7 @@ fn rename<'a>(from: &'a [u8], to: &'a [u8]) -> Mutation<'a> {
 }
 
 #[test]
-fn crc_creation_keeps_standalone_sha_journals_writable() {
+fn retired_sha256_journals_are_refused() {
     use sha2::{Digest, Sha256};
 
     let crc = Storage::default();
@@ -234,7 +234,7 @@ fn crc_creation_keeps_standalone_sha_journals_writable() {
     let crc_image = crc.image();
     assert_eq!(&crc_image[..8], b"KIFSWAL\x02");
 
-    // Rebuild an empty descriptor in the previous format using standard SHA-256.
+    // Rebuild both empty descriptors in the retired SHA-256 format.
     let mut sha_image = crc_image.clone();
     for offset in [0, BLOCK_BYTES] {
         sha_image[offset + 7] = 1;
@@ -243,24 +243,26 @@ fn crc_creation_keeps_standalone_sha_journals_writable() {
     }
     let mut mixed = sha_image.clone();
     mixed[..BLOCK_BYTES].copy_from_slice(&crc_image[..BLOCK_BYTES]);
-    assert!(matches!(RedoJournal::open(Storage::from_image(mixed), LOG), Err(Errno::EIO)));
+    // The CRC32C replica alone is a valid empty journal.
+    RedoJournal::open(Storage::from_image(mixed), LOG).unwrap();
+    let sha = Storage::from_image(sha_image.clone());
+    assert!(matches!(RedoJournal::open(sha.clone(), LOG), Err(Errno::EIO)));
+    assert_eq!(sha.image(), sha_image);
+}
 
-    // One intact legacy replica must still be sufficient to recover and append.
-    sha_image[7] = 0;
-    let sha = Storage::from_image(sha_image);
-    let mut journal = RedoJournal::open(sha.clone(), LOG).unwrap();
-    let edit = write(7, 3, b"legacy");
-    journal.stage(edit).unwrap();
-    assert_eq!(journal.sync(), Ok(1));
-    assert_eq!(&sha.image()[..8], b"KIFSWAL\x01");
-    let mut reopened = RedoJournal::open(sha, LOG).unwrap();
-    let mut edits = 0;
-    reopened.replay(|observed| {
-        assert_eq!(observed, edit);
-        edits += 1;
-        Ok(())
-    }).unwrap();
-    assert_eq!(edits, 1);
+/// The journal's 32-byte check field: CRC32C, zero padding and a marker.
+fn crc_digest(parts: &[&[u8]]) -> [u8; 32] {
+    let mut crc = u32::MAX;
+    for byte in parts.iter().flat_map(|part| part.iter()) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0x82F6_3B78 } else { crc >> 1 };
+        }
+    }
+    let mut digest = [0; 32];
+    digest[..4].copy_from_slice(&(!crc).to_le_bytes());
+    digest[28..].copy_from_slice(b"CRC!");
+    digest
 }
 
 #[test]
@@ -437,18 +439,8 @@ fn torn_successor_reuses_only_an_exact_verified_commit_prefix() {
 
 #[test]
 fn complete_undecodable_commit_is_not_a_torn_successor() {
-    use sha2::{Digest, Sha256};
-
-    let initial = Storage::default();
-    RedoJournal::create(initial.clone(), LOG).unwrap();
-    let mut sha_image = initial.image();
-    for offset in [0, BLOCK_BYTES] {
-        sha_image[offset + 7] = 1;
-        let digest = Sha256::digest(&sha_image[offset..offset + 88]);
-        sha_image[offset + 88..offset + 120].copy_from_slice(&digest);
-    }
-
-    let storage = Storage::from_image(sha_image);
+    let storage = Storage::default();
+    RedoJournal::create(storage.clone(), LOG).unwrap();
     let mut journal = RedoJournal::open(storage.clone(), LOG).unwrap();
     journal.stage(write(7, 0, b"prior")).unwrap();
     assert_eq!(journal.sync(), Ok(1));
@@ -463,14 +455,11 @@ fn complete_undecodable_commit_is_not_a_torn_successor() {
     // in a known envelope. Bind its bytes to both checksums so it cannot
     // be mistaken for a partially written frame.
     media[successor + 16] = 0x7f;
-    let mut hash = Sha256::new();
-    hash.update(&predecessor[predecessor.len() - 32..]);
-    hash.update(&media[successor..footer]);
-    let digest = hash.finalize();
+    let digest = crc_digest(&[&predecessor[predecessor.len() - 32..], &media[successor..footer]]);
     media[footer..].copy_from_slice(&digest);
     let slot = BLOCK_BYTES;
     media[slot + 56..slot + 88].copy_from_slice(&digest);
-    let descriptor = Sha256::digest(&media[slot..slot + 88]);
+    let descriptor = crc_digest(&[&media[slot..slot + 88]]);
     media[slot + 88..slot + 120].copy_from_slice(&descriptor);
 
     let complete = Storage::from_image(media.clone());
@@ -483,7 +472,7 @@ fn complete_undecodable_commit_is_not_a_torn_successor() {
     // does not name it. Recovery can still choose the prior commit.
     let mut unrelated = media.clone();
     unrelated[slot + 56] ^= 1;
-    let descriptor = Sha256::digest(&unrelated[slot..slot + 88]);
+    let descriptor = crc_digest(&[&unrelated[slot..slot + 88]]);
     unrelated[slot + 88..slot + 120].copy_from_slice(&descriptor);
     let mut recovered = RedoJournal::open(Storage::from_image(unrelated), LOG).unwrap();
     assert_eq!(recovered.sync(), Ok(1));

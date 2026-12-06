@@ -151,7 +151,7 @@ export function composeImageInWorker(
           stagePromise = saveFixedPersistenceImageStream(
             job.persistentImage.name,
             job.persistentImage.identity,
-            { chunks: imageChunks(), payloadLength: data.payloadLength, integrityPolicy: job.persistentImage.integrityPolicy },
+            { chunks: imageChunks(), payloadLength: data.payloadLength },
             job.persistentImage.lazyAssets,
             { ...data.composition, ...(job.persistentImage.lazyUrlBase === undefined
               ? {} : { lazyUrlBase: job.persistentImage.lazyUrlBase }) },

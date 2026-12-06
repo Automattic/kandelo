@@ -9,8 +9,8 @@ import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
 
-for (const policy of ["crc32c", "sha256"] as const) {
-  test(`Rust writes and checks a ${policy} OPFS image before real kernel restart`, async ({ page, baseURL }) => {
+for (const profile of ["custom", "development"] as const) {
+  test(`Rust writes and checks an OPFS image and upgrades it with the ${profile} profile before real kernel restart`, async ({ page, baseURL }) => {
     test.setTimeout(180_000);
     const imageModuleUrl = new URL("/persistent-image-writer.wasm", baseURL).href;
     const capacityUrl = new URL("/capacity.wasm", baseURL).href;
@@ -19,7 +19,7 @@ for (const policy of ["crc32c", "sha256"] as const) {
     await page.route(imageModuleUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")) }));
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ workerUrl, kernelModuleUrl, imageModuleUrl, kernelUrl, capacityUrl, policy }) => {
+    const result = await page.evaluate(async ({ workerUrl, kernelModuleUrl, imageModuleUrl, kernelUrl, capacityUrl, profile }) => {
       const root = await navigator.storage.getDirectory();
       const name = `persistent-writer-${crypto.randomUUID()}`;
       const directory = await root.getDirectoryHandle(name, { create: true });
@@ -42,7 +42,7 @@ for (const policy of ["crc32c", "sha256"] as const) {
           const timer = setTimeout(() => reject(new Error("Persistent image writer worker did not complete")), 90_000);
           worker.onmessage = event => { clearTimeout(timer); resolve(event.data); };
           worker.onerror = event => { clearTimeout(timer); reject(new Error(event.message)); };
-          worker.postMessage({ moduleBytes, file, cancelFile, volumeFile, policy }, [moduleBytes]);
+          worker.postMessage({ moduleBytes, file, cancelFile, volumeFile }, [moduleBytes]);
         });
         if (written.error !== undefined) throw new Error(`${written.error}\n${written.stack}`);
         worker.terminate();
@@ -56,7 +56,6 @@ for (const policy of ["crc32c", "sha256"] as const) {
         };
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
         const guest = await (await fetch(capacityUrl)).arrayBuffer();
-        const profile = policy === "crc32c" ? "custom" : "development";
         let output = "";
         const write = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
         const boot = async (requireExisting = false, requested?: "legacy" | "development" | "custom") => {
@@ -109,7 +108,7 @@ for (const policy of ["crc32c", "sha256"] as const) {
     }, {
       workerUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/test/fixtures/persistent-image-writer-worker.ts")}`, baseURL).href,
       kernelModuleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
-      imageModuleUrl, kernelUrl, capacityUrl, policy,
+      imageModuleUrl, kernelUrl, capacityUrl, profile,
     });
     expect(result.phases).toEqual(["write", "verify"]);
     expect(result.progressCancelled).toBe(true);

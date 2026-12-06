@@ -1,8 +1,8 @@
 //! Ordered redo for a disposable KIFS checkpoint and its separately owned log.
 //! The generation owner supplies the checkpoint identity and storage handle.
 use super::{
-    BLOCK_BYTES, CHECKSUM_START, InodeRecord, KifsNamespace, KifsVolume, NEW_VOLUME_CHECKSUM,
-    Timestamp, checksum::Checksum, namespace::INODE_BYTES,
+    BLOCK_BYTES, CHECKSUM_START, InodeRecord, KifsNamespace, KifsVolume, Timestamp, checksum,
+    namespace::INODE_BYTES,
 };
 use crate::IoBuffer;
 use crate::path::validate_dirent_name;
@@ -13,8 +13,9 @@ use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
 mod live;
 pub(crate) use live::{open_frozen_checkpoint, rebind_frozen_checkpoint};
 
-const SHA_MAGIC: &[u8; 8] = b"KIFSWAL\x01";
-const CRC_MAGIC: &[u8; 8] = b"KIFSWAL\x02";
+// Revision 1 (`KIFSWAL\x01`) belonged to the retired SHA-256 volumes, which
+// are refused before their journal is opened.
+const MAGIC: &[u8; 8] = b"KIFSWAL\x02";
 const DESCRIPTOR_BYTES: usize = 120;
 const DESCRIPTOR_CHECKSUM_AT: usize = 88;
 const DATA_START: u64 = 2 * BLOCK_BYTES as u64;
@@ -103,17 +104,14 @@ impl Commit {
         digest: [0; DIGEST_BYTES],
     };
 
-    fn encode(self, identity: &[u8; 32], checksum: Checksum) -> [u8; DESCRIPTOR_BYTES] {
+    fn encode(self, identity: &[u8; 32]) -> [u8; DESCRIPTOR_BYTES] {
         let mut bytes = [0; DESCRIPTOR_BYTES];
-        bytes[..8].copy_from_slice(match checksum {
-            Checksum::Sha256 => SHA_MAGIC,
-            Checksum::Crc32c => CRC_MAGIC,
-        });
+        bytes[..8].copy_from_slice(MAGIC);
         bytes[8..40].copy_from_slice(identity);
         bytes[40..48].copy_from_slice(&self.sequence.to_le_bytes());
         bytes[48..56].copy_from_slice(&self.end.to_le_bytes());
         bytes[56..DESCRIPTOR_CHECKSUM_AT].copy_from_slice(&self.digest);
-        let checksum = checksum.digest(&bytes[..DESCRIPTOR_CHECKSUM_AT]);
+        let checksum = checksum::digest(&bytes[..DESCRIPTOR_CHECKSUM_AT]);
         bytes[DESCRIPTOR_CHECKSUM_AT..].copy_from_slice(&checksum);
         bytes
     }
@@ -122,38 +120,28 @@ impl Commit {
         storage: &mut impl PositionedStorage,
         slot: u64,
         identity: &[u8; 32],
-        expected: Option<Checksum>,
-    ) -> Result<Option<(Self, Checksum)>, Errno> {
+    ) -> Result<Option<Self>, Errno> {
         let mut bytes = [0; DESCRIPTOR_BYTES];
         storage.read_exact_at(slot * BLOCK_BYTES as u64, &mut bytes)?;
-        let checksum = match &bytes[..8] {
-            magic if magic == SHA_MAGIC => Some(Checksum::Sha256),
-            magic if magic == CRC_MAGIC => Some(Checksum::Crc32c),
-            _ => None,
-        };
-        let Some(verifier) = checksum.or(expected) else { return Ok(None) };
-        if verifier.digest(&bytes[..DESCRIPTOR_CHECKSUM_AT])[..]
+        if checksum::digest(&bytes[..DESCRIPTOR_CHECKSUM_AT])[..]
             != bytes[DESCRIPTOR_CHECKSUM_AT..]
         {
             return Ok(None);
         }
-        if checksum.is_none() || expected.is_some_and(|expected| expected != verifier)
-            || &bytes[8..40] != identity
-        {
+        if bytes[..8] != *MAGIC || &bytes[8..40] != identity {
             return Err(Errno::EIO);
         }
-        Ok(Some((Self {
+        Ok(Some(Self {
             sequence: read_u64(&bytes[40..]),
             end: read_u64(&bytes[48..]),
             digest: bytes[56..DESCRIPTOR_CHECKSUM_AT].try_into().unwrap(),
-        }, verifier)))
+        }))
     }
 }
 
 pub struct RedoJournal<S> {
     storage: S,
     identity: [u8; 32],
-    checksum: Checksum,
     committed: Commit,
     next_slot: u64,
     pending: IoBuffer<u8>,
@@ -165,9 +153,6 @@ pub struct RedoJournal<S> {
 /// The owner keeps this checkpoint frozen until handoff.
 pub fn checkpoint_identity<S: PositionedStorage>(checkpoint: &KifsVolume<S>) -> [u8; 32] {
     let encoded = checkpoint.live.encode();
-    if checkpoint.live.checksum == Checksum::Sha256 {
-        return Checksum::Sha256.digest(&encoded);
-    }
     // 2026-12-01: Keep the volume identity's entropy and bind the exact
     // root header with its existing CRC. CRC of a header plus its own
     // checksum would have a fixed residue.
@@ -177,60 +162,39 @@ pub fn checkpoint_identity<S: PositionedStorage>(checkpoint: &KifsVolume<S>) -> 
 }
 
 impl<S: PositionedStorage> RedoJournal<S> {
-    pub fn create(storage: S, identity: [u8; 32]) -> Result<Self, Errno> {
-        Self::create_with_checksum(storage, identity, NEW_VOLUME_CHECKSUM)
-    }
-
-    pub(crate) fn create_with_checksum(
-        mut storage: S, identity: [u8; 32], checksum: Checksum,
-    ) -> Result<Self, Errno> {
+    pub fn create(mut storage: S, identity: [u8; 32]) -> Result<Self, Errno> {
         if storage.len()? != 0 {
             return Err(Errno::EEXIST);
         }
         storage.truncate(DATA_START)?;
-        let descriptor = Commit::EMPTY.encode(&identity, checksum);
+        let descriptor = Commit::EMPTY.encode(&identity);
         storage.write_all_at(0, &descriptor)?;
         storage.write_all_at(BLOCK_BYTES as u64, &descriptor)?;
         storage.flush()?;
-        Ok(Self::new(storage, identity, checksum, Commit::EMPTY, 0))
+        Ok(Self::new(storage, identity, Commit::EMPTY, 0))
     }
 
-    pub fn open(storage: S, identity: [u8; 32]) -> Result<Self, Errno> {
-        // 2026-12-01: A standalone log can outlive the creation default.
-        // Its verified descriptors identify the format used by its frames.
-        Self::open_descriptors(storage, identity, None)
-    }
-
-    pub(crate) fn open_with_checksum(
-        storage: S, identity: [u8; 32], checksum: Checksum,
-    ) -> Result<Self, Errno> {
-        Self::open_descriptors(storage, identity, Some(checksum))
-    }
-
-    fn open_descriptors(
-        mut storage: S, identity: [u8; 32], expected: Option<Checksum>,
-    ) -> Result<Self, Errno> {
+    pub fn open(mut storage: S, identity: [u8; 32]) -> Result<Self, Errno> {
         let len = storage.len()?;
         if !(DATA_START..=JOURNAL_LIMIT).contains(&len) {
             return Err(Errno::EIO);
         }
         let mut candidates = [
-            (0, Commit::read(&mut storage, 0, &identity, expected)?),
-            (1, Commit::read(&mut storage, 1, &identity, expected)?),
+            (0, Commit::read(&mut storage, 0, &identity)?),
+            (1, Commit::read(&mut storage, 1, &identity)?),
         ];
-        candidates.sort_unstable_by_key(|(_, candidate)| candidate.map(|(commit, _)| commit.sequence));
-        if let [(_, Some((older, older_checksum))), (_, Some((newer, newer_checksum)))] = candidates {
-            if older_checksum != newer_checksum
-                || (newer.sequence > older.sequence && newer.end <= older.end)
+        candidates.sort_unstable_by_key(|(_, candidate)| candidate.map(|commit| commit.sequence));
+        if let [(_, Some(older)), (_, Some(newer))] = candidates {
+            if (newer.sequence > older.sequence && newer.end <= older.end)
                 || (newer.sequence == older.sequence && newer != older)
             {
                 return Err(Errno::EIO);
             }
         }
-        let earlier = candidates[0].1.map(|(commit, _)| commit);
+        let earlier = candidates[0].1;
         let mut earlier_verified = false;
         for (slot, candidate) in candidates.into_iter().rev() {
-            if let Some((commit, checksum)) = candidate.filter(|(commit, _)| commit.end <= len) {
+            if let Some(commit) = candidate.filter(|commit| commit.end <= len) {
                 // 2026-12-02: A torn successor can leave an intact
                 // committed prefix. Reuse its validation only if a fully
                 // checked frame boundary matched the whole older descriptor.
@@ -238,33 +202,27 @@ impl<S: PositionedStorage> RedoJournal<S> {
                     || scan(
                         &mut storage,
                         commit,
-                        checksum,
                         |_| Ok(()),
                         |seen| earlier_verified |= Some(seen) == earlier,
                     )?;
                 if valid {
-                    return Ok(Self::new(storage, identity, checksum, commit, 1 - slot));
+                    return Ok(Self::new(storage, identity, commit, 1 - slot));
                 }
             }
         }
         Err(Errno::EIO)
     }
 
-    fn new(storage: S, identity: [u8; 32], checksum: Checksum, committed: Commit, next_slot: u64) -> Self {
+    fn new(storage: S, identity: [u8; 32], committed: Commit, next_slot: u64) -> Self {
         Self {
             storage,
             identity,
-            checksum,
             committed,
             next_slot,
             pending: IoBuffer::new(),
             frame_start: 0,
             last_write: None,
         }
-    }
-
-    pub(crate) fn checksum(&self) -> Checksum {
-        self.checksum
     }
 
     pub(crate) fn needs_checkpoint(&self) -> bool {
@@ -634,7 +592,7 @@ impl<S: PositionedStorage> RedoJournal<S> {
             let end = body + read_u32(&self.pending[start + 8..]) as usize;
             next.sequence = next.sequence.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             self.pending[start..start + 8].copy_from_slice(&next.sequence.to_le_bytes());
-            next.digest = self.checksum.digest_parts(&[
+            next.digest = checksum::digest_parts(&[
                 &next.digest,
                 &self.pending[start..body],
                 &self.pending[body..end],
@@ -656,7 +614,7 @@ impl<S: PositionedStorage> RedoJournal<S> {
             .and_then(|()| {
                 self.storage.write_all_at(
                     self.next_slot * BLOCK_BYTES as u64,
-                    &next.encode(&self.identity, self.checksum),
+                    &next.encode(&self.identity),
                 )
             })
             .and_then(|()| self.storage.flush());
@@ -680,7 +638,7 @@ impl<S: PositionedStorage> RedoJournal<S> {
         &mut self,
         apply: impl FnMut(Mutation<'_>) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        if scan(&mut self.storage, self.committed, self.checksum, apply, |_| {})? {
+        if scan(&mut self.storage, self.committed, apply, |_| {})? {
             Ok(())
         } else {
             Err(Errno::EIO)
@@ -752,7 +710,6 @@ pub(crate) fn apply_live_mutation(
 fn scan(
     storage: &mut impl PositionedStorage,
     committed: Commit,
-    checksum: Checksum,
     mut apply: impl FnMut(Mutation<'_>) -> Result<(), Errno>,
     mut verified: impl FnMut(Commit),
 ) -> Result<bool, Errno> {
@@ -785,7 +742,7 @@ fn scan(
         }
         let bytes = window.prefix(storage, seen.end, remaining, frame)?;
         let (header, body) = bytes.split_at(FRAME_HEADER);
-        let digest = checksum.digest_parts(&[&seen.digest, header, &body[..len]]);
+        let digest = checksum::digest_parts(&[&seen.digest, header, &body[..len]]);
         if digest[..] != body[len..] {
             return Ok(false);
         }

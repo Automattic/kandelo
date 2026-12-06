@@ -32,7 +32,7 @@ async function imageWithSources(sources: Array<{ url: string; size: number }>) {
 }
 
 describe("isolated runner rootfs transport", () => {
-  it.each(["crc32c", "sha256"] as const)("builds a %s checked conformance base with the real Rust writer", async policy => {
+  it("builds a checked conformance base with the real Rust writer", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-runner-checked-image-"));
     directories.push(directory);
     const fixture = join(directory, "fixture");
@@ -41,7 +41,7 @@ describe("isolated runner rootfs transport", () => {
     const modulePath = new URL("../../local-binaries/kandelo_image_module_positioned32.wasm", import.meta.url);
     vi.mocked(tryResolveBinaries).mockReturnValue([fileURLToPath(modulePath)]);
     const base = await imageWithSources([]);
-    const saved = await prepareCheckedPersistentRunExampleRootfs(base, fixture, join(directory, "base.img"), policy);
+    const saved = await prepareCheckedPersistentRunExampleRootfs(base, fixture, join(directory, "base.img"));
     const reader = NodeImageReader.open(saved.rootfsImageFile, undefined, true);
     const filesystem = KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(modulePath)), reader.length,
       (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding);
@@ -50,7 +50,7 @@ describe("isolated runner rootfs transport", () => {
       expect(saved.rootfsPersistentImageBinding.dataCachePages).toBe(2);
       expect(saved.rootfsPersistentImageBinding.indexCachePages).toBe(2);
       const logicalLength = KandeloImageFs.inspectPersistentImage(new Uint8Array(readFileSync(modulePath)), reader.length,
-        (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding.identitySha256, policy);
+        (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding.identitySha256);
       expect(logicalLength).toBeLessThan(reader.length);
     } finally { filesystem.reset(); reader.close(); }
   });

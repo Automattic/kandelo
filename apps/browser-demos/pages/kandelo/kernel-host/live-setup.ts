@@ -666,7 +666,6 @@ export interface CreateLiveHostOptions {
   computerId?: string | null;
   experimentalPersistenceName?: string | null;
   experimentalPersistenceMode?: "fixed" | "resizable";
-  experimentalPersistenceIntegrity?: FixedPersistenceImageHandle["integrityPolicy"];
   /** Prepare the image, then wait for explicit Join and open consent. */
   deferActivityLaunch?: boolean;
   /**
@@ -714,11 +713,6 @@ async function createLiveHostWithLease(
   let bootSeq = 0;
   const persistenceName = opts.experimentalPersistenceName ?? undefined;
   const persistenceMode = opts.experimentalPersistenceMode ?? "fixed";
-  if (opts.experimentalPersistenceIntegrity !== undefined && opts.experimentalPersistenceIntegrity !== "crc32c"
-    && opts.experimentalPersistenceIntegrity !== "sha256") throw new Error("persistent image checking must be crc32c or sha256");
-  if (opts.experimentalPersistenceIntegrity !== undefined && persistenceName === undefined) {
-    throw new Error("persistent image checking requires a computer name");
-  }
   if (persistenceName === undefined && persistenceMode !== "fixed") {
     throw new Error("resizable persistence requires a computer name");
   }
@@ -1177,7 +1171,7 @@ async function createLiveHostWithLease(
         const boot = (preferred?: FixedPersistenceImageHandle) => bootProfile(
           h, profile, descriptor, bootStartedAt, () => seq === bootSeq,
           requireServiceWorker, legacyScriptIgnored,
-          persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, opts.experimentalPersistenceIntegrity, deferActivityLaunch,
+          persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, deferActivityLaunch,
           requireExistingFilesystem, managedComputerId === undefined ? undefined : () => computerStore!.markFilesystemInitialized(managedComputerId),
           computer === null ? undefined : filesystemProfileId(computer),
           computer?.referenceImageIdentity,
@@ -1663,7 +1657,6 @@ async function bootProfile(
   experimentalPersistenceMode: "fixed" | "resizable" = "fixed",
   experimentalPersistenceLease?: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>>,
   preferredPersistenceImage?: FixedPersistenceImageHandle,
-  experimentalPersistenceIntegrity: FixedPersistenceImageHandle["integrityPolicy"] = "crc32c",
   deferActivityLaunch = false,
   requireExistingFilesystem = false,
   markFilesystemInitialized?: () => Promise<void>,
@@ -1902,7 +1895,6 @@ async function bootProfile(
               identity: persistence.identity,
               lazyAssets: loadedVfs.lazyAssets,
               lazyUrlBase,
-              integrityPolicy: experimentalPersistenceIntegrity,
             },
           }
           : {}),
@@ -2245,7 +2237,7 @@ async function bootProfile(
       baseFile: opfsImage.file.name,
       baseGeneration: opfsImage.generation,
       baseBytes: opfsImage.length,
-      verification: opfsImage.integrityPolicy,
+      verification: "crc32c",
       journalNamespace: opfsImage.journalName,
     } : { storage: "memory", version });
     host.imageActivities = {

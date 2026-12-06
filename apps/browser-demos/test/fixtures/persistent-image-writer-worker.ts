@@ -7,7 +7,6 @@ interface Job {
   cancelFile: FileSystemFileHandle;
   volumeFile: FileSystemFileHandle;
   moduleBytes: ArrayBuffer;
-  policy: "crc32c" | "sha256";
 }
 
 const scope = globalThis as unknown as {
@@ -31,7 +30,7 @@ scope.onmessage = async ({ data }) => {
     const abortProgress = new AbortController();
     let progressCancelled = false;
     try {
-      await source.writePersistentImageTo(cancelledOutput, 31, data.policy, [new Uint8Array(31)], {
+      await source.writePersistentImageTo(cancelledOutput, 31, [new Uint8Array(31)], {
         signal: abortProgress.signal,
         onProgress: () => {
           setTimeout(() => abortProgress.abort(), 0);
@@ -57,7 +56,7 @@ scope.onmessage = async ({ data }) => {
       }),
     };
     try {
-      await source.writePersistentImageTo(cancelledOutput, 31, data.policy, pendingInput, { signal: abortProducer.signal });
+      await source.writePersistentImageTo(cancelledOutput, 31, pendingInput, { signal: abortProducer.signal });
     } catch (error) {
       if ((error as Error)?.name !== "AbortError") throw error;
       producerCancelled = true;
@@ -84,7 +83,7 @@ scope.onmessage = async ({ data }) => {
     const phases: string[] = [];
     let written = 0;
     let verified = 0;
-    const result = await source.exportPersistentImageTo(output, data.policy, {
+    const result = await source.exportPersistentImageTo(output, {
       onProgress: progress => {
         if (phases.at(-1) !== progress.phase) phases.push(progress.phase);
         if (progress.phase === "write") written = progress.bytes;

@@ -1135,6 +1135,8 @@ async function mountSavedGeneration(
       return null;
     }
     if (authority.checksum === undefined) {
+      // A SHA-256 activation that names a KIFS seal selected a retired
+      // SHA-256 volume. The seal decoder refuses it with a clear error.
       const digest = digestOverlayStoragePrefix(files.sealCodec, seal, KIFS_GENERATION_SEAL_BYTES);
       if (!digest.every((b, i) => b === authority.sealDigest[i])) return null;
     }
@@ -1245,12 +1247,12 @@ interface KifsGenerationHandoff {
 async function publishKifsGeneration(
   files: OverlayGenerationFiles, controls: OverlayActivationControlPair, source: OverlayActivationRecord,
   handoff: KifsGenerationHandoff, reportCleanup: (error: unknown) => void,
-  retirement?: { receipt: Uint8Array; nonce: Uint8Array; crcSuccessor: boolean; report: PersistenceBootReport },
+  retirement?: { receipt: Uint8Array; nonce: Uint8Array; report: PersistenceBootReport },
   journaled = false,
 ): Promise<SavedKifsGeneration> {
   await controls.prepare();
   const seal = files.activationCodec.kifsGenerationSeal(
-    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), retirement?.crcSuccessor, journaled,
+    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), journaled,
   );
   const authority = files.activationCodec.kifsGenerationNext(source, seal);
   let target: PersistentOverlayStorage | null;

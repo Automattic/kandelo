@@ -1,7 +1,7 @@
 import ImageCodecWorker from "./persistent-image-codec-worker.ts?worker";
 import { ERRNO } from "../../../../../host/src/generated/abi";
 import { referenceOpfsFile } from "../../../../../host/src/vfs/opfs-file-reference";
-import type { PersistentImageIntegrityPolicy, PersistentImageWriteResult } from "../../../../../images/vfs/lib/kandelo-image-fs";
+import type { PersistentImageWriteResult } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import type { ImageCodecMemoryUsage, ImageCodecProgress, ImageCodecRequest, ImageCodecResponse } from "./persistent-image-codec-protocol";
 
 export const MAX_IMAGE_CODEC_MODULE_BYTES = 16 * 1024 * 1024;
@@ -238,25 +238,24 @@ export async function writePersistentImageFile(
   file: FileSystemFileHandle,
   moduleBytes: Uint8Array,
   payloadLength: number,
-  policy: PersistentImageIntegrityPolicy,
   chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
   options: ImageCodecOptions = {},
 ): Promise<PersistentImageWriteResult> {
-  if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || (policy !== "crc32c" && policy !== "sha256")) {
-    throw new Error("Persistent image creation length or policy is invalid");
+  if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0) {
+    throw new Error("Persistent image creation length is invalid");
   }
   moduleBytes = snapshotCodecModule(moduleBytes);
-  const pending = runCodec({ type: "write", file: await referenceOpfsFile(file), moduleBytes, payloadLength, policy }, chunks, options);
+  const pending = runCodec({ type: "write", file: await referenceOpfsFile(file), moduleBytes, payloadLength }, chunks, options);
   moduleBytes = EMPTY_CODEC_BYTES;
   const result = await pending;
   if (result.type !== "done") throw new Error("Persistent image writer returned no identity");
   const value = result.result;
-  if (value === null || typeof value !== "object" || value.payloadLength !== payloadLength || value.integrityPolicy !== policy
+  if (value === null || typeof value !== "object" || value.payloadLength !== payloadLength
     || !Number.isSafeInteger(value.physicalLength) || value.physicalLength <= payloadLength
     || typeof value.identitySha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.identitySha256)) {
     throw new Error("Persistent image writer returned invalid geometry or identity");
   }
-  return Object.freeze({ payloadLength, physicalLength: value.physicalLength, integrityPolicy: policy, identitySha256: value.identitySha256 });
+  return Object.freeze({ payloadLength, physicalLength: value.physicalLength, identitySha256: value.identitySha256 });
 }
 
 export async function runPersistentImageControl(
@@ -284,18 +283,18 @@ export async function inspectPersistentImageFile(
   moduleBytes: Uint8Array,
   physicalLength: number,
   identitySha256: string,
-  policy: PersistentImageIntegrityPolicy,
   options: ImageCodecOptions & { journalName?: string } = {},
 ): Promise<{ payloadLength: number; physicalLength: number }> {
-  if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0 || !/^[0-9a-f]{64}$/.test(identitySha256)
-    || (policy !== "crc32c" && policy !== "sha256")) throw new Error("Persistent image binding is invalid");
+  if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0 || !/^[0-9a-f]{64}$/.test(identitySha256)) {
+    throw new Error("Persistent image binding is invalid");
+  }
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   moduleBytes = snapshotCodecModule(moduleBytes);
   const snapshot = await file.getFile();
   if (snapshot.size !== physicalLength) throw Object.assign(new Error("Persistent image physical length changed"), { errno: ERRNO.EIO });
   const prefix = new Uint8Array(await snapshot.slice(0, 4096).arrayBuffer());
-  const pending = runCodec({ type: "inspect", prefix, moduleBytes, physicalLength, identitySha256, policy, journalName: options.journalName }, undefined, options);
+  const pending = runCodec({ type: "inspect", prefix, moduleBytes, physicalLength, identitySha256, journalName: options.journalName }, undefined, options);
   moduleBytes = EMPTY_CODEC_BYTES;
   const result = await pending;
   if (result.type !== "inspected") throw new Error("Persistent image inspector returned no geometry");

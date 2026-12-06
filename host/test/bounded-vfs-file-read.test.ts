@@ -22,12 +22,12 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 const repository = resolve(import.meta.dirname, "../..");
 const kernelBytes = readFileSync(join(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm"));
 
-it.each(["crc32c", "sha256"] as const)("bounds %s whole-file reads without truncating links, short reads or executable loading", async policy => {
+it("bounds checked whole-file reads without truncating links, short reads or executable loading", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-read-budget-"));
   const previous = getEnvironmentData("kandelo-short-file-read");
   let active: NodeKernelHost | undefined;
   try {
-    const fixture = await hostFileReadImage(directory, policy);
+    const fixture = await hostFileReadImage(directory);
     const foreign = join(directory, "foreign");
     mkdirSync(foreign);
     const shortFile = join(foreign, "short");
@@ -51,7 +51,7 @@ it.each(["crc32c", "sha256"] as const)("bounds %s whole-file reads without trunc
     expect(Atomics.load(measured, 2)).toBeGreaterThan(1);
     expect(Atomics.load(measured, 3)).toBeGreaterThan(0);
     expect(foreignValue).toEqual(fixture.value);
-    console.log("bounded file-read transport", JSON.stringify({ policy, growths: Atomics.load(measured, 0),
+    console.log("bounded file-read transport", JSON.stringify({ growths: Atomics.load(measured, 0),
       sizeBeforeRead: Atomics.load(measured, 1), shortReads: Atomics.load(measured, 2) }));
     expect(await first.readFileFromVfs("/empty")).toHaveLength(0);
     expect(await first.readFileFromVfs("/absent")).toBeNull();

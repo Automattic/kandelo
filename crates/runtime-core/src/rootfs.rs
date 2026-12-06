@@ -3887,7 +3887,7 @@ pub fn initialize_saved_kifs_journal(
 ) -> Result<(), Errno> {
     use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
     let checkpoint = KifsVolume::open(checkpoint, identity)?;
-    RedoJournal::create_with_checksum(journal, checkpoint_identity(&checkpoint), checkpoint.checksum())?;
+    RedoJournal::create(journal, checkpoint_identity(&checkpoint))?;
     Ok(())
 }
 
@@ -3941,11 +3941,8 @@ pub fn cancel_kifs_handoff() -> Result<(), Errno> {
 pub fn mount_kifs_v3(
     storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
-) -> Result<bool, Errno> {
-    let mount = kifs_mount::MountedKifs::open(storage, identity)?;
-    let crc32c = mount.namespace.uses_crc32c();
-    install_mounted_kifs(mount)?;
-    Ok(crc32c)
+) -> Result<(), Errno> {
+    install_mounted_kifs(kifs_mount::MountedKifs::open(storage, identity)?)
 }
 
 /// Mount a disposable KIFS checkpoint and its separately owned journal.
@@ -3956,13 +3953,10 @@ pub fn mount_kifs_v3_journaled(
     journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
     initialize: bool,
-) -> Result<bool, Errno> {
-    let mount = kifs_mount::MountedKifs::open_journaled(
+) -> Result<(), Errno> {
+    install_mounted_kifs(kifs_mount::MountedKifs::open_journaled(
         storage, journal, identity, initialize,
-    )?;
-    let crc32c = mount.namespace.uses_crc32c();
-    install_mounted_kifs(mount)?;
-    Ok(crc32c)
+    )?)
 }
 
 /// Build a verified successor pair on distinct empty storage handles.
@@ -13419,7 +13413,7 @@ mod tests {
         let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         stage_saved_kifs_v3(target.clone(), true, [8; 32], &mut source).unwrap();
         assert!(target.0.lock().len() < 1024 * 1024);
-        assert!(mount_kifs_v3(Box::new(target), [8; 32]).unwrap());
+        mount_kifs_v3(Box::new(target), [8; 32]).unwrap();
         assert_eq!(lstat(b"/sparse").unwrap().st_ino, sparse_inode);
         bytes.fill(1);
         assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, no_bytes()), Ok(8));

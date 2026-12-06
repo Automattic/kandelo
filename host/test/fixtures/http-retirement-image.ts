@@ -15,7 +15,7 @@ export async function httpRetirementImage(directory: string) {
     filesystem.writeFile("/bin/http-retirement", readFileSync(resolve(import.meta.dirname,
       "../../../local-binaries/test-fixtures/wasm32/http-retirement-server.wasm")), 0o755);
     storage = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
-    const image = await filesystem.exportPersistentImageTo(storage, "crc32c");
+    const image = await filesystem.exportPersistentImageTo(storage);
     return { path: resolve(directory, "base.img"), binding: { identitySha256: image.identitySha256,
       dataCachePages: 1, indexCachePages: 1 } };
   } catch (error) { failure = { error }; throw error; }

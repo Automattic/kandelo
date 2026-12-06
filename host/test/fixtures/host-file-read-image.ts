@@ -5,7 +5,7 @@ import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { HostFileSystem } from "../../src/vfs/host-fs";
 import { resolveBinary } from "../../src/binary-resolver";
 
-export async function hostFileReadImage(directory: string, policy: "crc32c" | "sha256") {
+export async function hostFileReadImage(directory: string) {
   const repository = resolve(import.meta.dirname, "../../..");
   const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(join(repository,
     "local-binaries/kandelo_image_module_positioned32.wasm"))));
@@ -24,7 +24,7 @@ export async function hostFileReadImage(directory: string, policy: "crc32c" | "s
   filesystem.symlink("large", "/blocked");
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/read-base.img");
   try {
-    const image = await filesystem.exportPersistentImageTo(target, policy);
+    const image = await filesystem.exportPersistentImageTo(target);
     return { path: join(directory, "read-base.img"), value, large, program,
       binding: { identitySha256: image.identitySha256, dataCachePages: 1, indexCachePages: 1 } };
   } finally {
