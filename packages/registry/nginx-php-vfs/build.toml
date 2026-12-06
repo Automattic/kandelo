@@ -2,6 +2,7 @@ script_path = "images/vfs/scripts/build-nginx-php-vfs-image.sh"
 inputs = [
   "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
+  "images/vfs/lib/init/shell-program-manifests.ts",
   "tools/mkrootfs/src/manifest.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/validate.ts",

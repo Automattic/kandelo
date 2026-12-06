@@ -1,11 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
-import {
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazyPlaceholderUrl,
-  shellLazySpecDependency,
-} from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS, SHELL_LAZY_DATA_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
 
 /**

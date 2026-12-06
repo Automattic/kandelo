@@ -30,14 +30,7 @@ import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesys
 import { ensureDir, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../lib/init/dev-tools";
-import {
-  displaceBasePlaceholders,
-  LLVM_BINARY_TOOL_SPECS,
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-  type VfsBinarySpec,
-} from "../lib/init/shell-binaries";
+import { displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { saveImage } from "./vfs-image-helpers";
 

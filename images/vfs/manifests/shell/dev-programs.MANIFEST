@@ -1,0 +1,32 @@
+# Build tools shared with the resident build image.
+/usr/bin/pkgconf f 0755 artifact=programs/wasm32/pkgconf/pkgconf.wasm lazy_url=kandelo-lazy:programs/wasm32/pkgconf/pkgconf.wasm package=pkgconf id=pkgconf
+/usr/bin/pkg-config l 0777 target=/usr/bin/pkgconf package=pkgconf
+/usr/bin/bison f 0755 artifact=programs/wasm32/bison/bison.wasm lazy_url=kandelo-lazy:programs/wasm32/bison/bison.wasm package=bison id=bison
+/usr/bin/gperf f 0755 artifact=programs/wasm32/gperf.wasm lazy_url=kandelo-lazy:programs/wasm32/gperf.wasm package=gperf id=gperf
+/usr/bin/ninja f 0755 artifact=programs/wasm32/ninja.wasm lazy_url=kandelo-lazy:programs/wasm32/ninja.wasm package=ninja id=ninja
+/usr/bin/install-info f 0755 artifact=programs/wasm32/texinfo/install-info.wasm lazy_url=kandelo-lazy:programs/wasm32/texinfo/install-info.wasm package=texinfo id=install-info
+/usr/bin/envsubst f 0755 artifact=programs/wasm32/gettext/envsubst.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/envsubst.wasm package=gettext id=envsubst
+/usr/bin/gettext f 0755 artifact=programs/wasm32/gettext/gettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/gettext.wasm package=gettext id=gettext replaces=/usr/bin/gettext
+/usr/bin/ngettext f 0755 artifact=programs/wasm32/gettext/ngettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/ngettext.wasm package=gettext id=ngettext replaces=/usr/bin/ngettext
+/usr/bin/printf_gettext f 0755 artifact=programs/wasm32/gettext/printf_gettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/printf_gettext.wasm package=gettext id=printf_gettext
+/usr/bin/printf_ngettext f 0755 artifact=programs/wasm32/gettext/printf_ngettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/printf_ngettext.wasm package=gettext id=printf_ngettext
+/usr/bin/msgattrib f 0755 artifact=programs/wasm32/gettext/msgattrib.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgattrib.wasm package=gettext id=msgattrib
+/usr/bin/msgcat f 0755 artifact=programs/wasm32/gettext/msgcat.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcat.wasm package=gettext id=msgcat
+/usr/bin/msgcmp f 0755 artifact=programs/wasm32/gettext/msgcmp.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcmp.wasm package=gettext id=msgcmp
+/usr/bin/msgcomm f 0755 artifact=programs/wasm32/gettext/msgcomm.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcomm.wasm package=gettext id=msgcomm
+/usr/bin/msgconv f 0755 artifact=programs/wasm32/gettext/msgconv.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgconv.wasm package=gettext id=msgconv
+/usr/bin/msgen f 0755 artifact=programs/wasm32/gettext/msgen.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgen.wasm package=gettext id=msgen
+/usr/bin/msgexec f 0755 artifact=programs/wasm32/gettext/msgexec.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgexec.wasm package=gettext id=msgexec
+/usr/bin/msgfilter f 0755 artifact=programs/wasm32/gettext/msgfilter.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgfilter.wasm package=gettext id=msgfilter
+/usr/bin/msgfmt f 0755 artifact=programs/wasm32/gettext/msgfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgfmt.wasm package=gettext id=msgfmt replaces=/usr/bin/msgfmt
+/usr/bin/msggrep f 0755 artifact=programs/wasm32/gettext/msggrep.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msggrep.wasm package=gettext id=msggrep
+/usr/bin/msginit f 0755 artifact=programs/wasm32/gettext/msginit.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msginit.wasm package=gettext id=msginit
+/usr/bin/msgmerge f 0755 artifact=programs/wasm32/gettext/msgmerge.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgmerge.wasm package=gettext id=msgmerge
+/usr/bin/msgpre f 0755 artifact=programs/wasm32/gettext/msgpre.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgpre.wasm package=gettext id=msgpre
+/usr/bin/msgunfmt f 0755 artifact=programs/wasm32/gettext/msgunfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgunfmt.wasm package=gettext id=msgunfmt
+/usr/bin/msguniq f 0755 artifact=programs/wasm32/gettext/msguniq.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msguniq.wasm package=gettext id=msguniq
+/usr/bin/recode-sr-latin f 0755 artifact=programs/wasm32/gettext/recode-sr-latin.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/recode-sr-latin.wasm package=gettext id=recode-sr-latin
+/usr/bin/xgettext f 0755 artifact=programs/wasm32/gettext/xgettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/xgettext.wasm package=gettext id=xgettext replaces=/usr/bin/xgettext
+/usr/bin/cmake f 0755 artifact=programs/wasm32/cmake/cmake.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/cmake.wasm package=cmake id=cmake
+/usr/bin/ctest f 0755 artifact=programs/wasm32/cmake/ctest.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/ctest.wasm package=cmake id=ctest
+/usr/bin/cpack f 0755 artifact=programs/wasm32/cmake/cpack.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/cpack.wasm package=cmake id=cpack

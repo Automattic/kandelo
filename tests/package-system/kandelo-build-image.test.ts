@@ -5,7 +5,7 @@ import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { LLVM_BINARY_TOOL_SPECS } from "../../images/vfs/lib/init/shell-binaries";
+import { LLVM_BINARY_TOOL_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
 import {
   installGuestToolchain,
   installLlvmBinaryTools,

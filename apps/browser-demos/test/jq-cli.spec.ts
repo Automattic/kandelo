@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { test as persistentTest } from "./support/persistent-page";
-import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-program-manifests";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../host/src/vfs/image-helpers";

@@ -37,11 +37,7 @@ import {
   writeVfsBinary,
   writeVfsFile,
 } from "./vfs-image-helpers";
-import {
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-} from "../lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
 import {
   NETHACK_PLAYGROUND,
   SHELL_CA_BUNDLE,

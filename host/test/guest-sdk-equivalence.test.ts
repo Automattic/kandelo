@@ -37,10 +37,7 @@ import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/const
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
-import {
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazyPlaceholderUrl,
-} from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

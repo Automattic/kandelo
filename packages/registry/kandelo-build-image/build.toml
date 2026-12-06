@@ -2,6 +2,7 @@ script_path = "packages/registry/kandelo-build-image/build-kandelo-build-image.s
 inputs = [
   "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
+  "images/vfs/lib/init/shell-program-manifests.ts",
   "tools/mkrootfs/src/manifest.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/validate.ts",

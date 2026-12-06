@@ -385,7 +385,8 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
 }
 
 function parseName(key: string, value: string, lineNumber: number, sourcePath: string | undefined): string {
-  if (!/^[a-z0-9][a-z0-9._-]*$/.test(value)) {
+  const pattern = key === "id" ? /^[A-Za-z0-9][A-Za-z0-9._-]*$/ : /^[a-z0-9][a-z0-9._-]*$/;
+  if (!pattern.test(value)) {
     throw err(lineNumber, sourcePath, `invalid ${key} "${value}"`);
   }
   return value;

@@ -22,16 +22,8 @@ import {
   resolveDirectProgramPackageArtifact,
   type ResolvedDirectProgramPackageArtifact,
 } from "../../../host/src/binary-resolver";
-import {
-  COREUTILS_NAMES,
-  coreutilsCommandPath,
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazyPlaceholderUrl,
-  displaceBasePlaceholders,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-  shellLazySpecMode,
-} from "../lib/init/shell-binaries";
+import { COREUTILS_NAMES, coreutilsCommandPath } from "../lib/init/shell-binaries";
+import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces, shellLazySpecMode } from "../lib/init/shell-program-manifests";
 import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
 import {
   installNethackGames,
@@ -598,7 +590,7 @@ function populateDemoExtendedSymlinks(fs: KandeloImageFs): void {
     displaceBasePlaceholders(fs, shellLazySpecDisplaces(spec));
     for (const alias of spec.symlinks) symlink(fs, spec.vfsPath, alias);
   }
-  symlink(fs, "/usr/bin/vim", "/usr/bin/vi");
+  for (const link of SHELL_ARCHIVE_SYMLINKS) symlink(fs, link.target, link.path);
 }
 
 function populateBaseExtendedBinaries(

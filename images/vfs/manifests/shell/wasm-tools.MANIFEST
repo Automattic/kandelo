@@ -1,0 +1,2 @@
+# The WebAssembly toolkit follows the other tools in registration order.
+/usr/bin/wasm-tools f 0755 artifact=programs/wasm32/wasm-tools.wasm lazy_url=kandelo-lazy:programs/wasm32/wasm-tools.wasm package=wasm-tools id=wasm-tools

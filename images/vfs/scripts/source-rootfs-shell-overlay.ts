@@ -7,16 +7,8 @@ import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
 import { imageFileStat, registerResolvedProgramOriginal, type ProgramOriginalImageOptions } from "./program-originals";
 import { symlink } from "../../../host/src/vfs/image-helpers";
 import { ensureDirRecursive, writeVfsFile } from "./vfs-image-helpers";
-import {
-  SHELL_INIT_PATH,
-  SHELL_LAZY_BINARY_SPECS,
-  SHELL_SYSLOGD_PATH,
-  shellLazyPlaceholderUrl,
-  displaceBasePlaceholders,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-  shellLazySpecMode,
-} from "../lib/init/shell-binaries";
+import { SHELL_INIT_PATH, SHELL_SYSLOGD_PATH } from "../lib/init/shell-binaries";
+import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces, shellLazySpecMode } from "../lib/init/shell-program-manifests";
 import {
   installNethackGames,
   populateTerminfoDatabase,
@@ -125,7 +117,9 @@ export function populateSourceRootfsShellOverlay(
   }
   if (includes("nethack-browser-bundle")) installNethackGames(fs);
 
-  if (includes("vim-browser-bundle")) symlink(fs, "/usr/bin/vim", "/usr/bin/vi");
+  for (const link of SHELL_ARCHIVE_SYMLINKS) {
+    if (includes(link.dependency)) symlink(fs, link.target, link.path);
+  }
 
   // Every /etc/profile.d script this image ships, from the one list both
   // shell-family builders call. Listing individual registrations here is what
