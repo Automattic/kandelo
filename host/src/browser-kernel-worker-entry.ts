@@ -463,11 +463,10 @@ function basename(path: string): string {
 
 function processWorkerTerminationSettleMs(argv: readonly string[] | undefined): number {
   const name = basename(argv?.[0] ?? "");
-  // Chrome can still have SpiderMonkey Node's process Worker teardown in
-  // flight after worker.terminate() resolves. Launching another Node-mode
-  // process too quickly can make the second process trap in its wasm runtime.
-  // This compatibility delay never proves Memory retirement safe; only the
-  // exact worker-entry memory_quiescent fence does that.
+  // [RUNTIME-WORKAROUND: CHROMIUM-NODE-WORKER-SETTLE]
+  // A second Node launch historically trapped after browser Worker termination.
+  // Keep the delay for suspected teardown overlap when a retirement fence
+  // is missing. Memory retirement still requires its exact fence.
   return name === "node" || name === "spidermonkey-node" || name === "spidermonkey-node.wasm"
     ? NODE_PROCESS_WORKER_TERMINATION_SETTLE_MS
     : 0;
@@ -3894,10 +3893,6 @@ async function finishProcessExit(
   const threadedSettleMs = threadedProcessPids.has(pid)
     ? THREADED_WORKER_TERMINATION_SETTLE_MS
     : 0;
-  const settleMs = Math.max(
-    threadedSettleMs,
-    processWorkerTerminationSettleMs(info?.argv),
-  );
   threadedProcessPids.delete(pid);
 
   const teardown = (async () => {
@@ -3931,6 +3926,13 @@ async function finishProcessExit(
     }
     await waitForProcessWorkerRetirement(info, retirementWait);
     const threadsQuiescent = await terminateThreadWorkers(pid);
+    // A previously forced thread retirement can leave no registry entry.
+    const workersRetiredExactly = processWorkerRetirementProven(info)
+      && threadsQuiescent
+      && info.memoryRetirementSafe;
+    const settleMs = workersRetiredExactly
+      ? threadedSettleMs
+      : Math.max(threadedSettleMs, processWorkerTerminationSettleMs(info.argv));
     await terminateTrackedWorker(expectedWorker, settleMs);
 
     // Check if this is a "top-level" process or a fork child. For now,
