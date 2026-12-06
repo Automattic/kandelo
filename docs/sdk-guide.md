@@ -177,7 +177,9 @@ duplicating them.
 See the [Zig validation guide](../sdk/zig/README.md) for the upstream
 test suites, the Node and browser runners, and known gaps. To compile
 within a running Kandelo guest, see the experimental [guest Zig
-compiler](../sdk/zig/README.md#compiling-zig-programs-inside-kandelo).
+compiler](../sdk/zig/README.md#compiling-zig-programs-inside-kandelo). The
+optional [`zig-browser-bundle`](../packages/registry/zig-browser-bundle/README.md)
+package builds it as `zig.zip`, rooted for a lazy mount at `/usr`.
 
 ### With optimization
 

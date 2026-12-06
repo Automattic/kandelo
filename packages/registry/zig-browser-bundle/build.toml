@@ -1,0 +1,18 @@
+script_path = "packages/registry/zig-browser-bundle/build.sh"
+inputs = [
+  "packages/registry/zig-browser-bundle/stage-bundle.sh",
+  "sdk/zig/build-guest-compiler.sh",
+  "sdk/zig/0001-kandelo-target.patch",
+  "sdk/zig/0002-delegate-executable-link.patch",
+  "sdk/zig/0003-stdlib-musl.patch",
+  "sdk/zig/guest/0001-delegate-llvm-object-emission.patch",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "sdk/activate.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
