@@ -106,6 +106,9 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
 
   // Phase 1: text-only validation (no FS). Catches duplicate manifest paths.
   validateManifestEntries(entries);
+  if (entries.some(entry => entry.replaces !== undefined)) {
+    throw new Error("replaces= requires an overlay builder with an imported base image");
+  }
 
   // Phase 2: load every archive's central directory, then validate overlaps.
   // Done up-front so an archive collision aborts before any FS write.

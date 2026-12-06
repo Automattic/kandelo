@@ -13,6 +13,9 @@
 // Pass additional fragments to the builder in declaration order. All nodes
 // and archive members participate in the combined path collision checks.
 // Any entry may specify package=<name> to identify its owning package.
+// id=<name> labels an entry for builders that compose several fragments.
+// replaces=<path>[,<path>...] identifies inherited paths an overlay replaces.
+// Replacements apply to the imported base, never to another fragment.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -65,6 +68,8 @@ export interface ManifestNode {
   src?: string;
   artifact?: string;
   package?: string;
+  id?: string;
+  replaces?: string[];
   lazyUrl?: string;
   lazySize?: number;
   /**
@@ -87,6 +92,8 @@ export interface ManifestArchive {
   fmode?: number;
   fmodePolicy: ArchiveFileModePolicy;
   package?: string;
+  id?: string;
+  replaces?: string[];
   src?: string;
   requiredMembers?: string[];
   format?: "zip" | "zstd";
@@ -148,8 +155,14 @@ function parseArchive(
     if (seen.has(key)) throw err(lineNumber, sourcePath, `duplicate archive field "${key}"`);
     seen.add(key);
     switch (key) {
+      case "id":
+        archive.id = parseName(key, value, lineNumber, sourcePath);
+        break;
+      case "replaces":
+        archive.replaces = parseReplacements(value, lineNumber, sourcePath);
+        break;
       case "package":
-        archive.package = parsePackage(value, lineNumber, sourcePath);
+        archive.package = parseName("package", value, lineNumber, sourcePath);
         break;
       case "src":
         if (kind !== "lazy-archive" || !value) throw err(lineNumber, sourcePath, "src= requires a lazy archive and a nonempty artifact path");
@@ -280,7 +293,9 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
     if (seen.has(key)) throw err(lineNumber, sourcePath, `duplicate field "${key}"`);
     seen.add(key);
     switch (key) {
-      case "package": node.package = parsePackage(value, lineNumber, sourcePath); break;
+      case "id": node.id = parseName(key, value, lineNumber, sourcePath); break;
+      case "replaces": node.replaces = parseReplacements(value, lineNumber, sourcePath); break;
+      case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "artifact": node.artifact = value; break;
       case "src": node.src = value; break;
       case "lazy_url": node.lazyUrl = value; break;
@@ -369,11 +384,21 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   }
 }
 
-function parsePackage(value: string, lineNumber: number, sourcePath: string | undefined): string {
+function parseName(key: string, value: string, lineNumber: number, sourcePath: string | undefined): string {
   if (!/^[a-z0-9][a-z0-9._-]*$/.test(value)) {
-    throw err(lineNumber, sourcePath, `invalid package "${value}"`);
+    throw err(lineNumber, sourcePath, `invalid ${key} "${value}"`);
   }
   return value;
+}
+
+function parseReplacements(value: string, lineNumber: number, sourcePath: string | undefined): string[] {
+  const paths = value.split(",");
+  if (new Set(paths).size !== paths.length || paths.some(path =>
+    !path.startsWith("/") || /[\\\0]/.test(path) ||
+    path.slice(1).split("/").some(part => !part || part === "." || part === ".."))) {
+    throw err(lineNumber, sourcePath, "replaces= must list unique canonical absolute paths below /");
+  }
+  return paths;
 }
 
 function parseOctal(s: string, lineNumber: number, sourcePath: string | undefined, field: string): number {

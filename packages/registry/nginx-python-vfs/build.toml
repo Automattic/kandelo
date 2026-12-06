@@ -1,5 +1,11 @@
 script_path = "images/vfs/scripts/build-nginx-python-vfs-image.sh"
 inputs = [
+  "images/vfs/manifests/shell",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
   "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",

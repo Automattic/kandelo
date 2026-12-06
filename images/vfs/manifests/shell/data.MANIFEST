@@ -1,0 +1,6 @@
+# Deferred data registered after the imported rootfs and shell overlay.
+lazy-archive url=kandelo-lazy:programs/wasm32/bibata-cursor-theme.zip base=/usr/share required=icons/default/index.theme package=bibata-cursor-theme id=cursor-theme
+lazy-archive url=kandelo-lazy:programs/ca-certificates.zip base=/ required=etc/ssl/cert.pem,etc/ssl/certs/ca-certificates.crt package=ca-certificates id=ca-certificates replaces=/etc/ssl/cert.pem,/etc/ssl/certs/ca-certificates.crt
+lazy-archive url=kandelo-lazy:programs/espeak-ng/espeak-ng-data.zip base=/usr/share/espeak-ng-data required=phondata package=espeak-ng id=espeak-ng-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/desktop-data.zip base=/usr/share/kandelo required=sway/config package=desktop-data id=desktop-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/usr/share/X11/xkb required=rules/evdev package=desktop-data id=xkeyboard-config

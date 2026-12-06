@@ -1,9 +1,6 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { DEV_TOOL_ARCHIVE_SPECS } from "../lib/init/dev-tools";
 import {
   ensureDirRecursive,
   writeVfsBinary,
@@ -15,353 +12,19 @@ import {
   type ZipEntry,
 } from "../../../host/src/vfs/zip";
 
-const symlinkTargetDecoder = new TextDecoder("utf-8", {
-  fatal: true,
-  ignoreBOM: true,
-});
-const textEncoder = new TextEncoder();
-
-/**
- * The address an image records for a lazy archive: its package-mirror path in
- * the `kandelo-lazy:` grammar the shell's lazy files use. Deployments resolve
- * it to the member by rule (`normalizeImageOwnedLazyReference`), so nothing
- * keeps a list of archive names.
- */
-export function shellLazyArchiveAddress(resolverPath: string): string {
-  return `kandelo-lazy:${resolverPath}`;
-}
-
-/** Shared guest paths whose trust roots are published by ca-certificates. */
-export const SHELL_CA_BUNDLE = {
-  uri: shellLazyArchiveAddress("programs/ca-certificates.zip"),
-  guestPaths: ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"],
-} as const;
-
-export interface ShellLazyArchiveSpec {
-  id: string;
-  dependency: string;
-  resolverPath: string;
-  /** Derived from `resolverPath` by `shellLazyArchiveAddress`. */
-  archiveUrl: string;
-  mountPrefix: "/" | `/${string}/`;
-  requiredMember: string;
-}
-
-function withArchiveAddresses<const T extends readonly Omit<ShellLazyArchiveSpec, "archiveUrl">[]>(
-  specs: T,
-): readonly (T[number] & { archiveUrl: string })[] {
-  return specs.map((spec) => ({ ...spec, archiveUrl: shellLazyArchiveAddress(spec.resolverPath) }));
-}
-
-/**
- * `<pkg>-docs` packages that ship a program's upstream manual pages, each with
- * the page whose presence proves the archive is mounted. They all mount at
- * `/usr/`, so pages land in `/usr/share/man`, where the man front-end looks.
- * See docs/porting-guide.md "Shipping man pages".
- */
-const UPSTREAM_MAN_PAGE_ARCHIVES = [
-  ["attr-docs", "share/man/man1/getfattr.1"],
-  ["autoconf-docs", "share/man/man1/autoconf.1"],
-  ["automake-docs", "share/man/man1/automake-1.20.1"],
-  ["bash-docs", "share/man/man1/bash.1"],
-  ["bc-docs", "share/man/man1/bc.1"],
-  ["binaryen-docs", "share/man/man1/wasm-opt.1"],
-  ["bison-docs", "share/man/man1/bison.1"],
-  ["byacc-docs", "share/man/man1/yacc.1"],
-  ["bzip2-docs", "share/man/man1/bzip2.1"],
-  ["cage-docs", "share/man/man1/cage.1"],
-  ["clang-docs", "share/man/man1/llvm-ar.1"],
-  ["cmake-docs", "share/man/man1/cmake.1"],
-  ["composer-docs", "share/man/man1/composer.1"],
-  ["cpython-docs", "share/man/man1/python3.1"],
-  ["curl-docs", "share/man/man1/curl.1"],
-  ["diffutils-docs", "share/man/man1/diff.1"],
-  ["dosbox-pure-docs", "share/man/man1/dos-play.1"],
-  ["elinks-docs", "share/man/man1/elinks.1"],
-  ["espeak-ng-docs", "share/man/man1/espeak-ng.1"],
-  ["fbdoom-docs", "share/man/man1/fbdoom.1"],
-  ["ffmpeg-docs", "share/man/man1/ffmpeg.1"],
-  ["file-docs", "share/man/man1/file.1"],
-  ["findutils-docs", "share/man/man1/find.1"],
-  ["flex-docs", "share/man/man1/flex.1"],
-  ["foot-docs", "share/man/man1/foot.1"],
-  ["freeciv-docs", "share/man/man6/freeciv-server.6"],
-  ["freeciv-play-docs", "share/man/man1/freeciv-play.1"],
-  ["game-import-docs", "share/man/man1/game-play.1"],
-  ["gawk-docs", "share/man/man1/gawk.1"],
-  ["gettext-docs", "share/man/man1/msgfmt.1"],
-  ["git-docs", "share/man/man1/git.1"],
-  ["gperf-docs", "share/man/man1/gperf.1"],
-  ["grep-docs", "share/man/man1/grep.1"],
-  ["gzip-docs", "share/man/man1/gzip.1"],
-  ["harper-docs", "share/man/man1/harper-cli.1"],
-  ["help2man-docs", "share/man/man1/help2man.1"],
-  ["jq-docs", "share/man/man1/jq.1"],
-  ["kandelo-cc-docs", "share/man/man1/kandelo-cc.1"],
-  ["kandelo-desktop-docs", "share/man/man1/kandelo-terminal.1"],
-  ["kandelo-exchange-docs", "share/man/man1/kandelo-exchange.1"],
-  ["less-docs", "share/man/man1/less.1"],
-  ["lhasa-docs", "share/man/man1/lha.1"],
-  ["linux-run-docs", "share/man/man1/linux-run.1"],
-  ["libtool-docs", "share/man/man1/libtool.1"],
-  ["login-docs", "share/man/man1/login.1"],
-  ["love-docs", "share/man/man6/love.6"],
-  ["m4-docs", "share/man/man1/m4.1"],
-  ["make-docs", "share/man/man1/make.1"],
-  ["mandoc-docs", "share/man/man1/man.1"],
-  ["mariadb-docs", "share/man/man1/mysql.1"],
-  ["meson-docs", "share/man/man1/meson.1"],
-  ["modeset-docs", "share/man/man1/modeset.1"],
-  ["nano-docs", "share/man/man1/nano.1"],
-  ["ncurses-docs", "share/man/man1/tput.1"],
-  ["netcat-docs", "share/man/man1/netcat.1"],
-  ["nethack-docs", "share/man/man6/nethack.6"],
-  ["ninja-docs", "share/man/man1/ninja.1"],
-  ["node-docs", "share/man/man1/node.1"],
-  ["npm-docs", "share/man/man1/npm.1"],
-  ["patch-docs", "share/man/man1/patch.1"],
-  ["perl-docs", "share/man/man1/perl.1"],
-  ["php-docs", "share/man/man1/php.1"],
-  ["pkgconf-docs", "share/man/man1/pkgconf.1"],
-  ["redis-docs", "share/man/man1/redis-cli.1"],
-  ["retro-emulators-docs", "share/man/man1/retro-run.1"],
-  ["ruby-docs", "share/man/man1/ruby.1"],
-  ["rubygems-docs", "share/man/man1/gem.1"],
-  ["rust-coverage-tools-docs", "share/man/man1/llvm-cov.1"],
-  ["rust-tools-docs", "share/man/man1/rustfmt.1"],
-  ["scummvm-docs", "share/man/man6/scummvm.6"],
-  ["sdl2-demo-docs", "share/man/man1/sdl2.1"],
-  ["sed-docs", "share/man/man1/sed.1"],
-  ["sfwbar-docs", "share/man/man1/sfwbar.1"],
-  ["sqlite-cli-docs", "share/man/man1/sqlite3.1"],
-  ["sudo-docs", "share/man/man8/sudo.8"],
-  ["sudo-lite-docs", "share/man/man8/sudo-lite.8"],
-  ["sway-docs", "share/man/man1/sway.1"],
-  ["swaybar-docs", "share/man/man1/swaybar.1"],
-  ["swaybg-docs", "share/man/man1/swaybg.1"],
-  ["sysklogd-docs", "share/man/man8/syslogd.8"],
-  ["tar-docs", "share/man/man1/tar.1"],
-  ["termchat-docs", "share/man/man1/termchat.1"],
-  ["texinfo-docs", "share/man/man1/makeinfo.1"],
-  ["tmux-docs", "share/man/man1/tmux.1"],
-  ["toybox-docs", "share/man/man1/dmesg.1"],
-  ["tyrquake-docs", "share/man/man1/quake.1"],
-  ["unzip-docs", "share/man/man1/unzip.1"],
-  ["vim-docs", "share/man/man1/vim.1"],
-  ["wasm-fork-instrument-docs", "share/man/man1/wasm-fork-instrument.1"],
-  ["wasm-tools-docs", "share/man/man1/wasm-tools.1"],
-  ["wget-docs", "share/man/man1/wget.1"],
-  ["xz-docs", "share/man/man1/xz.1"],
-  ["zigcli-docs", "share/man/man1/tree.1"],
-  ["zip-docs", "share/man/man1/zip.1"],
-  ["zstd-docs", "share/man/man1/zstd.1"],
-] as const;
-
-export const SHELL_LAZY_ARCHIVE_SPECS = withArchiveAddresses([
-  {
-    id: "rust-docs",
-    dependency: "rust-docs",
-    resolverPath: "programs/wasm32/rust-docs.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/man/man1/rustc.1",
-  },
-  {
-    id: "rust-profiler-runtime",
-    dependency: "rust-profiler-runtime-bundle",
-    resolverPath: "programs/wasm32/rust-profiler-runtime.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "lib/rustlib/wasm32-unknown-kandelo-std/lib/libprofiler_builtins.rlib",
-  },
-  {
-    id: "rust-std",
-    dependency: "rustc",
-    resolverPath: "programs/wasm32/rustc/rust-std.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "lib/rustlib/wasm32-unknown-kandelo-std/target.json",
-  },
-  {
-    id: "harper",
-    dependency: "harper-browser-bundle",
-    resolverPath: "programs/wasm32/harper.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/harper-cli",
-  },
-  {
-    id: "composer",
-    dependency: "composer",
-    resolverPath: "programs/wasm32/composer.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/composer",
-  },
-  {
-    id: "freeciv",
-    dependency: "freeciv-browser-bundle",
-    resolverPath: "programs/wasm32/freeciv-browser-bundle/freeciv.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/freeciv-play",
-  },
-  {
-    id: "love-examples",
-    dependency: "love",
-    resolverPath: "programs/love/share/love-examples.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/love/examples/main.lua",
-  },
-  {
-    id: "vim",
-    dependency: "vim-browser-bundle",
-    resolverPath: "programs/wasm32/vim.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/vim",
-  },
-  {
-    id: "nethack",
-    dependency: "nethack-browser-bundle",
-    resolverPath: "programs/wasm32/nethack.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/nethack",
-  },
-  {
-    id: "ruby",
-    dependency: "ruby-browser-bundle",
-    resolverPath: "programs/wasm32/ruby.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/ruby",
-  },
-  {
-    id: "python",
-    dependency: "python-browser-bundle",
-    resolverPath: "programs/wasm32/python-browser-bundle/python.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/python3",
-  },
-  {
-    id: "node",
-    dependency: "node-browser-bundle",
-    resolverPath: "programs/wasm32/node-browser-bundle/spidermonkey-node.wasm.zst",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/spidermonkey-node",
-  },
-  {
-    id: "node-native",
-    dependency: "node-browser-bundle",
-    resolverPath: "programs/wasm32/node-browser-bundle/node-native.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "lib/libnode-amaro.so",
-  },
-  {
-    id: "npm",
-    dependency: "node-browser-bundle",
-    resolverPath: "programs/wasm32/node-browser-bundle/npm.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "lib/npm/bin/npm-cli.js",
-  },
-  {
-    id: "perl",
-    dependency: "perl-browser-bundle",
-    resolverPath: "programs/wasm32/perl.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/perl",
-  },
-  {
-    id: "man",
-    dependency: "mandoc-browser-bundle",
-    resolverPath: "programs/wasm32/man.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/mandoc",
-  },
-  {
-    id: "coreutils-docs",
-    dependency: "coreutils-docs",
-    resolverPath: "programs/wasm32/coreutils-docs.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/man/man1/ls.1",
-  },
-  {
-    id: "lsof-docs",
-    dependency: "lsof-docs",
-    resolverPath: "programs/wasm32/lsof-docs.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/man/man8/lsof.8",
-  },
-  {
-    id: "proc-docs",
-    dependency: "proc-docs",
-    resolverPath: "programs/wasm32/proc-docs.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/man/man5/proc.5",
-  },
-  ...UPSTREAM_MAN_PAGE_ARCHIVES.map(([name, requiredMember]) => ({
-    id: name,
-    dependency: name,
-    resolverPath: `programs/wasm32/${name}.zip`,
-    mountPrefix: "/usr/" as const,
-    requiredMember,
-  })),
-  {
-    id: "kandelo-sdk",
-    dependency: "kandelo-sdk-browser-bundle",
-    resolverPath: "programs/wasm32/kandelo-sdk.zip",
-    mountPrefix: "/usr/",
-    // A regular file: the SDK tool names are symlinks to the driver.
-    requiredMember: "bin/kandelo-cc",
-  },
-  {
-    id: "go",
-    dependency: "go-toolchain",
-    resolverPath: "programs/wasm32/go.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "lib/go/bin/go",
-  },
-  // Autoconf, Automake, Libtool and the other build tools' scripts and data
-  // (images/vfs/lib/init/dev-tools.ts).
-  ...DEV_TOOL_ARCHIVE_SPECS,
-] as const);
-
-/** Data the canonical shell can load on first use: trust roots, speech, cursors, keymaps and desktops.
- * Kept separate from the shared tool archives: service-image builders do not
- * declare espeak-ng or desktop-data and must not acquire those dependencies.
- */
-export const SHELL_LAZY_DATA_ARCHIVE_SPECS = withArchiveAddresses([
-  {
-    id: "cursor-theme",
-    dependency: "bibata-cursor-theme",
-    resolverPath: "programs/wasm32/bibata-cursor-theme.zip",
-    mountPrefix: "/usr/share/",
-    requiredMember: "icons/default/index.theme",
-  },
-  {
-    id: "ca-certificates",
-    dependency: "ca-certificates",
-    resolverPath: "programs/ca-certificates.zip",
-    mountPrefix: "/",
-    requiredMember: "etc/ssl/cert.pem",
-  },
-  {
-    id: "espeak-ng-data",
-    dependency: "espeak-ng",
-    resolverPath: "programs/espeak-ng/espeak-ng-data.zip",
-    mountPrefix: "/usr/share/espeak-ng-data/",
-    requiredMember: "phondata",
-  },
-  {
-    id: "desktop-data",
-    dependency: "desktop-data",
-    resolverPath: "programs/desktop-data/desktop-data.zip",
-    mountPrefix: "/usr/share/kandelo/",
-    requiredMember: "sway/config",
-  },
-  {
-    // libxkbcommon's compiled-in root. Only Wayland clients and compositors
-    // compile keymaps from names, so a shell that never starts a desktop
-    // never fetches the 3.3 MB of rules, symbols and geometry.
-    id: "xkeyboard-config",
-    dependency: "desktop-data",
-    resolverPath: "programs/desktop-data/xkeyboard-config.zip",
-    mountPrefix: "/usr/share/X11/xkb/",
-    requiredMember: "rules/evdev",
-  },
-] as const);
+import {
+  loadLazyArchive,
+  registerManifestLazyArchive,
+} from "../../../tools/mkrootfs/src/lazy-archive.ts";
+import type { ManifestArchive } from "../../../tools/mkrootfs/src/manifest.ts";
+import type { ShellLazyArchiveSpec } from "../lib/init/shell-archive-manifests";
+export {
+  SHELL_CA_BUNDLE,
+  SHELL_LAZY_ARCHIVE_SPECS,
+  SHELL_LAZY_DATA_ARCHIVE_SPECS,
+  shellLazyArchiveAddress,
+  type ShellLazyArchiveSpec,
+} from "../lib/init/shell-archive-manifests";
 
 /**
  * Every `/etc/profile.d` script the shell image ships, in one call.
@@ -558,24 +221,6 @@ export function registerManShellProfile(fs: VfsImageFilesystem): void {
   );
 }
 
-/**
- * posix-utils-lite installs a raw `man` applet at /usr/bin/man in the base
- * rootfs (cats the raw troff source with no formatting). The mandoc
- * lazy-archive's `bin/man` member mounts a formatting `man` front-end at the
- * exact same path, so registering the archive over an existing applet would
- * throw EEXIST. Clear the applet's entry first so the archive's own symlink
- * can claim /usr/bin/man — mandoc must win. The command has only that one
- * installed location; the image does not create a second /bin/man alias.
- */
-export function displacePosixUtilsLiteManApplet(fs: VfsImageFilesystem): void {
-  try {
-    fs.lstat("/usr/bin/man");
-  } catch {
-    return;
-  }
-  fs.unlink("/usr/bin/man");
-}
-
 export interface DeclaredShellLazyArchive {
   spec: ShellLazyArchiveSpec;
   sourcePath: string;
@@ -595,149 +240,46 @@ export type ShellLazyArchiveResolver = (
   dependency: string,
 ) => string;
 
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  return left.every((byte, index) => byte === right[index]);
+function loadShellArchive(spec: ShellLazyArchiveSpec, resolveArtifact: ShellLazyArchiveResolver) {
+  const sourcePath = resolveArtifact(spec.resolverPath, spec.dependency);
+  const declaration: ManifestArchive = spec.manifest ?? {
+    kind: "lazy-archive",
+    url: spec.archiveUrl,
+    base: spec.mountPrefix.replace(/\/$/, "") || "/",
+    requiredMembers: [spec.requiredMember],
+    format: spec.resolverPath.endsWith(".zst") ? "zstd" : "zip",
+    fmodePolicy: "fixed",
+    uid: 0,
+    gid: 0,
+    package: spec.dependency,
+    lineNumber: 0,
+  };
+  const loaded = loadLazyArchive(declaration, sourcePath);
+  const zstdFileSize = declaration.format === "zstd" ? loaded.zipEntries[0].uncompressedSize : undefined;
+  const archive: DeclaredShellLazyArchive = {
+    spec, sourcePath, bytes: loaded.bytes,
+    entries: zstdFileSize === undefined ? loaded.zipEntries : [],
+    symlinkTargets: loaded.symlinkTargets,
+    zstdFileSize,
+    integrity: { sha256: loaded.integrity.sha256, compressedBytes: loaded.integrity.bytes },
+  };
+  return { loaded, archive };
 }
 
-function readSymlinkTargets(
-  dependency: string,
-  sourcePath: string,
-  bytes: Uint8Array,
-  entries: ZipEntry[],
-): Map<string, string> {
-  const targets = new Map<string, string>();
-  for (const entry of entries) {
-    if (!entry.isSymlink) continue;
-    const targetBytes = extractZipEntry(bytes, entry);
-    const context = `${dependency} output ${sourcePath} symlink ${entry.fileName}`;
-    if (targetBytes.byteLength === 0) {
-      throw new Error(`${context} has an empty target`);
-    }
-    if (targetBytes.includes(0)) {
-      throw new Error(`${context} target contains a NUL byte`);
-    }
-
-    let target: string;
-    try {
-      target = symlinkTargetDecoder.decode(targetBytes);
-    } catch {
-      throw new Error(`${context} target is not valid UTF-8`);
-    }
-    if (!bytesEqual(targetBytes, textEncoder.encode(target))) {
-      throw new Error(`${context} target cannot be preserved byte-for-byte`);
-    }
-    targets.set(entry.fileName, target);
-  }
-  return targets;
-}
-
-/**
- * Load one declared browser-bundle output through the package resolver.
- *
- * The shell composer must never recreate these ZIPs. The package output is
- * the distribution identity consumed later by Node and browser hosts, so the
- * exact bytes returned here are also the bytes indexed and used to derive the
- * lazy-archive integrity metadata.
- */
 export function loadDeclaredShellLazyArchive(
   spec: ShellLazyArchiveSpec,
   resolveArtifact: ShellLazyArchiveResolver,
 ): DeclaredShellLazyArchive {
-  const sourcePath = resolveArtifact(spec.resolverPath, spec.dependency);
-  const bytes = new Uint8Array(readFileSync(sourcePath));
-  const integrity = {
-    compressedBytes: bytes.byteLength,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  };
-  if (spec.resolverPath.endsWith(".zst")) {
-    const decoded = zstdDecompressSync(bytes, { maxOutputLength: 1024 * 1024 * 1024 });
-    return {
-      spec, sourcePath, bytes, integrity,
-      entries: [],
-      symlinkTargets: new Map(),
-      zstdFileSize: decoded.byteLength,
-    };
-  }
-  let entries: ZipEntry[];
-  try {
-    entries = parseZipCentralDirectory(bytes);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `${spec.dependency} output ${sourcePath} is not a valid lazy ZIP: ${message}`,
-    );
-  }
-
-  const requiredMemberEntries = entries.filter(
-    (entry) =>
-      entry.fileName === spec.requiredMember &&
-      !entry.isDirectory &&
-      !entry.isSymlink,
-  );
-  if (requiredMemberEntries.length !== 1) {
-    throw new Error(
-      `${spec.dependency} output ${sourcePath} must contain exactly one ` +
-      `regular member ${spec.requiredMember}; found ${requiredMemberEntries.length}`,
-    );
-  }
-
-  const symlinkTargets = readSymlinkTargets(
-    spec.dependency,
-    sourcePath,
-    bytes,
-    entries,
-  );
-
-  return {
-    spec,
-    sourcePath,
-    bytes,
-    entries,
-    symlinkTargets,
-    integrity,
-  };
+  return loadShellArchive(spec, resolveArtifact).archive;
 }
 
-/** Register one package-owned archive without rebuilding or rereading it. */
 export function registerDeclaredShellLazyArchive(
   fs: VfsImageFilesystem,
   spec: ShellLazyArchiveSpec,
   resolveArtifact: ShellLazyArchiveResolver,
 ): DeclaredShellLazyArchive {
-  const archive = loadDeclaredShellLazyArchive(spec, resolveArtifact);
-  const integrity = {
-    sha256: archive.integrity.sha256,
-    bytes: archive.integrity.compressedBytes,
-  };
-  if (archive.zstdFileSize !== undefined) {
-    if (!fs.registerLazyZstdFile) {
-      throw new Error(`${spec.archiveUrl}: filesystem cannot register a standalone Zstandard asset`);
-    }
-    fs.registerLazyZstdFile({
-      path: spec.mountPrefix + spec.requiredMember,
-      url: spec.archiveUrl,
-      size: archive.zstdFileSize,
-      mode: 0o755,
-      integrity,
-    });
-    return archive;
-  }
-  // The image writer takes the whole archive in one call. The method is
-  // optional on the interface, so a filesystem without it must fail loudly
-  // here rather than register nothing quietly.
-  if (!fs.registerLazyArchive) {
-    throw new Error(
-      `${spec.archiveUrl}: filesystem cannot register a lazy archive`,
-    );
-  }
-  fs.registerLazyArchive({
-    url: spec.archiveUrl,
-    entries: archive.entries,
-    mountPrefix: spec.mountPrefix,
-    symlinkTargets: archive.symlinkTargets,
-    integrity,
-  });
+  const { loaded, archive } = loadShellArchive(spec, resolveArtifact);
+  registerManifestLazyArchive(fs, loaded);
   return archive;
 }
 

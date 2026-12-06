@@ -496,3 +496,10 @@ describe("package-backed manifest entries", () => {
     expect(() => parseManifest(line, "test.MANIFEST")).toThrow(error);
   });
 });
+
+it("parses named overlay entries and validates replacement paths", () => {
+  expect(parseManifest("/bin/tool f 0755 id=tool replaces=/bin/tool,/bin/alias")[0])
+    .toMatchObject({ id: "tool", replaces: ["/bin/tool", "/bin/alias"] });
+  expect(() => parseManifest("/bin/tool f 0755 replaces=/usr/../bin/tool"))
+    .toThrow(/canonical absolute paths/);
+});

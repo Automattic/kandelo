@@ -16,16 +16,6 @@
  */
 import type { VfsBinarySpec } from "./shell-binaries";
 
-/** A package-owned ZIP expanded under `mountPrefix`. */
-export interface DevToolArchiveSpec {
-  id: string;
-  dependency: string;
-  resolverPath: string;
-  mountPrefix: "/usr/";
-  /** A regular file the archive must contain; proves it is mounted. */
-  requiredMember: string;
-}
-
 /** Compiled programs, each its package's declared output. */
 export const DEV_TOOL_BINARY_SPECS = [
   {
@@ -75,83 +65,4 @@ export const DEV_TOOL_BINARY_SPECS = [
   { id: "cpack", dependency: "cmake", resolverPath: "programs/wasm32/cmake/cpack.wasm", vfsPath: "/usr/bin/cpack", symlinks: [] },
 ] as const satisfies readonly VfsBinarySpec[];
 
-/** Scripts and data, as ZIPs rooted at /usr. */
-export const DEV_TOOL_ARCHIVE_SPECS = [
-  {
-    id: "autoconf",
-    dependency: "autoconf",
-    resolverPath: "programs/wasm32/autoconf.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/autoconf",
-  },
-  {
-    id: "automake",
-    dependency: "automake",
-    resolverPath: "programs/wasm32/automake.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/automake",
-  },
-  {
-    id: "libtool",
-    dependency: "libtool",
-    resolverPath: "programs/wasm32/libtool.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/libtoolize",
-  },
-  {
-    id: "autoconf-archive",
-    dependency: "autoconf-archive",
-    resolverPath: "programs/wasm32/autoconf-archive.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/aclocal/ax_check_compile_flag.m4",
-  },
-  {
-    id: "help2man",
-    dependency: "help2man",
-    resolverPath: "programs/wasm32/help2man.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/help2man",
-  },
-  {
-    id: "texinfo",
-    dependency: "texinfo",
-    resolverPath: "programs/wasm32/texinfo/texinfo.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/texi2any",
-  },
-  {
-    id: "gettext-data",
-    dependency: "gettext",
-    resolverPath: "programs/wasm32/gettext/gettext-data.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/autopoint",
-  },
-  {
-    id: "pkgconf-data",
-    dependency: "pkgconf",
-    resolverPath: "programs/wasm32/pkgconf/pkgconf-data.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/aclocal/pkg.m4",
-  },
-  {
-    id: "bison-data",
-    dependency: "bison",
-    resolverPath: "programs/wasm32/bison/bison-data.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/bison/m4sugar/m4sugar.m4",
-  },
-  {
-    id: "meson",
-    dependency: "meson",
-    resolverPath: "programs/wasm32/meson.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "bin/meson",
-  },
-  {
-    id: "cmake-data",
-    dependency: "cmake",
-    resolverPath: "programs/wasm32/cmake/cmake-data.zip",
-    mountPrefix: "/usr/",
-    requiredMember: "share/cmake-4.5/Modules/Platform/Kandelo.cmake",
-  },
-] as const satisfies readonly DevToolArchiveSpec[];
+export { DEV_TOOL_ARCHIVE_SPECS } from "./shell-archive-manifests";

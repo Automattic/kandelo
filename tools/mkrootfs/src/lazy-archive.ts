@@ -10,6 +10,7 @@ import type { ArchiveBundle } from "./validate.ts";
 export type ArtifactResolver = (artifact: string, owner?: string) => string;
 
 export interface LoadedLazyArchive extends ArchiveBundle {
+  bytes: Uint8Array;
   integrity: { sha256: string; bytes: number };
   symlinkTargets: Map<string, string>;
 }
@@ -70,7 +71,7 @@ export function loadLazyArchive(archive: ManifestArchive, sourcePath: string): L
     }
   }
   planLazyArchiveEntries(archive.url, zipEntries, archive.base, symlinkTargets);
-  return { archive, zipEntries, symlinkTargets, integrity };
+  return { archive, bytes, zipEntries, symlinkTargets, integrity };
 }
 
 export function registerManifestLazyArchive(

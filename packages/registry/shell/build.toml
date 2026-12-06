@@ -1,5 +1,11 @@
 script_path = "packages/registry/shell/build-shell.sh"
 inputs = [
+  "images/vfs/manifests/shell",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
   "images/vfs/scripts/shared-memory-outputs.ts",
   "images/vfs/scripts/read-build-inputs.ts",
   "host/src/shared-memory-program.ts",

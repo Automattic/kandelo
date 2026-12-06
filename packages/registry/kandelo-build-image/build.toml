@@ -1,5 +1,11 @@
 script_path = "packages/registry/kandelo-build-image/build-kandelo-build-image.sh"
 inputs = [
+  "images/vfs/manifests/shell",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
   "images/vfs/scripts/filesystem-layout.ts",
   "scripts/check-image-layout.ts",
 

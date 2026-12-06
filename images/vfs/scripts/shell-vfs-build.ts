@@ -34,7 +34,6 @@ import {
 } from "../lib/init/shell-binaries";
 import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
 import {
-  displacePosixUtilsLiteManApplet,
   installNethackGames,
   populateTerminfoDatabase,
   registerDeclaredShellLazyArchive,
@@ -488,7 +487,7 @@ export function populateShellEnvironment(
     populateLazyBinaries(fs, resolveArtifact, { ...opts, skipExisting: true });
   }
   for (const spec of SHELL_LAZY_ARCHIVE_SPECS) {
-    if (spec.id === "man") displacePosixUtilsLiteManApplet(fs);
+    displaceBasePlaceholders(fs, spec.manifest?.replaces ?? []);
     registerDeclaredShellLazyArchive(fs, spec, resolveArtifact);
   }
   installNethackGames(fs);

@@ -18,7 +18,6 @@ import {
   shellLazySpecMode,
 } from "../lib/init/shell-binaries";
 import {
-  displacePosixUtilsLiteManApplet,
   installNethackGames,
   populateTerminfoDatabase,
   registerDeclaredShellLazyArchive,
@@ -120,7 +119,7 @@ export function populateSourceRootfsShellOverlay(
       // posix-utils-lite's raw `man` applet may already occupy /usr/bin/man
       // on the imported rootfs; clear it first so mandoc's formatting `man`
       // wins the path instead of colliding (EEXIST) with the archive symlink.
-      if (spec.id === "man") displacePosixUtilsLiteManApplet(fs);
+      displaceBasePlaceholders(fs, spec.manifest?.replaces ?? []);
       registerDeclaredShellLazyArchive(fs, spec, resolveArtifact);
     }
   }

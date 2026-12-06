@@ -148,9 +148,8 @@ function archiveFor(
   files: Record<string, Uint8Array> = {},
 ): Uint8Array {
   return zipSync({
-    [spec.requiredMember]: new TextEncoder().encode(
-      `${spec.id} executable`,
-    ),
+    ...Object.fromEntries((spec.manifest?.requiredMembers ?? [spec.requiredMember])
+      .map(member => [member, new TextEncoder().encode(`${spec.id} executable`)])),
     [`share/${spec.id}/runtime.dat`]: new TextEncoder().encode(
       `${spec.id} runtime`,
     ),
