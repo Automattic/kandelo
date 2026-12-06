@@ -1,6 +1,7 @@
 script_path = "packages/registry/kandelo-build-image/build-kandelo-build-image.sh"
 inputs = [
   "images/vfs/manifests/build-archives.MANIFEST",
+  "images/vfs/manifests/build-archive-tools.MANIFEST",
   "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
@@ -15,6 +16,7 @@ inputs = [
 
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
   "images/vfs/scripts/build-kandelo-build-image.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/init/shell-binaries.ts",
   "images/vfs/lib/init/dev-tools.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",

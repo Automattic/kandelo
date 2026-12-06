@@ -206,3 +206,8 @@ must belong to the replacement entry. `id=` gives an entry a stable name for
 builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
+
+The package-build image uses `images/vfs/manifests/build-archives.MANIFEST`
+and `build-archive-tools.MANIFEST` for its resident SDK, interpreters, and
+unpacking tools. It also reads the shell's LLVM and developer-tool fragments
+and installs their artifacts resident so package builds can boot offline.

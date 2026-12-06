@@ -8,9 +8,9 @@
  * The guest toolchain archive (kandelo-sdk.zip) is expanded under /usr, where
  * the shell would otherwise mount it lazily. The LLVM binary tools come from
  * the clang package's outputs (<clang-dir>), at the paths the shell gives
- * them (LLVM_BINARY_TOOL_SPECS). Perl (perl.zip), Python (python.zip) and the
- * build tools (images/vfs/lib/init/dev-tools.ts) come from their packages' outputs,
- * found through the resolver's WASM_POSIX_DEP_<NAME>_DIR variables.
+ * them. The MANIFEST fragments declare the guest paths and owner packages
+ * for the interpreters, unpacking utilities and build tools. The resolver's
+ * WASM_POSIX_DEP_<NAME>_DIR variables locate those packages' outputs.
  *
  * WHY eager rather than lazy: a lazy archive member is cached in the kernel's
  * linear memory when first read, together with the whole archive, and the
@@ -32,8 +32,9 @@ import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs
 import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../lib/init/dev-tools";
-import { displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
+import { displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
+import { installManifestNodes } from "./install-manifest-nodes";
 import { saveImage } from "./vfs-image-helpers";
 
 /** Where the toolchain archive's entries land, as in the shell image. */
@@ -122,20 +123,21 @@ export function installLlvmBinaryTools(fs: KandeloImageFs, clangDir: string): vo
   installBinarySpecs(fs, LLVM_BINARY_TOOL_SPECS, () => clangDir);
 }
 
-/**
- * The shell's archive tools, which the rootfs does not carry: unpacking a
- * source tarball and gettext's autopoint both need them.
- */
-export const BUILD_IMAGE_ARCHIVE_TOOL_IDS = ["tar", "gzip", "bzip2", "xz"] as const;
-
-/** The archive tools, at the shell's paths, from their packages' outputs. */
+/** Install the resident source-unpacking tools from their exact package outputs. */
 export function installArchiveTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
-  const ids: readonly string[] = BUILD_IMAGE_ARCHIVE_TOOL_IDS;
-  const specs = SHELL_LAZY_BINARY_SPECS.filter((spec) => ids.includes(spec.id));
-  if (specs.length !== ids.length) {
-    throw new Error(`the shell no longer installs every archive tool: ${ids.join(", ")}`);
+  const entries = loadManifestFiles([
+    fileURLToPath(new URL("../manifests/build-archive-tools.MANIFEST", import.meta.url)),
+  ]);
+  validateManifestEntries(entries);
+  for (const entry of entries) {
+    if (entry.kind !== "node" || !entry.package || (entry.type !== "f" && entry.type !== "l")) {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned file or symlink`);
+    }
+    if (exists(fs, entry.path)) {
+      throw new Error(`${entry.path} is already in the image; refusing to replace it`);
+    }
   }
-  installBinarySpecs(fs, specs, dependencyDir);
+  installManifestNodes(fs, entries, undefined, (artifact, owner) => join(dependencyDir(owner), artifact));
 }
 
 /** The resolver's directory for a declared dependency (WASM_POSIX_DEP_<NAME>_DIR). */
