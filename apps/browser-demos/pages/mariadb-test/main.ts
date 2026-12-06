@@ -18,7 +18,7 @@
 import { BrowserKernel } from "@host/browser-kernel-host";
 import kernelWasmUrl from "@kernel-wasm?url";
 import productCatalog from "../../../../images/vfs/products/generated/catalog.json";
-import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
+import { MARIADB_GID, MARIADB_UID } from "../../lib/init/mariadb-image-layout";
 import {
   hostMountSpecFromProductMounts,
   type VfsMountIntentV1,

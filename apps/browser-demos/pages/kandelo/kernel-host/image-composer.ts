@@ -90,7 +90,7 @@ import { MAX_STAGED_VFS_IMAGE_BYTES } from "./opfs-source-image";
 import { openOpfsFileReference, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 import { ABI_VERSION, ERRNO } from "../../../../../host/src/generated/abi";
 import { stageConfiguredAssets } from "./configured-assets";
-import { prepareMariadbWritableDirectories } from "../../../../../images/vfs/scripts/mariadb-image-helpers";
+import { prepareMariadbWritableDirectories } from "../../../lib/init/mariadb-image-layout";
 
 const ROOT_UID = 0;
 const ROOT_GID = 0;
