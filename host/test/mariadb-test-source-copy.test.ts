@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   copyMariaDbTestSources,
+  curatedMariaDbTestNames,
 } from "../../images/vfs/scripts/mariadb-test-source-copy";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
@@ -46,30 +47,14 @@ function withMariaDbSource(run: (root: string) => void): void {
 describe("MariaDB test source closure", () => {
   it("keeps the artifact and browser runner on one curated selection", () => {
     const repoRoot = resolve(import.meta.dirname, "../..");
-    const builder = readFileSync(
-      join(repoRoot, "images/vfs/scripts/build-mariadb-test-vfs-image.ts"),
-      "utf8",
-    );
     const runner = readFileSync(
       join(repoRoot, "scripts/run-browser-mariadb-tests.sh"),
       "utf8",
     );
-    const builderBody = builder.match(
-      /const CURATED_TESTS = \[([\s\S]*?)\];/,
-    )?.[1];
-    const runnerBody = runner.match(
-      /CURATED_TESTS=\(([\s\S]*?)\n\)/,
-    )?.[1];
-    expect(builderBody, "builder curated test list").toBeDefined();
-    expect(runnerBody, "runner curated test list").toBeDefined();
-
-    const builderTests = Array.from(
-      builderBody!.matchAll(/"([^"]+)"/g),
-      (match) => match[1],
-    );
-    const runnerTests = runnerBody!.trim().split(/\s+/);
-    expect(builderTests).toEqual(runnerTests);
-    expect(new Set(builderTests).size).toBe(builderTests.length);
+    const names = curatedMariaDbTestNames();
+    expect(names).toContain("bad_frm_crash_5029");
+    expect(new Set(names).size).toBe(names.length);
+    expect(runner).toContain("curatedMariaDbTestNames()");
   });
 
   it("copies every curated test and both required fixture trees", () => {

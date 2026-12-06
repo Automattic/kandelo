@@ -1,5 +1,7 @@
 script_path = "packages/registry/mariadb-test/build-mariadb-test.sh"
 inputs = [
+  "images/vfs/manifests/products/mariadb-test-curated.MANIFEST",
+  "images/vfs/manifests/products/mariadb-test-fixtures.MANIFEST",
   "images/vfs/manifests/products/mariadb-writable.MANIFEST",
   "images/vfs/manifests/products/mariadb-test-tmp.MANIFEST",
   "images/vfs/manifests/products/mariadb-test-sql.MANIFEST",
