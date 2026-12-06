@@ -1,0 +1,1 @@
+Bash now reports `kandelo` in `$OSTYPE`, so shell scripts can identify the operating system.

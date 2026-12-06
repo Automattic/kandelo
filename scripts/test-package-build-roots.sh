@@ -1141,10 +1141,10 @@ grep -F -- "--with-baseruby=\"\$BASERUBY_COMMAND\"" "$ruby_script" >/dev/null ||
     fail "Ruby configure does not record its stable baseruby command"
 # Compaction needs page protections Kandelo cannot provide. The extra flag
 # is safe to record in rbconfig because it does not encode the sysroot path.
-grep -F 'CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include"' \
+grep -F 'CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include"' \
     "$ruby_script" >/dev/null ||
     fail "Ruby configure must disable compaction without embedding its private sysroot path"
-grep -F "LDFLAGS=\"-L\$ZLIB_PREFIX/lib\"" \
+grep -F 'LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib"' \
     "$ruby_script" >/dev/null ||
     fail "Ruby configure LDFLAGS reintroduced its private sysroot path"
 grep -F 'GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX-/usr}"' "$ruby_script" >/dev/null ||

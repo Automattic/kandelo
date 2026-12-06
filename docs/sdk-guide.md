@@ -1478,6 +1478,13 @@ Kandelo instead of being answered from a cache. A release tarball whose
 own `config.guess` predates this stops with "unable to guess system type";
 run `autoreconf -fi`, or pass `--build=wasm32-unknown-linux-musl`.
 
+Bash normally derives its default `$OSTYPE` from the OS component of the
+configure host. Kandelo's Bash build sets the existing Makefile `OS` variable
+to `kandelo` while configuring with the SDK's musl identity. Native GNU
+build-system identification would require `config.guess` to recognize
+Kandelo, `config.sub` to canonicalize its target tuple, and projects to
+recognize the tuple where they select libc or platform behavior.
+
 **Meson and Ninja.** A Meson project builds natively with
 `meson setup build`, `ninja -C build` (or `meson compile -C build`),
 `meson test -C build` and `meson install -C build`. Meson is Python: its

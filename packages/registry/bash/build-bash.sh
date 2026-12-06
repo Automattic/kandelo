@@ -24,6 +24,7 @@ SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
 SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
 VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
 SOURCE_MARKER="$SRC_DIR/.kandelo-bash-source"
+BASH_OS=kandelo
 
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
@@ -60,8 +61,8 @@ export CPPFLAGS="-I$NCURSES_PREFIX/include"
 export LDFLAGS_NCURSES="-L$NCURSES_PREFIX/lib"
 
 # --- Stage verified bash source ---
-expected_source_marker="$(printf '%s\n%s\n%s' \
-    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256")"
+expected_source_marker="$(printf '%s\n%s\n%s\nOS=%s' \
+    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256" "$BASH_OS")"
 if [ -d "$SRC_DIR" ] && \
    [ "$(cat "$SOURCE_MARKER" 2>/dev/null || true)" != "$expected_source_marker" ]; then
     rm -rf "$SRC_DIR" "$BIN_DIR"
@@ -399,7 +400,9 @@ echo "==> Building bash..."
 # without loadable builtins (see the dlopen cache variables above), so it
 # exports nothing to modules; -rdynamic would export every bash function
 # (3,700 exports, 220 KB more after fork instrumentation).
-make -j1 LOCAL_LDFLAGS= 2>&1 | tail -30
+# Bash uses the Makefile's OS value for its built-in OSTYPE. Keep the SDK's
+# musl configure identity until GNU config accepts a Kandelo host tuple.
+make -j1 OS="$BASH_OS" LOCAL_LDFLAGS= 2>&1 | tail -30
 
 BASH_BIN="$SRC_DIR/bash"
 if [ ! -f "$BASH_BIN" ]; then
