@@ -24,7 +24,7 @@
  #include <fstream>
  #include <ranges>
 
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
  constexpr int NODE_REPORT_VERSION = 5;
  constexpr int NANOS_PER_SEC = 1000 * 1000 * 1000;
  constexpr double SEC_PER_MICROS = 1e-6;
@@ -49,7 +49,7 @@
                                std::string_view trigger,
                                std::string_view name,
                                Local<Value> error) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  ReportUnavailable();
 +  return {};
 +#else
@@ -68,7 +68,7 @@
                                std::string_view trigger,
                                std::string_view name,
                                Local<Value> error) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  ReportUnavailable();
 +  return {};
 +#else
@@ -85,7 +85,7 @@
                                std::string_view trigger,
                                std::string_view name,
                                Local<Value> error) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  ReportUnavailable();
 +  return {};
 +#else
@@ -103,7 +103,7 @@
                     std::string_view trigger,
                     Local<Value> error,
                     std::ostream& out) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  ReportUnavailable();
 +  out.setstate(std::ios::failbit);
 +#else
@@ -122,7 +122,7 @@
                     std::string_view trigger,
                     Local<Value> error,
                     std::ostream& out) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  ReportUnavailable();
 +  out.setstate(std::ios::failbit);
 +#else
@@ -143,7 +143,7 @@
  using v8::Value;
 
  void WriteReport(const FunctionCallbackInfo<Value>& info) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  THROW_ERR_INVALID_STATE(info.GetIsolate(),
 +                          "Node.js diagnostic reports are deferred in this runtime");
 +  return;
@@ -160,7 +160,7 @@
 
  // External JavaScript API for returning a report
  void GetReport(const FunctionCallbackInfo<Value>& info) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  THROW_ERR_INVALID_STATE(info.GetIsolate(),
 +                          "Node.js diagnostic reports are deferred in this runtime");
 +  return;
@@ -180,7 +180,7 @@
  }
 
  static void SetReportOnFatalError(const FunctionCallbackInfo<Value>& info) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  if (info.Length() > 0 && info[0]->IsTrue()) {
 +    THROW_ERR_INVALID_STATE(info.GetIsolate(),
 +                            "Node.js diagnostic report triggers are deferred in this runtime");
@@ -194,7 +194,7 @@
  }
 
  static void SetReportOnSignal(const FunctionCallbackInfo<Value>& info) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  if (info.Length() > 0 && info[0]->IsTrue()) {
 +    THROW_ERR_INVALID_STATE(info.GetIsolate(),
 +                            "Node.js diagnostic report triggers are deferred in this runtime");
@@ -208,7 +208,7 @@
 
  static void SetReportOnUncaughtException(
      const FunctionCallbackInfo<Value>& info) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  if (info.Length() > 0 && info[0]->IsTrue()) {
 +    THROW_ERR_INVALID_STATE(info.GetIsolate(),
 +                            "Node.js diagnostic report triggers are deferred in this runtime");
@@ -224,7 +224,7 @@
 
  void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
                                       std::vector<std::string>* argv) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  if (report_on_fatalerror || report_on_process_timeout) {
 +    errors->push_back("Node.js diagnostic report triggers are deferred in this runtime");
 +  }
@@ -236,7 +236,7 @@
 
  void PerIsolateOptions::CheckOptions(std::vector<std::string>* errors,
                                       std::vector<std::string>* argv) {
-+#if defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
 +  if (report_on_signal || report_uncaught_exception) {
 +    errors->push_back("Node.js diagnostic report triggers are deferred in this runtime");
 +  }

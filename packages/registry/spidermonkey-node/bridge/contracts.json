@@ -101,7 +101,7 @@
       "members": {
         "base-engine": ["0002-kandelo-rust-target.patch", "0003-jsonprinter-size-t-wasm32.patch", "0007-check-wasm-network-imports.patch", "0010-use-wasm-icu-data-section-syntax.patch", "0023-use-flag-visibility-on-wasm32.patch", "0074-kandelo-posix-target-profile.patch"],
         "producer-engine": ["0001-static-engine-closure.patch"],
-        "normal-node": ["0001-kandelo-configure-target.patch", "0002-retain-node-simdutf-with-external-engine.patch", "0003-kandelo-posix-build-settings.patch", "0004-kandelo-provider-targets.patch", "0005-kandelo-host-toolsets.patch", "0006-external-engine-header-selection.patch"]
+        "normal-node": ["0001-kandelo-configure-target.patch", "0002-retain-node-simdutf-with-external-engine.patch", "0003-kandelo-posix-build-settings.patch", "0005-kandelo-host-toolsets.patch", "0006-external-engine-header-selection.patch"]
       }
     },
     {

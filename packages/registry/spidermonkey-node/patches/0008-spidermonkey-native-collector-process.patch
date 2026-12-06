@@ -17,7 +17,7 @@
  #endif  // NODE_USE_V8_PLATFORM
  #include "v8-profiler.h"
 
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_OWNS_WRAPPER_TRACING)
  #include "cppgc/platform.h"
 +#endif
 
@@ -27,7 +27,7 @@
      result->platform_ = per_process::v8_platform.Platform();
    }
 
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_OWNS_WRAPPER_TRACING)
    if (!(flags & ProcessInitializationFlags::kNoInitializeCppgc)) {
      v8::PageAllocator* allocator = nullptr;
      if (result->platform_ != nullptr) {
@@ -43,7 +43,7 @@
      ResetSignalHandlers();
    }
 
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_OWNS_WRAPPER_TRACING)
    if (!(flags & ProcessInitializationFlags::kNoInitializeCppgc)) {
      cppgc::ShutdownProcess();
    }

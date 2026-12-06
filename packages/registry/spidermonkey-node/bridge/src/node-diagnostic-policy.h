@@ -1,0 +1,40 @@
+#ifndef KANDELO_NODE_DIAGNOSTIC_POLICY_H
+#define KANDELO_NODE_DIAGNOSTIC_POLICY_H
+
+#include <cmath>
+#include <cstdint>
+
+namespace kandelo::node::diagnostics {
+
+enum class ErrorKind { Syntax, Type, Range };
+
+struct Format {
+  const char* message;
+  uint16_t argumentCount;
+  ErrorKind kind;
+};
+
+// Arguments are already converted to strings by the runtime. Numbered fields
+// refer to those arguments, with {0} referring to the first.
+inline constexpr Format kMissingConstInitializer{
+    "Missing initializer in const declaration", 0, ErrorKind::Syntax};
+inline constexpr Format kMissingDestructuringInitializer{
+    "Missing initializer in destructuring declaration", 0, ErrorKind::Syntax};
+inline constexpr Format kScriptImport{
+    "Cannot use import statement outside a module", 0, ErrorKind::Syntax};
+inline constexpr Format kSymbolToString{
+    "Cannot convert a Symbol value to a string", 0, ErrorKind::Type};
+inline constexpr Format kTypedArrayLength{
+    "Invalid typed array length: {0}", 1, ErrorKind::Range};
+inline constexpr Format kInvalidRepeatCount{
+    "Invalid count value: {0}", 1, ErrorKind::Range};
+inline constexpr Format kInvalidStringLength{
+    "Invalid string length", 0, ErrorKind::Range};
+
+inline bool IsInvalidRepeatCount(double count) {
+  return count < 0 || !std::isfinite(count);
+}
+
+}  // namespace kandelo::node::diagnostics
+
+#endif  // KANDELO_NODE_DIAGNOSTIC_POLICY_H

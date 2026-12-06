@@ -16,7 +16,7 @@
    env->set_stopping(true);
    env->set_can_call_into_js(false);
    env->stop_sub_worker_contexts();
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_NO_ISOLATE_STATS_DUMP)
    env->isolate()->DumpAndResetStats();
 +#endif
    // The tracing agent could be in the process of writing data using the

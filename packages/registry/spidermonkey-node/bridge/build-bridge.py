@@ -66,8 +66,8 @@ def build(args):
     names = [
         'native-engine.cpp', 'codecs.cpp', 'engine-native-api.h', 'engine-state.h', 'engine-source-registry-inl.h', 'engine-buffer-owner-inl.h', 'engine-construction-history-inl.h',
         'engine-constructor-names-inl.h',
-        'error-stack.cpp', 'error-stack.h', 'native-source-location.h',
-        'engine-maybe-api.h', 'engine-wire-codec.h', 'engine-value-wire-codecs-inl.h', 'engine-serialization-codecs-inl.h',
+        'error-stack.cpp', 'error-stack.h', 'native-source-location.h', 'node-diagnostic-policy.h',
+        'engine-maybe-api.h', 'engine-capabilities.h', 'engine-wire-codec.h', 'engine-value-wire-codecs-inl.h', 'engine-serialization-codecs-inl.h',
         'fast-call-metadata.cpp', 'metadata-values-codecs-inl.h', 'data-array-codecs-inl.h', 'engine-script-api.h', 'engine-script-codecs-inl.h', 'engine-decoded-origin-inl.h',
         'node-stencil-cache-format.h', 'engine-code-cache-codecs-inl.h',
         'engine-gc-api.h', 'engine-gc-codecs-inl.h', 'engine-isolate-codecs-inl.h',
@@ -110,6 +110,7 @@ def build(args):
                    'packages/registry/spidermonkey-node/bridge/tools/prepare-nodejs-value-wire-api.py',
                    'packages/registry/spidermonkey-node/bridge/native-source-patches/0010-native-value-wire-safety.patch',
                    'packages/registry/spidermonkey-node/bridge/tools/prepare-nodejs-native-interrupts.py',
+                   'packages/registry/spidermonkey-node/bridge/native-source-patches/0001-native-interrupt-transport.patch',
                    'packages/registry/spidermonkey-node/bridge/tools/prepare-nodejs-tracing.py']
     source_tree_hash = hashlib.sha256(json.dumps(source_tree, sort_keys=True,
                                                 separators=(',', ':')).encode()).hexdigest()
@@ -331,6 +332,7 @@ def build(args):
     include.mkdir(parents=True)
     shutil.copy2(staged / 'engine-native-api.h', include)
     shutil.copy2(staged / 'engine-maybe-api.h', include)
+    shutil.copy2(staged / 'engine-capabilities.h', include)
     shutil.copy2(staged / 'engine-string-flags.h', include)
     shutil.copy2(staged / 'engine-wire-codec.h', include)
     shutil.copy2(staged / 'engine-fast-call-config.h', include)
