@@ -1,0 +1,15 @@
+script_path = "packages/registry/node-cares/build.sh"
+inputs = [
+  "packages/registry/node-cares",
+  "packages/registry/spidermonkey-node/node-provider-build.sh",
+  "packages/registry/spidermonkey-node/patches/0001-kandelo-configure-target.patch",
+  "packages/registry/spidermonkey-node/patches/0002-retain-node-simdutf-with-external-engine.patch",
+  "packages/registry/spidermonkey-node/patches/0003-kandelo-posix-build-settings.patch",
+  "packages/registry/spidermonkey-node/patches/0005-kandelo-host-toolsets.patch",
+  "scripts/package-build-roots.sh",
+  "sdk/activate.sh",
+  "sdk/cmake",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1

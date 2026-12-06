@@ -1,0 +1,46 @@
+# Kandelo patch rationale
+#
+# Purpose: make the installed ICU headers describe the library Node builds.
+# Reason: Node compiles ICU, and passes to its own sources, five settings
+# from tools/icu/icu-generic.gyp (icu_uconfig), such as UCONFIG_NO_SERVICE=1.
+# They change which declarations the public headers contain. When ICU is a
+# separate package, Node's --with-intl=system-icu reads only -I paths from
+# pkg-config, so Node's sources would see ICU's defaults instead.
+# Justification: ICU's uconfig.h is the documented place for build
+# configuration switches. Each default stays overridable with -D, and the
+# values equal the flags Node's GYP build still passes when compiling ICU,
+# so the library objects are unchanged.
+# Exit: drop if Node's system-ICU configure passes defines from
+# pkg-config Cflags, or if Node stops setting these switches.
+
+--- a/deps/icu-small/source/common/unicode/uconfig.h
++++ b/deps/icu-small/source/common/unicode/uconfig.h
+@@ -53,6 +53,28 @@
+  */
+ #if defined(UCONFIG_USE_LOCAL)
+ #include "uconfig_local.h"
++#endif
++
++/*
++ * Node.js builds ICU with these settings (tools/icu/icu-generic.gyp,
++ * icu_uconfig) and passes them to its own sources as compiler flags. A
++ * consumer of this installed copy reads only its include path, so the
++ * headers record the same settings to describe the library they belong to.
++ */
++#ifndef UCONFIG_NO_SERVICE
++#define UCONFIG_NO_SERVICE 1
++#endif
++#ifndef U_ENABLE_DYLOAD
++#define U_ENABLE_DYLOAD 0
++#endif
++#ifndef U_STATIC_IMPLEMENTATION
++#define U_STATIC_IMPLEMENTATION 1
++#endif
++#ifndef U_HAVE_STD_STRING
++#define U_HAVE_STD_STRING 1
++#endif
++#ifndef UCONFIG_NO_BREAK_ITERATION
++#define UCONFIG_NO_BREAK_ITERATION 0
+ #endif
+ 
+ /**
