@@ -1,0 +1,22 @@
+diff --git a/src/node_file.cc b/src/node_file.cc
+index 14a99f0..b4a7ee5 100644
+--- a/src/node_file.cc
++++ b/src/node_file.cc
+@@ -4760,14 +4760,15 @@ CpError CopyUtimes(const std::filesystem::path& src,
+   auto cleanup = OnScopeLeave([&req]() { uv_fs_req_cleanup(&req); });
+
+   auto src_path_str = ConvertPathToUTF8(src);
+-  int result = uv_fs_stat(nullptr, &req, src_path_str.c_str(), nullptr);
++  int result = StatResult(nullptr, &req, src_path_str.c_str(), nullptr);
+   if (is_uv_error(result)) {
+     return CpError::Uv(result, "stat", src_path_str);
+   }
+
+-  const uv_stat_t* const s = static_cast<const uv_stat_t*>(req.ptr);
++  const FSStat* const s = GetStatResult(&req);
+   const double source_atime = s->st_atim.tv_sec + s->st_atim.tv_nsec / 1e9;
+   const double source_mtime = s->st_mtim.tv_sec + s->st_mtim.tv_nsec / 1e9;
++  uv_fs_req_cleanup(&req);
+
+   auto dest_file_path_str = ConvertPathToUTF8(dest);
+   int utime_result = uv_fs_utime(nullptr,

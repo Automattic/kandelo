@@ -72,6 +72,7 @@
 #include "js/TracingAPI.h"
 #include "js/WeakMap.h"
 #include "js/Wrapper.h"
+#include "js/friend/ErrorMessages.h"
 #include "vm/BigIntType.h"
 #include "kandelo-node/error-stack.h"
 #include "kandelo-node/buffer-memory.h"
@@ -83,6 +84,7 @@
 #include "kandelo-node/engine-process.h"
 #include "kandelo-node/engine-build-identity.h"
 #include "kandelo-node/node-stencil-cache-format.h"
+#include "kandelo-node/node-diagnostic-policy.h"
 #include "util/StringBuilder.h"
 #include "util/Unicode.h"
 #pragma push_macro("NO_DATA")
@@ -107,6 +109,27 @@
 #include "vm/JSAtomUtils-inl.h"
 #include "vm/Realm-inl.h"
 #pragma pop_macro("NO_DATA")
+
+namespace {
+namespace node_diagnostics = kandelo::node::diagnostics;
+
+constexpr JSErrorFormatString NodeDiagnosticFormat(
+    const char* name, node_diagnostics::Format format) {
+  int16_t exceptionType = JSEXN_ERR;
+  switch (format.kind) {
+    case node_diagnostics::ErrorKind::Syntax:
+      exceptionType = JSEXN_SYNTAXERR;
+      break;
+    case node_diagnostics::ErrorKind::Type:
+      exceptionType = JSEXN_TYPEERR;
+      break;
+    case node_diagnostics::ErrorKind::Range:
+      exceptionType = JSEXN_RANGEERR;
+      break;
+  }
+  return {name, format.message, format.argumentCount, exceptionType};
+}
+}  // namespace
 
 namespace api = v8;
 #include "kandelo-node/engine-construction-history-inl.h"
@@ -158,7 +181,7 @@ struct Frame {
   JS::RootedObject binding;
   JS::RootedValue receiver;
   JS::RootedObject propertyHolder;
-  JS::RootedValue propertyData, propertyReturn, callbackData;
+  JS::RootedValue propertyData, callbackReturn, callbackData;
   std::optional<bool> propertyShouldThrow;
   std::shared_ptr<State> state;
   JS::CallArgs* arguments;
@@ -172,9 +195,17 @@ struct Frame {
   Frame(JSContext* cx, JS::HandleObject realm, std::shared_ptr<State> state,
         JS::CallArgs* arguments = nullptr, Domain domain =
         Domain::Native)
-      : cx(cx), realm(cx, realm), binding(cx), receiver(cx), propertyHolder(cx), propertyData(cx), propertyReturn(cx), callbackData(cx), state(std::move(state)), arguments(arguments), domain(domain),
+      : cx(cx), realm(cx, realm), binding(cx), receiver(cx), propertyHolder(cx), propertyData(cx), callbackReturn(cx), callbackData(cx), state(std::move(state)), arguments(arguments), domain(domain),
         previous(current) { current = this; }
   ~Frame();
+  // A callback may set its result inside a nested Context::Scope. Wrap it
+  // after the callback returns, in the realm that owns the output slot.
+  bool FinishCallback(JS::MutableHandleValue output) {
+    if (JS_IsExceptionPending(cx) || cx->isNativeExecutionTerminating()) return false;
+    if (!JS_WrapValue(cx, &callbackReturn)) return false;
+    output.set(callbackReturn);
+    return true;
+  }
   template<class T> Local<T> Own(JS::HandleValue value) {
     state->CheckLocalHandleAllocation();
     JS::RootedValue stored(cx,value);
@@ -433,11 +464,15 @@ Local<Value> Argument(Isolate* isolate, int index) {
   auto& f = Current(isolate); MOZ_RELEASE_ASSERT(f.arguments);
   JS::RootedValue value(f.cx, f.arguments->get(index)); return f.OwnValue(value);
 }
+namespace {
+void ReturnRaw(Isolate* isolate,const JS::Value& value) {
+  auto& f=Current(isolate);if(JS_IsExceptionPending(f.cx))return;
+  CHECK(f.arguments || f.propertyHolder);
+  f.callbackReturn.set(value);
+}
+}
 void Return(Isolate* isolate, Local<Value> value) {
-  auto& f = Current(isolate);
-  if (!value.IsEmpty() && !JS_IsExceptionPending(f.cx)) {
-    JS::RootedValue output(f.cx,Input(value));if(JS_WrapValue(f.cx,&output))ReturnRaw(isolate,output);
-  }
+  if (!value.IsEmpty()) ReturnRaw(isolate, Input(value));
 }
 void ReturnNumber(Isolate* isolate,double value) { ReturnRaw(isolate,JS::DoubleValue(value)); }
 void ReturnBoolean(Isolate* isolate,bool value) { ReturnRaw(isolate,JS::BooleanValue(value)); }
@@ -486,12 +521,12 @@ struct CatchScope {
       // that real engine failure rather than clearing it or reporting success.
       return;
     }
-    bridge::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
+    bridge::NativeExceptionServices::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
     exception=pending.exception();stack=pending.stack();status=pendingStatus;
     JS_ClearPendingException(cx);
     if(verbose&&status!=JS::ExceptionStatus::OutOfMemory){
       JS::RootedValue value(cx,exception);JS::RootedObject frames(cx,stack);
-      (void)bridge::ReportNativeException(&state.isolate,value,frames);
+      (void)bridge::NativeExceptionServices::ReportNativeException(&state.isolate,value,frames);
     }
   }
   ~CatchScope() {
@@ -526,13 +561,13 @@ static void CompleteNativeApiException(State& state,bool pendingAtEntry) {
       !JS_IsExceptionPending(cx)||cx->exceptionStatus()==JS::ExceptionStatus::OutOfMemory)return;
   JS::ExceptionStack pending(cx);
   if(!JS::GetPendingExceptionStack(cx,&pending))return;
-  bridge::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
+  bridge::NativeExceptionServices::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
   // V8 reports an uncaught API failure with a clean exception state, then
   // clears the internal exception on return. Original Node listeners own
   // process._fatalException, output and exit policy. Preserve a new failure
   // from reporting, or the original failure if no listener could handle it.
   JS::AutoSaveExceptionState saved(cx);
-  const bool reported=bridge::ReportNativeException(&state.isolate,pending.exception(),pending.stack());
+  const bool reported=bridge::NativeExceptionServices::ReportNativeException(&state.isolate,pending.exception(),pending.stack());
   if(!reported&&!JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating())saved.restore();
   else saved.drop();
 }
@@ -638,6 +673,16 @@ static Local<Value> IntrinsicError(Local<String> input,Local<Value> options,JSEx
   JS::RootedValue result(f.cx);
   if(!JS::CreateErrorFromOptions(f.cx,kind,message,argument,&result))return {};
   return f.OwnValue(result);
+}
+bool bridge::IsNativeStackOverflow(Local<Value> exception) {
+  if (exception.IsEmpty()) return false;
+  JS::HandleValue value = Input(exception);
+  if (!value.isObject()) return false;
+  JSContext* cx = Frame::current->cx;
+  JSObject* error = js::CheckedUnwrapDynamic(&value.toObject(), cx, false);
+  if (!error || !error->is<js::ErrorObject>()) return false;
+  const JSErrorReport* report = error->as<js::ErrorObject>().getErrorReport();
+  return report && report->errorNumber == JSMSG_OVER_RECURSED;
 }
 Local<Value> Exception::Error(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_ERR); }
 Local<Value> Exception::RangeError(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_RANGEERR); }
@@ -767,7 +812,7 @@ Local<Integer> Integer::New(Isolate* isolate, int input) {
   auto& f = Current(isolate); JS::RootedValue value(f.cx, JS::Int32Value(input)); return f.OwnValue(value).As<Integer>();
 }
 int64_t Integer::Value() const { CHECK(IsNumber());return IntegerNumber(cell().value.toNumber()); }
-static_assert(JS::MaxStringLength<=INT_MAX);
+static_assert(String::kMaxLength == JS::MaxStringLength);
 const size_t Uint8Array::kMaxLength = js::ArrayBufferObject::ByteLengthLimit;
 Local<String> String::Empty(Isolate* isolate) {
   auto state=isolate->owner.lock();CHECK(state&&state->cx==js::TlsContext.get());state->AssertForeground();
@@ -1013,7 +1058,7 @@ bool Invoke(JSContext* cx,unsigned argc,JS::Value* vp) {
   frame.binding=&JS::GetReservedSlot(closure,1).toObject();
   frame.receiver=args.thisv();
   FunctionCallbackInfo<Value> call(&state->isolate); callback->callback(call);
-  return !JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating();
+  return frame.FinishCallback(args.rval());
 }
 }
 }  // namespace v8

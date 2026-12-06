@@ -1,0 +1,8 @@
+--- a/src/node_errors.cc
++++ b/src/node_errors.cc
+@@ -701,2 +701,5 @@
+ static bool IsStackOverflowError(Isolate* isolate, Local<Value> exception) {
++  // Keep Node's recovery policy and its V8-compatible fallback. The engine
++  // bridge can recognize real stack exhaustion from its native diagnostic.
++  if (v8::bridge::IsNativeStackOverflow(exception)) return true;
+   if (!exception->IsNativeError()) return false;

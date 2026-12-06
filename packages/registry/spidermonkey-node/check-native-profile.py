@@ -9,7 +9,11 @@ variables = document['variables']
 expected = {'target_arch': 'wasm32', 'node_use_bundled_v8': 'false',
             'v8_enable_inspector': 0, 'node_use_node_snapshot': 'false',
             'node_use_openssl': 'true', 'node_use_sqlite': 'true',
-            'openssl_version': 0x3050009f,
+            'openssl_version': 0x3050009f, 'node_shared_openssl': 'true',
+            'icu_system': 'true', 'icu_ver_major': '78',
+            'node_shared_cares': 'true', 'node_shared_brotli': 'true',
+            'node_shared_nghttp2': 'true',
+            'node_shared_simdjson': 'true',
             'node_use_ffi': 'true', 'node_use_amaro': 'true',
             'node_use_v8_platform': 'true',
             'node_use_quic': 'false', 'node_use_dtls': 'false'}

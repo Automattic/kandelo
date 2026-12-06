@@ -25,15 +25,13 @@
 #include <utility>
 #include <vector>
 #include "engine-maybe-api.h"
-#include "js/TypeDecls.h"
-#include "js/String.h"
+#include "engine-capabilities.h"
 #include "v8-source-api/v8-microtask.h"
 #include "engine-gc-api.h"
 #include "engine-fast-call-config.h"
 #include "engine-gc-callback-api.h"
 #include "engine-property-enum-api.h"
 #include "engine-string-flags.h"
-namespace js { class NativeArrayBufferOwner; class SharedArrayRawBuffer; }
 
 namespace v8 {
 class ArrayBuffer; class SharedArrayBuffer; class Value; class Name; class Object; class String; class Function; class Isolate; class ObjectTemplate; class FunctionTemplate;class Array;class Promise;
@@ -407,7 +405,6 @@ void MakeGlobalStrong(Isolate*,const std::shared_ptr<GlobalRoot>&);
 void MakeGlobalWeakTenured(Isolate*,const std::shared_ptr<GlobalRoot>&);
 bool GlobalRootIsWeak(const std::shared_ptr<GlobalRoot>&);
 bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>&);
-JSObject* BorrowGlobalObject(const std::shared_ptr<GlobalRoot>&);
 struct PersistentCell;
 PersistentCell* NewPersistentCell(Isolate*,Local<Data>);
 void DeletePersistentCell(PersistentCell*);
@@ -420,7 +417,6 @@ bool SamePersistentCells(const PersistentCell*,const PersistentCell*);
 void WeakenPersistentCell(PersistentCell*,bool);
 void WeakenPersistentCell(PersistentCell*,std::function<void(Isolate*)>);
 void StrengthenPersistentCell(PersistentCell*);
-JSObject* BorrowPersistentObject(const PersistentCell*);
 // The first member is an actual Local, pointer-interconvertible with this
 // standard-layout object. Node's unchanged PersistentToLocal::Strong borrows
 // this member; its pointee is a stable native wrapper, never a JS heap address.
@@ -463,7 +459,6 @@ template<class T> class PersistentBase {
   void SetWeakTenured(){WeakenPersistentCell(cell_,true);}
   bool IsWeak()const{return PersistentCellIsWeak(cell_);}
   Local<T> Get(Isolate* isolate)const{return ReadPersistentCell(isolate,cell_).template As<T>();}
-  JSObject* BorrowObject()const{return BorrowPersistentObject(cell_);}
 };
 static_assert(PersistentBase<Value>::HasCompatibleLayout());
 template<class T> class Global:public PersistentBase<T> {
@@ -477,9 +472,15 @@ TracedRootOwner NewTracedRoot(Isolate*,Local<Data>,std::shared_ptr<cppgc::intern
 TracedRootOwner NewTracedRoot(Isolate*,Local<Context>,std::shared_ptr<cppgc::internal::NativeAllocation>);
 Local<Data> ReadTracedRoot(Isolate*,const TracedRoot&);
 Local<Context> ReadTracedContextRoot(Isolate*,const TracedRoot&);
-void TraceTracedRoot(JSTracer*,const TracedRoot&);
+void TraceTracedRoot(const RootTraceContext&, const TracedRoot&);
 template<class T> class TracedReference:private cppgc::internal::AllocationMember {
   TracedRootOwner root_;
+  friend class cppgc::Visitor;
+
+  void Trace(const RootTraceContext& context) const {
+    if (root_) TraceTracedRoot(context, *root_);
+  }
+
  public:
   TracedReference()=default;
   TracedReference(Isolate* isolate,Local<T> value){Reset(isolate,value);}
@@ -500,7 +501,6 @@ template<class T> class TracedReference:private cppgc::internal::AllocationMembe
     if constexpr(std::is_same_v<T,Context>)return ReadTracedContextRoot(isolate,*root_);
     else return ReadTracedRoot(isolate,*root_).template As<T>();
   }
-  void Trace(JSTracer* tracer)const{if(root_)TraceTracedRoot(tracer,*root_);}
 };
 class Object : public Value {
  public:
@@ -665,8 +665,13 @@ struct BackingStore {
   std::shared_ptr<void> lifetime;
   bool shared=false,resizable=false;
   size_t maximum;
-  std::shared_ptr<js::NativeArrayBufferOwner> nativeOwner;
-  js::SharedArrayRawBuffer* sharedOwner=nullptr;
+ private:
+  // The adapter restores the owner types where the backing is adopted.
+  std::shared_ptr<void> nativeOwner;
+  void* sharedOwner=nullptr;
+  friend class ArrayBuffer;
+  friend class SharedArrayBuffer;
+ public:
   std::vector<const void*> retainedOwnerKeys;
   bool IsShared()const{return shared;}
   BackingStore(void*,size_t,void(*)(void*,size_t,void*),void*,std::shared_ptr<void> = {});
@@ -803,7 +808,7 @@ class Boolean:public Primitive {public:using Primitive::Primitive;static Local<B
 class String : public Name {
  public:
   using Name::Name;
-  static constexpr int kMaxLength=int(JS::MaxStringLength);
+  static constexpr int kMaxLength = kandelo::node::engine::kMaxStringLength;
   class ExternalStringResourceBase {
    public:
     virtual ~ExternalStringResourceBase()=default;
@@ -886,7 +891,7 @@ class CppHeap {
   cppgc::HeapStatistics CollectStatistics(cppgc::HeapStatistics::DetailLevel);
   // Engine integration, separate from original Node's Realm cleanup policy.
   bool AttachToIsolate(Isolate*);
-  void UpdateWeakEdges(JSTracer*);
+  void UpdateWeakEdges(const RootTraceContext&);
   void DrainRetired();
   void Terminate();
   size_t NativeObjectBytes()const;
@@ -929,6 +934,7 @@ struct ModifyCodeGenerationFromStringsResult {bool codegen_allowed=false;MaybeLo
 using AllowWasmCodeGenerationCallback=bool(*)(Local<Context>,Local<String>);
 using ModifyCodeGenerationFromStringsCallback2=ModifyCodeGenerationFromStringsResult(*)(Local<Context>,Local<Value>,bool);
 namespace bridge {
+struct NativeExceptionServices;
 bool SourcePhaseImportsEnabled();
 bool AbortOnUncaughtEnabled();
 void CheckExternalMemoryDelta(int64_t);
@@ -936,11 +942,8 @@ void CheckExternalMemoryDelta(int64_t);
 void CallFatalErrorHandler(const char*);
 void OnNativeCallCompleted(Isolate*,const std::shared_ptr<NativeMicrotaskData>&);
 bool ReportMicrotaskException(Isolate*);
-bool ReportNativeException(Isolate*,JS::HandleValue,JS::HandleObject);
-void MaybeAbortOnUncaught(Isolate*,JS::HandleValue,JS::HandleObject);
-void ApplyUncaughtStackCapture(Isolate*,JS::Realm*);
+bool IsNativeStackOverflow(Local<Value>);
 int UncaughtStackFrameLimit(Isolate*);
-bool PrepareNativeStack(JSContext*,JS::HandleValue,JS::HandleObject,bool*,JS::MutableHandleValue);
 }
 class ResourceConstraints {
   size_t maxOld_=0,maxYoung_=0,codeRange_=0;
@@ -970,15 +973,13 @@ class Isolate {
   friend void bridge::CallFatalErrorHandler(const char*);
   friend void bridge::OnNativeCallCompleted(Isolate*,const std::shared_ptr<NativeMicrotaskData>&);
   friend bool bridge::ReportMicrotaskException(Isolate*);
-  friend bool bridge::ReportNativeException(Isolate*,JS::HandleValue,JS::HandleObject);
-  friend void bridge::MaybeAbortOnUncaught(Isolate*,JS::HandleValue,JS::HandleObject);
-  friend void bridge::ApplyUncaughtStackCapture(Isolate*,JS::Realm*);
+  friend struct bridge::NativeExceptionServices;
   friend int bridge::UncaughtStackFrameLimit(Isolate*);
-  friend bool bridge::PrepareNativeStack(JSContext*,JS::HandleValue,JS::HandleObject,bool*,JS::MutableHandleValue);
   using InterruptEntry=std::pair<InterruptCallback,void*>;
   std::mutex native_interrupt_mutex_;
   std::queue<InterruptEntry> api_interrupts_queue_;
-  JSContext* native_interrupt_context_=nullptr;
+  State* native_interrupt_state_ = nullptr;
+  void RequestNativeInterruptDelivery();
   bool native_interrupts_accepting_=false;
   size_t native_interrupt_delivery_depth_=0;
  public:
@@ -997,7 +998,7 @@ class Isolate {
   void AutomaticallyRestoreInitialHeapLimit(double);
   using AbortOnUncaughtExceptionCallback=bool(*)(Isolate*);
   ~Isolate();
-  void InitializeNativeInterrupts(JSContext*);
+  void InitializeNativeInterrupts(State&);
   void RequestInterrupt(InterruptCallback,void*);
   void InvokeApiInterruptCallbacks();
   void DrainNativeInterruptsForCleanup();
@@ -1038,6 +1039,7 @@ class Isolate {
     ResourceConstraints constraints;
     FatalErrorCallback fatal_error_callback=nullptr;
     OOMErrorCallback oom_error_callback=nullptr;
+    bool allow_atomics_wait = true;
   };
   template<class T> MaybeLocal<T> GetDataFromSnapshotOnce(size_t) {
     Crash("V8 startup snapshot deserialization is unavailable");
@@ -1216,7 +1218,6 @@ bool PropertyShouldThrowOnError(Isolate*);
 Local<Value> PropertyData(Isolate*);
 Local<Value> CallbackData(Isolate*);
 Local<Value> CallbackNewTarget(Isolate*);
-void ReturnRaw(Isolate*, const JS::Value&);
 void ReturnNull(Isolate*);
 template<class T> class ReturnValue {
   Isolate* isolate_;

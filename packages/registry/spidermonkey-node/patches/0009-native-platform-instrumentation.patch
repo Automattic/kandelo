@@ -17,7 +17,7 @@
  #include <unistd.h>        // STDIN_FILENO, STDERR_FILENO
  #endif
 
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_NO_ABSEIL_CONTROL)
  #include "absl/synchronization/mutex.h"
 +#endif
 
@@ -27,7 +27,7 @@
      // Disable absl deadlock detection in V8 as it reports false-positive cases.
      // TODO(legendecas): Replace this global disablement with case suppressions.
      // https://github.com/nodejs/node-v8/issues/301
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_NO_ABSEIL_CONTROL)
      absl::SetMutexDeadlockDetectionMode(absl::OnDeadlockCycle::kIgnore);
 +#endif
    }

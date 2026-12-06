@@ -1,5 +1,6 @@
 #ifndef KANDELO_NODE_TRACE_CODECS_INL_H
 #define KANDELO_NODE_TRACE_CODECS_INL_H
+#include "vm/PlainObject.h"
 // Native engine primitives shared by the complete original tracing sources.
 // This file is included after the rooted codec marshalling implementation.
 
@@ -8,13 +9,25 @@ Local<Value> True(Isolate* isolate) { return Boolean::New(isolate,true); }
 Local<Value> False(Isolate* isolate) { return Boolean::New(isolate,false); }
 Local<Value> Factory::undefined_value() { return Undefined(isolate); }
 Local<Object> Receiver(Isolate* isolate) { auto& f=Current(isolate);CHECK(f.receiver.isObject());return f.Own<Object>(f.receiver); }
-void ReturnRaw(Isolate* isolate,const JS::Value& value) {
-  auto& f=Current(isolate);if(JS_IsExceptionPending(f.cx))return;
-  if(f.arguments)f.arguments->rval().set(value);
-  else {CHECK(f.propertyHolder);f.propertyReturn.set(value);}
-}
 MaybeLocal<Value> Object::Get(Local<Context> context,Local<Value> property) {
-  auto& f=Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);JS::RootedObject object(f.cx,&cell().value.toObject());JS::RootedId key(f.cx);JS::RootedValue name(f.cx,Input(property)),result(f.cx);
+  auto& f=Current(context->isolate);
+  if (f.state->deliveringWeakCallback) {
+    // AsyncWrap reads its destroy flag from a strongly held plain object.
+    // A same-realm own Boolean data slot needs no JS entry or GC allocation.
+    JS::AutoCheckCannotGC nogc;
+    auto& receiver=cell().value.toObject();
+    CHECK(receiver.is<js::PlainObject>());
+    CHECK(receiver.nonCCWRealm()==context->cell().value.toObject().nonCCWRealm());
+    const auto name=Input(property).get();
+    CHECK(name.isString()&&name.toString()->isAtom());
+    auto& plain=receiver.as<js::PlainObject>();
+    const auto field=plain.lookupPure(js::AtomToId(&name.toString()->asAtom()));
+    CHECK(field&&field->isDataProperty());
+    const auto value=plain.getSlot(field->slot());
+    CHECK(value.isBoolean());
+    return Local<Value>(Boolean::New(context->isolate,value.toBoolean()));
+  }
+  NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);JS::RootedObject object(f.cx,&cell().value.toObject());JS::RootedId key(f.cx);JS::RootedValue name(f.cx,Input(property)),result(f.cx);
   if(!JS_WrapObject(f.cx,&object)||!JS_WrapValue(f.cx,&name)||!JS_ValueToId(f.cx,name,&key)||!JS_GetPropertyById(f.cx,object,key,&result))return {};
   return f.OwnValue(result);
 }
@@ -70,8 +83,12 @@ BackingStore::BackingStore(void* data,size_t size,void(*deleter)(void*,size_t,vo
 }
 size_t BackingStore::ByteLength()const{
   // Native jobs may read these lengths without entering a JavaScript context.
-  if(nativeOwner)return nativeOwner->byteLength();
-  if(sharedOwner&&resizable)return sharedOwner->volatileByteLength();
+  if (nativeOwner) {
+    return static_cast<js::NativeArrayBufferOwner*>(nativeOwner.get())->byteLength();
+  }
+  if (sharedOwner && resizable) {
+    return static_cast<js::SharedArrayRawBuffer*>(sharedOwner)->volatileByteLength();
+  }
   return size;
 }
 BackingStore::~BackingStore() {
@@ -90,8 +107,9 @@ Local<ArrayBuffer> ArrayBuffer::New(Isolate* isolate,std::shared_ptr<BackingStor
   try {
     JS::RootedObject object(f.cx);
     if(store->IsResizableByUserJavaScript()){
-      CHECK(store->nativeOwner&&store->nativeOwner->resizable());
-      object=js::ResizableArrayBufferObject::createWithKandeloContents(f.cx,store->nativeOwner);
+      auto owner = std::static_pointer_cast<js::NativeArrayBufferOwner>(store->nativeOwner);
+      CHECK(owner && owner->resizable());
+      object=js::ResizableArrayBufferObject::createWithKandeloContents(f.cx,owner);
     }else if(!store->data){CHECK(store->size==0);object=JS::NewArrayBuffer(f.cx,0);}
     else {
       auto context=std::make_unique<std::shared_ptr<BackingStore>>(store);
@@ -162,7 +180,7 @@ Local<SharedArrayBuffer> SharedArrayBuffer::New(Isolate* isolate,std::shared_ptr
   auto& frame=Current(isolate);NativeNoScriptEntry entry(frame);
   if(entry.Terminated()||JS_IsExceptionPending(frame.cx))return {};
   CHECK(store&&store->IsShared()&&store->sharedOwner);
-  auto* raw=store->sharedOwner;
+  auto* raw = static_cast<js::SharedArrayRawBuffer*>(store->sharedOwner);
   if(!raw->addReference()){JS_ReportOutOfMemory(frame.cx);return {};}
   auto rollback=mozilla::MakeScopeExit([&]{raw->dropReference();});
   JS::RootedObject object(frame.cx,store->IsResizableByUserJavaScript()?
