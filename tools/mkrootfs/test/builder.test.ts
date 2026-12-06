@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { zstdCompressSync } from "node:zlib";
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1084,5 +1086,76 @@ describe("image builder — round-trip", () => {
       kernelAbi: ABI_VERSION,
       createdBy: "builder.test",
     });
+  });
+});
+
+describe("lazy manifest fragments", () => {
+  async function buildWithFragment(fragment: string, base = "/usr d 0755\n") {
+    const dir = mkdtempSync(join(tmpdir(), "mkrootfs-lazy-fragment-"));
+    try {
+      const manifest = join(dir, "base.MANIFEST");
+      const extra = join(dir, "tools.MANIFEST");
+      writeFileSync(manifest, base);
+      writeFileSync(extra, fragment);
+      const zip = zipSync({ "bin/tool": zipUnixFile("tool", 0o755), "share/data": zipUnixFile("data", 0o644) });
+      writeFileSync(join(dir, "tool.zip"), zip);
+      writeFileSync(join(dir, "program.wasm"), "program");
+      writeFileSync(join(dir, "program.zst"), zstdCompressSync("program"));
+      const image = await buildImage({
+        manifest, manifestFragments: [extra], sourceTree: dir, repoRoot: dir,
+      });
+      return { fs: readBack(image), zip };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const archive = "lazy-archive url=kandelo-lazy:tool.zip base=/usr required=bin/tool,share/data";
+
+  it("records integrity, mode, ownership and all required members", async () => {
+    const { fs, zip } = await buildWithFragment(archive + " fmode=0750 dmode=0751 uid=3 gid=4");
+    for (const path of ["/usr/bin/tool", "/usr/share/data"]) {
+      expect(fs.lstat(path)).toMatchObject({ deferred: true, mode: 0o100750, uid: 3, gid: 4 });
+    }
+    expect(fs.lstat("/usr/bin")).toMatchObject({ mode: 0o40751, uid: 3, gid: 4 });
+    expect(fs.lazyEntries().archives).toMatchObject([{
+      uri: "kandelo-lazy:tool.zip", bytes: zip.length, digest: new Uint8Array(createHash("sha256").update(zip).digest()),
+    }]);
+  });
+
+  it("materializes eager artifacts and hashes lazy artifacts from the same inputs", async () => {
+    const { fs } = await buildWithFragment(
+      "/usr/lazy f 0755 artifact=program.wasm lazy_url=kandelo-lazy:program.wasm\n" +
+      "/usr/eager f 0755 artifact=program.wasm\n/usr/alias l 0777 target=/usr/lazy",
+    );
+    expect(fs.lstat("/usr/lazy")).toMatchObject({ deferred: true, size: 7 });
+    expect(fs.readlink("/usr/alias")).toBe("/usr/lazy");
+    expect(readFromImage(fs, "/usr/eager")).toBe("program");
+  });
+
+  it("registers standalone compressed files as deferred members", async () => {
+    const { fs } = await buildWithFragment(
+      "lazy-archive url=kandelo-lazy:program.zst base=/usr required=program format=zstd",
+    );
+    expect(fs.lstat("/usr/program")).toMatchObject({ deferred: true, size: 7, mode: 0o100755 });
+  });
+
+  it("requires each promised regular member", async () => {
+    await expect(buildWithFragment(archive.replace("share/data", "missing")))
+      .rejects.toThrow(/exactly one regular member missing/);
+  });
+
+  it("rejects lazy archive collisions across fragments", async () => {
+    await expect(buildWithFragment(archive, "/usr d 0755\n/usr/bin/tool f 0755 src=program.wasm"))
+      .rejects.toThrow(/collision.*\/usr\/bin\/tool/);
+    await expect(buildWithFragment(archive, "archive url=tool.zip base=/usr"))
+      .rejects.toThrow(/archive collision/);
+    await expect(buildWithFragment(archive, "/usr/bin l 0777 target=/opt"))
+      .rejects.toThrow(/descends through manifest symlink/);
+  });
+
+  it("cites both fragments for duplicate node declarations", async () => {
+    await expect(buildWithFragment("/usr d 0755"))
+      .rejects.toThrow(/base\.MANIFEST line 1 and .*tools\.MANIFEST line 1/);
   });
 });

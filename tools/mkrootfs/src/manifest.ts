@@ -6,6 +6,13 @@
 //   archive  url=<path>  [base=/prefix] [fmode=<octal>]
 //            [fmode_policy=fixed|preserve-executable]
 //            [dmode=<octal>] [uid=<n>] [gid=<n>]
+//   lazy-archive url=<address> [src=<artifact>] [base=/prefix]
+//                required=<member>[,<member>...] [format=zip|zstd]
+//                [fmode=<octal>] [dmode=<octal>] [uid=<n>] [gid=<n>]
+//
+// Pass additional fragments to the builder in declaration order. All nodes
+// and archive members participate in the combined path collision checks.
+// Any entry may specify package=<name> to identify its owning package.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -14,7 +21,11 @@
 //
 // Per-type trailing key=value fields:
 //   f   src=<repo-relative path>       — override implicit sourceTree/<path>
-//   f   lazy_url=<url> lazy_size=<n>   — URL-backed file stub, fetched on demand
+//   f   lazy_url=<url> lazy_size=<n> [lazy_sha256=<hex>]
+//       — URL-backed file stub, fetched on demand
+//   f   artifact=<resolver path> [lazy_url=<url>]
+//       — resolve built bytes; if lazy_url is present, compute size and digest
+//   l   aliases of a lazy program are ordinary symlink entries
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
@@ -25,6 +36,12 @@
 //   fmode_policy=<policy>              — fixed (default) or preserve-executable
 //   dmode=<octal>                      — directory mode (default 0755)
 //   uid=<n>  gid=<n>                   — owner applied to all entries (default 0:0)
+//
+// Lazy archives are indexed from a local built artifact. src= defaults to
+// url= with the kandelo-lazy: prefix removed. ZIP permissions are preserved
+// unless fmode/dmode are supplied. A standalone zstd file takes exactly one
+// required member and defaults to mode 0755. Digests and sizes are computed
+// from the exact bytes indexed at build time.
 //
 // Comments start with `#` and run to end of line. The `#` is only
 // treated as a comment when it appears at the start of a line or is
@@ -44,7 +61,10 @@ export interface ManifestNode {
   gid: number;
   /** 1-indexed line number in the source manifest; used for downstream error reporting. */
   lineNumber: number;
+  source?: string;
   src?: string;
+  artifact?: string;
+  package?: string;
   lazyUrl?: string;
   lazySize?: number;
   /**
@@ -61,22 +81,24 @@ export interface ManifestNode {
 }
 
 export interface ManifestArchive {
-  kind: "archive";
+  kind: "archive" | "lazy-archive";
   url: string;
   base: string;
-  fmode: number;
+  fmode?: number;
   fmodePolicy: ArchiveFileModePolicy;
-  dmode: number;
+  package?: string;
+  src?: string;
+  requiredMembers?: string[];
+  format?: "zip" | "zstd";
+  dmode?: number;
   uid: number;
   gid: number;
   /** 1-indexed line number in the source manifest; used for downstream error reporting. */
   lineNumber: number;
+  source?: string;
 }
 
 export type ManifestEntry = ManifestNode | ManifestArchive;
-
-// The literal token that introduces an archive directive line.
-const ARCHIVE_DIRECTIVE = "archive";
 
 const VALID_TYPES = new Set<NodeType>(["d", "f", "l", "c", "b"]);
 
@@ -88,8 +110,8 @@ export function parseManifest(text: string, sourcePath?: string): ManifestEntry[
     if (!stripped) continue;
     const lineNumber = i + 1;
     const tokens = stripped.split(/\s+/);
-    if (tokens[0] === ARCHIVE_DIRECTIVE) {
-      entries.push(parseArchive(tokens.slice(1), lineNumber, sourcePath));
+    if (tokens[0] === "archive" || tokens[0] === "lazy-archive") {
+      entries.push(parseArchive(tokens[0], tokens.slice(1), lineNumber, sourcePath));
       continue;
     }
     entries.push(parseNode(tokens, lineNumber, sourcePath));
@@ -98,23 +120,24 @@ export function parseManifest(text: string, sourcePath?: string): ManifestEntry[
 }
 
 function parseArchive(
+  kind: ManifestArchive["kind"],
   tokens: string[],
   lineNumber: number,
   sourcePath: string | undefined,
 ): ManifestArchive {
   const archive: ManifestArchive = {
-    kind: "archive",
+    kind,
     url: "",
     base: "/",
-    fmode: 0o644,
+    ...(kind === "archive" ? { fmode: 0o644, dmode: 0o755 } : {}),
     fmodePolicy: "fixed",
-    dmode: 0o755,
     uid: 0,
     gid: 0,
     lineNumber,
   };
   let urlSeen = false;
   let baseSeen = false;
+  const seen = new Set<string>();
   for (const tok of tokens) {
     const eq = tok.indexOf("=");
     if (eq <= 0) {
@@ -122,7 +145,32 @@ function parseArchive(
     }
     const key = tok.slice(0, eq);
     const value = tok.slice(eq + 1);
+    if (seen.has(key)) throw err(lineNumber, sourcePath, `duplicate archive field "${key}"`);
+    seen.add(key);
     switch (key) {
+      case "package":
+        archive.package = parsePackage(value, lineNumber, sourcePath);
+        break;
+      case "src":
+        if (kind !== "lazy-archive" || !value) throw err(lineNumber, sourcePath, "src= requires a lazy archive and a nonempty artifact path");
+        archive.src = value;
+        break;
+      case "required":
+        if (kind !== "lazy-archive") throw err(lineNumber, sourcePath, "required= only applies to lazy archives");
+        archive.requiredMembers = value.split(",");
+        if (new Set(archive.requiredMembers).size !== archive.requiredMembers.length ||
+            archive.requiredMembers.some((member) =>
+              /[\\\0]/.test(member) || /^[A-Za-z]:\//.test(member) ||
+              member.split("/").some(part => !part || part === "." || part === ".."))) {
+          throw err(lineNumber, sourcePath, "required= must list unique canonical relative member paths");
+        }
+        break;
+      case "format":
+        if (kind !== "lazy-archive" || (value !== "zip" && value !== "zstd")) {
+          throw err(lineNumber, sourcePath, "lazy archive format= must be zip or zstd");
+        }
+        archive.format = value;
+        break;
       case "url":
         archive.url = value;
         urlSeen = true;
@@ -170,6 +218,17 @@ function parseArchive(
       `archive base= must be absolute, got "${archive.base}"`,
     );
   }
+  if (kind === "lazy-archive") {
+    if (!archive.requiredMembers) throw err(lineNumber, sourcePath, "lazy-archive requires required=");
+    if (archive.format === "zstd" &&
+        (archive.requiredMembers.length !== 1 || !archive.url.endsWith(".zst"))) {
+      throw err(lineNumber, sourcePath, "format=zstd requires a .zst URL and exactly one required member");
+    }
+    if (archive.fmodePolicy !== "fixed" &&
+        (archive.fmode === undefined || archive.format === "zstd")) {
+      throw err(lineNumber, sourcePath, "lazy-archive fmode_policy=preserve-executable requires fmode= and ZIP format");
+    }
+  }
   return archive;
 }
 
@@ -192,7 +251,9 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
   if (tokens.length < 3) {
     throw err(lineNumber, sourcePath, `expected at least <path> <type> <mode>, got "${tokens.join(" ")}"`);
   }
-  const [path, type, modeStr, uidStr, gidStr, ...extras] = tokens;
+  const [path, type, modeStr, ...extras] = tokens;
+  const uidStr = extras[0]?.includes("=") ? undefined : extras.shift();
+  const gidStr = extras[0]?.includes("=") ? undefined : extras.shift();
   if (!path.startsWith("/")) {
     throw err(lineNumber, sourcePath, `path must be absolute, got "${path}"`);
   }
@@ -208,6 +269,7 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
     gid: gidStr !== undefined ? parseDecimal(gidStr, lineNumber, sourcePath, "gid") : 0,
     lineNumber,
   };
+  const seen = new Set<string>();
   for (const extra of extras) {
     const eq = extra.indexOf("=");
     if (eq <= 0) {
@@ -215,7 +277,11 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
     }
     const key = extra.slice(0, eq);
     const value = extra.slice(eq + 1);
+    if (seen.has(key)) throw err(lineNumber, sourcePath, `duplicate field "${key}"`);
+    seen.add(key);
     switch (key) {
+      case "package": node.package = parsePackage(value, lineNumber, sourcePath); break;
+      case "artifact": node.artifact = value; break;
       case "src": node.src = value; break;
       case "lazy_url": node.lazyUrl = value; break;
       case "lazy_size": node.lazySize = parseDecimal(value, lineNumber, sourcePath, "lazy_size"); break;
@@ -243,6 +309,13 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   if (node.src === "") {
     throw err(lineNumber, sourcePath, `"${node.path}" has empty src=`);
   }
+  if (node.artifact !== undefined && (!node.artifact || node.type !== "f" || node.src !== undefined ||
+      node.lazySize !== undefined || node.lazyDigest !== undefined)) {
+    throw err(lineNumber, sourcePath, "artifact= requires a regular file and cannot be combined with src=, lazy_size= or lazy_sha256=");
+  }
+  if (node.lazyDigest !== undefined && node.lazyUrl === undefined) {
+    throw err(lineNumber, sourcePath, "lazy_sha256= requires lazy_url=");
+  }
   if (node.lazyUrl !== undefined || node.lazySize !== undefined) {
     if (node.type !== "f") {
       throw err(lineNumber, sourcePath, `lazy_url=/lazy_size= only apply to regular files`);
@@ -262,7 +335,7 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
       // whole value of this field is that its absence is deliberate.
       throw err(lineNumber, sourcePath, `"${node.path}" has a lazy_sha256= that is not 64 lowercase hex characters`);
     }
-    if (node.lazySize === undefined) {
+    if (node.lazySize === undefined && node.artifact === undefined) {
       throw err(lineNumber, sourcePath, `"${node.path}" requires lazy_size= with lazy_url=`);
     }
     // Set-ID on bytes this image cannot vouch for. Refused in the MANIFEST,
@@ -275,7 +348,7 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
     // `lazy_size=` is not a substitute for `lazy_sha256=`: a substituting host,
     // a poisoned cache or a network position supplies a different file of the
     // right length for free, and it then runs as root inside the guest.
-    if ((node.mode & 0o6000) !== 0 && node.lazyDigest === undefined) {
+    if ((node.mode & 0o6000) !== 0 && node.lazyDigest === undefined && node.artifact === undefined) {
       throw err(
         lineNumber,
         sourcePath,
@@ -294,6 +367,13 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
       throw err(lineNumber, sourcePath, `device "${node.path}" requires minor=`);
     }
   }
+}
+
+function parsePackage(value: string, lineNumber: number, sourcePath: string | undefined): string {
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(value)) {
+    throw err(lineNumber, sourcePath, `invalid package "${value}"`);
+  }
+  return value;
 }
 
 function parseOctal(s: string, lineNumber: number, sourcePath: string | undefined, field: string): number {

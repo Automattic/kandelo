@@ -16,6 +16,7 @@
 // collisions, archive-vs-explicit overlaps) runs ahead of any FS work — see
 // `./validate.ts`.
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -26,7 +27,6 @@ import {
   extractZipEntry,
 } from "../../../host/src/vfs/zip";
 import {
-  parseManifest,
   type ManifestArchive,
   type ManifestEntry,
   type ManifestNode,
@@ -38,6 +38,15 @@ import {
   type ArchiveExtractionPlan,
   type PlannedArchiveMember,
 } from "./validate.ts";
+
+import { loadManifestFiles } from "./manifest-files.ts";
+import {
+  lazyArchiveArtifact,
+  loadLazyArchive,
+  registerManifestLazyArchive,
+  type ArtifactResolver,
+  type LoadedLazyArchive,
+} from "./lazy-archive.ts";
 
 const DEFAULT_SAB_SIZE = 16 * 1024 * 1024;
 // Kandelo's reference instant, not 0: 0 is reproducible too, but software
@@ -63,6 +72,7 @@ export interface BuildOptions {
   manifestFragments?: string[];
   /** Root used to resolve explicit `src=` paths and `archive` URLs. */
   repoRoot: string;
+  resolveArtifact?: ArtifactResolver;
   /** Base size in bytes the default capacity is derived from; defaults to 16 MiB. */
   sabSize?: number;
   /** Declared maximum filesystem size in bytes; defaults to 4x `sabSize`. */
@@ -92,7 +102,7 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
     );
   }
 
-  const entries = loadManifestEntries(opts);
+  const entries = loadManifestFiles([opts.manifest, ...(opts.manifestFragments ?? [])]);
 
   // Phase 1: text-only validation (no FS). Catches duplicate manifest paths.
   validateManifestEntries(entries);
@@ -100,7 +110,7 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
   // Phase 2: load every archive's central directory, then validate overlaps.
   // Done up-front so an archive collision aborts before any FS write.
   const archiveBundles = loadArchives(entries, opts);
-  const plan = validateAndPlanArchives(entries, archiveBundles);
+  const plan = validateAndPlanArchives(entries, archiveBundles.map(bundle => "lazy" in bundle ? bundle.lazy : bundle));
   for (const w of plan.warnings) opts.onWarn?.(w);
 
   const sabSize = opts.sabSize ?? DEFAULT_SAB_SIZE;
@@ -151,13 +161,8 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
   return image;
 }
 
-function loadManifestEntries(opts: BuildOptions): ManifestEntry[] {
-  const manifestPaths = [opts.manifest, ...(opts.manifestFragments ?? [])];
-  return manifestPaths.flatMap((manifestPath) => {
-    const resolvedManifestPath = resolve(manifestPath);
-    const manifestText = readFileSync(resolvedManifestPath, "utf8");
-    return parseManifest(manifestText, resolvedManifestPath);
-  });
+function artifactPath(opts: BuildOptions, path: string, owner?: string): string {
+  return opts.resolveArtifact?.(path, owner) ?? resolve(opts.repoRoot, path);
 }
 
 function buildDirectories(mfs: KandeloImageFs, entries: ManifestEntry[]): void {
@@ -181,12 +186,17 @@ function buildFiles(
   );
   for (const f of files) {
     if (f.lazyUrl !== undefined) {
-      mfs.registerLazyFile(f.path, f.lazyUrl, f.lazySize ?? 0, f.mode, f.lazyDigest);
+      const bytes = f.artifact === undefined ? undefined : readFileSync(artifactPath(opts, f.artifact, f.package));
+      const size = bytes?.length ?? f.lazySize!;
+      const digest = bytes === undefined ? f.lazyDigest : createHash("sha256").update(bytes).digest("hex");
+      mfs.registerLazyFile(f.path, f.lazyUrl, size, f.mode, digest);
       mfs.chown(f.path, f.uid, f.gid);
       mfs.chmod(f.path, f.mode);
       continue;
     }
-    const sourcePath = f.src
+    const sourcePath = f.artifact !== undefined
+      ? artifactPath(opts, f.artifact, f.package)
+      : f.src
       ? resolve(opts.repoRoot, f.src)
       : resolve(opts.sourceTree, f.path.replace(/^\//, ""));
     let content: Uint8Array;
@@ -222,13 +232,17 @@ interface LoadedArchive extends ArchiveBundle {
 function loadArchives(
   entries: ManifestEntry[],
   opts: BuildOptions,
-): LoadedArchive[] {
+): (LoadedArchive | { lazy: LoadedLazyArchive })[] {
   const archives = entries.filter(
-    (e): e is ManifestArchive => e.kind === "archive",
+    (e): e is ManifestArchive => e.kind !== "node",
   );
-  const out: LoadedArchive[] = [];
+  const out: (LoadedArchive | { lazy: LoadedLazyArchive })[] = [];
   for (const a of archives) {
-    const archivePath = resolve(opts.repoRoot, a.url);
+    if (a.kind === "lazy-archive") {
+      out.push({ lazy: loadLazyArchive(a, artifactPath(opts, lazyArchiveArtifact(a), a.package)) });
+      continue;
+    }
+    const archivePath = a.package === undefined ? resolve(opts.repoRoot, a.url) : artifactPath(opts, a.url, a.package);
     let zipBytes: Uint8Array;
     try {
       zipBytes = new Uint8Array(readFileSync(archivePath));
@@ -248,10 +262,14 @@ function loadArchives(
 
 function buildArchives(
   mfs: KandeloImageFs,
-  archives: LoadedArchive[],
+  archives: (LoadedArchive | { lazy: LoadedLazyArchive })[],
   plan: ArchiveExtractionPlan,
 ): void {
   for (const loaded of archives) {
+    if ("lazy" in loaded) {
+      registerManifestLazyArchive(mfs, loaded.lazy);
+      continue;
+    }
     const members = plan.membersByArchive.get(loaded.archive);
     const skip = plan.skipByArchive.get(loaded.archive);
     if (!members || !skip) {
@@ -284,7 +302,7 @@ function extractArchive(
       requireDirectory(mfs, member.vfsPath, a);
       continue;
     }
-    mfs.mkdirWithOwner(member.vfsPath, a.dmode, a.uid, a.gid);
+    mfs.mkdirWithOwner(member.vfsPath, a.dmode ?? 0o755, a.uid, a.gid);
   }
 
   for (const member of files) {
@@ -351,7 +369,7 @@ function ensureParentDirs(
       requireDirectory(mfs, cur, a);
       continue;
     }
-    mfs.mkdirWithOwner(cur, a.dmode, a.uid, a.gid);
+    mfs.mkdirWithOwner(cur, a.dmode ?? 0o755, a.uid, a.gid);
   }
 }
 

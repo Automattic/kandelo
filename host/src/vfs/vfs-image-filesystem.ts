@@ -204,6 +204,9 @@ export interface VfsImageFilesystem {
     entries: readonly unknown[];
     mountPrefix: string;
     symlinkTargets?: Map<string, string>;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
     integrity?: { sha256: string; bytes: number };
   }): number;
   registerLazyZstdFile?(args: {
@@ -211,6 +214,9 @@ export interface VfsImageFilesystem {
     url: string;
     size: number;
     mode: number;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
     integrity: { sha256: string; bytes: number };
   }): number;
   /** A positional form of {@link registerLazyArchive}. Optional; no image-builder caller uses it. */

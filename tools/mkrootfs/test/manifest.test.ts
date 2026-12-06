@@ -456,3 +456,43 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
   });
 });
+
+describe("package-backed manifest entries", () => {
+  it("parses a lazy archive with multiple required members and metadata", () => {
+    expect(parseManifest(
+      "lazy-archive url=https://example.test/tool.zip src=programs/tool.zip base=/usr " +
+      "required=bin/tool,share/help fmode=0750 dmode=0755 uid=3 gid=4 package=tool",
+    )).toMatchObject([{
+      kind: "lazy-archive", url: "https://example.test/tool.zip", src: "programs/tool.zip",
+      base: "/usr", requiredMembers: ["bin/tool", "share/help"], fmode: 0o750,
+      dmode: 0o755, uid: 3, gid: 4, package: "tool",
+    }]);
+  });
+
+  it("parses a resolver-backed lazy file and its package-owned alias", () => {
+    expect(parseManifest(
+      "/bin/app f 4755 artifact=programs/app.wasm lazy_url=kandelo-lazy:programs/app.wasm package=app\n" +
+      "/bin/alias l 0777 target=/bin/app package=app",
+    )).toMatchObject([
+      { artifact: "programs/app.wasm", lazyUrl: "kandelo-lazy:programs/app.wasm", package: "app" },
+      { target: "/bin/app", package: "app" },
+    ]);
+  });
+
+  it.each([
+    ["lazy-archive url=app.zip", /requires required=/],
+    ["lazy-archive url=app.zip required=", /canonical relative/],
+    ["lazy-archive url=app.zip required=../x", /canonical relative/],
+    ["lazy-archive url=app.zip required=x,x", /unique/],
+    ["lazy-archive url=app.zip required=x url=other.zip", /duplicate/],
+    ["lazy-archive url=x.zst required=x,y format=zstd", /exactly one/],
+    ["lazy-archive url=x.zip required=x format=zstd", /\.zst URL/],
+    ["lazy-archive url=x.tar required=x format=tar", /format=/],
+    ["lazy-archive url=x.zip required=x lazy_sha256=123", /unknown archive field/],
+    ["/bin/app f 0755 artifact=app src=other", /cannot be combined/],
+    ["/bin/app l 0777 target=/bin/other artifact=app", /regular file/],
+    ["/bin/app f 0755 artifact=app package=../app", /invalid package/],
+  ] as const)("rejects %s", (line, error) => {
+    expect(() => parseManifest(line, "test.MANIFEST")).toThrow(error);
+  });
+});
