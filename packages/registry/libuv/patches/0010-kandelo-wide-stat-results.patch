@@ -1,0 +1,452 @@
+diff --git a/include/uv.h b/include/uv.h
+index da06345..962556d 100644
+--- a/include/uv.h
++++ b/include/uv.h
+@@ -400,6 +400,43 @@ typedef struct {
+   uv_timespec_t st_birthtim;
+ } uv_stat_t;
+
++#if defined(UV_PLATFORM_KANDELO)
++typedef struct {
++  uint64_t st_dev;
++  uint64_t st_mode;
++  uint64_t st_nlink;
++  uint64_t st_uid;
++  uint64_t st_gid;
++  uint64_t st_rdev;
++  uint64_t st_ino;
++  uint64_t st_size;
++  uint64_t st_blksize;
++  uint64_t st_blocks;
++  uint64_t st_flags;
++  uint64_t st_gen;
++  uv_timespec64_t st_atim;
++  uv_timespec64_t st_mtim;
++  uv_timespec64_t st_ctim;
++  uv_timespec64_t st_birthtim;
++} uv_kandelo_stat64_t;
++
++/* On success, uv_fs_get_ptr() returns a uv_kandelo_stat64_t owned by the
++ * request. Release it with uv_fs_req_cleanup(), also on error or cancellation.
++ */
++UV_EXTERN int uv_kandelo_fs_stat64(uv_loop_t* loop,
++                                   uv_fs_t* req,
++                                   const char* path,
++                                   uv_fs_cb cb);
++UV_EXTERN int uv_kandelo_fs_lstat64(uv_loop_t* loop,
++                                    uv_fs_t* req,
++                                    const char* path,
++                                    uv_fs_cb cb);
++UV_EXTERN int uv_kandelo_fs_fstat64(uv_loop_t* loop,
++                                    uv_fs_t* req,
++                                    uv_file file,
++                                    uv_fs_cb cb);
++#endif
++
+
+ typedef void (*uv_fs_event_cb)(uv_fs_event_t* handle,
+                                const char* filename,
+@@ -1711,6 +1748,16 @@ UV_EXTERN int uv_fs_poll_start(uv_fs_poll_t* handle,
+                                uv_fs_poll_cb poll_cb,
+                                const char* path,
+                                unsigned int interval);
++#if defined(UV_PLATFORM_KANDELO)
++typedef void (*uv_kandelo_fs_poll64_cb)(uv_fs_poll_t* handle,
++                                      int status,
++                                      const uv_kandelo_stat64_t* prev,
++                                      const uv_kandelo_stat64_t* curr);
++UV_EXTERN int uv_kandelo_fs_poll_start64(uv_fs_poll_t* handle,
++                                        uv_kandelo_fs_poll64_cb poll_cb,
++                                        const char* path,
++                                        unsigned int interval);
++#endif
+ UV_EXTERN int uv_fs_poll_stop(uv_fs_poll_t* handle);
+ UV_EXTERN int uv_fs_poll_getpath(uv_fs_poll_t* handle,
+                                  char* buffer,
+diff --git a/src/fs-poll.c b/src/fs-poll.c
+index 1fadafd..458f377 100644
+--- a/src/fs-poll.c
++++ b/src/fs-poll.c
+@@ -41,6 +41,10 @@ struct poll_ctx {
+   uint64_t start_time;
+   uv_loop_t* loop;
+   uv_fs_poll_cb poll_cb;
++#if defined(UV_PLATFORM_KANDELO)
++  uv_kandelo_fs_poll64_cb poll_cb64;
++  uv_kandelo_stat64_t statbuf64;
++#endif
+   uv_timer_t timer_handle;
+   uv_fs_t fs_req; /* TODO(bnoordhuis) mark fs_req internal */
+   uv_stat_t statbuf;
+@@ -63,10 +67,27 @@ int uv_fs_poll_init(uv_loop_t* loop, uv_fs_poll_t* handle) {
+ }
+
+
+-int uv_fs_poll_start(uv_fs_poll_t* handle,
+-                     uv_fs_poll_cb cb,
+-                     const char* path,
+-                     unsigned int interval) {
++static int poll_stat(struct poll_ctx* ctx) {
++#if defined(UV_PLATFORM_KANDELO)
++  if (ctx->poll_cb64 != NULL)
++    return uv_kandelo_fs_stat64(ctx->loop, &ctx->fs_req, ctx->path, poll_cb);
++#endif
++  return uv_fs_stat(ctx->loop, &ctx->fs_req, ctx->path, poll_cb);
++}
++
++
++static void poll_start_failed(uv_handle_t* timer) {
++  uv__free(container_of(timer, struct poll_ctx, timer_handle));
++}
++
++
++static int fs_poll_start(uv_fs_poll_t* handle,
++                         uv_fs_poll_cb cb,
++#if defined(UV_PLATFORM_KANDELO)
++                         uv_kandelo_fs_poll64_cb cb64,
++#endif
++                         const char* path,
++                         unsigned int interval) {
+   struct poll_ctx* ctx;
+   uv_loop_t* loop;
+   size_t len;
+@@ -84,21 +105,29 @@ int uv_fs_poll_start(uv_fs_poll_t* handle,
+
+   ctx->loop = loop;
+   ctx->poll_cb = cb;
++#if defined(UV_PLATFORM_KANDELO)
++  ctx->poll_cb64 = cb64;
++#endif
+   ctx->interval = interval ? interval : 1;
+   ctx->start_time = uv_now(loop);
+   ctx->parent_handle = handle;
+   memcpy(ctx->path, path, len + 1);
+
+   err = uv_timer_init(loop, &ctx->timer_handle);
+-  if (err < 0)
+-    goto error;
++  if (err < 0) {
++    uv__free(ctx);
++    return err;
++  }
+
+   ctx->timer_handle.flags |= UV_HANDLE_INTERNAL;
+   uv__handle_unref(&ctx->timer_handle);
+
+-  err = uv_fs_stat(loop, &ctx->fs_req, ctx->path, poll_cb);
+-  if (err < 0)
+-    goto error;
++  err = poll_stat(ctx);
++  if (err < 0) {
++    uv_fs_req_cleanup(&ctx->fs_req);
++    uv_close((uv_handle_t*) &ctx->timer_handle, poll_start_failed);
++    return err;
++  }
+
+   if (handle->poll_ctx != NULL)
+     ctx->previous = handle->poll_ctx;
+@@ -106,13 +135,33 @@ int uv_fs_poll_start(uv_fs_poll_t* handle,
+   uv__handle_start(handle);
+
+   return 0;
++}
+
+-error:
+-  uv__free(ctx);
+-  return err;
++
++int uv_fs_poll_start(uv_fs_poll_t* handle,
++                     uv_fs_poll_cb cb,
++                     const char* path,
++                     unsigned int interval) {
++  return fs_poll_start(handle, cb,
++#if defined(UV_PLATFORM_KANDELO)
++                       NULL,
++#endif
++                       path, interval);
+ }
+
+
++#if defined(UV_PLATFORM_KANDELO)
++int uv_kandelo_fs_poll_start64(uv_fs_poll_t* handle,
++                              uv_kandelo_fs_poll64_cb cb,
++                              const char* path,
++                              unsigned int interval) {
++  if (cb == NULL)
++    return UV_EINVAL;
++  return fs_poll_start(handle, NULL, cb, path, interval);
++}
++#endif
++
++
+ int uv_fs_poll_stop(uv_fs_poll_t* handle) {
+   struct poll_ctx* ctx;
+
+@@ -180,11 +229,53 @@ static void timer_cb(uv_timer_t* timer) {
+   assert(ctx->parent_handle->poll_ctx == ctx);
+   ctx->start_time = uv_now(ctx->loop);
+
+-  if (uv_fs_stat(ctx->loop, &ctx->fs_req, ctx->path, poll_cb))
++  if (poll_stat(ctx))
+     abort();
+ }
+
+
++#if defined(UV_PLATFORM_KANDELO)
++static int statbuf64_eq(const uv_kandelo_stat64_t* a, const uv_kandelo_stat64_t* b) {
++  return a->st_ctim.tv_nsec == b->st_ctim.tv_nsec
++      && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec
++      && a->st_birthtim.tv_nsec == b->st_birthtim.tv_nsec
++      && a->st_ctim.tv_sec == b->st_ctim.tv_sec
++      && a->st_mtim.tv_sec == b->st_mtim.tv_sec
++      && a->st_birthtim.tv_sec == b->st_birthtim.tv_sec
++      && a->st_size == b->st_size
++      && a->st_mode == b->st_mode
++      && a->st_uid == b->st_uid
++      && a->st_gid == b->st_gid
++      && a->st_ino == b->st_ino
++      && a->st_dev == b->st_dev
++      && a->st_flags == b->st_flags
++      && a->st_gen == b->st_gen;
++}
++
++
++static void report_stat64(struct poll_ctx* ctx, uv_fs_t* req) {
++  const uv_kandelo_stat64_t* current;
++  static const uv_kandelo_stat64_t zero;
++
++  if (req->result != 0) {
++    if (ctx->busy_polling != req->result) {
++      ctx->poll_cb64(ctx->parent_handle, req->result, &ctx->statbuf64, &zero);
++      ctx->busy_polling = req->result;
++    }
++    return;
++  }
++
++  current = req->ptr;
++  if (ctx->busy_polling < 0 ||
++      (ctx->busy_polling > 0 && !statbuf64_eq(&ctx->statbuf64, current)))
++    ctx->poll_cb64(ctx->parent_handle, 0, &ctx->statbuf64, current);
++
++  ctx->statbuf64 = *current;
++  ctx->busy_polling = 1;
++}
++#endif
++
++
+ static void poll_cb(uv_fs_t* req) {
+   uv_stat_t* statbuf;
+   struct poll_ctx* ctx;
+@@ -194,9 +285,17 @@ static void poll_cb(uv_fs_t* req) {
+   ctx = container_of(req, struct poll_ctx, fs_req);
+   handle = ctx->parent_handle;
+
+-  if (!uv_is_active((uv_handle_t*)handle) || uv__is_closing(handle))
++  if (handle->poll_ctx != ctx ||
++      !uv_is_active((uv_handle_t*)handle) || uv__is_closing(handle))
+     goto out;
+
++#if defined(UV_PLATFORM_KANDELO)
++  if (ctx->poll_cb64 != NULL) {
++    report_stat64(ctx, req);
++    goto out;
++  }
++#endif
++
+   if (req->result != 0) {
+     if (ctx->busy_polling != req->result) {
+       ctx->poll_cb(ctx->parent_handle,
+@@ -220,7 +319,8 @@ static void poll_cb(uv_fs_t* req) {
+ out:
+   uv_fs_req_cleanup(req);
+
+-  if (!uv_is_active((uv_handle_t*)handle) || uv__is_closing(handle)) {
++  if (handle->poll_ctx != ctx ||
++      !uv_is_active((uv_handle_t*)handle) || uv__is_closing(handle)) {
+     uv_close((uv_handle_t*)&ctx->timer_handle, timer_close_cb);
+     return;
+   }
+diff --git a/src/unix/fs.c b/src/unix/fs.c
+index b02875c..4676b65 100644
+--- a/src/unix/fs.c
++++ b/src/unix/fs.c
+@@ -1680,6 +1680,61 @@ static ssize_t uv__fs_write_all(uv_fs_t* req) {
+ }
+
+
++#if defined(UV_PLATFORM_KANDELO)
++static int uv__fs_kandelo_stat64(uv_fs_t* req) {
++  struct stat src;
++  uv_kandelo_stat64_t* dst;
++  int result;
++
++  switch (req->fs_type) {
++    case UV_FS_STAT:
++      result = uv__stat(req->path, &src);
++      break;
++    case UV_FS_LSTAT:
++      result = uv__lstat(req->path, &src);
++      break;
++    case UV_FS_FSTAT:
++      result = uv__fstat(req->file, &src);
++      break;
++    default:
++      abort();
++  }
++  if (result != 0)
++    return result;
++
++  dst = uv__malloc(sizeof(*dst));
++  if (dst == NULL)
++    return UV_ENOMEM;
++
++  *dst = (uv_kandelo_stat64_t) {
++    .st_dev = src.st_dev,
++    .st_mode = src.st_mode,
++    .st_nlink = src.st_nlink,
++    .st_uid = src.st_uid,
++    .st_gid = src.st_gid,
++    .st_rdev = src.st_rdev,
++    .st_ino = src.st_ino,
++    .st_size = src.st_size,
++    .st_blksize = src.st_blksize,
++    .st_blocks = src.st_blocks,
++    .st_atim = {src.st_atim.tv_sec, src.st_atim.tv_nsec},
++    .st_mtim = {src.st_mtim.tv_sec, src.st_mtim.tv_nsec},
++    .st_ctim = {src.st_ctim.tv_sec, src.st_ctim.tv_nsec},
++    .st_birthtim = {src.st_ctim.tv_sec, src.st_ctim.tv_nsec},
++  };
++  req->ptr = dst;
++  return 0;
++}
++
++/* The operation and request ABI are the same as for the narrow result.
++ * Only these three stat operations use flags to select the result width.
++ */
++#define UV__FS_STAT_RESULT(req, narrow)                                       \
++  ((req)->flags ? uv__fs_kandelo_stat64(req) : (narrow))
++#else
++#define UV__FS_STAT_RESULT(req, narrow) (narrow)
++#endif
++
+ static void uv__fs_work(struct uv__work* w) {
+   int retry_on_eintr;
+   uv_fs_t* req;
+@@ -1707,12 +1762,12 @@ static void uv__fs_work(struct uv__work* w) {
+     X(FCHOWN, fchown(req->file, req->uid, req->gid));
+     X(LCHOWN, lchown(req->path, req->uid, req->gid));
+     X(FDATASYNC, uv__fs_fdatasync(req));
+-    X(FSTAT, uv__fs_fstat(req->file, &req->statbuf));
++    X(FSTAT, UV__FS_STAT_RESULT(req, uv__fs_fstat(req->file, &req->statbuf)));
+     X(FSYNC, uv__fs_fsync(req));
+     X(FTRUNCATE, ftruncate(req->file, req->off));
+     X(FUTIME, uv__fs_futime(req));
+     X(LUTIME, uv__fs_lutime(req));
+-    X(LSTAT, uv__fs_lstat(req->path, &req->statbuf));
++    X(LSTAT, UV__FS_STAT_RESULT(req, uv__fs_lstat(req->path, &req->statbuf)));
+     X(LINK, link(req->path, req->new_path));
+     X(MKDIR, mkdir(req->path, req->mode));
+     X(MKDTEMP, uv__fs_mkdtemp(req));
+@@ -1728,7 +1783,7 @@ static void uv__fs_work(struct uv__work* w) {
+     X(RENAME, rename(req->path, req->new_path));
+     X(RMDIR, rmdir(req->path));
+     X(SENDFILE, uv__fs_sendfile(req));
+-    X(STAT, uv__fs_stat(req->path, &req->statbuf));
++    X(STAT, UV__FS_STAT_RESULT(req, uv__fs_stat(req->path, &req->statbuf)));
+     X(STATFS, uv__fs_statfs(req));
+     X(SYMLINK, symlink(req->path, req->new_path));
+     X(UNLINK, unlink(req->path));
+@@ -1744,7 +1799,8 @@ static void uv__fs_work(struct uv__work* w) {
+   else
+     req->result = r;
+
+-  if (r == 0 && (req->fs_type == UV_FS_STAT ||
++  if (r == 0 && req->ptr == NULL &&
++                (req->fs_type == UV_FS_STAT ||
+                  req->fs_type == UV_FS_FSTAT ||
+                  req->fs_type == UV_FS_LSTAT)) {
+     req->ptr = &req->statbuf;
+@@ -1878,12 +1934,27 @@ int uv_fs_fdatasync(uv_loop_t* loop, uv_fs_t* req, uv_file file, uv_fs_cb cb) {
+ int uv_fs_fstat(uv_loop_t* loop, uv_fs_t* req, uv_file file, uv_fs_cb cb) {
+   INIT(FSTAT);
+   req->file = file;
++#if defined(UV_PLATFORM_KANDELO)
++  req->flags = 0;
++#endif
+   if (cb != NULL)
+     if (uv__iou_fs_statx(loop, req, /* is_fstat */ 1, /* is_lstat */ 0))
+       return 0;
+   POST;
+ }
+
++#if defined(UV_PLATFORM_KANDELO)
++int uv_kandelo_fs_fstat64(uv_loop_t* loop,
++                        uv_fs_t* req,
++                        uv_file file,
++                        uv_fs_cb cb) {
++  INIT(FSTAT);
++  req->file = file;
++  req->flags = 1;
++  POST;
++}
++#endif
++
+
+ int uv_fs_fsync(uv_loop_t* loop, uv_fs_t* req, uv_file file, uv_fs_cb cb) {
+   INIT(FSYNC);
+@@ -1940,12 +2011,27 @@ int uv_fs_lutime(uv_loop_t* loop,
+ int uv_fs_lstat(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_fs_cb cb) {
+   INIT(LSTAT);
+   PATH;
++#if defined(UV_PLATFORM_KANDELO)
++  req->flags = 0;
++#endif
+   if (cb != NULL)
+     if (uv__iou_fs_statx(loop, req, /* is_fstat */ 0, /* is_lstat */ 1))
+       return 0;
+   POST;
+ }
+
++#if defined(UV_PLATFORM_KANDELO)
++int uv_kandelo_fs_lstat64(uv_loop_t* loop,
++                        uv_fs_t* req,
++                        const char* path,
++                        uv_fs_cb cb) {
++  INIT(LSTAT);
++  PATH;
++  req->flags = 1;
++  POST;
++}
++#endif
++
+
+ int uv_fs_link(uv_loop_t* loop,
+                uv_fs_t* req,
+@@ -2159,12 +2245,27 @@ int uv_fs_sendfile(uv_loop_t* loop,
+ int uv_fs_stat(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_fs_cb cb) {
+   INIT(STAT);
+   PATH;
++#if defined(UV_PLATFORM_KANDELO)
++  req->flags = 0;
++#endif
+   if (cb != NULL)
+     if (uv__iou_fs_statx(loop, req, /* is_fstat */ 0, /* is_lstat */ 0))
+       return 0;
+   POST;
+ }
+
++#if defined(UV_PLATFORM_KANDELO)
++int uv_kandelo_fs_stat64(uv_loop_t* loop,
++                        uv_fs_t* req,
++                        const char* path,
++                        uv_fs_cb cb) {
++  INIT(STAT);
++  PATH;
++  req->flags = 1;
++  POST;
++}
++#endif
++
+
+ int uv_fs_symlink(uv_loop_t* loop,
+                   uv_fs_t* req,
