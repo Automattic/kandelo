@@ -9,6 +9,8 @@ dependency_only = [
   "snkrx-source",
   "stb-source",
   "ldc-bootstrap-linux-aarch64",
+  "ldc-bootstrap-linux-x86_64",
+  "ldc-bootstrap-osx-arm64",
   "libyaml-source",
   "llvm-project-source",
   "netsurf-buildsystem-source",
@@ -26,7 +28,7 @@ dependency_only = [
 registry_non_roots = [
   { name = "node-native-lifetime-tests", reason = "unshipped native Node lifetime qualification fixture; resolved explicitly by diagnostic runs" },
   { name = "flang-browser-bundle", reason = "optional Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
-  { name = "d-browser-bundle", reason = "optional D compiler and DUB; builds only on ARM64 Linux, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "d-browser-bundle", reason = "optional D compiler and DUB; a long build that compiles two LLVM trees and boots a Kandelo build machine, so resolve explicitly instead of blocking the standard shell and automatic builds" },
 ]
 
 [[packages]]

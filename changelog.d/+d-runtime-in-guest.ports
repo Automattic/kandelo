@@ -1,0 +1,7 @@
+**Build the optional D toolchain on macOS and x86_64 Linux.** The
+`d-browser-bundle` package now builds DRuntime and Phobos inside Kandelo
+with its own guest `ldc2`, so their compile-time `real` values are
+binary128 on every supported build machine, not only on ARM64 Linux.
+Compile-time `exp`, `log` and `log2` in the guest compiler stay double
+precision until Kandelo's musl gains binary128 versions.
+[Build notes](https://github.com/Automattic/kandelo/blob/main/packages/registry/d-browser-bundle/README.md).

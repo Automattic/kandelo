@@ -7,17 +7,18 @@ source "$repo/scripts/package-build-roots.sh"
 kandelo_package_load_source_metadata "$script_dir"
 kandelo_package_prepare_build_roots "$script_dir" wasm32
 
-# LDC evaluates D's `real` at compile time in the build machine's long
-# double, and the guest's real is binary128. Only ARM64 Linux among the
-# supported build machines has a binary128 long double, and the bootstrap
-# compiler (ldc-bootstrap-linux-aarch64) is its official LDC release. On
-# any other machine this build would produce DRuntime and Phobos with
-# rounded constants, so stop before staging anything.
-if [[ "$(uname -s)" != Linux || "$(uname -m)" != aarch64 ]]; then
-    printf 'ERROR: d-browser-bundle builds only on ARM64 Linux, not %s %s.\n' "$(uname -s)" "$(uname -m)" >&2
-    printf 'See packages/registry/d-browser-bundle/README.md.\n' >&2
-    exit 2
-fi
+# LDC is written in D. Its official release for the build machine compiles
+# the build-machine LDC and DUB's man-page generator; nothing from it is
+# shipped. Each supported build machine has its own declared source package.
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) bootstrap_package=ldc-bootstrap-osx-arm64 ;;
+    Linux-x86_64) bootstrap_package=ldc-bootstrap-linux-x86_64 ;;
+    Linux-aarch64) bootstrap_package=ldc-bootstrap-linux-aarch64 ;;
+    *)
+        printf 'ERROR: d-browser-bundle has no LDC bootstrap compiler for %s %s.\n' "$(uname -s)" "$(uname -m)" >&2
+        exit 2
+        ;;
+esac
 
 source "$repo/sdk/activate.sh"
 work="$KANDELO_PACKAGE_WORK_DIR"
@@ -29,7 +30,7 @@ source "$repo/sdk/d/lib.sh"
 kandelo_package_stage_primary_source d-browser-bundle "$work/ldc-pristine" "$work"
 kandelo_package_stage_source_dependency llvm-project-source "$work/llvm-pristine" "$work"
 kandelo_package_stage_source_dependency dub-source "$work/dub-pristine" "$work"
-kandelo_package_stage_source_dependency ldc-bootstrap-linux-aarch64 "$work/bootstrap" "$work"
+kandelo_package_stage_source_dependency "$bootstrap_package" "$work/bootstrap" "$work"
 bootstrap="$work/bootstrap/bin/ldmd2"
 
 kandelo_d_prepare_llvm_source "$work/llvm-pristine" "$work/llvm-source"
@@ -37,15 +38,34 @@ cp "$work/llvm-pristine/llvm/LICENSE.TXT" "$work/llvm-LICENSE.TXT"
 rm -rf "$work/llvm-pristine"
 kandelo_d_build_native_llvm "$work/llvm-source" "$work/llvm-native"
 
+# The build-machine LDC compiles LDC itself and DUB for the guest. It
+# evaluates compile-time `real` in the build machine's long double, which
+# is not binary128 on most build machines, so it builds DRuntime and
+# Phobos only as a first pass: enough to link a guest ldc2, which then
+# builds the shipped DRuntime and Phobos inside Kandelo.
 sdk="$work/sdk"
 mkdir "$sdk"
 kandelo_d_prepare_ldc_source "$work/ldc-pristine" "$sdk/release-src"
-kandelo_d_build_host_sdk "$sdk" "$bootstrap" "$work/llvm-native/bin/llvm-config"
+kandelo_d_build_host_ldc "$sdk" "$bootstrap" "$work/llvm-native/bin/llvm-config"
+kandelo_d_build_host_runtime "$sdk"
 
 guest="$work/guest"
-mkdir "$guest"
-kandelo_d_build_guest_tree "$sdk" "$work/llvm-source" "$work/llvm-native/bin/llvm-tblgen" "$guest"
+mkdir -p "$guest/first-ldc2"
+kandelo_d_build_guest_llvm "$work/llvm-source" "$work/llvm-native/bin/llvm-tblgen" "$guest/llvm-build"
+kandelo_d_configure_guest_ldc "$sdk" "$guest/llvm-build" "$guest"
+kandelo_d_link_guest_ldc "$guest/ldc-build"
+kandelo_d_prepare_guest_ldc "$guest/ldc-build" "$guest/first-ldc2/ldc2" "$guest" no-optimize
+
+# Runs the compile-time binary128 check in the guest ldc2, then replaces
+# the first-pass archives in $sdk/runtime-build/lib with the guest-built
+# ones. Everything linked after this point links those.
+kandelo_d_build_runtime_in_guest "$sdk" "$guest/first-ldc2/ldc2" "$guest/runtime"
+
 usr="$guest/usr"
+mkdir -p "$usr/bin"
+kandelo_d_link_guest_ldc "$guest/ldc-build"
+kandelo_d_prepare_guest_ldc "$guest/ldc-build" "$usr/bin/ldc2" "$guest" optimize
+kandelo_d_stage_guest_tree "$sdk" "$usr" "$guest"
 kandelo_d_build_dub "$sdk" "$work/dub-pristine" "$usr/bin/dub" \
     "$WASM_POSIX_DEP_LIBCURL_DIR" "$WASM_POSIX_DEP_OPENSSL_DIR" "$WASM_POSIX_DEP_ZLIB_DIR"
 

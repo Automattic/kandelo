@@ -94,33 +94,44 @@ kandelo_d_build_native_llvm() {
     kandelo_d_require_llvm "$build/bin/llvm-config"
 }
 
-# Build the host LDC and the wasm32 DRuntime and Phobos in <sdk>, which
-# must hold the patched source at <sdk>/release-src.
-kandelo_d_build_host_sdk() {
-    local sdk="$1" bootstrap="$2" llvm_config="$3" jobs continuation continuation_library
-    local -a target_flags
-    jobs="$(kandelo_d_jobs)"
+# The target flags every DRuntime, Phobos and probe compile here uses.
+KANDELO_D_TARGET_FLAGS=(
+    -mtriple=wasm32-unknown-kandelo-musl
+    -mattr=+atomics,+bulk-memory,+mutable-globals
+    --wasm-enable-eh
+    --wasm-use-legacy-eh=false
+)
+
+# Build the build-machine LDC (ldc2 and ldmd2) in <sdk>/ldc-build from the
+# patched source at <sdk>/release-src.
+kandelo_d_build_host_ldc() {
+    local sdk="$1" bootstrap="$2" llvm_config="$3"
     kandelo_d_require_llvm "$llvm_config" || return
     cmake -S "$sdk/release-src" -B "$sdk/ldc-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DD_COMPILER="$bootstrap" \
         -DLLVM_CONFIG="$llvm_config" \
         -DLDC_BUILD_RUNTIME=OFF -DLDC_ENABLE_PLUGINS=OFF -DLDC_INSTALL_LTOPLUGIN=OFF || return
-    cmake --build "$sdk/ldc-build" --target ldc2 ldmd2 --parallel "$jobs" || return
+    cmake --build "$sdk/ldc-build" --target ldc2 ldmd2 --parallel "$(kandelo_d_jobs)"
+}
 
-    target_flags=(
-        -mtriple=wasm32-unknown-kandelo-musl
-        -mattr=+atomics,+bulk-memory,+mutable-globals
-        --wasm-enable-eh
-        --wasm-use-legacy-eh=false
-    )
-    # LDC evaluates `real` at compile time in the build machine's long
-    # double. The guest's real is binary128, so only a build machine whose
-    # long double is binary128 (ARM64 Linux) builds DRuntime and Phobos
-    # correctly; elsewhere this probe stops the build.
-    "$sdk/ldc-build/bin/ldc2" -conf= -o- "${target_flags[@]}" \
+# Stop unless the build-machine LDC in <sdk> keeps binary128 `real` values
+# at compile time. LDC evaluates `real` in the build machine's long double,
+# which is binary128 only on ARM64 Linux among the supported build
+# machines. Only the development SDK (build.sh) needs this. The package
+# builds DRuntime and Phobos inside Kandelo with the guest compiler
+# instead (kandelo_d_build_runtime_in_guest).
+kandelo_d_check_host_real() {
+    local sdk="$1"
+    "$sdk/ldc-build/bin/ldc2" -conf= -o- "${KANDELO_D_TARGET_FLAGS[@]}" \
         -I="$sdk/release-src/runtime/druntime/src" -I="$sdk/ldc-build/import" \
-        "$KANDELO_D_DIR/test/quad_precision.d" || return
+        "$KANDELO_D_DIR/test/quad_precision.d"
+}
 
+# Build the continuation library and the wasm32 DRuntime and Phobos in
+# <sdk>/runtime-build with the build-machine LDC. Their compile-time `real`
+# values are the build machine's long double (kandelo_d_check_host_real).
+kandelo_d_build_host_runtime() {
+    local sdk="$1" continuation continuation_library
     continuation="$KANDELO_D_REPO_ROOT/sdk/kandelo/continuation"
     continuation_library="$sdk/runtime-build/lib/libkandelo-continuation.a"
     mkdir -p "$(dirname "$continuation_library")" || return
@@ -136,22 +147,64 @@ kandelo_d_build_host_sdk() {
         -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DRT_ARCHIVE_WITH_LDC=OFF \
         '-DTARGET_SYSTEM=Kandelo;UNIX;musl' \
         "-DKANDELO_CONTINUATION_LIBRARY:FILEPATH=$continuation_library" \
-        "-DD_EXTRA_FLAGS=$(IFS=';'; printf '%s' "${target_flags[*]}")" || return
-    cmake --build "$sdk/runtime-build" --target druntime-ldc phobos2-ldc --parallel "$jobs"
+        "-DD_EXTRA_FLAGS=$(IFS=';'; printf '%s' "${KANDELO_D_TARGET_FLAGS[*]}")" || return
+    cmake --build "$sdk/runtime-build" --target druntime-ldc phobos2-ldc --parallel "$(kandelo_d_jobs)"
 }
 
-# Build the guest LLVM, ldc2 and the linker entry point and stage the /usr
-# tree at <work>/usr: bin/ldc2 and its ldc2.conf, libexec/kandelo-d-link,
-# the D imports under include/d and the runtime archives under lib/d.
-# <llvm-source> is a tree from kandelo_d_prepare_llvm_source and
-# <llvm-tblgen> runs on the build machine. WASM_POSIX_SYSROOT must hold
-# libc++ (kandelo_package_prepare_private_sysroot ... libcxx).
-kandelo_d_build_guest_tree() {
-    local sdk="$1" llvm_source="$2" llvm_tblgen="$3" work="$4"
-    local jobs llvm_build ldc_source ldc_build runtime libraries flags stage digest
-    local -a cross
-    jobs="$(kandelo_d_jobs)"
-    cross=(
+# Build the host LDC and the wasm32 DRuntime and Phobos in <sdk>, which
+# must hold the patched source at <sdk>/release-src. This is the development
+# SDK; it refuses a build machine without a binary128 long double.
+kandelo_d_build_host_sdk() {
+    local sdk="$1" bootstrap="$2" llvm_config="$3"
+    kandelo_d_build_host_ldc "$sdk" "$bootstrap" "$llvm_config" || return
+    kandelo_d_check_host_real "$sdk" || return
+    kandelo_d_build_host_runtime "$sdk"
+}
+
+# Rebuild DRuntime and Phobos inside a Kandelo machine with <guest-ldc2>
+# (from kandelo_d_prepare_guest_ldc) and replace the archives in
+# <sdk>/runtime-build/lib with the results. The guest compiler's `real` is
+# the target's binary128, so compile-time values come out the same on any
+# build machine. <workspace> must be a new directory below
+# WASM_POSIX_DEP_WORK_DIR; the machine mounts it at /build.
+#
+# The runtime's CMake project, configured and built on the build machine by
+# kandelo_d_build_host_runtime, chooses the sources and flags. CMake and
+# Ninja are not guest tools, so guest-runtime-makefile.py turns Ninja's
+# command list into a Makefile with guest paths, which make runs in the
+# guest. Needs the kernel and kandelo-build-image package dependencies
+# (scripts/guest-build.sh).
+kandelo_d_build_runtime_in_guest() {
+    local sdk="$1" guest_ldc2="$2" workspace="$3" library check
+    mkdir "$workspace" "$workspace/bin" || return
+    install -m 0755 "$guest_ldc2" "$workspace/bin/ldc2" || return
+    install -m 0644 "$KANDELO_D_DIR/test/quad_precision.d" "$workspace/quad_precision.d" || return
+    ninja -C "$sdk/runtime-build" -t commands druntime-ldc phobos2-ldc \
+        > "$workspace.commands" || return
+    python3 "$KANDELO_D_DIR/guest-runtime-makefile.py" \
+        --commands "$workspace.commands" \
+        --map "$sdk/runtime-build=/build/out" \
+        --map "$sdk/release-src/runtime=/deps/d-runtime" \
+        --compiler "$sdk/ldc-build/bin/ldc2=/build/bin/ldc2" \
+        --workdir /build/out --output "$workspace/runtime.mk" || return
+
+    # The compile-time binary128 check runs in the guest compiler first, so
+    # a compiler that rounds `real` stops the build before any library.
+    check="/build/bin/ldc2 -conf= -o- ${KANDELO_D_TARGET_FLAGS[*]}"
+    check+=" -I=/deps/d-runtime/druntime/src /build/quad_precision.d"
+    source "$KANDELO_D_REPO_ROOT/scripts/guest-build.sh" || return
+    kandelo_guest_build --workspace "$workspace" \
+        --input /deps/d-runtime="$sdk/release-src/runtime" \
+        -- /bin/sh -c "set -e; cd /build; $check; echo 'binary128 compile-time check passed'; make -j$(kandelo_d_jobs) -f runtime.mk" || return
+
+    for library in libdruntime-ldc.a libphobos2-ldc.a; do
+        install -m 0644 "$workspace/out/lib/$library" "$sdk/runtime-build/lib/$library" || return
+    done
+}
+
+# The CMake arguments that cross-compile for the guest with the Kandelo SDK.
+kandelo_d_cross_cmake_args() {
+    KANDELO_D_CROSS_CMAKE_ARGS=(
         -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_SYSTEM_NAME=Kandelo
         "-DCMAKE_MODULE_PATH=$KANDELO_D_REPO_ROOT/sdk/cmake" -DCMAKE_SYSTEM_PROCESSOR=wasm32
         -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
@@ -160,8 +213,16 @@ kandelo_d_build_guest_tree() {
         "-DCMAKE_AR=$(command -v wasm32posix-ar)"
         "-DCMAKE_RANLIB=$(command -v wasm32posix-ranlib)"
     )
-    llvm_build="$work/llvm-build"
-    cmake -G Ninja -S "$llvm_source/llvm" -B "$llvm_build" "${cross[@]}" \
+}
+
+# Cross-build the WebAssembly backend of LLVM as guest libraries in
+# <llvm-build>. <llvm-source> is a tree from kandelo_d_prepare_llvm_source
+# and <llvm-tblgen> runs on the build machine. WASM_POSIX_SYSROOT must hold
+# libc++ (kandelo_package_prepare_private_sysroot ... libcxx).
+kandelo_d_build_guest_llvm() {
+    local llvm_source="$1" llvm_tblgen="$2" llvm_build="$3"
+    kandelo_d_cross_cmake_args
+    cmake -G Ninja -S "$llvm_source/llvm" -B "$llvm_build" "${KANDELO_D_CROSS_CMAKE_ARGS[@]}" \
         "-DCMAKE_C_FLAGS=-O1 -g0 $KANDELO_D_TAIL_CALLS -include endian.h" \
         "-DCMAKE_CXX_FLAGS=-O1 -g0 $KANDELO_D_TAIL_CALLS -fno-exceptions -fno-rtti -include endian.h" \
         -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
@@ -176,8 +237,16 @@ kandelo_d_build_guest_tree() {
         -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_THREADS=ON \
         -DLLVM_ENABLE_EH=OFF -DLLVM_ENABLE_RTTI=OFF \
         -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_LINK_LLVM_DYLIB=OFF -DBUILD_SHARED_LIBS=OFF || return
-    cmake --build "$llvm_build" --target llvm-libraries --parallel "$jobs" || return
+    cmake --build "$llvm_build" --target llvm-libraries --parallel "$(kandelo_d_jobs)"
+}
 
+# Configure the guest ldc2 in <work>/ldc-build from <sdk>/release-src plus
+# the guest patch, against the guest LLVM in <llvm-build>. The build-machine
+# LDC compiles it, and it links the runtime archives that are in
+# <sdk>/runtime-build/lib when kandelo_d_link_guest_ldc runs.
+kandelo_d_configure_guest_ldc() {
+    local sdk="$1" llvm_build="$2" work="$3" ldc_source runtime libraries flags
+    kandelo_d_cross_cmake_args
     ldc_source="$work/ldc-source"
     cp -R "$sdk/release-src" "$ldc_source" || return
     patch --batch --fuzz=0 -p1 -d "$ldc_source" < "$KANDELO_D_DIR/ldc-$KANDELO_D_LDC_VERSION-guest.patch" || return
@@ -186,51 +255,80 @@ kandelo_d_build_guest_tree() {
     flags="-conf= --mtriple=wasm32-unknown-kandelo-musl --mattr=+atomics,+bulk-memory,+mutable-globals,+tail-call"
     flags+=" --wasm-enable-eh --wasm-use-legacy-eh=false -gcc=wasm32posix-cc"
     flags+=" -I='$runtime/druntime/src' -I='$runtime/phobos' -I='$sdk/ldc-build/import'"
-    ldc_build="$work/ldc-build"
     # -O0 at the link (after MinSizeRel's -Os) stops clang from scheduling its
     # post-link wasm-opt. That pass inlines: in ldc2 it merged about 81,000
     # functions into 37,500, and the fewer but larger frames overflowed
-    # WebKit's first-tier Wasm stack again. The size optimization runs below,
-    # with inlining disabled.
-    cmake -G Ninja -S "$ldc_source" -B "$ldc_build" "${cross[@]}" \
+    # WebKit's first-tier Wasm stack again. The size optimization runs in
+    # kandelo_d_prepare_guest_ldc, with inlining disabled.
+    cmake -G Ninja -S "$ldc_source" -B "$work/ldc-build" "${KANDELO_D_CROSS_CMAKE_ARGS[@]}" \
         "-DCMAKE_CXX_FLAGS=$KANDELO_D_TAIL_CALLS -fno-rtti -fno-exceptions -include endian.h" \
         '-DCMAKE_EXE_LINKER_FLAGS=-Wl,--threads=1 -pthread -O0' \
         "-DLLVM_DIR=$llvm_build/lib/cmake/llvm" \
         "-DD_COMPILER=$sdk/ldc-build/bin/ldmd2" "-DD_COMPILER_FLAGS=$flags" \
         "-DD_LINKER_ARGS=$libraries/libphobos2-ldc.a;$libraries/libdruntime-ldc.a;$libraries/libkandelo-continuation.a;-lm" \
-        -DLDC_BUILD_RUNTIME=OFF -DLDC_ENABLE_PLUGINS=OFF -DLDC_INSTALL_LTOPLUGIN=OFF || return
-    cmake --build "$ldc_build" --target ldc2 --parallel "$jobs" || return
+        -DLDC_BUILD_RUNTIME=OFF -DLDC_ENABLE_PLUGINS=OFF -DLDC_INSTALL_LTOPLUGIN=OFF
+}
 
-    stage="$work/usr"
-    mkdir -p "$stage"/{bin,libexec,lib/d,include/d} || return
+# Link, or relink, the guest ldc2 in <ldc-build> against the runtime
+# archives now in the SDK's runtime-build/lib.
+kandelo_d_link_guest_ldc() {
+    local ldc_build="$1"
+    rm -f "$ldc_build/bin/ldc2.wasm"
+    cmake --build "$ldc_build" --target ldc2 --parallel "$(kandelo_d_jobs)"
+}
+
+# Make the linked <ldc-build>/bin/ldc2.wasm runnable in a guest at
+# <output>: run the fork instrumenter and stamp the ABI contract. With
+# `optimize` (the default), also optimize for size without inlining, for
+# the stack depth reason in kandelo_d_configure_guest_ldc. <scratch> holds
+# the intermediate module.
+kandelo_d_prepare_guest_ldc() {
+    local ldc_build="$1" output="$2" scratch="$3" mode="${4:-optimize}"
     # ldc2 has no fork path once LLVM spawns its tools and DRuntime has no
     # fork-based marking, so the instrumenter leaves it unchanged and skips
-    # its own wasm-opt. Optimize for size here without inlining, for the stack
-    # depth reason above.
-    # [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] -Os schedules
-    # Binaryen 133's constraint-analysis pass, which aborts on some LLVM 23 code
-    # and measured no worthwhile win; Kandelo skips it everywhere until a
-    # re-measured decision (docs/future-improvements.md) says otherwise.
+    # its own wasm-opt.
     "$KANDELO_D_REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$ldc_build/bin/ldc2.wasm" \
-        -o "$work/ldc2.instrumented.wasm" || return
-    wasm-opt "$work/ldc2.instrumented.wasm" --no-inline='*' -Os \
-        --skip-pass=constraint-analysis --strip-debug --strip-producers \
-        -o "$stage/bin/ldc2" || return
+        -o "$scratch/ldc2.instrumented.wasm" || return
+    if [[ "$mode" == optimize ]]; then
+        # [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] -Os schedules
+        # Binaryen 133's constraint-analysis pass, which aborts on some LLVM 23 code
+        # and measured no worthwhile win; Kandelo skips it everywhere until a
+        # re-measured decision (docs/future-improvements.md) says otherwise.
+        wasm-opt "$scratch/ldc2.instrumented.wasm" --no-inline='*' -Os \
+            --skip-pass=constraint-analysis --strip-debug --strip-producers \
+            -o "$output" || return
+        rm -f "$scratch/ldc2.instrumented.wasm"
+    else
+        mv "$scratch/ldc2.instrumented.wasm" "$output" || return
+    fi
     kandelo_d_prepare_abi_stamp || return
-    abi_contract_stamp "$stage/bin/ldc2" || return
+    abi_contract_stamp "$output" || return
+    chmod 0755 "$output"
+}
+
+# Stage the rest of the /usr tree at <stage> around the guest ldc2 at
+# <stage>/bin/ldc2: its ldc2.conf, libexec/kandelo-d-link, the D imports
+# under include/d, and the runtime archives from <sdk>/runtime-build/lib
+# under lib/d. <scratch> holds intermediate files.
+kandelo_d_stage_guest_tree() {
+    local sdk="$1" stage="$2" scratch="$3" runtime digest
+    runtime="$sdk/release-src/runtime"
+    mkdir -p "$stage"/{bin,libexec,lib/d,include/d} || return
     install -m 0644 "$KANDELO_D_DIR/ldc2.conf" "$stage/bin/ldc2.conf" || return
     "$KANDELO_D_DIR/build-program.sh" "$sdk" "$stage/libexec/kandelo-d-link" "$KANDELO_D_DIR/guest-link.d" || return
-    chmod 0755 "$stage/bin/ldc2" "$stage/libexec/kandelo-d-link" || return
+    chmod 0755 "$stage/libexec/kandelo-d-link" || return
     cp -R "$runtime/druntime/src" "$stage/include/d/druntime" || return
     cp -R "$runtime/phobos" "$stage/include/d/phobos" || return
     cp -R "$sdk/ldc-build/import" "$stage/include/d/ldc" || return
-    cp "$libraries/"{libphobos2-ldc,libdruntime-ldc,libkandelo-continuation}.a "$stage/lib/d/" || return
+    install -m 0644 "$sdk/runtime-build/lib/"{libphobos2-ldc,libdruntime-ldc,libkandelo-continuation}.a \
+        "$stage/lib/d/" || return
 
     # kandelo-d-link links this object into every program the guest ldc2
     # builds, so each records the program ABI contract this tree was built
     # for.
+    kandelo_d_prepare_abi_stamp || return
     digest="$("$KANDELO_ABI_STAMP_XTASK" abi-program-digest "$KANDELO_D_REPO_ROOT/abi/snapshot.json")" || return
-    python3 - "$digest" "$work/kandelo-abi.s" <<'PY' || return
+    python3 - "$digest" "$scratch/kandelo-abi.s" <<'PY' || return
 from pathlib import Path
 import sys
 
@@ -240,7 +338,21 @@ if len(digest) != 32:
 data = ",".join(str(value) for value in digest)
 Path(sys.argv[2]).write_text('.section .custom_section.kandelo.abi.contract,"",@\n.byte ' + data + '\n')
 PY
-    wasm32posix-cc -c "$work/kandelo-abi.s" -o "$stage/lib/d/kandelo-abi.o"
+    wasm32posix-cc -c "$scratch/kandelo-abi.s" -o "$stage/lib/d/kandelo-abi.o"
+}
+
+# Build the guest LLVM and ldc2 and stage the /usr tree at <work>/usr with
+# the runtime archives already in <sdk>. This is the development path
+# (build-guest.sh). The package recipe runs the same steps, but rebuilds
+# DRuntime and Phobos inside Kandelo and relinks ldc2 before staging.
+kandelo_d_build_guest_tree() {
+    local sdk="$1" llvm_source="$2" llvm_tblgen="$3" work="$4"
+    kandelo_d_build_guest_llvm "$llvm_source" "$llvm_tblgen" "$work/llvm-build" || return
+    kandelo_d_configure_guest_ldc "$sdk" "$work/llvm-build" "$work" || return
+    kandelo_d_link_guest_ldc "$work/ldc-build" || return
+    mkdir -p "$work/usr/bin" || return
+    kandelo_d_prepare_guest_ldc "$work/ldc-build" "$work/usr/bin/ldc2" "$work" optimize || return
+    kandelo_d_stage_guest_tree "$sdk" "$work/usr" "$work"
 }
 
 # Build the guest DUB at <output> from a verified DUB source tree.
