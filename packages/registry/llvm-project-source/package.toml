@@ -1,0 +1,15 @@
+kind = "source"
+name = "llvm-project-source"
+version = "22.1.8"
+# LLVM 22 for the D toolchain (d-browser-bundle). LDC 1.43 supports LLVM 18
+# through 22, not the LLVM 23 that builds the Kandelo C/C++ SDK; LLVM 22 is
+# the version LDC's own release packages use.
+
+[source]
+provider = "archive"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/llvm-project-22.1.8.src.tar.xz"
+sha256 = "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888"
+
+[license]
+spdx = "Apache-2.0 WITH LLVM-exception"
+url = "https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/LICENSE.TXT"

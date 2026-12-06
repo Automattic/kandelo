@@ -11,8 +11,9 @@ and Phobos against Kandelo's wasm32 musl sysroot. The target is
 `wasm32-unknown-kandelo-musl`. Guest binaries use the native Kandelo ABI.
 
 Build in the repository dev shell on ARM64 Linux with `ldmd2` from the
-official LDC 1.43.0 ARM64 Linux release. The script downloads and verifies
-the pinned source archive and prints the new SDK directory. It checks
+official LDC 1.43.0 ARM64 Linux release. The script stages the LDC source
+pinned by the `d-browser-bundle` package manifest and prints the new SDK
+directory. It checks
 that LDC preserves the guest's binary128 `real` during compile-time
 evaluation before building the libraries. LDC uses host `real` precision
 for this evaluation. On ARM64 macOS that rounds away valid guest values.
@@ -128,12 +129,19 @@ which falls back to parsing the whole recipe first when DRuntime has no
 
 ## DUB and LDC inside a guest
 
+The optional [`d-browser-bundle`](../../packages/registry/d-browser-bundle/README.md)
+package builds the guest LDC, DRuntime, Phobos and DUB through the package
+resolver. It produces `d.zip`, which is mounted at `/usr`. The package runs
+the same steps as the scripts below; both use `lib.sh`. The scripts suit
+development with an existing host-side SDK.
+
 Build with the host-side D SDK above and the wasm32 resolver outputs for
 `libcxx`, `libcurl`, `openssl` and `zlib`. Use the same checkout and ABI
 contract for the D SDK, dependency builds and guest image. The guest
 compiler script builds the WebAssembly backend of LLVM 22.1.8 and LDC
 1.43.0. It prints a staged `/usr` tree with the compiler, imports, runtime
-archives and linker entry point.
+archives and linker entry point. The LLVM and DUB sources come from the
+`llvm-project-source` and `dub-source` packages through the resolver.
 
 ```sh
 scripts/dev-shell.sh env KANDELO_D_LLVM_PREFIX="$d_llvm" BINARYEN_CORES=1 \
@@ -170,6 +178,24 @@ network egress disabled and forces a rebuild from the cached source.
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/d/test/guest-dub.ts \
     "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$guest_usr"
 ```
+
+Pass the package's `d.zip` in place of `$guest_usr` to test the packaged
+toolchain. The runner mounts it at `/usr` as a lazy archive, as an image
+does. `apps/browser-demos/test/d-guest-dub.spec.ts` runs the same fetch,
+build, test and run sequence in a browser; it skips unless its inputs are
+set:
+
+```sh
+cd apps/browser-demos
+KANDELO_D_GUEST_KERNEL="$kernel_wasm" KANDELO_D_GUEST_C_SDK="$kandelo_sdk_zip" \
+KANDELO_D_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" KANDELO_D_GUEST_BUNDLE="$d_zip" \
+    npx playwright test test/d-guest-dub.spec.ts \
+    --project=chromium --project=firefox --project=webkit --workers=1
+```
+
+The kernel must carry its program ABI stamp. The engine adds it on
+`./run.sh build kernel` (`local-binaries/source-only-v1/kernel.wasm`); the
+bare resolver output does not have it.
 
 The same fetch, build, test and run sequence passed in Chromium, Firefox
 and WebKit (three of three cold WebKit runs, Playwright WebKit 26.6, macOS,

@@ -1,0 +1,18 @@
+kind = "source"
+name = "ldc-bootstrap-linux-aarch64"
+version = "1.43.0"
+# LDC's official ARM64 Linux release. d-browser-bundle compiles LDC's D
+# frontend with it on the build machine; nothing from it is shipped. LDC
+# is written in D, so building it needs an existing D compiler, and LDC
+# documents its release packages as that bootstrap. The bundle builds only
+# on ARM64 Linux (see packages/registry/d-browser-bundle/README.md), the
+# platform this archive runs on.
+
+[source]
+provider = "archive"
+url = "https://github.com/ldc-developers/ldc/releases/download/v1.43.0/ldc2-1.43.0-linux-aarch64.tar.xz"
+sha256 = "f2b24edc254d4b9944234f641de3c4b3a36d5752639ec30cb2bbe122931b2283"
+
+[license]
+spdx = "BSD-3-Clause AND BSL-1.0 AND Apache-2.0 WITH LLVM-exception"
+url = "https://github.com/ldc-developers/ldc/blob/v1.43.0/LICENSE"
