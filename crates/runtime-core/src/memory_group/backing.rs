@@ -251,6 +251,19 @@ impl MemoryGroups {
         self.storage_owner(receipt.record()).map(Some)
     }
 
+    /// Whether a kernel copy-out to `pid`'s image at `exec_generation` can
+    /// meet a copy-on-write page, answered as
+    /// [`Self::break_copy_on_write_range`] answers its first two checks.
+    /// False for a pid with no grouped image, and for an image whose healthy
+    /// group has no frame in copy-on-write custody. A kernel frame asks this
+    /// once: while the frame holds `&mut MemoryGroups` nothing else can add
+    /// an image or alias a frame, and its own breaks only release shares.
+    pub(crate) fn kernel_copy_out_may_break(&self, pid: u32, exec_generation: u64) -> bool {
+        self.images
+            .get(&ImageKey { pid, generation: exec_generation })
+            .is_some_and(|image| !self.storage(image.group).is_ok_and(Storage::copy_outs_need_no_break))
+    }
+
     /// Break copy-on-write over a range the kernel is about to copy into
     /// the image of `pid`. A pid with no grouped image needs nothing, and
     /// neither does an image whose group has no frame in copy-on-write

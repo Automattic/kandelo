@@ -298,9 +298,20 @@ one image's payload with no marked entry, or in custody with every entry
 that names it marked. Fork and the break report anything else as corruption
 (`EIO`). Forking a page that is already copy-on-write adds one share.
 The owner also counts the frames in custody. While that count is zero, no
-entry in the group carries bit 2, so a kernel copy-out into the group skips
-the page walk, and a copy-out to a pid with no grouped image skips the
-group lookup.
+entry in the group carries bit 2, so no copy-out into the group can meet a
+copy-on-write page.
+
+Only a process whose image can hold a copy-on-write page pays for breaking
+one. The kernel decides once per syscall frame, with one lookup, whether the
+frame's process has a grouped image whose group has frames in custody. If
+not, which is always the case for an ordinary process and for a grouped one
+that has not forked or whose children have released their shares, the frame
+copies out through its own host exactly as it did before copy-on-write
+existed. The answer cannot go stale inside the frame: the frame holds the
+memory groups mutably for as long as it copies out, so no fork can alias a
+frame meanwhile, and its own breaks only release shares. The kernel Worker
+likewise writes an ordinary process's memory directly and installs a break
+callback only for a grouped image.
 
 ### Breaking an alias
 
@@ -407,7 +418,8 @@ Every writer into grouped memory breaks first:
   break leaves no partial completion.
 - A Rust copy-out inside a kernel entry cannot re-enter the kernel. The
   kernel frame that borrows the target process splits the `ProcessTable` to
-  also borrow its memory groups, and wraps its host in
+  also borrow its memory groups, and, when the image can hold a
+  copy-on-write page, wraps its host in
   `runtime_core::copy_out::CopyOutHost`. Its `proc_write_bytes` breaks each
   page as it is written. So only bytes actually written are broken,
   including outputs found through pointers inside a request, such as iovecs
