@@ -7,7 +7,16 @@ import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import ts from "typescript";
-import { createWorkerQuiescence, createThreadWorkerReadiness, type WorkerQuiescence, retireWorkerBatch, processWorkerRetirementProven } from "../src/worker-quiescence";
+import {
+  cancelProcessWorkerStartup,
+  createProcessWorkerStartupPermit,
+  createThreadWorkerReadiness,
+  createWorkerQuiescence,
+  isProcessWorkerStartupCanceled,
+  processWorkerRetirementProven,
+  retireWorkerBatch,
+  type WorkerQuiescence,
+} from "../src/worker-quiescence";
 import { removeThreadWorkerRegistryEntry } from "../src/thread-worker-disposition";
 import { ThreadExitCoordinator } from "../src/thread-exit-coordinator";
 import { isCurrentProcessGeneration } from "../src/kernel-worker";
@@ -809,6 +818,7 @@ interface CloneThreadRetirementControl {
   workerAbsence: WorkerAbsence;
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
+  startupPermit: Int32Array;
   termination?: Promise<void>;
 }
 
@@ -852,7 +862,7 @@ function actualCloneRetirementControl(
   observations.enable(); observations.admit(pid, info, 1);
   const createWorker = vi.fn(factory ?? (() => new MockWorkerAdapter().createWorker({})));
   const settleRetiredChannelListeners = vi.fn(async () => {});
-  const waitForWorkerQuiescence = vi.fn(async (fence: WorkerQuiescence) => fence.settled);
+  const waitForWorkerQuiescence = vi.fn(async (fence: WorkerQuiescence, _timeoutMs: number) => fence.settled);
   const waitForExecRetirement = vi.fn(async (exec: WorkerQuiescence, memory: WorkerQuiescence) => exec.settled && memory.settled);
   let observeLaunch!: () => void;
   const launched = new Promise<void>(resolve => { observeLaunch = resolve; });
@@ -879,6 +889,7 @@ function actualCloneRetirementControl(
     isCurrentProcessGeneration, retryKernelEntryResult, retryKernelEntryResultForGeneration,
     DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence, createThreadWorkerReadiness, removeThreadWorkerRegistryEntry,
     retireWorkerBatch, processWorkerRetirementProven, waitForWorkerQuiescence, waitForExecRetirement,
+    createProcessWorkerStartupPermit, cancelProcessWorkerStartup,
     terminateExitedThreadWorkers: async () => {},
     PROCESS_WORKER_QUIESCENCE_WAIT_MS: 100, EXEC_WORKER_RETIREMENT_WAIT_MS: 5000,
     threadExits: new ThreadExitCoordinator(),
@@ -1025,6 +1036,29 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.retirementNotices).toMatchObject([{ retirementMode: "quiescent", ptrWidth }]);
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,
       threadFences: "acknowledged-or-absent", leaseDisposition: "quiescent" });
+  });
+
+  it(`${host} actual batch cancels a starting pthread until its realm acknowledges retirement (${ptrWidth})`, async () => {
+    const r = actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    r.info.workerQuiescence.settle();
+    r.waitForWorkerQuiescence.mockImplementationOnce(async (fence) => {
+      expect(isProcessWorkerStartupCanceled(r.admitted.startupPermit)).toBe(true);
+      expect(fence.settled).toBe(false);
+      expect(r.admitted.workerAbsence.proven).toBe(false);
+      r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
+      await fence.promise;
+      return true;
+    });
+    const safe = await r.retireBatch();
+    await r.pending;
+    expect(safe).toBe(true);
+    expect(r.waitForWorkerQuiescence).toHaveBeenCalledExactlyOnceWith(r.admitted.workerQuiescence, 5000);
+    expect(r.waitForExecRetirement).not.toHaveBeenCalled();
+    expect(r.admitted.execRetirement.settled).toBe(false);
+    await r.retire(safe);
+    expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 1, absentThreads: 0,
+      threadFences: "acknowledged", leaseDisposition: "quiescent" });
   });
 
   it(`${host} actual batch retains forced retirement after a started realm has no ACK (${ptrWidth})`, async () => {

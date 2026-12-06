@@ -41,6 +41,8 @@ export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
   type: "centralized_init";
   pid: number;
+  /** Per-image startup arbitration for ordinary exec replacements. */
+  startupPermit?: Int32Array;
   /** User program bytes (compiled with channel_syscall.c — no kernel imports) */
   programBytes: ArrayBuffer;
   /** Template key for the original program from the owning kernel worker's cache. */
@@ -143,6 +145,8 @@ export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
   pid: number;
   tid: number;
+  /** Per-thread startup arbitration when its process exits during loading. */
+  startupPermit?: Int32Array;
   programBytes: ArrayBuffer;
   /** Template key for the original program before any thread-specific patch. */
   programTemplateId?: Uint8Array;
