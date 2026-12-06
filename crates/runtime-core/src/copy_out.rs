@@ -21,6 +21,15 @@
 //! write the syscall discovers deep inside it (an iovec, a DRM ioctl's array
 //! pointer) is covered exactly.
 //!
+//! Only a process whose image can hold a copy-on-write page pays for this.
+//! [`CopyOut::host`] decides once per frame, with one lookup, and otherwise
+//! hands back the frame's own host: an ungrouped process, or a grouped one
+//! whose group has nothing in copy-on-write custody, copies out exactly as
+//! it did before copy-on-write existed. The answer cannot go stale inside the
+//! frame. The frame holds `&mut MemoryGroups` for as long as the host lives,
+//! so no fork can alias a frame and no image can appear meanwhile, and the
+//! wrapper's own breaks only release shares.
+//!
 //! A write to a pid other than the bound one is not broken. No current
 //! copy-out writes into another process.
 //!
@@ -32,6 +41,8 @@
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
 
 use crate::memory_group::MemoryGroups;
+use core::ops::{Deref, DerefMut};
+
 use crate::process::{HostAppendOutcome, HostIO, Process};
 
 /// The errno for a failed `proc_write_bytes`: `ENOMEM` when a copy-on-write
@@ -60,9 +71,61 @@ impl<'a> CopyOut<'a> {
         Self { groups }
     }
 
-    /// A host whose copy-outs to `process` break copy-on-write first.
-    pub fn host<'b>(&'b mut self, host: &'b mut dyn HostIO, process: &Process) -> CopyOutHost<'b> {
-        CopyOutHost::new(host, self.groups, process.pid, process.exec_generation)
+    /// A host whose copy-outs to `process` break copy-on-write first, or
+    /// `host` itself when no copy-out in this frame can meet a
+    /// copy-on-write page (see the module documentation).
+    pub fn host<'b>(&'b mut self, host: &'b mut dyn HostIO, process: &Process) -> FrameHost<'b> {
+        FrameHost::new(host, self.groups, process.pid, process.exec_generation)
+    }
+}
+
+/// The host a kernel frame copies out through: the frame's own host, or a
+/// [`CopyOutHost`] around it when the bound image can hold a copy-on-write
+/// page. Both deref to `dyn HostIO`, so the frame passes `&mut host`
+/// wherever it passed its host before.
+pub struct FrameHost<'a>(FrameHostKind<'a>);
+
+enum FrameHostKind<'a> {
+    Plain(&'a mut dyn HostIO),
+    Breaking(CopyOutHost<'a>),
+}
+
+impl<'a> FrameHost<'a> {
+    pub(crate) fn new(host: &'a mut dyn HostIO, groups: &'a mut MemoryGroups, pid: u32,
+        generation: u64,
+    ) -> Self {
+        if groups.kernel_copy_out_may_break(pid, generation) {
+            Self(FrameHostKind::Breaking(CopyOutHost::new(host, groups, pid, generation)))
+        } else {
+            Self(FrameHostKind::Plain(host))
+        }
+    }
+}
+
+impl FrameHost<'_> {
+    /// Whether this frame's copy-outs break copy-on-write first.
+    #[cfg(test)]
+    pub(crate) fn breaks_copy_on_write(&self) -> bool {
+        matches!(self.0, FrameHostKind::Breaking(_))
+    }
+}
+
+impl<'a> Deref for FrameHost<'a> {
+    type Target = dyn HostIO + 'a;
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            FrameHostKind::Plain(host) => &**host,
+            FrameHostKind::Breaking(host) => host,
+        }
+    }
+}
+
+impl<'a> DerefMut for FrameHost<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            FrameHostKind::Plain(host) => &mut **host,
+            FrameHostKind::Breaking(host) => host,
+        }
     }
 }
 
