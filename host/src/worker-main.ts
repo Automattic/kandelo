@@ -1,4 +1,5 @@
 import { ProcessImportFailures } from "./process-import-failure";
+import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -3549,7 +3550,8 @@ export async function centralizedWorkerMain(
     () => kernelExitStatus !== null,
   );
   try {
-    const { memory: physicalMemory, programBytes, channelOffset, pid } = initData;
+    const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
+    if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
     // WHY: the kernel keeps its own copy of the program bytes, and a running
     // process never reads them again. Detaching frees them at once: an idle
@@ -3645,6 +3647,7 @@ export async function centralizedWorkerMain(
         }
       }
 
+      if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, importObject);
 
       // Initialize preopened directories
@@ -4553,6 +4556,10 @@ export async function centralizedWorkerMain(
       // WHY: reconstruction supplies copied identities; capture wraps that
       // resolved view so this child can safely become the parent of another
       // fresh instance without retaining the previous fork arena.
+      if (!beginProcessWorkerExecution(startupPermit)) {
+        processHostImportRuntime.clear();
+        return;
+      }
       const mainImportedStatePreparation =
         importedStateCapture.prepareActivation(
           0,
@@ -4947,6 +4954,7 @@ export async function centralizedWorkerMain(
         undefined,
         dlopenSupport.extensionImports,
       );
+      if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
@@ -5891,6 +5899,8 @@ export async function centralizedThreadWorkerMain(
     tlsPtr,
     ctidPtr,
   } = initData;
+  const { startupPermit } = initData;
+  if (isProcessWorkerStartupCanceled(startupPermit)) return;
   const memory = grouped?.source ?? physicalMemory;
   const { offset: tlsOffset, byteLength: tlsByteLength } = initData.tls;
   const ptrWidth = initData.ptrWidth ?? 4;
@@ -6668,6 +6678,11 @@ export async function centralizedThreadWorkerMain(
         `pid=${pid} tid=${tid}: fork-capable program is missing ` +
           "wpk_fork_resume_thread",
       );
+    }
+    if (!beginProcessWorkerExecution(startupPermit)) {
+      threadExternrefTokens?.clear();
+      threadHostImportRuntime?.clear();
+      return;
     }
     // WHY: clone success must not let the parent immediately exit while a
     // published sibling is still asynchronously initializing its instance.
