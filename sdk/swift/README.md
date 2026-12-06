@@ -177,27 +177,26 @@ it on an ephemeral one.
 
 Status: the guest compiles, links and runs `test/posix.swift` on Node.js
 and in Chromium, Firefox and WebKit, on ephemeral and persistent root
-filesystems. Times with an ephemeral root filesystem:
+filesystems. Times in seconds; compile and run times are from the
+ephemeral runs, and the Node.js test runs only the ephemeral case:
 
-| Host | Compile | Link | Run |
-|---|---|---|---|
-| Node.js | 5.3 s | 16.3 s | 0.2 s |
-| Chromium | 4.9 s | 13.7 s | 0.1 s |
-| Firefox | 4.9 s | 20.4 s | 0.2 s |
-| WebKit | 7.0 s | 46.7 s | 0.1 s |
+| Host | Compile | Link (ephemeral) | Link (persistent) | Run |
+|---|---|---|---|---|
+| Node.js | 3.3 | 11.2 | not run | 0.2 |
+| Chromium | 3.0 | 9.7 | 20.8 | 0.1 |
+| Firefox | 3.1 | 14.1 | 27.2 | 0.1 |
+| WebKit | 3.6 | 11.1 | 22.2 | 0.1 |
 
 Limits:
 
-- `swift-frontend.wasm` imports no fork entry, but it can `dlopen`, so
-  `wasm-fork-instrument` keeps every function whose calls may reach a
-  loaded library resumable, in case that library forks: 92,408 of its
-  112,478 functions. The instrumenter's compiler-facts analysis runs only for
-  modules that import `kernel_fork`, so a module that can `dlopen` and does
-  not fork gets this full closure (see the analysis table in
-  `docs/fork-instrumentation.md`). Instrumentation takes about 30 seconds
-  and grows the module from 93 MB to 155 MB. The final `wasm-opt -Os`
-  shrinks it to 142 MB and takes about 28 minutes. On macOS it fails with
-  `SIGBUS` unless run with `BINARYEN_CORES=1`.
+- `swift-frontend.wasm` imports no fork entry. It can `dlopen` and start
+  threads, so `wasm-fork-instrument` adds its module state and the table
+  guards that keep each thread's function table current, but makes no
+  function resumable (see "Plugins and fork" in `docs/sdk-guide.md`). This
+  needs the fork-instrumentation change "Fork instrument: Let programs load
+  plugins without keeping fork". Instrumentation, including the
+  instrumenter's final `wasm-opt -Os`, takes about 40 seconds and turns the
+  93 MB link output into a 74 MB module.
 - On a persistent root filesystem, linking needs the kernel change
   "Kernel: Persist large mapping publications in batches". Without it,
   `wasm-ld`'s 46 MB output mapping exhausts the kernel's I/O budget, and
