@@ -243,6 +243,7 @@ test("separate browser Worker borrows ABI 43 replay without consuming its parent
         let parentInstance: WebAssembly.Instance;
         let parentForkResult = 0;
         parentInstance = new WebAssembly.Instance(module, {
+          ...parentRuntime.extensionImports,
           env: {
             memory,
             ...parentRuntime.envImports,
