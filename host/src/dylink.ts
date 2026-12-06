@@ -14,6 +14,7 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
@@ -1457,6 +1458,15 @@ function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: stri
   return options.memory;
 }
 
+function forkActivationUnavailableMessage(
+  name: string,
+  options: LoadSharedLibraryOptions,
+): string {
+  return `${name}: fork activation cannot be coordinated: ` +
+    (options.forkActivationOwnerUnavailableReason
+      ?? "ABI 43 side modules require a process activation owner");
+}
+
 /** Core shared library instantiation, shared by async and sync entry points. */
 function* instantiateSharedLibrarySteps(
   name: string,
@@ -1540,6 +1550,16 @@ function* instantiateSharedLibrarySteps(
   if (groupedBinding) {
     supportedExtensions.add(MEMORY_GROUP_MODULE);
     supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
+  }
+  // The activation owner serves the fork-tables namespace. Without an owner
+  // the namespace is absent, so name the reason there is no owner instead of
+  // calling the fork-instrumented module's imports unsupported.
+  if (
+    !options.forkActivationOwner
+    && !supportedExtensions.has(FORK_TABLES_MODULE)
+    && moduleImports.some((entry) => entry.module === FORK_TABLES_MODULE)
+  ) {
+    throw new Error(forkActivationUnavailableMessage(name, options));
   }
   const extensionFailures = describeProgramExtensionFailures(
     moduleImports, functionImports, [options.ptrWidth ?? 4],
@@ -1708,11 +1728,7 @@ function* instantiateSharedLibrarySteps(
   // Code that does call fork is instrumented and keeps them. Instrumentation
   // itself is proven by the exports checked above.
   if (hasCompleteForkInstrumentation && !options.forkActivationOwner) {
-    throw new Error(
-      `${name}: fork activation cannot be coordinated: ` +
-        (options.forkActivationOwnerUnavailableReason
-          ?? "ABI 43 side modules require a process activation owner"),
-    );
+    throw new Error(forkActivationUnavailableMessage(name, options));
   }
   if (
     hasCompleteForkInstrumentation
