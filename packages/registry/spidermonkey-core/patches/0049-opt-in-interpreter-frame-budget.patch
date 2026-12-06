@@ -1,0 +1,80 @@
+# Expose an embedding-selected interpreter-frame ceiling through StackLimits.h.
+# The JIT-less embedding can exhaust interpreter frames while its native stack
+# is still well within quota. Choosing a tighter budget cannot raise either
+# realm's existing frame ceiling and does not change principals or native quota.
+# The Node bridge owns the policy. Verify the unchanged nested async-hooks
+# overflow case and paired opt-in/default recursion controls.
+# Drop this when ESR supplies an equivalent interpreter-frame budget API.
+# @suggest-upstream
+--- a/js/public/friend/StackLimits.h
++++ b/js/public/friend/StackLimits.h
+@@ -31,6 +31,12 @@
+ namespace js {
+ 
+ class FrontendContext;
++
++// Set a stricter interpreter-frame ceiling for an embedding. Zero selects the
++// engine default. Configure it on the owning thread while no frames are active.
++// The engine's realm-specific limit still applies.
++extern JS_PUBLIC_API void SetEmbeddingInterpreterFrameBudget(JSContext* cx,
++                                                             size_t limit);
+ 
+ #ifdef __wasi__
+ extern MOZ_COLD JS_PUBLIC_API void IncWasiRecursionDepth(JSContext* cx);
+--- a/js/src/vm/Stack.h
++++ b/js/src/vm/Stack.h
+@@ -804,6 +804,7 @@
+   static const size_t MAX_FRAMES = 50 * 1000;
+   static const size_t MAX_FRAMES_TRUSTED = MAX_FRAMES + 1000;
+   size_t frameCount_;
++  size_t embeddingFrameBudget_ = MAX_FRAMES_TRUSTED;
+ 
+   inline uint8_t* allocateFrame(JSContext* cx, size_t size);
+ 
+@@ -822,6 +823,11 @@
+       : allocator_(DEFAULT_CHUNK_SIZE, js::MallocArena), frameCount_(0) {}
+ 
+   ~InterpreterStack() { MOZ_ASSERT(frameCount_ == 0); }
++
++  void setEmbeddingFrameBudget(size_t limit) {
++    MOZ_RELEASE_ASSERT(frameCount_ == 0);
++    embeddingFrameBudget_ = limit ? limit : MAX_FRAMES_TRUSTED;
++  }
+ 
+   // For execution of eval, module or global code.
+   InterpreterFrame* pushExecuteFrame(JSContext* cx, HandleScript script,
+--- a/js/src/vm/Stack-inl.h
++++ b/js/src/vm/Stack-inl.h
+@@ -216,6 +216,9 @@
+     maxFrames = MAX_FRAMES;
+   }
+ 
++  if (embeddingFrameBudget_ < maxFrames) {
++    maxFrames = embeddingFrameBudget_;
++  }
+   if (MOZ_UNLIKELY(frameCount_ >= maxFrames)) {
+     ReportOverRecursed(cx);
+     return nullptr;
+--- a/js/src/vm/Stack.cpp
++++ b/js/src/vm/Stack.cpp
+@@ -15,6 +15,7 @@
+ #include "jit/JitcodeMap.h"
+ #include "jit/JitRuntime.h"
+ #include "js/friend/ErrorMessages.h"  // JSMSG_*
++#include "js/friend/StackLimits.h"    // js::SetEmbeddingInterpreterFrameBudget
+ #include "js/Value.h"                 // JS::Value
+ #include "vm/BytecodeUtil.h"
+ #include "vm/FrameIter.h"             // js::FrameIter
+@@ -29,6 +30,12 @@
+ using mozilla::Maybe;
+ 
+ using JS::Value;
++
++JS_PUBLIC_API void js::SetEmbeddingInterpreterFrameBudget(JSContext* cx,
++                                                         size_t limit) {
++  MOZ_RELEASE_ASSERT(CurrentThreadCanAccessRuntime(cx->runtime()));
++  cx->interpreterStack().setEmbeddingFrameBudget(limit);
++}
+ 
+ /*****************************************************************************/
+ 
