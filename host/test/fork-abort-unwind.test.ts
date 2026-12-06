@@ -100,6 +100,7 @@ describe("instrumented ABORT_UNWINDING", () => {
       });
 
       const imports = {
+        ...runtime.extensionImports,
         env: {
           memory,
           ...runtime.envImports,
@@ -296,6 +297,7 @@ describe("instrumented ABORT_UNWINDING", () => {
         (payload: number) => void;
 
       const imports = {
+        ...runtime.extensionImports,
         env: {
           memory,
           ...runtime.envImports,

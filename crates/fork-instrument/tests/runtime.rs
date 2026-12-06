@@ -363,7 +363,13 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_replay_contract() {
           (func (export "run")))"#,
     );
     let module = Module::from_buffer(&bytes).unwrap();
+    use wasm_posix_program_abi::program_extensions::fork_tables_v1 as fork_tables;
     for requirement in WPK_FORK_REQUIRED_IMPORTS {
+        // The resume peek moved to `kandelo.fork-tables.v1`, whose slot
+        // indexes this module's own exported table.
+        if requirement.name == wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK {
+            continue;
+        }
         assert!(
             module.imports.iter().any(|import| {
                 import.module == requirement.module
@@ -375,18 +381,31 @@ fn dylink_module_without_local_fork_seed_has_the_uniform_replay_contract() {
             requirement.name,
         );
     }
-    for requirement in WPK_FORK_REQUIRED_TABLE_IMPORTS {
+    for (name, _, _) in fork_tables::FUNCTIONS {
         assert!(
             module.imports.iter().any(|import| {
-                import.module == requirement.module
-                    && import.name == requirement.name
-                    && matches!(import.kind, ImportKind::Table(_))
+                import.module == fork_tables::MODULE
+                    && import.name == *name
+                    && matches!(import.kind, ImportKind::Function(_))
             }),
-            "state-only side module is missing linked table import {}.{}",
-            requirement.module,
-            requirement.name,
+            "state-only side module is missing {}.{name}",
+            fork_tables::MODULE,
         );
     }
+    // No table import may move a module's own tables from their indices.
+    assert!(
+        !module
+            .imports
+            .iter()
+            .any(|import| matches!(import.kind, ImportKind::Table(_))),
+        "state-only side module imports a table",
+    );
+    assert!(WPK_FORK_REQUIRED_TABLE_IMPORTS.len() == 2);
+    assert!(
+        module.exports.iter().any(|export| export.name == fork_tables::RESUME_TABLE_EXPORT
+            && matches!(export.item, ExportItem::Table(_))),
+        "state-only side module does not export its resume table",
+    );
     for requirement in WPK_FORK_REQUIRED_EXPORTS {
         assert!(
             module

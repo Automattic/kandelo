@@ -25,6 +25,7 @@ for (const checkpoint of [0, 1, 2, 5]) {
         const frame = frames.bind(getInstance, memory, publication, nextMode, failAt);
         const transaction = { cursor: nextMode === 'rewind' ? transactions[0].cursor : 0, prepare: 0, next: 0, commit: 0 };
         transactions.push(transaction);
+        imports['kandelo.fork-tables.v1'] = frame['kandelo.fork-tables.v1'];
         Object.assign(imports.env, frame.env, {
           __wasm_dlopen_main() { assert.fail('nonempty loader ranges do not select main'); },
           __wasm_dlopen_prepare(...args) {

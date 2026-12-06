@@ -23,6 +23,7 @@ const store = createGcStore(provider, transit, wide, {
   bind(getInstance, memory) {
     const imports = tables.bind(getInstance, memory);
     const activation = frames.bind(getInstance, memory, tables.bindings.at(-1), mode);
+    imports['kandelo.fork-tables.v1'] = activation['kandelo.fork-tables.v1'];
     Object.assign(imports.env, activation.env);
     const importedInstance = new WebAssembly.Instance(imported);
     Object.assign(imports.h, activation.h, {

@@ -231,23 +231,18 @@ fn constructor_imports_reuse_valid_prefix_bindings_and_reject_wrong_types() {
     let input = wat::parse_str(SOURCE).unwrap();
     let scan = scan(&input).unwrap();
     let plan = plan(&scan);
+    let base = scan.types.as_ref().core_type_count_in_module();
+    let fork_tables = wasm_posix_program_abi::program_extensions::fork_tables_v1::MODULE;
     for incompatible in [false, true] {
         let mut inputs = RuntimeInputs::default();
-        inputs.types.push(FuncType::new([], []));
+        inputs.types.push(FuncType::new(
+            [ValType::I32],
+            [ValType::Ref(if incompatible { RefType::EXTERNREF } else { RefType::ANYREF })],
+        ));
         inputs.imports.push(PlannedImport {
-            module: abi::HOST_IMPORT_MODULE.into(),
-            name: abi::IMPORT_TRANSIT_TABLE.into(),
-            ty: EntityType::Table(TableType {
-                element_type: if incompatible {
-                    RefType::EXTERNREF
-                } else {
-                    RefType::ANYREF
-                },
-                minimum: 1,
-                maximum: None,
-                table64: false,
-                shared: false,
-            }),
+            module: fork_tables.into(),
+            name: abi::IMPORT_TRANSIT_GET.into(),
+            ty: EntityType::Function(base),
         });
         let reserved = GcConstructorPlan::reserve(&scan, &plan, &mut inputs, 0, Default::default());
         if incompatible {
@@ -263,14 +258,34 @@ fn constructor_imports_reuse_valid_prefix_bindings_and_reject_wrong_types() {
                 inputs
                     .imports
                     .iter()
-                    .filter(|entry| entry.name == abi::IMPORT_TRANSIT_TABLE)
+                    .filter(|entry| entry.name == abi::IMPORT_TRANSIT_GET)
                     .count(),
                 1
             );
+            // Current output reaches transit slots through functions only.
+            assert!(!inputs.imports.iter().any(|entry| matches!(entry.ty, EntityType::Table(_))));
             let imports = FrozenImports::new(&scan, inputs.imports, 1 << 20).unwrap();
             reserved.unwrap().freeze(&imports).unwrap();
         }
     }
+    // An input already bound to the ABI-56 imported table cannot be mixed
+    // with kandelo.fork-tables.v1.
+    let mut inputs = RuntimeInputs::default();
+    inputs.imports.push(PlannedImport {
+        module: abi::HOST_IMPORT_MODULE.into(),
+        name: abi::IMPORT_TRANSIT_TABLE.into(),
+        ty: EntityType::Table(TableType {
+            element_type: RefType::ANYREF,
+            minimum: 1,
+            maximum: None,
+            table64: false,
+            shared: false,
+        }),
+    });
+    let error = GcConstructorPlan::reserve(&scan, &plan, &mut inputs, 0, Default::default())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("ABI-56 GC transit table"));
     let mut inputs = RuntimeInputs::default();
     inputs.imports.push(PlannedImport {
         module: abi::HOST_IMPORT_MODULE.into(),

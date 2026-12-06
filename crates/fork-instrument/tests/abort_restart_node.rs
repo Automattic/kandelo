@@ -77,7 +77,7 @@ function hostCall(descriptor, args) {
     frameCommitCalls += 1;
     throw new Error("failed reservation must not commit a continuation frame");
   }
-  if (descriptor.name === "__wpk_fork_resume_peek") {
+  if (descriptor.name === "__kandelo_fork_resume_peek_v1") {
     return 0;
   }
   if (

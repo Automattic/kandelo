@@ -8,7 +8,7 @@ pub(super) fn probe(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
         let packed = (u64::from(layout.type_ordinal) << 32) | u64::from(layout.id);
         body.emit([
             Instruction::LocalGet(ARG),
-            Instruction::TableGet(body.codec.host.transit),
+            Instruction::Call(body.codec.host.transit_get),
             Instruction::RefTestNonNull(HeapType::Concrete(layout.type_index)),
             Instruction::If(BlockType::Empty),
             Instruction::I64Const(packed as i64),
@@ -40,13 +40,13 @@ pub(super) fn encode(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
         Instruction::I32Const(1),
         Instruction::I32Add,
         Instruction::LocalGet(ARG),
-        Instruction::TableSet(host.transit),
+        Instruction::Call(host.transit_set),
         Instruction::LocalGet(RECIPE),
         Instruction::Return,
         Instruction::End,
         Instruction::I32Const(0),
         Instruction::LocalGet(ARG),
-        Instruction::TableSet(host.transit),
+        Instruction::Call(host.transit_set),
         Instruction::I32Const(0),
         Instruction::Call(host.lookup),
         Instruction::LocalTee(RECIPE),
@@ -71,7 +71,7 @@ pub(super) fn encode(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
             Instruction::I32Const(1),
             Instruction::I32Add,
             Instruction::LocalGet(ARG),
-            Instruction::TableSet(host.transit),
+            Instruction::Call(host.transit_set),
             Instruction::I32Const(0),
             Instruction::GlobalGet(host.activation),
             Instruction::I32Const(layout.id as i32),
@@ -99,7 +99,7 @@ pub(super) fn encode(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
         Instruction::I32Const(1),
         Instruction::I32Add,
         Instruction::LocalGet(ARG),
-        Instruction::TableSet(host.transit),
+        Instruction::Call(host.transit_set),
     ])?;
     body.clear_transit()?;
     body.emit([Instruction::LocalGet(RECIPE)])

@@ -212,6 +212,9 @@ import {
   STACK_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
+  FORK_TABLES_GC_TRANSIT_GET,
+  FORK_TABLES_GC_TRANSIT_SET,
+  FORK_TABLES_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
@@ -880,6 +883,7 @@ function createProcessDylinkActivationOwner(
 
   return {
     processForks: options.processForks,
+    programExtensionImports: options.coordinator.forkTablesImports(),
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -1331,6 +1335,10 @@ export function buildDlopenImports(
     }
   };
   const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
+    // `kandelo.fork-tables.v1`, served by the Worker's fork coordinator.
+    // Without a coordinator the namespace is absent and a module requiring
+    // it is refused as unsupported.
+    ...forkActivationOwner?.programExtensionImports,
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
@@ -1358,9 +1366,17 @@ export function buildDlopenImports(
       },
     }),
   };
+  // WHY: the fork-tables GC transit accessors are the transit provider's own
+  // Wasm functions and run no host code. A JavaScript wrapper would move every
+  // GC reference across the embedding boundary, which their table form never
+  // did, so they stay direct.
+  const directForkTablesImport = (name: string): boolean =>
+    name === FORK_TABLES_GC_TRANSIT_GET || name === FORK_TABLES_GC_TRANSIT_SET;
   const extensionImports: WebAssembly.Imports = importFailures
     ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) =>
-        [name, importFailures.wrapModule(imports)]))
+        [name, name === FORK_TABLES_MODULE
+          ? importFailures.wrapModule(imports, directForkTablesImport)
+          : importFailures.wrapModule(imports)]))
     : extensionModules;
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const decoder = new TextDecoder();
@@ -4546,7 +4562,10 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         forkEnvImports,
-        dlopenSupport.extensionImports,
+        {
+          ...dlopenSupport.extensionImports,
+          ...processContinuation.forkTablesImports(),
+        },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
         programBytes,
@@ -6519,7 +6538,10 @@ export async function centralizedThreadWorkerMain(
         } satisfies WorkerToHostMessage);
       },
       threadForkEnvImports,
-      threadDlopenSupport.extensionImports,
+      {
+        ...threadDlopenSupport.extensionImports,
+        ...threadCoordinator?.forkTablesImports(),
+      },
     );
     const routedThreadImportObject = threadHostImportRuntime
       ? threadHostImportRuntime.routeImportObject(

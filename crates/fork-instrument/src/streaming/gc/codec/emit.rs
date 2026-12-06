@@ -59,7 +59,7 @@ impl Body<'_> {
         self.emit([
             Instruction::I32Const(0),
             Instruction::RefNull(HeapType::ANY),
-            Instruction::TableSet(self.codec.host.transit),
+            Instruction::Call(self.codec.host.transit_set),
         ])
     }
     fn object(&mut self, layout: &NativeGcLayout, replay: bool) -> Result<()> {
@@ -68,7 +68,7 @@ impl Body<'_> {
             self.emit([
                 Instruction::I32Const(1),
                 Instruction::I32Add,
-                Instruction::TableGet(self.codec.host.transit),
+                Instruction::Call(self.codec.host.transit_get),
             ])?;
         }
         self.emit([Instruction::RefCastNullable(HeapType::Concrete(
@@ -188,7 +188,7 @@ pub(super) fn helper(
             Instruction::LocalGet(ARG),
             Instruction::I32Const(1),
             Instruction::I32Add,
-            Instruction::TableGet(codec.host.transit),
+            Instruction::Call(codec.host.transit_get),
         ])?,
         2 => body.emit([
             Instruction::LocalGet(ARG),
@@ -203,7 +203,7 @@ pub(super) fn helper(
         4 => capture::probe(&mut body, plan)?,
         5 => body.emit([
             Instruction::LocalGet(ARG),
-            Instruction::TableGet(codec.host.transit),
+            Instruction::Call(codec.host.transit_get),
             Instruction::Call(indices.encode_anyref),
         ])?,
         6 => replay::allocate(&mut body, plan)?,
@@ -214,7 +214,7 @@ pub(super) fn helper(
             Instruction::I32Add,
             Instruction::LocalGet(1),
             Instruction::AnyConvertExtern,
-            Instruction::TableSet(codec.host.transit),
+            Instruction::Call(codec.host.transit_set),
         ])?,
         _ if codec.seeds.is_exception(ordinal) => body.seed_exception()?,
         _ => body.emit([Instruction::Unreachable])?,

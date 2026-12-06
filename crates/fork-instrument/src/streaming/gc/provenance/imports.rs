@@ -1,16 +1,13 @@
 use super::*;
 use crate::{
     module_gc_codec as abi,
-    streaming::{
-        PlannedImport,
-        imports::{ImmutableGlobalImport, immutable_i32_import},
-    },
+    streaming::imports::{ImmutableGlobalImport, immutable_i32_import},
 };
-use wasm_encoder::{EntityType, TableType};
 
 pub(in crate::streaming::gc) struct ProvenanceImports {
     activation: ImmutableGlobalImport,
-    transit: u32,
+    transit_get: u32,
+    transit_set: u32,
     begin: u32,
     reference: u32,
     end: u32,
@@ -18,7 +15,8 @@ pub(in crate::streaming::gc) struct ProvenanceImports {
 #[derive(Clone, Copy)]
 pub(in crate::streaming::gc) struct ProvenanceHost {
     pub activation: u32,
-    pub transit: u32,
+    pub transit_get: u32,
+    pub transit_set: u32,
     pub begin: u32,
     pub reference: u32,
     pub end: u32,
@@ -44,30 +42,31 @@ impl ProvenanceImports {
             abi::HOST_IMPORT_MODULE,
             wasm_posix_program_abi::abi::WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         )?;
-        let transit = if let Some((ordinal, import)) =
-            inputs.imports.iter().enumerate().find(|(_, import)| {
-                import.module == abi::HOST_IMPORT_MODULE && import.name == abi::IMPORT_TRANSIT_TABLE
-            }) {
-            ensure!(
-                matches!(import.ty, EntityType::Table(table) if table.element_type == RefType::ANYREF && !table.table64 && !table.shared && table.minimum >= 1),
-                "GC transit import has an incompatible type"
-            );
-            u32::try_from(ordinal)?
-        } else {
-            let ordinal = u32::try_from(inputs.imports.len())?;
-            inputs.imports.push(PlannedImport {
-                module: abi::HOST_IMPORT_MODULE.into(),
-                name: abi::IMPORT_TRANSIT_TABLE.into(),
-                ty: EntityType::Table(TableType {
-                    element_type: RefType::ANYREF,
-                    minimum: 1,
-                    maximum: None,
-                    table64: false,
-                    shared: false,
-                }),
-            });
-            ordinal
-        };
+        // WHY: function imports, not an imported table. An imported table
+        // would take index 0 and move the program's function table.
+        let fork_tables = wasm_posix_program_abi::program_extensions::fork_tables_v1::MODULE;
+        ensure!(
+            !inputs.imports.iter().any(|import| import.module == abi::HOST_IMPORT_MODULE
+                && import.name == abi::IMPORT_TRANSIT_TABLE),
+            "input already imports the ABI-56 GC transit table"
+        );
+        let anyref = ValType::Ref(RefType::ANYREF);
+        let transit_get = signatures.import(
+            inputs,
+            fork_tables,
+            abi::IMPORT_TRANSIT_GET,
+            vec![ValType::I32],
+            vec![anyref],
+            budget,
+        )?;
+        let transit_set = signatures.import(
+            inputs,
+            fork_tables,
+            abi::IMPORT_TRANSIT_SET,
+            vec![ValType::I32, anyref],
+            vec![],
+            budget,
+        )?;
         let i = ValType::I32;
         let mut indices = Vec::new();
         for (name, params, results) in [
@@ -90,7 +89,8 @@ impl ProvenanceImports {
         }
         Ok(Self {
             activation,
-            transit,
+            transit_get,
+            transit_set,
             begin: indices[0],
             reference: indices[1],
             end: indices[2],
@@ -104,7 +104,8 @@ impl ProvenanceImports {
         };
         Ok(ProvenanceHost {
             activation: self.activation.resolve(imports)?,
-            transit: index(self.transit)?,
+            transit_get: index(self.transit_get)?,
+            transit_set: index(self.transit_set)?,
             begin: index(self.begin)?,
             reference: index(self.reference)?,
             end: index(self.end)?,
