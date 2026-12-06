@@ -14895,6 +14895,76 @@ mod tests {
         );
     }
 
+    /// Page a mounted KIFS directory of `entries` files through `getdents64`
+    /// with a small buffer. Returns every name and the entry lookups it took.
+    fn page_kifs_directory(path: &[u8], buffer: usize) -> (Vec<Vec<u8>>, usize) {
+        use core::sync::atomic::Ordering;
+        let before = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed);
+        let mut buf = alloc::vec![0u8; buffer];
+        let mut cookie = 0;
+        let mut names = Vec::new();
+        loop {
+            let (written, next, exhausted) = getdents64(path, &mut buf, cookie, &[]).unwrap();
+            let mut position = 0;
+            while position < written {
+                let record = &buf[position..written];
+                assert_eq!(i64::from_le_bytes(record[8..16].try_into().unwrap()), names.len() as i64 + 1);
+                let size = u16::from_le_bytes(record[16..18].try_into().unwrap()) as usize;
+                let name = &record[19..size];
+                names.push(name[..name.iter().position(|&byte| byte == 0).unwrap()].to_vec());
+                position += size;
+            }
+            cookie = next;
+            if exhausted { break; }
+        }
+        let lookups = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed) - before;
+        (names, lookups)
+    }
+
+    #[test]
+    fn kifs_getdents64_resumes_where_it_stopped_instead_of_rewalking() {
+        let _guard = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        mkdir(b"/wide", 0o755, 0, 0).unwrap();
+        let entries = 1024;
+        for entry in 0..entries {
+            let path = alloc::format!("/wide/file-{entry:04}");
+            release_handle(create(path.as_bytes()));
+        }
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [23; 32];
+        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes()).unwrap();
+        mount_kifs_v3(Box::new(storage), identity).unwrap();
+
+        // Two or three entries per call: hundreds of calls over one directory.
+        let (names, lookups) = page_kifs_directory(b"/wide", 80);
+        assert_eq!(names.len(), entries as usize + 2);
+        assert_eq!(names[0], b".");
+        assert_eq!(names[1], b"..");
+        for entry in 0..entries as usize {
+            assert_eq!(names[entry + 2], alloc::format!("file-{entry:04}").as_bytes());
+        }
+        // Each call resumes at its cookie: a lookup per entry and one per
+        // call, not a walk from the first entry (about N^2/4 here).
+        assert!(lookups <= 2 * entries as usize, "{lookups} lookups for {entries} entries");
+
+        // Seeking back to an earlier cookie still walks to it.
+        let mut buf = [0u8; 80];
+        let (written, _, _) = getdents64(b"/wide", &mut buf, 500, &[]).unwrap();
+        assert!(written > 0);
+        let size = u16::from_le_bytes(buf[16..18].try_into().unwrap()) as usize;
+        assert_eq!(&buf[19..19 + 9], b"file-0498");
+        assert!(size <= written);
+
+        // A changed namespace does not resume a stale cursor: a listing
+        // after a removal is complete and in order.
+        let (_, _, _) = getdents64(b"/wide", &mut buf, 0, &[]).unwrap();
+        unlink(b"/wide/file-0000").unwrap();
+        let (names, _) = page_kifs_directory(b"/wide", 80);
+        assert_eq!(names.len(), entries as usize + 1);
+        assert_eq!(names[2], b"file-0001");
+    }
+
     #[test]
     fn getdents64_virtual_cookies_survive_real_root_mutation() {
         let _guard = TestGuard::acquire();

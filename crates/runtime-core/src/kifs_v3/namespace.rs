@@ -131,6 +131,10 @@ impl InodeRecord {
 
 /// Filesystem operations address an inode number or a name relative to a
 /// directory inode. Path resolution and guest credentials belong to the VFS.
+/// Directory-entry lookups, counted so tests can check a listing's cost.
+#[cfg(test)]
+pub(crate) static NEXT_DIRENT_CALLS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 pub struct KifsNamespace<S> {
     pub(super) volume: KifsVolume<S>,
     prepared: Option<KifsVolume<S>>,
@@ -440,12 +444,20 @@ impl<S: PositionedStorage> KifsNamespace<S> {
 
     /// Read one directory entry after the given name into caller-owned space.
     /// The caller has already checked the parent inode's type.
+    /// Advances with every committed change to the volume. A position
+    /// derived from the namespace is valid only at the revision it was taken.
+    pub(crate) fn revision(&self) -> u64 {
+        self.volume.revision
+    }
+
     pub(crate) fn next_dirent(
         &mut self,
         parent: u64,
         after: Option<&[u8]>,
         name: &mut [u8],
     ) -> Result<Option<(usize, u64, InodeRecord)>, Errno> {
+        #[cfg(test)]
+        NEXT_DIRENT_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let Some((length, inode)) = self.volume.next_in_directory(parent, after, name)? else {
             return Ok(None);
         };

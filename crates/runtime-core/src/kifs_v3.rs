@@ -23,6 +23,8 @@ use wasm_posix_shared::Errno;
 pub use crate::filesystem_tree::NamespaceKey as Key;
 
 mod namespace;
+#[cfg(test)]
+pub(crate) use namespace::NEXT_DIRENT_CALLS;
 pub use namespace::{
     DEFERRED_FILE, IMAGE_METADATA, InodeRecord, KifsNamespace, ROOT_INODE, SYMLINK_TARGET,
     Timestamp,
