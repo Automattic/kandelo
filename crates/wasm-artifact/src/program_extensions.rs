@@ -1,11 +1,11 @@
 //! Admission for interfaces explicitly required by versioned Wasm imports.
-use crate::facts::{ArtifactFacts, DescriptorKind};
+use crate::facts::{ArtifactFacts, DescriptorKind, ValueType};
 use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, klog_v1 as klog, stack_v1 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
-    loader_v1 as loader, psync_v1 as psync,
+    loader_v1 as loader, psync_v1 as psync, fork_tables_v1 as fork_tables,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -16,7 +16,71 @@ pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
     })
 }
 
-pub const IMPLEMENTED: &[&str] = &[stack::MODULE, klog::MODULE, loader::MODULE, psync::MODULE, stat_cache::MODULE];
+pub const IMPLEMENTED: &[&str] = &[
+    stack::MODULE, klog::MODULE, loader::MODULE, psync::MODULE, stat_cache::MODULE,
+    fork_tables::MODULE,
+];
+
+/// The ABI-56 `env` table and resume import that `kandelo.fork-tables.v1`
+/// replaces. A module uses one form or the other, never both.
+const ABI56_FORK_TABLE_IMPORTS: &[&str] = &[
+    wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE,
+    wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK,
+    wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
+];
+
+/// Whether an artifact owns its fork resume table through
+/// `kandelo.fork-tables.v1` instead of importing the ABI-56 `env` table.
+pub fn declares_fork_tables(facts: &ArtifactFacts) -> bool {
+    facts
+        .import_descriptors
+        .iter()
+        .any(|import| import.module == fork_tables::MODULE)
+}
+
+fn describe_fork_tables_failures(facts: &ArtifactFacts, failures: &mut Vec<String>) {
+    if facts.import_descriptors.iter().any(|import| {
+        import.module == wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE
+            && ABI56_FORK_TABLE_IMPORTS.contains(&import.name.as_str())
+    }) {
+        failures.push(format!(
+            "artifact mixes ABI-56 fork table imports with {}",
+            fork_tables::MODULE
+        ));
+    }
+    let peeks = facts
+        .function_import_entries
+        .iter()
+        .filter(|entry| entry.module == fork_tables::MODULE && entry.name == fork_tables::RESUME_PEEK)
+        .count();
+    if peeks == 0 {
+        return;
+    }
+    let exported = facts
+        .exports
+        .get(fork_tables::RESUME_TABLE_EXPORT)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let valid = match exported {
+        [entry] if entry.kind == wasmparser::ExternalKind::Table => facts
+            .tables
+            .get(entry.index as usize)
+            .is_some_and(|table| {
+                table.element == ValueType::FuncRef
+                    && !table.table64
+                    && table.maximum.is_none()
+            }),
+        _ => false,
+    };
+    if !valid {
+        failures.push(format!(
+            "{}.{} requires one exported 32-bit funcref table {} without a maximum",
+            fork_tables::MODULE,
+            fork_tables::RESUME_PEEK,
+            fork_tables::RESUME_TABLE_EXPORT
+        ));
+    }
+}
 
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.
@@ -47,6 +111,10 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
         failures.push("artifact mixes the ABI-56 loader with the process-owned loader".into());
     }
 
+    if declares_fork_tables(facts) && supported.contains(&fork_tables::MODULE) {
+        describe_fork_tables_failures(facts, &mut failures);
+    }
+
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
             && !is_extension_import_name(&import.name)
@@ -75,6 +143,31 @@ pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<Strin
                     || entry.results[0].code != 0x7f || entry.results[0].heap_type.is_some() || entry.results[0].shared)
             {
                 failures.push(format!("incompatible grouped growth import {}.{}", import.module, import.name));
+            }
+            continue;
+        }
+        if import.module == fork_tables::MODULE && supported.contains(&fork_tables::MODULE) {
+            let identity = format!("{}.{}", import.module, import.name);
+            let Some((params, results)) = fork_tables::function(&import.name)
+                .filter(|_| import.kind == DescriptorKind::Function)
+            else {
+                failures.push(format!("unsupported import in program extension {identity}"));
+                continue;
+            };
+            let matches: Vec<_> = facts.function_import_entries.iter()
+                .filter(|entry| entry.module == import.module && entry.name == import.name)
+                .collect();
+            let exact = |actual: &[crate::facts::BinaryValueType], expected: &[u8]| {
+                actual.len() == expected.len()
+                    && actual.iter().zip(expected).all(|(actual, expected)| {
+                        actual.code == *expected && actual.heap_type.is_none() && !actual.shared
+                    })
+            };
+            if matches.len() != 1
+                || !exact(&matches[0].params, params)
+                || !exact(&matches[0].results, results)
+            {
+                failures.push(format!("{identity} has an incompatible function signature"));
             }
             continue;
         }
@@ -137,6 +230,61 @@ mod tests {
             assert!(!describe_failures(&facts, &[]).is_empty());
         }
     }
+    fn fork_tables_module(body: &str) -> Vec<String> {
+        let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
+        describe_failures(&read_artifact_facts(&bytes).unwrap(), IMPLEMENTED)
+    }
+
+    #[test]
+    fn fork_tables_extension_owns_its_resume_table() {
+        let module = fork_tables::MODULE;
+        let imports = format!(
+            r#"(import "{module}" "{}" (func (param i32) (result i32)))
+               (import "{module}" "{}" (func (param i32) (result anyref)))
+               (import "{module}" "{}" (func (param i32 anyref)))"#,
+            fork_tables::RESUME_PEEK, fork_tables::GC_TRANSIT_GET, fork_tables::GC_TRANSIT_SET,
+        );
+        let table = format!(r#"(table (export "{}") 1 funcref)"#, fork_tables::RESUME_TABLE_EXPORT);
+        let accepted = format!("{imports} (table 4 funcref) {table}");
+        assert!(fork_tables_module(&accepted).is_empty(), "{:?}", fork_tables_module(&accepted));
+        let bytes = wat::parse_str(format!("(module {accepted} (memory 1))")).unwrap();
+        let facts = read_artifact_facts(&bytes).unwrap();
+        assert!(declares_fork_tables(&facts));
+        // A host without the extension refuses the new form.
+        assert!(!describe_failures(&facts, &[]).is_empty());
+        // The program's own function table stays at index 0.
+        assert_eq!(facts.imported_table_count, 0);
+
+        // The ABI-56 env form needs no extension support.
+        let old = r#"(import "env" "__wpk_fork_resume_table" (table 1 funcref))
+                     (import "env" "__wpk_fork_ref_gc_transit" (table 1 anyref))
+                     (import "env" "__wpk_fork_resume_peek" (func (param i32) (result i32)))"#;
+        let bytes = wat::parse_str(format!("(module {old} (memory 1))")).unwrap();
+        let facts = read_artifact_facts(&bytes).unwrap();
+        assert!(describe_failures(&facts, &[]).is_empty());
+        assert!(!declares_fork_tables(&facts));
+
+        for refused in [
+            // Peek without the exported table, or a table the host cannot grow.
+            format!("{imports}"),
+            format!(r#"{imports} (table (export "{}") 1 8 funcref)"#, fork_tables::RESUME_TABLE_EXPORT),
+            format!(r#"{imports} (table (export "{}") 1 externref)"#, fork_tables::RESUME_TABLE_EXPORT),
+            // Mixed forms.
+            format!(r#"{imports} (import "env" "__wpk_fork_resume_table" (table 1 funcref)) {table}"#),
+            format!(r#"{imports} (import "env" "__wpk_fork_resume_peek" (func (param i32) (result i32))) {table}"#),
+            // Unknown names, kinds and signatures.
+            format!(r#"(import "{module}" "__kandelo_fork_unknown_v1" (func))"#),
+            format!(r#"(import "{module}" "{}" (table 1 funcref)) {table}"#, fork_tables::RESUME_PEEK),
+            format!(r#"(import "{module}" "{}" (func (param i64) (result i32))) {table}"#, fork_tables::RESUME_PEEK),
+            format!(r#"(import "{module}" "{}" (func (param i32) (result externref)))"#, fork_tables::GC_TRANSIT_GET),
+            format!(r#"(import "{module}" "{}" (func (param i32 eqref)))"#, fork_tables::GC_TRANSIT_SET),
+            format!(r#"(import "kandelo.fork-tables.v2" "{}" (func (param i32) (result i32)))"#, fork_tables::RESUME_PEEK),
+            format!(r#"(import "env" "{}" (func (param i32) (result i32)))"#, fork_tables::RESUME_PEEK),
+        ] {
+            assert!(!fork_tables_module(&refused).is_empty(), "{refused}");
+        }
+    }
+
     #[test]
     fn unknown_versions_names_kinds_and_signatures_are_refused() {
         for (module, name, kind) in [

@@ -1,4 +1,9 @@
 import {
+  FORK_TABLES_GC_TRANSIT_GET,
+  FORK_TABLES_GC_TRANSIT_SET,
+  FORK_TABLES_MODULE,
+} from "./generated/program-extensions";
+import {
   readWasmFunctionImports,
   type WasmFunctionImportType,
   type WasmFunctionSignature,
@@ -428,6 +433,20 @@ export class ForkHostImportWorkerRuntime {
         );
       }
       return this.caller.bind(owner.descriptor);
+    }
+    if (
+      imported.module === FORK_TABLES_MODULE
+      && (
+        imported.name === FORK_TABLES_GC_TRANSIT_GET
+        || imported.name === FORK_TABLES_GC_TRANSIT_SET
+      )
+    ) {
+      // WHY: these are the fixed transit provider's own Wasm functions, the
+      // `kandelo.fork-tables.v1` form of the ABI-56 imported transit table.
+      // A JavaScript wrapper would move every GC reference across the
+      // embedding boundary, which the table form never did. They run no host
+      // code, so there is no host exception to normalize.
+      return localImplementation;
     }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {
       // WHY: wrapping creates a JavaScript host function. The JS embedding

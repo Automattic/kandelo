@@ -32,7 +32,15 @@ pub mod names {
     pub const IMPORT_FRAME_COMMIT: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_COMMIT;
     pub const IMPORT_FRAME_NEXT: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_NEXT;
     pub const IMPORT_FRAME_PEEK: &str = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_PEEK;
-    pub const IMPORT_RESUME_PEEK: &str = wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_PEEK;
+    /// `kandelo.fork-tables.v1`: the module owns its resume table and reaches
+    /// Wasm-GC transit slots through functions, so it imports no tables.
+    pub const IMPORT_FORK_TABLES_MODULE: &str =
+        wasm_posix_program_abi::program_extensions::fork_tables_v1::MODULE;
+    pub const IMPORT_RESUME_PEEK: &str =
+        wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_PEEK;
+    pub const EXPORT_RESUME_TABLE: &str =
+        wasm_posix_program_abi::program_extensions::fork_tables_v1::RESUME_TABLE_EXPORT;
+    /// The ABI-56 imported resume table, still recognized in input modules.
     pub const IMPORT_RESUME_TABLE: &str = wasm_posix_program_abi::abi::WPK_FORK_RESUME_IMPORT_TABLE;
     pub const IMPORT_REFERENCE_VECTOR_BEGIN: &str =
         wasm_posix_program_abi::abi::WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN;

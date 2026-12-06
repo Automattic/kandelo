@@ -1216,6 +1216,37 @@ __wpk_fork_frame_next(expected_frame_size: ptr) -> ptr
   mismatches before generated code reads it.
 ```
 
+### Resume and transit tables
+
+Replay dispatches cross-module and indirect resumes with `call_indirect`
+through a resume table, and Wasm-GC codecs pass references through a
+host-owned transit table. Current output owns the first and reaches the
+second through functions, using the required program extension
+[`kandelo.fork-tables.v1`](program-extensions.md#fork-continuation-tables-version-1):
+
+```
+kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1(type: i32) -> i32
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_get_v1(slot: i32) -> anyref
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_set_v1(slot: i32, value: anyref)
+export __kandelo_fork_resume_table_v1: (table 1 funcref)
+```
+
+The instrumenter defines the resume table after every source table and
+exports it, so the module imports no table and its own function table stays
+at index 0. Imported tables take the lowest indices; with the ABI-56 imports
+`env.__wpk_fork_resume_table` and `env.__wpk_fork_ref_gc_transit` the
+program's function table was index 2, and Chromium's baseline tier compiles
+`call_indirect` on a nonzero table much more slowly. Every C function-pointer
+call paid for it, whether or not the program forked.
+
+Resume slots are process-wide. A transport in one module may resume a thunk
+another module exported, so the host mirrors each activation's thunks into
+every activation's exported table at the same slot. The resume table is not
+guest state: it is outside table tracking and module-state capture, and each
+fresh Worker fills it from the resume catalogs. Programs instrumented before
+this interface import the `env` tables and peek instead, and both hosts
+still run them; a module never mixes the two forms.
+
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
 section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
@@ -1718,8 +1749,9 @@ tail-transparent boundaries, and targets whose lexical identity is not proven
 still use the process resume catalog. Every such boundary is a generated
 `__wpk_fork_unwind_transport_*` helper, so the routing lives once in each
 helper rather than in each caller: during replay the helper asks
-`__wpk_fork_resume_peek` for the next event and either calls the resume thunk
-it names or falls through to the original operation. Callers therefore emit
+the resume peek for the next event and either calls the resume thunk it names
+through the module's resume table or falls through to the original operation.
+See [Resume and transit tables](#resume-and-transit-tables). Callers therefore emit
 one lexical call for both normal execution and replay. The lexical fast path
 adds no ordinary-activation local and no continuation bytes; the
 non-consuming event lookup runs only during replay.

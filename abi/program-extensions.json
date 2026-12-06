@@ -334,6 +334,49 @@
       "version": 1
     },
     {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_resume_peek_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "maximum": null,
+          "name": "__kandelo_fork_resume_table_v1",
+          "table64": false
+        }
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_gc_transit_get_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [],
+      "results": [
+        "anyref"
+      ]
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_gc_transit_set_v1",
+      "params": [
+        "i32",
+        "anyref"
+      ],
+      "required_exports": [],
+      "results": []
+    },
+    {
       "initialPages": 1,
       "kind": "memory",
       "maximumPages": 65536,

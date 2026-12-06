@@ -5,16 +5,22 @@ const load = name => new WebAssembly.Module(readFileSync(new URL(name, import.me
 const module = load('./provider.wasm');
 const transit = new WebAssembly.Instance(load('./transit.wasm')).exports.transit;
 const thunks = new WebAssembly.Instance(load('./thunks.wasm')).exports;
-const resume = new WebAssembly.Table({ element: 'anyfunc', initial: 2 });
 let peeks = 0;
 const store = createGcStore(module, transit, false, {
-  bind() { return { env: {
-    __wpk_fork_module_state_table_generation_addr: new WebAssembly.Global({ value: 'i64' }, 1024n),
-    __wpk_fork_resume_table: resume,
-    __wpk_fork_resume_peek() { peeks++; return 1; },
-  } }; },
+  bind() { return {
+    env: {
+      __wpk_fork_module_state_table_generation_addr: new WebAssembly.Global({ value: 'i64' }, 1024n),
+    },
+    'kandelo.fork-tables.v1': {
+      __kandelo_fork_resume_peek_v1() { peeks++; return 1; },
+    },
+  }; },
 });
 const run = store.instantiate();
+// The module owns its resume table; no table is imported.
+assert(!WebAssembly.Module.imports(module).some(entry => entry.kind === 'table'));
+const resume = run.instance.exports.__kandelo_fork_resume_table_v1;
+resume.grow(2 - resume.length);
 const descriptor = new DataView(WebAssembly.Module.customSections(module, 'kandelo.wpk_fork.boundaries')[0]);
 assert.equal(descriptor.getUint32(8, true), 4);
 const groups = [];

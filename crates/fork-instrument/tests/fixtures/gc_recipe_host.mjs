@@ -1,5 +1,30 @@
 import createExceptionStore from "./exception_recipe_host.cjs";
 
+// `kandelo.fork-tables.v1` GC transit accessors over a test's transit table,
+// as the host's provider module supplies them. Encoding of:
+// (module (import "t" "t" (table 1 anyref))
+//   (func (export "get") (param i32) (result anyref) local.get 0 table.get 0)
+//   (func (export "set") (param i32 anyref) local.get 0 local.get 1 table.set 0))
+const TRANSIT_ACCESSOR_BYTES = Uint8Array.of(
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  0x01, 0x0b, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60, 0x02, 0x7f, 0x6e, 0x00,
+  0x02, 0x09, 0x01, 0x01, 0x74, 0x01, 0x74, 0x01, 0x6e, 0x00, 0x01,
+  0x03, 0x03, 0x02, 0x00, 0x01,
+  0x07, 0x0d, 0x02, 0x03, 0x67, 0x65, 0x74, 0x00, 0x00, 0x03, 0x73, 0x65, 0x74, 0x00, 0x01,
+  0x0a, 0x11, 0x02, 0x06, 0x00, 0x20, 0x00, 0x25, 0x00, 0x0b,
+  0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x26, 0x00, 0x0b,
+);
+const transitAccessorModule = new WebAssembly.Module(TRANSIT_ACCESSOR_BYTES);
+export function transitAccessors(transit) {
+  const { get, set } = new WebAssembly.Instance(
+    transitAccessorModule, { t: { t: transit } },
+  ).exports;
+  return {
+    __kandelo_fork_gc_transit_get_v1: get,
+    __kandelo_fork_gc_transit_set_v1: set,
+  };
+}
+
 // Scalar graph journal shared by provider and module-state fixtures. Typed
 // GC/exception construction remains in the real Wasm providers.
 export default function createGcStore(providerModule, transit, wide, options = {}) {
@@ -43,6 +68,7 @@ export default function createGcStore(providerModule, transit, wide, options = {
 
     const implemented = {
       ...exceptionBinding.imports,
+      ...transitAccessors(transit),
       __wpk_fork_ref_encode_funcref(value) {
         if (value === null) return 0;
         const catalog = instance.exports.__wpk_fork_function_catalog;

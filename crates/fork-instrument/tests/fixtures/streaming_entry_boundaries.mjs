@@ -22,6 +22,7 @@ for (const thread of [false, true]) {
       bind(getInstance, memory) {
         const imports = tables.bind(getInstance, memory);
         const frame = frames.bind(getInstance, memory, tables.bindings.at(-1), nextMode, mode === 'fail' ? 1 : 0);
+        imports['kandelo.fork-tables.v1'] = frame['kandelo.fork-tables.v1'];
         Object.assign(imports.env, frame.env);
         Object.assign(imports.h, frame.h);
         return imports;

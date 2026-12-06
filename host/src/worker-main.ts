@@ -820,6 +820,7 @@ function createProcessDylinkActivationOwner(
 
   return {
     processForks: options.processForks,
+    programExtensionImports: options.coordinator.forkTablesImports(),
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -1248,6 +1249,10 @@ export function buildDlopenImports(
     }
   };
   const extensionImports: WebAssembly.Imports = {
+    // `kandelo.fork-tables.v1`, served by the Worker's fork coordinator.
+    // Without a coordinator the namespace is absent and a module requiring
+    // it is refused as unsupported.
+    ...forkActivationOwner?.programExtensionImports,
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [STAT_CACHE_MODULE]: {
@@ -4289,7 +4294,10 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         forkEnvImports,
-        dlopenSupport.extensionImports,
+        {
+          ...dlopenSupport.extensionImports,
+          ...processContinuation.forkTablesImports(),
+        },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
         programBytes,
@@ -6209,7 +6217,10 @@ export async function centralizedThreadWorkerMain(
         } satisfies WorkerToHostMessage);
       },
       threadForkEnvImports,
-      threadDlopenSupport.extensionImports,
+      {
+        ...threadDlopenSupport.extensionImports,
+        ...threadCoordinator?.forkTablesImports(),
+      },
     );
     const routedThreadImportObject = threadHostImportRuntime
       ? threadHostImportRuntime.routeImportObject(

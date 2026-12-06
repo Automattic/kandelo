@@ -835,6 +835,11 @@ export interface DylinkForkActivationOwner {
    * but none may import `env.fork`.
    */
   readonly processForks: boolean;
+  /**
+   * Required program extensions the owner serves to every activation, such
+   * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
+   */
+  readonly programExtensionImports?: WebAssembly.Imports;
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
