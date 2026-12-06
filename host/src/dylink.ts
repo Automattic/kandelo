@@ -1,3 +1,4 @@
+import type { TrapImportFailure } from "./process-import-failure";
 /**
  * WebAssembly dynamic linking support — parses the dylink.0 custom section
  * and loads side modules into a running process's memory space.
@@ -938,6 +939,7 @@ export interface GuestModuleBindings {
 }
 
 export interface LoadSharedLibraryOptions {
+  onImportFailure?: TrapImportFailure;
   programExtensionImports?: WebAssembly.Imports;
   takeGuestCompiledModule?: (moduleName: string) => WebAssembly.Module | undefined;
   guestModuleDependencies?: (moduleName: string, count: number) => string[] | undefined;
@@ -2020,7 +2022,9 @@ function* instantiateSharedLibrarySteps(
     const selfFunction = (exportName: string) => (...args: unknown[]) => {
       const fn = instance?.exports[exportName];
       if (typeof fn !== "function") {
-        throw new Error(`${name}: self import env.${exportName} is unavailable`);
+        const error = new Error(`${name}: self import env.${exportName} is unavailable`);
+        if (options.onImportFailure) return options.onImportFailure(error);
+        throw error;
       }
       return fn(...args);
     };

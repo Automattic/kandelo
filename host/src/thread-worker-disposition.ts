@@ -1,3 +1,4 @@
+import type { WorkerErrorMessage } from "./worker-protocol";
 import {
   classifiedTrapExitStatus,
   SIGSEGV,
@@ -32,8 +33,11 @@ function signalFromExitStatus(exitStatus: number): number | null {
   return exitStatus >= 128 ? (exitStatus - 128) & 0x7f : null;
 }
 
-export function threadWorkerFailureDisposition(reason: unknown): ThreadWorkerFailureDisposition {
-  const exitStatus = classifiedTrapExitStatus(reason);
+export function threadWorkerFailureDisposition(
+  reason: unknown,
+  importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
+): ThreadWorkerFailureDisposition {
+  const exitStatus = classifiedTrapExitStatus(importFailureTrap ?? reason);
   if (exitStatus === null) {
     return { kind: "host-thread-failure" };
   }

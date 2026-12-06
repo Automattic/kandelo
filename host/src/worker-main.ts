@@ -1,3 +1,4 @@
+import { ProcessImportFailures } from "./process-import-failure";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
  * Kernel worker entry points.
@@ -128,6 +129,7 @@ import {
   buildForkExceptionImports,
   ForkExceptionBroker,
   forkExceptionProviderFromInstance,
+  isForkExceptionReraiseImport,
   readForkExceptionCodecDescriptor,
   type ForkExceptionReferenceReplayImports,
   type ForkExceptionProvider,
@@ -253,6 +255,20 @@ function isExecRetirementTrap(
 ): boolean {
   return error instanceof WebAssembly.RuntimeError
     && isExecRetirementMarker(processDataView(memory), channelOffset);
+}
+
+function processImportFailures(
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  grouped: GroupedWorkerRuntime | undefined,
+  didExit: () => boolean,
+): ProcessImportFailures {
+  return new ProcessImportFailures((error) =>
+    grouped?.stopRequested === true
+    || (didExit() && isWasmUnreachableTrap(error))
+    || isExecRetirementTrap(error, memory, channelOffset)
+    || isExitedWorkerRetirement(memory, channelOffset)
+  );
 }
 
 function isExitedWorkerRetirement(
@@ -743,6 +759,7 @@ export interface DlopenSupport {
 }
 
 interface ProcessDylinkActivationOwnerOptions {
+  readonly importFailures: ProcessImportFailures;
   readonly memory: ProcessMemorySource;
   readonly groupedWait32?: GroupedWorkerWait32;
   readonly ptrWidth: 4 | 8;
@@ -904,30 +921,33 @@ function createProcessDylinkActivationOwner(
           options.forkUnwindTag,
           `${request.name}: fork activation`,
         ) as unknown as WebAssembly.ImportValue,
-        ...options.coordinator.continuationImports(activationId, (errno) =>
-          options.coordinator.beginCaptureAbort(errno),
-        ),
-        ...buildForkActivationStateImports(
-          activationId,
-          options.registry,
-          options.referenceReplay,
-          options.tableReplication,
-        ),
-        ...buildForkExceptionImports({
-          activationId,
-          ptrWidth: options.ptrWidth,
-          registry: options.registry,
-          broker: options.exceptionBroker,
-          provider: () => {
-            if (!exceptionProvider) {
-              throw new Error(
-                `${request.name}: exception codec called before activation registration`,
-              );
-            }
-            return exceptionProvider;
-          },
-          referenceReplay: options.referenceReplay,
-        }),
+        ...options.importFailures.wrapModule({
+          ...options.coordinator.continuationImports(activationId, (errno) =>
+            options.coordinator.beginCaptureAbort(errno),
+          ),
+          ...buildForkActivationStateImports(
+            activationId,
+            options.registry,
+            options.referenceReplay,
+            options.tableReplication,
+          ),
+          ...buildForkExceptionImports({
+            activationId,
+            ptrWidth: options.ptrWidth,
+            registry: options.registry,
+            broker: options.exceptionBroker,
+            provider: () => {
+              if (!exceptionProvider) {
+                throw new Error(
+                  `${request.name}: exception codec called before activation registration`,
+                );
+              }
+              return exceptionProvider;
+            },
+            referenceReplay: options.referenceReplay,
+            onFailure: options.importFailures.trap,
+          }),
+        }, isForkExceptionReraiseImport),
       };
 
       return {
@@ -996,6 +1016,7 @@ function createProcessDylinkActivationOwner(
           exceptionProvider = forkExceptionProviderFromInstance(
             activationId,
             instance,
+            options.importFailures.trap,
           );
           const typedReferenceProvider = forkGcCodecProviderFromInstance(
             activationId,
@@ -1203,6 +1224,7 @@ export function buildDlopenImports(
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
+  importFailures?: ProcessImportFailures,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1246,7 +1268,7 @@ export function buildDlopenImports(
       return PSYNC_INVALID_ADDRESS;
     }
   };
-  const extensionImports: WebAssembly.Imports = {
+  const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [STAT_CACHE_MODULE]: {
@@ -1273,6 +1295,10 @@ export function buildDlopenImports(
       },
     }),
   };
+  const extensionImports: WebAssembly.Imports = importFailures
+    ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) =>
+        [name, importFailures.wrapModule(imports)]))
+    : extensionModules;
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
@@ -2205,7 +2231,9 @@ export function buildDlopenImports(
           const nameAddress = readGuestWord(view, index * 3 + 1);
           if (!address && !nameAddress && !provider && weakImports.has(name)) {
             functions.set(name, () => {
-              throw new WebAssembly.RuntimeError(`unresolved weak side import ${name}`);
+              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${name}`);
+              if (importFailures) return importFailures.trap(error);
+              throw error;
             });
             return;
           }
@@ -2235,6 +2263,7 @@ export function buildDlopenImports(
         return { functions, localFunctions, globals, providers };
       },
       programExtensionImports: extensionImports,
+      onImportFailure: importFailures?.trap,
       withModuleInstantiation: <T>(operation: () => T): T => {
         instantiatingModules++;
         try { return operation(); } finally { instantiatingModules--; }
@@ -2747,6 +2776,7 @@ export function assertSupportedKernelFunctionImports(
  * Build the exact import object for a channel-mode Wasm module.
  */
 function buildImportObject(
+  importFailures: ProcessImportFailures,
   module: WebAssembly.Module,
   memory: WebAssembly.Memory,
   kernelImports: Record<string, WebAssembly.ExportValue>,
@@ -2927,9 +2957,12 @@ function buildImportObject(
     };
   }
 
-  const importObject: WebAssembly.Imports = { ...programExtensionImports, env: envImports };
+  const importObject: WebAssembly.Imports = {
+    ...programExtensionImports,
+    env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
+  };
   if (Object.keys(kernelImports).length > 0) {
-    importObject.kernel = kernelImports;
+    importObject.kernel = importFailures.wrapModule(kernelImports);
   }
   return importObject;
 }
@@ -3339,6 +3372,10 @@ export async function centralizedWorkerMain(
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
+  const importFailures = processImportFailures(
+    grouped?.source ?? initData.memory, initData.channelOffset, grouped,
+    () => kernelExitStatus !== null,
+  );
   try {
     const { memory: physicalMemory, programBytes, channelOffset, pid } = initData;
     const memory = grouped?.source ?? physicalMemory;
@@ -3392,7 +3429,21 @@ export async function centralizedWorkerMain(
         initData.argv || [],
         initData.env || [],
       );
-      const wasiImports = wasiShim.getImports();
+      const wasiImports = importFailures.wrapModule(
+        wasiShim.getImports(),
+        (name) => name === "proc_exit",
+      );
+      // Only proc_exit can raise WasiExit. Failures preparing its syscall
+      // still belong to the adapter.
+      const procExit = wasiImports.proc_exit;
+      wasiImports.proc_exit = (code: number) => {
+        try {
+          procExit(code);
+        } catch (error) {
+          if (error instanceof WasiExit) throw error;
+          return importFailures.trap(error);
+        }
+      };
 
       // Build import object: provide wasi_snapshot_preview1 namespace + env.memory
       const importObject: WebAssembly.Imports = {
@@ -3411,9 +3462,9 @@ export async function centralizedWorkerMain(
             (importObject.env as Record<string, unknown>)[imp.name] =
               imp.kind === "function"
                 ? (..._args: unknown[]) => {
-                    throw new Error(
+                    return importFailures.trap(new Error(
                       `Unimplemented WASI env import: ${imp.name}`,
-                    );
+                    ));
                   }
                 : undefined;
           }
@@ -3647,6 +3698,7 @@ export async function centralizedWorkerMain(
             wake,
           } satisfies WorkerToHostMessage);
         },
+        { onMailboxFailure: importFailures.trap },
       );
       const externrefRecipes = new ForkExternrefTokenRecipeProvider(
         externrefTokens,
@@ -4057,6 +4109,7 @@ export async function centralizedWorkerMain(
             channelOffset,
             forkUnwindTag: processForkUnwindTag,
             coordinator: processContinuation,
+            importFailures,
             registry: activationRegistry,
             exceptionBroker,
             importedStateCapture,
@@ -4072,9 +4125,9 @@ export async function centralizedWorkerMain(
             invokeProcessFork: () => {
               const fork = processInstance?.exports.fork;
               if (typeof fork !== "function") {
-                throw new Error(
+                return importFailures.trap(new Error(
                   `pid=${pid}: dylink fork role is missing the main libc fork export`,
-                );
+                ));
               }
               return Number((fork as () => number)());
             },
@@ -4113,6 +4166,7 @@ export async function centralizedWorkerMain(
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
+        importFailures,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4267,6 +4321,7 @@ export async function centralizedWorkerMain(
           ptrWidth,
           registry: activationRegistry,
           broker: exceptionBroker,
+          onFailure: importFailures.trap,
           provider: () => {
             if (!mainExceptionProvider) {
               throw new Error(
@@ -4279,6 +4334,7 @@ export async function centralizedWorkerMain(
         }),
       };
       const importObject = buildImportObject(
+        importFailures,
         module,
         physicalMemory,
         kernelImports,
@@ -4305,7 +4361,7 @@ export async function centralizedWorkerMain(
         importObject,
         artifactPolicy.functionImports,
       );
-      const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset) : routedImportObject;
+      const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
       const reconstructedMainImports = importedStatePlanner
         ? importedStatePlanner.importsForActivation(
             0,
@@ -4345,7 +4401,7 @@ export async function centralizedWorkerMain(
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
-      mainExceptionProvider = forkExceptionProviderFromInstance(0, instance);
+      mainExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
       const mainTypedReferenceProvider = forkGcCodecProviderFromInstance(
         0,
         module,
@@ -4678,8 +4734,10 @@ export async function centralizedWorkerMain(
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
+        importFailures,
       );
       const importObject = buildImportObject(
+        importFailures,
         module,
         physicalMemory,
         kernelImports,
@@ -4701,7 +4759,7 @@ export async function centralizedWorkerMain(
         undefined,
         dlopenSupport.extensionImports,
       );
-      const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset) : importObject);
+      const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
@@ -4726,7 +4784,7 @@ export async function centralizedWorkerMain(
           exitCode = kernelExitStatus;
         }
       } catch (e) {
-        if (isWasmUnreachableTrap(e)) {
+        if (!importFailures.diagnostic && isWasmUnreachableTrap(e)) {
           if (kernelExitStatus !== null) {
             exitCode = kernelExitStatus;
           } else {
@@ -4750,30 +4808,35 @@ export async function centralizedWorkerMain(
   } catch (err) {
     try {
       processHostImportRuntime?.clear();
-      if (grouped?.stopRequested) return;
-      if (isExitedWorkerRetirement(grouped?.source ?? initData.memory, initData.channelOffset)) {
-        // A deferred-signal JS import may throw EINTR before re-entering Wasm.
-        // Rust has already recorded exit: publish only the wrapper's fence.
-        clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
-        return;
-      }
-      if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
-        clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
-        port.postMessage({
-          type: "exec_retired",
-          pid: initData.pid,
-        } satisfies WorkerToHostMessage);
-        return;
-      }
-      if (kernelExitStatus !== null && isWasmUnreachableTrap(err)) {
-        // Rust already committed exit. Guest cleanup can no longer use its
-        // channel; the disposable realm releases its remaining local state.
-        port.postMessage({
-          type: "exit",
-          pid: initData.pid,
-          status: kernelExitStatus,
-        } satisfies WorkerToHostMessage);
-        return;
+      const failure = importFailures.diagnostic;
+      if (failure) {
+        err = failure.error;
+      } else {
+        if (grouped?.stopRequested) return;
+        if (isExitedWorkerRetirement(grouped?.source ?? initData.memory, initData.channelOffset)) {
+          // A deferred-signal JS import may throw EINTR before re-entering Wasm.
+          // Rust has already recorded exit: publish only the wrapper's fence.
+          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
+          return;
+        }
+        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
+          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
+          port.postMessage({
+            type: "exec_retired",
+            pid: initData.pid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+        if (kernelExitStatus !== null && isWasmUnreachableTrap(err)) {
+          // Rust already committed exit. Guest cleanup can no longer use its
+          // channel; the disposable realm releases its remaining local state.
+          port.postMessage({
+            type: "exit",
+            pid: initData.pid,
+            status: kernelExitStatus,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
       }
       let errMsg: string;
       if (err instanceof Error) {
@@ -4794,7 +4857,8 @@ export async function centralizedWorkerMain(
         type: "error",
         pid: initData.pid,
         message: `Kernel worker failed: ${errMsg}`,
-        wasmIndirectCallTrap: observeWasmIndirectCallTrap(err),
+        importFailureTrap: failure ? "unreachable" : undefined,
+        wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
       } satisfies WorkerToHostMessage);
     } catch (retirementError) {
       // A sibling may request stop between the first RUN check and a marker
@@ -5657,6 +5721,9 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  const importFailures = processImportFailures(
+    memory, channelOffset, grouped, () => kernelThreadExitStatus !== null,
+  );
   const acquirePthreadForkLock = (): boolean => {
     if (!processDlopenLock || !processDlopenOwner) {
       throw new Error(
@@ -5761,6 +5828,7 @@ export async function centralizedThreadWorkerMain(
             wake,
           } satisfies WorkerToHostMessage);
         },
+        { onMailboxFailure: importFailures.trap },
       );
     }
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
@@ -6093,6 +6161,7 @@ export async function centralizedThreadWorkerMain(
             channelOffset,
             forkUnwindTag: threadForkUnwindTag,
             coordinator: threadProcessContinuation,
+            importFailures,
             registry: threadActivationRegistry,
             exceptionBroker: threadExceptionBroker,
             importedStateCapture: threadImportedStateCapture ?? undefined,
@@ -6101,10 +6170,10 @@ export async function centralizedThreadWorkerMain(
             invokeProcessFork: () => {
               const fork = threadInstance?.exports.fork;
               if (typeof fork !== "function") {
-                throw new Error(
+                return importFailures.trap(new Error(
                   `pid=${pid} tid=${tid}: dylink fork role is missing ` +
                     "the main libc fork export",
-                );
+                ));
               }
               return Number((fork as () => number)());
             },
@@ -6141,6 +6210,7 @@ export async function centralizedThreadWorkerMain(
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),
+      importFailures,
     );
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
@@ -6183,6 +6253,7 @@ export async function centralizedThreadWorkerMain(
               ptrWidth,
               registry: threadActivationRegistry,
               broker: threadExceptionBroker,
+              onFailure: importFailures.trap,
               provider: () => {
                 if (!threadExceptionProvider) {
                   throw new Error(
@@ -6195,6 +6266,7 @@ export async function centralizedThreadWorkerMain(
           }
         : undefined;
     const importObject = buildImportObject(
+      importFailures,
       module,
       physicalMemory,
       kernelImports,
@@ -6222,7 +6294,7 @@ export async function centralizedThreadWorkerMain(
           importObject,
         )
       : importObject;
-    const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset) : routedThreadImportObject;
+    const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
     const threadMainImportedState =
       threadImportedStateCapture?.prepareActivation(
         0,
@@ -6249,7 +6321,7 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}: fork module is missing thread bootstrap`,
         );
       }
-      threadExceptionProvider = forkExceptionProviderFromInstance(0, instance);
+      threadExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
       threadProcessContinuation.registerActivation(
         forkActivationRegistrationFromInstance({
           activationId: 0,
@@ -6448,38 +6520,41 @@ export async function centralizedThreadWorkerMain(
       tid,
     } satisfies WorkerToHostMessage);
   } catch (err) {
+    const failure = importFailures.diagnostic;
     try {
-      if (grouped?.stopRequested) {
-        threadExternrefTokens?.clear();
-        threadHostImportRuntime?.clear();
-        return;
-      }
-      if (isExitedWorkerRetirement(memory, channelOffset)) {
-        clearWorkerRetirementMarker(memory, channelOffset);
-        return;
-      }
-      if (isExecRetirementTrap(err, memory, channelOffset)) {
-        clearWorkerRetirementMarker(memory, channelOffset);
-        port.postMessage({
-          type: "exec_retired",
-          pid,
-          tid,
-        } satisfies WorkerToHostMessage);
-        return;
-      }
-      if (kernelThreadExitStatus !== null && isWasmUnreachableTrap(err)) {
-        // The process can outlive this pthread. Release host-side replication
-        // locks, but do not run guest deallocators on its closed syscall channel.
-        threadTableReplication?.abortActiveMutations();
-        releasePthreadForkLock();
-        threadExternrefTokens?.clear();
-        threadHostImportRuntime?.clear();
-        port.postMessage({
-          type: "thread_exit",
-          pid,
-          tid,
-        } satisfies WorkerToHostMessage);
-        return;
+      if (!failure) {
+        if (grouped?.stopRequested) {
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
+          return;
+        }
+        if (isExitedWorkerRetirement(memory, channelOffset)) {
+          clearWorkerRetirementMarker(memory, channelOffset);
+          return;
+        }
+        if (isExecRetirementTrap(err, memory, channelOffset)) {
+          clearWorkerRetirementMarker(memory, channelOffset);
+          port.postMessage({
+            type: "exec_retired",
+            pid,
+            tid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+        if (kernelThreadExitStatus !== null && isWasmUnreachableTrap(err)) {
+          // The process can outlive this pthread. Release host-side replication
+          // locks, but do not run guest deallocators on its closed syscall channel.
+          threadTableReplication?.abortActiveMutations();
+          releasePthreadForkLock();
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
+          port.postMessage({
+            type: "thread_exit",
+            pid,
+            tid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
       }
       threadTableReplication?.abortActiveMutations();
       releasePthreadForkLock();
@@ -6491,18 +6566,21 @@ export async function centralizedThreadWorkerMain(
       }
       threadExternrefTokens?.clear();
       threadHostImportRuntime?.clear();
-      const message =
-        err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
-      port.postMessage({
-        type: "error",
-        pid,
-        message: `Thread worker failed: ${message}`,
-        wasmIndirectCallTrap: observeWasmIndirectCallTrap(err),
-      } satisfies WorkerToHostMessage);
     } catch (retirementError) {
-      if (!grouped?.stopRequested) throw retirementError;
+      if (!grouped?.stopRequested && !failure) throw retirementError;
       threadExternrefTokens?.clear();
       threadHostImportRuntime?.clear();
+      if (!failure) return;
     }
+    if (failure) err = failure.error;
+    const message =
+      err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
+    port.postMessage({
+      type: "error",
+      pid,
+      message: `Thread worker failed: ${message}`,
+      importFailureTrap: failure ? "unreachable" : undefined,
+      wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
+    } satisfies WorkerToHostMessage);
   }
 }

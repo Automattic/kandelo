@@ -1,3 +1,4 @@
+import type { TrapImportFailure } from "./process-import-failure";
 import {
   type ForkActivationExceptionProvider,
   ForkActivationRegistry,
@@ -56,6 +57,12 @@ export const FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT =
   WPK_FORK_EXCEPTION_IMPORT_BROKER_THROW_RECIPE;
 export const FORK_EXCEPTION_INGRESS_THROW_IMPORT =
   WPK_FORK_EXCEPTION_IMPORT_INGRESS_THROW;
+/** These imports separate lookup failures from deliberate exception delivery. */
+export function isForkExceptionReraiseImport(name: string): boolean {
+  return name === FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT
+    || name === FORK_EXCEPTION_INGRESS_THROW_IMPORT;
+}
+
 export const FORK_REFERENCE_SCRATCH_RESERVE_IMPORT =
   WPK_FORK_REFERENCE_IMPORT_SCRATCH_RESERVE;
 export const FORK_REFERENCE_SCRATCH_RELEASE_IMPORT =
@@ -201,6 +208,7 @@ export function readForkExceptionCodecDescriptor(
 export function forkExceptionProviderFromInstance(
   activationId: number,
   instance: WebAssembly.Instance,
+  onFailure?: TrapImportFailure,
 ): ForkExceptionProvider {
   assertU31(activationId, "fork exception activation id");
   const throwSlot = requireFunction(
@@ -225,15 +233,23 @@ export function forkExceptionProviderFromInstance(
     activationId,
     encode: requireFunction(instance.exports, FORK_EXCEPTION_ENCODE_EXPORT),
     decode: requireFunction(instance.exports, FORK_EXCEPTION_DECODE_EXPORT),
-    throwSlot(slot): never {
-      assertI32(slot, "fork exception scratch slot");
+    throwSlot(slot): void {
+      // Callers validate the slot and check that the export actually throws.
       throwSlot(slot);
-      throw new Error(`activation ${activationId} exception slot returned without throwing`);
     },
     throwRecipe(recipeId): never {
       assertRecipeId(recipeId, false);
-      throwRecipe(recipeId);
-      throw new Error(`activation ${activationId} exception recipe returned without throwing`);
+      try {
+        throwRecipe(recipeId);
+      } catch (error) {
+        // This generated export raises a Wasm tag. An engine trap while
+        // materializing that tag signals a failure in the codec.
+        if (onFailure && error instanceof WebAssembly.RuntimeError) return onFailure(error);
+        throw error;
+      }
+      const failure = new Error(`activation ${activationId} exception recipe returned without throwing`);
+      if (onFailure) return onFailure(failure);
+      throw failure;
     },
     encodeIngress(token): number {
       assertU31(token, "fork exception ingress token", false);
@@ -300,6 +316,7 @@ export class ForkExceptionBroker {
   ) {}
 
   encodeFromSlot(sourceActivation: number, slot: number): number {
+    assertI32(slot, "fork exception scratch slot");
     const source = this.requireProvider(sourceActivation);
     const value = catchProviderThrow(source, slot);
     if (
@@ -337,22 +354,37 @@ export class ForkExceptionBroker {
     }
   }
 
-  throwIngress(token: number): never {
-    assertU31(token, "fork exception ingress token", false);
-    if (!this.ingress.has(token)) {
-      throw new Error(`${this.label}: unknown exception ingress token ${token}`);
+  throwIngress(token: number, onFailure?: TrapImportFailure): never {
+    try {
+      assertU31(token, "fork exception ingress token", false);
+      if (!this.ingress.has(token)) {
+        throw new Error(`${this.label}: unknown exception ingress token ${token}`);
+      }
+    } catch (error) {
+      if (onFailure) return onFailure(error);
+      throw error;
     }
     throw this.ingress.get(token);
   }
 
-  throwRecipe(recipeId: number): never {
-    assertRecipeId(recipeId, false);
-    const references = this.replayReferences();
-    const owner = references.exceptionOwner(recipeId);
-    if (owner === FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-      throw references.materializeHostException(recipeId);
+  throwRecipe(recipeId: number, onFailure?: TrapImportFailure): never {
+    let provider: ForkActivationExceptionProvider | undefined;
+    let hostException: unknown;
+    try {
+      assertRecipeId(recipeId, false);
+      const references = this.replayReferences();
+      const owner = references.exceptionOwner(recipeId);
+      if (owner === FORK_HOST_EXCEPTION_ACTIVATION_ID) {
+        hostException = references.materializeHostException(recipeId);
+      } else {
+        provider = this.requireProvider(owner);
+      }
+    } catch (error) {
+      if (onFailure) return onFailure(error);
+      throw error;
     }
-    return this.requireProvider(owner).throwRecipe(recipeId);
+    if (provider) return provider.throwRecipe(recipeId);
+    throw hostException;
   }
 
   clear(): void {
@@ -399,6 +431,7 @@ export interface ForkExceptionImportOptions {
    * Capture-only callbacks remain bound to the registry transaction.
    */
   readonly referenceReplay?: () => ForkExceptionReferenceReplayImports;
+  readonly onFailure?: TrapImportFailure;
 }
 
 export interface ForkExceptionReferenceReplayImports {
@@ -494,9 +527,9 @@ export function buildForkExceptionImports(
     [FORK_EXCEPTION_BROKER_ENCODE_IMPORT]: (slot: number): number =>
       broker.encodeFromSlot(activationId, slot),
     [FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT]: (recipeId: number): never =>
-      broker.throwRecipe(recipeId),
+      broker.throwRecipe(recipeId, options.onFailure),
     [FORK_EXCEPTION_INGRESS_THROW_IMPORT]: (token: number): never =>
-      broker.throwIngress(token),
+      broker.throwIngress(token, options.onFailure),
     [FORK_REFERENCE_SCRATCH_RESERVE_IMPORT]: (
       size: number | bigint,
     ): number | bigint =>

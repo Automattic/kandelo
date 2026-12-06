@@ -392,6 +392,24 @@ pointer, and capacity that created it; replacing the wrapper generation while
 retaining an audio or public-API region would make the old allocation appear
 valid under unrelated new state.
 
+### Guest host-import failures
+
+Kandelo platform failures raised by guest imports trap. The shared Node.js and
+browser process-worker adapter records the original diagnostic before entering
+a Wasm `unreachable`, so guest exception handlers cannot resume a failed host
+operation. Process and pthread workers report that diagnostic through their
+worker error message alongside the trap kind. This keeps a pthread trap
+process-fatal even when the diagnostic contains no engine trap text. A
+recorded fault takes precedence over clean exit and exec retirement.
+
+Host imports that implement an errno or loader-result contract still return
+those results. Fork exception replay and owner-RPC exception completions
+deliver catchable exceptions. Invalid replay lookups and RPC argument,
+transport, or protocol failures trap. WASI's `WasiExit` remains exit control
+flow. Rust owns the kernel's process and signal decisions. The adapter
+identifies and delivers failures at the JavaScript/Wasm boundary, where the
+engine and mailbox distinguish a platform failure from an intended exception.
+
 ### Kernel-owned scratch transfers
 
 The host moves syscall payloads through allocations owned by the Rust kernel.

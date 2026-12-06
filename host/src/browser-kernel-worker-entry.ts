@@ -129,6 +129,7 @@ import {
 import type {
   CentralizedWorkerInitMessage,
   CentralizedThreadInitMessage,
+  WorkerErrorMessage,
   WorkerToHostMessage,
 } from "./worker-protocol";
 import { readThreadTlsRequirements, type ThreadPageAllocator } from "./thread-allocator";
@@ -1957,8 +1958,9 @@ function installProcessWorkerListeners(
     // Native Worker error/exit events above have no payload PID and keep
     // their independent exact-realm checks.
     if (m.type === "error" && m.pid === pid) {
-      const signum = classifiedSignalOrFallback(m.message);
-      const status = classifiedTrapExitStatus(m.message) ?? -1;
+      const trapReason = m.importFailureTrap ?? m.message;
+      const signum = classifiedSignalOrFallback(trapReason);
+      const status = classifiedTrapExitStatus(trapReason) ?? -1;
       finalize(
         status,
         signum,
@@ -3725,12 +3727,17 @@ async function handleClone(
   const isCurrentThreadGeneration = () =>
     !intentionallyTerminated.has(threadWorker as object)
     && belongsToCurrentProcessImage();
-  const failThread = (reason: string, awaitQuiescence = false, trap?: WasmIndirectCallTrap) => {
+  const failThread = (
+    reason: string,
+    awaitQuiescence = false,
+    trap?: WasmIndirectCallTrap,
+    importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
+  ) => {
     if (!isCurrentThreadGeneration()) {
       void terminateThreadEntry();
       return;
     }
-    const disposition = threadWorkerFailureDisposition(reason);
+    const disposition = threadWorkerFailureDisposition(reason, importFailureTrap);
     reportHostDiagnostic({
       pid,
       status: disposition.kind === "guest-fatal-trap"
@@ -3780,6 +3787,7 @@ async function handleClone(
         m.message ?? "thread error",
         true,
         m.wasmIndirectCallTrap,
+        m.importFailureTrap,
       );
     } else if (m.type === "vm_interrupt_timer") {
       if (!isCurrentThreadGeneration() || m.pid !== pid) return;
