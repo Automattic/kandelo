@@ -1,0 +1,8 @@
+/srv/www/html d 0755
+/etc/wp-config-template.php f 0644 artifact=wp-template package=wordpress
+/etc/wp-config-init.sh f 0644 artifact=wp-init package=wordpress
+/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress
+/var/lib/wordpress/sqlite d 0775 65534 65534
+/srv/www/html/wp-content/mu-plugins d 0755
+/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php f 0644 artifact=smtp-plugin package=wordpress
+/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php f 0644 artifact=admin-email-plugin package=wordpress

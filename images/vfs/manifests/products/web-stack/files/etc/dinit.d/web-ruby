@@ -1,0 +1,7 @@
+type = process
+command = /usr/bin/ruby /usr/share/kandelo/ruby-todo/server.rb
+working-dir = /var/lib/todo
+run-as = maker
+env-file = /etc/dinit.d/env
+logfile = /var/log/ruby-todo.log
+restart = false

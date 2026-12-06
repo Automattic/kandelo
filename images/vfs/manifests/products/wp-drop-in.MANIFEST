@@ -1,0 +1,2 @@
+/srv/www/html/wp-content/uploads d 0775 65534 65534
+/srv/www/html/wp-content/db.php f 0644 artifact=sqlite-source artifact_src=db.copy package=wordpress-sqlite-integration-source

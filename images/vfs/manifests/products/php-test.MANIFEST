@@ -1,0 +1,5 @@
+/usr/bin d 0755
+/usr/sbin d 0755
+/usr/lib/php/extensions d 0755 id=extensions
+/var/lib/kandelo-tests/php d 0755 id=phpt
+/usr/bin/php f 0755 artifact=php package=php

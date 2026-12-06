@@ -1,0 +1,6 @@
+type = process
+command = /usr/sbin/mariadbd --no-defaults --user=mysql --datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql --default-storage-engine=InnoDB --skip-grant-tables --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 --innodb-buffer-pool-size=8M --innodb-log-file-size=4M --innodb-log-buffer-size=1M --innodb-flush-log-at-trx-commit=2 --innodb-buffer-pool-load-at-startup=OFF --innodb-buffer-pool-dump-at-shutdown=OFF --skip-networking=0 --port=3306 --bind-address=0.0.0.0 --socket= --max-connections=10 --log-error=/var/log/mysql/innodb-error.log
+env-file = /etc/dinit.d/env
+depends-on = innodb-bootstrap
+restart = false
+logfile = /var/log/innodb-mariadb.log

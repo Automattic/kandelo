@@ -1,5 +1,11 @@
 script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 inputs = [
+  "images/vfs/manifests/products/ruby-todo.MANIFEST",
+  "images/vfs/manifests/products/ruby-todo-vfs-sessions.MANIFEST",
+  "images/vfs/manifests/products/ruby-todo-terminal.MANIFEST",
+  "images/vfs/manifests/products/ruby-todo-demo.MANIFEST",
+  "images/vfs/manifests/products/ruby-todo",
+  "tools/mkrootfs/src/validate.ts",
   "images/vfs/scripts/extract-deterministic-zip.py",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
@@ -21,7 +27,6 @@ inputs = [
   "images/vfs/manifests/shell/programs.MANIFEST",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
-  "images/vfs/lib/init/dev-tools.ts",
   "images/vfs/ruby-todo-app",
   "images/rootfs/etc/services",
   "packages/registry/ruby/ruby-todo-demo.json",

@@ -1,0 +1,5 @@
+type = process
+command = /usr/bin/python3 /srv/www/notes/app.py
+restart = false
+logfile = /var/log/notes-app.log
+env-file = /etc/dinit.d/env-python

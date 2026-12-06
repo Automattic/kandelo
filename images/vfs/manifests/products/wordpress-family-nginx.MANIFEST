@@ -1,0 +1,2 @@
+/etc/nginx/wordpress-sqlite.conf f 0644 artifact=sqlite package=wordpress-family-vfs
+/etc/nginx/wordpress-mariadb.conf f 0644 artifact=mariadb package=wordpress-family-vfs

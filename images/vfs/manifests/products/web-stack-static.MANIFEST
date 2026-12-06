@@ -1,0 +1,2 @@
+/srv/www/static d 0755 artifact=component-image artifact_src=srv/www/html package=nginx-vfs
+/etc/nginx/static.conf f 0644 artifact=component-image artifact_src=etc/nginx/nginx.conf package=nginx-vfs

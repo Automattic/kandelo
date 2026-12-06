@@ -13,7 +13,7 @@ export function installManifestNodes(
   fs: VfsImageFilesystem,
   entries: readonly ManifestEntry[],
   includes: (owner: string) => boolean = () => true,
-  resolveArtifact?: (artifact: string, owner: string) => string,
+  resolveArtifact?: (artifact: string, owner: string) => string | Uint8Array,
 ): void {
   validateManifestEntries([...entries]);
   for (const entry of entries) {
@@ -21,6 +21,7 @@ export function installManifestNodes(
     if (entry.kind !== "node") {
       throw new Error(`${entry.source} line ${entry.lineNumber}: expected a static node`);
     }
+    if (entry.requires && !entry.requires.every(includes)) continue;
     const { path, uid, gid, mode } = entry;
     if (entry.type === "d") {
       ensureDirRecursive(fs, path);
@@ -33,11 +34,9 @@ export function installManifestNodes(
         : entry.artifact && entry.package ? resolveArtifact?.(entry.artifact, entry.package)
           : undefined;
       if (!source) throw new Error(`${entry.source} line ${entry.lineNumber}: eager file needs a resolvable source`);
-      writeVfsBinary(fs, path, readFileSync(source), mode);
-      if (uid || gid) {
-        fs.chown(path, uid, gid);
-        fs.chmod(path, mode);
-      }
+      writeVfsBinary(fs, path, typeof source === "string" ? readFileSync(source) : source, mode);
+      if (uid || gid) fs.chown(path, uid, gid);
+      if (uid || gid || (mode & 0o6000)) fs.chmod(path, mode);
     } else {
       throw new Error(`${entry.source} line ${entry.lineNumber}: static overlay entry needs a directory, symlink, or src= file`);
     }

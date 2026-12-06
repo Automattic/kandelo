@@ -1,3 +1,4 @@
+import { installProductManifest } from "./product-manifest";
 import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
 /**
  * Build a fully-bootable VFS image for the MariaDB mysql-test browser
@@ -22,10 +23,6 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import {
-  ensureDir,
-  ensureDirRecursive,
-  writeVfsFile,
-  writeVfsBinary,
   symlink,
 } from "../../../host/src/vfs/image-helpers";
 import {
@@ -40,14 +37,10 @@ import {
   type ExactVfsImageAbi,
 } from "./vfs-image-helpers";
 import {
-  addDinitInit,
+  addDinitManifest,
   type DinitBinaryInputs,
-  type DinitService,
 } from "./dinit-image-helpers";
 import {
-  MARIADB_DATA_MODE,
-  MARIADB_GID,
-  MARIADB_UID,
   prepareMariadbWritableDirectories,
 } from "./mariadb-image-helpers";
 import { copyMariaDbTestSources } from "./mariadb-test-source-copy";
@@ -118,69 +111,7 @@ const CURATED_TESTS = [
   "type_temporal_mysql56", "type_time_round", "varbinary",
 ];
 
-const SETUP_SQL = `\
-CREATE DATABASE IF NOT EXISTS mtr;
-USE mtr;
-CREATE TABLE IF NOT EXISTS test_suppressions (pattern VARCHAR(255));
-DROP PROCEDURE IF EXISTS add_suppression;
-delimiter |;
-CREATE DEFINER='root'@'localhost' PROCEDURE add_suppression(pattern VARCHAR(255))
-BEGIN
-  INSERT INTO test_suppressions (pattern) VALUES (pattern);
-END|
-delimiter ;|
-`;
 
-const RESET_SQL = `DROP DATABASE IF EXISTS test;\nCREATE DATABASE test;\n`;
-
-function commonMariadbArgs(): string[] {
-  return [
-    "/usr/sbin/mariadbd", "--no-defaults",
-    // The upstream system-table SQL creates the passwordless loopback test
-    // account. Load it on server startup so tests see normal session semantics.
-    "--user=mysql",
-    "--datadir=/var/lib/mysql", "--tmpdir=/var/tmp/mysql",
-    "--default-storage-engine=Aria",
-    "--key-buffer-size=1048576", "--table-open-cache=10",
-    "--sort-buffer-size=262144",
-  ];
-}
-
-function buildServices(): DinitService[] {
-  const args = commonMariadbArgs();
-  const daemonCmd = [
-    ...args,
-    "--skip-networking=0", "--port=3306",
-    "--bind-address=0.0.0.0", "--socket=",
-    "--max-connections=10",
-    "--wait-timeout=10", "--net-read-timeout=10",
-    "--net-write-timeout=10", "--lock-wait-timeout=10",
-    "--log-error=/var/log/mysql/error.log",
-  ].join(" ");
-
-  return [
-    {
-      name: "mariadb-bootstrap",
-      type: "scripted",
-      // mariadbd --bootstrap doesn't exit at stdin EOF in the wasm port.
-      // The wrapper backgrounds it, sleeps long enough for bootstrap to
-      // drain the SQL, then kills and waits for it. The shell is the direct
-      // parent and must reap it; PID 1 is a synthetic kernel record with no
-      // worker, and dinit runs as the first ordinary user process.
-      command: "/bin/sh /etc/mariadb/bootstrap.sh",
-      logfile: "/var/log/mariadb-bootstrap.log",
-      restart: false,
-    },
-    {
-      name: "mariadb",
-      type: "process",
-      command: daemonCmd,
-      dependsOn: ["mariadb-bootstrap"],
-      logfile: "/var/log/mariadb.log",
-      restart: false,
-    },
-  ];
-}
 
 export interface MariadbTestVfsInputs {
   mariadbd: Uint8Array;
@@ -233,60 +164,28 @@ export async function buildMariadbTestVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(256 * 1024 * 1024);
 
-  for (const dir of [
-    "/tmp", "/home", "/dev", "/etc", "/bin", "/usr", "/usr/bin",
-    "/usr/local", "/usr/local/bin", "/usr/share", "/root", "/usr/sbin",
-    "/var/lib/mysql", "/var/lib/mysql/mysql", "/var/tmp/mysql", "/var/lib/mysql/test",
-  ]) {
-    ensureDirRecursive(fs, dir);
-  }
+  installProductManifest(fs, "mariadb-test-layout");
   prepareMariadbWritableDirectories(fs);
 
-  // mysqltest and the mysql-owned server share $MYSQLTEST_VARDIR/tmp.
-  const mysqltestTmp = "/var/lib/mysql/tmp";
-  ensureDirRecursive(fs, mysqltestTmp);
-  fs.chown(mysqltestTmp, MARIADB_UID, MARIADB_GID);
-  fs.chmod(mysqltestTmp, MARIADB_DATA_MODE);
+  installProductManifest(fs, "mariadb-test-tmp");
 
   // bash as /bin/sh, plus coreutils, for the bootstrap wrapper script (sh,
   // sleep, kill). Every Kandelo image binds /bin/sh to bash; dash stays an
   // ordinary command at its own name.
   installBashAsPosixShell(fs, inputs.bash);
-  writeVfsBinary(fs, "/bin/dash", inputs.dash);
-  ensureDirRecursive(fs, "/usr/sbin");
-  writeVfsBinary(fs, "/bin/coreutils", inputs.coreutils);
+  installProductManifest(fs, "mariadb-test-commands", { dash: inputs.dash, coreutils: inputs.coreutils });
   for (const path of COREUTILS_ALIASES) {
     symlink(fs, "/bin/coreutils", path);
   }
 
-  console.log("  Writing mariadbd binary...");
-  writeVfsBinary(fs, "/usr/sbin/mariadbd", inputs.mariadbd);
-  console.log("  Writing mysqltest binary...");
-  writeVfsBinary(fs, "/usr/bin/mysqltest", inputs.mysqltest);
+  installProductManifest(fs, "mariadb-test-server", { mariadbd: inputs.mariadbd, mysqltest: inputs.mysqltest });
 
-  console.log("  Writing bootstrap SQL...");
-  ensureDirRecursive(fs, "/etc/mariadb");
   const systemTables = readFileSync(systemTablesPath, "utf-8");
   const systemData = readFileSync(systemDataPath, "utf-8");
   const bootstrapSql = `use mysql;\n${systemTables}\n${systemData}\nCREATE DATABASE IF NOT EXISTS test;\n`;
-  writeVfsFile(fs, "/etc/mariadb/bootstrap.sql", bootstrapSql);
+  installProductManifest(fs, "mariadb-test-bootstrap", { "bootstrap-sql": new TextEncoder().encode(bootstrapSql) });
 
-  // bootstrap-runner: backgrounds mariadbd --bootstrap, sleeps to let it
-  // drain SQL, then terminates and reaps the direct child before returning.
-  const bootstrapArgs = [
-    ...commonMariadbArgs(),
-    "--bootstrap", "--skip-networking", "--log-warnings=0",
-    "--log-error=/var/log/mysql/bootstrap.log",
-  ].join(" ");
-  writeVfsFile(fs, "/etc/mariadb/bootstrap.sh", `${bootstrapArgs} < /etc/mariadb/bootstrap.sql &
-PID=$!
-sleep 30
-kill -TERM $PID 2>/dev/null
-sleep 1
-kill -KILL $PID 2>/dev/null
-wait $PID 2>/dev/null || true
-exit 0
-`);
+  installProductManifest(fs, "mariadb-test-bootstrap-scripts");
 
   console.log(
     inputs.includeAll
@@ -300,12 +199,11 @@ exit 0
   console.log(`    ${testCount} test files`);
 
   // Setup and reset SQL test files (run by the page after server-ready)
-  writeVfsFile(fs, "/var/lib/kandelo-tests/mariadb/main/__setup.test", SETUP_SQL);
-  writeVfsFile(fs, "/var/lib/kandelo-tests/mariadb/main/__reset.test", RESET_SQL);
+  installProductManifest(fs, "mariadb-test-sql");
 
   // dinit service tree. The canonical product boot contract selects the
   // mariadb leaf so container mode keeps the database tree running.
-  addDinitInit(fs, buildServices(), {
+  addDinitManifest(fs, "mariadb-test-services", {
     binaries: inputs.dinit,
     services: inputs.services,
   });

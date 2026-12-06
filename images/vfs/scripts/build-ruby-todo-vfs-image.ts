@@ -1,3 +1,4 @@
+import { installProductManifest } from "./product-manifest";
 import { installImageSessions } from "./image-session-files";
 /**
  * Build a bootable VFS image for the Ruby + Roda + SQLite todo demo.
@@ -29,35 +30,11 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import {
-  ensureDir,
-  ensureDirRecursive,
-  walkAndWrite,
-  writeVfsBinary,
-  writeVfsFile,
   saveImage,
   type VfsWasmArtifactPolicy,
 } from "./vfs-image-helpers";
 import { resolveBinary, findRepoRoot } from "../../../host/src/binary-resolver";
 import { addDinitBaseSystemFiles } from "./dinit-image-helpers";
-import { writeTrackedDemoConfig } from "./tracked-demo-config";
-import {
-  EXPERIMENTAL_TERMINAL_SESSION_PATH,
-} from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
-
-// The Terminal pane runs this program in the live kernel. A dedicated Ruby
-// server image ships no shell, so the terminal is a Ruby IRB session — fitting,
-// and it only needs to exist for boot validation (it runs on demand).
-const EXPERIMENTAL_TERMINAL_SESSION = JSON.stringify({
-  kind: "kandelo-experimental-terminal-session",
-  version: 1,
-  initial: {
-    path: "/usr/bin/ruby",
-    argv: ["ruby", "-e", "require 'irb'; IRB.start"],
-    uid: 0,
-    gid: 0,
-  },
-}, null, 2) + "\n";
-
 const REPO_ROOT = findRepoRoot();
 const OUT_FILE = join(
   REPO_ROOT, "apps", "browser-demos", "public", "ruby-todo-vfs.kandelo-disk",
@@ -89,47 +66,17 @@ export async function buildRubyTodoVfsImage(
   // to the tree, so this is a recorded number, not reserved bytes.
   fs.setImageCapacity(IMAGE_MAX_BYTES);
 
-  for (const dir of ["/tmp", "/home", "/dev", "/etc", "/run", "/var", "/var/lib"]) {
-    ensureDir(fs, dir);
-  }
-  fs.chmod("/tmp", 0o1777);
-
-  // The Ruby server boots as the unprivileged `maker` account (uid/gid 1000
-  // in ruby-todo-demo.json and browser-ruby-todo.toml), and /etc/passwd
-  // already says that account's home is /home/maker. Create it so the HOME
-  // the boot environment names is a real directory this uid owns, rather
-  // than a path that only happens to be unused.
-  ensureDir(fs, "/home/maker");
-  fs.chown("/home/maker", 1000, 1000);
-  fs.chmod("/home/maker", 0o755);
-
-  // Ruby runtime: standard library + gem/bundler/irb scripts under /usr.
-  console.log("Staging Ruby runtime...");
-  const usrDir = join(inputs.rubyRuntimeDir, "usr");
-  const staged = walkAndWrite(fs, usrDir, "/usr");
-  console.log(`  ${staged} runtime files`);
-
-  // Ruby interpreter (sqlite3 built in), resident.
-  ensureDirRecursive(fs, "/usr/bin");
-  writeVfsBinary(fs, RUBY_VFS_PATH, inputs.ruby, 0o755);
-
-  // Static application tree and a separate writable database directory.
-  console.log("Staging Roda todo app...");
-  ensureDirRecursive(fs, "/var/lib/todo");
-  const appFiles = walkAndWrite(fs, inputs.appDir, "/usr/share/kandelo/ruby-todo");
-  fs.chown("/var/lib/todo", 1000, 1000);
-  console.log(`  ${appFiles} app files`);
-
-  // Base /etc system files (passwd/group/hosts/services). No init system: the
-  // Ruby server is booted directly as pid 1, so dinit is not included.
-  ensureDir(fs, "/run");
-  ensureDirRecursive(fs, "/var/log");
+  installProductManifest(fs, "ruby-todo", {
+    ruby: inputs.ruby,
+    "ruby-runtime": { root: inputs.rubyRuntimeDir },
+    "todo-app": { root: inputs.appDir },
+  });
+  // The Ruby server boots directly and still needs the base account databases.
   addDinitBaseSystemFiles(fs, false, inputs.services);
 
-  ensureDirRecursive(fs, "/etc/kandelo");
-  writeVfsFile(fs, EXPERIMENTAL_TERMINAL_SESSION_PATH, EXPERIMENTAL_TERMINAL_SESSION);
+  installProductManifest(fs, "ruby-todo-terminal");
 
-  writeTrackedDemoConfig(fs, "packages/registry/ruby/ruby-todo-demo.json");
+  installProductManifest(fs, "ruby-todo-demo");
 
   installImageSessions(fs, "ruby-todo-vfs");
   await saveImage(fs, inputs.outputPath, {

@@ -90,7 +90,8 @@ export function readShellDependencies(path = shellPackageManifest) {
   const required = new Set(["rootfs"]);
   const inherited = new Set();
   for (const entry of entries) {
-    if (!entry.package) continue;
+    if (entry.kind === "node") for (const name of entry.requires ?? []) required.add(name);
+    if (!entry.package || entry.package === "shell") continue;
     const base = entry.kind === "node" ? baseNodes.get(entry.path) : undefined;
     if (base?.package === entry.package && entry.kind === "node" &&
         ((entry.type === "f" && entry.lazyUrl && base.lazyUrl) ||

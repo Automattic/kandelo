@@ -1,0 +1,2 @@
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/nginx-php-vfs.json f 0644 src=packages/registry/nginx-php-vfs/sessions.json package=nginx-php-vfs

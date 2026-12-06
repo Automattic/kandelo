@@ -63,7 +63,7 @@ import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesys
  *   placeholder, so WordPress stops with an explanation rather than running
  *   with shared or missing keys.
  */
-import { writeVfsFile, ensureDirRecursive } from "./vfs-image-helpers";
+import { installProductManifest } from "./product-manifest";
 import type { DinitService } from "./dinit-image-helpers";
 import {
   WORDPRESS_DEFAULT_ADMIN_PASSWORD,
@@ -82,7 +82,6 @@ export const WORDPRESS_ADMIN_REHASH_MARKER = "kandelo_admin_hash_resalted";
 export const WORDPRESS_SECRETS_SCRIPT = "/usr/sbin/kandelo-wordpress-secrets";
 
 /** PHP-FPM's workers run as `nobody`; they read the file, root writes it. */
-const PHP_FPM_GID = 65534;
 
 export function wordpressSecretsScript(): string {
   const names = WORDPRESS_SECRET_NAMES.join(" ");
@@ -211,21 +210,14 @@ add_action( 'init', static function () {
  * PHP-FPM's nobody workers read it, no one else can.
  */
 export function populateWordPressFirstBootSecrets(fs: VfsImageFilesystem): void {
-  ensureDirRecursive(fs, "/srv/www/html/wp-content/mu-plugins");
-  writeVfsFile(
-    fs,
-    WORDPRESS_ADMIN_REHASH_MU_PLUGIN_PATH,
-    wordpressAdminRehashMuPlugin(
+  installProductManifest(fs, "wordpress-first-boot", {
+    "admin-rehash": new TextEncoder().encode(wordpressAdminRehashMuPlugin(
       WORDPRESS_DEFAULT_ADMIN_USER,
       WORDPRESS_DEFAULT_ADMIN_PASSWORD,
-    ),
-  );
-  ensureDirRecursive(fs, "/usr/sbin");
-  ensureDirRecursive(fs, "/etc/kandelo");
-  writeVfsFile(fs, WORDPRESS_SECRETS_SCRIPT, wordpressSecretsScript(), 0o755);
-  writeVfsFile(fs, WORDPRESS_SECRETS_PATH, WORDPRESS_SECRETS_PLACEHOLDER, 0o640);
-  fs.chown(WORDPRESS_SECRETS_PATH, 0, PHP_FPM_GID);
-  fs.chmod(WORDPRESS_SECRETS_PATH, 0o640);
+    )),
+    "secrets-script": new TextEncoder().encode(wordpressSecretsScript()),
+    "secrets-placeholder": new TextEncoder().encode(WORDPRESS_SECRETS_PLACEHOLDER),
+  });
 }
 
 /** PHP-FPM depends on this service, so no WordPress code runs without secrets. */

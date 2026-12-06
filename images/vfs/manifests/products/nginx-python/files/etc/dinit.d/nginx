@@ -1,0 +1,6 @@
+type = process
+command = /usr/sbin/nginx -c /etc/nginx/nginx.conf
+env-file = /etc/dinit.d/env
+depends-on = notes-app
+restart = false
+logfile = /var/log/nginx.log

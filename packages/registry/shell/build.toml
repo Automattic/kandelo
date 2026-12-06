@@ -22,7 +22,6 @@ inputs = [
   "host/src/native-artifact-identity.ts",
   "packages/registry/web-stack-vfs/sessions.json",
   "packages/registry/wordpress-family-vfs/sessions.json",
-  "images/vfs/scripts/image-session-files.ts",
   "packages/registry/nginx-vfs/sessions.json",
   "packages/registry/nginx-php-vfs/sessions.json",
   "packages/registry/nginx-python-vfs/sessions.json",

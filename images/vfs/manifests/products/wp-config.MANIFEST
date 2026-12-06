@@ -1,0 +1,14 @@
+/etc/nginx d 0755
+/srv/www/html d 0755
+/var/log/nginx d 0755
+/tmp/nginx_client_temp d 0755
+/tmp/nginx-wasm/logs d 0755
+/etc/nginx/nginx.conf f 0644 src=images/vfs/manifests/products/wp/files/etc/nginx/nginx.conf
+/etc/php-fpm.d d 0755
+/var/log d 0755
+/tmp/nginx_fastcgi_temp d 0755
+/etc/php-fpm.conf f 0644 src=images/vfs/manifests/products/wp/files/etc/php-fpm.conf
+/usr/lib/php/extensions d 0755
+/etc/php.ini f 0644 src=images/vfs/manifests/products/wp/files/etc/php.ini
+/etc/php-opcache-blacklist.txt f 0644 src=images/vfs/manifests/products/wp/files/etc/php-opcache-blacklist.txt
+/srv/www/fpm-router.php f 0644 src=images/vfs/manifests/products/wp/files/srv/www/fpm-router.php

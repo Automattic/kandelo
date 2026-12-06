@@ -1,0 +1,5 @@
+type = process
+command = /bin/sh /usr/bin/start-msmtpd
+env-file = /etc/dinit.d/env
+restart = false
+logfile = /var/log/smtp-capture.log

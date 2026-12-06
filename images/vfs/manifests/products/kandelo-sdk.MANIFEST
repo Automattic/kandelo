@@ -1,0 +1,30 @@
+/usr d 0755
+/usr/bin d 0755
+/usr/lib d 0755
+/usr/lib/llvm d 0755
+/usr/lib/llvm/bin d 0755
+/usr/lib/llvm/lib d 0755
+/usr/lib/llvm/lib/clang d 0755
+/usr/lib/kandelo/wasm32posix d 0755
+/home d 0755
+/home/maker d 0755 1000 1000
+/usr/lib/kandelo/wasm32posix/sysroot d 0755 artifact=sysroot package=musl
+/usr/lib/kandelo/wasm32posix/sysroot/lib/libc++.a f 0644 artifact=libcxx artifact_src=lib/libc++.a package=libcxx
+/usr/lib/kandelo/wasm32posix/sysroot/lib/libc++abi.a f 0644 artifact=libcxx artifact_src=lib/libc++abi.a package=libcxx
+/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1 d 0755 artifact=libcxx artifact_src=include/c++/v1 package=libcxx
+/usr/lib/kandelo/wasm32posix/glue d 0755 artifact=glue package=kandelo-sdk
+/usr/bin/kandelo-cc f 0755 artifact=driver package=kandelo-sdk
+/usr/bin/wasm-opt f 0755 artifact=wasm-opt package=binaryen
+/usr/bin/wasm32posix-cc l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-c++ l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-ar l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-ranlib l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-nm l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-strip l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-configure l 0777 target=kandelo-cc
+/usr/bin/wasm32posix-pkg-config l 0777 target=kandelo-cc
+/usr/bin/cc l 0777 target=kandelo-cc
+/usr/bin/c89 l 0777 target=kandelo-cc
+/usr/bin/c99 l 0777 target=kandelo-cc
+/usr/bin/c++ l 0777 target=kandelo-cc
+/usr/lib/kandelo/wasm32posix/config.site f 0644 artifact=config-site package=kandelo-sdk

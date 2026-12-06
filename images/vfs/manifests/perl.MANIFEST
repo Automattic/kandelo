@@ -7,5 +7,5 @@
 /usr/bin d 0755
 /usr/lib d 0755
 /usr/lib/perl5 d 0755
-/usr/lib/perl5/5.40.3 d 0755
+/usr/lib/perl5/5.40.3 d 0755 id=stdlib
 /usr/bin/perl f 0755 artifact=programs/wasm32/perl/perl.wasm lazy_url=kandelo-lazy:programs/wasm32/perl/perl.wasm package=perl

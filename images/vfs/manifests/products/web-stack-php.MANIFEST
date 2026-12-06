@@ -1,0 +1,2 @@
+/etc/nginx/php.conf f 0644 artifact=component-image artifact_src=etc/nginx/nginx.conf package=nginx-php-vfs
+/etc/dinit.d/web-php f 0644 artifact=component-image artifact_src=etc/dinit.d/nginx package=nginx-php-vfs

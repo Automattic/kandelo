@@ -1,0 +1,4 @@
+# Shared by the two ScummVM launchers.
+/usr/share/scummvm-play d 0755
+/usr/share/scummvm-play/games.tsv f 0644 artifact=catalog package=shell
+/var/games/scummvm d 0755 1000 1000

@@ -31,9 +31,6 @@ const REPO_ROOT = join(SCRIPT_DIR, "..", "..", "..");
 const LEGACY_SRC = join(REPO_ROOT, "packages", "registry", "perl", "perl-src");
 const OUT_FILE = join(REPO_ROOT, "apps", "browser-demos", "public", "perl.kandelo-disk");
 
-// Target prefix in the VFS (matches Perl's compiled-in privlib)
-const PRIVLIB = "/usr/lib/perl5/5.40.3";
-
 // Directories to exclude entirely
 const EXCLUDE_DIRS = new Set([
   "t", "test", "tests", ".git", "blib", "hints", "eg", "demo",
@@ -69,6 +66,7 @@ function shouldInclude(name: string): boolean {
 }
 
 function scanDir(
+  privlib: string,
   fileMap: Map<string, Uint8Array>,
   dir: string,
   prefix: string,
@@ -89,7 +87,7 @@ function scanDir(
     const stat = statSync(fullPath);
     if (stat.isDirectory()) {
       if (EXCLUDE_DIRS.has(entry)) continue;
-      scanDir(fileMap, fullPath, prefix ? `${prefix}/${entry}` : entry);
+      scanDir(privlib, fileMap, fullPath, prefix ? `${prefix}/${entry}` : entry);
     } else if (stat.isFile() && shouldInclude(entry)) {
       let data: Buffer | Uint8Array = readFileSync(fullPath);
 
@@ -109,7 +107,7 @@ function scanDir(
         }
       }
 
-      const vfsPath = `${PRIVLIB}/${prefix ? prefix + "/" : ""}${entry}`;
+      const vfsPath = `${privlib}/${prefix ? prefix + "/" : ""}${entry}`;
       fileMap.set(vfsPath, new Uint8Array(data));
     }
   }
@@ -130,17 +128,26 @@ export async function buildPerlVfsImage(
   inputs: PerlVfsImageBuildInputs,
 ): Promise<void> {
   // Deduplication map: VFS path -> file data. Later sources override earlier.
+  const entries = loadManifestFiles([
+    fileURLToPath(new URL("../manifests/perl.MANIFEST", import.meta.url)),
+  ]);
+  validateManifestEntries(entries);
+  const program = entries.find(entry => entry.kind === "node" && entry.type === "f");
+  if (program?.kind !== "node" || !program.lazyUrl) throw new Error("Perl manifest is missing its program");
+  const stdlib = entries.find(entry => entry.id === "stdlib");
+  if (stdlib?.kind !== "node" || stdlib.type !== "d") throw new Error("Perl manifest is missing its stdlib directory");
+  const privlib = stdlib.path;
   const fileMap = new Map<string, Uint8Array>();
   // 1. Core lib/ directory -- strict.pm, warnings.pm, Config.pm, etc.
   console.log("  Scanning lib/...");
-  scanDir(fileMap, join(inputs.sourceDirectory, "lib"), "");
+  scanDir(privlib, fileMap, join(inputs.sourceDirectory, "lib"), "");
 
   // 2. cpan/*/lib/ -- bundled CPAN modules (Carp, Scalar::Util, List::Util, etc.)
   console.log("  Scanning cpan/*/lib/...");
   for (const mod of readdirSync(join(inputs.sourceDirectory, "cpan"))) {
     const libDir = join(inputs.sourceDirectory, "cpan", mod, "lib");
     if (existsSync(libDir)) {
-      scanDir(fileMap, libDir, "");
+      scanDir(privlib, fileMap, libDir, "");
     }
   }
 
@@ -149,7 +156,7 @@ export async function buildPerlVfsImage(
   for (const mod of readdirSync(join(inputs.sourceDirectory, "dist"))) {
     const libDir = join(inputs.sourceDirectory, "dist", mod, "lib");
     if (existsSync(libDir)) {
-      scanDir(fileMap, libDir, "");
+      scanDir(privlib, fileMap, libDir, "");
     }
   }
 
@@ -158,7 +165,7 @@ export async function buildPerlVfsImage(
   for (const mod of readdirSync(join(inputs.sourceDirectory, "ext"))) {
     const libDir = join(inputs.sourceDirectory, "ext", mod, "lib");
     if (existsSync(libDir)) {
-      scanDir(fileMap, libDir, "");
+      scanDir(privlib, fileMap, libDir, "");
     }
   }
 
@@ -169,12 +176,6 @@ export async function buildPerlVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(16 * 1024 * 1024);
 
-  const entries = loadManifestFiles([
-    fileURLToPath(new URL("../manifests/perl.MANIFEST", import.meta.url)),
-  ]);
-  validateManifestEntries(entries);
-  const program = entries.find(entry => entry.kind === "node" && entry.type === "f");
-  if (program?.kind !== "node" || !program.lazyUrl) throw new Error("Perl manifest is missing its program");
   for (const entry of entries) {
     if (entry.kind === "node" && entry.type === "d") {
       fs.mkdirWithOwner(entry.path, entry.mode, entry.uid, entry.gid);

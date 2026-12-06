@@ -1,0 +1,2 @@
+/usr d 0755 artifact=component-image artifact_src=usr package=ruby-todo-vfs
+/var/lib/todo d 0755 artifact=component-image artifact_src=var/lib/todo package=ruby-todo-vfs

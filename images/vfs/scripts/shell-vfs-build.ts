@@ -459,11 +459,11 @@ export function populateShellEnvironment(
     if (opts.eagerBinaries) populateBash(fs, resolveArtifact);
     if (!opts.eagerBinaries) populateLazyBinaries(fs, resolveArtifact, opts);
     populateCoreutilsSymlinks(fs);
-    if (opts.eagerBinaries) populateCoreutils(fs, resolveArtifact);
-    populateGrepSedSymlinks(fs);
+    if (opts.eagerBinaries) populateResidentShellProgram(fs, "coreutils", resolveArtifact);
+    populateGrepSymlinks(fs);
     if (opts.eagerBinaries) {
-      populateGrep(fs, resolveArtifact);
-      populateSed(fs, resolveArtifact);
+      populateResidentShellProgram(fs, "grep", resolveArtifact);
+      populateResidentShellProgram(fs, "sed", resolveArtifact);
     }
     if (opts.eagerBinaries) populateBaseExtendedBinaries(fs, resolveArtifact);
     populateMagic(fs, resolveArtifact, strictArtifactResolution);
@@ -503,7 +503,7 @@ function populateShellOverlay(fs: KandeloImageFs): void {
   // user-facing aliases the shell demo expects. Recreate the aliases
   // here so shell.vfs stays self-contained even as rootfs stays minimal.
   populateCoreutilsSymlinks(fs);
-  populateGrepSedSymlinks(fs);
+  populateGrepSymlinks(fs);
   populateDemoExtendedSymlinks(fs);
 }
 
@@ -528,33 +528,21 @@ function populateCoreutilsSymlinks(fs: KandeloImageFs): void {
   }
 }
 
-function populateCoreutils(
+function populateResidentShellProgram(
   fs: KandeloImageFs,
+  id: string,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const bytes = readFileSync(resolveArtifact("programs/coreutils/coreutils.wasm", "coreutils"));
-  writeVfsBinary(fs, "/bin/coreutils", new Uint8Array(bytes));
+  const spec = SHELL_LAZY_BINARY_SPECS.find(entry => entry.id === id);
+  if (!spec) throw new Error(`Missing shell program declaration: ${id}`);
+  const bytes = readFileSync(resolveArtifact(spec.resolverPath, shellLazySpecDependency(spec)));
+  writeVfsBinary(fs, spec.vfsPath, bytes, spec.mode);
 }
 
-function populateGrepSedSymlinks(fs: KandeloImageFs): void {
-  symlink(fs, "/bin/grep", "/bin/egrep");
-  symlink(fs, "/bin/grep", "/bin/fgrep");
-}
-
-function populateGrep(
-  fs: KandeloImageFs,
-  resolveArtifact: ShellLazyArchiveResolver,
-): void {
-  const bytes = readFileSync(resolveArtifact("programs/grep/grep.wasm", "grep"));
-  writeVfsBinary(fs, "/bin/grep", new Uint8Array(bytes));
-}
-
-function populateSed(
-  fs: KandeloImageFs,
-  resolveArtifact: ShellLazyArchiveResolver,
-): void {
-  const bytes = readFileSync(resolveArtifact("programs/sed/sed.wasm", "sed"));
-  writeVfsBinary(fs, "/bin/sed", new Uint8Array(bytes));
+function populateGrepSymlinks(fs: KandeloImageFs): void {
+  const grep = SHELL_LAZY_BINARY_SPECS.find(entry => entry.id === "grep");
+  if (!grep) throw new Error("Missing shell grep declaration");
+  for (const path of grep.symlinks) symlink(fs, grep.vfsPath, path);
 }
 
 function populateLazyBinaries(
@@ -658,6 +646,5 @@ function populateMagic(
       `Build the file utility: bash packages/registry/file/build-file.sh`,
     );
   }
-  const bytes = readFileSync(magicPath);
-  writeVfsBinary(fs, "/usr/share/misc/magic", new Uint8Array(bytes), 0o644);
+  installManifestNodes(fs, readShellManifestFragment("layered-magic"), undefined, () => magicPath);
 }

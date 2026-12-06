@@ -1,0 +1,2 @@
+/usr/lib/python3.13 d 0755 artifact=python-runtime artifact_src=lib/python3.13 package=cpython
+/usr/share/licenses/cpython/LICENSE f 0644 artifact=python-runtime artifact_src=share/licenses/cpython/LICENSE package=cpython

@@ -1,0 +1,3 @@
+/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/boot
+/etc/dinit.d/php-fpm f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/php-fpm
+/etc/dinit.d/nginx f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/nginx

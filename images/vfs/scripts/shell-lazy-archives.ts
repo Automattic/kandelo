@@ -1,12 +1,11 @@
-import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { installManifestNodes } from "./install-manifest-nodes";
+import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import {
   ensureDirRecursive,
   writeVfsBinary,
-  writeVfsFile,
 } from "../../../host/src/vfs/image-helpers";
 import {
   extractZipEntry,
@@ -130,20 +129,9 @@ export function installNethackGames(fs: VfsImageFilesystem): void {
   }
   const games = groupId(fs, "games");
 
-  ensureDirRecursive(fs, "/var/games");
-  for (const dir of [NETHACK_PLAYGROUND, `${NETHACK_PLAYGROUND}/save`]) {
-    ensureDirRecursive(fs, dir);
-    fs.chown(dir, 0, games);
-    fs.chmod(dir, 0o2775);
-  }
-  // `perm` must exist: NetHack locks by hard-linking to it. The others are
-  // pre-created as Debian does so a fresh image already shows their owner.
-  for (const name of ["perm", "record", "logfile", "xlogfile"]) {
-    const file = `${NETHACK_PLAYGROUND}/${name}`;
-    writeVfsFile(fs, file, "", 0o664);
-    fs.chown(file, 0, games);
-    fs.chmod(file, 0o664);
-  }
+  const state = readShellManifestFragment("nethack-state").map(entry =>
+    entry.kind === "node" ? { ...entry, gid: games } : entry);
+  installManifestNodes(fs, state);
   // chown before chmod: a chown may clear set-ID, and the chmod restates it.
   fs.chown(NETHACK_BINARY, 0, games);
   fs.chmod(NETHACK_BINARY, 0o2755);

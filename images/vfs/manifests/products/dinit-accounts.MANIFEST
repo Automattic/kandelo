@@ -1,0 +1,4 @@
+/etc d 0755
+/etc/passwd f 0644 src=images/rootfs/etc/passwd
+/etc/group f 0644 src=images/rootfs/etc/group
+/etc/hosts f 0644 src=images/vfs/manifests/products/dinit/files/etc/hosts

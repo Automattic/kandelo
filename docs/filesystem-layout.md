@@ -158,9 +158,15 @@ Modes are octal. Decimal UID and GID are optional and default to zero.
 A regular file without `src=` or `artifact=` comes from the source tree at
 its guest path. `src=` on a file names a repository-relative source.
 `artifact=` names a built output that the builder resolves using its
-`package=` owner. In the rootfs staging step, `artifact_src=` can specify the
-path inside the producer's output directory when it differs from the
-published artifact name.
+`package=` owner. `artifact_src=` can specify a canonical path inside the
+producer's staged output when it differs from the artifact name. Product
+overlays can use `artifact=` on a directory to install a staged tree at that
+guest path. They validate expanded tree members against the fragment before
+writing them. For example, a recipe can bind `runtime` to a staged directory.
+
+```text
+/usr/share/tool d 0755 artifact=runtime artifact_src=share/tool package=tool
+```
 
 ```text
 /usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
@@ -198,4 +204,5 @@ several archives. For an overlay on an existing image, supported shell
 entries use `replaces=` to name inherited paths they supersede. Those paths
 must belong to the replacement entry. `id=` gives an entry a stable name for
 builder lookups, and `package=` controls whether the same entry is installed
-in a partial shell.
+in a partial shell. A node can also specify `requires=package-a,package-b`
+when it needs those packages as well as its owner.

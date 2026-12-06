@@ -1,0 +1,2 @@
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/wordpress.json f 0644 src=packages/registry/wordpress/sessions.json package=wordpress

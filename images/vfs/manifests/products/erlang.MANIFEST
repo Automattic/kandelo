@@ -1,0 +1,4 @@
+/tmp d 1777
+/home d 0755
+/home/maker d 0755 1000 1000
+/usr/lib/erlang d 0755 artifact=erlang-otp package=erlang

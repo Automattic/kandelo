@@ -1,0 +1,1 @@
+/etc/dinit.d/web-static f 0644 src=images/vfs/manifests/products/web-stack/files/etc/dinit.d/web-static

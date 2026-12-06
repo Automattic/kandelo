@@ -344,6 +344,13 @@ against the same MANIFEST ownership fields used to select partial contents.
 See [image content manifests](filesystem-layout.md#image-content-manifests)
 for the grammar and fragment collision rules.
 
+Service, SDK, and test-image overlays have ordered fragments under
+`images/vfs/manifests/products/`. These declare the guest paths for tracked
+configurations, built programs, staged runtime trees, aliases, and generated
+files. Recipe code supplies exact build inputs and generates state such as
+database bootstrap files. The product definitions in `images/vfs/products/`
+identify the output and its build and boot contracts.
+
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
 `WASM_POSIX_BINARY_RESOLVER_REPO_ROOT` keeps resolution in that repository;

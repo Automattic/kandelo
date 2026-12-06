@@ -1,0 +1,7 @@
+type = internal
+depends-on = wp-config-init
+depends-on = smtp-capture
+depends-on = wordpress-secrets
+depends-on = php-fpm
+depends-on = nginx
+restart = false

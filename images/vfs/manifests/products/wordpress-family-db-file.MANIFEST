@@ -1,0 +1,1 @@
+/etc/wordpress/sqlite-db.php f 0644 artifact=component-image artifact_src=srv/www/html/wp-content/db.php package=wordpress

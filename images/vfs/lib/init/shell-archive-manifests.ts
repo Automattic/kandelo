@@ -24,12 +24,13 @@ function loadArchives(fragment: "archives" | "dev-archives" | "data"): ShellLazy
     if (entry.kind !== "lazy-archive" || !entry.id || !entry.package || !entry.requiredMembers?.length) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned lazy archive with id=`);
     }
+    const base = entry.base as `/${string}`; // The parser validates the absolute prefix.
     return {
       id: entry.id,
       dependency: entry.package,
       resolverPath: lazyArchiveArtifact(entry),
       archiveUrl: entry.url,
-      mountPrefix: entry.base === "/" ? "/" : `${entry.base}/`,
+      mountPrefix: base === "/" ? "/" : `${base}/`,
       requiredMember: entry.requiredMembers[0],
       manifest: entry,
     };

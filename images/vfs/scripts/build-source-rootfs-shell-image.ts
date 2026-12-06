@@ -1,8 +1,9 @@
+import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest.ts";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import { SHELL_EAGER_ARCHIVES } from "../lib/init/shell-archive-manifests";
-import { SCUMMVM_PLAY_CATALOG, scummvmPlayScript } from "./scummvm-play-script";
+import { scummvmPlayScript } from "./scummvm-play-script";
 
 export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
@@ -39,7 +40,6 @@ import {
   serializeImage,
   sourceDateEpochMilliseconds,
   writeVfsBinary,
-  writeVfsFile,
 } from "./vfs-image-helpers";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
 import {
@@ -115,11 +115,13 @@ function requiredInput(path: string | undefined, label: string): string {
 
 // Every image binds bash as /bin/sh (docs/package-management.md); check
 // the sh aliases, not only the bash names, so a regression cannot pass.
-const bashEntry = readShellManifestFragment("eager-files").find(entry =>
-  entry.id === "bash" && entry.kind === "node");
-if (!bashEntry || bashEntry.kind !== "node" || !bashEntry.artifact) {
-  throw new Error("shell eager-files.MANIFEST must declare the Bash artifact");
-}
+const bashEntry = (() => {
+  const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
+  if (entry?.kind !== "node" || !entry.artifact) {
+    throw new Error("shell eager-files.MANIFEST must declare the Bash artifact");
+  }
+  return entry;
+})();
 const REQUIRED_BASH_ALIASES = [bashEntry.path, "/bin/sh"] as const;
 
 /**
@@ -284,58 +286,6 @@ export const SUPERVISE_FUNCTION = `supervise() {
 `;
 
 /**
- * The image's exchange rules (in /etc): the game machines' and the ROM rule.
- * Each rule's handler is a lazy file its owner package ships (fetched when a
- * matching drop first arrives; kxchgd waits for a handler without a time
- * limit), while the rule itself is eager because kxchgd reads every rule
- * when it starts.
- */
-const GAME_EXCHANGE_RULES: ReadonlyArray<{
-  name: string;
-  handler: string;
-  rule: string;
-  /** The packages the rule needs; a partial shell without them omits it. */
-  owners: readonly string[];
-}> = [
-  {
-    name: "50-doom-wad.handler",
-    handler: "/usr/libexec/kandelo/doom-load-wad",
-    owners: ["fbdoom"],
-    rule: "# A WAD for DOOM: it restarts with it.\nmatch extension .wad\nkind file\nmax-bytes 33554432\nrun /usr/libexec/kandelo/doom-load-wad\n",
-  },
-  {
-    name: "50-quake-pak.handler",
-    handler: "/usr/libexec/kandelo/quake-load-pak",
-    owners: ["tyrquake"],
-    rule: "# A pak0.pak for Quake: it restarts with it.\nmatch extension .pak\nkind file\nmax-bytes 33554432\nrun /usr/libexec/kandelo/quake-load-pak\n",
-  },
-  {
-    name: "60-game-content.handler",
-    handler: "/usr/libexec/kandelo/game-import",
-    // The importer is a Python program.
-    owners: ["game-import", "python-browser-bundle"],
-    rule: "# Inspect ZIP, DOS, ScummVM and console ROM contents before choosing a runtime.\nkind any\nmax-bytes 536870912\nrun /usr/libexec/kandelo/game-import\n",
-  },
-  {
-    // Sorted after the game machines' rules and before the 99-save
-    // catch-all: it takes every drop, plays one holding a ROM, and hands
-    // anything else to exchange-save as the catch-all would.
-    name: "90-retro-rom.handler",
-    handler: "/usr/libexec/kandelo/retro-load-rom",
-    owners: ["retro-emulators"],
-    rule: [
-      "# A drop holding a NES, SNES, Mega Drive, Master System or Game Gear",
-      "# ROM, whatever it is named: kept in ~/roms and played. Anything",
-      "# else is saved to ~/Downloads, as the 99-save catch-all would.",
-      "kind any",
-      "max-bytes 16777216",
-      "run /usr/libexec/kandelo/retro-load-rom",
-      "",
-    ].join("\n"),
-  },
-];
-
-/**
  * The ScummVM demo's launch wrapper, written eagerly to /usr/bin/scummvm.
  * It execs the lazy engine at /usr/libexec/scummvm (an absolute path, so PATH
  * cannot recurse into this wrapper) after two pieces of setup:
@@ -390,7 +340,6 @@ start_engine() {
 supervise /run/user/1000/${program}-launch.pid "$@"
 `;
 }
-const SCUMMVM_LAUNCH_SCRIPT = scummvmLaunchScript("scummvm");
 
 /**
  * The freeware games the ScummVM machine can fetch: one tracked data file,
@@ -1530,38 +1479,21 @@ export async function buildSourceRootfsShellImage(
   // files the fbdoom and tyrquake packages ship (SHELL_LAZY_BINARY_SPECS).
   // The verified shareware archive is static data. The unprivileged wrapper
   // extracts its playable data into /var/games/quake, never into /usr.
-  ensureDirRecursive(fs, "/usr/share");
-  if (includes("tyrquake")) ensureDirRecursive(fs, "/usr/share/quake");
-  // ScummVM: the engine, its plugins and its GUI data are lazy; only the launch
-  // wrapper, scummvm-play and its catalog are eager. Game data is either the
-  // user's own upload or a freeware game scummvm-play fetches; both land in
-  // /var/games/scummvm; the image account owns that mutable game directory.
+  const gameData = readShellManifestFragment("game-data");
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "quake"), includes);
+  // The engines are lazy. The launch wrappers and shared freeware catalog
+  // must be present before either engine is fetched.
+  const launchers = readShellManifestFragment("scummvm-launchers");
   for (const program of ["scummvm", "scummvm-static"] as const) {
     if (!includes(program)) continue;
-    writeVfsBinary(
-      fs,
-      `/usr/bin/${program}`,
-      new TextEncoder().encode(scummvmLaunchScript(program)),
-      0o755,
-    );
-    writeVfsBinary(
-      fs,
-      `/usr/bin/${program}-play`,
-      new TextEncoder().encode(scummvmPlayScript(program)),
-      0o755,
-    );
-    ensureDirRecursive(fs, "/usr/share/scummvm-play");
-    writeVfsBinary(
-      fs,
-      SCUMMVM_PLAY_CATALOG,
-      new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)),
-      0o644,
-    );
-    ensureDirRecursive(fs, "/var/games/scummvm");
+    installManifestNodes(fs, launchers.filter(entry => entry.package === program), includes, artifact => {
+      const script = artifact === "launch" ? scummvmLaunchScript(program) : scummvmPlayScript(program);
+      return new TextEncoder().encode(script);
+    });
+    installManifestNodes(fs, readShellManifestFragment("scummvm-data"), undefined, () =>
+      new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)));
   }
-  // DOOM: the machine command supervises fbdoom; a WAD sent to the machine
-  // lands in /var/games/doom, owned by the unprivileged handler account.
-  if (includes("fbdoom")) ensureDirRecursive(fs, "/usr/share/doom");
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "doom"), includes);
   // The emulators, their starter ROMs, the retro-run launcher and the ROM
   // exchange handler are lazy files the retro-emulators package ships; the
   // game importer (game-play, game-import, game-import.py) is the
@@ -1600,10 +1532,15 @@ export async function buildSourceRootfsShellImage(
     }
   }
   ensureDirRecursive(fs, "/usr/libexec/kandelo");
-  for (const { name, handler, rule, owners } of GAME_EXCHANGE_RULES) {
-    if (!owners.every(includes)) continue;
-    // A rule whose handler no selected package installed would hand every
-    // matching drop to a missing program.
+  const exchangeRules = readShellManifestFragment("exchange-rules").filter((entry): entry is ManifestNode =>
+    entry.kind === "node" && entry.package !== undefined && includes(entry.package) &&
+    (entry.requires ?? []).every(includes));
+  for (const entry of exchangeRules) {
+    if (!entry.src) throw new Error(`Exchange rule is missing its source: ${entry.path}`);
+    const rule = readFileSync(fileURLToPath(new URL(`../../../${entry.src}`, import.meta.url)), "utf8");
+    const handler = /^run (\/[^\s]+)$/m.exec(rule)?.[1];
+    const name = basename(entry.path);
+    if (!handler) throw new Error(`Exchange rule ${name} needs an absolute handler path`);
     let handlerStat;
     try {
       handlerStat = fs.stat(handler);
@@ -1613,24 +1550,10 @@ export async function buildSourceRootfsShellImage(
     if ((handlerStat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE || (handlerStat.mode & EXECUTE_BITS) === 0) {
       throw new Error(`exchange rule ${name} runs ${handler}, which is not an executable file`);
     }
-    writeVfsBinary(fs, `${rulesDir}/${name}`, new TextEncoder().encode(rule), 0o644);
   }
-  // Create the id1 game dir too: the pak handler writes
-  // /var/games/quake/id1/pak0.pak directly, and that path must work even
-  // offline when no quake106.zip was staged and the wrapper's own
-  // `mkdir -p id1` never ran.
-  if (includes("tyrquake")) ensureDirRecursive(fs, "/var/games/quake/id1");
-  if (includes("fbdoom")) ensureDirRecursive(fs, "/var/games/doom");
-  for (const [path, owner] of [
-    ["/var/games/quake", "tyrquake"],
-    ["/var/games/quake/id1", "tyrquake"],
-    ["/var/games/doom", "fbdoom"],
-    ["/var/games/scummvm", includes("scummvm") ? "scummvm" : "scummvm-static"],
-  ] as const) {
-    if (!includes(owner)) continue;
-    fs.chown(path, 1000, 1000);
-    fs.chmod(path, 0o755);
-  }
+  installManifestNodes(fs, exchangeRules);
+  // The Quake exchange handler writes pak0.pak directly into id1.
+  installManifestNodes(fs, readShellManifestFragment("game-state"), includes);
   installManifestNodes(fs, readShellManifestFragment("sdl2-presets"), includes);
   // WHY: the package shell must not promise optional programs it does not own.
   // Bind its extra profiles to executable bytes so a metadata-only edit cannot

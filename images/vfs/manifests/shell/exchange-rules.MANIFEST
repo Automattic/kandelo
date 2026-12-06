@@ -1,0 +1,4 @@
+/etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
+/etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake
+/etc/kandelo/exchange-handlers.d/60-game-content.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/60-game-content.handler package=game-import requires=python-browser-bundle
+/etc/kandelo/exchange-handlers.d/90-retro-rom.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/90-retro-rom.handler package=retro-emulators

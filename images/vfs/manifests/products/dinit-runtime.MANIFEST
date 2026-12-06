@@ -1,0 +1,4 @@
+/var/log d 0755
+/run d 0755
+/etc/dinit.d d 0755
+/etc/dinit.d/env f 0644 src=images/vfs/manifests/products/dinit/files/etc/dinit.d/env

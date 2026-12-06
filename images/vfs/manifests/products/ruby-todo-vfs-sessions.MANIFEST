@@ -1,0 +1,2 @@
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/ruby-todo-vfs.json f 0644 src=packages/registry/ruby-todo-vfs/sessions.json package=ruby-todo-vfs

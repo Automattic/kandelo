@@ -1,0 +1,2 @@
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 src=packages/registry/redis-vfs/redis-demo.json

@@ -1,0 +1,4 @@
+type = internal
+depends-on = mariadb-bootstrap
+depends-on = mariadb
+restart = false

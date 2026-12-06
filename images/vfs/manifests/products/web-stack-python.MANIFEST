@@ -1,0 +1,9 @@
+/usr/bin/python3 f 0644 artifact=component-image artifact_src=usr/bin/python3 package=nginx-python-vfs
+/usr/lib/python3.13 d 0755 artifact=component-image artifact_src=usr/lib/python3.13 package=nginx-python-vfs
+/usr/share/licenses/cpython d 0755 artifact=component-image artifact_src=usr/share/licenses/cpython package=nginx-python-vfs
+/srv/www/notes d 0755 artifact=component-image artifact_src=srv/www/notes package=nginx-python-vfs
+/var/lib/notes d 0755 artifact=component-image artifact_src=var/lib/notes package=nginx-python-vfs
+/etc/dinit.d/notes-app f 0644 artifact=component-image artifact_src=etc/dinit.d/notes-app package=nginx-python-vfs
+/etc/dinit.d/env-python f 0644 artifact=component-image artifact_src=etc/dinit.d/env-python package=nginx-python-vfs
+/etc/nginx/python.conf f 0644 artifact=component-image artifact_src=etc/nginx/nginx.conf package=nginx-python-vfs
+/etc/dinit.d/web-python f 0644 artifact=component-image artifact_src=etc/dinit.d/nginx package=nginx-python-vfs

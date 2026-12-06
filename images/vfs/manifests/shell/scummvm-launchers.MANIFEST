@@ -1,0 +1,4 @@
+/usr/bin/scummvm f 0755 artifact=launch package=scummvm
+/usr/bin/scummvm-play f 0755 artifact=play package=scummvm
+/usr/bin/scummvm-static f 0755 artifact=launch package=scummvm-static
+/usr/bin/scummvm-static-play f 0755 artifact=play package=scummvm-static

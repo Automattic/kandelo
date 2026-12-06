@@ -1,29 +1,19 @@
+import { installProductManifest } from "./product-manifest";
 /**
  * Build the deterministic CPython 3.13 VFS layer from resolver-owned package
  * outputs. The image contains the exact validated interpreter, its standard
  * library, license, executable aliases, and image-owned demo metadata.
  */
-import {
-  existsSync,
-  lstatSync,
-  readFileSync,
-  readdirSync,
-} from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { KANDELO_REFERENCE_EPOCH_SECONDS } from "../../../host/src/generated/abi";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import {
-  ensureDir,
-  ensureDirRecursive,
   exactVfsImageMetadata,
   saveImage,
-  symlink,
   type ExactVfsImageAbi,
-  writeVfsBinary,
 } from "./vfs-image-helpers";
-import { writeTrackedDemoConfig } from "./tracked-demo-config";
 
 const SCRIPT_DIR = new URL(".", import.meta.url).pathname;
 const REPO_ROOT = join(SCRIPT_DIR, "..", "..", "..");
@@ -49,40 +39,6 @@ const VFS_BYTES = 256 * 1024 * 1024;
 // Kandelo's one fixed instant, so this image's timestamps agree with every
 // other reproducible artifact rather than with an arbitrary local literal.
 const REPRODUCIBLE_TIMESTAMP_MS = KANDELO_REFERENCE_EPOCH_SECONDS * 1000;
-
-function copyTreeSorted(
-  fs: VfsImageFilesystem,
-  hostRoot: string,
-  guestRoot: string,
-): number {
-  let files = 0;
-  ensureDirRecursive(fs, guestRoot);
-
-  const walk = (hostDirectory: string): void => {
-    for (const name of readdirSync(hostDirectory).sort()) {
-      const hostPath = join(hostDirectory, name);
-      const relativePath = relative(hostRoot, hostPath);
-      const guestPath = `${guestRoot}/${relativePath}`.replace(/\/+/g, "/");
-      const stat = lstatSync(hostPath);
-      if (stat.isSymbolicLink()) {
-        throw new Error(`CPython runtime output contains an unsupported symlink: ${hostPath}`);
-      }
-      if (stat.isDirectory()) {
-        ensureDirRecursive(fs, guestPath);
-        walk(hostPath);
-        continue;
-      }
-      if (!stat.isFile()) {
-        throw new Error(`CPython runtime output contains an unsupported entry: ${hostPath}`);
-      }
-      writeVfsBinary(fs, guestPath, new Uint8Array(readFileSync(hostPath)), 0o644);
-      files++;
-    }
-  };
-
-  walk(hostRoot);
-  return files;
-}
 
 export interface PythonVfsImageBuildInputs {
   python: Uint8Array;
@@ -111,22 +67,12 @@ export async function buildPythonVfsImage(
   // against. The SharedArrayBuffer it used to come from was never anything but
   // the old constructor's first argument.
   fs.setImageCapacity(VFS_BYTES);
-  ensureDir(fs, "/tmp");
-  fs.chmod("/tmp", 0o1777);
-  ensureDirRecursive(fs, "/home");
-  ensureDirRecursive(fs, "/home/maker");
-  fs.chown("/home/maker", 1000, 1000);
-  ensureDirRecursive(fs, "/usr/bin");
-  ensureDirRecursive(fs, `/usr/lib/${PYTHON_STDLIB}`);
-  ensureDirRecursive(fs, "/usr/share/licenses/cpython");
+  installProductManifest(fs, "python-base", { python: inputs.python });
+  installProductManifest(fs, "python-runtime", {
+    "python-runtime": { root: inputs.runtimeRoot, sort: true },
+  });
 
-  writeVfsBinary(fs, "/usr/bin/python3", inputs.python, 0o755);
-  symlink(fs, "/usr/bin/python3", "/usr/bin/python");
-  symlink(fs, "/usr/bin/python3", "/usr/bin/cpython");
-  const runtimeFiles = copyTreeSorted(fs, stdlibRoot, `/usr/lib/${PYTHON_STDLIB}`);
-  writeVfsBinary(fs, "/usr/share/licenses/cpython/LICENSE", new Uint8Array(readFileSync(license)), 0o644);
-
-  writeTrackedDemoConfig(fs, "packages/registry/python-vfs/python-demo.json");
+  installProductManifest(fs, "python-demo");
 
   await saveImage(fs, inputs.outputPath, {
     normalizeTimestampsMs: REPRODUCIBLE_TIMESTAMP_MS,
@@ -140,7 +86,7 @@ export async function buildPythonVfsImage(
           ),
         }),
   });
-  console.log(`CPython VFS contents: interpreter + ${runtimeFiles} standard-library files`);
+  console.log(`CPython VFS contents: interpreter + standard library`);
 }
 
 async function main(): Promise<void> {

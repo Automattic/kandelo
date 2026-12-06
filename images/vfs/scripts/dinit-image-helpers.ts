@@ -1,8 +1,7 @@
+import { installProductManifest, readProductManifest } from "./product-manifest";
+import { installManifestNodes } from "./install-manifest-nodes";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import {
-  ENOENT,
-  SFSError,
-} from "../../../host/src/vfs/vfs-errors";
+import { ENOENT } from "../../../host/src/vfs/vfs-errors";
 import { FILE_MODES } from "../../../host/src/generated/abi";
 /**
  * Helpers for adding a dinit-based init system to a VFS image. Used by
@@ -22,7 +21,6 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   hasVfsErrorCode,
-  writeVfsBinary,
   writeVfsFile,
   ensureDirRecursive,
 } from "../../../host/src/vfs/image-helpers";
@@ -57,7 +55,10 @@ function resolveDinitBinaries(): { dinit: string; dinitctl: string } {
   return { dinit, dinitctl };
 }
 
-const DINIT_GUEST_BINARIES = ["/sbin/dinit", "/sbin/dinitctl"] as const;
+const DINIT_GUEST_BINARIES = readProductManifest("dinit-binaries").map(entry => {
+  if (entry.kind !== "node" || entry.type !== "f") throw new Error("Expected a Dinit binary");
+  return entry.path;
+});
 
 function residentRegularFile(
   fs: VfsImageFilesystem,
@@ -144,8 +145,7 @@ function installDinitBinariesUnlessInherited(
     ) {
       throw new Error("exact Dinit inputs must contain both nonempty binaries");
     }
-    writeVfsBinary(fs, "/sbin/dinit", binaries.dinit);
-    writeVfsBinary(fs, "/sbin/dinitctl", binaries.dinitctl);
+    installProductManifest(fs, "dinit-binaries", { ...binaries });
     return;
   }
 
@@ -154,8 +154,7 @@ function installDinitBinariesUnlessInherited(
   // replace its provenance and duplicate always-resident bytes. Keep the
   // source/registry fallback only while the old shell contains neither file.
   const { dinit, dinitctl } = resolveDinitBinaries();
-  writeVfsBinary(fs, "/sbin/dinit", new Uint8Array(readFileSync(dinit)));
-  writeVfsBinary(fs, "/sbin/dinitctl", new Uint8Array(readFileSync(dinitctl)));
+  installProductManifest(fs, "dinit-binaries", { dinit, dinitctl });
 }
 
 /**
@@ -215,24 +214,15 @@ export interface DinitService {
 export const DINIT_SERVICE_ENV_PATH = "/etc/dinit.d/env";
 
 /** The baseline env every dinit service gets via {@link DINIT_SERVICE_ENV_PATH}. */
-export const DINIT_SERVICE_ENV: Readonly<Record<string, string>> = {
-  HOME: "/root",
-  TMPDIR: "/tmp",
-  TERM: "xterm-256color",
-  USER: "root",
-  LOGNAME: "root",
-  PATH: "/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin",
-  SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
-  SSL_CERT_DIR: "/etc/ssl/certs",
-};
-
-function renderDinitEnvFile(env: Readonly<Record<string, string>>): string {
-  return (
-    Object.entries(env)
-      .map(([key, value]) => `${key}=${value}`)
-      .join("\n") + "\n"
-  );
+const dinitEnvironment = readProductManifest("dinit-runtime").find(entry =>
+  entry.kind === "node" && entry.path === DINIT_SERVICE_ENV_PATH);
+if (dinitEnvironment?.kind !== "node" || !dinitEnvironment.src) {
+  throw new Error("Dinit MANIFEST is missing its service environment");
 }
+export const DINIT_SERVICE_ENV: Readonly<Record<string, string>> = Object.fromEntries(
+  readFileSync(join(REPO_ROOT, dinitEnvironment.src), "utf8").trimEnd().split("\n")
+    .map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+);
 
 /**
  * Render a DinitService into the dinit config file format. Each field
@@ -276,8 +266,6 @@ export function renderService(svc: DinitService): string {
   return lines.join("\n");
 }
 
-const ETC_HOSTS = ["127.0.0.1\tlocalhost", "::1\tlocalhost", ""].join("\n");
-
 /**
  * Install the account and network databases shared by dinit-based images.
  * Inherited account databases are authoritative: replacing them would discard
@@ -290,19 +278,15 @@ export function addDinitBaseSystemFiles(
   preserveExistingServices = false,
   exactServices?: Uint8Array,
 ): void {
-  ensureDirRecursive(fs, "/etc");
-  for (const name of ["passwd", "group"]) {
-    const path = `/etc/${name}`;
-    if (residentRegularFile(fs, path) === "missing") {
-      writeVfsBinary(fs, path, readFileSync(join(REPO_ROOT, "images", "rootfs", "etc", name)), 0o644);
-    }
-  }
-  writeVfsFile(fs, "/etc/hosts", ETC_HOSTS);
+  const accounts = readProductManifest("dinit-accounts");
+  installManifestNodes(fs, accounts.filter(entry =>
+    entry.kind !== "node" || entry.type === "d" || entry.path === "/etc/hosts" ||
+    residentRegularFile(fs, entry.path) === "missing"));
   if (exactServices !== undefined) {
     if (!(exactServices instanceof Uint8Array) || exactServices.byteLength === 0) {
       throw new Error("exact /etc/services input must be nonempty");
     }
-    writeVfsBinary(fs, "/etc/services", exactServices, 0o644);
+    installProductManifest(fs, "dinit-services", { services: exactServices });
     return;
   }
   if (preserveExistingServices) {
@@ -313,14 +297,9 @@ export function addDinitBaseSystemFiles(
     }
     return;
   }
-  writeVfsFile(
-    fs,
-    "/etc/services",
-    readFileSync(
-      join(REPO_ROOT, "images", "rootfs", "etc", "services"),
-      "utf8",
-    ),
-  );
+  installProductManifest(fs, "dinit-services", {
+    services: join(REPO_ROOT, "images", "rootfs", "etc", "services"),
+  });
 }
 
 /**
@@ -480,9 +459,7 @@ export function addSyslogService(
 
   // /usr/sbin: a service daemon, not boot or recovery administration. dinit
   // itself is the /sbin case; see docs/filesystem-layout.md.
-  ensureDirRecursive(fs, "/usr/sbin");
-  writeVfsBinary(fs, "/usr/sbin/syslogd", opts.binary, 0o755);
-  ensureDirRecursive(fs, "/var/log");
+  installProductManifest(fs, "dinit-syslog", { syslogd: opts.binary });
   fs.chmod("/var/log", 0o755);
 
   return {
@@ -510,19 +487,10 @@ export function addDinitInit(
     opts.services,
   );
 
-  // Standard runtime/log dirs
-  ensureDirRecursive(fs, "/var/log");
+  installProductManifest(fs, "dinit-runtime");
+  // The init runtime restores these modes even when the directories came from its base.
   fs.chmod("/var/log", 0o755);
-  ensureDirRecursive(fs, "/run");
   fs.chmod("/run", 0o755);
-
-  // Service tree
-  ensureDirRecursive(fs, "/etc/dinit.d");
-
-  // Shared baseline env-file every non-internal service reads by default
-  // (see renderService). Written unconditionally: harmless when unused,
-  // and every current service demo wants it.
-  writeVfsFile(fs, DINIT_SERVICE_ENV_PATH, renderDinitEnvFile(DINIT_SERVICE_ENV));
 
   const bootOpt = opts.boot ?? true;
   if (bootOpt !== false) {
@@ -539,4 +507,14 @@ export function addDinitInit(
   for (const svc of services) {
     writeVfsFile(fs, `/etc/dinit.d/${svc.name}`, renderService(svc));
   }
+}
+
+/** Install the common init files followed by a product's declared services. */
+export function addDinitManifest(
+  fs: VfsImageFilesystem,
+  fragment: string,
+  options: Pick<AddDinitInitOptions, "binaries" | "services">,
+): void {
+  addDinitInit(fs, [], { ...options, boot: false });
+  installProductManifest(fs, fragment);
 }

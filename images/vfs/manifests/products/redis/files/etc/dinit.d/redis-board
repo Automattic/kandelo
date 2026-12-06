@@ -1,0 +1,6 @@
+type = process
+command = /usr/bin/php -n -d extension=/usr/lib/php/phar.so -d session.save_path=/tmp -S 0.0.0.0:8080 -t /srv/www/redis-board /srv/www/redis-board/router.php
+env-file = /etc/dinit.d/env
+depends-on = redis
+restart = false
+logfile = /var/log/redis-board.log

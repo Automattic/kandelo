@@ -1,5 +1,19 @@
 script_path = "packages/registry/kandelo-sdk/build-kandelo-sdk.sh"
 inputs = [
+  "host/src/binary-resolver.ts",
+  "host/src/native-artifact-identity.ts",
+  "host/src/vfs/vfs-asset-group-reference.ts",
+  "images/vfs/manifests/products/sdk-files.MANIFEST",
+  "images/vfs/manifests/products/sdk-clang-resources.MANIFEST",
+  "images/vfs/manifests/products/kandelo-sdk.MANIFEST",
+  "images/vfs/manifests/products/kandelo-sdk",
+  "web-libs/kandelo-session/src/demo-config.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "images/vfs/scripts/tracked-demo-config.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
+  "images/vfs/scripts/product-manifest.ts",
   "images/vfs/scripts/filesystem-layout.ts",
 
   "packages/registry/kandelo-sdk/build-kandelo-sdk.sh",

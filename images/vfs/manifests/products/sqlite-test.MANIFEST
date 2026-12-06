@@ -1,0 +1,12 @@
+/tmp d 1777
+/home d 0755
+/root d 0755
+/dev d 0755
+/etc d 0755
+/bin d 0755
+/usr d 0755
+/usr/bin d 0755
+/usr/lib d 0755
+/var/lib/kandelo-tests/sqlite d 0755
+/usr/bin/testfixture f 0755 artifact=testfixture package=sqlite
+/usr/bin/sqlite3 f 0755 artifact=sqlite3 package=sqlite
