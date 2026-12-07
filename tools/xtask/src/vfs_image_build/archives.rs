@@ -35,6 +35,7 @@ pub(super) struct Archive {
     file_mode: Option<u32>,
     dir_mode: Option<u32>,
     mode_policy: ModePolicy,
+    shared_memory_identity: Option<(usize, [u8; 32])>,
 }
 
 fn relative_path(path: &str) -> bool {
@@ -73,6 +74,7 @@ impl Archive {
             file_mode: (!lazy).then_some(0o644),
             dir_mode: (!lazy).then_some(0o755),
             mode_policy: ModePolicy::Fixed,
+            shared_memory_identity: None,
         };
         let mut seen = BTreeSet::new();
         for field in fields {
@@ -136,6 +138,31 @@ impl Archive {
             return Err("preserve-executable requires fmode= and a ZIP archive".into());
         }
         Ok(archive)
+    }
+
+    pub(super) fn shared_memory(
+        base: String,
+        package: String,
+        url: String,
+        source: String,
+        size: usize,
+        digest: [u8; 32],
+    ) -> Self {
+        Self {
+            base,
+            uid: 0,
+            gid: 0,
+            package: Some(package),
+            replaces: Vec::new(),
+            url,
+            src: Some(source),
+            format: Format::LazyZip,
+            required: vec!["program.wasm".into()],
+            file_mode: Some(0o755),
+            dir_mode: None,
+            mode_policy: ModePolicy::Fixed,
+            shared_memory_identity: Some((size, digest)),
+        }
     }
 
     fn path(&self, member: &str) -> String {
@@ -277,7 +304,16 @@ fn open<'a>(
     repo: &Path,
 ) -> Result<PlannedArchive<'a>, String> {
     let source = repo.join(spec.source());
-    let bytes = fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let bytes = if let Some((size, digest)) = spec.shared_memory_identity {
+        let bytes =
+            crate::local_build::read_stable_file(&source, size, size, "shared-memory archive")?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
+            return Err("shared-memory archive differs from the resolver digest".into());
+        }
+        bytes
+    } else {
+        fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?
+    };
     let members = if spec.format == Format::LazyZstd {
         const MAX_EXPANSION: u64 = 1 << 30;
         let mut decoder = zstd::stream::read::Decoder::new(bytes.as_slice())
@@ -303,6 +339,9 @@ fn open<'a>(
             .map(|entry| zip_member(spec, entry))
             .collect::<Result<Vec<_>, _>>()?
     };
+    if spec.shared_memory_identity.is_some() && members.len() != 1 {
+        return Err("shared-memory archive must contain only program.wasm".into());
+    }
     for name in &spec.required {
         let path = spec.path(name);
         let count = members

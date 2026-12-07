@@ -27,8 +27,13 @@ it routes work through these commands. Key subcommands:
   `--reuse-inherited` permits a declaration to keep a matching standalone lazy
   file or symlink from the base. The builder checks mode, ownership, and the
   digest and size or symlink target, and keeps the base's fetch address.
+  `--inherited-manifest` supplies the base's package declarations for lazy files
+  whose owning packages are reached through the base image.
   New resident files in overlays create missing parent directories with the
   default root ownership and mode 0755.
+  `--resolver-handoffs` adds the validated original-program companions and
+  shared-memory archives named by the resolver. `vfs-image prepare-shell-demo`
+  merges the tracked demo documents and applies the same package selection.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

@@ -15,14 +15,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use wasm_artifact::original_program::original_reference;
 
-const MAX_ARTIFACT: usize = 512 * 1024 * 1024;
+pub(super) const MAX_ARTIFACT: usize = 512 * 1024 * 1024;
 const MAX_HANDOFF: usize = 4 * 1024 * 1024;
 const USAGE: &str =
     "usage: xtask vfs-image prepare-rootfs <packages> <stage-dir> <output-fragment>";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Handoff {
+pub(super) struct Handoff {
     schema: u32,
     kind: String,
     consumer_package: String,
@@ -54,7 +54,7 @@ struct OriginalArtifact {
 }
 
 impl Handoff {
-    fn read(path: &Path, expected_consumer: &str) -> Result<Self, String> {
+    pub(super) fn read(path: &Path, expected_consumer: &str) -> Result<Self, String> {
         checked_absolute(path)?;
         let bytes = read_stable_file(path, 1, MAX_HANDOFF, "dependency original inputs")?;
         let handoff: Self = serde_json::from_slice(&bytes)
@@ -115,6 +115,37 @@ impl Handoff {
         }
         Ok(handoff)
     }
+}
+
+pub(super) fn retained_original(
+    handoff: Option<&Handoff>,
+    package: &str,
+    path: &Path,
+    source: &Path,
+    location: &str,
+) -> Result<Option<Entry>, String> {
+    let resolver = portable(path)?;
+    let bytes = read_stable_file(source, 0, MAX_ARTIFACT, "image dependency artifact")?;
+    let inputs = handoff.map_or(&[][..], |handoff| handoff.inputs.as_slice());
+    let Some(original) = original_for(inputs, package, resolver, source, &bytes)? else {
+        return Ok(None);
+    };
+    Ok(Some(Entry {
+        location: location.into(),
+        path: format!("/usr/lib/kandelo/originals/{}.wasm", original.sha256),
+        mode: original.mode,
+        uid: 0,
+        gid: 0,
+        package: Some(package.into()),
+        requires: Vec::new(),
+        replaces: Vec::new(),
+        materialize: false,
+        content: Content::Lazy {
+            url: format!("kandelo-lazy:{}", original.rel_path),
+            size: original.size,
+            digest: Some(digest(&original.sha256)?),
+        },
+    }))
 }
 
 fn original_for<'a>(

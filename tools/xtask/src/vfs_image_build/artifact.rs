@@ -41,14 +41,18 @@ pub(super) fn checked_absolute(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn dependency_key(package: &str) -> String {
+    format!(
+        "WASM_POSIX_DEP_{}_DIR",
+        package.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
 pub(super) fn dependency_root(
     package: &str,
     env: impl FnOnce(&str) -> Option<OsString>,
 ) -> Result<PathBuf, String> {
-    let key = format!(
-        "WASM_POSIX_DEP_{}_DIR",
-        package.to_ascii_uppercase().replace('-', "_")
-    );
+    let key = dependency_key(package);
     let root = PathBuf::from(env(&key).ok_or_else(|| format!("{key} is required"))?);
     checked_absolute(&root)?;
     if !root.is_dir() {

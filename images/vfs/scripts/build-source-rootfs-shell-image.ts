@@ -18,7 +18,6 @@ import { ABI_VERSION, ERRNO } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import {
-  KANDELO_DEMO_CONFIG_PATH,
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,
   resolveDemoDockActions,
@@ -1608,7 +1607,10 @@ export async function buildSourceRootfsShellImage(
   requireOwnedDemoCommands(fs, demo, includedProfiles);
   if (includedProfiles.has("scummvm")) requireScummvmFreewareMenu(demo, scummvmCatalog);
   ensureDirRecursive(fs, "/etc/kandelo");
-  writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);
+  installManifestNodes(fs, readShellManifestFragment("demo"), undefined, artifact => {
+    if (artifact !== "demo-config") throw new Error(`Unknown shell demo artifact ${artifact}`);
+    return demo;
+  });
 
   // Library side modules that the image's programs dlopen by name (SDL's
   // libudev.so.1), with their grouped variants, from the resolver handoff.

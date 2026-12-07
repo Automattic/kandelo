@@ -14,7 +14,9 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 mod archives;
 mod artifact;
 mod compose;
+mod resolver_inputs;
 pub(crate) mod rootfs_packages;
+pub(crate) mod shell_demo;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -23,7 +25,9 @@ With --base <disk>, apply manifests in order; use path#section to select a named
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
-Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.";
+Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
+Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.\n\
+Use --resolver-handoffs to install verified originals and shared-memory variants.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
 
@@ -50,6 +54,9 @@ enum Content {
         url: String,
         size: u64,
         digest: Option<[u8; 32]>,
+    },
+    InheritedLazy {
+        url: String,
     },
     Link(String),
     Archive(archives::Archive),
@@ -593,9 +600,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut snapshot = None;
     let mut base = None;
     let mut selection = None;
+    let mut inherited_manifest = None;
     let mut overlay_metadata = None;
     let mut inode_capacity = None;
     let mut resolver_artifacts = false;
+    let mut resolver_handoffs = false;
     let mut reuse_inherited = false;
     let mut compress = false;
     let mut seen = BTreeSet::new();
@@ -614,6 +623,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 resolver_artifacts = true;
                 continue;
             }
+            "--resolver-handoffs" => {
+                resolver_handoffs = true;
+                continue;
+            }
             "--reuse-inherited" => {
                 reuse_inherited = true;
                 continue;
@@ -627,6 +640,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--manifest-fragment" => manifests.push(value),
             "--base" => base = Some(Path::new(value)),
             "--selection" => selection = Some(Path::new(value)),
+            "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
             "--metadata-json" => overlay_metadata = Some(Path::new(value)),
             "--inode-capacity" => {
                 inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
@@ -644,6 +658,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let output = output.ok_or("missing -o <output>")?;
+    if resolver_handoffs && !resolver_artifacts {
+        return Err("--resolver-handoffs requires --resolver-artifacts".into());
+    }
+    if inherited_manifest.is_some() && !(resolver_artifacts && reuse_inherited) {
+        return Err(
+            "--inherited-manifest requires --resolver-artifacts and --reuse-inherited".into(),
+        );
+    }
     if snapshot.is_some() && kernel_abi.is_none() {
         return Err("--abi-snapshot-sha256 requires --kernel-abi".into());
     }
@@ -682,7 +704,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 source_tree: Path::new(source_tree),
                 repo,
                 resolver_artifacts,
+                resolver_handoffs,
                 reuse_inherited,
+                inherited_manifest,
             },
             compose::Export {
                 capacity,

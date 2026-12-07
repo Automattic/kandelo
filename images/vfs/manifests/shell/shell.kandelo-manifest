@@ -488,6 +488,10 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 /var/games/quake/id1 d 0755 1000 1000 package=tyrquake
 /var/games/doom d 0755 1000 1000 package=fbdoom
 
+# @section demo
+# Activity profiles merged and selected from the shell's tracked JSON.
+/etc/kandelo/demo.json f 0644 artifact=demo-config package=shell
+
 # @section exchange-rules
 /etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
 /etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake

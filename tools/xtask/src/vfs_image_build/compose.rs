@@ -1,24 +1,25 @@
 use super::{
-    Content, Entry, apply_entries, archives, artifact, export_image, read_entries, section_name,
-    valid_name, validate_manifest_entries,
+    Content, Entry, apply_entries, archives, artifact, export_image, read_entries, read_manifest,
+    resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
+    validate_manifest_entries,
 };
 use runtime_core::rootfs::{self, ByteReq};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
 #[derive(Deserialize)]
-struct Selection {
+pub(super) struct Selection {
     schema: u32,
-    packages: BTreeSet<String>,
+    pub(super) packages: BTreeSet<String>,
 }
 
 impl Selection {
-    fn load(path: &Path) -> Result<Self, String> {
+    pub(super) fn load(path: &Path) -> Result<Self, String> {
         let bytes = fs::read(path).map_err(|error| error.to_string());
         let selection = bytes.and_then(|bytes| {
             serde_json::from_slice::<Self>(&bytes).map_err(|error| error.to_string())
@@ -77,7 +78,9 @@ pub(super) struct Inputs<'a> {
     pub(super) source_tree: &'a Path,
     pub(super) repo: &'a Path,
     pub(super) resolver_artifacts: bool,
+    pub(super) resolver_handoffs: bool,
     pub(super) reuse_inherited: bool,
+    pub(super) inherited_manifest: Option<&'a Path>,
 }
 
 pub(super) struct Export<'a> {
@@ -141,25 +144,93 @@ fn export_metadata(source: Option<&Path>) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
-fn bind_artifact(entry: &mut Entry) -> Result<(), String> {
+fn inherited_artifact_url(entry: &Entry, inherited: &Entry) -> Result<String, String> {
+    let Content::Artifact {
+        path,
+        lazy_url: Some(_),
+        ..
+    } = &entry.content
+    else {
+        return Err("only standalone lazy artifacts can use an inherited package".into());
+    };
+    let Content::Artifact {
+        path: base_path,
+        lazy_url: Some(url),
+        ..
+    } = &inherited.content
+    else {
+        return Err("base manifest does not declare a standalone lazy artifact here".into());
+    };
+    let base_path = artifact::portable(base_path)?;
+    let path = artifact::portable(path)?;
+    let legacy = base_path
+        .strip_prefix("programs/wasm32/")
+        .or_else(|| base_path.strip_prefix("programs/wasm64/"));
+    if entry.package != inherited.package
+        || !entry.replaces.is_empty()
+        || (path != base_path
+            && !legacy.is_some_and(|suffix| path.strip_prefix("programs/") == Some(suffix)))
+    {
+        return Err("artifact identity differs from the base manifest".into());
+    }
+    Ok(url.clone())
+}
+
+fn bind_artifact(
+    entry: &mut Entry,
+    handoffs: Option<&ResolverInputs>,
+    inherited: &BTreeMap<&str, &Entry>,
+) -> Result<Option<Entry>, String> {
     let package = || {
         entry
             .package
             .as_deref()
             .ok_or("resolver artifacts require package=")
     };
+    if matches!(
+        &entry.content,
+        Content::Artifact {
+            lazy_url: Some(_),
+            ..
+        }
+    ) && let Some(base) = inherited.get(entry.path.as_str())
+        && std::env::var_os(artifact::dependency_key(package()?)).is_none()
+    {
+        entry.content = Content::InheritedLazy {
+            url: inherited_artifact_url(entry, base)?,
+        };
+        return Ok(None);
+    }
     match &mut entry.content {
         Content::Artifact {
-            path, source_path, ..
+            path,
+            source_path,
+            lazy_url,
         } => {
-            *path = artifact::resolve(path, source_path.as_deref(), package()?, |key| {
+            let owner = package()?;
+            let resolved = artifact::resolve(path, source_path.as_deref(), owner, |key| {
                 std::env::var_os(key)
             })?;
+            let original = if let Some(handoffs) = handoffs
+                && lazy_url.is_some()
+            {
+                rootfs_packages::retained_original(
+                    handoffs.originals.as_ref(),
+                    owner,
+                    path,
+                    &resolved,
+                    &entry.location,
+                )?
+            } else {
+                None
+            };
+            *path = resolved;
+            return Ok(original);
         }
         Content::Archive(archive) => archive.bind_source(package()?)?,
         _ => {}
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn run(
@@ -171,6 +242,20 @@ pub(super) fn run(
 ) -> Result<Vec<u8>, String> {
     let disk = read_disk(base)?;
     let selection = selection.map(Selection::load).transpose()?;
+    let handoffs = inputs
+        .resolver_handoffs
+        .then(ResolverInputs::load)
+        .transpose()?;
+    let declarations = inputs
+        .inherited_manifest
+        .map(|path| read_manifest(&[artifact::text_path(path)?]))
+        .transpose()?
+        .unwrap_or_default();
+    let inherited = declarations
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    let mut originals: BTreeMap<String, Entry> = BTreeMap::new();
     let mut stages = Vec::new();
     for manifest in manifests {
         let (path, section) = match manifest.rsplit_once('#') {
@@ -187,10 +272,36 @@ pub(super) fn run(
         }
         if inputs.resolver_artifacts {
             for entry in &mut entries {
-                bind_artifact(entry).map_err(|error| format!("{}: {error}", entry.location))?;
+                if let Some(original) = bind_artifact(entry, handoffs.as_ref(), &inherited)
+                    .map_err(|error| format!("{}: {error}", entry.location))?
+                {
+                    use std::collections::btree_map::Entry as MapEntry;
+                    match originals.entry(original.path.clone()) {
+                        MapEntry::Vacant(slot) => {
+                            slot.insert(original);
+                        }
+                        MapEntry::Occupied(slot) => {
+                            let previous = slot.get();
+                            let size = |original: &Entry| match original.content {
+                                Content::Lazy { size, .. } => size,
+                                _ => unreachable!("retained originals are lazy files"),
+                            };
+                            if previous.mode != original.mode || size(previous) != size(&original) {
+                                return Err(format!(
+                                    "conflicting retained original {}",
+                                    original.path
+                                ));
+                            }
+                        }
+                    }
+                }
             }
         }
         stages.push(entries);
+    }
+    if let Some(handoffs) = handoffs {
+        stages.push(originals.into_values().collect());
+        stages.push(handoffs.shared_memory);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
     let result = compose(&disk, &stages, inputs, output);
@@ -338,7 +449,15 @@ fn check_stage<'a>(
             installed.insert(target);
             continue;
         }
-        if let Some(stat) = existing(path, dir, location)?
+        let inherited = existing(path, dir, location)?;
+        if inherited.is_none()
+            && node.is_some_and(|n| matches!(n.content, Content::InheritedLazy { .. }))
+        {
+            return Err(format!(
+                "{location}: base image is missing inherited file {path:?}"
+            ));
+        }
+        if let Some(stat) = inherited
             && !dir
         {
             if !installed.contains(path) && replacements.contains(path) {
@@ -392,6 +511,13 @@ fn matches_inherited(entry: &Entry, stat: &WasmStat, repo: &Path) -> Result<bool
     if !deferred || archive != 0 {
         return Ok(false);
     }
+    let (url, digest) = rootfs::deferred_source(path).map_err(error)?;
+    if digest == runtime_core::sdef::DIGEST_NONE {
+        return Ok(false);
+    }
+    if let Content::InheritedLazy { url: expected_url } = &entry.content {
+        return Ok(url == expected_url.as_bytes());
+    }
     let (expected_size, expected_digest) = match &entry.content {
         Content::Lazy {
             size,
@@ -412,10 +538,7 @@ fn matches_inherited(entry: &Entry, stat: &WasmStat, repo: &Path) -> Result<bool
     };
     // Shell declarations may use a different resolver address for the same
     // bytes. Keep the inherited address when the file identity matches.
-    let (_, digest) = rootfs::deferred_source(path).map_err(error)?;
-    Ok(size == expected_size
-        && digest == expected_digest
-        && digest != runtime_core::sdef::DIGEST_NONE)
+    Ok(size == expected_size && digest == expected_digest)
 }
 
 fn inherited_deferred_target(entry: &Entry) -> Result<(String, WasmStat), String> {
@@ -526,7 +649,9 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    resolver_handoffs: false,
                     reuse_inherited: false,
+                    inherited_manifest: None,
                 },
                 Export {
                     capacity: None,
@@ -614,7 +739,9 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    resolver_handoffs: false,
                     reuse_inherited: false,
+                    inherited_manifest: None,
                 },
                 Export {
                     capacity: None,
@@ -724,7 +851,9 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    resolver_handoffs: false,
                     reuse_inherited: false,
+                    inherited_manifest: None,
                 },
                 Export {
                     capacity: None,
@@ -815,7 +944,9 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    resolver_handoffs: false,
                     reuse_inherited,
+                    inherited_manifest: None,
                 },
                 Export {
                     capacity: None,
