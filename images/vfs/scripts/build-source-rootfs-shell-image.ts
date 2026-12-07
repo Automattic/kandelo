@@ -52,6 +52,7 @@ import {
   installEagerDataArchive,
   type ShellLazyArchiveResolver,
 } from "./shell-lazy-archives";
+import { SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS } from "./shell-optional-packages";
 import {
   describeBudgetUse,
   measureEagerContent,
@@ -1074,7 +1075,7 @@ function requireCompleteProductShellContract(
   // URL. A URL is the archive's transport and lives in the fetch description
   // the kernel carries without reading; a rebuild that changed one would fail
   // this check while shipping exactly the right contents.
-  for (const spec of SHELL_LAZY_ARCHIVE_SPECS) {
+  for (const spec of [...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS]) {
     const member = `${spec.mountPrefix}${spec.requiredMember}`;
     if (!selectionIncludes(selection, spec.dependency)) {
       if (imagePathExists(fs, member)) {
@@ -1779,7 +1780,10 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
     // that reached for anything else fails here instead of pulling it in.
     resolveArtifact: strictResolverFromDependencyEnvironment(
       process.env,
-      new Set(SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES.filter(name => selectionIncludes(selection, name))),
+      new Set(
+        [...SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS.map(({ dependency }) => dependency)]
+          .filter(name => selectionIncludes(selection, name)),
+      ),
     ),
   };
 }

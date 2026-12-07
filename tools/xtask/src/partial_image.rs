@@ -29,6 +29,8 @@ pub(crate) const MANIFEST_NAME: &str = "partial.json";
 const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
+/// Bundles the canonical shell never carries but a partial shell may.
+const OPTIONAL_PACKAGES: &str = "packages/registry/shell/optional-packages.json";
 const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
 /// The registry root that shadows `shell` with the partial selection.
 const OVERLAY_ROOT: &str = "local-binaries/partial/registry";
@@ -120,6 +122,46 @@ fn read_shell_packages(registry: &Registry) -> Result<BTreeSet<String>, String> 
     Ok(registry.load("shell")?.depends_on.iter().map(|dep| dep.name.clone()).collect())
 }
 
+/// The optional packages a partial shell may carry, with their run-time
+/// requirements. The shell composer reads the same file for how to install
+/// each one (images/vfs/scripts/shell-optional-packages.ts).
+pub(crate) fn read_optional_packages(
+    repo: &Path,
+    shell_packages: &BTreeSet<String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let path = repo.join(OPTIONAL_PACKAGES);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    let packages = value
+        .get("packages")
+        .and_then(|packages| packages.as_array())
+        .filter(|_| value.get("schema").and_then(|schema| schema.as_u64()) == Some(1))
+        .ok_or_else(|| format!("{} must be {{\"schema\": 1, \"packages\": [...]}}", path.display()))?;
+    let mut optional = BTreeMap::new();
+    for package in packages {
+        let name = package
+            .get("name")
+            .and_then(|name| name.as_str())
+            .ok_or_else(|| format!("{} has a package without a name", path.display()))?;
+        let requires = package
+            .get("requires")
+            .and_then(|requires| requires.as_array())
+            .ok_or_else(|| format!("{}: {name} has no requires list", path.display()))?
+            .iter()
+            .map(|dep| dep.as_str().map(str::to_string).ok_or_else(|| format!("{}: {name} requires a non-string", path.display())))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if shell_packages.contains(name) {
+            return Err(format!("{name} is both a shell dependency ({SHELL_MANIFEST}) and optional ({OPTIONAL_PACKAGES})"));
+        }
+        if optional.insert(name.to_string(), requires).is_some() {
+            return Err(format!("{} lists {name} twice", path.display()));
+        }
+    }
+    Ok(optional)
+}
+
 /// Every package a partial shell carries before anything is named.
 pub(crate) fn base_packages(registry: &Registry) -> Result<BTreeSet<String>, String> {
     let rootfs = registry.load("rootfs")?;
@@ -134,20 +176,43 @@ pub(crate) fn base_packages(registry: &Registry) -> Result<BTreeSet<String>, Str
 pub(crate) fn check_named_packages(
     named: &[String],
     shell_packages: &BTreeSet<String>,
+    optional: &BTreeMap<String, BTreeSet<String>>,
     base: &BTreeSet<String>,
 ) -> Result<(), String> {
     let unknown: Vec<&String> = named
         .iter()
-        .filter(|name| !shell_packages.contains(*name) && !base.contains(*name))
+        .filter(|name| {
+            !shell_packages.contains(*name) && !base.contains(*name) && !optional.contains_key(*name)
+        })
         .collect();
     if unknown.is_empty() {
-        return Ok(());
+        // An optional package runs on the shell packages it requires, so the
+        // selection must name them too rather than ship a tool that cannot run.
+        let missing: Vec<String> = named
+            .iter()
+            .filter_map(|name| optional.get(name).map(|requires| (name, requires)))
+            .flat_map(|(name, requires)| {
+                requires
+                    .iter()
+                    .filter(|dep| !named.contains(*dep) && !base.contains(*dep))
+                    .map(move |dep| format!("{name} needs {dep}"))
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "an optional package needs shell packages the selection does not name: {}.\n\
+             Name them as well.",
+            missing.join(", ")
+        ));
     }
     Err(format!(
         "not in the canonical shell: {}.\n\
          A partial image installs a package the way the shell does, so add it to the shell first:\n\
          \x20 1. Declare its files and their package= owner in {SHELL_CONTENTS}.\n\
-         \x20 2. Lock the dependency in {SHELL_MANIFEST}",
+         \x20 2. Lock the dependency in {SHELL_MANIFEST}\n\
+         An optional bundle the canonical shell must not carry is declared in {OPTIONAL_PACKAGES} instead.",
         unknown.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ")
     ))
 }
@@ -286,7 +351,9 @@ pub(crate) fn overlay_shell_manifests(
 /// resolver (and its own cache key).
 fn write_overlay(
     repo: &Path,
+    registry: &Registry,
     shell_packages: &BTreeSet<String>,
+    optional: &BTreeMap<String, BTreeSet<String>>,
     selection: &BTreeSet<String>,
 ) -> Result<PathBuf, String> {
     let root = repo.join(OVERLAY_ROOT);
@@ -303,7 +370,12 @@ fn write_overlay(
         .filter(|name| shell_packages.contains(*name))
         .cloned()
         .collect();
-    let depends_on = shell_dependency_specs(&read(SHELL_MANIFEST)?, &direct)?;
+    let mut depends_on = shell_dependency_specs(&read(SHELL_MANIFEST)?, &direct)?;
+    // Optional packages are not in the canonical recipe; the partial one
+    // depends on the registry's current version of each one selected.
+    for name in selection.iter().filter(|name| optional.contains_key(*name)) {
+        depends_on.push(format!("{name}@{}", registry.load(name)?.version));
+    }
     let script_rel = format!("{OVERLAY_ROOT}/shell/build-partial-shell.sh");
     let (manifest, build) =
         overlay_shell_manifests(&read(SHELL_MANIFEST)?, &read(SHELL_BUILD)?, &depends_on, &script_rel)?;
@@ -428,8 +500,9 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     let repo = crate::repo_root();
     let registry = Registry::from_env(&repo);
     let shell_packages = read_shell_packages(&registry)?;
+    let optional = read_optional_packages(&repo, &shell_packages)?;
     let base = base_packages(&registry)?;
-    check_named_packages(&request.packages, &shell_packages, &base)?;
+    check_named_packages(&request.packages, &shell_packages, &optional, &base)?;
 
     let mut selection: BTreeSet<String> = base.clone();
     selection.extend(request.packages.iter().cloned());
@@ -463,7 +536,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     std::fs::create_dir_all(&out_dir)
         .map_err(|error| format!("create {}: {error}", out_dir.display()))?;
     clear_previous(&out_dir)?;
-    let overlay = write_overlay(&repo, &shell_packages, &selection)?;
+    let overlay = write_overlay(&repo, &registry, &shell_packages, &optional, &selection)?;
     xtask_with_overlay(&repo, &overlay, &[
         "build-deps", "program-index", "--source-repo-root", &repo.display().to_string(),
         &overlay.display().to_string(), &overlay.join("program-packages.json").display().to_string(),
@@ -615,6 +688,10 @@ mod tests {
         ["fbdoom", "tmux", "ncurses"].into_iter().map(str::to_string).collect()
     }
 
+    fn optional() -> BTreeMap<String, BTreeSet<String>> {
+        [("big-compiler".to_string(), ["tmux".to_string()].into())].into()
+    }
+
     #[test]
     fn parses_image_packages_and_flags() {
         let request = parse_args(&args(&["shell", "tmux", "fbdoom", "tmux", "--with-tests"])).unwrap();
@@ -641,16 +718,38 @@ mod tests {
     #[test]
     fn refuses_a_package_the_shell_does_not_carry() {
         let base: BTreeSet<String> = ["coreutils".to_string()].into();
-        let error = check_named_packages(&args(&["tmux", "brand-new"]), &shell_packages(), &base).unwrap_err();
+        let error = check_named_packages(&args(&["tmux", "brand-new"]), &shell_packages(), &optional(), &base).unwrap_err();
         assert!(error.contains("not in the canonical shell: brand-new"), "{error}");
         assert!(error.contains(SHELL_CONTENTS), "{error}");
         assert!(error.contains(SHELL_MANIFEST), "{error}");
     }
 
     #[test]
+    fn accepts_an_optional_package_with_its_requirements() {
+        let base: BTreeSet<String> = ["coreutils".to_string()].into();
+        assert!(check_named_packages(&args(&["big-compiler", "tmux"]), &shell_packages(), &optional(), &base).is_ok());
+        let error = check_named_packages(&args(&["big-compiler"]), &shell_packages(), &optional(), &base).unwrap_err();
+        assert!(error.contains("big-compiler needs tmux"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_real_optional_packages() {
+        let repo = crate::repo_root();
+        let shell_packages = read_shell_packages(&Registry::from_env(&repo)).unwrap();
+        let optional = read_optional_packages(&repo, &shell_packages).unwrap();
+        assert!(optional.contains_key("flang-browser-bundle"));
+        assert!(!shell_packages.contains("flang-browser-bundle"));
+        for (name, requires) in &optional {
+            for dep in requires {
+                assert!(shell_packages.contains(dep), "{name} requires {dep}, which is not a shell package");
+            }
+        }
+    }
+
+    #[test]
     fn accepts_a_base_package_by_name() {
         let base: BTreeSet<String> = ["coreutils".to_string()].into();
-        assert!(check_named_packages(&args(&["coreutils", "tmux"]), &shell_packages(), &base).is_ok());
+        assert!(check_named_packages(&args(&["coreutils", "tmux"]), &shell_packages(), &optional(), &base).is_ok());
     }
 
     #[test]
