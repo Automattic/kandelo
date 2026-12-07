@@ -152,7 +152,7 @@ import {
   type PreparedExecLaunchRequest,
 } from "./exec-target";
 import {
-  type DeferredFetchSettled,
+  DeferredFetchSignal,
   type ResolutionKernel,
   type RootfsResolution,
   waitForDeferredFetch,
@@ -968,6 +968,9 @@ function isValidMemoryRange(
  * charged here; a clock that was could fail a slow but healthy fetch.
  */
 const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
+/** `host_kernel_wake` and `kernel_background_step` bits. */
+const KERNEL_WAKE_BACKGROUND = 1;
+const KERNEL_WAKE_SETTLED = 2;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
 const SYS_POLL = ABI_SYSCALLS.Poll;
@@ -3258,11 +3261,20 @@ export class CentralizedKernelWorker {
    */
   #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
   /**
-   * The settlement signal of the same resolution, for a host-side reader that
-   * got `EAGAIN` from a deferred file and must wait for it. Null until
-   * configured, or when the resolution offers none.
+   * Whether the same resolution has transfers in flight, for a host-side
+   * reader that got `EAGAIN` from a deferred file and must decide whether to
+   * wait. Null until configured.
    */
-  #rootfsDeferredSettled: DeferredFetchSettled | null = null;
+  #rootfsTransfersInFlight: (() => boolean) | null = null;
+  /**
+   * Kernel background work is pending (`host_kernel_wake` bit 1): steps run
+   * on this Worker's immediate queue, one per task, until a step reports no
+   * more. What the work is and how big a step is are the kernel's.
+   */
+  #backgroundPending = false;
+  #backgroundStepScheduled = false;
+  /** Completed when something a parked reader waits on settles. */
+  #deferredSettlement: DeferredFetchSignal | null = null;
   /**
    * Canonical mount points of the host filesystems still mounted under the
    * kernel-owned `/` (for example session-seed host mounts and extra
@@ -4280,6 +4292,7 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
+    this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
     this.#kernelEntryGate.setFatalHandler((error) => {
@@ -5675,13 +5688,13 @@ export class CentralizedKernelWorker {
      *  than a whole-body callback, so a backend need not hold the body as one
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
-    /** When a resolution settles; see {@link deferredFetchSettled}. */
-    deferredSettled?: DeferredFetchSettled,
+    /** Whether the resolution has transfers in flight; see {@link deferredFetchSettled}. */
+    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
     persistentImageBinding?: PersistentImageReadBinding,
   ): void {
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, deferredSettled,
+    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, transfersInFlight,
       deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
@@ -5696,13 +5709,13 @@ export class CentralizedKernelWorker {
     store: ResolvedStore,
     foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
-    deferredSettled?: DeferredFetchSettled,
+    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
   ): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = deferredDispose;
     this.#rootfsResolution = { resolution, store };
-    this.#rootfsDeferredSettled = deferredSettled ?? null;
+    this.#rootfsTransfersInFlight = transfersInFlight ?? null;
     this.#rootfsForeignPrefixes = foreignMountPrefixes ?? [];
     this.#rootfsNosuid = rootNosuid === true;
   }
@@ -5713,17 +5726,63 @@ export class CentralizedKernelWorker {
 
   /**
    * The kernel calls a deferred-resource resolution feeds: resolved bytes,
-   * restarts and outcomes, and background steps run on this Worker's
-   * immediate queue (the one syscall retries use), between other work.
+   * restarts and outcomes. `schedule` is this Worker's immediate queue (the
+   * one syscall retries use), which the transport yields to between pieces.
    */
   rootfsResolutionKernel(): ResolutionKernel {
     return {
       resolveData: (request, bytes) => this.#kernel.resolveData(request, bytes),
       resolveRestart: (request) => this.#kernel.resolveRestart(request),
       resolveEnd: (request, status) => this.#kernel.resolveEnd(request, status),
-      backgroundStep: () => this.#kernel.backgroundStep(),
       schedule: (work) => { this.#registerImmediate(work); },
     };
+  }
+
+  /**
+   * `host_kernel_wake`. This runs inside a kernel call, so it only records
+   * the events and schedules; steps run later, on their own tasks.
+   */
+  #onKernelWake(events: number): void {
+    if ((events & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
+    if ((events & KERNEL_WAKE_BACKGROUND) !== 0) {
+      this.#backgroundPending = true;
+      this.#scheduleBackgroundStep();
+    }
+  }
+
+  /**
+   * Run one kernel background step on its own task, and schedule the next
+   * while the kernel reports more. Yielding between steps is the host's
+   * part of the bound: each step is small, and other work runs between them.
+   */
+  #scheduleBackgroundStep(): void {
+    if (this.#backgroundStepScheduled) return;
+    this.#backgroundStepScheduled = true;
+    this.#registerImmediate(() => {
+      this.#backgroundStepScheduled = false;
+      let flags: number;
+      try {
+        flags = this.#kernel.backgroundStep();
+      } catch (error) {
+        this.#backgroundPending = false;
+        this.#settleDeferredWaiters();
+        console.error("Kernel background step failed", error);
+        return;
+      }
+      if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
+      if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
+        this.#scheduleBackgroundStep();
+      } else {
+        this.#backgroundPending = false;
+        this.#settleDeferredWaiters();
+      }
+    });
+  }
+
+  #settleDeferredWaiters(): void {
+    const settlement = this.#deferredSettlement;
+    this.#deferredSettlement = null;
+    settlement?.complete();
   }
 
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
@@ -6537,14 +6596,19 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The next settlement of a deferred `/` fetch in flight, or `null` when none
-   * is in flight. A host-side reader that got `EAGAIN` from
+   * The next settlement of a deferred `/` resource, or `null` when nothing is
+   * in flight: no transfer and no pending kernel background work (checking
+   * runs there). A host-side reader that got `EAGAIN` from
    * {@link rootfsReadFile} or an exec-target read awaits this instead of
-   * polling a timer. It needs no deadline of its own: the transport bounds
-   * every fetch in flight (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`).
+   * polling a timer. The kernel signals each settlement (`host_kernel_wake`
+   * bit 2), and the wait needs no deadline of its own: the transport bounds
+   * every transfer (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), and
+   * checking runs in bounded steps.
    */
   deferredFetchSettled(): Promise<void> | null {
-    return this.#rootfsDeferredSettled?.() ?? null;
+    if (!this.#backgroundPending && !(this.#rootfsTransfersInFlight?.() ?? false)) return null;
+    this.#deferredSettlement ??= new DeferredFetchSignal(this.#rootfsTransportMetadata);
+    return this.#deferredSettlement.promise;
   }
 
   /**

@@ -187,7 +187,7 @@ describe("a module-backed base image", () => {
     const { resolution } = buildRootfsResolution(async (url) => {
       fetched.push(url);
       return 0;
-    }, () => ({ resolveData: () => 0, resolveRestart: () => 0, resolveEnd: () => 0, backgroundStep: () => 0, schedule: () => {} }));
+    }, () => ({ resolveData: () => 0, resolveRestart: () => 0, resolveEnd: () => 0, schedule: () => {} }));
     // 0: a resolution began. Asserting the address that was FETCHED is what
     // makes this a test — any address starts a resolution, so the return
     // value alone would pass without the reconstruction being right.

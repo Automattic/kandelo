@@ -116,6 +116,8 @@ unsafe extern "C" {
     // errno. The host then hands every byte to `kernel_resolve_data`, in
     // order, and reports the outcome through `kernel_resolve_end`; storage,
     // checking and readiness are the kernel's (`runtime_core::resolved`).
+    // Resolving bytes and checking them are separate: checking runs in the
+    // kernel's own background steps (see `host_kernel_wake`).
     fn host_resolve_resource(
         request: u32,
         uri_ptr: *const u8,
@@ -134,6 +136,13 @@ unsafe extern "C" {
     // its layout. Returns the bytes transferred or a negated errno.
     fn host_resolved_store_read(offset_lo: u32, offset_hi: u32, buf_ptr: *mut u8, buf_len: u32) -> i32;
     fn host_resolved_store_write(offset_lo: u32, offset_hi: u32, buf_ptr: *const u8, buf_len: u32) -> i32;
+    // The kernel needs the host's attention. Bit 1: background work is
+    // pending, so the host runs `kernel_background_step` on its task queue,
+    // yielding between steps, until a step no longer reports bit 1. Bit 2:
+    // something a parked reader waits on settled, so readers should retry.
+    // The host only records the events here and must not call into the
+    // kernel before this import returns.
+    fn host_kernel_wake(events: u32);
     fn host_resolve_export_lazy_url(
         uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
     ) -> i32;
@@ -523,6 +532,10 @@ impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
         let capacity = checked_host_buffer_len(src.len())?;
         let result = unsafe { host_resolved_store_write(offset as u32, (offset >> 32) as u32, src.as_ptr(), capacity) };
         checked_host_transfer_result(result, src.len())
+    }
+
+    fn wake(&mut self, events: i32) {
+        unsafe { host_kernel_wake(events as u32) };
     }
 }
 
@@ -2064,8 +2077,8 @@ pub extern "C" fn kernel_transfer_scratch_cancel(token: i64) -> i32 {
 }
 
 /// The next resolved bytes of `request` (see `host_resolve_resource`), in
-/// order. The kernel stores them; it checks the resource once the resolution
-/// ends, in its own background steps. Returns 0, or a negated errno when the
+/// order. The kernel stores them; checking hashes stored bytes separately, in
+/// the kernel's own background steps. Returns 0, or a negated errno when the
 /// resolution has failed (it exceeded its declared size, or the store refused
 /// it) and the host should stop it.
 #[unsafe(no_mangle)]
@@ -2086,27 +2099,27 @@ pub extern "C" fn kernel_resolve_data(request: u32, bytes_ptr: *const u8, bytes_
 /// The host retries `request` from its first byte.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_resolve_restart(request: u32) -> i32 {
-    match crate::resolved::restart(request) {
+    match crate::resolved::restart(&mut ImportResolutionPorts, request) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
 
 /// `request` ended: `status` 0 delivered every byte, or a negated errno.
-/// Returns `kernel_background_step` flags, or a negated errno.
+/// Returns 0 or a negated errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
-    match crate::resolved::end(request, status) {
-        Ok(flags) => flags,
+    match crate::resolved::end(&mut ImportResolutionPorts, request, status) {
+        Ok(()) => 0,
         Err(error) => -(error as i32),
     }
 }
 
 /// Run one bounded step of the kernel's background work, which today is
-/// checking resolved resources (at most `resolved::STEP_BYTES` per step).
-/// Returns flags: 1, more work is pending; 2, something readers may be
-/// waiting on settled. The host runs steps on its task queue, between other
-/// work, while 1 is set.
+/// checking stored resources (at most `resolved::STEP_BYTES` per step).
+/// Returns the `host_kernel_wake` bits: 1, more work is pending; 2,
+/// something readers may be waiting on settled. The host runs steps on its
+/// task queue, yielding between them, while 1 is set.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_background_step() -> i32 {
     crate::resolved::step(&mut ImportResolutionPorts)

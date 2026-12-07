@@ -20,7 +20,6 @@ function resolveThrough(fetcher: LazyFetch, maxBytes: number, onProgress?: (even
     resolveData: (_request, bytes) => { received.push(...bytes); return 0; },
     resolveRestart: () => { received.length = 0; return 0; },
     resolveEnd: (_request, status) => { ends.push(status); ended(); return 0; },
-    backgroundStep: () => 0,
     schedule: (work) => work(),
   };
   const { resolution } = buildRootfsResolution((uri, _size, _reload, sink, progress, signal) =>

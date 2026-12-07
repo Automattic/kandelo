@@ -2427,7 +2427,7 @@ pub mod abi {
     /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
     /// 49: the host resolves deferred resources into bytes; the kernel owns
     ///     their storage, checking and readiness (`host_resolve_resource`,
-    ///     `kernel_resolve_*`, `kernel_background_step`).
+    ///     `kernel_resolve_*`, `host_kernel_wake`, `kernel_background_step`).
     pub const HOST_ADAPTER_VERSION: u32 = 49;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

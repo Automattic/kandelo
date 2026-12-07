@@ -249,6 +249,22 @@ describe("host storage and resolution import seams", () => {
     expect(imports.env.host_resolve_resource(11, uriPtr, uriLen, 1, 0, 0)).toBe(-EIO);
   });
 
+  it("hands kernel wake events to the installed handler and contains its failures", () => {
+    const { kernel, memory } = kernelHarness();
+    const imports = importsOf(kernel, memory);
+    expect(() => imports.env.host_kernel_wake(3)).not.toThrow();
+    const wake = vi.fn();
+    kernel.setKernelWake(wake);
+    imports.env.host_kernel_wake(1);
+    imports.env.host_kernel_wake(2);
+    expect(wake.mock.calls).toEqual([[1], [2]]);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    wake.mockImplementation(() => { throw new Error("scheduler bug"); });
+    expect(() => imports.env.host_kernel_wake(1)).not.toThrow();
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
   it("stages store reads into kernel memory exactly once, at the full 64-bit offset", () => {
     const { kernel, memory } = kernelHarness();
     const imports = importsOf(kernel, memory);

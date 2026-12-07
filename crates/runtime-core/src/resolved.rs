@@ -11,38 +11,43 @@
 //! readable and what happens when they are wrong.
 //!
 //! The host hands over each resolved piece ([`data`]) and says when the
-//! resolution ended ([`end`]). The kernel writes the pieces into a scratch
-//! store the host provides as plain positioned storage, then checks the
-//! whole resource in [`STEP_BYTES`] steps of background work ([`step`]),
-//! which the host runs on the kernel Worker's task queue between other
-//! work. A resource is readable only once checked, and a read then compares
-//! the recorded digest with the one its image declared ([`arrival`]); no
-//! read hashes anything. Hashing when a guest read the file used to hold the
-//! shared kernel Worker, and with it every process and the audio relay, for
-//! 150-412 ms per file.
+//! resolution ended ([`end`]). This module writes the pieces into a scratch
+//! store the host provides as plain positioned storage, and describes what
+//! storage holds to [`check`], which hashes stored bytes in bounded steps of
+//! background work ([`step`]). Moving bytes and checking them are separate
+//! concerns: nothing here hashes, and checking never sees a resolution or
+//! the size of its pieces. A resource is readable once it is complete and
+//! checked, and a read then compares the recorded digest with the one its
+//! image declared ([`arrival`]); no read hashes anything.
+//!
+//! The kernel tells the host when it needs attention through
+//! [`ResolutionPorts::wake`]: [`STEP_MORE`] when background work became
+//! pending, so the host runs [`step`] on its task queue until a step no
+//! longer reports more, and [`STEP_SETTLED`] when something a parked reader
+//! waits on settled.
 //!
 //! Each URI owns one extent of its declared size, reserved when its first
 //! byte arrives and reused by a retried or refused resolution. Extents never
 //! move, so resolutions may arrive interleaved and no call copies bytes
 //! already stored.
 
+pub mod check;
+
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use sha2::{Digest, Sha256};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
-/// The most bytes one background [`step`] hashes: a fraction of a
-/// millisecond.
-pub const STEP_BYTES: usize = 64 * 1024;
+pub use check::{Arrival, STEP_BYTES};
+use check::Stored;
 
 /// Most resources tracked at once, one per distinct URI.
 const MAX_RESOURCES: usize = 64 * 1024;
 
-/// [`step`] result: more background work is pending.
+/// [`step`] or wake flag: background work is pending.
 pub const STEP_MORE: i32 = 1;
-/// [`step`] or [`end`] result: a resource became ready or failed, so
-/// readers waiting on it should retry.
+/// [`step`] or wake flag: a resource became ready or failed, so readers
+/// waiting on it should retry.
 pub const STEP_SETTLED: i32 = 2;
 
 /// What the kernel needs from its host to resolve resources.
@@ -57,21 +62,18 @@ pub trait ResolutionPorts {
     /// Positioned reads and writes of the scratch store.
     fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno>;
     fn store_write(&mut self, offset: u64, src: &[u8]) -> Result<usize, Errno>;
-}
-
-/// What a resolved, checked resource holds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Arrival {
-    pub length: u64,
-    pub digest: [u8; 32],
+    /// The kernel needs the host's attention: [`STEP_MORE`], [`STEP_SETTLED`]
+    /// or both. The host only records it; it must not call into the kernel
+    /// from here.
+    fn wake(&mut self, events: i32);
 }
 
 enum State {
     /// Known, with no bytes: never resolved, or its bytes were refused.
     Idle,
-    Resolving { request: u32, received: u64 },
-    Checking { length: u64, hashed: u64, hasher: Sha256 },
-    Ready(Arrival),
+    Resolving { request: u32 },
+    /// Every byte is stored; readable once [`check`] accepts them.
+    Complete,
     Failed(Errno),
 }
 
@@ -80,9 +82,34 @@ struct Resource {
     size: u64,
     offset: u64,
     capacity: u64,
+    /// Bytes stored from `offset`.
+    stored: u64,
+    /// Changes whenever stored bytes are rewritten or discarded.
+    generation: u64,
     /// The next resolution must bypass host caches.
     reload: bool,
     state: State,
+}
+
+impl Resource {
+    fn new(size: u64) -> Self {
+        Resource { size, offset: 0, capacity: 0, stored: 0, generation: 0, reload: false, state: State::Idle }
+    }
+
+    fn stored(&self) -> Stored {
+        Stored {
+            offset: self.offset,
+            length: self.stored,
+            complete: matches!(self.state, State::Complete),
+            generation: self.generation,
+        }
+    }
+
+    /// Drop the stored bytes: they will be rewritten from the first byte.
+    fn rewrite(&mut self) {
+        self.stored = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 struct Resolver {
@@ -108,11 +135,10 @@ impl Resolver {
         let resource = self.resources.get_mut(uri).ok_or(Errno::EIO)?;
         let (size, reload) = (resource.size, resource.reload);
         resource.reload = false;
-        resource.state = State::Resolving { request, received: 0 };
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(uri.len()).map_err(|_| Errno::ENOMEM)?;
-        owned.extend_from_slice(uri);
-        self.requests.insert(request, owned);
+        resource.rewrite();
+        resource.state = State::Resolving { request };
+        check::forget(uri);
+        self.requests.insert(request, owned(uri)?);
         if let Err(error) = ports.resolve(request, uri, size, reload) {
             self.requests.remove(&request);
             if let Some(resource) = self.resources.get_mut(uri) {
@@ -142,6 +168,15 @@ impl Resolver {
     }
 }
 
+/// Tell [`check`] what storage holds for `uri`, and wake the host when that
+/// gave it work.
+fn observe(ports: &mut impl ResolutionPorts, uri: &[u8], stored: Stored) -> Result<(), Errno> {
+    if check::observe(uri, stored)? {
+        ports.wake(STEP_MORE);
+    }
+    Ok(())
+}
+
 fn read_exact(ports: &mut impl ResolutionPorts, mut offset: u64, mut dst: &mut [u8]) -> Result<(), Errno> {
     while !dst.is_empty() {
         let count = ports.store_read(offset, dst)?;
@@ -167,7 +202,7 @@ fn write_all(ports: &mut impl ResolutionPorts, mut offset: u64, mut src: &[u8]) 
 }
 
 /// Read resolved bytes of `uri` at `offset`. The first read of a resource
-/// starts its resolution; until it is resolved and checked, reads fail with
+/// starts its resolution; until it is complete and checked, reads fail with
 /// `EAGAIN` and the caller parks. `size` is the length the image declared.
 /// Returns 0 at the end of the resource.
 pub fn read(ports: &mut impl ResolutionPorts, uri: &[u8], size: u64, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
@@ -179,17 +214,19 @@ pub fn read(ports: &mut impl ResolutionPorts, uri: &[u8], size: u64, offset: u64
         if resolver.resources.len() >= MAX_RESOURCES {
             return Err(Errno::ENOMEM);
         }
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(uri.len()).map_err(|_| Errno::ENOMEM)?;
-        owned.extend_from_slice(uri);
-        resolver.resources.insert(owned, Resource { size, offset: 0, capacity: 0, reload: false, state: State::Idle });
+        let owned = owned(uri)?;
+        resolver.resources.insert(owned, Resource::new(size));
     }
     let resource = resolver.resources.get(uri).ok_or(Errno::EIO)?;
     let (base, arrival) = match &resource.state {
         State::Idle => None,
-        State::Resolving { .. } | State::Checking { .. } => return Err(Errno::EAGAIN),
+        State::Resolving { .. } => return Err(Errno::EAGAIN),
         State::Failed(error) => return Err(*error),
-        State::Ready(arrival) => Some((resource.offset, *arrival)),
+        State::Complete => match check::outcome(uri, resource.generation) {
+            None => return Err(Errno::EAGAIN),
+            Some(Err(error)) => return Err(error),
+            Some(Ok(arrival)) => Some((resource.offset, arrival)),
+        },
     }
     .map_or_else(|| {
         resolver.start(ports, uri)?;
@@ -208,13 +245,14 @@ pub fn read(ports: &mut impl ResolutionPorts, uri: &[u8], size: u64, offset: u64
     Ok(count)
 }
 
-/// What the last checked resolution of `uri` delivered, if the kernel holds
-/// its bytes.
+/// What the stored, checked bytes of `uri` are, if the kernel holds them.
 pub fn arrival(uri: &[u8]) -> Option<Arrival> {
-    match RESOLVER.lock().resources.get(uri)?.state {
-        State::Ready(arrival) => Some(arrival),
-        _ => None,
+    let resolver = RESOLVER.lock();
+    let resource = resolver.resources.get(uri)?;
+    if !matches!(resource.state, State::Complete) {
+        return None;
     }
+    check::outcome(uri, resource.generation)?.ok()
 }
 
 /// `uri`'s bytes were refused: forget them, keep the extent for reuse, and
@@ -224,11 +262,13 @@ pub fn forget(uri: &[u8]) -> Option<u32> {
     let mut resolver = RESOLVER.lock();
     let resource = resolver.resources.get_mut(uri)?;
     let cancelled = match resource.state {
-        State::Resolving { request, .. } => Some(request),
+        State::Resolving { request } => Some(request),
         _ => None,
     };
     resource.state = State::Idle;
     resource.reload = true;
+    resource.rewrite();
+    check::forget(uri);
     if let Some(request) = cancelled {
         resolver.requests.remove(&request);
     }
@@ -251,114 +291,105 @@ pub fn data(ports: &mut impl ResolutionPorts, request: u32, bytes: &[u8]) -> Res
     let mut resolver = RESOLVER.lock();
     let uri = resolver.requests.get(&request).ok_or(Errno::ENOENT)?.clone();
     let resource = resolver.resources.get(&uri).ok_or(Errno::EIO)?;
-    let State::Resolving { received, .. } = resource.state else { return Err(Errno::ENOENT) };
-    let needed = received.checked_add(bytes.len() as u64).ok_or(Errno::EFBIG)?;
-    let result = resolver.reserve(&uri, needed)
-        .and_then(|offset| write_all(ports, offset + received, bytes));
-    match result {
-        Ok(()) => {
-            if let Some(Resource { state: State::Resolving { received, .. }, .. }) = resolver.resources.get_mut(&uri) {
-                *received = needed;
-            }
-            Ok(())
-        }
-        Err(error) => {
-            resolver.requests.remove(&request);
-            if let Some(resource) = resolver.resources.get_mut(&uri) {
-                resource.state = State::Failed(error);
-            }
-            Err(error)
-        }
+    if !matches!(resource.state, State::Resolving { .. }) {
+        return Err(Errno::ENOENT);
     }
+    let stored = resource.stored;
+    let result = stored.checked_add(bytes.len() as u64).ok_or(Errno::EFBIG).and_then(|needed| {
+        let offset = resolver.reserve(&uri, needed)?;
+        write_all(ports, offset + stored, bytes)?;
+        let resource = resolver.resources.get_mut(&uri).ok_or(Errno::EIO)?;
+        resource.stored = needed;
+        observe(ports, &uri, resource.stored())
+    });
+    if let Err(error) = result {
+        resolver.requests.remove(&request);
+        if let Some(resource) = resolver.resources.get_mut(&uri) {
+            resource.state = State::Failed(error);
+        }
+        check::forget(&uri);
+        ports.wake(STEP_SETTLED);
+    }
+    result
 }
 
 /// The host restarts `request` from its first byte (a transient failure).
-pub fn restart(request: u32) -> Result<(), Errno> {
+pub fn restart(ports: &mut impl ResolutionPorts, request: u32) -> Result<(), Errno> {
     let mut resolver = RESOLVER.lock();
     let uri = resolver.requests.get(&request).ok_or(Errno::ENOENT)?.clone();
-    match resolver.resources.get_mut(&uri).map(|resource| &mut resource.state) {
-        Some(State::Resolving { received, .. }) => { *received = 0; Ok(()) }
-        _ => Err(Errno::ENOENT),
+    let resource = resolver.resources.get_mut(&uri).ok_or(Errno::ENOENT)?;
+    if !matches!(resource.state, State::Resolving { .. }) {
+        return Err(Errno::ENOENT);
     }
+    resource.rewrite();
+    observe(ports, &uri, resource.stored())
 }
 
 /// `request` ended: `status` 0 delivered every byte, a negated errno failed.
-/// Returns [`STEP_MORE`] when checking is queued, [`STEP_SETTLED`] when the
-/// resource failed.
-pub fn end(request: u32, status: i32) -> Result<i32, Errno> {
+pub fn end(ports: &mut impl ResolutionPorts, request: u32, status: i32) -> Result<(), Errno> {
     let mut resolver = RESOLVER.lock();
     let uri = resolver.requests.remove(&request).ok_or(Errno::ENOENT)?;
     let resource = resolver.resources.get_mut(&uri).ok_or(Errno::EIO)?;
-    let State::Resolving { received, .. } = resource.state else { return Err(Errno::ENOENT) };
+    if !matches!(resource.state, State::Resolving { .. }) {
+        return Err(Errno::ENOENT);
+    }
     if status < 0 {
         resource.state = State::Failed(Errno::from_u32(status.unsigned_abs()).unwrap_or(Errno::EIO));
-        return Ok(STEP_SETTLED);
+        check::forget(&uri);
+        ports.wake(STEP_SETTLED);
+        return Ok(());
     }
-    resource.state = State::Checking { length: received, hashed: 0, hasher: Sha256::new() };
-    Ok(STEP_MORE)
+    resource.state = State::Complete;
+    let stored = resource.stored();
+    observe(ports, &uri, stored).inspect_err(|&error| {
+        if let Some(resource) = resolver.resources.get_mut(&uri) {
+            resource.state = State::Failed(error);
+        }
+        ports.wake(STEP_SETTLED);
+    })
 }
 
-/// One bounded step of background work: hash at most [`STEP_BYTES`] of a
-/// resolved resource. Returns [`STEP_MORE`] while work remains and
-/// [`STEP_SETTLED`] when a resource became ready.
+/// One bounded step of background work: [`check::step`]. Returns
+/// [`STEP_MORE`] while work remains and [`STEP_SETTLED`] when a resource's
+/// check finished.
 pub fn step(ports: &mut impl ResolutionPorts) -> i32 {
-    let mut resolver = RESOLVER.lock();
-    let Some((uri, base, length, hashed)) = resolver.resources.iter().find_map(|(uri, resource)| match &resource.state {
-        State::Checking { length, hashed, .. } => Some((uri.clone(), resource.offset, *length, *hashed)),
-        _ => None,
-    }) else {
-        return 0;
-    };
-    let count = (length - hashed).min(STEP_BYTES as u64) as usize;
-    let mut piece = Vec::new();
-    let mut settled = 0;
-    let read = piece.try_reserve_exact(count).map_err(|_| Errno::ENOMEM).and_then(|()| {
-        piece.resize(count, 0);
-        read_exact(ports, base + hashed, &mut piece)
-    });
-    let resource = resolver.resources.get_mut(&uri).expect("found above");
-    match (read, &mut resource.state) {
-        (Ok(()), State::Checking { hashed, hasher, .. }) => {
-            hasher.update(&piece);
-            *hashed += count as u64;
-            if *hashed == length {
-                let State::Checking { hasher, .. } = core::mem::replace(&mut resource.state, State::Idle) else { unreachable!() };
-                resource.state = State::Ready(Arrival { length, digest: hasher.finalize().into() });
-                settled = STEP_SETTLED;
-            }
-        }
-        (Err(error), state) => {
-            *state = State::Failed(error);
-            settled = STEP_SETTLED;
-        }
-        _ => {}
-    }
-    let more = resolver.resources.values().any(|resource| matches!(resource.state, State::Checking { .. }));
-    settled | if more { STEP_MORE } else { 0 }
+    let result = check::step(&mut |offset, dst| read_exact(ports, offset, dst));
+    (if result.more { STEP_MORE } else { 0 }) | (if result.settled { STEP_SETTLED } else { 0 })
 }
 
-/// Forget every resource and request. A kernel instance starts empty and the
-/// host installs its store once, so only tests need this.
+fn owned(uri: &[u8]) -> Result<Vec<u8>, Errno> {
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(uri.len()).map_err(|_| Errno::ENOMEM)?;
+    owned.extend_from_slice(uri);
+    Ok(owned)
+}
+
+/// Forget every resource, request and check. A kernel instance starts empty
+/// and the host installs its store once, so only tests need this.
 #[cfg(test)]
 pub(crate) fn reset() {
     let mut resolver = RESOLVER.lock();
     resolver.resources.clear();
     resolver.requests.clear();
     resolver.end = 0;
+    check::reset();
 }
 
 /// Record `bytes` as `uri`'s checked resolution without a store, for tests
 /// whose fixture hosts serve bytes themselves.
 #[cfg(test)]
 pub(crate) fn record_for_test(uri: &[u8], bytes: &[u8]) {
+    use sha2::{Digest, Sha256};
     record_digest_for_test(uri, Arrival { length: bytes.len() as u64, digest: Sha256::digest(bytes).into() });
 }
 
 #[cfg(test)]
 pub(crate) fn record_digest_for_test(uri: &[u8], arrival: Arrival) {
-    RESOLVER.lock().resources.insert(uri.to_vec(), Resource {
-        size: arrival.length, offset: 0, capacity: 0, reload: false, state: State::Ready(arrival),
-    });
+    let mut resource = Resource::new(arrival.length);
+    resource.stored = arrival.length;
+    resource.state = State::Complete;
+    check::record_for_test(uri, resource.stored(), arrival);
+    RESOLVER.lock().resources.insert(uri.to_vec(), resource);
 }
 
 /// Serializes this module's own tests with [`reset_for_test`], which other
@@ -376,6 +407,7 @@ pub(crate) fn reset_for_test() {
 mod tests {
     use super::*;
     use alloc::vec;
+    use sha2::{Digest, Sha256};
 
     #[derive(Default)]
     struct FakeHost {
@@ -384,6 +416,9 @@ mod tests {
         cancels: Vec<u32>,
         rejections: usize,
         refuse: Option<Errno>,
+        wakes: Vec<i32>,
+        /// The largest single store read, which is what one step hashes.
+        largest_read: usize,
     }
 
     impl ResolutionPorts for FakeHost {
@@ -398,6 +433,7 @@ mod tests {
             let start = offset as usize;
             let count = dst.len().min(self.store.len().saturating_sub(start));
             dst[..count].copy_from_slice(&self.store[start..start + count]);
+            self.largest_read = self.largest_read.max(count);
             Ok(count)
         }
         fn store_write(&mut self, offset: u64, src: &[u8]) -> Result<usize, Errno> {
@@ -406,17 +442,21 @@ mod tests {
             self.store[offset as usize..end].copy_from_slice(src);
             Ok(src.len())
         }
+        fn wake(&mut self, events: i32) { self.wakes.push(events); }
     }
 
     fn uri(name: &str) -> Vec<u8> {
         alloc::format!("test-resolved:{name}").into_bytes()
     }
 
-    /// Run background steps until none remain; returns how many ran.
+    /// Run background steps until none remain; returns how many hashed.
     fn drain(host: &mut FakeHost) -> usize {
         let mut steps = 0;
-        while step(host) & STEP_MORE != 0 { steps += 1; }
-        steps + 1
+        loop {
+            let flags = step(host);
+            steps += 1;
+            if flags & STEP_MORE == 0 { return steps; }
+        }
     }
 
     #[test]
@@ -434,8 +474,10 @@ mod tests {
         let request = host.resolves[0].0;
         // Pieces of any size the host delivers.
         data(&mut host, request, &bytes[..5]).unwrap();
+        assert_eq!(host.wakes, [STEP_MORE], "stored bytes give checking work");
         data(&mut host, request, &bytes[5..]).unwrap();
-        assert_eq!(end(request, 0), Ok(STEP_MORE));
+        assert_eq!(host.wakes, [STEP_MORE], "and the host is woken once while it is pending");
+        end(&mut host, request, 0).unwrap();
         assert_eq!(read(&mut host, &name, size, 0, &mut out), Err(Errno::EAGAIN), "not readable before it is checked");
         assert_eq!(drain(&mut host), 3, "one step per 64 KiB");
         assert_eq!(arrival(&name), Some(Arrival { length: size, digest: Sha256::digest(&bytes).into() }));
@@ -447,31 +489,98 @@ mod tests {
     }
 
     #[test]
+    fn one_giant_piece_is_still_checked_in_bounded_steps() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let name = uri("giant");
+        let bytes: Vec<u8> = (0..STEP_BYTES * 16 + 3).map(|i| (i % 253) as u8).collect();
+        let size = bytes.len() as u64;
+        assert_eq!(read(&mut host, &name, size, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[0].0;
+        data(&mut host, request, &bytes).unwrap();
+        end(&mut host, request, 0).unwrap();
+        assert_eq!(drain(&mut host), 17);
+        assert_eq!(host.largest_read, STEP_BYTES, "no step hashes more than its bound");
+        assert_eq!(arrival(&name), Some(Arrival { length: size, digest: Sha256::digest(&bytes).into() }));
+    }
+
+    #[test]
+    fn a_small_resource_is_checked_while_a_large_one_is_still_hashing() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        // The large resource sorts first, so it would go first if steps
+        // did not take turns.
+        let (large, small) = (uri("a-large"), uri("b-small"));
+        let large_bytes: Vec<u8> = (0..STEP_BYTES * 8).map(|i| (i % 241) as u8).collect();
+        let small_bytes = b"small".to_vec();
+        assert_eq!(read(&mut host, &large, large_bytes.len() as u64, 0, &mut [0]), Err(Errno::EAGAIN));
+        assert_eq!(read(&mut host, &small, small_bytes.len() as u64, 0, &mut [0]), Err(Errno::EAGAIN));
+        let (large_request, small_request) = (host.resolves[0].0, host.resolves[1].0);
+        data(&mut host, large_request, &large_bytes).unwrap();
+        end(&mut host, large_request, 0).unwrap();
+        assert_eq!(step(&mut host), STEP_MORE);
+        data(&mut host, small_request, &small_bytes).unwrap();
+        end(&mut host, small_request, 0).unwrap();
+        assert_eq!(step(&mut host), STEP_MORE | STEP_SETTLED, "the small resource's turn comes next");
+        assert!(arrival(&small).is_some() && arrival(&large).is_none());
+        assert_eq!(drain(&mut host), 7);
+        assert_eq!(arrival(&large), Some(Arrival { length: large_bytes.len() as u64, digest: Sha256::digest(&large_bytes).into() }));
+    }
+
+    #[test]
+    fn stored_bytes_are_checked_while_more_arrive() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let name = uri("overlap");
+        let bytes: Vec<u8> = (0..STEP_BYTES * 3).map(|i| (i % 249) as u8).collect();
+        let size = bytes.len() as u64;
+        assert_eq!(read(&mut host, &name, size, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[0].0;
+        data(&mut host, request, &bytes[..STEP_BYTES * 2]).unwrap();
+        assert_eq!(step(&mut host), STEP_MORE, "the first stored piece is hashed before the rest arrives");
+        assert_eq!(step(&mut host), 0, "and checking idles once it has caught up");
+        data(&mut host, request, &bytes[STEP_BYTES * 2..]).unwrap();
+        assert_eq!(host.wakes, [STEP_MORE, STEP_MORE], "new stored bytes wake the host again");
+        end(&mut host, request, 0).unwrap();
+        assert_eq!(drain(&mut host), 1, "only the tail is left after the last byte");
+        assert_eq!(arrival(&name), Some(Arrival { length: size, digest: Sha256::digest(&bytes).into() }));
+    }
+
+    #[test]
     fn a_retried_resolution_restarts_and_a_refused_one_resolves_again_with_reload() {
         let _serial = TEST_LOCK.lock();
         reset();
         let mut host = FakeHost::default();
         let name = uri("retry");
-        assert_eq!(read(&mut host, &name, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        let first: Vec<u8> = vec![b'x'; STEP_BYTES + 2];
+        let size = first.len() as u64;
+        assert_eq!(read(&mut host, &name, size, 0, &mut [0]), Err(Errno::EAGAIN));
         let request = host.resolves[0].0;
-        data(&mut host, request, b"xy").unwrap();
-        restart(request).unwrap();
-        data(&mut host, request, b"abc").unwrap();
-        end(request, 0).unwrap();
+        data(&mut host, request, &first).unwrap();
+        assert_eq!(step(&mut host), STEP_MORE, "part of the first attempt is hashed");
+        restart(&mut host, request).unwrap();
+        let second: Vec<u8> = vec![b'y'; STEP_BYTES + 2];
+        data(&mut host, request, &second).unwrap();
+        end(&mut host, request, 0).unwrap();
         drain(&mut host);
-        assert_eq!(arrival(&name).unwrap().digest, <[u8; 32]>::from(Sha256::digest(b"abc")));
+        assert_eq!(arrival(&name).unwrap().digest, <[u8; 32]>::from(Sha256::digest(&second)),
+            "hashing of rewritten bytes starts over");
         discard(&mut host, &name);
         assert_eq!(host.rejections, 1);
         assert_eq!(arrival(&name), None);
-        assert_eq!(read(&mut host, &name, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        assert_eq!(read(&mut host, &name, size, 0, &mut [0]), Err(Errno::EAGAIN));
         let (again, _, _, reload) = host.resolves[1].clone();
         assert!(reload, "a refused result is resolved again bypassing caches");
-        data(&mut host, again, b"abd").unwrap();
-        end(again, 0).unwrap();
+        let third: Vec<u8> = vec![b'z'; STEP_BYTES + 2];
+        data(&mut host, again, &third).unwrap();
+        end(&mut host, again, 0).unwrap();
         drain(&mut host);
         let mut out = [0u8; 3];
-        assert_eq!(read(&mut host, &name, 3, 0, &mut out), Ok(3));
-        assert_eq!(&out, b"abd");
+        assert_eq!(read(&mut host, &name, size, 0, &mut out), Ok(3));
+        assert_eq!(&out, b"zzz");
     }
 
     #[test]
@@ -483,14 +592,31 @@ mod tests {
         assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EAGAIN));
         let request = host.resolves[0].0;
         assert_eq!(data(&mut host, request, b"abc"), Err(Errno::EFBIG));
+        assert_eq!(host.wakes, [STEP_SETTLED], "readers learn the resource failed");
         assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EFBIG));
         assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::EAGAIN));
         let request = host.resolves[1].0;
-        assert_eq!(end(request, -(Errno::ETIMEDOUT as i32)), Ok(STEP_SETTLED));
+        assert_eq!(end(&mut host, request, -(Errno::ETIMEDOUT as i32)), Ok(()));
+        assert_eq!(host.wakes, [STEP_SETTLED, STEP_SETTLED]);
         assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::ETIMEDOUT), "a failure is retained");
         assert_eq!(host.resolves.len(), 2, "and does not start an unbounded new resolution");
         host.refuse = Some(Errno::EIO);
         assert_eq!(read(&mut host, &refused, 2, 0, &mut [0]), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn an_empty_resource_is_checked() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let name = uri("empty");
+        assert_eq!(read(&mut host, &name, 0, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[0].0;
+        end(&mut host, request, 0).unwrap();
+        assert_eq!(host.wakes, [STEP_MORE]);
+        assert_eq!(step(&mut host), STEP_SETTLED);
+        assert_eq!(arrival(&name), Some(Arrival { length: 0, digest: Sha256::digest(b"").into() }));
+        assert_eq!(read(&mut host, &name, 0, 0, &mut [0]), Ok(0));
     }
 
     #[test]
@@ -510,8 +636,8 @@ mod tests {
         data(&mut host, a, &tail).unwrap();
         data(&mut host, b, b"5678").unwrap();
         assert_eq!(host.store.len() as u64, size + 8, "each extent is its declared size; nothing moved");
-        end(a, 0).unwrap();
-        end(b, 0).unwrap();
+        end(&mut host, a, 0).unwrap();
+        end(&mut host, b, 0).unwrap();
         drain(&mut host);
         let mut out = [0u8; 8];
         assert_eq!(read(&mut host, &second, 8, 0, &mut out), Ok(8));

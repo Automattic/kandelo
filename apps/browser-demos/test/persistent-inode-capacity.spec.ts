@@ -969,9 +969,8 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
               const resource = requests.get(request);
               resource.state = status === 0 ? "ready" : "failed";
               resource.errno = status;
-              return 2;
+              return 0;
             },
-            backgroundStep: () => 0,
             schedule: work => setTimeout(work, 0),
           };
           let resolution;
@@ -995,9 +994,13 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value, valueStore, prefixes, nosuid, length, imageRead, wait) {
+            configureRootfsOverlay(value, valueStore, prefixes, nosuid, length, imageRead, transfersInFlight) {
               resolution = value;
-              settled = wait;
+              // This stand-in kernel makes bytes readable when a transfer
+              // ends, so a reader waits until none is in flight.
+              settled = async () => {
+                while (transfersInFlight()) await new Promise(resolve => setTimeout(resolve, 0));
+              };
             },
             setRootfsExportLazyResolver() {},
             rootfsLazyResourceLimits: () => new Map([["first", 8], ["second", 8]]),
@@ -1086,9 +1089,8 @@ test("OPFS deferred resolution deadlines release stalled work without late write
               const resource = requests.get(request);
               resource.state = status === 0 ? "ready" : "failed";
               resource.errno = status;
-              return 2;
+              return 0;
             },
-            backgroundStep: () => 0,
             schedule: work => setTimeout(work, 0),
           };
           let resolution;
@@ -1123,7 +1125,9 @@ test("OPFS deferred resolution deadlines release stalled work without late write
             }, uri, size, sink, progress, { signal, idleTimeoutMs: 1000 });
           }, () => kernel);
           resolution = built.resolution;
-          settled = built.whenSettles;
+          // This stand-in kernel makes bytes readable when a transfer ends,
+          // so a reader waits a task at a time while one is in flight.
+          settled = () => built.inFlight() ? new Promise(resolve => setTimeout(resolve, 0)) : null;
           const drain = async () => {
             for (;;) {
               const pending = settled();

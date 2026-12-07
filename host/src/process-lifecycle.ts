@@ -465,7 +465,7 @@ export function configureRootfsOverlayFromImage(
     );
   };
   const store = options.resolvedStore ?? memoryResolvedStore();
-  const { resolution, whenSettles, dispose } = buildRootfsResolution(
+  const { resolution, inFlight, dispose } = buildRootfsResolution(
     resolveBytes,
     () => kernel.rootfsResolutionKernel(),
     onLazyProgress === undefined
@@ -474,7 +474,6 @@ export function configureRootfsOverlayFromImage(
           ...event,
           url: resolveAddress(event.url),
         }),
-    metadataBudget,
   );
   let disposed = false;
   const close = (): void => {
@@ -489,7 +488,7 @@ export function configureRootfsOverlayFromImage(
   };
   if ("standaloneVolume" in options) {
     kernel.configureRootfsTransport(resolution, store, options.foreignPrefixes, options.nosuid,
-      whenSettles, close);
+      inFlight, close);
     // Node can resolve new repository URLs lazily. There is no URL census on a volume boot.
     return () => new Map<string, number>();
   }
@@ -500,7 +499,7 @@ export function configureRootfsOverlayFromImage(
     options.nosuid,
     options.imageLength,
     options.imageRead,
-    whenSettles,
+    inFlight,
     close,
     options.persistentImageBinding,
   );

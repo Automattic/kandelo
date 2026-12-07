@@ -4559,12 +4559,16 @@ checkpoint content. A deferred resource belongs to the kernel from its first
 byte (`runtime-core::resolved`). The host resolves the URI the image recorded
 by whatever means it has and hands the bytes over as they arrive
 (`kernel_resolve_data`, at most 64 KiB per call, a transport limit); the
-kernel writes them into its scratch store, then checks the whole resource
-against the image's SHA-256 in its own background steps
-(`kernel_background_step`, at most 64 KiB each), which the host runs on the
-Worker's immediate queue between other work while the kernel reports more.
-Checking is decoupled from how the bytes arrived and never runs inside a
-read. A resource becomes readable once checked; a read then compares the
+kernel writes them into its scratch store. Checking is a separate part of
+the kernel (`runtime-core::resolved::check`) that sees only how many bytes
+are stored and whether the transfer has ended. It hashes stored bytes as
+they arrive, at most 64 KiB per background step (`kernel_background_step`),
+so a large file that arrives in one burst is still hashed in bounded steps
+and never inside a transfer call or a read. The kernel asks for steps with
+`host_kernel_wake`; the host runs one step per task on the Worker's
+immediate queue, between other work, while the kernel reports more. A
+restarted or forgotten transfer starts a new generation, and checking
+discards progress made on the old one. A resource becomes readable once checked; a read then compares the
 recorded digest with the one its file declared, which hashes nothing, and
 copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
 the read fails with `EIO`, the kernel forgets them and every cached chunk,

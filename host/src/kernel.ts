@@ -986,6 +986,7 @@ export class WasmPosixKernel {
    */
   #rootfsResolution: RootfsResolution | undefined = undefined;
   #resolvedStore: ResolvedStore | undefined = undefined;
+  #kernelWake: ((events: number) => void) | undefined = undefined;
   #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
@@ -1833,6 +1834,15 @@ export class WasmPosixKernel {
     this.#resolvedStore = store;
   }
 
+  /**
+   * Where the kernel's `host_kernel_wake` events go: bit 1, background work
+   * is pending; bit 2, something a parked reader waits on settled. The
+   * handler runs inside a kernel call, so it may only record or schedule.
+   */
+  setKernelWake(wake: ((events: number) => void) | undefined): void {
+    this.#kernelWake = wake;
+  }
+
   /** The next resolved bytes of `request`: 0 or a negated errno. */
   resolveData(request: number, bytes: Uint8Array): number {
     if (bytes.byteLength === 0) return 0;
@@ -1852,13 +1862,13 @@ export class WasmPosixKernel {
     return restart(request);
   }
 
-  /** `request` ended with `status` (0 or a negated errno): step flags or a negated errno. */
+  /** `request` ended with `status` (0 or a negated errno): 0 or a negated errno. */
   resolveEnd(request: number, status: number): number {
     const end = this.#instance!.exports.kernel_resolve_end as (request: number, status: number) => number;
     return end(request, status);
   }
 
-  /** One bounded step of kernel background work: step flags. */
+  /** One bounded step of kernel background work: `host_kernel_wake` bits. */
   backgroundStep(): number {
     const step = this.#instance!.exports.kernel_background_step as () => number;
     return step();
@@ -2843,6 +2853,10 @@ export class WasmPosixKernel {
           } catch (error) {
             return this.#persistentWriteErrno("resolved-resource write", error);
           }
+        },
+        host_kernel_wake: (events: number): void => {
+          try { this.#kernelWake?.(events >>> 0); }
+          catch (error) { console.error("Kernel wake handler failed", error); }
         },
         host_resolve_export_lazy_url: (
           uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,

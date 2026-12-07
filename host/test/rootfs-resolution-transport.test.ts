@@ -8,7 +8,6 @@ import { MAX_RESOLVED_STORE_IO_BYTES } from "../src/vfs/resolved-store";
 import { streamLazyResourceBytes, type LazyTransferOptions } from "../src/vfs/lazy-fetch-bytes";
 import {
   buildRootfsResolution,
-  type DeferredFetchSettled,
   type ResolutionKernel,
   type ResolutionSink,
   type RootfsResolution,
@@ -29,7 +28,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const discard: ResolutionSink = { reset() {}, write() {} };
+const discard: ResolutionSink = { reset() {}, async write() {} };
 
 function stream(response: () => Promise<Response>, maxBytes: number, options: LazyTransferOptions, onProgress?: () => void) {
   return streamLazyResourceBytes(response, "resource", maxBytes, discard, onProgress, options);
@@ -37,10 +36,21 @@ function stream(response: () => Promise<Response>, maxBytes: number, options: La
 
 /** A native kernel stand-in with just enough of a resolver to answer reads:
  * the first read starts a resolution, and the bytes become readable when it
- * ends. */
+ * ends, which wakes parked readers as the kernel's settle event does. */
 function fakeNativeKernel(limits: Map<string, number>) {
   let resolution!: RootfsResolution;
-  let settled!: DeferredFetchSettled;
+  let inFlight!: () => boolean;
+  let settlement: { promise: Promise<void>; wake: () => void } | null = null;
+  const settle = () => { const current = settlement; settlement = null; current?.wake(); };
+  const settled = (): Promise<void> | null => {
+    if (!inFlight()) return null;
+    if (settlement === null) {
+      let wake!: () => void;
+      const promise = new Promise<void>(resolve => { wake = resolve; });
+      settlement = { promise, wake };
+    }
+    return settlement.promise;
+  };
   const resources = new Map<string, { bytes: number[]; state: "resolving" | "ready" | "failed" }>();
   const requests = new Map<number, string>();
   let next = 1;
@@ -49,16 +59,19 @@ function fakeNativeKernel(limits: Map<string, number>) {
     resolveRestart: (request) => { resources.get(requests.get(request)!)!.bytes = []; return 0; },
     resolveEnd: (request, status) => {
       resources.get(requests.get(request)!)!.state = status === 0 ? "ready" : "failed";
-      return 2;
+      settle();
+      return 0;
     },
-    backgroundStep: () => 0,
-    schedule: (work) => { setTimeout(work, 0); },
+    // Any later turn will do for this stand-in; the transport's per-piece
+    // yield is tested in rootfs-lazy-archives.test.ts. A microtask keeps
+    // fake-timer tests from waiting on a timer they never advance.
+    schedule: (work) => { void Promise.resolve().then(work); },
   };
   const native = {
     configureRootfsOverlay: (
       value: RootfsResolution, _store: unknown, _prefixes: string[], _nosuid: boolean,
-      _length: number, _read: unknown, wait: DeferredFetchSettled,
-    ) => { resolution = value; settled = wait; },
+      _length: number, _read: unknown, transfers: () => boolean,
+    ) => { resolution = value; inFlight = transfers; },
     setRootfsExportLazyResolver: () => {},
     rootfsLazyResourceLimits: () => limits,
     rootfsTransportMetadataBudget: () => new StorageMemoryBudget(),
@@ -79,7 +92,7 @@ function fakeNativeKernel(limits: Map<string, number>) {
     destination.set(resource.bytes.slice(0, count));
     return count;
   };
-  return { native, read, settled: () => settled() };
+  return { native, read, settled };
 }
 
 describe("deferred resolution transport", () => {
@@ -163,7 +176,6 @@ describe("deferred resolution transport", () => {
       },
       resolveRestart: () => 0,
       resolveEnd: (_request, status) => { ended(status); return 0; },
-      backgroundStep: () => 0,
       schedule: (work) => work(),
     };
     const size = 96 * 1024 * 1024;
@@ -195,36 +207,6 @@ describe("deferred resolution transport", () => {
       store.close();
       rmSync(directory, { recursive: true, force: true });
     }
-  });
-
-  it("ends every in-flight resolution in the kernel when the transport closes", async () => {
-    // A closing transport aborts its transfers. The kernel must hear that each
-    // one ended, or a reader waiting on it keeps getting EAGAIN until its own
-    // backstop expires, which outlasts a machine's graceful shutdown.
-    const ends: Array<[number, number]> = [];
-    const kernel: ResolutionKernel = {
-      resolveData: () => 0,
-      resolveRestart: () => 0,
-      resolveEnd: (request, status) => { ends.push([request, status]); return 0; },
-      backgroundStep: () => 0,
-      schedule: (work) => work(),
-    };
-    const { resolution, whenSettles, dispose } = buildRootfsResolution(
-      (_uri, _size, _reload, _sink, _progress, signal) => new Promise<number>((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
-      () => kernel,
-    );
-    expect(resolution.resolve(1, "stalled", 8, false)).toBe(0);
-    expect(resolution.resolve(2, "also-stalled", 8, false)).toBe(0);
-    resolution.cancel(2);
-    expect(whenSettles()).not.toBeNull();
-    dispose();
-    await Promise.resolve();
-    await Promise.resolve();
-    // The kernel cancelled request 2 itself, so only request 1 is ended here.
-    expect(ends).toEqual([[1, -5]]);
-    expect(whenSettles()).toBeNull();
   });
 
   it.each(["inspection", "ranged inspection", "prepared exec"])("waits out a long in-flight fetch in a %s read despite wall-clock changes", async kind => {

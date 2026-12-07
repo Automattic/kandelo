@@ -31,7 +31,8 @@ const EIO = -5;
 
 const deferredSignals = new WeakMap<Promise<void>, DeferredFetchSignal>();
 
-class DeferredFetchSignal {
+/** A one-shot settlement that bounded waiters can wait on. */
+export class DeferredFetchSignal {
   readonly promise: Promise<void>;
   private readonly waiters: StorageMetadataMap<number, () => void>;
   private resolve!: () => void;
@@ -135,28 +136,22 @@ function report(
   }
 }
 
-/** The kernel calls a resolution feeds (`kernel_resolve_*`, `kernel_background_step`). */
+/** The kernel calls a resolution feeds (`kernel_resolve_*`). */
 export interface ResolutionKernel {
   /** The next resolved bytes, at most {@link MAX_RESOLVED_STORE_IO_BYTES}; 0 or a negated errno. */
   resolveData(request: number, bytes: Uint8Array): number;
   /** The resolution restarts from its first byte; 0 or a negated errno. */
   resolveRestart(request: number): number;
-  /** The resolution ended (0, or a negated errno); step flags or a negated errno. */
+  /** The resolution ended (0, or a negated errno); 0 or a negated errno. */
   resolveEnd(request: number, status: number): number;
-  /** One bounded step of kernel background work; step flags. */
-  backgroundStep(): number;
   /** Run `work` on the kernel Worker's task queue, between other work. */
   schedule(work: () => void): void;
 }
 
-/** `kernel_background_step` flags. */
-const STEP_MORE = 1;
-const STEP_SETTLED = 2;
-
 /** Deliver a resolution's bytes: `reset` restarts it, `write` appends. */
 export interface ResolutionSink {
   reset(): void;
-  write(bytes: Uint8Array): void;
+  write(bytes: Uint8Array): Promise<void>;
 }
 
 /**
@@ -187,66 +182,41 @@ class ResolutionFailure extends Error {
 }
 
 /**
- * The host half of deferred-resource resolution.
+ * The host half of deferred-resource resolution: moving bytes, nothing else.
  *
  * The kernel names a resource and asks for it (`host_resolve_resource`); this
- * resolves it through `resolveBytes` and hands every byte to the kernel as it
- * arrives, then reports the outcome. Everything after that is the kernel's
- * (`runtime-core::resolved`): it stores the bytes, checks them against the
- * image in its own bounded background steps, and decides when they become
- * readable. This module runs those steps on the Worker's task queue while the
- * kernel reports more, and signals parked readers when a resource settles.
+ * resolves it through `resolveBytes`, hands every byte to the kernel as it
+ * arrives, and reports how the transfer ended. Everything after that is the
+ * kernel's (`runtime-core::resolved`): it stores the bytes, checks them in its
+ * own background steps, and decides when they become readable. Checking is
+ * not this module's business at all; the kernel Worker runs those steps when
+ * the kernel asks (`host_kernel_wake`).
+ *
+ * Handing bytes over is bounded per task: before each piece of at most
+ * {@link MAX_RESOLVED_STORE_IO_BYTES}, the transfer yields to the kernel
+ * Worker's task queue, so a resource that arrives as one giant chunk is still
+ * copied in small pieces with other work between them.
  * Progress belongs to the transfer, so reporting it stays here.
  */
 export function buildRootfsResolution(
   resolveBytes: ResolveBytes,
   kernel: () => ResolutionKernel,
   onProgress?: DeferredProgress,
-  metadataBudget = new StorageMemoryBudget(),
 ): {
   resolution: RootfsResolution;
-  /** See {@link DeferredFetchSettled}. */
-  whenSettles: DeferredFetchSettled;
+  /** Whether any transfer is in flight. */
+  inFlight: () => boolean;
   dispose: () => void;
 } {
   const transfers = new Map<number, AbortController>();
-  let stepping = false;
   let disposed = false;
-  let settlement: DeferredFetchSignal | null = null;
-  const settle = () => {
-    const signal = settlement;
-    settlement = null;
-    signal?.complete();
-  };
-  const whenSettles: DeferredFetchSettled = () => {
-    if (transfers.size === 0 && !stepping) return null;
-    settlement ??= new DeferredFetchSignal(metadataBudget);
-    return settlement.promise;
-  };
-  const step = () => {
-    if (disposed) { stepping = false; settle(); return; }
-    let flags: number;
-    try { flags = kernel().backgroundStep(); } catch (error) {
-      stepping = false;
-      settle();
-      throw error;
-    }
-    if (flags & STEP_SETTLED) settle();
-    if (flags & STEP_MORE) kernel().schedule(step);
-    else { stepping = false; settle(); }
-  };
-  const runSteps = (flags: number) => {
-    if (flags & STEP_SETTLED) settle();
-    if ((flags & STEP_MORE) && !stepping) {
-      stepping = true;
-      kernel().schedule(step);
-    }
-  };
+  const nextTurn = () => new Promise<void>((resolve) => { kernel().schedule(resolve); });
 
   const resolve = (request: number, uri: string, size: number, reload: boolean): number => {
     if (disposed) return EIO;
     if (uri === "" || !Number.isSafeInteger(size) || size < 0 || transfers.has(request)) return EIO;
     const controller = new AbortController();
+    const { signal } = controller;
     transfers.set(request, controller);
     const base = { id: uri, kind: "file" as const, url: uri };
     report(onProgress, { ...base, status: "started", loadedBytes: 0 });
@@ -255,33 +225,32 @@ export function buildRootfsResolution(
         const result = kernel().resolveRestart(request);
         if (result < 0) throw new ResolutionFailure(result);
       },
-      write: (bytes) => {
+      write: async (bytes) => {
         for (let at = 0; at < bytes.byteLength; at += MAX_RESOLVED_STORE_IO_BYTES) {
+          await nextTurn();
+          if (signal.aborted) throw signal.reason;
           const result = kernel().resolveData(request, bytes.subarray(at, at + MAX_RESOLVED_STORE_IO_BYTES));
           if (result < 0) throw new ResolutionFailure(result);
         }
       },
     };
     const progress: DeferredByteProgress = (loadedBytes, totalBytes) => {
-      if (!controller.signal.aborted) report(onProgress, { ...base, status: "progress", loadedBytes, totalBytes });
+      if (!signal.aborted) report(onProgress, { ...base, status: "progress", loadedBytes, totalBytes });
     };
-    void resolveBytes(uri, size, reload, sink, progress, controller.signal).then((length) => {
-      if (controller.signal.aborted) return;
+    void resolveBytes(uri, size, reload, sink, progress, signal).then((length) => {
+      if (signal.aborted) return;
       transfers.delete(request);
-      runSteps(kernel().resolveEnd(request, 0));
+      kernel().resolveEnd(request, 0);
       report(onProgress, { ...base, status: "complete", loadedBytes: length });
     }, (reason: unknown) => {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       transfers.delete(request);
       // The kernel already failed a resolution it refused itself.
-      const errno = reason instanceof ResolutionFailure ? null : deferredErrno(reason);
-      if (errno !== null) runSteps(kernel().resolveEnd(request, errno));
-      else settle();
+      if (!(reason instanceof ResolutionFailure)) kernel().resolveEnd(request, deferredErrno(reason));
       const detail = reason instanceof Error ? reason.message : String(reason);
       report(onProgress, { ...base, status: "error", loadedBytes: 0, error: `fetching ${uri} failed: ${detail}` });
     }).catch((error: unknown) => {
       console.error("Deferred resolution completion failed", error);
-      settle();
     });
     return 0;
   };
@@ -289,7 +258,6 @@ export function buildRootfsResolution(
     const controller = transfers.get(request);
     transfers.delete(request);
     controller?.abort(new Error("The kernel no longer needs this resource"));
-    settle();
   };
   const rejected = (uri: string): void => {
     // WHY: libraries may recover from EIO with missing fonts or data. Native
@@ -314,9 +282,8 @@ export function buildRootfsResolution(
         console.error("Deferred resolution could not be ended at close", error);
       }
     }
-    settle();
   };
-  return { resolution: { resolve, cancel, rejected }, whenSettles, dispose };
+  return { resolution: { resolve, cancel, rejected }, inFlight: () => transfers.size > 0, dispose };
 }
 
 /**

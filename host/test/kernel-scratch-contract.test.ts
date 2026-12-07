@@ -612,7 +612,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   {
     key: "host/src/kernel.ts::WasmPosixKernel.resolveEnd::kernel-export-direct-use::end(request, status)",
     disposition: "kernel-control", count: 1,
-    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns step flags or an errno; no pointer or scratch authority crosses the call.",
+    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.backgroundStep::kernel-export-direct-use::step()",
