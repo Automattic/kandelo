@@ -41,7 +41,7 @@ grep -Eq '^publication_state[[:space:]]*=[[:space:]]*"pending"$' \
 
 for canonical_input in \
     packages/registry/shell/build-shell.sh \
-    images/vfs/MANIFEST \
+    images/vfs/manifests/shell \
     packages/registry/shell/source-rootfs-shell-demo-profiles.json \
     packages/registry/shell/source-rootfs-shell-dependency-contract.mjs \
     images/vfs/scripts/build-source-rootfs-shell-image.ts \

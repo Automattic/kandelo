@@ -1,15 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { loadManifestFile } from "../../../../tools/mkrootfs/src/manifest-files.ts";
 
-const path = fileURLToPath(new URL("../../MANIFEST", import.meta.url));
+const shellPath = fileURLToPath(new URL("../../manifests/shell/shell.MANIFEST", import.meta.url));
+const layeredPath = fileURLToPath(new URL("../../manifests/shell/layered-shell.MANIFEST", import.meta.url));
 
 export function readShellManifestFragment(section: string) {
-  const image = section.startsWith("layered-") ? "layered-shell" : "shell";
-  return loadManifestFile(path, `${image}/${section}`);
+  const path = section.startsWith("layered-") ? layeredPath : shellPath;
+  return loadManifestFile(path, section);
 }
 
 export function readShellContents() {
-  return loadManifestFile(path, "shell");
+  return loadManifestFile(shellPath);
 }
 
 /** Reuse the shell's multicall paths in images that ship eager coreutils. */

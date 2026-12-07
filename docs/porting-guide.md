@@ -348,7 +348,7 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
   the docs recipe checks that the program recipe still passes them
   (`foot-docs`, `dbus-docs`, `ncurses-docs`).
 
-Ship pages for commands declared in `images/vfs/MANIFEST`
+Ship pages for commands declared in `images/rootfs/PACKAGES.MANIFEST`
 or the relevant shell MANIFEST fragment. Name pages explicitly
 rather than globbing, because tarballs carry translations, changelogs that
 end in `.1`, and pages for tools that are not built. A file listing does
@@ -397,7 +397,7 @@ reference time; `fbdoom-docs` is a typical example.
   reference packages' old ABI values or source metadata.
 - For the shell, lock the docs dependency in
   `packages/registry/shell/package.toml` and declare its ZIP in
-  `images/vfs/MANIFEST`. Use `lazy-archive` with
+  `images/vfs/manifests/shell/shell.MANIFEST`. Use `lazy-archive` with
   `package=` set to the producer, `base=/usr`, and `required=` naming a
   shipped page. An existing runtime bundle may carry the pages when it owns
   those paths.

@@ -1,4 +1,4 @@
-import { parseManifestSection } from "../../tools/mkrootfs/src/manifest.ts";
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
@@ -24,8 +24,8 @@ function member(resolverPath: string): string {
 }
 
 function rootfsLazyAddresses(): string[] {
-  const mapping = readFileSync(new URL("../../images/vfs/MANIFEST", import.meta.url), "utf8");
-  return parseManifestSection(mapping, "rootfs-packages", "images/vfs/MANIFEST").flatMap(entry =>
+  const mapping = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+  return parseManifest(mapping).flatMap(entry =>
     entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
 }
 

@@ -1,0 +1,25 @@
+# @section layered-base
+/usr/bin/bc f 0755 artifact=programs/bc.wasm package=bc
+/usr/bin/file f 0755 artifact=programs/file/file.wasm package=file
+/usr/bin/m4 f 0755 artifact=programs/m4.wasm package=m4
+/usr/bin/make f 0755 artifact=programs/make.wasm package=make
+
+# @section layered-eager
+/usr/bin/less f 0755 artifact=programs/less.wasm package=less
+/bin/tar f 0755 artifact=programs/tar.wasm package=tar
+/usr/bin/curl f 0755 artifact=programs/curl/curl.wasm package=curl
+/usr/bin/nc f 0755 artifact=programs/netcat/nc.wasm package=nc
+/usr/bin/wget f 0755 artifact=programs/wget.wasm package=wget
+/usr/bin/git f 0755 artifact=programs/git/git.wasm package=git
+/usr/bin/git-remote-http f 0755 artifact=programs/git/git-remote-http.wasm package=git
+/bin/gzip f 0755 artifact=programs/gzip.wasm package=gzip
+/usr/bin/bzip2 f 0755 artifact=programs/bzip2.wasm package=bzip2
+/usr/bin/xz f 0755 artifact=programs/xz.wasm package=xz
+/usr/bin/zstd f 0755 artifact=programs/zstd.wasm package=zstd
+/usr/bin/zip f 0755 artifact=programs/zip.wasm package=zip
+/usr/bin/unzip f 0755 artifact=programs/unzip/unzip.wasm package=unzip
+/usr/bin/nano f 0755 artifact=programs/nano.wasm package=nano
+/usr/bin/lsof f 0755 artifact=programs/lsof.wasm package=lsof
+
+# @section layered-magic
+/usr/share/misc/magic f 0644 artifact=programs/file/magic.lite package=file

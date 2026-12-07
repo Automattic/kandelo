@@ -17,7 +17,6 @@ inputs = [
   "package-lock.json",
   "MANIFEST",
   "images/rootfs",
-  "images/vfs/MANIFEST",
   "tools/mkrootfs/bin/mkrootfs.mjs",
   "tools/mkrootfs/package.json",
   "tools/mkrootfs/package-lock.json",

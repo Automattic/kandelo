@@ -1,6 +1,6 @@
 script_path = "packages/registry/perl-vfs/build-perl-vfs.sh"
 inputs = [
-  "images/vfs/MANIFEST",
+  "images/vfs/manifests/perl.MANIFEST",
   "tools/mkrootfs/src/manifest.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/validate.ts",

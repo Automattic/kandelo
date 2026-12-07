@@ -207,15 +207,13 @@ builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
-The repository's `images/vfs/MANIFEST` groups image contents and shared
-layers by named comment headings. `# @section name` identifies a whole
-section, and `# @section name/stage` identifies an install stage. Each
-heading applies until the next heading or the end of the file. Selecting
-`name` reads its entries and stages in declaration order. Builders validate
-the selected entries because different images can declare the same guest
-path. Tracked guest file contents live under `images/vfs/guest-files/`.
+Each image groups its declarations in one MANIFEST. Shared layers can have
+their own MANIFEST files. A builder can select an install stage with a
+`# @section name` heading. Entries in that section extend to the next
+section heading or the end of the file. The full MANIFEST can still be read
+in order by tools that treat the headings as comments.
 
-The package-build image uses the `build-image` section for its resident SDK,
-interpreters, and unpacking tools. It also reads the
+The package-build image uses `images/vfs/manifests/build-image.MANIFEST`
+for its resident SDK, interpreters, and unpacking tools. It also reads the
 shell's LLVM and developer-tool sections and installs their artifacts
 resident so package builds can boot offline.

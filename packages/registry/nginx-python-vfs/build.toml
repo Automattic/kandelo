@@ -1,10 +1,11 @@
 script_path = "images/vfs/scripts/build-nginx-python-vfs-image.sh"
 inputs = [
-  "images/vfs/MANIFEST",
-  "images/vfs/guest-files/products/nginx-python",
-  "images/vfs/guest-files/products/dinit",
+  "images/vfs/manifests/products/nginx-python.MANIFEST",
+  "images/vfs/manifests/products/nginx-python",
+  "images/vfs/manifests/products/dinit.MANIFEST",
+  "images/vfs/manifests/products/dinit",
   "images/vfs/scripts/product-manifest.ts",
-  "images/vfs/guest-files/shell/files",
+  "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",

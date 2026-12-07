@@ -1,8 +1,10 @@
 import { ensureDirRecursive } from "../../../../host/src/vfs/image-helpers";
 import type { VfsImageFilesystem } from "../../../../host/src/vfs/vfs-image-filesystem";
+import { parseManifest } from "../../../../tools/mkrootfs/src/manifest";
 import { validateManifestEntries } from "../../../../tools/mkrootfs/src/validate";
-import entries from "../../../../images/vfs/MANIFEST?manifest-section=mariadb-writable";
+import manifest from "../../../../images/vfs/manifests/products/mariadb-writable.MANIFEST?raw";
 
+const entries = parseManifest(manifest, "mariadb-writable.MANIFEST");
 validateManifestEntries(entries);
 
 const directories = entries.map(entry => {

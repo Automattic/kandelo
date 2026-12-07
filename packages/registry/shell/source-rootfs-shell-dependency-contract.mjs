@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
 import { readShellContents } from "../../../images/vfs/lib/init/shell-manifest-files.ts";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 
@@ -79,13 +79,13 @@ export function readLockedPackageManifestDependencies(path) {
 }
 
 export const shellPackageManifest = fileURLToPath(new URL("./package.toml", import.meta.url));
-const rootfsContents = fileURLToPath(new URL("../../../images/vfs/MANIFEST", import.meta.url));
+const rootfsContents = fileURLToPath(new URL("../../../images/rootfs/PACKAGES.MANIFEST", import.meta.url));
 
 /** Check that every package used by the image comes from its locked build graph. */
 export function readShellDependencies(path = shellPackageManifest) {
   const entries = readShellContents();
   validateManifestEntries(entries);
-  const baseNodes = new Map(loadManifestFile(rootfsContents, "rootfs-packages").flatMap(entry =>
+  const baseNodes = new Map(loadManifestFiles([rootfsContents]).flatMap(entry =>
     entry.kind === "node" ? [[entry.path, entry]] : []));
   const required = new Set(["rootfs"]);
   const inherited = new Set();

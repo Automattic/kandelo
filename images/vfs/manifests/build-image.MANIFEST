@@ -1,0 +1,21 @@
+# @section archives
+# The guest compiler and the interpreters used by its build tools are resident.
+archive url=programs/wasm32/kandelo-sdk.zip base=/usr fmode_policy=preserve package=kandelo-sdk-browser-bundle
+archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=perl-browser-bundle
+archive url=programs/wasm32/python-browser-bundle/python.zip base=/usr fmode_policy=preserve package=python-browser-bundle
+
+# @section archive-tools
+# Resident source-unpacking tools used by package builds and gettext's autopoint.
+/bin/tar f 0755 artifact=tar.wasm package=tar
+/bin/gzip f 0755 artifact=gzip.wasm package=gzip
+/bin/gunzip l 0777 target=/bin/gzip package=gzip
+/bin/zcat l 0777 target=/bin/gzip package=gzip
+/usr/bin/bzip2 f 0755 artifact=bzip2.wasm package=bzip2
+/usr/bin/bunzip2 l 0777 target=/usr/bin/bzip2 package=bzip2
+/usr/bin/bzcat l 0777 target=/usr/bin/bzip2 package=bzip2
+/usr/bin/xz f 0755 artifact=xz.wasm package=xz
+/usr/bin/unxz l 0777 target=/usr/bin/xz package=xz
+/usr/bin/xzcat l 0777 target=/usr/bin/xz package=xz
+/usr/bin/lzma l 0777 target=/usr/bin/xz package=xz
+/usr/bin/unlzma l 0777 target=/usr/bin/xz package=xz
+/usr/bin/lzcat l 0777 target=/usr/bin/xz package=xz

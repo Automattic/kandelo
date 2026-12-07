@@ -3,7 +3,7 @@ inputs = [
   "host/src/binary-resolver.ts",
   "host/src/native-artifact-identity.ts",
   "host/src/vfs/vfs-asset-group-reference.ts",
-  "images/vfs/MANIFEST",
+  "images/vfs/manifests/products/erlang.MANIFEST",
   "web-libs/kandelo-session/src/demo-config.ts",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/manifest-files.ts",

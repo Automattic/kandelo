@@ -236,7 +236,7 @@ describe("package build input import closure", () => {
       expect(builder).toContain("coreutils: Uint8Array;");
       const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
       const entries = loadManifestFile(
-        join(repoRoot, "images/vfs/MANIFEST"), `${image}/commands`,
+        join(repoRoot, "images/vfs/manifests/products", `${image}.MANIFEST`), "commands",
       );
       expect(entries).toContainEqual(expect.objectContaining({
         kind: "node", type: "f", path: "/bin/coreutils", mode: 0o755,

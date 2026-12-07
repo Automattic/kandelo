@@ -12,25 +12,6 @@ it("selects an install section without changing source line numbers", () => {
     .toThrow("duplicate section links");
 });
 
-it("selects an image's ordered stages and isolates other image sections", () => {
-  const manifest = [
-    "# @section shell/runtime",
-    "/tmp d 1777",
-    "# @section layered-shell/runtime",
-    "/tmp d 0755",
-    "# @section shell/programs",
-    "/bin/sh l 0777 target=/bin/bash",
-    "# @section shell-tools",
-    "/usr/bin/tool f 0755",
-  ].join("\n");
-  expect(parseManifestSection(manifest, "shell", "MANIFEST").map(entry => entry.lineNumber))
-    .toEqual([2, 6]);
-  expect(parseManifestSection(manifest, "shell/programs", "MANIFEST").map(entry => entry.lineNumber))
-    .toEqual([6]);
-  expect(() => parseManifestSection(`${manifest}\n# @section shell/runtime`, "shell", "MANIFEST"))
-    .toThrow("duplicate section shell/runtime");
-});
-
 describe("manifest parser — directories, files, symlinks, devices", () => {
   describe("directories", () => {
     it("parses a directory entry", () => {

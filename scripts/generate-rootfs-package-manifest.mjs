@@ -15,18 +15,17 @@ import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseManifest, parseManifestSection } from "../tools/mkrootfs/src/manifest.ts";
+import { parseManifest } from "../tools/mkrootfs/src/manifest.ts";
 import { validateManifestEntries } from "../tools/mkrootfs/src/validate.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const canonicalManifest = "images/vfs/MANIFEST";
 
 function usage() {
   return [
     "Usage: node scripts/generate-rootfs-package-manifest.mjs [options]",
     "",
     "Options:",
-    "  --packages <path>  package fragment (default: rootfs-packages in images/vfs/MANIFEST)",
+    "  --packages <path>  package fragment (default: images/rootfs/PACKAGES.MANIFEST)",
     "  --print-packages   list the packages that own entries in the fragment",
     "  --binaries-dir <path>",
     "                     resolve outputs only from this artifact tree",
@@ -52,7 +51,7 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  let packages = canonicalManifest;
+  let packages = "images/rootfs/PACKAGES.MANIFEST";
   let printPackages = false;
   let binariesDir;
   let stageResolverBinaries;
@@ -218,9 +217,7 @@ function readPackageFragment(path) {
   // base image uses the same flat declarations as the other image builders.
   if (path.endsWith(".toml")) return parsePackagesToml(text);
 
-  const entries = path === resolve(repoRoot, canonicalManifest)
-    ? parseManifestSection(text, "rootfs-packages", path)
-    : parseManifest(text, path);
+  const entries = parseManifest(text, path);
   validateManifestEntries(entries);
   const packages = new Map();
   const files = new Map();

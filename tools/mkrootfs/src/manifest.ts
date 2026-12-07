@@ -58,8 +58,7 @@
 // preceded by whitespace, so values like `url=./x.zip#frag` are
 // preserved. Leading/trailing whitespace on each line is stripped.
 // Blank lines are skipped.
-// Image composers can select "# @section <name>" or a stage named
-// "# @section <name>/<stage>". Selecting <name> includes its stages.
+// Image composers can select a stage headed by "# @section <name>".
 // Parsing a whole manifest treats these headings as comments.
 
 export type NodeType = "d" | "f" | "l" | "c" | "b";
@@ -138,23 +137,20 @@ export function parseManifest(text: string, sourcePath?: string): ManifestEntry[
   return entries;
 }
 
-/** Read one image section or install stage and retain the original line numbers. */
+/** Read one named install stage while retaining the manifest's line numbers. */
 export function parseManifestSection(text: string, section: string, sourcePath: string): ManifestEntry[] {
   let selected = false;
-  const found = new Set<string>();
+  let found = false;
   const lines = text.split("\n").map((line, index) => {
-    const heading = /^\s*#\s+@section\s+([\w-]+(?:\/[\w-]+)?)\s*$/.exec(line);
+    const heading = /^\s*#\s+@section\s+([\w-]+)\s*$/.exec(line);
     if (heading) {
-      const name = heading[1];
-      selected = name === section || name.startsWith(`${section}/`);
-      if (selected) {
-        if (found.has(name)) throw err(index + 1, sourcePath, `duplicate section ${name}`);
-        found.add(name);
-      }
+      selected = heading[1] === section;
+      if (selected && found) throw err(index + 1, sourcePath, `duplicate section ${section}`);
+      found ||= selected;
     }
     return selected ? line : "";
   });
-  if (found.size === 0) throw new Error(`${sourcePath}: missing section ${section}`);
+  if (!found) throw new Error(`${sourcePath}: missing section ${section}`);
   return parseManifest(lines.join("\n"), sourcePath);
 }
 
