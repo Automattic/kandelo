@@ -57,6 +57,12 @@ cmake -G Ninja -S "$source_dir/runtimes" -B "$runtime_build" \
     -DRUNTIMES_FORTRAN_MODULES=ON -DFLANG_RT_ENABLE_SHARED=OFF -DFLANG_RT_INCLUDE_TESTS=OFF
 cmake --build "$runtime_build" --parallel "$jobs" --target flang-rt flang-rt-mod
 
+# Like clang, the guest Flang loads no plugins (plugin support is off below)
+# and launches its tools with posix_spawn (patches/kandelo-spawn.patch), so
+# the link declares that its plugins never fork. Without that the SDK keeps
+# a fork import for a program that can dlopen, and the compiler would need
+# fork instrumentation over compiler facts too large for the instrumenter
+# (docs/sdk-guide.md, plugins and fork).
 # LLVM's Unix headers use the BSD name for the endian header on this target.
 mkdir -p "$work/compat/machine"
 printf '#include <endian.h>\n' > "$work/compat/machine/endian.h"
@@ -64,7 +70,7 @@ flags="-O1 -DNDEBUG -g0 -fno-exceptions -fno-rtti -isystem \"$work/compat\" \"-f
 cmake -G Ninja -S "$source_dir/llvm" -B "$guest_build" "${llvm_flags[@]}" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$repo/sdk/cmake/kandelo-toolchain.cmake" \
     -DCMAKE_C_FLAGS_RELEASE="$flags" -DCMAKE_CXX_FLAGS_RELEASE="$flags" \
-    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--threads=1" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--threads=1 -Wl,--no-kandelo-fork-for-plugins" -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DLLVM_DEFAULT_TARGET_TRIPLE="$target" -DLLVM_HOST_TRIPLE="$target" \
     -DLLVM_NATIVE_TOOL_DIR="$host_build/bin" \
     -DLLVM_TABLEGEN="$host_build/bin/llvm-tblgen" -DCLANG_TABLEGEN="$host_build/bin/clang-tblgen" \
