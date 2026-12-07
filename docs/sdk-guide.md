@@ -1305,8 +1305,10 @@ headers, musl and libc++ sysroot, syscall glue, the SDK driver
 (`kandelo-cc`) and Binaryen's `wasm-opt`. The five
 LLVM tools live in `/usr/lib/llvm/bin`. The driver lives in `/usr/bin`
 under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
-`wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`
-and `c++`; `ld` runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
+`wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
+`c++`, `clang` and `clang++`. Build tools that look for the platform compiler
+as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
+The `ld` command runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
 This delivery uses the base shell's existing lazy archive mechanism and
 requires no separate compiler image.
 
