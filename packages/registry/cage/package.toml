@@ -7,6 +7,8 @@ kind = "program"
 name = "cage"
 version = "0.3.1"
 kernel_abi = 56
+# wlroots' GLES2 renderer reaches the SDK sysroot's Rust GL driver
+# through cage's -lEGL -lGLESv2 (Rust GPU slice 8, ruling F16).
 depends_on = [
   "wlroots@0.20.2",
   "libwayland@1.26.0",

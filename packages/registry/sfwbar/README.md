@@ -102,4 +102,4 @@ rebuilt panel's menu keyboard checks have not run yet. `apps/browser-demos/test/
 waits for the painted panel before its first keystroke and requires that
 input to reach Foot.
 
-The desktop ScummVM entry uses `scummvm-static` with `TryExec` so the shared-memory desktop does not launch the unsupported dynamic side-module engine. The ordinary shell’s separate `scummvm` command remains unchanged.
+The desktop ScummVM entry runs `scummvm`, with `TryExec` so an image without ScummVM hides it. Inside the grouped desktop it runs grouped, and its engine plugins load through their grouped variants.
