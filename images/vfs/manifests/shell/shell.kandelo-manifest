@@ -492,6 +492,11 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 # Activity profiles merged and selected from the shell's tracked JSON.
 /etc/kandelo/demo.json f 0644 artifact=demo-config package=shell
 
+# @section rust-sdk
+# Generated from the selected components when the complete SDK is present.
+/usr/share/kandelo/rust-sdk d 0755
+/usr/share/kandelo/rust-sdk/manifest.json f 0644 artifact=rust-sdk-identity package=shell
+
 # @section exchange-rules
 /etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
 /etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake
@@ -508,14 +513,15 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 /var/games/scummvm d 0755 1000 1000
 
 # @section nethack-state
-# The tables use the rootfs games GID. The composer resolves it from /etc/group.
+# Apply the setgid mode only to the verified deferred executable.
+/usr/bin/nethack f 2755 0 group=games archive_member=kandelo-lazy:programs/wasm32/nethack.zip package=nethack-browser-bundle
 # perm must exist because NetHack hard-links it to lock the playground.
-/var/games/nethack d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/save d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/perm f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/record f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/logfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/xlogfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack d 2775 0 group=games package=nethack-browser-bundle
+/var/games/nethack/save d 2775 0 group=games package=nethack-browser-bundle
+/var/games/nethack/perm f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/record f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/logfile f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/xlogfile f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
 
 # @section runtime-layout
 /bin d 0755 0 0

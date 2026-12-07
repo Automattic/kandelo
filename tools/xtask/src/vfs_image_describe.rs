@@ -563,6 +563,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("build") => crate::vfs_image_build::run(&args[1..]),
         Some("prepare-rootfs") => crate::vfs_image_build::rootfs_packages::run(&args[1..]),
         Some("prepare-shell-demo") => crate::vfs_image_build::shell_demo::run(&args[1..]),
+        Some("prepare-shell-sdk") => crate::vfs_image_build::shell_sdk::run(&args[1..]),
         Some("describe") => {
             let path = args.get(1).ok_or("usage: xtask vfs-image describe <image>")?;
             let desc = describe(Path::new(path))?;
@@ -595,7 +596,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <build|prepare-rootfs|prepare-shell-demo|describe|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|describe|diff|roundtrip> ...".to_string()),
     }
 }
 

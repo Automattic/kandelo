@@ -110,6 +110,9 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
     if (entry.kind === "node" && entry.materialize) {
       throw new Error("materialize=in-place requires an overlay builder with an imported base image");
     }
+    if (entry.kind === "node" && (entry.archiveMember !== undefined || entry.group !== undefined)) {
+      throw new Error("archive_member= and group= require an overlay builder with an imported base image");
+    }
     if (entry.kind === "node" && entry.type === "d" && entry.artifact) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: directory artifacts require a product overlay builder`);
     }

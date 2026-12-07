@@ -21,6 +21,10 @@
 // Replacements apply to the imported base, never to another fragment.
 // materialize=in-place installs an eager source into a matching inherited
 // standalone lazy inode, keeping its mode, ownership, and aliases.
+// archive_member=<kandelo-lazy:address> applies the declared mode and owner
+// to an existing regular member of a verified lazy archive in an overlay.
+// group=<name> takes the GID for an overlay directory or file from /etc/group
+// instead of a numeric GID in the declaration.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -73,6 +77,7 @@ export interface ManifestNode {
   mode: number;
   uid: number;
   gid: number;
+  group?: string;
   /** 1-indexed line number in the source manifest; used for downstream error reporting. */
   lineNumber: number;
   source?: string;
@@ -84,6 +89,7 @@ export interface ManifestNode {
   id?: string;
   replaces?: string[];
   materialize?: "in-place";
+  archiveMember?: string;
   lazyUrl?: string;
   lazySize?: number;
   /**
@@ -329,6 +335,8 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
         if (value !== "in-place") throw err(lineNumber, sourcePath, "expected materialize=in-place");
         node.materialize = value;
         break;
+      case "archive_member": node.archiveMember = value; break;
+      case "group": node.group = parseName(key, value, lineNumber, sourcePath); break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "requires":
         node.requires = value.split(",").map(name => parseName(key, name, lineNumber, sourcePath));
@@ -349,6 +357,9 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
         throw err(lineNumber, sourcePath, `unknown field "${key}"`);
     }
   }
+  if (node.group && (gidStr !== undefined || (node.type !== "d" && node.type !== "f"))) {
+    throw err(lineNumber, sourcePath, "group= requires a directory or file without a numeric GID");
+  }
   validateRequiredExtras(node, lineNumber, sourcePath);
   return node;
 }
@@ -368,6 +379,14 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   if (node.materialize && (node.type !== "f" || (!node.src && !node.artifact) ||
       node.lazyUrl !== undefined || node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces)) {
     throw err(lineNumber, sourcePath, "materialize=in-place requires an eager src= or artifact= file without replaces=");
+  }
+  if (node.archiveMember !== undefined && (
+    node.type !== "f" || !/^kandelo-lazy:.+$/.test(node.archiveMember) || !node.package ||
+    node.src !== undefined || node.artifact !== undefined || node.lazyUrl !== undefined ||
+    node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces ||
+    node.target !== undefined || node.major !== undefined || node.minor !== undefined
+  )) {
+    throw err(lineNumber, sourcePath, "archive_member= requires a kandelo-lazy: address and package= on a metadata-only file");
   }
   if (node.requires && !node.package) {
     throw err(lineNumber, sourcePath, "requires= needs an owning package=");

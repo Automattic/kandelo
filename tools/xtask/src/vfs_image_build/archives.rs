@@ -27,6 +27,7 @@ pub(super) struct Archive {
     pub(super) uid: u32,
     pub(super) gid: u32,
     pub(super) package: Option<String>,
+    pub(super) id: Option<String>,
     pub(super) replaces: Vec<String>,
     url: String,
     src: Option<String>,
@@ -62,6 +63,7 @@ impl Archive {
             uid: 0,
             gid: 0,
             package: None,
+            id: None,
             replaces: Vec::new(),
             url: String::new(),
             src: None,
@@ -114,7 +116,7 @@ impl Archive {
                         archive.required.push(part.into());
                     }
                 }
-                "id" if valid_name(value, true) => {}
+                "id" if valid_name(value, true) => archive.id = Some(value.into()),
                 "package" if valid_name(value, false) => archive.package = Some(value.into()),
                 "replaces" => archive.replaces = parse_replacements(value)?,
                 _ => return Err(format!("unsupported archive field {field:?}")),
@@ -153,6 +155,7 @@ impl Archive {
             uid: 0,
             gid: 0,
             package: Some(package),
+            id: None,
             replaces: Vec::new(),
             url,
             src: Some(source),
@@ -169,7 +172,7 @@ impl Archive {
         format!("{}/{}", self.base.trim_end_matches('/'), member)
     }
 
-    fn source(&self) -> &str {
+    pub(super) fn source(&self) -> &str {
         self.src.as_deref().unwrap_or_else(|| {
             if self.format == Format::EagerZip {
                 &self.url

@@ -12,6 +12,21 @@ it("selects an install section without changing source line numbers", () => {
     .toThrow("duplicate section links");
 });
 
+it("parses a named group and metadata for an existing lazy archive member", () => {
+  const path = "/usr/bin/game f 2755 0";
+  const member = "archive_member=kandelo-lazy:programs/game.zip package=game";
+  expect(parseManifest(`${path} group=games ${member}`)).toEqual([
+    expect.objectContaining({
+      path: "/usr/bin/game", mode: 0o2755, group: "games",
+      archiveMember: "kandelo-lazy:programs/game.zip", package: "game",
+    }),
+  ]);
+  expect(() => parseManifest(`${path} 60 group=games ${member}`)).toThrow("without a numeric GID");
+  expect(() => parseManifest(`${path} ${member} src=other`)).toThrow("metadata-only file");
+  expect(() => parseManifest(`${path} archive_member=game.zip package=game`)).toThrow("kandelo-lazy:");
+  expect(() => parseManifest(`${path} archive_member=kandelo-lazy:game.zip`)).toThrow("package=");
+});
+
 describe("manifest parser — directories, files, symlinks, devices", () => {
   describe("directories", () => {
     it("parses a directory entry", () => {

@@ -37,7 +37,7 @@ impl Selection {
         Ok(selection)
     }
 
-    fn includes(&self, entry: &Entry) -> bool {
+    pub(super) fn includes(&self, entry: &Entry) -> bool {
         entry
             .package
             .as_ref()
@@ -307,14 +307,14 @@ pub(super) fn run(
         stages.push(handoffs.shared_memory);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let result = compose(&disk, &stages, inputs, output);
+    let result = compose(&disk, &mut stages, inputs, output);
     rootfs::reset();
     result
 }
 
 fn compose(
     disk: &[u8],
-    stages: &[Vec<Entry>],
+    stages: &mut [Vec<Entry>],
     inputs: Inputs<'_>,
     output: Export<'_>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
@@ -349,7 +349,19 @@ fn compose(
         .unwrap_or(0);
     let mut lazy_inode = 0x7fff_0000;
     let mut installed = BTreeSet::new();
+    let mut updated_members = BTreeSet::new();
     for stage in stages {
+        resolve_groups(stage, source)?;
+        for entry in stage.iter() {
+            if matches!(entry.content, Content::ArchiveMemberMetadata { .. })
+                && !updated_members.insert(entry.path.clone())
+            {
+                return Err(format!(
+                    "{}: duplicate metadata overlay for {}",
+                    entry.location, entry.path
+                ));
+            }
+        }
         let archives = archives::plan(stage, inputs.repo)?;
         let reused = check_stage(stage, &archives, &mut installed, &inputs)?;
         apply_entries(
@@ -371,6 +383,50 @@ fn compose(
         .transpose()?;
     let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
     Ok((bytes, eager_content))
+}
+
+fn resolve_groups(
+    stage: &mut [Entry],
+    source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(), String> {
+    if !stage.iter().any(|entry| entry.group.is_some()) {
+        return Ok(());
+    }
+    const GROUP_FILE: &[u8] = b"/etc/group";
+    let stat = rootfs::lstat(GROUP_FILE).map_err(|error| format!("stat /etc/group: {error:?}"))?;
+    let deferred = rootfs::lazy_info(GROUP_FILE)
+        .map_err(|error| format!("inspect /etc/group: {error:?}"))?
+        .0;
+    if deferred || stat.st_mode & mode::S_IFMT != mode::S_IFREG || stat.st_size > 64 << 10 {
+        return Err("named groups require a resident regular /etc/group of at most 64 KiB".into());
+    }
+    let mut bytes = vec![0; stat.st_size as usize];
+    let read = rootfs::read_file_at(GROUP_FILE, 0, &mut bytes, source)
+        .map_err(|error| format!("read /etc/group: {error:?}"))?;
+    if read != bytes.len() {
+        return Err("short read of /etc/group".into());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| "/etc/group is not UTF-8")?;
+    for entry in stage {
+        if let Some(name) = &entry.group {
+            entry.gid = text
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.split(':');
+                    if fields.next()? != name {
+                        return None;
+                    }
+                    let gid = fields.nth(1)?;
+                    gid.parse()
+                        .ok()
+                        .filter(|_| gid.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .ok_or_else(|| {
+                    format!("{}: /etc/group has no valid {name} group", entry.location)
+                })?;
+        }
+    }
+    Ok(())
 }
 
 fn check_stage<'a>(
@@ -446,6 +502,16 @@ fn check_stage<'a>(
                 existing(parent, true, location)?;
             }
         }
+        if let Some(Entry {
+            content: Content::ArchiveMemberMetadata { url },
+            ..
+        }) = node
+        {
+            check_archive_member(path, url)
+                .map_err(|error| format!("{location}: {path}: {error}"))?;
+            installed.insert(path.into());
+            continue;
+        }
         if let Some(entry) = node.filter(|node| node.materialize) {
             let (target, stat) = inherited_deferred_target(entry)?;
             if installed.contains(path)
@@ -494,6 +560,21 @@ fn check_stage<'a>(
         rootfs::unlink(path.as_bytes()).map_err(|error| format!("replace {path:?}: {error:?}"))?;
     }
     Ok(reused)
+}
+
+fn check_archive_member(path: &str, url: &str) -> Result<(), String> {
+    let failure = || format!("expected a deferred regular member of {url}");
+    let stat = rootfs::lstat(path.as_bytes()).map_err(|_| failure())?;
+    let (deferred, _, _, archive) = rootfs::lazy_info(path.as_bytes()).map_err(|_| failure())?;
+    if stat.st_mode & mode::S_IFMT != mode::S_IFREG
+        || !deferred
+        || !rootfs::archive_source(archive).is_some_and(|(uri, digest)| {
+            uri == url.as_bytes() && digest != runtime_core::sdef::DIGEST_NONE
+        })
+    {
+        return Err(failure());
+    }
+    Ok(())
 }
 
 fn matches_inherited(entry: &Entry, stat: &WasmStat, repo: &Path) -> Result<bool, String> {
@@ -627,7 +708,93 @@ mod tests {
     use crate::vfs_image_describe::describe_container;
     use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
     use sha2::{Digest, Sha256};
+    use std::io::Write;
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+
+    #[test]
+    fn applies_named_groups_to_verified_archive_members_and_state() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
+        let manifest = repo.join("base.kandelo-manifest");
+        let mut archive = zip::ZipWriter::new(fs::File::create(repo.join("game.zip")).unwrap());
+        archive
+            .start_file(
+                "game",
+                zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+            )
+            .unwrap();
+        archive.write_all(b"the guest executable").unwrap();
+        archive.finish().unwrap();
+        fs::write(repo.join("group"), "games:x:142:\n").unwrap();
+        fs::write(
+            &manifest,
+            concat!(
+                "/etc d 0755\n",
+                "/etc/group f 0644 src=group\n",
+                "lazy-archive url=kandelo-lazy:game.zip base=/usr/bin required=game\n"
+            ),
+        )
+        .unwrap();
+        let base = repo.join("base.kandelo-disk");
+        let disk = build(
+            &read_manifest(&[manifest.to_str().unwrap()]).unwrap(),
+            repo,
+            repo,
+            4 << 20,
+            timestamp,
+            b"",
+        )
+        .unwrap();
+        fs::write(&base, disk).unwrap();
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let apply = |copies| {
+            run(
+                &base,
+                &vec![overlay.to_str().unwrap(); copies],
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: None,
+                    eager_budget: None,
+                    timestamp,
+                },
+                None,
+            )
+            .map(|(image, _)| image)
+        };
+        let entry =
+            "/usr/bin/game f 2755 0 group=games archive_member=kandelo-lazy:game.zip package=game";
+        fs::write(&overlay, entry.replace("games", "missing")).unwrap();
+        assert!(apply(1).unwrap_err().contains("no valid missing group"));
+        fs::write(&overlay, entry.replace("game.zip", "other.zip")).unwrap();
+        assert!(
+            apply(1)
+                .unwrap_err()
+                .contains("expected a deferred regular member")
+        );
+        fs::write(
+            &overlay,
+            format!("{entry}\n/var/games/game d 2775 0 group=games package=game\n"),
+        )
+        .unwrap();
+        assert!(apply(2).unwrap_err().contains("duplicate metadata overlay"));
+        let bytes = apply(1).unwrap();
+        let image = describe_container(&bytes, "game image").unwrap();
+        for (path, mode) in [("/usr/bin/game", 0o2755), ("/var/games/game", 0o2775)] {
+            let node = image.entries.iter().find(|e| e.path == path).unwrap();
+            assert_eq!((node.mode & 0o7777, node.uid, node.gid), (mode, 0, 142));
+        }
+        assert!(image.deferred.iter().any(|e| e.path == "/usr/bin/game"));
+    }
 
     #[test]
     fn materializes_a_verified_lazy_inode_through_its_alias() {

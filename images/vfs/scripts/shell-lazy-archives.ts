@@ -18,8 +18,9 @@ import {
   registerManifestLazyArchive,
 } from "../../../tools/mkrootfs/src/lazy-archive.ts";
 import type { ManifestArchive } from "../../../tools/mkrootfs/src/manifest.ts";
+import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { SHELL_EAGER_ARCHIVES, type ShellLazyArchiveSpec } from "../lib/init/shell-archive-manifests";
-import { validateAndPlanArchives } from "../../../tools/mkrootfs/src/validate.ts";
+import { validateAndPlanArchives, validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 export {
   SHELL_CA_BUNDLE,
   SHELL_LAZY_ARCHIVE_SPECS,
@@ -120,21 +121,38 @@ export function registerDeclaredShellLazyArchive(
 
 /** Must match NETHACK_VAR_PLAYGROUND in packages/registry/nethack/build-nethack.sh. */
 export const NETHACK_PLAYGROUND = "/var/games/nethack";
-const NETHACK_BINARY = "/usr/bin/nethack";
 
 /** Install NetHack's playground and binary ownership into the shell image. */
-export function installNethackGames(fs: VfsImageFilesystem): void {
-  if (!fs.isPathDeferred(NETHACK_BINARY)) {
-    throw new Error(`${NETHACK_BINARY} must be registered before its game state`);
+export function installNethackGames(fs: KandeloImageFs): void {
+  const entries = readShellManifestFragment("nethack-state");
+  validateManifestEntries(entries);
+  const groups = new Map<string, number>();
+  const state = entries.map(entry => {
+    if (entry.kind !== "node") throw new Error("NetHack state requires a node");
+    if (entry.group === undefined) return entry;
+    let gid = groups.get(entry.group);
+    if (gid === undefined) {
+      gid = groupId(fs, entry.group);
+      groups.set(entry.group, gid);
+    }
+    return { ...entry, gid, group: undefined };
+  });
+  const members = state.filter(entry => entry.archiveMember !== undefined);
+  for (const { path, archiveMember } of members) {
+    const stat = fs.lstat(path);
+    const info = fs.stat(path);
+    const archive = fs.lazyEntries().archives.find(entry => entry.archiveId === info.archiveId);
+    if ((stat.mode & 0o170000) !== 0o100000 || !info.deferred ||
+        !archive || archive.uri !== archiveMember || !archive.digest.some(byte => byte !== 0)) {
+      throw new Error(`${path} must be a deferred regular member of ${archiveMember}`);
+    }
   }
-  const games = groupId(fs, "games");
-
-  const state = readShellManifestFragment("nethack-state").map(entry =>
-    entry.kind === "node" ? { ...entry, gid: games } : entry);
-  installManifestNodes(fs, state);
-  // chown before chmod: a chown may clear set-ID, and the chmod restates it.
-  fs.chown(NETHACK_BINARY, 0, games);
-  fs.chmod(NETHACK_BINARY, 0o2755);
+  installManifestNodes(fs, state.filter(entry => entry.archiveMember === undefined));
+  for (const { path, uid, gid, mode } of members) {
+    // A chown may clear set-ID bits.
+    fs.chown(path, uid, gid);
+    fs.chmod(path, mode);
+  }
 }
 
 function groupId(fs: VfsImageFilesystem, name: string): number {
@@ -147,13 +165,17 @@ function groupId(fs: VfsImageFilesystem, name: string): number {
   }
   for (const line of content.split("\n")) {
     const [group, , gid] = line.split(":");
-    if (group === name && /^[0-9]+$/.test(gid ?? "")) return Number(gid);
+    if (group === name && /^[0-9]+$/.test(gid ?? "") && Number(gid) <= 0xffffffff) return Number(gid);
   }
   throw new Error(`/etc/group has no ${name} group`);
 }
 
 function readVfsText(fs: VfsImageFilesystem, path: string): string {
-  const size = fs.stat(path).size;
+  const stat = fs.lstat(path);
+  if ((stat.mode & 0o170000) !== 0o100000 || fs.isPathDeferred(path) || stat.size > 64 * 1024) {
+    throw new Error("named groups require a resident regular /etc/group of at most 64 KiB");
+  }
+  const size = stat.size;
   const fd = fs.open(path, 0, 0);
   try {
     const bytes = new Uint8Array(size);
@@ -163,7 +185,8 @@ function readVfsText(fs: VfsImageFilesystem, path: string): string {
       if (count <= 0) break;
       offset += count;
     }
-    return new TextDecoder().decode(bytes.subarray(0, offset));
+    if (offset !== size) throw new Error(`short read of ${path}`);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } finally {
     fs.close(fd);
   }

@@ -18,6 +18,7 @@ mod eager_budget;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
 pub(crate) mod shell_demo;
+pub(crate) mod shell_sdk;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -60,6 +61,9 @@ enum Content {
     InheritedLazy {
         url: String,
     },
+    ArchiveMemberMetadata {
+        url: String,
+    },
     Link(String),
     Archive(archives::Archive),
 }
@@ -70,7 +74,9 @@ struct Entry {
     mode: u32,
     uid: u32,
     gid: u32,
+    group: Option<String>,
     package: Option<String>,
+    id: Option<String>,
     requires: Vec<String>,
     replaces: Vec<String>,
     materialize: bool,
@@ -133,14 +139,16 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
     };
     if matches!(path, "archive" | "lazy-archive") {
         return archives::Archive::parse(path == "lazy-archive", fields)
-            .map(|archive| {
+            .map(|mut archive| {
                 Some(Entry {
                     path: archive.base.clone(),
                     location: location.clone(),
                     mode: 0,
                     uid: archive.uid,
                     gid: archive.gid,
+                    group: None,
                     package: archive.package.clone(),
+                    id: archive.id.take(),
                     requires: Vec::new(),
                     replaces: archive.replaces.clone(),
                     materialize: false,
@@ -168,12 +176,15 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                 }
                 field
                     .parse::<u32>()
+                    .map(Some)
                     .map_err(|_| format!("invalid numeric owner {field:?}"))
             } else {
-                Ok(0)
+                Ok(None)
             }
         };
-        let (uid, gid) = (owner()?, owner()?);
+        let uid = owner()?.unwrap_or_default();
+        let numeric_gid = owner()?;
+        let gid = numeric_gid.unwrap_or_default();
         let mut extras = BTreeMap::new();
         for field in fields {
             let (key, value) = field.split_once('=').ok_or("expected key=value")?;
@@ -182,6 +193,12 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             }
         }
         let package = extras.remove("package");
+        let group = extras.remove("group");
+        if let Some(group) = group
+            && (!matches!(kind, "d" | "f") || numeric_gid.is_some() || !valid_name(group, false))
+        {
+            return Err("group= requires a directory or file without a numeric GID".into());
+        }
         let id = extras.remove("id");
         for (field, name) in [("package", package), ("id", id)] {
             if let Some(name) = name
@@ -217,6 +234,20 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         };
         let content = match kind {
             "d" => Content::Directory,
+            "f" if extras.contains_key("archive_member") => {
+                let url = extras
+                    .remove("archive_member")
+                    .expect("checked archive_member=");
+                if package.is_none()
+                    || !url
+                        .strip_prefix("kandelo-lazy:")
+                        .is_some_and(|path| !path.is_empty())
+                    || !replaces.is_empty()
+                {
+                    return Err("archive_member= requires a kandelo-lazy: address and package= without replaces=".into());
+                }
+                Content::ArchiveMemberMetadata { url: url.into() }
+            }
             "f" if extras.contains_key("artifact") => Content::Artifact {
                 path: extras.remove("artifact").expect("checked artifact=").into(),
                 source_path: extras.remove("artifact_src").map(PathBuf::from),
@@ -273,14 +304,16 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             mode,
             uid,
             gid,
+            group,
             package,
+            id,
             requires,
             replaces,
             materialize,
             content,
         ))
     })();
-    let (mode, uid, gid, package, requires, replaces, materialize, content) =
+    let (mode, uid, gid, group, package, id, requires, replaces, materialize, content) =
         result.map_err(|error: String| format!("{location}: {error}"))?;
     Ok(Some(Entry {
         location,
@@ -288,7 +321,9 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         mode,
         uid,
         gid,
+        group: group.map(String::from),
         package: package.map(String::from),
+        id: id.map(String::from),
         requires,
         replaces,
         materialize,
@@ -301,11 +336,17 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
     for path in paths {
         entries.extend(read_entries(path, None)?);
     }
-    if let Some(entry) = entries
-        .iter()
-        .find(|entry| entry.materialize || !entry.replaces.is_empty())
-    {
-        let field = if entry.materialize {
+    if let Some(entry) = entries.iter().find(|entry| {
+        entry.materialize
+            || !entry.replaces.is_empty()
+            || entry.group.is_some()
+            || matches!(entry.content, Content::ArchiveMemberMetadata { .. })
+    }) {
+        let field = if matches!(entry.content, Content::ArchiveMemberMetadata { .. }) {
+            "archive_member="
+        } else if entry.group.is_some() {
+            "group="
+        } else if entry.materialize {
             "materialize="
         } else {
             "replaces="
@@ -476,6 +517,12 @@ fn apply_entries(
                     entry,
                     insert_standalone(entry, url, *size, digest.as_ref(), lazy_inode),
                 )?;
+                continue;
+            }
+            Content::ArchiveMemberMetadata { .. } => {
+                // chown may clear set-ID bits, so set the declared mode last.
+                check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
+                check(entry, rootfs::chmod(path, entry.mode))?;
                 continue;
             }
             _ => continue,

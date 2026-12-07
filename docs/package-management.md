@@ -374,6 +374,9 @@ effect. The image-owned experimental terminal declaration starts
 The browser shell embeds Bash because the default login immediately runs it.
 Its manifest uses `materialize=in-place` to keep the inherited Bash inode and
 its `/bin/sh` alias.
+NetHack's manifest assigns the setgid mode to the verified deferred executable
+with `archive_member=` and resolves the shared playground's `group=games`
+from the inherited account database.
 Optional eSpeak voice data and desktop assets are verified lazy ZIP archives
 at `/usr/share/espeak-ng-data` and `/usr/share/kandelo`; ordinary file reads
 fetch the complete archive on first use and inflate members as needed. The

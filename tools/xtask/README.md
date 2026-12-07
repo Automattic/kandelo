@@ -37,6 +37,9 @@ it routes work through these commands. Key subcommands:
   runtime side modules and shared-memory archives named by the resolver.
   `vfs-image prepare-shell-demo`
   merges the tracked demo documents and applies the same package selection.
+  `vfs-image prepare-shell-sdk` prints a Rust SDK identity derived from the
+  resolver artifacts declared in the shell manifest when the selected
+  packages contain the complete SDK.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

@@ -216,6 +216,12 @@ lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
 builder checks the inherited size, SHA-256, mode, and ownership. It writes
 through a symlink at the declared path and preserves the inode and its aliases.
 
+An overlay file with `archive_member=kandelo-lazy:...` sets the mode and
+ownership of an existing regular member from the named verified lazy archive.
+The bytes remain deferred. Declare the archive in an earlier stage or in the
+base. For overlay files and directories, `group=games` resolves the GID from
+the image's resident `/etc/group` in place of a numeric GID.
+
 Each image groups its declarations in one manifest. Shared layers can have
 their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next

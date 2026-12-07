@@ -25,6 +25,9 @@ export function installManifestNodes(
     if (entry.materialize) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: static overlay cannot materialize an inherited lazy file`);
     }
+    if (entry.archiveMember !== undefined || entry.group !== undefined) {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: archive membership and named groups must be resolved before installing static nodes`);
+    }
     const { path, uid, gid, mode } = entry;
     if (entry.type === "d") {
       ensureDirRecursive(fs, path);
