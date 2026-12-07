@@ -40,6 +40,8 @@ it routes work through these commands. Key subcommands:
   `vfs-image prepare-shell-sdk` prints a Rust SDK identity derived from the
   resolver artifacts declared in the shell manifest when the selected
   packages contain the complete SDK.
+  `vfs-image prepare-shell-scummvm` checks the composed demo menu against the
+  tracked freeware catalog and prints the launcher's TSV data.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

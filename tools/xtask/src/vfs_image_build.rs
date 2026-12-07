@@ -17,6 +17,7 @@ mod compose;
 mod eager_budget;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
+pub(crate) mod scummvm;
 pub(crate) mod shell_demo;
 pub(crate) mod shell_sdk;
 

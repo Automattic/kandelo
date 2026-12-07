@@ -504,8 +504,9 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 /etc/kandelo/exchange-handlers.d/90-retro-rom.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/90-retro-rom.handler package=retro-emulators
 
 # @section scummvm-launchers
-/usr/bin/scummvm f 0755 artifact=launch package=scummvm
-/usr/bin/scummvm-play f 0755 artifact=play package=scummvm
+# Run the deferred engine under a supervisor and provide the freeware launcher.
+/usr/bin/scummvm f 0755 src=images/vfs/manifests/shell/files/usr/bin/scummvm package=scummvm
+/usr/bin/scummvm-play f 0755 src=images/vfs/manifests/shell/files/usr/bin/scummvm-play package=scummvm
 
 # @section scummvm-data
 /usr/share/scummvm-play d 0755

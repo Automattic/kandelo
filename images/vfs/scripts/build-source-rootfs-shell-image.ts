@@ -3,9 +3,7 @@ import { installManifestNodes } from "./install-manifest-nodes";
 import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import { SHELL_EAGER_ARCHIVES } from "../lib/init/shell-archive-manifests";
-import { scummvmPlayScript } from "./scummvm-play-script";
 
-export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
 import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
 import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from './runtime-side-modules';
@@ -244,109 +242,6 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     command: "/usr/bin/ffplay -autoexit -f lavfi 'testsrc=duration=60:size=320x240:rate=10[out0];sine=duration=60[out1]'",
   },
 } as const;
-
-/**
- * The game machines' supervisor loop, shared by their launch wrappers: the
- * ScummVM wrapper below, and the DOOM and Quake wrappers the fbdoom and
- * tyrquake packages ship (packages/registry/fbdoom/doom-launch,
- * packages/registry/tyrquake/quake-launch), which carry a copy that
- * source-rootfs-shell-bridge.test.ts keeps identical to this one.
- *
- * Kandelo exchange hands a dropped WAD, pak or zip to a handler running as
- * the handler account (docs/architecture.md, "Kandelo exchange"). The handler
- * puts the file in place and asks the running game to pick it up by sending
- * SIGHUP to the wrapper, whose pid it reads from a pid file. The wrapper runs
- * the engine as its child: on SIGHUP it stops the engine (SIGTERM, then waits
- * so the display is free) and starts it again; when the engine exits for any
- * other reason the wrapper exits with its status, so the shell prompt returns
- * and the machine's dock actions, which stop the display owner and type their
- * own command, work as before. Ctrl+C is forwarded as SIGTERM, which the
- * engine does not ignore in this non-interactive shell (SIGINT is ignored in
- * an asynchronous list).
- *
- * `supervise PIDFILE ARGS...` expects a function `start_engine` that starts
- * the engine in the background with ARGS, its standard input redirected from
- * descriptor 3 (`<&3 3<&-`), and sets `engine` to its pid. Why fd 3: POSIX
- * gives an asynchronous list in a shell without job control /dev/null as its
- * standard input, and these engines read the keyboard from standard input,
- * so an engine started with a bare `&` never saw a key. supervise saves the
- * terminal on fd 3 before the first start.
- */
-export const SUPERVISE_FUNCTION = `supervise() {
-    pidfile="$1"
-    shift
-    exec 3<&0
-    echo $$ > "$pidfile"
-    restart=0
-    trap 'restart=1; kill -TERM "$engine" 2>/dev/null' HUP
-    trap 'kill -TERM "$engine" 2>/dev/null; wait "$engine"; rm -f "$pidfile"; exit 130' INT TERM
-    while :; do
-        restart=0
-        start_engine "$@"
-        status=0
-        wait "$engine" || status=$?
-        # A trapped signal ends the wait early; wait for the engine itself.
-        while kill -0 "$engine" 2>/dev/null; do wait "$engine" || status=$?; done
-        [ "$restart" = 1 ] || break
-    done
-    rm -f "$pidfile"
-    exit "$status"
-}
-`;
-
-/**
- * The ScummVM demo's launch wrapper, written eagerly to /usr/bin/scummvm.
- * It execs the lazy engine at /usr/libexec/scummvm (an absolute path, so PATH
- * cannot recurse into this wrapper) after two pieces of setup:
- *
- * - SDL's display follows where it is launched. Inside a Wayland session (a
- *   compositor's socket at $XDG_RUNTIME_DIR/wayland-0, e.g. from Omarchy's
- *   launcher or a terminal on that desktop) SDL picks its Wayland backend and
- *   ScummVM opens as a window. On a bare display (the ScummVM machine) the
- *   video driver is pinned to KMSDRM, and SDL finds the kernel's keyboard
- *   and pointer through libudev (/usr/lib/libudev.so.1, which the sdl2
- *   package's runtime_libraries installs). Audio is OSS either way.
- * - The config lives in the user's home, because ScummVM rewrites it whenever
- *   the user adds a game or changes an option. The first launch seeds it so
- *   the launcher's "Add Game" browser opens in the upload directory.
- *   gui_scale is ScummVM's own user multiplier and stays at its default of
- *   100%; the display's factor comes from SDL's display DPI, which SDL
- *   computes from the physical size the kernel reports on the connector
- *   (KMSDRM) or the compositor reports on wl_output (Wayland).
- *
- * The engine runs under the shared supervisor. The shared content importer
- * inspects uploads and starts detected games with an isolated config through
- * this wrapper. Unknown input is saved without replacing the display owner.
- *
- * Because the engine runs as an asynchronous list in a non-interactive shell,
- * POSIX has it start with SIGINT and SIGQUIT ignored, so Ctrl+C at the
- * machine's terminal (and the ScummVM machine's dock action, which sends
- * exactly that) would kill only this wrapper and orphan an engine still
- * holding the display. The supervisor forwards the interrupt as SIGTERM,
- * which the engine does not ignore (SDL turns it into a normal quit), and
- * waits for it, so the shell prompt returns only once the display is free.
- */
-function scummvmLaunchScript(program: "scummvm"): string {
-  return `#!/bin/sh
-set -e
-GAMES=/var/games/scummvm
-INI="\${HOME:-/home/maker}/${program}.ini"
-if [ ! -f "$INI" ]; then
-    printf '[scummvm]\\ngui_scale=100\\nbrowser_lastpath=%s\\n' "$GAMES" > "$INI"
-fi
-export SDL_AUDIODRIVER=dsp
-if [ -z "\${XDG_RUNTIME_DIR:-}" ] || [ ! -S "$XDG_RUNTIME_DIR/\${WAYLAND_DISPLAY:-wayland-0}" ]; then
-    export SDL_VIDEODRIVER=kmsdrm
-fi
-set +e
-${SUPERVISE_FUNCTION}
-start_engine() {
-    /usr/libexec/${program} --config="$INI" "$@" <&3 3<&- &
-    engine=$!
-}
-supervise /run/user/1000/${program}-launch.pid "$@"
-`;
-}
 
 /**
  * The freeware games the ScummVM machine can fetch: one tracked data file,
@@ -1532,10 +1427,7 @@ export async function buildSourceRootfsShellImage(
   // ScummVM's engine, plugins and data are lazy. Its launchers and freeware
   // catalog are available before the engine is fetched.
   if (includes("scummvm")) {
-    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes, artifact => {
-      const script = artifact === "launch" ? scummvmLaunchScript("scummvm") : scummvmPlayScript("scummvm");
-      return new TextEncoder().encode(script);
-    });
+    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes);
     installManifestNodes(fs, readShellManifestFragment("scummvm-data"), undefined, () =>
       new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)));
   }

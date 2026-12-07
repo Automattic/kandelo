@@ -32,7 +32,6 @@ import {
   loadScummvmFreewareCatalog,
   scummvmFreewareMenuEntries,
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
-  SUPERVISE_FUNCTION,
 } from "../../images/vfs/scripts/build-source-rootfs-shell-image";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
@@ -1119,9 +1118,12 @@ describe("canonical source-rootfs shell", () => {
     expect(fbdoomWrapper).toContain(`printf 'screenblocks 10\\n' > "$HOME/.fdoom.tar/default.cfg"`);
     expect(fbdoomWrapper).toContain('exec /usr/libexec/fbdoom "$@"');
     // The DOOM and Quake wrappers carry a copy of the shell's supervisor.
+    const scummvm = readFileSync(join(repoRoot, "images/vfs/manifests/shell/files/usr/bin/scummvm"), "utf8");
+    const supervisor = scummvm.match(/^supervise\(\) \{\n[\s\S]*?^\}\n/m);
+    expect(supervisor).not.toBeNull();
     for (const wrapper of ["fbdoom/doom-launch", "tyrquake/quake-launch"]) {
       expect(readFileSync(join(repoRoot, "packages/registry", wrapper), "utf8"), wrapper)
-        .toContain(SUPERVISE_FUNCTION);
+        .toContain(supervisor![0]);
     }
     // Retired desktop programs and launchers are absent, not hidden entries
     // that retain their build dependencies.

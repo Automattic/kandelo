@@ -1,0 +1,38 @@
+#!/bin/sh
+set -e
+GAMES=/var/games/scummvm
+INI="${HOME:-/home/maker}/scummvm.ini"
+if [ ! -f "$INI" ]; then
+    printf '[scummvm]\ngui_scale=100\nbrowser_lastpath=%s\n' "$GAMES" > "$INI"
+fi
+export SDL_AUDIODRIVER=dsp
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -S "$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}" ]; then
+    export SDL_VIDEODRIVER=kmsdrm
+fi
+set +e
+supervise() {
+    pidfile="$1"
+    shift
+    exec 3<&0
+    echo $$ > "$pidfile"
+    restart=0
+    trap 'restart=1; kill -TERM "$engine" 2>/dev/null' HUP
+    trap 'kill -TERM "$engine" 2>/dev/null; wait "$engine"; rm -f "$pidfile"; exit 130' INT TERM
+    while :; do
+        restart=0
+        start_engine "$@"
+        status=0
+        wait "$engine" || status=$?
+        # A trapped signal ends the wait early; wait for the engine itself.
+        while kill -0 "$engine" 2>/dev/null; do wait "$engine" || status=$?; done
+        [ "$restart" = 1 ] || break
+    done
+    rm -f "$pidfile"
+    exit "$status"
+}
+
+start_engine() {
+    /usr/libexec/scummvm --config="$INI" "$@" <&3 3<&- &
+    engine=$!
+}
+supervise /run/user/1000/scummvm-launch.pid "$@"
