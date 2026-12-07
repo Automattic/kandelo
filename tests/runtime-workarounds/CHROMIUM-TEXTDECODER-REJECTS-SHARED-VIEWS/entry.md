@@ -25,8 +25,9 @@ debug string) is a view over a `SharedArrayBuffer`.
 
 Each site copies the bytes into an ordinary `ArrayBuffer` (`slice()` or
 `Uint8Array.set`) before `decode()`. The cost is one small copy per string.
-The tagged sites are in `host/src/kernel-worker.ts`, `host/src/worker-main.ts`
-and `host/src/webgl/bridge.ts`; find them with
+The tagged sites are in `host/src/kernel-worker.ts` and
+`host/src/worker-main.ts` (a third, in the old WebGL bridge, went with the
+Rust GPU switch); find them with
 `git grep -n "RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS"`.
 Other host code may also copy before decoding without a comment that says why.
 
@@ -55,10 +56,8 @@ string), actual (TypeError), versions.
 
 A released Chromium (and Firefox, if it is confirmed there) accepts shared
 views. Then remove the copies whose only reason is this defect, and retire
-the entry. Two sites keep their copy even then, because it also guards
+the entry. One site keeps its copy even then, because it also guards
 against another hazard: `host/src/worker-main.ts` (the dlopen name read,
-where compilation may grow or detach memory) and `host/src/webgl/bridge.ts`
-(the shader source read, where the copy also protects against
-SharedArrayBuffer grow races). Their tag comments say so; when retiring,
-reword those two comments and remove the tag rather than the copy. Check
+where compilation may grow or detach memory). Its tag comment says so; when
+retiring, reword that comment and remove the tag rather than the copy. Check
 the other sites for the same second reason before deleting them.

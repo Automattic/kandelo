@@ -1,9 +1,10 @@
 id = "WEBGL-ESSL100-PARAMETER-SCOPE"
 kind = "bug"
-status = "confirmed"
+status = "retired"
 runtimes = ["chromium", "firefox", "webkit"]
 summary = "ESSL100 function bodies cannot hide a same-named function parameter"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
 
 [[repro]]
 kind = "browser-page"

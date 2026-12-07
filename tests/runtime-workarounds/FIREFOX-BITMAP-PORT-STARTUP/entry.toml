@@ -1,6 +1,7 @@
 id = "FIREFOX-BITMAP-PORT-STARTUP"
 kind = "bug"
-status = "suspected"
+status = "retired"
 runtimes = ["firefox"]
 summary = "Suspected ImageBitmap deserialization failure before the display Worker is initialized"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
