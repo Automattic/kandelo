@@ -1,15 +1,19 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
+import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
 import type { VfsImageFilesystem } from "../src/vfs/vfs-image-filesystem";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { groupedFixture } from "./centralized-test-helper";
 
 type Compositor = "cage" | "sway" | "labwc";
 
 /** The card has a render node, so wlroots' automatic choice is its GLES2
- *  renderer, which draws through the host's WebGL2 bridge. The Node host
- *  has no WebGL2, so these sessions ask for the pixman renderer. */
+ *  renderer, which draws through the kgpu driver (kgpu-desktop.test.ts
+ *  covers it). These smokes ask for the pixman renderer, which composites
+ *  into dumb buffers. */
 export const WLROOTS_ENV = [
   "LIBSEAT_BACKEND=noop",
   "WLR_RENDERER=pixman",
@@ -66,4 +70,43 @@ export function sessionRootfs(
   unpackZip(fs, "/usr/share/X11/xkb", xkb!);
   unpackZip(fs, "/usr/share/libinput", quirks!);
   return fs.saveImage();
+}
+
+/** The memory group a grouped session's host enables (as kgpu-desktop's). */
+export const SESSION_MEMORY_GROUP = { maximumPages: 16384 };
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+/** `ordinary` at `path`, and its grouped image where exec and
+ *  `spawnFromVfs(..., { executionBackend: "memory-group" })` find it.
+ *
+ *  WHY grouped: every machine is a kgpu display machine, which gives dumb
+ *  buffers only to memory-group processes (`refuse_ordinary_dumb`). The
+ *  pixman renderer composites into dumb buffers, and libgbm and libkwl
+ *  clients allocate them too. `grouped` is the package's own grouped
+ *  output where it has one; a test fixture is converted here. */
+export function groupedProgram(path: string, ordinary: Uint8Array, grouped = groupedFixture(ordinary)): SessionFile[] {
+  return [
+    { path, bytes: ordinary, mode: 0o755 },
+    { path: sharedMemoryProgramPath(sha256(ordinary)), bytes: grouped, mode: 0o755 },
+  ];
+}
+
+/** The compositor at /usr/bin/<compositor>, grouped from its package's
+ *  `-shared.zip` output. Launch it with `spawnFromVfs` and
+ *  `executionBackend: "memory-group"`. */
+export function compositorFiles(compositor: "cage" | "sway"): SessionFile[] {
+  return packageProgram(`/usr/bin/${compositor}`, `programs/${compositor}/${compositor}`);
+}
+
+/** A package program (`<output>.wasm`) at `path`, grouped from its
+ *  `<output>-shared.zip`. */
+export function packageProgram(path: string, output: string): SessionFile[] {
+  const archive = new Uint8Array(readFileSync(resolveBinary(`${output}-shared.zip`)!));
+  const entries = parseZipCentralDirectory(archive);
+  if (entries.length !== 1 || entries[0]!.fileName !== "program.wasm") {
+    throw new Error(`${output}-shared.zip must hold exactly program.wasm`);
+  }
+  return groupedProgram(path, new Uint8Array(readFileSync(resolveBinary(`${output}.wasm`)!)),
+    extractZipEntry(archive, entries[0]!));
 }

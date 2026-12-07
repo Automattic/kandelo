@@ -217,12 +217,14 @@ archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput f
 /usr/share/scummvm/scummclassic.zip f 0644 artifact=programs/scummvm/share/scummvm/scummclassic.zip lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/scummclassic.zip package=scummvm id=scummvm-theme-classic
 /usr/share/scummvm/gui-icons.dat f 0644 artifact=programs/scummvm/share/scummvm/gui-icons.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/gui-icons.dat package=scummvm id=scummvm-gui-icons
 /usr/share/scummvm/fonts.dat f 0644 artifact=programs/scummvm/share/scummvm/fonts.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/fonts.dat package=scummvm id=scummvm-fonts
-/usr/libexec/scummvm-static f 0755 artifact=programs/scummvm-static/scummvm-static.wasm lazy_url=kandelo-lazy:programs/scummvm-static/scummvm-static.wasm package=scummvm-static id=scummvm-static
-/usr/share/scummvm-static/scummremastered.zip f 0755 artifact=programs/scummvm-static/share/scummvm-static/scummremastered.zip lazy_url=kandelo-lazy:programs/scummvm-static/share/scummvm-static/scummremastered.zip package=scummvm-static id=scummvm-static-data-scummremastered.zip
-/usr/share/scummvm-static/scummmodern.zip f 0755 artifact=programs/scummvm-static/share/scummvm-static/scummmodern.zip lazy_url=kandelo-lazy:programs/scummvm-static/share/scummvm-static/scummmodern.zip package=scummvm-static id=scummvm-static-data-scummmodern.zip
-/usr/share/scummvm-static/scummclassic.zip f 0755 artifact=programs/scummvm-static/share/scummvm-static/scummclassic.zip lazy_url=kandelo-lazy:programs/scummvm-static/share/scummvm-static/scummclassic.zip package=scummvm-static id=scummvm-static-data-scummclassic.zip
-/usr/share/scummvm-static/gui-icons.dat f 0755 artifact=programs/scummvm-static/share/scummvm-static/gui-icons.dat lazy_url=kandelo-lazy:programs/scummvm-static/share/scummvm-static/gui-icons.dat package=scummvm-static id=scummvm-static-data-gui-icons.dat
-/usr/share/scummvm-static/fonts.dat f 0755 artifact=programs/scummvm-static/share/scummvm-static/fonts.dat lazy_url=kandelo-lazy:programs/scummvm-static/share/scummvm-static/fonts.dat package=scummvm-static id=scummvm-static-data-fonts.dat
+/usr/share/scummvm/drascula.dat f 0644 artifact=programs/scummvm/share/scummvm/drascula.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/drascula.dat package=scummvm id=scummvm-engine-data-drascula.dat
+/usr/share/scummvm/lure.dat f 0644 artifact=programs/scummvm/share/scummvm/lure.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/lure.dat package=scummvm id=scummvm-engine-data-lure.dat
+/usr/share/scummvm/queen.tbl f 0644 artifact=programs/scummvm/share/scummvm/queen.tbl lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/queen.tbl package=scummvm id=scummvm-engine-data-queen.tbl
+/usr/share/scummvm/sky.cpt f 0644 artifact=programs/scummvm/share/scummvm/sky.cpt lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/sky.cpt package=scummvm id=scummvm-engine-data-sky.cpt
+/usr/share/scummvm/got.gfx f 0644 artifact=programs/scummvm/share/scummvm/got.gfx lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/got.gfx package=scummvm id=scummvm-engine-data-got.gfx
+/usr/share/scummvm/got.aud f 0644 artifact=programs/scummvm/share/scummvm/got.aud lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/got.aud package=scummvm id=scummvm-engine-data-got.aud
+/usr/share/scummvm/macgui.dat f 0644 artifact=programs/scummvm/share/scummvm/macgui.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/macgui.dat package=scummvm id=scummvm-engine-data-macgui.dat
+/usr/share/scummvm/classicmacfonts.dat f 0644 artifact=programs/scummvm/share/scummvm/classicmacfonts.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/classicmacfonts.dat package=scummvm id=scummvm-engine-data-classicmacfonts.dat
 /usr/lib/scummvm/libscumm.so f 0644 artifact=programs/scummvm/lib/scummvm/libscumm.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libscumm.so package=scummvm id=scummvm-engine-scumm
 /usr/lib/scummvm/libsky.so f 0644 artifact=programs/scummvm/lib/scummvm/libsky.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libsky.so package=scummvm id=scummvm-engine-sky
 /usr/lib/scummvm/libdrascula.so f 0644 artifact=programs/scummvm/lib/scummvm/libdrascula.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libdrascula.so package=scummvm id=scummvm-engine-drascula
@@ -248,13 +250,13 @@ archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput f
 /usr/share/retro-emulators/roms/240pee.nes f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pee.nes lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pee.nes package=retro-emulators id=retro-emulators-rom-nes
 /usr/share/retro-emulators/roms/240pSuite-md-1.21.bin f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pSuite-md-1.21.bin lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pSuite-md-1.21.bin package=retro-emulators id=retro-emulators-rom-md
 /usr/share/retro-emulators/roms/240pSuite-snes-1.03.sfc f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pSuite-snes-1.03.sfc lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pSuite-snes-1.03.sfc package=retro-emulators id=retro-emulators-rom-snes
-/usr/bin/sdl2 f 0755 artifact=programs/sdl2.wasm lazy_url=kandelo-lazy:programs/sdl2.wasm package=sdl2-demo id=sdl2
+/usr/bin/sdl2 f 0755 artifact=programs/sdl2-demo/sdl2.wasm lazy_url=kandelo-lazy:programs/sdl2-demo/sdl2.wasm package=sdl2-demo id=sdl2
 /usr/libexec/fbdoom f 0755 artifact=programs/fbdoom/fbdoom.wasm lazy_url=kandelo-lazy:programs/fbdoom/fbdoom.wasm package=fbdoom id=fbdoom
 /usr/bin/fbdoom f 0755 artifact=programs/fbdoom/fbdoom-wrapper lazy_url=kandelo-lazy:programs/fbdoom/fbdoom-wrapper package=fbdoom id=fbdoom-wrapper
 /usr/bin/doom-launch f 0755 artifact=programs/fbdoom/doom-launch lazy_url=kandelo-lazy:programs/fbdoom/doom-launch package=fbdoom id=doom-launch
 /usr/bin/doom-activity f 0755 artifact=programs/fbdoom/doom-activity lazy_url=kandelo-lazy:programs/fbdoom/doom-activity package=fbdoom id=doom-activity
 /usr/libexec/kandelo/doom-load-wad f 0755 artifact=programs/fbdoom/doom-load-wad lazy_url=kandelo-lazy:programs/fbdoom/doom-load-wad package=fbdoom id=doom-load-wad
-/usr/bin/modeset f 0755 artifact=programs/modeset.wasm lazy_url=kandelo-lazy:programs/modeset.wasm package=modeset id=modeset
+/usr/bin/modeset f 0755 artifact=programs/modeset/modeset.wasm lazy_url=kandelo-lazy:programs/modeset/modeset.wasm package=modeset id=modeset
 /usr/bin/espeak-ng f 0755 artifact=programs/espeak-ng/espeak-ng.wasm lazy_url=kandelo-lazy:programs/espeak-ng/espeak-ng.wasm package=espeak-ng id=espeak-ng
 /usr/bin/sqlite3 f 0755 artifact=programs/sqlite3.wasm lazy_url=kandelo-lazy:programs/sqlite3.wasm package=sqlite-cli id=sqlite-cli
 /usr/bin/lha f 0755 artifact=programs/lha.wasm lazy_url=kandelo-lazy:programs/lha.wasm package=lhasa id=lhasa
@@ -495,11 +497,8 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 # @section scummvm-launchers
 /usr/bin/scummvm f 0755 artifact=launch package=scummvm
 /usr/bin/scummvm-play f 0755 artifact=play package=scummvm
-/usr/bin/scummvm-static f 0755 artifact=launch package=scummvm-static
-/usr/bin/scummvm-static-play f 0755 artifact=play package=scummvm-static
 
 # @section scummvm-data
-# Shared by the two ScummVM launchers.
 /usr/share/scummvm-play d 0755
 /usr/share/scummvm-play/games.tsv f 0644 artifact=catalog package=shell
 /var/games/scummvm d 0755 1000 1000

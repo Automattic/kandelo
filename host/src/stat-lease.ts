@@ -1,3 +1,4 @@
+import { wasmModuleImports } from "./wasm-module-reflection";
 import { KIFS_STAT_CERTIFICATE as CERT } from "./generated/abi";
 import { STAT_CACHE_MODULE, STAT_CACHE_SYSCALL_BITS, STAT_CACHE_SYSCALL_MASK } from "./generated/program-extensions";
 
@@ -134,7 +135,7 @@ export interface StatLeaseBinding {
 }
 
 export function importsStatCache(module: WebAssembly.Module): boolean {
-  return WebAssembly.Module.imports(module).some(entry => entry.module === STAT_CACHE_MODULE);
+  return wasmModuleImports(module).some(entry => entry.module === STAT_CACHE_MODULE);
 }
 
 export function makeStatLeaseImport(

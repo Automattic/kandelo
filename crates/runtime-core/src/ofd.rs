@@ -5,7 +5,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, UnsafeCell};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::flags::{O_ACCMODE, O_APPEND, O_NONBLOCK, O_PATH};
 
@@ -335,62 +335,6 @@ pub enum FileType {
     PcmPlayback,
 }
 
-// Kernel-issued graphics identities are never recycled within one machine.
-// An OFD slot, thread id or a client-selected name cannot identify a session
-// after close/reopen or a destroyed/recreated context.
-static NEXT_GL_ID: AtomicU32 = AtomicU32::new(1);
-pub fn allocate_gl_id() -> Result<u32, Errno> {
-    NEXT_GL_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| Errno::ENOMEM)
-}
-
-/// Live cmdbuf mapping for a process's GLES2 fd.
-///
-/// Populated by the GLIO_INIT path and the cmdbuf mmap path. The
-/// `submit_seq` counter is bumped by every successful `GLIO_SUBMIT`
-/// and is used for host-side debug-ring correlation.
-#[derive(Clone, Copy, Debug)]
-pub struct CmdbufBinding {
-    /// Offset within the process's wasm `Memory`.
-    pub addr: usize,
-    /// Length in bytes.
-    pub len: usize,
-    /// Monotonic `GLIO_SUBMIT` counter — used for host-side debug ring
-    /// correlation; never read by user space.
-    pub submit_seq: u64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct GlCurrentState {
-    pub owner_tid: u32,
-    pub draw_surface_id: u32,
-    pub read_surface_id: u32,
-}
-
-/// Per-fd GL state for `/dev/dri/renderD128` handles, hung off
-/// [`DriFdState`] below. Each fresh `open()` of renderD128 yields a
-/// new `GlState`; same-process dup aliases share it. Forked descriptions
-/// share cleanup/storage leases but do not inherit executable GL state.
-/// Renderer address-space ownership remains with `owner_pid`.
-#[derive(Clone, Debug, Default)]
-pub struct GlState {
-    pub session_id: u32,
-    pub owner_pid: i32,
-    /// Display root or object session; display_id is the root's globally
-    /// fresh session identity, independent of fd/OFD slot reuse.
-    pub role: u32,
-    pub display_id: u32,
-    /// Exact DRM description supplying the EGL display. Object sessions may
-    /// use a separate render-node fd while retaining this root identity.
-    pub display_file_id: Option<OfdId>,
-    pub initialized: bool,
-    pub context_id: Option<u32>,
-    pub surface_id: Option<u32>,
-    pub current: Option<GlCurrentState>,
-    pub cmdbuf: Option<CmdbufBinding>,
-}
-
 /// State for a prime-fd OFD: capability cookie binding fd → bo.
 ///
 /// Set when a `DRM_IOCTL_PRIME_HANDLE_TO_FD` allocates a new
@@ -436,94 +380,6 @@ const _: () = assert!(
         && crate::sysfs::SYSFS_DIR_HANDLE != crate::rootfs::ROOTFS_DIR_SENTINEL
 );
 
-/// Cleanup authority and storage are shared by inherited open descriptions;
-/// command mappings and current-thread state remain address-space local.
-#[derive(Clone, Copy, Debug)]
-pub struct GlResourceOwner {
-    pub native_live: bool,
-    /// Bounds only, for revocation after the owner closes its descriptor.
-    /// Children never receive command submission authority through this lease.
-    pub cmdbuf_range: Option<(usize, usize)>,
-    pub pid: i32,
-    pub session_id: u32,
-    pub role: u32,
-}
-
-/// Storage identity is independent of the session which created it. One BO
-/// hold belongs to this record; owner and current draw/read references keep
-/// the record alive without duplicating the backing hold.
-#[derive(Debug)]
-pub struct GlSurface {
-    pub id: u32,
-    pub pid: i32,
-    pub display_id: u32,
-    pub owner_alive: bool,
-    pub width: u32,
-    pub height: u32,
-    pub target_bo: Option<crate::dri::BoId>,
-    pub pending_target_bo: Option<crate::dri::BoId>,
-}
-
-#[derive(Clone, Debug)]
-pub struct SharedGlSurface(Rc<RefCell<GlSurface>>);
-impl SharedGlSurface {
-    pub fn new(surface: GlSurface) -> Self {
-        Self(Rc::new(RefCell::new(surface)))
-    }
-    pub fn borrow(&self) -> core::cell::Ref<'_, GlSurface> {
-        self.0.borrow()
-    }
-    pub fn borrow_mut(&self) -> core::cell::RefMut<'_, GlSurface> {
-        self.0.borrow_mut()
-    }
-    pub fn into_last(self) -> Option<GlSurface> {
-        Rc::try_unwrap(self.0).ok().map(RefCell::into_inner)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct GlResources {
-    pub owner: Option<GlResourceOwner>,
-    pub surface: Option<SharedGlSurface>,
-    pub draw_surface: Option<SharedGlSurface>,
-    pub read_surface: Option<SharedGlSurface>,
-    /// Cleanup reachability after the creating image closes its local fd.
-    /// Inherited descriptions do not grant command execution authority.
-    pub current_tid: Option<u32>,
-    /// A surface creation has not yet acknowledged acceptance.
-    pub pending_surface_bo: Option<crate::dri::BoId>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct SharedGlResources(Rc<RefCell<GlResources>>);
-impl SharedGlResources {
-    pub fn borrow(&self) -> core::cell::Ref<'_, GlResources> {
-        self.0.borrow()
-    }
-    pub fn borrow_mut(&self) -> core::cell::RefMut<'_, GlResources> {
-        self.0.borrow_mut()
-    }
-    pub fn downgrade(&self) -> WeakGlResources {
-        WeakGlResources(Rc::downgrade(&self.0))
-    }
-    pub fn into_last(self) -> Option<GlResources> {
-        Rc::try_unwrap(self.0).ok().map(RefCell::into_inner)
-    }
-}
-
-/// Owner-image teardown can find inherited leases after its last local close.
-/// A weak reference never extends the open description or backing lifetime.
-#[derive(Clone, Debug)]
-pub struct WeakGlResources(Weak<RefCell<GlResources>>);
-impl WeakGlResources {
-    pub fn upgrade(&self) -> Option<SharedGlResources> {
-        self.0.upgrade().map(SharedGlResources)
-    }
-    pub fn ptr_eq(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.0, &other.0)
-    }
-}
-
 /// GEM names belong to the DRM open file description, including its allocator.
 /// Each map entry owns one BO reference, regardless of inherited fd aliases.
 #[derive(Debug)]
@@ -568,11 +424,6 @@ impl SharedGemNamespace {
 #[derive(Clone, Debug, Default)]
 pub struct DriFdState {
     pub gem: SharedGemNamespace,
-    /// GL session state for this fd's renderD128 handle. `None`
-    /// until `GLIO_INIT` succeeds; `Some` until `GLIO_TERMINATE` /
-    /// last close / exec.
-    pub gl: Option<GlState>,
-    pub gl_resources: SharedGlResources,
     /// DRM sync-object handles (`drm_file.syncobj_idr`): per open file
     /// description, shared by its aliases like the GEM namespace.
     pub syncobjs: crate::dri::syncobj::SharedSyncobjs,
@@ -809,7 +660,6 @@ impl DriOfdState {
 pub struct DriTransferSnapshot {
     identity: OfdId,
     gem: Weak<RefCell<GemNamespace>>,
-    resources: Weak<RefCell<GlResources>>,
     kms: Option<Weak<RefCell<KmsFdState>>>,
     syncobjs: crate::dri::syncobj::WeakSyncobjs,
 }
@@ -822,21 +672,16 @@ impl DriTransferSnapshot {
                 return None;
             }
         };
-        Some(Self { identity, gem: Rc::downgrade(&dri.gem.0),
-            resources: Rc::downgrade(&dri.gl_resources.0), kms,
+        Some(Self { identity, gem: Rc::downgrade(&dri.gem.0), kms,
             syncobjs: dri.syncobjs.downgrade() })
     }
     pub fn identity(&self) -> OfdId { self.identity }
     pub fn is_card(&self) -> bool { self.kms.is_some() }
     pub fn retain(&self) -> Result<Box<DriOfdState>, Errno> {
         let gem = self.gem.upgrade().ok_or(Errno::EBADF)?;
-        let resources = self.resources.upgrade().ok_or(Errno::EBADF)?;
         let kms = self.kms.as_ref().map(|kms| kms.upgrade().ok_or(Errno::EBADF)).transpose()?;
-        // File resources are shared; command addresses/current-thread authority
-        // belong to the sending process and must never cross this boundary.
         let syncobjs = self.syncobjs.upgrade().ok_or(Errno::EBADF)?;
-        let dri = DriFdState { gem: SharedGemNamespace(gem), gl: None,
-            gl_resources: SharedGlResources(resources), syncobjs };
+        let dri = DriFdState { gem: SharedGemNamespace(gem), syncobjs };
         Box::try_new(match kms {
             Some(kms) => DriOfdState::Card { dri, kms: SharedKmsFile(kms) },
             None => DriOfdState::RenderNode(dri),
@@ -1623,9 +1468,6 @@ impl OfdTable {
             self.entries.try_reserve(required.saturating_sub(self.entries.len())).map_err(|_|Errno::ENOMEM)?;
             let mut inherited=parent.try_clone()?;
             inherited.ref_count=0;
-            // Namespace and file resources are shared; parent's command
-            // addresses/current-thread GL authority never become the child's.
-            if let Some(dri)=inherited.dri_mut() {dri.gl=None;}
             inherited.reset_directory_iterator_for_reopen();
             while self.entries.len() < required { self.entries.push(OfdSlot::Free); }
             self.entries[target.index]=OfdSlot::Open(inherited);
@@ -1844,7 +1686,6 @@ impl OfdTable {
                     }
                     child_dri.gem = source_dri.gem.clone();
                 }
-                child_dri.gl_resources = source_dri.gl_resources.clone();
                 // Sync-object handles are not on the fork wire; the child's
                 // description is the parent's, so it shares their namespace.
                 child_dri.syncobjs = source_dri.syncobjs.clone();

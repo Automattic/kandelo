@@ -1,5 +1,9 @@
 # FIREFOX-OFFSCREEN-CONTEXT-REACQUISITION
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed on installed Firefox 159.0, macOS, headless with an
 isolated profile. Not filed upstream.
 

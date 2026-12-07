@@ -11,7 +11,7 @@
 // drives them.
 
 use super::*;
-use crate::dri::fence::{Fence, Source, SwTimeline, Timeline};
+use crate::dri::fence::{SwTimeline, Timeline};
 use crate::dri::sync_file::{self, SyncFile};
 use wasm_posix_shared::dri_sync::*;
 use wasm_posix_shared::poll::{POLLIN, POLLOUT};
@@ -1133,90 +1133,4 @@ fn dma_buf_sync_file_export_and_import_follow_the_reservation() {
     assert_eq!(fds[0].revents, POLLIN | POLLOUT);
 }
 
-// ── host GL fences ─────────────────────────────────────────────────────────
-
-#[test]
-fn a_waiter_on_a_host_fence_starts_host_polling() {
-    let mut d = drm();
-    let export_id = crate::dri::fence::allocate_export_id().unwrap();
-    let fence = Fence::pending(crate::dri::fence::context_alloc(), 1, "kandelo-drm",
-        Timeline::Static("gles"), Source::HostGl { export_id });
-    let fd = sync_file::install_fd(&mut d.proc, SyncFile::new(fence), true).unwrap();
-    assert!(!crate::dri::fence::host_work_pending(), "no waiter: no host work");
-    // A syncobj holding it, with no waiter, still costs the host nothing.
-    let h = d.create(0);
-    d.import(h, fd, 0).unwrap();
-    assert!(!crate::dri::fence::host_work_pending());
-    // A poller is a waiter.
-    assert!(!d.readable(fd));
-    assert_eq!(crate::dri::fence::host_requests(),
-        alloc::vec![(export_id, crate::dri::fence::HOST_REQUEST_POLL)]);
-    crate::dri::fence::host_signaled(export_id, 0, d.now()).unwrap();
-    assert!(d.readable(fd));
-    assert_eq!(d.wait(&[h], 0, 0), Ok(0));
-}
-
 // ── implicit sync of GL work ───────────────────────────────────────────────
-
-/// A GL submission from a process that names a buffer with a pending
-/// implicit writer waits, before the host runs anything, until the writer
-/// signals; fence queries never wait; a caught signal stays pending while
-/// it waits (the call cannot fail with EINTR).
-#[test]
-fn gl_work_waits_for_the_implicit_fences_of_buffers_the_process_names() {
-    use wasm_posix_shared::dri::*;
-    use wasm_posix_shared::gl;
-    let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (proc, host, fd) = glio_query_preflight_fixture();
-    let mut d = Drm { proc, host, fd };
-    d.host.monotonic_time = Some((100, 0));
-    let created = d.io(fd, DRM_IOCTL_MODE_CREATE_DUMB, WpkDrmModeCreateDumb { width: 4, height: 4,
-        bpp: 32, ..Default::default() }).unwrap();
-    let prime = d.io(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, WpkDrmPrimeHandle { handle: created.handle,
-        flags: wasm_posix_shared::flags::O_RDWR, fd: -1 }).unwrap().fd;
-    let submit = |d: &mut Drm| {
-        let mut bytes = [0u8; 8];
-        bytes[4..8].copy_from_slice(&8u32.to_le_bytes());
-        sys_ioctl(&mut d.proc, &mut d.host, d.fd, gl::GLIO_SUBMIT, &mut bytes)
-    };
-    // No fence anywhere: the submission runs.
-    submit(&mut d).unwrap();
-    let ran = d.host.gl_submit_sessions.len();
-    // A producer's render-complete fence imported as the buffer's writer.
-    let mut producer = sw("producer");
-    let writer = d.sw_fd(&mut producer, 1);
-    d.io(prime, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DmaBufSyncFile { flags: DMA_BUF_SYNC_WRITE,
-        fd: writer }).unwrap();
-    assert_eq!(submit(&mut d), Err(Errno::EAGAIN));
-    assert_eq!(d.host.gl_submit_sessions.len(), ran, "nothing reached the host");
-    let (pid, tid) = (d.proc.pid, d.proc.pid);
-    assert!(crate::dri::implicit_sync::waits_uninterruptibly(pid, tid));
-    // A query that reads back waits too; a fence query does not.
-    let mut finish = [0u8; 24];
-    finish[..4].copy_from_slice(&gl::QOP_FINISH.to_le_bytes());
-    assert_eq!(sys_ioctl(&mut d.proc, &mut d.host, fd, gl::GLIO_QUERY, &mut finish), Err(Errno::EAGAIN));
-    glio_fence_query_test(&mut d.proc, &mut d.host, fd, gl::QOP_FENCE_STATUS).unwrap();
-    // Loss diagnosis must not wait on a writer that may itself have failed.
-    // The scope receipt reads no buffer and must still reach the host.
-    let mut scope = [0u8; 24];
-    scope[..4].copy_from_slice(&gl::QOP_CONTEXT_RESET_SCOPE.to_le_bytes());
-    scope[12..16].copy_from_slice(&32u32.to_le_bytes());
-    scope[16..20].copy_from_slice(&12u32.to_le_bytes());
-    sys_ioctl(&mut d.proc, &mut d.host, fd, gl::GLIO_QUERY, &mut scope).unwrap();
-    assert_eq!(d.host.gl_query_inputs.last(), Some(&(gl::QOP_CONTEXT_RESET_SCOPE, alloc::vec![], 12)));
-    producer.inc(1, d.now());
-    submit(&mut d).unwrap();
-    assert_eq!(d.host.gl_submit_sessions.len(), ran + 1);
-    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(pid, tid));
-    // A reader's fence makes a submission wait too: it may write the buffer.
-    let mut display = sw("display");
-    let reader = d.sw_fd(&mut display, 1);
-    d.io(prime, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, DmaBufSyncFile { flags: DMA_BUF_SYNC_READ,
-        fd: reader }).unwrap();
-    assert_eq!(submit(&mut d), Err(Errno::EAGAIN));
-    // The process goes away while parked: its record goes with it.
-    crate::wait_park::retire_process(pid);
-    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(pid, tid));
-    display.inc(1, d.now());
-    submit(&mut d).unwrap();
-}

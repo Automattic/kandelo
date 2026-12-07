@@ -87,6 +87,10 @@ pub struct ProcessTable {
     exec_controls: crate::exec_control::Controls,
     root_controls: crate::root_control::Roots,
     retirement_controls: crate::retirement_control::Controls,
+    /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
+    /// Held here because its submissions pin memory-group storage, which
+    /// this table also owns.
+    kgpu: crate::dri::kgpu::KgpuDevice,
     current_pid: u32,
     /// Next machine-wide process or thread identity to consider.
     ///
@@ -243,7 +247,6 @@ pub trait ProcessRemovalIo {
     fn close_directory(&mut self, handle: i64);
     fn close_file(&mut self, handle: i64);
     fn close_network(&mut self, handle: i32);
-    fn destroy_bo(&mut self, bo_id: u32);
     fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect);
     fn unbind_framebuffer(&mut self, pid: u32);
 }
@@ -252,7 +255,6 @@ impl<Host: crate::process::HostIO + ?Sized> ProcessRemovalIo for Host {
     fn close_directory(&mut self, handle: i64) { let _ = self.host_close(handle); }
     fn close_file(&mut self, handle: i64) { let _ = self.host_close(handle); }
     fn close_network(&mut self, handle: i32) { let _ = self.host_net_close(handle); }
-    fn destroy_bo(&mut self, bo_id: u32) { self.gbm_bo_destroy(0, bo_id); }
     fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect) {
         crate::syscalls::apply_dri_release_effect(pid as i32, effect, self);
     }
@@ -326,7 +328,6 @@ impl ProcessRemovalIo for CollectedRemovalIo {
     fn close_directory(&mut self, handle: i64) { self.directories.push(handle); }
     fn close_file(&mut self, handle: i64) { self.files.push(handle); }
     fn close_network(&mut self, handle: i32) { self.network.push(handle); }
-    fn destroy_bo(&mut self, _bo_id: u32) {}
     fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) { self.dri_effects.push(effect); }
     fn unbind_framebuffer(&mut self, _pid: u32) {}
 }
@@ -735,6 +736,27 @@ impl ProcessTable {
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
+    /// The GPU device with the memory-group owner its pins live in, borrowed
+    /// together so a submission can translate, pin and queue in one entry.
+    pub fn kgpu_parts(
+        &mut self,
+    ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups) {
+        (&mut self.kgpu, &mut self.memory_groups)
+    }
+    /// Visit every process: a kgpu vblank retires each one's flips, events
+    /// and waits (`dri::retire_kgpu_vblank`), as `with_processes` does for
+    /// the host's own vblank, from inside a table entry.
+    pub(crate) fn for_each_process_mut(&mut self, visit: impl FnMut(&mut Process)) {
+        self.processes.for_each_mut(visit);
+    }
+    /// `kgpu_parts`, with process `pid` to resolve the descriptors a
+    /// submission names its BOs by.
+    pub(crate) fn kgpu_parts_for(
+        &mut self,
+        pid: u32,
+    ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups, Option<&Process>) {
+        (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
+    }
 
     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
         &self.memory_groups
@@ -1026,6 +1048,7 @@ impl ProcessTable {
             exec_controls: crate::exec_control::Controls::new(),
             root_controls: crate::root_control::Roots::new(),
             retirement_controls: crate::retirement_control::Controls::new(),
+            kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
             next_task_id: FIRST_TASK_ID,
             current_tid: 0,
@@ -1256,17 +1279,11 @@ impl ProcessTable {
         let prepared_effect = crate::syscalls::rollback_owned_mapping_plans(&mut proc);
         let mut dri_effects = crate::syscalls::collect_dri_mapping_releases(core::mem::take(&mut proc.dri_bindings));
         dri_effects.extend(prepared_effect);
-        dri_effects.extend(crate::syscalls::collect_process_gl_image_release_effects(&mut proc));
         dri_effects.extend(crate::syscalls::collect_owned_resource_removal_effects(&mut proc));
         let dri_ofds: Vec<_> = proc.ofd_table.iter()
             .filter_map(|(idx, ofd)| ofd.dri_state.as_ref().map(|_| idx)).collect();
         for idx in dri_ofds {
-            let mut state = proc.ofd_table.get_mut(idx).unwrap().dri_state.take();
-            if let Some(state) = state.as_deref_mut() {
-                dri_effects.extend(crate::syscalls::collect_owned_gl_image_release_effects(
-                    pid as i32, state,
-                ));
-            }
+            let state = proc.ofd_table.get_mut(idx).unwrap().dri_state.take();
             dri_effects.extend(crate::syscalls::collect_dri_release_effects(pid as i32, idx, state));
         }
 
@@ -3594,7 +3611,6 @@ mod wait_tests {
             assert_eq!(bindings.len(),1); assert_eq!((bindings[0].addr,bindings[0].len,bindings[0].bo_id),(65536,65536,bo));
             assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).unwrap().refcount),2);
             let parent = table.remove_process(parent_pid).unwrap();
-            assert!(parent.dri_effects.contains(&crate::syscalls::DriReleaseEffect::UnbindBo {bo_id:bo,addr:65536,len:65536}));
             assert!(!parent.dri_effects.contains(&crate::syscalls::DriReleaseEffect::DestroyBo(bo)));
             assert_eq!(crate::dri::with_registry(|registry| registry.get(bo).unwrap().refcount),1);
             let child = table.remove_process(child_pid).unwrap();
@@ -6579,9 +6595,8 @@ mod tests {
             fn close_directory(&mut self, handle: i64) { self.record(RemovalEvent::Directory(handle)); }
             fn close_file(&mut self, handle: i64) { self.record(RemovalEvent::File(handle)); }
             fn close_network(&mut self, handle: i32) { self.record(RemovalEvent::Network(handle)); }
-            fn destroy_bo(&mut self, bo_id: u32) { self.record(RemovalEvent::Bo(bo_id)); }
             fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
-                match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => self.destroy_bo(bo_id),
+                match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => self.record(RemovalEvent::Bo(bo_id)),
                     _ => panic!("unexpected DRI effect") }
             }
             fn unbind_framebuffer(&mut self, pid: u32) { self.record(RemovalEvent::Framebuffer(pid)); }
@@ -6640,9 +6655,8 @@ mod tests {
             fn close_file(&mut self, _handle: i64) {}
             fn close_network(&mut self, _handle: i32) {}
             fn unbind_framebuffer(&mut self, _pid: u32) {}
-            fn destroy_bo(&mut self, bo_id: u32) { assert!(self.destroyed.replace(bo_id).is_none()); }
             fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
-                match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => self.destroy_bo(bo_id),
+                match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => assert!(self.destroyed.replace(bo_id).is_none()),
                     _ => panic!("unexpected DRI effect") }
             }
         }

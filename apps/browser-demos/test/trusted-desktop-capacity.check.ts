@@ -55,14 +55,15 @@ test('trusted desktop keeps twelve terminals usable and reuses closed capacity',
       { timeout: 180_000 }).toMatch(/running .*\/usr\/bin\/sway/);
 
     await footPids(page, 1, samples);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator('.kdemo-surface-controls').allInnerTexts()).join(' '),
-      { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     let twelve: number[] = [];
     for (let count = 2; count <= 12; count++) {
       await page.keyboard.press('Alt+Enter');
       twelve = await footPids(page, count, samples);
     }
-    await waitForSwayFootPrompt(page, canvas(page), 12);
+    await waitForSwayFootPrompt(page, canvas(page), 12, undefined, { tile: 'any' });
     await info.attach('twelve-terminals.png', { body: await canvas(page).screenshot(), contentType: 'image/png' });
     // Input must reach a live shell: Ctrl+D really exits the focused terminal.
     await page.keyboard.press('Control+d');
@@ -73,7 +74,7 @@ test('trusted desktop keeps twelve terminals usable and reuses closed capacity',
     expect(reopened.filter(pid => !twelve.includes(pid))).toHaveLength(1);
     for (const pid of eleven) expect(reopened).toContain(pid);
 
-    await waitForSwayFootPrompt(page, canvas(page), 12);
+    await waitForSwayFootPrompt(page, canvas(page), 12, undefined, { tile: 'any' });
     // A real guest IPC command must still be able to start at this occupancy.
     await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
     await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface')
@@ -124,27 +125,38 @@ test.describe('high-resolution desktop', () => {
       await footPids(page, 1, samples);
       // Kernel scanout statistics establish the native mode. Placeholder
       // canvas attributes differ across engines after OffscreenCanvas transfer.
-      await expect.poll(async () => (await page.locator('.kdemo-surface-controls')
-        .filter({ hasText: 'flips' }).allInnerTexts()).join(' '),
-      { timeout: 30_000 }).toMatch(/\b3072×1728\b/);
+      // The mode is the display area in device pixels: the full 3072-pixel
+      // width, and the height the page leaves above the dock, which differs
+      // by a few pixels between engines (1728 on Firefox, 1722 on WebKit, slice
+      // 7 round 12), so the height is compared with the slot, not a constant.
+      const slot = page.locator('.kmachine-primary-slot:not(.is-hidden)').first();
+      let mode: number[] = [];
+      await expect.poll(async () => {
+        const text = (await page.locator('.kdemo-surface-controls').filter({ hasText: 'flips' }).allInnerTexts()).join(' ');
+        mode = (/\b(\d+)×(\d+)\b/.exec(text) ?? []).slice(1).map(Number);
+        return mode[0];
+      }, { timeout: 30_000 }).toBe(3072);
+      const slotHeight = (await slot.boundingBox())!.height;
+      expect(Math.abs(mode[1] - slotHeight), `mode ${mode.join('x')}, slot height ${slotHeight}`).toBeLessThanOrEqual(8);
+      expect(mode[1]).toBeGreaterThanOrEqual(1700);
       await waitForSwayFootPrompt(page, canvas(page), 1);
       await page.keyboard.press('Alt+Enter');
       const tiled = await footPids(page, 2, samples);
-      await waitForSwayFootPrompt(page, canvas(page), 2);
+      await waitForSwayFootPrompt(page, canvas(page), 2, undefined, { tile: 'any' });
       await info.attach('high-resolution-two-terminals.png', { body: await canvas(page).screenshot(), contentType: 'image/png' });
       for (let cycle = 0; cycle < 6; cycle++) {
         // Moving the focused tile away and back resizes the actual Foot
         // buffers between full and half width, including the hidden surface.
         await page.keyboard.press('Alt+Shift+Digit2');
         await page.keyboard.press('Alt+Digit1');
-        await waitForSwayFootPrompt(page, canvas(page), 1);
+        await waitForSwayFootPrompt(page, canvas(page), 1, undefined, { workspaceButton: 1 });
         await proveInput(cycle, 1);
         await page.keyboard.press('Alt+Digit2');
-        await waitForSwayFootPrompt(page, canvas(page), 1);
+        await waitForSwayFootPrompt(page, canvas(page), 1, undefined, { workspaceButton: 2 });
         await proveInput(cycle, 2);
         await page.keyboard.press('Alt+Shift+Digit1');
         await page.keyboard.press('Alt+Digit1');
-        await waitForSwayFootPrompt(page, canvas(page), 2);
+        await waitForSwayFootPrompt(page, canvas(page), 2, undefined, { tile: 'any', workspaceButton: 1 });
         expect(await footPids(page, 2, samples)).toEqual(tiled);
       }
       await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });

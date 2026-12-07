@@ -1,9 +1,10 @@
 id = "CHROMIUM-COPY-TEX-RESPEC"
 kind = "bug"
-status = "confirmed"
+status = "retired"
 runtimes = ["chromium"]
 summary = "Copied pixels survive a later texture image respecification"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
 
 [[repro]]
 kind = "browser-page"

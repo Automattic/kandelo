@@ -116,12 +116,6 @@ impl GroupSharedMapping {
     pub fn group(&self) -> u32 { self.0.group }
     pub(crate) fn id(&self) -> u64 { self.0.id }
     pub fn length(&self) -> usize { self.0.length }
-    /// Lend a bounded physical transport descriptor during one synchronous
-    /// host operation. No logical name lookup or ProcessTable re-entry is
-    /// needed by the adapter; the model continues to own page lifetime.
-    pub fn with_physical_pages<T>(&self, work: impl FnOnce(u64, &[u32]) -> T) -> Result<T, Errno> {
-        self.physical()?.with_pages(work)
-    }
     pub(crate) fn only_inode_hold(&self) -> bool { self.0.strong_count() == 1 }
     pub(crate) fn install_physical(&self, pages: crate::io_owner::IoArc<crate::memory_group::object::SharedPages>) -> Result<(), Errno> {
         if pages.group() != self.group() || pages.object() != self.id() || pages.byte_length() != self.length() || !pages.allocated() {

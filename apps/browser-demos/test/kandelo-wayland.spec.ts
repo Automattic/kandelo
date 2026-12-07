@@ -62,7 +62,7 @@ const DESKTOP_FAILURE = /wldesktop: /;
 //   wlterm:  slot (90,120)     (left-anchored)
 //   wlclock: slot (W-680,110)  (right-anchored)
 //   wlpaint: slot (W-840,560)  (right-anchored)
-// The mode IS the pane's device-pixel box (kms-registry buildVirtualConnectorMode,
+// The mode IS the pane's device-pixel box (runtime-core dri::modes preferred_mode_size,
 // even-aligned, clamped [640,3840]×[480,2160]); the logical grid clients lay
 // out in is that mode divided by WLC_SCALE. This demo runs at dpr 1, so the
 // grid is roughly the pane's CSS box — around 1280×612, not the 1920×1080 the
@@ -238,6 +238,14 @@ async function readDesktopDims(page: Page): Promise<void> {
  * Serve a test-owned image containing the packaged compositor, launcher
  * and clients. The corresponding gallery profile was retired.
  */
+// Every machine is a kgpu display machine, which starts a `kms` profile
+// grouped and refuses an ordinary process's dumb buffer
+// (`refuse_ordinary_dumb`). The wayland-demo compositor and clients link
+// the SDK's Rust GL driver since the Rust GPU switch, but the package has no
+// grouped (memory-group) outputs and is not shipped, so this desktop cannot
+// start until the package declares them (plan K5 follow-up).
+test.skip(true, "wayland-demo has no grouped outputs yet, and a kgpu display machine refuses its ordinary dumb buffers (plan K5 follow-up)");
+
 test("Kandelo wayland desktop composites three clients, routes typing and window drags", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
 

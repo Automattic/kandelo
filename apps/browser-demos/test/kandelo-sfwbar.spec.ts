@@ -1,3 +1,4 @@
+import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
 import { expect, type Page } from "../playwright-test";
 import { test } from "./support/persistent-page";
 import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
@@ -5,6 +6,7 @@ import { setInternalsOpen } from "./support/dock";
 import { footFrame, type Rect } from "./support/labwc-frame";
 import { typePhysicalText } from "./support/physical-typing";
 import { runTerminalCommand } from "./support/terminal-command";
+import { attachProcs } from "./support/procs-evidence";
 
 // Every normal runner project exercises its real renderer without taking
 // desktop focus. Worker-scoped headless belongs at file scope.
@@ -524,7 +526,13 @@ async function workspaceRoundTrip(page: Page, initial: Paint) {
     await typePhysicalText(page, snapshotFunction + "sfw_snap before && "
       + "swaymsg -r 'workspace 2' > /tmp/sfwbar-switch.raw && "
       + "sfw_snap on2; " + report("on2"), { delay: 20 });
-    const [before, on2] = await readEvidence("on2");
+    // The desktop as the line was typed, and the processes if its files
+    // never appear (slice 7 Task 3c, the intermittent workspace file).
+    await test.info().attach("sfwbar-on2-desktop.png", { body: await page.screenshot(), contentType: "image/png" });
+    const [before, on2] = await readEvidence("on2").catch(async (error: unknown) => {
+      await attachProcs(page, "sfwbar-on2-procs.txt");
+      throw error;
+    });
     expect(before.phase).toBe("before"); expect(on2.phase).toBe("on2");
     focusedWorkspace(before, "1"); focusedWorkspace(on2, "2");
     expect(before.windows).toHaveLength(1);
@@ -580,8 +588,9 @@ for (const compositor of ["sway", "labwc"] as const) {
     // Why: the GTK panel is an explicit preset; plain Sway owns its native bar.
     await gotoMachine(page, compositor === "sway" ? "sway-sfwbar" : compositor);
     await surface(page, "Graphics");
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(() => owner(page), { timeout: 180_000 }).toBeGreaterThan(0);
     const compositorOwner = await owner(page);
     await expect.poll(async () => (await paint(page)).start !== null,
@@ -725,10 +734,23 @@ for (const compositor of ["sway", "labwc"] as const) {
     await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
     await releasePointer(page);
-    await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen").click();
-    await typePhysicalText(page, "printf 'COMPOSITOR_STATUS:%s\\n' \"$?\"\n", { delay: 20 });
-    await expect.poll(() => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText(),
-      { timeout: 30_000 }).toContain("COMPOSITOR_STATUS:0");
+    if (compositor === "sway") {
+      // Ruling C1 (slice 7 Task 3): on the sway-sfwbar kgpu display machine
+      // the terminal's login shell execs Sway, so the shell left afterwards
+      // never waited for it and `$?` (COMPOSITOR_STATUS before) is not its
+      // status; the boot log reports the kernel's.
+      await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+      await setInternalsOpen(page, false);
+      // Keys typed before the after-exit shell starts reach no process.
+      await expect.poll(async () => showsAfterExitPrompt(
+        await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText()),
+      { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
+    } else {
+      await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen").click();
+      await typePhysicalText(page, "printf 'COMPOSITOR_STATUS:%s\\n' \"$?\"\n", { delay: 20 });
+      await expect.poll(() => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText(),
+        { timeout: 30_000 }).toContain("COMPOSITOR_STATUS:0");
+    }
     const focus = await runTerminalCommand(page, "cat /tmp/sfwbar-left /tmp/sfwbar-right");
     const marks = [...focus.output.matchAll(/(?:LEFT|RIGHT):(first|second)/g)].map(m => m[1]);
     expect(marks.sort(), "taskbar Focus delivered input to two distinct foot shells").toEqual(["first", "second"]);

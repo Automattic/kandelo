@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeHostScratchTempRoot } from "../centralized-test-helper";
 
 interface FixtureOptions {
   forkInstrument?: boolean;
@@ -10,6 +9,17 @@ interface FixtureOptions {
 }
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+
+/** The same git-ignored scratch root as centralized-test-helper's
+ * makeHostScratchTempRoot. Kept here, not imported: Playwright specs load
+ * this module, and the helper's import graph reaches host/src/linux/engine,
+ * whose JSON import Playwright's loader refuses without an import attribute,
+ * so every spec importing this module failed to load ("No tests found"). */
+function makeFixtureScratch(): string {
+  const base = join(root, "target", "host-fs-test-scratch");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, "sdk-fixture-"));
+}
 
 /** Apply the same ABI digest as the normal package and fixture builders. */
 export function stampFixtureAbiContract(programPath: string): void {
@@ -27,7 +37,7 @@ export function compileSdkFixture(
   source: URL, linkArgs: string[] = [],
   { forkInstrument = false, arch = "wasm32" }: FixtureOptions = {},
 ) {
-  const scratch = makeHostScratchTempRoot("sdk-fixture-");
+  const scratch = makeFixtureScratch();
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
   const programPath = join(scratch, "probe.wasm");
   try {

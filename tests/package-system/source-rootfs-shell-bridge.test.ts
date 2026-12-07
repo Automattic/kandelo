@@ -27,6 +27,7 @@ import type { ZipEntry } from "../../host/src/vfs/zip";
 import {
   buildSourceRootfsShellImage,
   composeSourceRootfsDemoConfig,
+  SOURCE_ROOTFS_KMS_PROFILES,
   formatDownloadSize,
   loadScummvmFreewareCatalog,
   scummvmFreewareMenuEntries,
@@ -51,6 +52,7 @@ import {
   resolveDemoDockActions,
   resolveDemoInit,
   resolveDemoPresentation,
+  resolveDemoRuntime,
   validateKandeloDemoConfig,
 } from "../../web-libs/kandelo-session/src/demo-config";
 import {
@@ -75,6 +77,7 @@ import {
 
 import { prepareSharedMemorySdkFixture, fixtureDigest, type SdkImageFixture } from "./support/shared-memory-sdk-fixture";
 import { installSharedMemoryOutputs, loadSharedMemoryOutputs, type SharedMemoryOutput } from "../../images/vfs/scripts/shared-memory-outputs";
+import { installRuntimeSideModules, loadRuntimeSideModules, type RuntimeSideModule } from "../../images/vfs/scripts/runtime-side-modules";
 import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 let sdkFixture: SdkImageFixture;
 beforeAll(() => {
@@ -444,7 +447,37 @@ function fixturePaths(root: string) {
   };
 }
 
+/** Run the image's kandelo-page-terminal with a stand-in publisher and
+ * return the request it would publish. */
+function pageTerminalRequest(root: string, script: string, args: string[]): unknown {
+  const dir = mkdtempSync(join(root, "page-terminal-"));
+  writeFileSync(join(dir, "kandelo-page-terminal"), script, { mode: 0o755 });
+  writeFileSync(join(dir, "kandelo-publish"), '#!/bin/sh\nfor last; do :; done\ncp "$last" "$KANDELO_TEST_REQUEST"\n', { mode: 0o755 });
+  const out = join(dir, "request.json");
+  execFileSync("sh", [join(dir, "kandelo-page-terminal"), ...args], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, KANDELO_WORK: dir, KANDELO_TEST_REQUEST: out },
+  });
+  return JSON.parse(readFileSync(out, "utf8"));
+}
+
 describe("canonical source-rootfs shell", () => {
+  // WHY a warm-up with its own deadline: the first image a run builds
+  // resolves real package artifacts through the binary resolver, and after
+  // the xtask binary is rebuilt that first resolution spent 50-60 s
+  // (measured after a touch of an xtask source; the next took 0.6 s). A
+  // touch changes no content digest, so nothing is re-keyed or rebuilt: the
+  // time is resolver freshness work whose cause is not yet attributed (Task
+  // 9's per-package side-module input digests, which walk cargo source
+  // closures, are the first suspect). Paying it here, once, lets every case
+  // keep the 5 s default whatever the file order or a -t filter selects, so
+  // a 60-fold slowdown in any case still fails (9c review M8).
+  beforeAll(async () => {
+    const root = tempRoot();
+    const paths = fixturePaths(root);
+    await writeRootfs(paths.rootfsPath);
+    await buildSourceRootfsShellImage({ ...paths, outFile: join(root, "warm-up.vfs.zst"), sourceDateEpoch: "0" });
+  }, 300_000);
+
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
       version: 1 as const,
@@ -664,6 +697,7 @@ describe("canonical source-rootfs shell", () => {
         "rootfs", "bash", "ncurses", "ca-certificates", ...ROOTFS_LAZY_IDS,
         "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
         "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
+        // The ScummVM computer runs the plugin engine (slice 7 Task 9).
         "scummvm", "curl", "unzip", "python-browser-bundle",
       ]),
       outFile: join(root, "graphical-partial.kandelo-disk"),
@@ -678,10 +712,33 @@ describe("canonical source-rootfs shell", () => {
     expect(fs.isPathDeferred(pageTerminal)).toBe(false);
     expect(text(readVfsFile(fs, pageTerminal)))
       .toContain("application/x-kandelo-terminal-command");
+    // A request names the display its command draws on (slice 6 review
+    // I3): kms for a kgpu program, which a display machine starts grouped.
+    const script = text(readVfsFile(fs, pageTerminal));
+    expect(pageTerminalRequest(root, script, ["--display=kms", "--title", "Imported games", "scummvm x"]))
+      .toEqual({ version: 1, command: "scummvm x", title: "Imported games", display: "kms" });
+    expect(pageTerminalRequest(root, script, ["--display", "fbdoom"]))
+      .toEqual({ version: 1, command: "fbdoom", title: "fbdoom", display: "framebuffer" });
+    expect(pageTerminalRequest(root, script, ["ls"])).toEqual({ version: 1, command: "ls", title: "ls" });
     const config = parseKandeloDemoConfig(text(readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH)))!;
     expect(Object.keys(config.profiles!)).toEqual(expect.arrayContaining([
       "freeciv", "scummvm", "modeset", "sdl2",
     ]));
+    // The ScummVM computer runs the plugin engine, which draws on its kgpu
+    // display machine (slice 7 Task 9).
+    expect(config.profiles!.scummvm?.init?.shellCommand).toBe("/usr/bin/scummvm");
+    expect(() => fs.lstat("/usr/bin/scummvm-static")).toThrow(/ENOENT/);
+    const deferred = fs.lazyEntries().files;
+    for (const name of [
+      "drascula.dat", "lure.dat", "queen.tbl", "sky.cpt", "got.gfx",
+      "got.aud", "macgui.dat", "classicmacfonts.dat",
+    ]) {
+      const path = `/usr/share/scummvm/${name}`;
+      expect(deferred.find(file => file.path === path)).toMatchObject({
+        uri: `kandelo-lazy:programs/scummvm/share/scummvm/${name}`,
+      });
+      expect(fs.stat(path).mode & 0o777).toBe(0o644);
+    }
     expect(config.profiles!.cage).toBeUndefined();
     expect(config.profiles!.sway?.runtime?.executionBackend).toBe("memory-group");
     expect(config.profiles!.labwc).toBeUndefined();
@@ -904,8 +961,8 @@ describe("canonical source-rootfs shell", () => {
     // image at browser boot; the image must not depend on that.)
     for (const [guest, url] of [
       ["/usr/libexec/fbdoom", "kandelo-lazy:programs/fbdoom/fbdoom.wasm"],
-      ["/usr/bin/modeset", "kandelo-lazy:programs/modeset.wasm"],
-      ["/usr/bin/sdl2", "kandelo-lazy:programs/sdl2.wasm"],
+      ["/usr/bin/modeset", "kandelo-lazy:programs/modeset/modeset.wasm"],
+      ["/usr/bin/sdl2", "kandelo-lazy:programs/sdl2-demo/sdl2.wasm"],
       ["/usr/bin/espeak-ng", "kandelo-lazy:programs/espeak-ng/espeak-ng.wasm"],
     ]) {
       const spec = SHELL_LAZY_BINARY_SPECS.find((entry) => entry.vfsPath === guest);
@@ -1199,7 +1256,9 @@ describe("canonical source-rootfs shell", () => {
       shellCommand: "/usr/bin/love /usr/share/love/examples/pong",
     });
     const loveProfile = demo!.profiles!.love;
+    // A KMS computer since slice 7 Task 7: LÖVE links the kgpu driver.
     expect(loveProfile.runtime?.features).toEqual(["kms", "evdev-input"]);
+    expect(loveProfile.runtime?.executionBackend).toBe("memory-group");
     // SDL now uses the shared KMS cursor rather than a browser pointer.
     expect(loveProfile.presentation?.hostPointer).toBeUndefined();
     expect(loveProfile.dockActions).toEqual([{
@@ -1346,6 +1405,81 @@ describe("canonical source-rootfs shell", () => {
     // The base entries remain authoritative even when equivalent package
     // overlay JSON uses different formatting and object-key order.
     expect(composed).toBe(`${JSON.stringify(base, null, 2)}\n`);
+  });
+
+  it("pins the KMS computers to the KMS display (Task 4 review m6; slice 7 review I4)", () => {
+    const root = tempRoot();
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    for (const id of SOURCE_ROOTFS_KMS_PROFILES) {
+      for (const where of ["base", "overlay"] as const) {
+        const base = JSON.parse(readFileSync(join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json"), "utf8"));
+        const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
+        const owner = where === "base" ? base : overlay;
+        if (owner.profiles[id] === undefined) continue;
+        // Off the KMS display, which validation accepts on a grouped
+        // machine.
+        owner.profiles[id].runtime.features = ["framebuffer", "evdev-input"];
+        const basePath = join(root, `base-${id}.json`), mutatedOverlay = join(root, `overlay-${id}.json`);
+        writeFileSync(basePath, JSON.stringify(base));
+        writeFileSync(mutatedOverlay, JSON.stringify(overlay));
+        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
+          .toThrow(`source-rootfs profile ${id} must draw on the KMS display grouped`);
+      }
+    }
+  });
+
+  // Every computer is a kgpu display machine (the Rust GPU switch): a KMS
+  // computer runs its programs grouped, and no profile names a retired
+  // runtime feature.
+  it("every_kms_profile_is_grouped (Task 9 review M7)", () => {
+    const basePath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json");
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    for (const source of [basePath, overlayPath]) {
+      const raw = readFileSync(source, "utf8");
+      for (const retired of ["kgpu-display", "kms-gl-scanout"]) expect(raw, source).not.toContain(`"${retired}"`);
+    }
+    const composed = parseKandeloDemoConfig(text(composeSourceRootfsDemoConfig(basePath, overlayPath)))!;
+    const kmsComputers = Object.keys(composed.profiles ?? {})
+      .filter(id => resolveDemoRuntime(composed, id).features.includes("kms"));
+    for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).executionBackend, id).toBe("memory-group");
+    expect([...kmsComputers].sort()).toEqual([...SOURCE_ROOTFS_KMS_PROFILES].sort());
+    // An eleventh GL computer that nobody pinned (a package-owned base
+    // profile, as sdl2 is) is refused at composition.
+    const base = JSON.parse(readFileSync(basePath, "utf8"));
+    base.profiles["new-gl-computer"] = JSON.parse(JSON.stringify(base.profiles.sdl2));
+    const mutated = join(tempRoot(), "base-unpinned.json");
+    writeFileSync(mutated, JSON.stringify(base));
+    expect(() => composeSourceRootfsDemoConfig(mutated, overlayPath))
+      .toThrow("source-rootfs profile new-gl-computer draws on the KMS display but is not in "
+        + "SOURCE_ROOTFS_KMS_PROFILES");
+  });
+
+  it("refuses a KMS computer that drops the memory group (Task 5 review m5)", () => {
+    // The other branch of the pin: a profile, the base-owned sdl2 one
+    // included, that still draws on the KMS display but runs ungrouped.
+    // Validation refuses it, with its own message, before composition's
+    // own check (whose message the feature case above pins).
+    const root = tempRoot();
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    let checked = 0;
+    for (const id of SOURCE_ROOTFS_KMS_PROFILES) {
+      for (const where of ["base", "overlay"] as const) {
+        const base = JSON.parse(readFileSync(join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json"), "utf8"));
+        const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
+        const owner = where === "base" ? base : overlay;
+        if (owner.profiles[id] === undefined) continue;
+        expect(owner.profiles[id].runtime.features).toContain("kms");
+        delete owner.profiles[id].runtime.executionBackend;
+        const basePath = join(root, `base-nogroup-${id}.json`), mutatedOverlay = join(root, `overlay-nogroup-${id}.json`);
+        writeFileSync(basePath, JSON.stringify(base));
+        writeFileSync(mutatedOverlay, JSON.stringify(overlay));
+        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
+          .toThrow(/"kms" requires executionBackend "memory-group"/);
+        checked++;
+      }
+    }
+    // sdl2 from the base, and the overlay profiles.
+    expect(checked).toBe(SOURCE_ROOTFS_KMS_PROFILES.length);
   });
 
   it("adds an image-owned overlay profile that is absent from the base", () => {
@@ -1828,5 +1962,71 @@ describe("producer-owned shared-memory image outputs", () => {
       expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("must contain exactly one regular member program.wasm");
       expect(() => installSharedMemoryOutputs(fs, [output, { ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("Conflicting");
     } finally { fs.reset(); }
+  });
+});
+
+// A library side module that a program loads by name (SDL's libudev.so.1):
+// the resolver hands its library file and grouped variant to the image
+// (tools/xtask/src/runtime_side_modules.rs), each with its program-mirror
+// path, and the composer installs both as lazy files: the library at its
+// declared path and the variant at the library's content address, where a
+// memory-group process's loader finds it. No Wasm is stored eagerly, so the
+// shell's rule that it adds programs only as lazy files holds.
+describe("run-time library side modules", () => {
+  function handoff() {
+    const root = realpathSync(tempRoot());
+    const library = new TextEncoder().encode("\0asm library bytes");
+    const variant = new TextEncoder().encode("\0asm grouped variant bytes");
+    writeFileSync(join(root, "libudev.so"), library);
+    writeFileSync(join(root, "libudev-shared.wasm"), variant);
+    const module: RuntimeSideModule = { packageName: "libudev-zero", guestPath: "/usr/lib/libudev.so.1",
+      library: { path: join(root, "libudev.so"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev.so",
+        bytes: library.length, sha256: fixtureDigest(library) },
+      variant: { path: join(root, "libudev-shared.wasm"), resolverPath: "programs/wasm32/libudev-zero/lib/libudev-shared.wasm",
+        bytes: variant.length, sha256: fixtureDigest(variant) } };
+    const metadata = { schema: 1, kind: "kandelo-dependency-runtime-side-modules", consumerPackage: "shell", modules: [module] };
+    const path = join(root, "runtime-side-modules.json");
+    writeFileSync(path, JSON.stringify(metadata));
+    return { module, metadata, path, library, variant };
+  }
+  it("installs the library at its path and its variant at the library's content address, both lazy", () => {
+    const { module, path, library, variant } = handoff();
+    const fs = KandeloImageFs.create();
+    try {
+      const modules = loadRuntimeSideModules(path, "shell");
+      // Two programs that load one library install it once.
+      expect(installRuntimeSideModules(fs, [...modules, ...modules])).toBe(1);
+      const variantPath = sharedMemoryProgramPath(module.library.sha256);
+      expect(variantPath).toBe(`/usr/libexec/kandelo/memory-group/${module.library.sha256}/program.wasm`);
+      expect(fs.stat("/usr/lib/libudev.so.1").mode & 0o777).toBe(0o755);
+      expect(fs.stat(variantPath).mode & 0o777).toBe(0o755);
+      // Lazy files: the image records address, size and digest, not bytes.
+      expect(fs.getLazyEntry("/usr/lib/libudev.so.1")).toEqual({ size: library.length, deferred: true });
+      expect(fs.getLazyEntry(variantPath)).toEqual({ size: variant.length, deferred: true });
+      const lazy = new Map(fs.lazyEntries().files.map((entry) => [entry.path, entry.uri]));
+      expect(lazy.get("/usr/lib/libudev.so.1")).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev.so");
+      expect(lazy.get(variantPath)).toBe("kandelo-lazy:programs/wasm32/libudev-zero/lib/libudev-shared.wasm");
+    } finally { fs.reset(); }
+  });
+  it("refuses a changed file, another library at the same path, and malformed handoffs", () => {
+    const { module, metadata, path } = handoff();
+    const fs = KandeloImageFs.create();
+    try {
+      expect(() => installRuntimeSideModules(fs, [{ ...module, variant: { ...module.variant, sha256: "0".repeat(64) } }])).toThrow("changed");
+      expect(() => installRuntimeSideModules(fs, [module, { ...module, library: { ...module.library, sha256: "1".repeat(64) } }])).toThrow("Conflicting");
+    } finally { fs.reset(); }
+    expect(() => loadRuntimeSideModules(path, "another-consumer")).toThrow();
+    for (const guestPath of ["usr/lib/libudev.so.1", "/usr/lib/../libudev.so.1", "/usr/lib/"]) {
+      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], guestPath }] }));
+      expect(() => loadRuntimeSideModules(path, "shell"), guestPath).toThrow();
+    }
+    writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0], extra: true }] }));
+    expect(() => loadRuntimeSideModules(path, "shell")).toThrow();
+    // A file without a program-mirror address cannot be lazy.
+    for (const resolverPath of [undefined, "lib/libudev.so", "programs/wasm32/../libudev.so", "programs/wasm32//x"]) {
+      writeFileSync(path, JSON.stringify({ ...metadata, modules: [{ ...metadata.modules[0],
+        library: { ...metadata.modules[0].library, resolverPath } }] }));
+      expect(() => loadRuntimeSideModules(path, "shell"), String(resolverPath)).toThrow();
+    }
   });
 });

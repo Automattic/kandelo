@@ -4945,7 +4945,7 @@ describe("owned graphics retry custody", () => {
 
 
 describe("owned mapping construction", () => {
-  for (const exact of [false, true]) for (const kind of ["command", "buffer", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
+  for (const exact of [false, true]) for (const kind of ["command", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
     if (!exact && kind.startsWith("identity-")) continue;
     it.each(WIDTHS)(`%s finishes ${exact ? "exact " : ""}${kind} once before publishing its receipt`, async (_name, width) => {
       const h = createRetryHarness(width);
@@ -4965,10 +4965,6 @@ describe("owned mapping construction", () => {
       const request=0xc14064e7;
       let receipt:Uint8Array|undefined;
       let constructors=0,finishes=0;
-      if(kind === "buffer") {
-        h.worker.bos.create({pid:h.channel.pid,bo_id:71,size:16,w:2,h:2,stride:8});
-        expect(h.worker.bos.publishDevicePixels(71,new Uint8Array(16).fill(0x91))).toBe(true);
-      }
       h.kernelExports.kernel_owned_mapping_finish=vi.fn((_pid:number,_tid:number,token:number,tx:bigint,errno:number)=>{
         expect(token).toBe(7);expect(tx).toBe(1n);
         expect(h.processBytes[oldProbe]).toBe(0x5a);
@@ -4978,7 +4974,6 @@ describe("owned mapping construction", () => {
         packet.setUint32(52,1,true);
         if(kind === "identity-changed")packet.setBigUint64(96,42n,true);
         packet.setInt32(48,kind.includes("backing-failure") ? -12 : -errno,true);
-        if(kind === "buffer")expect(h.worker.bos.bind(h.channel.pid,71,address,length,0,length)).toBe(0);
         return 0;
       });
       h.kernelExports.kernel_handle_channel=vi.fn((raw:number|bigint)=>{
@@ -5022,7 +5017,7 @@ describe("owned mapping construction", () => {
         expect(h.processBytes[oldProbe]).toBe(0x5a);
         expect(h.processMemory.buffer.byteLength).toBe(originalBytes);
       } else {
-        expect(h.processBytes[address]).toBe(kind === "buffer" ? 0x91 : 0);
+        expect(h.processBytes[address]).toBe(0);
         expect(h.processBytes[address+16]).toBe(0);
         // A recovered sealed receipt cannot initialize the address again,
         // including after the caller has modified this mapping's contents.

@@ -462,231 +462,6 @@ pub trait HostIO {
     /// copy into. Geometry/format come from a prior `bind_framebuffer`
     /// call with `addr=0, len=0` (the sentinel "write-based binding").
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]);
-    // --- DRI v2 buffer-sharing surface (renderD128 GBM) -----------------
-    //
-    // Default impls return `-ENOSYS as i32` / no-op so existing test
-    // mocks need no boilerplate. Concrete production hosts (Node +
-    // Browser) override these with their wasm-import bindings.
-
-    /// Allocate host-side SAB backing for a freshly-created bo. Called
-    /// once per `DRM_IOCTL_MODE_CREATE_DUMB`. Returns ≥ 0 on success,
-    /// negative errno on failure.
-    #[allow(unused_variables)]
-    fn gbm_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        size: u64,
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Allocate host-side `WebGLTexture` backing for a freshly-created
-    /// GPU-tier bo (`DRM_IOCTL_WPK_CREATE_GPU_BO`, PR10). Unlike
-    /// `gbm_bo_create`, there is no SAB: the bo lives as a texture (+FBO)
-    /// on the shared multiplexer context, sampled zero-copy by the
-    /// compositor and rendered into by its producer. `format` is a
-    /// `DRM_FORMAT_*` and `usage` a `GBM_BO_USE_*` bitmask, both passed
-    /// through from the guest. Returns ≥ 0 on success, negative errno on
-    /// failure (e.g. no WebGL backing on a headless host). Released via
-    /// `gbm_bo_destroy` when the refcount reaches zero — the same path as
-    /// CPU-tier bos.
-    #[allow(unused_variables)]
-    fn gbm_gpu_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        format: u32,
-        usage: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Free host-side backing for a bo whose refcount has reached zero
-    /// (SAB for CPU-tier, `WebGLTexture`+FBO for GPU-tier). Idempotent:
-    /// an unknown `bo_id` has nothing left to free and is complete.
-    ///
-    /// Returns `shared::dri_cleanup_status::COMPLETE` once every host copy
-    /// and native view of the bo is gone. Anything else stops the kernel
-    /// (see `syscalls::apply_dri_release_effect`). The default answers
-    /// -ENOSYS because a host without `gbm_bo_create` never holds a bo, so
-    /// reaching it is itself a contract violation.
-    #[allow(unused_variables)]
-    fn gbm_bo_destroy(&mut self, pid: i32, bo_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Register a process mapping of `len` bytes starting at `bo_offset` in
-    /// canonical BO storage. The host primes it after reserving/growing the
-    /// process Memory, then synchronizes changed bytes at device/readiness
-    /// boundaries. Wasm memories do not directly alias the device backing.
-    /// Returns 0 on success, negative errno on failure.
-    #[allow(unused_variables)]
-    fn gbm_bo_bind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Bind native BO transport to the actual kernel-owned shared object.
-    /// The Wasm adapter lends its physical page descriptor synchronously;
-    /// the host never looks up logical object identity in a second registry.
-    #[allow(unused_variables)]
-    fn gbm_bo_bind_group(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize,
-        bo_offset: u64, object: &crate::memory::GroupSharedMapping) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Unbind a prior `gbm_bo_bind` — called from munmap /
-    /// process-exit before the wasm pages are returned to the
-    /// anonymous pool.
-    ///
-    /// The kernel has already unmapped the range, so the host must detach
-    /// the binding in this call: the address range is reused afterwards and
-    /// a live binding would copy unrelated bytes into the bo. Returns
-    /// `shared::dri_cleanup_status::COMPLETE` once the binding is detached
-    /// and its final writeback published. A host that cannot do both has
-    /// lost data or would corrupt the bo, so anything else stops the kernel.
-    #[allow(unused_variables)]
-    fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Notify the host that process `pid` has mapped its GL cmdbuf at the
-    /// given offset within its wasm `Memory`. Length is always
-    /// `shared::gl::CMDBUF_LEN` in v1.
-    #[allow(unused_variables)]
-    fn gl_bind(&mut self, pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64) {}
-
-    /// Notify the host that one session's command memory is gone (`munmap`,
-    /// process exit, or exec). Never retire another session of `pid`.
-    /// The process argument names the renderer's actual owner. Idempotent.
-    ///
-    /// Returns `shared::dri_cleanup_status::COMPLETE` once the session's
-    /// renderer state is released; anything else stops the kernel. A host
-    /// without GL never bound a session (`gl_bind` is a no-op by default),
-    /// so it has nothing to release.
-    #[allow(unused_variables)]
-    fn gl_unbind(&mut self, pid: i32, session_id: u32) -> i32 {
-        wasm_posix_shared::dri_cleanup_status::COMPLETE
-    }
-
-    /// Allocate a host-side WebGL context. `ctx_id` is a fresh kernel-issued
-    /// identity; `attrs` is a marshalled `shared::gl::GlContextAttrs`.
-    /// Return zero only after a live renderer accepts creation, or negative
-    /// errno. Failure must leave no published context or device ownership.
-    #[allow(unused_variables)]
-    fn gl_create_context(&mut self, pid: i32, ctx_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    #[allow(unused_variables)]
-    fn gl_destroy_context(&mut self, pid: i32, ctx_id: u32) {}
-
-    /// Allocate a host-side surface (default canvas or pbuffer). `attrs`
-    /// is a marshalled `shared::gl::GlSurfaceCreateInfo`. Return zero only after
-    /// accepting the candidate, with actual dimensions in attrs. Failure
-    /// publishes no surface; the caller's previous state remains intact.
-    #[allow(unused_variables)]
-    fn gl_create_surface(&mut self, pid: i32, surface_id: u32, attrs: &mut [u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Atomically replace a window surface's GPU target while preserving
-    /// its identity and any current-context reference. Failure preserves it.
-    #[allow(unused_variables)]
-    fn gl_update_surface(&mut self, pid: i32, surface_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    #[allow(unused_variables)]
-    fn gl_destroy_surface(&mut self, pid: i32, surface_id: u32, session_id: u32) {}
-
-    /// Acknowledge a drawable binding before the kernel publishes it. The
-    /// kernel owns thread authority. Zero surfaces bind surfaceless; ctx zero
-    /// releases cached metadata and must succeed without a renderer operation.
-    #[allow(unused_variables)]
-    fn gl_make_current(
-        &mut self, pid: i32, ctx_id: u32, draw_surface_id: u32,
-        read_surface_id: u32, session_id: u32,
-    ) -> i32 {
-        if ctx_id == 0 { 0 } else { -(Errno::ENOSYS as i32) }
-    }
-
-    /// Decode and dispatch one cmdbuf submit. `offset` / `length` are
-    /// within the bound cmdbuf region (validated by the kernel against
-    /// `shared::gl::CMDBUF_LEN`). Returns 0 on success, or a negative
-    /// errno when the host rejects the command stream or cannot dispatch it.
-    #[allow(unused_variables)]
-    fn gl_submit(&mut self, pid: i32, offset: usize, length: usize, session_id: u32) -> i32 {
-        0
-    }
-
-    /// Flush any pending GL work and signal "frame ready". Returns 0 on
-    /// success or negative errno when the host cannot present — a lost
-    /// WebGL context must fail `eglSwapBuffers` so a GPU compositor
-    /// degrades to its CPU path instead of presenting frozen pixels.
-    #[allow(unused_variables)]
-    fn gl_present(&mut self, pid: i32, session_id: u32) -> i32 {
-        0
-    }
-
-    /// Synchronous GL query (`glGetError`, `glReadPixels`, etc.).
-    /// Returns bytes written into `out`, or negative errno on failure.
-    #[allow(unused_variables)]
-    fn gl_query(&mut self, pid: i32, op: u32, input: &[u8], out: &mut [u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE`: (re)upload a CPU-tier bo's
-    /// current pixels into a `WebGLTexture` in `pid`'s GL context and
-    /// return the guest-visible texture id (> 0), or negative errno.
-    /// Idempotent per (pid, bo): rebinding refreshes the pixels and
-    /// returns the same id. The texture's lifetime is tied to the bo —
-    /// `gbm_bo_destroy` drops it.
-    #[allow(unused_variables)]
-    fn gl_bind_foreign_texture(
-        &mut self,
-        pid: i32,
-        ctx_id: u32,
-        bo_id: u32,
-        gl_target: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Import a CPU BO image view without copying guest memory into the host.
-    #[allow(unused_variables)]
-    fn gl_import_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32,
-        width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE`: register the YUV image `record`
-    /// (a `WpkDrmImportPlanarImage` whose `bo_handles` hold the planes' bo
-    /// ids) as an image source of `pid`'s context `ctx_id`, converted to
-    /// RGBA whenever the planes' bytes change. Returns the source token
-    /// (> 0) or a negative errno.
-    #[allow(unused_variables)]
-    fn gl_import_planar_image(&mut self, pid: i32, ctx_id: u32, record: &[u8]) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_EXPORT_IMAGE`: make the selected GLES object's image
-    /// the storage of GPU-tier bo `bo_id`. `attrs` is the kernel's copy of
-    /// `WpkDrmExportImage`; the host writes `width`, `height`,
-    /// `internal_format`, `source` and `revision`. Returns zero or a negative
-    /// errno: ENOENT/EINVAL (no such object of that target), ERANGE (level
-    /// is not a valid mipmap level), EBUSY (already an EGLImage sibling),
-    /// ENOMEM, or EIO (renderer unavailable).
-    #[allow(unused_variables)]
-    fn gl_export_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, attrs: &mut [u8]) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
     #[allow(unused_variables)]
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
 
@@ -768,75 +543,25 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
-    #[allow(unused_variables)]
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
-        wasm_posix_shared::dri::WpkDrmModeModeinfo::default()
-    }
+    /// The kgpu outbox went from empty to non-empty (`crate::dri::kgpu`).
+    ///
+    /// The kernel calls this synchronously, from inside the kernel entry
+    /// that queued the record, so the host must not re-enter the kernel
+    /// here: it schedules a later entry that calls `kernel_kgpu_drain` until
+    /// that returns 0. One kick covers every record queued until a drain
+    /// empties the outbox again, which is why the kernel does not repeat it.
+    ///
+    /// The default does nothing. A host without a GPU adapter never makes a
+    /// renderer available, so context creation fails with `ENODEV` and no
+    /// record is ever queued for it.
+    fn kgpu_kick(&self) {}
 
-    /// The connector's physical size in millimetres, `(width, height)`, as
-    /// `DRM_IOCTL_MODE_GETCONNECTOR` reports it. `(0, 0)` means unknown,
-    /// which is what a real connector reports when the panel gives no size
-    /// (and what a host with no display reports).
-    #[allow(unused_variables)]
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) {
-        (0, 0)
-    }
-
-    #[allow(unused_variables)]
-    fn kms_addfb(
-        &mut self,
-        pid: i32,
-        fb_id: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        pixel_format: u32,
-        pitch: u32,
-        offset: u32,
-    ) -> i32 {
-        0
-    }
-
-    /// Forget the host's framebuffer record for `fb_id`. Returns
-    /// `shared::dri_cleanup_status::COMPLETE`; anything else stops the
-    /// kernel. The default matches `kms_addfb`, which records nothing.
-    #[allow(unused_variables)]
-    fn kms_rmfb(&mut self, pid: i32, fb_id: u32) -> i32 {
-        wasm_posix_shared::dri_cleanup_status::COMPLETE
-    }
-
-    #[allow(unused_variables)]
-    /// Latch `fb_id` on `crtc_id` with the scanned viewport
-    /// `[x, y, width, height]` in framebuffer pixels (all 0 when disabling).
-    fn kms_set_fb(&mut self, pid: i32, crtc_id: u32, fb_id: u32, viewport: [u32; 4]) {}
-
-    #[allow(unused_variables)]
-    /// Set the LUT `crtc_id`'s output passes through: `kms::GAMMA_SIZE`
-    /// red entries, then green, then blue (16-bit, as `struct
-    /// drm_color_lut`), or `None` for none (colors unchanged). The host
-    /// applies it to everything the CRTC presents, cursor included.
-    fn kms_set_gamma(&mut self, crtc_id: u32, lut: Option<&[u16]>) {}
-
-    /// True only after the host has negotiated a cursor presentation transport.
+    /// Whether the CRTC has a cursor plane: true on a kgpu display machine,
+    /// whose presenter composes it from display records. The Rust GPU
+    /// switch removed the host cursor transport, so a machine without a
+    /// display has no cursor plane.
     fn kms_cursor_supported(&mut self) -> bool {
         false
-    }
-
-    #[allow(unused_variables)]
-    fn kms_cursor(
-        &mut self,
-        pid: i32,
-        crtc_id: u32,
-        flags: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        x: i32,
-        y: i32,
-        hot_x: i32,
-        hot_y: i32,
-        fb_id: u32,
-    ) {
     }
 }
 
@@ -897,9 +622,8 @@ pub struct FbBinding {
 /// Per-process binding tracking the live mmap of a DRI buffer object.
 ///
 /// Recorded by `sys_mmap` on a `/dev/dri/{card0,renderD128}` fd whose
-/// `MODE_MAP_DUMB` offset decodes to `bo_id`. `sys_munmap` consults
-/// this list so it can call [`HostIO::gbm_bo_unbind`] before the wasm
-/// pages are returned to the anonymous pool.
+/// `MODE_MAP_DUMB` offset decodes to `bo_id`. Each binding owns one BO
+/// reference; `sys_munmap`, exec and exit consult this list to drop it.
 #[derive(Debug, Clone, Copy)]
 pub struct DriBoBinding {
     /// Start address in the process's wasm `Memory`.
@@ -1432,7 +1156,7 @@ pub struct Process {
     pub fb_binding: Option<FbBinding>,
     /// Active mmaps of DRI buffer objects. Each entry pairs a wasm
     /// memory region with the bo currently bound there so `sys_munmap`
-    /// can issue the matching [`HostIO::gbm_bo_unbind`].
+    /// can drop the mapping's BO reference.
     pub dri_bindings: crate::IoBuffer<DriBoBinding>,
     /// Driver-owned exact resources belong to this image, not inherited fd
     /// numbers. Exec/exit explicitly consume these real OFD/BO references.
@@ -1443,9 +1167,6 @@ pub struct Process {
     /// Future grouped exec image custody. Keep this outside the outgoing MM
     /// so failed/committed exec cannot erase its exact rollback obligation.
     pub(crate) pending_grouped_exec: Option<crate::IoBox<Option<crate::grouped_exec::Pending>>>,
-    /// Renderer leases created by this image, including descriptions now held
-    /// only by another process. Weak references do not keep resources alive.
-    pub(crate) gl_resource_owners: Vec<crate::ofd::WeakGlResources>,
     /// SysV shared-memory attachments keyed by the process virtual address
     /// returned from `shmat`.
     pub shm_mappings: crate::IoBuffer<ShmMapping>,
@@ -1835,7 +1556,6 @@ impl Process {
             owned_resources: crate::owned_resource::State::default(),
             pending_group_memory_change: None,
             pending_grouped_exec: None,
-            gl_resource_owners: Vec::new(),
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
         }
@@ -3213,10 +2933,6 @@ pub mod test_host {
 
     impl HostIO for NoopHost {
         // NoopHost holds no device state, so releasing one completes.
-        fn gbm_bo_destroy(&mut self, _pid: i32, _bo_id: u32) -> i32 { 0 }
-        fn gbm_bo_unbind(&mut self, _pid: i32, _bo_id: u32, _addr: usize, _len: usize) -> i32 { 0 }
-        fn gl_unbind(&mut self, _pid: i32, _session_id: u32) -> i32 { 0 }
-        fn kms_rmfb(&mut self, _pid: i32, _fb_id: u32) -> i32 { 0 }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 { 0 }
         fn host_close(&mut self, _h: i64) -> Result<(), Errno> {
             Ok(())

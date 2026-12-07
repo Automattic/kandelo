@@ -66,13 +66,13 @@ pub(crate) fn run_print(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-enum Outcome {
+pub(crate) enum Outcome {
     Stamped,
     AlreadyCurrent,
     NotWasm,
 }
 
-fn stamp_one(path: &Path, digest: &[u8; 32]) -> Result<Outcome, String> {
+pub(crate) fn stamp_one(path: &Path, digest: &[u8; 32]) -> Result<Outcome, String> {
     let bytes = std::fs::read(path)
         .map_err(|error| format!("read {}: {error}", path.display()))?;
     // A non-wasm artifact carries no module-level ABI identity. Skipping keeps

@@ -23,6 +23,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/tar.ts",
@@ -47,6 +53,7 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

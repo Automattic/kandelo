@@ -114,8 +114,6 @@ pub(crate) struct Target {
     pub index: usize,
     pub id: OfdId,
     pub original_fd: i32,
-    pub session: Option<u32>,
-    pub context: Option<u32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -745,7 +743,7 @@ pub(crate) fn ioctl(
             crate::syscalls::owned_resource_poll(proc, host, kind, deadline_ns, &mut working)
         }
         W::BO_INFO => crate::syscalls::owned_resource_bo_info(proc, kind, &mut working),
-        W::MMAP | W::MMAP_EXACT => match crate::syscalls::owned_resource_prepare_mmap(proc, kind, source, &working)
+        W::MMAP | W::MMAP_EXACT => match crate::syscalls::owned_resource_prepare_mmap(proc, host, kind, source, &working)
         {
             Ok(plan) => {
                 working.body[..8].copy_from_slice(&(plan.addr() as u64).to_le_bytes());
@@ -913,9 +911,7 @@ fn fork_receipt(receipt: &Receipt, child_pid: u32) -> Receipt {
     copy
 }
 fn fork_kind(kind: Kind) -> Kind {
-    let mut target = kind.target();
-    target.session = None;
-    target.context = None;
+    let target = kind.target();
     match kind {
         Kind::File(_) => Kind::File(target),
         Kind::Bo {
@@ -1033,6 +1029,18 @@ pub(crate) fn grouped_mapping_backing(proc: &Process, token: u32)
     let index = proc.owned_resources.index(token, proc.pid, proc.exec_generation)?;
     proc.owned_resources.resources[index].receipt.as_ref().ok_or(Errno::ENOENT)?
         .mapping_plan.as_ref().ok_or(Errno::EIO)?.group_backing()
+}
+
+/// A private copy of a pending scattered unmap's fragments, for the
+/// physical stage. Empty for every other owned mapping plan.
+pub(crate) fn grouped_mapping_fragments(proc: &Process, token: u32) -> Result<Vec<(usize, usize)>, Errno> {
+    let index = proc.owned_resources.index(token, proc.pid, proc.exec_generation)?;
+    let fragments = proc.owned_resources.resources[index].receipt.as_ref().ok_or(Errno::ENOENT)?
+        .mapping_plan.as_ref().ok_or(Errno::EIO)?.unmap_fragments();
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(fragments.len()).map_err(|_| Errno::ENOMEM)?;
+    copy.extend_from_slice(fragments);
+    Ok(copy)
 }
 
 pub(crate) fn mapping_result(proc: &Process, token: u32, transaction: u64) -> Result<i32, Errno> {

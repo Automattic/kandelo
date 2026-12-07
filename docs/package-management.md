@@ -990,6 +990,153 @@ list or desktop dependency is required. The runtime retains kernel descriptor
 binding; availability in an image does not opt an ordinary launch into sharing.
 See [shared-memory groups](shared-memory-groups.md) for launch and trust limits.
 
+**Side-module variants.** A grouped process loads a side module only through
+its translated variant, so the resolver derives one for each side module a
+grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
+
+- a program with a `shared_memory_from` output derives one for each `.so`
+  `[[runtime_files]]` artifact. The manifest loader declares it as a derived
+  ZIP output beside the source (`lib/scummvm/libsky.so` →
+  `lib/scummvm/libsky-shared.zip`, output name `libsky-shared`), so it is
+  receipted, mirrored and validated like any output and reaches image
+  recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
+  keyed by the SHA-256 of the installed library;
+- a library derives one for each `.so` in `[outputs].libs`, as a declared
+  output beside it (`lib/libfoo.so` → `lib/libfoo-shared.wasm`). Fresh
+  builds, cache admission and complete receipts validate it like any
+  declared output, and also require its layout to name the SHA-256 of the
+  library beside it. A bundle that installs the library installs the variant
+  at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+  (the Node bundle does).
+
+**Run-time side modules.** A program that opens a library by name at run
+time needs the library's side module in its image. Nothing in the program's
+own outputs names it, and the package that does the loading is often a static
+library linked into the program (sdl2 into ffplay), so two declarations say
+it (`tools/xtask/src/runtime_side_modules.rs`):
+
+```toml
+# libudev-zero/package.toml: where an image installs the side module.
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]   # what a loading program exports
+
+[[side_modules]]
+artifact = "lib/libudev.so"          # a .so of [outputs].libs
+guest_path = "/usr/lib/libudev.so.1" # the name programs open
+
+# sdl2/package.toml: the libraries its programs load at run time.
+depends_on = ["libudev-zero@1.0.5", ...]
+runtime_libraries = ["libudev-zero@1.0.5"]
+```
+
+Each `runtime_libraries` entry must also be in `depends_on`, and must name a
+library with `[[side_modules]]`, which in turn needs its grouped variants.
+For an image recipe, the resolver walks the image's dependency closure and
+hands it every side module that a package in the closure lists, through
+`WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
+private work directory: the library's guest path, and the library file and
+its variant from the library's validated cache entry, each with its size,
+SHA-256 and program-mirror path. The shell composer installs both as lazy
+files, like every program it adds: the library at its guest path and the
+variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+library install it once, and different bytes at one path are refused. A
+static link is not a run-time load: libinput links libudev.a and lists
+nothing, so a compositor image carries no `libudev.so.1` on its account.
+A partial image's closure holds only its selected programs, so it carries
+only what they load. Both declarations enter the declaring package's cache
+key.
+
+A library with `[[side_modules]]` is the one kind of library the program
+mirror carries: each side module and its grouped variant are projected under
+`programs/<arch>/<library>/` (`programs/wasm32/libudev-zero/lib/libudev.so`
+and `lib/libudev-shared.wasm`) and listed in the program-package index as
+runtime-file members, both with the side module's guest path. The image
+records `kandelo-lazy:<mirror path>` for each, so the dev server, the Node
+host and a deployment's asset group serve them as they serve programs' lazy
+files. The projection is derived from `[[side_modules]]`
+(`DepsManifest::mirror_runtime_files`), so it adds nothing to the library's
+cache key. Every mirror carries them: the source-only projection
+(`local-binaries/source-only-v1`) copies them, and a `--binaries-dir`
+publication of the resolver cache (a host that uses fetched binaries) links
+them into the library's generation under the cache's `libs/` namespace,
+which the binary resolver accepts as a fetched generation and
+`scripts/stage-portable-resolver-binaries.sh` transports beside program
+generations. The direct local tier (`local-binaries/programs/`) holds
+program generations only; a local build serves a library's side modules
+from the source-only projection.
+The binary resolver's executable-program policy (an entry point, the ABI
+export, only the program extensions every backend supports) judges every
+projected member named `.wasm` except a library's side modules. The
+projection marks those members `"sideModule": true` (a library's
+`[[side_modules]]` modules and their grouped variants): a side module has
+no `_start`, and a grouped variant imports the memory-group extensions only
+a grouped Worker supplies. The loader that maps a side module judges it
+there (inspection at `dlopen`; the variant's identity, layout and ABI in
+runtime-core's side-module variant admission). A program's own
+`[[runtime_files]]` named `.wasm` carry no mark and stay judged as
+executables.
+
+A side module takes its libc, and anything else it does not define, from the
+program that loads it: each function it imports from `env` and each symbol it
+imports through `GOT.func` or `GOT.mem` must be an export of the program, or
+`dlopen` fails ("unresolved side module binding: <symbol>", from libc's
+loader as it binds the module's imports). A static program links
+only the libc members it calls, so it must be linked with
+`-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
+(`tools/xtask/src/side_module_imports.rs`):
+
+- **The list.** A library with `[[side_modules]]` installs, beside each side
+  module, the symbols a program must export for it: `lib/libfoo.so` ->
+  `lib/libfoo-imports.txt`, one symbol per line in byte order, listed in
+  `[outputs].files` (the manifest loader refuses a `[[side_modules]]` entry
+  without it). The recipe derives it from the installed module with
+  `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
+  The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
+  activation provides, the loader's own globals, tables and memory, and the
+  module's own exports are left out. Fresh outputs, cache admission and receipt
+  validation refuse a list that differs from the module.
+- **The flags.** The resolver hands every package whose dependency closure
+  lists a library in `runtime_libraries` the union of those lists in
+  `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
+  directory, beside `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`). The package that
+  loads the library puts the flags where its consumers link from: sdl2 appends
+  them to `sdl2.pc`'s `Libs`, so FFmpeg, Freeciv and the SDL_mixer, SDL_image
+  and SDL_ttf consumers get them through pkg-config. A recipe that links the
+  library without its pkg-config file (LÖVE, the SDL2 playground, ScummVM's
+  `sdl2-config` shim) turns the resolver's list into the same flags.
+- **The check.** After a program package builds, the resolver fails it when one
+  of its programs imports the SDK's dynamic loader (`env.__wasm_dlopen`) and
+  does not export every symbol of every list in its closure, naming the program
+  and the missing symbols. A program that cannot `dlopen` (ffmpeg and ffprobe
+  beside ffplay) is not checked. ScummVM checks its own engine plugins the same
+  way in its recipe (`build-scummvm.sh`, "Exporting plugin imports").
+
+The resolver stamps each side module's ABI contract first (idempotently), so
+the installed bytes are the ones the variant names, then runs
+`wasm32posix-shared-memory --side-module` and validates a single
+`program.wasm` whose layout records that digest. A derived output name or
+path never shadows a declared one. A program without a grouped output derives
+none. To opt out, declare why:
+
+```toml
+[shared_memory]
+side_module_variants = false
+reason = "…"
+```
+
+The opt-out covers every side module of the package. `cargo xtask build-deps
+show <pkg>` prints its reason, and the package README must state the same
+reason: an opt-out is a recorded boundary for review, never a way around a
+translator failure, which is a platform defect to fix. Standalone local
+installation (`install-local-binary.sh`) never rewrites an installed
+generation member, so it refuses a side module that does not already carry
+the current ABI contract; stamp it before installing it.
+
+The translator, its helpers and this derivation enter the cache key of the
+packages that derive variants, with the derived list itself.
+
 Optional [package session procedures](package-sessions.md) use this same
 runtime-file contract. Packages declare offer setup forms, participant join
 forms, and launch arguments; images install their manifests for runtime
@@ -1161,7 +1308,7 @@ Tier membership alone is not a package identity. Every selected symlink under
 the mutable `local-binaries/` or `binaries/` mirrors must resolve through its
 declared source-artifact suffix into one approved generation root. A fetched
 generation root must be a canonically named direct child of the program-cache
-namespace; a local generation root must be a direct child of that package's
+namespace (or, for a library's side modules, of the library-cache namespace); a local generation root must be a direct child of that package's
 hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
 exists. A versioned installed host package is one immutable installation
@@ -1968,23 +2115,27 @@ The full `./run.sh local-build` and `./run.sh build-browser` paths provision
 the SDK and both architecture sysroots before deriving the package graph's
 cache identities, matching the prerequisite ordering of bootstrap builds.
 
-Some APIs are part of the Kandelo sysroot rather than the package graph. The
-GBM/EGL/GLES shims (`libgbm.a`, `libEGL.a`, `libGLESv2.a`) are built by
-`scripts/build-musl.sh` and exposed through `wasm32posix-pkg-config`; they are
-not outputs of the `kernel` package and should not be modeled as standalone
-package dependencies. `libdrm.a` sits beside them in the sysroot and is
-reached the same way, but it *is* a package — `scripts/build-dri-stubs.sh`
-resolves `packages/registry/libdrm` and copies the result in.
+Some APIs are part of the Kandelo sysroot rather than the package graph.
+`libgbm.a` and the Rust GL driver, installed as `libEGL.a` and
+`libGLESv2.a` (wasm32 only), are built by `scripts/build-musl.sh` and
+exposed through `wasm32posix-pkg-config`; they are not outputs of the
+`kernel` package and should not be modeled as standalone package
+dependencies. `libdrm.a` sits beside them in the sysroot and is reached the
+same way, but it *is* a package — `scripts/build-dri-stubs.sh` resolves
+`packages/registry/libdrm` and copies the result in.
 
-Both stub scripts record the digest of the sources they build from in
-`sysroot/.kandelo-{dri,gles}-stubs.input-hash`, and `xtask bootstrap
-sysroot` runs them on every resync — including the fast path that reuses
-a core whose source stamp and installed-byte receipt are current.
-Without that, a sysroot provisioned before a glue or `libdrm` change kept
-its old archives indefinitely: declaring the sources in `build.toml.inputs`
-moves the *cache key*, but the link still consumes whatever `sysroot/lib`
-happens to hold, and `-Wl,--allow-undefined` turns each missing entry point
-into an `env.*` import that traps at call time instead of failing the link.
+`scripts/build-dri-stubs.sh` records the digest of the sources it builds
+from in `sysroot/.kandelo-dri-stubs.input-hash`, and `xtask bootstrap
+sysroot` runs it on every resync — including the fast path that reuses a
+core whose source stamp and installed-byte receipt are current. Without
+that, a sysroot provisioned before a glue or `libdrm` change kept its old
+archives indefinitely: declaring the sources in `build.toml.inputs` moves
+the *cache key*, but the link still consumes whatever `sysroot/lib` happens
+to hold, and `-Wl,--allow-undefined` turns each missing entry point into an
+`env.*` import that traps at call time instead of failing the link. The GL
+driver is part of the core sysroot instead: the core's freshness key covers
+the driver's Cargo closure, and every package key covers it through the
+`cargo:kandelo-gl` global toolchain input.
 
 A package that depends on those libraries should:
 
@@ -1993,11 +2144,11 @@ A package that depends on those libraries should:
 2. Link with `wasm32posix-pkg-config --cflags/--libs` for `libdrm`, `gbm`,
    `egl`, and/or `glesv2`.
 3. Declare only the consumer artifact in `[[outputs]]`.
-4. Add the relevant sysroot/glue inputs (`libc/glue/lib*_stub.c`,
-   `libc/glue/gl_abi.h`, `packages/registry/libdrm/*`,
-   `scripts/build-musl.sh`, `scripts/build-dri-stubs.sh`,
-   `scripts/build-gles-stubs.sh`) to `build.toml.inputs` so cache keys move
-   when the sysroot implementation changes.
+4. Add the relevant DRI inputs (`libc/glue/libgbm_stub.c`,
+   `packages/registry/libdrm/*`, `scripts/build-dri-stubs.sh`) to
+   `build.toml.inputs` so cache keys move when those libraries change. The
+   GL driver (`libEGL.a`, `libGLESv2.a`) is part of the core sysroot, whose
+   inputs already key every SDK package.
 
 ### Building inside Kandelo
 
@@ -3061,9 +3212,9 @@ the boundary they sit at, because that decides who owns the fix.
 
 The former foot, mako, GTK and Qt `wl_shm` DRM-pool patches have been
 retired. wlcompositor maps ordinary pool fds with `MAP_SHARED`; the four
-clients use their upstream shared-memory allocation paths. Rebuilt Node
-smokes, browser desktop specs and before/after measurements are tracked in
-`docs/graphics/compatibility-v1.md`.
+clients use their upstream shared-memory allocation paths. The Node smokes,
+browser desktop specs and before/after measurements of that change are
+recorded in `docs/graphics/compatibility-v1.md`.
 
 **Kandelo platform gaps.** These work around something the platform should
 provide. The fix belongs in the kernel, libc or host, and the patch should be

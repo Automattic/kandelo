@@ -501,6 +501,14 @@ assert_matches kernel_runtime_changed_files \
 assert_matches kernel_runtime_changed_files \
   "scripts/check-vitest-evidence-classes.sh" \
   "scripts/check-vitest-evidence-classes.sh"
+# The cargo-workspace suite stages the dEQP GLSL corpus from these.
+for glsl_corpus_input in \
+  tools/xtask/src/deqp_glsl_corpus.rs \
+  packages/registry/graphics-cts/package.toml; do
+  assert_matches kernel_runtime_changed_files \
+    "$glsl_corpus_input" \
+    "$glsl_corpus_input"
+done
 for browser_memory64_fixture_input in \
   scripts/browser-memory64-example-fixtures.sh \
   scripts/browser-memory64-example-fixtures.txt \

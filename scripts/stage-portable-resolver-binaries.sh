@@ -75,6 +75,7 @@ cp -a -- "$source_dir" "$staged_binaries"
 relative_cache_link() {
   local mirror_relative="$1"
   local cache_relative="$2"
+  local namespace="$3"
   local parent=""
   case "$mirror_relative" in
     */*) parent="${mirror_relative%/*}" ;;
@@ -90,8 +91,8 @@ relative_cache_link() {
       *) parent="" ;;
     esac
   done
-  printf '%s%s/programs/%s\n' \
-    "$prefix" "$PORTABLE_CACHE_REL" "$cache_relative"
+  printf '%s%s/%s/%s\n' \
+    "$prefix" "$PORTABLE_CACHE_REL" "$namespace" "$cache_relative"
 }
 
 has_program_links=0
@@ -110,6 +111,15 @@ if find "$source_dir/programs" -xdev -type l -print -quit 2>/dev/null |
   fi
   source_program_cache="$(cd "$source_program_cache" && pwd -P)"
   mkdir -p "$staged_cache/programs"
+  # A library's side modules link into its generation in the cache's
+  # library namespace (docs/package-management.md, "Run-time side
+  # modules"); carry those generations beside the program ones.
+  source_library_cache="$cache_root/libs"
+  if [ -d "$source_library_cache" ] && [ ! -L "$source_library_cache" ]; then
+    source_library_cache="$(cd "$source_library_cache" && pwd -P)"
+  else
+    source_library_cache=""
+  fi
 fi
 
 while IFS= read -r -d '' mirror; do
@@ -130,27 +140,36 @@ while IFS= read -r -d '' mirror; do
     programs/*)
       case "$target" in
         "$source_program_cache"/*)
-          cache_relative="${target#"$source_program_cache"/}"
+          namespace=programs
+          namespace_cache="$source_program_cache"
           ;;
         *)
-          echo "stage-portable-resolver-binaries: program resolver link targets a noncanonical cache: $mirror -> $target" >&2
-          exit 1
+          if [ -n "$source_library_cache" ] &&
+             [ "${target#"$source_library_cache"/}" != "$target" ]; then
+            namespace=libs
+            namespace_cache="$source_library_cache"
+          else
+            echo "stage-portable-resolver-binaries: program resolver link targets a noncanonical cache: $mirror -> $target" >&2
+            exit 1
+          fi
           ;;
       esac
+      cache_relative="${target#"$namespace_cache"/}"
       generation="${cache_relative%%/*}"
       if [ -z "$generation" ] || [ "$generation" = "$cache_relative" ]; then
         echo "stage-portable-resolver-binaries: program resolver link has no generation member: $mirror -> $target" >&2
         exit 1
       fi
-      source_generation="$source_program_cache/$generation"
+      source_generation="$namespace_cache/$generation"
       if [ ! -d "$source_generation" ] || [ -L "$source_generation" ] ||
          [ "$(cd "$source_generation" && pwd -P)" != "$source_generation" ]; then
         echo "stage-portable-resolver-binaries: program generation is not one direct real cache child: $source_generation" >&2
         exit 1
       fi
-      if [ ! -e "$staged_cache/programs/$generation" ]; then
-        cp -a -- "$source_generation" "$staged_cache/programs/$generation"
-        provenance="$source_program_cache/.$generation.kandelo-provenance.toml"
+      mkdir -p "$staged_cache/$namespace"
+      if [ ! -e "$staged_cache/$namespace/$generation" ]; then
+        cp -a -- "$source_generation" "$staged_cache/$namespace/$generation"
+        provenance="$namespace_cache/.$generation.kandelo-provenance.toml"
         if [ -e "$provenance" ] || [ -L "$provenance" ]; then
           if [ ! -f "$provenance" ] || [ -L "$provenance" ]; then
             echo "stage-portable-resolver-binaries: cache provenance is not a regular non-symlink file: $provenance" >&2
@@ -158,11 +177,11 @@ while IFS= read -r -d '' mirror; do
           fi
           cp -p -- \
             "$provenance" \
-            "$staged_cache/programs/.$generation.kandelo-provenance.toml"
+            "$staged_cache/$namespace/.$generation.kandelo-provenance.toml"
         fi
       fi
       ln -s \
-        "$(relative_cache_link "$mirror_relative" "$cache_relative")" \
+        "$(relative_cache_link "$mirror_relative" "$cache_relative" "$namespace")" \
         "$staged_mirror"
       ;;
     *)

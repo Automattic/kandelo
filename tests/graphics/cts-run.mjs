@@ -2,7 +2,8 @@
 /**
  * Plan and summarize chunked upstream dEQP runs (no guest execution here).
  *
- *   node tests/graphics/cts-run.mjs plan --suite gles2 --selector all [--chunk-size N] [--chunks ID,ID] --out DIR
+ *   node tests/graphics/cts-run.mjs plan --suite gles2 --selector all --host chromium|firefox|webkit
+ *     [--chunk-size N] [--chunks ID,ID] --out DIR
  *   node tests/graphics/cts-run.mjs summarize --out DIR [--strict]
  *
  * `plan` writes DIR/plan.json. Runners write DIR/<engine>/<chunk>.json.
@@ -11,7 +12,7 @@
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildPlan, filterChunks } from "./cts-plan.mjs";
+import { buildPlan, checkHost, filterChunks } from "./cts-plan.mjs";
 import { strictVerdict, summarize } from "./cts-accounting.mjs";
 
 function options(argv) {
@@ -30,6 +31,7 @@ function options(argv) {
 export function planCommand(opts) {
   if (!opts.out) throw new Error("--out is required");
   const chunkSize = opts["chunk-size"] === undefined ? undefined : Number(opts["chunk-size"]);
+  checkHost(opts.host);
   const plan = filterChunks(buildPlan({ suite: opts.suite, selector: opts.selector ?? "all", chunkSize }), opts.chunks);
   mkdirSync(resolve(opts.out), { recursive: true });
   writeFileSync(join(resolve(opts.out), "plan.json"), JSON.stringify(plan) + "\n");

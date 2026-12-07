@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const INCONSOLATA = join(__dirname, "../../third_party/Inconsolata-Regular.ttf");
@@ -134,13 +134,18 @@ async function startSway(config: string) {
   };
   checkpoint("rootfs-start");
   const host = new NodeKernelHost({
+    experimentalMemoryGroup: SESSION_MEMORY_GROUP,
     onProcessEvent: event => events.push({time:Date.now(),...event}),
+    // Sway and everything it execs run grouped: a kgpu display machine
+    // gives dumb buffers only to memory-group processes, and a grouped
+    // process execs grouped images.
     rootfsImage: await sessionRootfs("sway", [
-      { path: "/bin/sh", bytes: bytes(dashBin!), mode: 0o755 },
-      { path: "/usr/bin/wlclient-test", bytes: bytes(clientBin!), mode: 0o755 },
-      { path: "/usr/bin/swaymsg", bytes: bytes(swaymsgBin!), mode: 0o755 },
-      { path: "/usr/bin/swaybar", bytes: bytes(swaybarBin!), mode: 0o755 },
-      { path: "/usr/bin/swaynag", bytes: bytes(swaynagBin!), mode: 0o755 },
+      ...compositorFiles("sway"),
+      ...groupedProgram("/bin/sh", bytes(dashBin!)),
+      ...groupedProgram("/usr/bin/wlclient-test", bytes(clientBin!)),
+      ...packageProgram("/usr/bin/swaymsg", "programs/sway/swaymsg"),
+      ...packageProgram("/usr/bin/swaybar", "programs/sway/swaybar"),
+      ...packageProgram("/usr/bin/swaynag", "programs/sway/swaynag"),
       { path: `${FONT_DIR}/Inconsolata-Regular.ttf`, bytes: bytes(INCONSOLATA), mode: 0o644 },
       { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
       { path: "/etc/sway/config", bytes: new TextEncoder().encode(config), mode: 0o644 },
@@ -196,7 +201,7 @@ async function startSway(config: string) {
   }) : undefined;
   host.setInputCanvasDims(CANVAS_W, CANVAS_H);
   checkpoint("sway-spawn-start");
-  const exited = host.spawn(compositorBytes("sway"), ["sway"], { env });
+  const { exit: exited } = await host.spawnFromVfs("/usr/bin/sway", ["sway"], { env, executionBackend: "memory-group" });
   const exitCode = () => {
     checkpoint("sway-exit-wait");
     return Promise.race([

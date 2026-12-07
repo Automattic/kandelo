@@ -26,7 +26,12 @@ fi
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
+# The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
+# -lEGL -lGLESv2 link reaches only it. The build links against this
+# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# cache key does not cover.
+export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
 
 SOURCE_URL="$WASM_POSIX_DEP_SOURCE_URL"
 SOURCE_SHA256="$WASM_POSIX_DEP_SOURCE_SHA256"
@@ -82,6 +87,14 @@ for p in ffmpeg ffprobe ffplay; do
     bash "$HERE/audit-configure.sh" link "$OUT_STAGE/$p.wasm"
 done
 ls -l "$OUT_STAGE"
+# ffplay reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import (ruling H1); the check is positive, so a
+# relink to the old stack fails here. ffmpeg and ffprobe link no SDL
+# video and must have no GPU import at all.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_STAGE/ffplay.wasm"
+for p in ffmpeg ffprobe; do
+    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$OUT_STAGE/$p.wasm"
+done
 
 cd "$REPO_ROOT"
 # ffplay is fork-instrumented. Its instrumented set must come from the

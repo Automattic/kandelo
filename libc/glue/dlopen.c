@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,7 +175,9 @@ static int find_module_symbol(const struct guest_module *module, const char *nam
 {
     int found = __kandelo_loader_find_symbol(module->index, module->index_size, name,
                             address, kind, definition);
-    if (found == 1) {
+    /* A thread-local symbol's offset stays relative to the thread's block;
+     * only dlsym resolves it (thread_local_address). */
+    if (found == 1 && *kind != 3) {
         uintptr_t base = *kind == 1 ? module->table_base : module->memory_base;
         if (*address > UINTPTR_MAX - base) return -1;
         *address += base;
@@ -336,6 +339,31 @@ static struct guest_module *existing_module(struct guest_module *module, const c
     return 0;
 }
 
+/* The host's reason for refusing a MAP or ADVANCE, which leads with the
+ * boundary (a grouped process's missing variant, a variant naming other
+ * bytes, a link on the variant's path). A grouped refusal ends with the
+ * module's path; a reason that does not name it (an engine's link error)
+ * gets ": <path>" appended, so dlerror always says which library failed.
+ * Without a reason, the caller's generic message stands. */
+static void set_refusal(const char *generic, const char *path)
+{
+    char reason[sizeof(__kandelo_loader_error.text)];
+    uintptr_t packet[] = {(uintptr_t)reason, sizeof(reason), 0, 0};
+    int length = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_REASON);
+    if (length > 0 && (size_t)length < sizeof(reason)) {
+        reason[length] = 0;
+        if (strstr(reason, path)) {
+            __kandelo_loader_set_error(reason, 0);
+        } else {
+            /* set_error truncates the path to what fits after ": ". */
+            if ((size_t)length + 2 < sizeof(reason)) memcpy(reason + length, ": ", 3);
+            __kandelo_loader_set_error(reason, path);
+        }
+    } else {
+        __kandelo_loader_set_error(generic, path);
+    }
+}
+
 static struct guest_module *load_side(const char *path)
 {
     if (path[0] == '/') {
@@ -451,7 +479,7 @@ static struct guest_module *load_side(const char *path)
     packet[3] = table_high_water;
     int transaction = __kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_MAP);
     if (transaction <= 0) {
-        __kandelo_loader_set_error("side module mapping failed: ", path);
+        set_refusal("side module mapping failed: ", path);
         goto fail;
     }
     free(bytes);
@@ -464,7 +492,7 @@ static struct guest_module *load_side(const char *path)
         if (packet[3] > table_high_water) table_high_water = packet[3];
         __wasm_posix_signal_checkpoint();
         if (entry < 0) {
-            __kandelo_loader_set_error("side module activation failed: ", path);
+            set_refusal("side module activation failed: ", path);
             goto fail;
         }
         if (entry == 0) break;
@@ -501,11 +529,69 @@ static void promote_global(struct guest_module *module)
         promote_global(module->dependencies[i]);
 }
 
+/*
+ * Load the library a dlopen name without a slash names. POSIX leaves the
+ * search to the implementation; this is musl's (ldso/dynlink.c,
+ * load_library and path_open): LD_LIBRARY_PATH unless the process is
+ * set-user-ID or set-group-ID, then /lib:/usr/local/lib:/usr/lib. A
+ * directory where the file is missing, not a directory, not searchable
+ * or whose name is too long is skipped; any other open failure ends the
+ * search, as in musl. Not read:
+ * musl's /etc/ld-musl-<arch>.path. A program opens a library by name when
+ * it does not know where the system put it: SDL opens libudev.so.1 this
+ * way. A side module's own dependencies keep load_needed's search, which
+ * starts in the directory of the module that needs them.
+ */
+static struct guest_module *load_searched(const char *name)
+{
+    size_t name_length = strlen(name);
+    if (name_length <= NAME_MAX) {
+        const char *env_path = issetugid() ? 0 : getenv("LD_LIBRARY_PATH");
+        const char *paths[] = { env_path, "/lib:/usr/local/lib:/usr/lib" };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+            const char *s = paths[i];
+            if (!s) continue;
+            for (;;) {
+                s += strspn(s, ":\n");
+                size_t l = strcspn(s, ":\n");
+                if (!l) break;
+                const char *dir = s;
+                s += l;
+                if (l + 1 + name_length >= PATH_MAX) continue;
+                char *path = malloc(l + 1 + name_length + 1);
+                if (!path) {
+                    __kandelo_loader_set_error("cannot allocate library path: ", name);
+                    return 0;
+                }
+                memcpy(path, dir, l);
+                path[l] = '/';
+                memcpy(path + l + 1, name, name_length + 1);
+                int fd = open(path, O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    close(fd);
+                    struct guest_module *loaded = load_side(path);
+                    free(path);
+                    return loaded;
+                }
+                if (errno != ENOENT && errno != ENOTDIR && errno != EACCES &&
+                    errno != ENAMETOOLONG) {
+                    __kandelo_loader_set_error("cannot open side module: ", path);
+                    free(path);
+                    return 0;
+                }
+                free(path);
+            }
+        }
+    }
+    __kandelo_loader_set_error("library not found in the library search path: ", name);
+    return 0;
+}
+
 static void *open_side(const char *path, int flags)
 {
     if (!lock_modules()) return 0;
     struct guest_module *module = strchr(path, '/') ?
-        load_side(path) : load_needed("", path);
+        load_side(path) : load_searched(path);
     void *handle = 0;
     if (module) {
         if (module->references == UINT32_MAX) {
@@ -533,6 +619,21 @@ finish:
     return handle;
 }
 
+/* POSIX dlsym of a thread-local object names the calling thread's instance.
+ * The host knows the calling thread's block for each mapped module (the
+ * module's __tls_base in this thread's instance). */
+static void *thread_local_address(struct guest_module *module, uintptr_t offset,
+                                  const char *name)
+{
+    uintptr_t packet[] = {(uintptr_t)module, 0, 0, 0};
+    if (__kandelo_map_module_v1(packet, sizeof(packet), KANDELO_LOADER_TLS_BASE) < 0 ||
+        !packet[1] || offset > UINTPTR_MAX - packet[1]) {
+        __kandelo_loader_set_error("no thread-local block for symbol: ", name);
+        return 0;
+    }
+    return (void *)(packet[1] + offset);
+}
+
 static struct guest_module *resolve_handle(const void *handle)
 {
     for (struct guest_module *module = modules; module; module = module->next)
@@ -556,14 +657,20 @@ static void *lookup_side(void *handle, int global_scope, const char *name)
             return 0;
         }
         found = find_module_symbol(module, name, &address, &kind, 0);
+        if (found) provider = module;
         if (found == 0)
             found = find_in_scope(module->dependencies, module->dependency_count,
                                   name, &address, &kind, 0, &provider);
     }
+    void *result = 0;
+    if (found == 1 && kind == 3)
+        result = thread_local_address(provider, address, name);
+    else if (found == 1)
+        result = (void *)address;
+    else
+        __kandelo_loader_set_error(found < 0 ? "invalid side symbol index: " : "symbol not found: ", name);
     unlock_modules();
-    if (found == 1) return (void *)address;
-    __kandelo_loader_set_error(found < 0 ? "invalid side symbol index: " : "symbol not found: ", name);
-    return 0;
+    return result;
 }
 
 static int close_side(void *handle)

@@ -204,8 +204,7 @@ void sound_shader_init(void) {
                            GL_TEXTURE_2D, g_fbo_tex, 0);
     GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE) {
-        /* Non-fatal: the headless stub returns COMPLETE by default, and a
-         * real incomplete FBO just yields silence (0 frames). */
+        /* Non-fatal: an incomplete FBO just yields silence (0 frames). */
         fprintf(stderr, "WARN: sound FBO status=0x%x\n", (unsigned) st);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -229,8 +228,8 @@ void sound_shader_shutdown(void) {
     if (g_prog)    { glDeleteProgram(g_prog);        g_prog = 0; }
     if (g_vbo)     { glDeleteBuffers(1, &g_vbo);      g_vbo = 0; }
     if (g_fbo_tex) { glDeleteTextures(1, &g_fbo_tex); g_fbo_tex = 0; }
-    /* The GLES stub exposes no glDeleteFramebuffers op; the FBO name is
-     * released when the GL context tears down at process exit. */
+    /* The FBO name is released when the GL context tears down at
+     * process exit. */
     g_fbo = 0;
     free(g_pcm);
     g_pcm = NULL;
@@ -248,15 +247,15 @@ int sound_shader_render(int sample_rate) {
     const int tile_frames = SOUND_SHADER_TILE_FRAMES;
 
     /* main.c enables GL_SCISSOR_TEST once and leaves it on for the split-
-     * pane layout; the stub has no glIsEnabled, so we unconditionally
-     * disable it for the off-screen renders and re-enable it after. */
+     * pane layout, so we unconditionally disable it for the off-screen
+     * renders and re-enable it after. */
     glDisable(GL_SCISSOR_TEST);
 
     /* One reusable staging band-buffer for the whole FBO. calloc (not
-     * malloc): under the headless GL stub glReadPixels is a no-op that
-     * leaves the buffer untouched, so zero-init guarantees an all-zero
-     * "silent" decode there rather than feeding uninitialized garbage to
-     * the audio source. Real GL fully overwrites every band of every tile. */
+     * malloc): a glReadPixels that fails leaves the buffer untouched, so
+     * zero-init guarantees an all-zero "silent" decode rather than feeding
+     * uninitialized garbage to the audio source. A successful read
+     * overwrites every band of every tile. */
     uint8_t *staging = calloc((size_t) W * H * 4, 1);
     if (!staging) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -264,8 +263,8 @@ int sound_shader_render(int sample_rate) {
         g_pcm_frames = 0;
         return 0;
     }
-    /* 60 KB target → 15 rows/band at W=1024; stays under the kernel cap
-     * (MAX_QUERY_OUT_LEN = 64 KB) while minimizing readback round-trips. */
+    /* 60 KB target → 15 rows/band at W=1024: bounded bands with few
+     * readback round-trips. */
     int rows_per_band = (60 * 1024) / (W * 4);
     if (rows_per_band < 1) rows_per_band = 1;
 

@@ -8,6 +8,7 @@ use crate::kandelo_image_fs::BlockSource;
 use crate::zip::{METHOD_DEFLATE, METHOD_STORE, METHOD_ZSTD, ZipEntry};
 
 const IO_BYTES: usize = 64 * 1024;
+const LOOKBEHIND_BYTES: usize = IO_BYTES;
 const CHECKPOINT_BYTES: u64 = 1024 * 1024;
 const CHECKPOINTS: usize = 8;
 pub(crate) const DIRECTORY_CACHE_BYTES: usize = 4 * 1024 * 1024;
@@ -290,7 +291,9 @@ impl MemberReader {
             input_start: 0,
             input_position: 0,
             input_length: 0,
-            output: buffer(bytes)?,
+            // One window of new output after `LOOKBEHIND_BYTES` of retained
+            // output (see `retain_lookbehind`).
+            output: buffer(if bytes == 0 { 0 } else { bytes + LOOKBEHIND_BYTES })?,
             output_length: 0,
             position: 0,
             finished: false,
@@ -322,7 +325,25 @@ impl MemberReader {
         self.finished = false;
     }
 
+    /// Keep the last `LOOKBEHIND_BYTES` of decoded output at the front of
+    /// the window before decoding more after it.
+    ///
+    /// WHY: a buffered reader that seeks (musl's stdio on every `fseek`,
+    /// which stb_vorbis issues between Ogg pages) reads again from its
+    /// logical position, up to one buffer behind the end of its last read.
+    /// Without these bytes such a read starts before the window, and
+    /// `seek_back` decodes again from the last checkpoint: up to
+    /// `CHECKPOINT_BYTES` per read for deflate, the whole member for zstd.
+    fn retain_lookbehind(&mut self) {
+        let keep = self.output_length.min(LOOKBEHIND_BYTES);
+        self.output
+            .copy_within(self.output_length - keep..self.output_length, 0);
+        self.output_length = keep;
+    }
+
     fn next_window<S: BlockSource>(&mut self, source: &S) -> Result<(), Errno> {
+        self.retain_lookbehind();
+        let retained = self.output_length;
         if let Some(decoder) = &mut self.zstd {
             let mut input = ZstdInput {
                 source,
@@ -334,12 +355,13 @@ impl MemberReader {
                 length: &mut self.input_length,
                 error: None,
             };
-            let bytes = decoder.read(&mut input, &mut self.output);
+            let bytes = decoder.read(&mut input, &mut self.output[retained..]);
             if let Some(error) = input.error {
                 return Err(error);
             }
-            self.output_length = bytes?;
-            self.position += self.output_length as u64;
+            let bytes = bytes?;
+            self.output_length += bytes;
+            self.position += bytes as u64;
             let size = self.entry.uncompressed_size as u64;
             self.finished = decoder.finished(input.size, size)?;
             if self.position > size || self.finished && self.position != size {
@@ -347,8 +369,7 @@ impl MemberReader {
             }
             return Ok(());
         }
-        self.output_length = 0;
-        while !self.finished && self.output_length == 0 {
+        while !self.finished && self.output_length == retained {
             if self.input_position == self.input_length {
                 self.input_start += self.input_length as u64;
                 self.input_position = 0;
@@ -362,12 +383,12 @@ impl MemberReader {
             let result = inflate(
                 &mut self.states[0],
                 &self.input[self.input_position..self.input_length],
-                &mut self.output,
+                &mut self.output[self.output_length..],
                 MZFlush::None,
             );
             self.input_position += result.bytes_consumed;
-            self.output_length = result.bytes_written;
-            self.position += self.output_length as u64;
+            self.output_length += result.bytes_written;
+            self.position += result.bytes_written as u64;
             if self.position > self.entry.uncompressed_size as u64 {
                 return Err(Errno::EIO);
             }
@@ -631,7 +652,7 @@ mod tests {
         }
         assert!(reader.checkpoints.len() <= CHECKPOINTS);
         assert_eq!(reader.input.capacity(), IO_BYTES);
-        assert_eq!(reader.output.capacity(), IO_BYTES);
+        assert_eq!(reader.output.capacity(), IO_BYTES + LOOKBEHIND_BYTES);
         assert_eq!(reader.states.capacity(), 1);
         assert_eq!(reader.checkpoints.capacity(), CHECKPOINTS);
         let retained = reader.input.capacity()
@@ -687,6 +708,68 @@ mod tests {
             crate::zstd::decompress(&surplus, data.len()),
             Err(Errno::EIO)
         );
+    }
+
+    /// A buffered reader that seeks discards its buffer and reads again from
+    /// its logical position, which lies at most one buffer behind the end of
+    /// its previous read. musl's stdio does this on every `fseek`, and
+    /// stb_vorbis seeks between Ogg pages. Each such read must be served from
+    /// the decoded bytes still held, not by inflating again from the last
+    /// checkpoint (up to `CHECKPOINT_BYTES` of decode per read).
+    #[test]
+    fn lazy_member_sequential_reads_do_not_reinflate() {
+        struct Counting<'a> {
+            source: &'a Archive,
+            read: Cell<u64>,
+        }
+        impl BlockSource for Counting<'_> {
+            fn len(&self) -> u64 {
+                self.source.len()
+            }
+            fn read_exact_at(&self, offset: u64, target: &mut [u8]) -> Result<(), Errno> {
+                self.read.set(self.read.get() + target.len() as u64);
+                self.source.read_exact_at(offset, target)
+            }
+        }
+        // Barely compressible bytes, like the Ogg members of a game archive.
+        let mut state = 0x2545_f491_u32;
+        let data: Vec<u8> = (0..3 * 1024 * 1024 + 4321)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let members = [
+            (METHOD_DEFLATE, miniz_oxide::deflate::compress_to_vec(&data, 6)),
+            (METHOD_ZSTD, compress_to_vec(data.as_slice(), CompressionLevel::Fastest)),
+        ];
+        for (method, compressed) in members {
+            let packed = compressed.len() as u64;
+            let archive = Archive::with_method(b"music.ogg", data.len() as u32, Some(compressed), method);
+            let source = Counting { source: &archive, read: Cell::new(0) };
+            let entry = find_member(&source, source.len(), b"music.ogg").unwrap();
+            let mut reader = MemberReader::new(&source, source.len(), entry).unwrap();
+            source.read.set(0);
+            // musl's 64 KiB-buffered `fread` after `fseek`: 65528 bytes from
+            // the logical position, which then advances by less than that.
+            let mut target = alloc::vec![0; 65_528];
+            let mut offset = 0usize;
+            let mut step = 1usize;
+            while offset < data.len() {
+                let count = reader.read_at(&source, offset as u64, &mut target).unwrap();
+                assert_eq!(&target[..count], &data[offset..offset + count]);
+                step = (step * 7919 + 104_729) % 65_528 + 1;
+                offset += step.min(count.max(1));
+            }
+            assert!(
+                source.read.get() <= packed + 2 * IO_BYTES as u64,
+                "method {method}: read {} compressed bytes for a {packed}-byte member",
+                source.read.get(),
+            );
+        }
     }
 
     #[test]

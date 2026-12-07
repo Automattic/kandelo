@@ -12,6 +12,7 @@ inputs = [
   "tools/mkrootfs/src/lazy-archive.ts",
   "tools/mkrootfs/src/lazy-file.ts",
   "images/vfs/scripts/shared-memory-outputs.ts",
+  "images/vfs/scripts/runtime-side-modules.ts",
   "images/vfs/scripts/read-build-inputs.ts",
   "host/src/shared-memory-program.ts",
   "images/vfs/scripts/shell-rust-sdk-manifest.ts",
@@ -62,6 +63,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/tar.ts",
@@ -89,10 +96,11 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision = 117
+revision = 127
 # WHY: source-package composition changes the product bytes. Keep ordinary
 # resolution closed until this exact revision is rebuilt and admitted.
 publication_state = "pending"

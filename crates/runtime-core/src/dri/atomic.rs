@@ -58,7 +58,8 @@ pub enum CommitKind {
 }
 
 /// Effects that legacy cursor ioctls request regardless of whether the
-/// presented cursor changed (the host transport records each request).
+/// presented cursor changed (a display machine notes a cursor record for
+/// each request).
 #[derive(Clone, Copy, Default)]
 pub struct CursorRequest {
     pub flags: u32,
@@ -114,32 +115,149 @@ pub(crate) struct HostEffects {
 
 impl HostEffects {
     fn publish(self, host: &mut dyn HostIO) {
-        let mut ctx = CommitContext { host, pid: self.pid };
-        let presented = presented_primary();
-        if presented != self.presented_before || self.flip {
-            ctx.host.kms_set_fb(ctx.pid, kms::CRTC_ID, presented.0, presented.1);
+        if crate::dri::kgpu::display_attached() {
+            return self.publish_display(host);
         }
+        // Off a display machine nothing presents the scanout: the Rust GPU
+        // switch removed the host presenter and its `host_kms_*` imports.
+        // The kernel's state (`presented_primary`, the LUT) is all there is;
+        // the releases that follow a commit are the same as on any machine.
+        let ctx = CommitContext { host, pid: self.pid };
         if self.primary_replaced {
             if let Some(closed) = kms::replace_closed_scanout(None) {
                 if closed.fb_id == kms::crtc_fb() {
                     kms::replace_closed_scanout(Some(closed));
                 } else {
-                    crate::dri::ioctl_kms::release_kms_fb(ctx.host, closed.pid, closed.fb_id, closed.fb.bo_id);
+                    crate::dri::ioctl_kms::release_kms_fb(ctx.host, closed.pid, closed.fb.bo_id);
                 }
             }
         }
-        publish_cursor(&mut ctx, self.cursor_before, self.cursor_request);
         if let Some(old) = self.old_cursor_bo {
             if crate::dri::with_registry(|r| r.decref(old)) == Some(0) {
                 crate::syscalls::apply_dri_release_effect(
                     ctx.pid, crate::syscalls::DriReleaseEffect::DestroyBo(old), ctx.host);
             }
         }
+    }
+}
+
+impl HostEffects {
+    /// On a kgpu display machine (Rust GPU slice 5 ruling G1, Task 8a) the
+    /// effects are display records in the kgpu ring: the scanout (or
+    /// `Dark`), the cursor and the
+    /// color stage, each noted for the device's next entry, which queues
+    /// it behind every submission committed before it (G8). The releases
+    /// that follow them are the same as on any machine.
+    fn publish_display(self, host: &mut dyn HostIO) {
+        let presented = presented_primary();
+        if presented != self.presented_before || self.flip {
+            note_primary(presented);
+        }
+        if self.primary_replaced {
+            if let Some(closed) = kms::replace_closed_scanout(None) {
+                if closed.fb_id == kms::crtc_fb() {
+                    kms::replace_closed_scanout(Some(closed));
+                } else {
+                    crate::dri::ioctl_kms::release_kms_fb(host, closed.pid, closed.fb.bo_id);
+                }
+            }
+        }
+        let cursor = presented_cursor();
+        if cursor != self.cursor_before || self.cursor_request.is_some() {
+            note_cursor(cursor);
+        }
+        if let Some(old) = self.old_cursor_bo {
+            if crate::dri::with_registry(|r| r.decref(old)) == Some(0) {
+                crate::syscalls::apply_dri_release_effect(
+                    self.pid, crate::syscalls::DriReleaseEffect::DestroyBo(old), host);
+            }
+        }
         if self.gamma_changed {
-            let lut = kms::effective_gamma_lut();
-            ctx.host.kms_set_gamma(kms::CRTC_ID, lut.as_deref());
+            note_gamma();
         }
     }
+}
+
+/// The display source of framebuffer `fb_id`'s BO for a display record:
+/// a kgpu BO by name, a CPU BO by its storage (`kgpu::DisplaySource`).
+fn display_source(bo: crate::dri::BoId) -> crate::dri::kgpu::DisplaySource {
+    match crate::dri::with_registry(|r| r.get(bo).map(|b| b.tier)) {
+        Some(crate::dri::BoTier::Kgpu) => crate::dri::kgpu::DisplaySource::Kgpu(bo),
+        _ => crate::dri::kgpu::DisplaySource::Cpu(bo),
+    }
+}
+
+/// Note the primary plane's display record: what `presented_primary`
+/// scans out, or `Dark` (slice 5 Task 8a).
+fn note_primary((fb_id, viewport): (u32, [u32; 4])) {
+    use wasm_posix_shared::kgpu::{DisplayOp, ScanoutSource};
+    use crate::dri::kgpu::{DisplayPlane, DisplaySource, note_display};
+    let Some(fb) = kms::framebuffer(fb_id).filter(|_| fb_id != 0) else {
+        note_display(DisplayPlane::Primary, DisplayOp::Dark { crtc: kms::CRTC_ID }, None);
+        return;
+    };
+    let source = display_source(fb.bo_id);
+    let scanout = match source {
+        DisplaySource::Kgpu(_) => ScanoutSource::Kgpu { buffer: 0 },
+        DisplaySource::Cpu(_) => {
+            ScanoutSource::Cpu { buffer: 0, fourcc: fb.pixel_format, pitch: fb.stride, offset: fb.offset }
+        }
+    };
+    let op = DisplayOp::Scanout { crtc: kms::CRTC_ID, source: scanout, src: viewport, mode: [viewport[2], viewport[3]] };
+    note_display(DisplayPlane::Primary, op, Some(source));
+}
+
+/// Note the cursor plane's display record: its image, position and
+/// hotspot, or hidden.
+fn note_cursor(((fb_id, bo, width, height, hot_x, hot_y), (x, y)): PresentedCursor) {
+    use wasm_posix_shared::kgpu::{DISPLAY_BUFFER_NONE, DisplayOp};
+    use crate::dri::kgpu::{DisplayPlane, note_display};
+    let crtc = kms::CRTC_ID;
+    if fb_id == 0 {
+        let op = DisplayOp::Cursor { crtc, buffer: DISPLAY_BUFFER_NONE, width: 0, height: 0, x, y, hot_x: 0, hot_y: 0 };
+        note_display(DisplayPlane::Cursor, op, None);
+        return;
+    }
+    let op = DisplayOp::Cursor { crtc, buffer: 0, width, height, x, y, hot_x, hot_y };
+    note_display(DisplayPlane::Cursor, op, Some(display_source(bo)));
+}
+
+/// Note the color stage's display record: the effective LUT, or none.
+fn note_gamma() {
+    use wasm_posix_shared::kgpu::{DISPLAY_GAMMA_ENTRIES, DisplayOp};
+    let lut = kms::effective_gamma_lut().and_then(|lut| <[u16; DISPLAY_GAMMA_ENTRIES * 3]>::try_from(lut).ok());
+    crate::dri::kgpu::note_display(crate::dri::kgpu::DisplayPlane::Gamma, DisplayOp::Gamma { crtc: kms::CRTC_ID, lut }, None);
+}
+
+/// Note the whole current display state (scanout or dark, color stage,
+/// cursor): what a replacement executor is given after a reset (ruling
+/// G6, Task 8a).
+pub(crate) fn note_display_state() {
+    note_primary(presented_primary());
+    note_gamma();
+    note_cursor(presented_cursor());
+}
+
+/// The cursor plane was disabled outside a commit (its framebuffer was
+/// removed): on a kgpu display machine, a hidden-cursor record.
+pub(crate) fn note_hidden_cursor() {
+    note_cursor(presented_cursor());
+}
+
+/// The CRTC went dark outside a commit (its framebuffer was removed): on
+/// a kgpu display machine that is a `Dark` record.
+pub(crate) fn note_dark() {
+    if crate::dri::kgpu::display_attached() {
+        note_primary((0, [0; 4]));
+    }
+}
+
+/// Whether `fence` keeps a commit from latching. On a kgpu display machine
+/// a fence of kgpu work queued before the commit's display records is
+/// satisfied by ring order (ruling G8): the executor applies the records
+/// after it.
+fn blocks_latch(fence: &Fence) -> bool {
+    !fence.is_signaled() && !(crate::dri::kgpu::display_attached() && fence.ring_ordered_for_kgpu())
 }
 
 /// Explicit synchronization of the CRTC's pending commit: the in-fences it
@@ -150,11 +268,15 @@ pub(crate) struct PendingFences {
     pub(crate) in_fences: alloc::vec::Vec<Fence>,
     pub(crate) effects: Option<HostEffects>,
     pub(crate) out_fence: Option<Fence>,
+    /// On a kgpu display machine, the display sequence of the last record
+    /// its effects queued (`kgpu::display_seq`): a kgpu vblank completes
+    /// the commit only once it reports that record applied (Task 8a).
+    pub(crate) display_seq: u64,
 }
 
 impl PendingFences {
     pub(crate) const fn new() -> Self {
-        Self { in_fences: alloc::vec::Vec::new(), effects: None, out_fence: None }
+        Self { in_fences: alloc::vec::Vec::new(), effects: None, out_fence: None, display_seq: 0 }
     }
 }
 
@@ -163,19 +285,40 @@ impl PendingFences {
 /// latches) and its out-fence signals with the vblank's time. Returns
 /// whether a commit completed, so the vblank sends its flip events and wakes
 /// callers parked on it.
-pub fn retire_pending_commit(host: &mut dyn HostIO, now_ns: i64) -> bool {
+///
+/// `applied` is a kgpu display machine's vblank (Task 8a): the highest
+/// display record the GPU worker has applied. A commit completes only
+/// once its last record is among them; one whose effects latch at this
+/// vblank queues its records now and completes at a later one. `None` is
+/// the host timer's vblank (any machine, or a display machine whose
+/// device is down, when no executor exists to apply records): it
+/// completes the commit at once.
+pub fn retire_pending_commit(host: &mut dyn HostIO, now_ns: i64, applied: Option<u64>) -> bool {
     let device = kms::dev();
     if device.pending_commit.is_none() {
         return false;
     }
-    if device.commit_fences.in_fences.iter().any(|fence| !fence.is_signaled()) {
+    if device.commit_fences.in_fences.iter().any(blocks_latch) {
+        return false;
+    }
+    // The effects are published while the commit is still pending (before
+    // Task 8a they were published after `pending_commit` was cleared). A
+    // display machine needs that order: publishing notes the commit's
+    // display records, and the commit stays pending until the executor has
+    // applied them. It is safe on every machine because nothing on the
+    // publish path reads `pending_commit` or `commit_fences`: the effects
+    // are host imports or display notes, and `release_kms_fb` runs only for
+    // a closed framebuffer that is not scanned out (Task 8a review M8).
+    if let Some(effects) = device.commit_fences.effects.take() {
+        effects.publish(host);
+        kms::dev().commit_fences.display_seq = crate::dri::kgpu::display_seq();
+    }
+    let device = kms::dev();
+    if applied.is_some_and(|applied| device.commit_fences.display_seq > applied) {
         return false;
     }
     device.pending_commit = None;
     let fences = core::mem::take(&mut device.commit_fences);
-    if let Some(effects) = fences.effects {
-        effects.publish(host);
-    }
     if let Some(out_fence) = fences.out_fence {
         out_fence.signal(0, now_ns);
     }
@@ -269,9 +412,9 @@ pub fn umode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
 /// The virtual connector's `mode_valid`: the host presents only the modes
 /// its connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
-pub fn connector_mode_valid(host: &mut dyn HostIO, mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
+pub fn connector_mode_valid(mode: &WpkDrmModeModeinfo) -> Result<(), Errno> {
     let wanted = mode_timing(mode);
-    if crate::dri::modes::connector_modes(host.kms_mode_info(kms::CONNECTOR_ID))
+    if crate::dri::modes::connector_modes(kms::preferred_mode())
         .iter().any(|m| mode_timing(m) == wanted)
     {
         Ok(())
@@ -370,7 +513,7 @@ impl Commit {
     pub fn in_fences_pending(&self) -> bool {
         let mut pending = false;
         for fence in self.in_fences.iter().flatten() {
-            if !fence.is_signaled() {
+            if blocks_latch(fence) {
                 fence.enable_signaling();
                 pending = true;
             }
@@ -641,7 +784,7 @@ impl Commit {
 
     /// `drm_atomic_check_only` for this device. `event` is whether the
     /// commit asks for a completion event or out-fence on its CRTC.
-    pub fn check(&self, host: &mut dyn HostIO, event: bool) -> Result<(), Errno> {
+    pub fn check(&self, event: bool) -> Result<(), Errno> {
         // drm_atomic_plane_check, for the planes in the commit.
         if self.primary_in {
             Self::plane_core_check(&self.primary, false)?;
@@ -665,7 +808,7 @@ impl Commit {
                 return Err(Errno::EINVAL);
             }
             if let Some(mode) = self.crtc.mode.as_ref().filter(|_| self.mode_changed()) {
-                connector_mode_valid(host, mode)?;
+                connector_mode_valid(mode)?;
             }
         }
         // drm_atomic_helper_check_planes: a modeset re-checks every plane.
@@ -802,7 +945,12 @@ impl Commit {
             device.next_commit = id.wrapping_add(1);
             device.pending_commit = Some(id);
             let in_fences = self.in_fences.iter().flatten().cloned().collect();
-            device.commit_fences = PendingFences { in_fences, effects: deferred, out_fence: self.out_fence.clone() };
+            device.commit_fences = PendingFences {
+                in_fences,
+                effects: deferred,
+                out_fence: self.out_fence.clone(),
+                display_seq: crate::dri::kgpu::display_seq(),
+            };
             Some(id)
         } else {
             if let Some(out_fence) = &self.out_fence {
@@ -883,32 +1031,15 @@ pub fn presented_primary() -> (u32, [u32; 4]) {
 
 /// The presented cursor image and position: (fb, bo, width, height,
 /// hotspot) and (x, y).
-type PresentedCursor = ((u32, u32, u32, u32, i32, i32), (i32, i32));
+pub(crate) type PresentedCursor = ((u32, u32, u32, u32, i32, i32), (i32, i32));
 
-fn presented_cursor() -> PresentedCursor {
+pub(crate) fn presented_cursor() -> PresentedCursor {
     let state = kms::cursor_plane().unwrap_or_default();
     let image = match state.fb.filter(|_| kms::crtc_active() && state.fb_id != 0) {
         Some(fb) => (state.fb_id, fb.bo_id, fb.width, fb.height, state.hot_x, state.hot_y),
         None => (0, 0, 0, 0, 0, 0),
     };
     (image, (state.x, state.y))
-}
-
-/// Tell the host's cursor transport what changed on screen.
-fn publish_cursor(ctx: &mut CommitContext<'_>, before: PresentedCursor, request: Option<CursorRequest>) {
-    let after = presented_cursor();
-    let mut flags = request.map_or(0, |request| request.flags);
-    if after.0 != before.0 {
-        flags |= DRM_MODE_CURSOR_BO;
-    }
-    if after.1 != before.1 {
-        flags |= DRM_MODE_CURSOR_MOVE;
-    }
-    if flags == 0 {
-        return;
-    }
-    let ((fb, bo, width, height, hot_x, hot_y), (x, y)) = after;
-    ctx.host.kms_cursor(ctx.pid, kms::CRTC_ID, flags, bo, width, height, x, y, hot_x, hot_y, fb);
 }
 
 /// `DRM_IOCTL_MODE_ATOMIC` request arrays, copied from the caller in
@@ -1121,7 +1252,7 @@ pub fn atomic_ioctl(
     }
     let out_fence = !test_only && commit.out_fence_ptr != 0 && commit.crtc_in;
     let event = wants_event || out_fence;
-    commit.check(ctx.host, event)?;
+    commit.check(event)?;
     if test_only {
         return Ok(());
     }

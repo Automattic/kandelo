@@ -25,14 +25,14 @@
 //! * [`Source::Kms`]: the vblank that completes a KMS commit signals it
 //!   (`OUT_FENCE_PTR`); the KMS code calls [`Fence::signal`] from its vblank
 //!   retirement.
-//! * [`Source::HostGl`]: a GL fence on a *separate* native context. A fence on
-//!   the virtual GPU's shared native context is complete in submission order
-//!   (decision D-17: every Kandelo consumer of its results runs later on that
-//!   same context), so it is created signaled. A fence on another context
-//!   has no shared command stream, so the host must observe its native
-//!   status; it polls only fences that a waiter has enabled
-//!   ([`Fence::enable_signaling`]), exactly as Linux drivers start fence
-//!   interrupts only from `dma_fence_enable_sw_signaling`.
+//! * [`Source::Kgpu`]: a kgpu submission (`super::kgpu`). It is pending until
+//!   the submission retires, which the executor reports once the GPU has
+//!   completed it, so D-17's created-signaled rule does not apply (ruling
+//!   G8). Only the executor may treat it as complete earlier, by ring order:
+//!   a display record or a later submission queued behind it in the device's
+//!   one outbox runs after it ([`Fence::ring_ordered_for_kgpu`]). Every
+//!   other consumer -- `poll`, `sync_file`, sync-object waits, implicit-sync
+//!   gates, the CPU -- sees it pending until retirement.
 //!
 //! # Waiters
 //!
@@ -40,8 +40,7 @@
 //! epoll readiness, and eventfd triggers. A signal raises one coalesced wake
 //! notification ([`take_wake`]) so the host retries parked callers, notifies
 //! epoll interests on `sync_file` and dma-buf descriptions, and fires armed
-//! sync-object eventfds. Nothing here runs while no fence signals, and the
-//! host does no fence work at all while no waiter has enabled a host fence.
+//! sync-object eventfds. Nothing here runs while no fence signals.
 
 extern crate alloc;
 
@@ -55,11 +54,12 @@ use core::fmt;
 pub enum Source {
     /// Signaled by a kernel operation.
     Software,
-    /// A GL fence on a separate native context, retained by the host under
-    /// this kernel-issued export id (see `kernel_dri_fence_host_requests`).
-    HostGl { export_id: u32 },
     /// Completion of a KMS commit on `crtc_id` (`OUT_FENCE_PTR`).
     Kms { crtc_id: u32 },
+    /// Retirement of submission `seqno` on kgpu context `context`: the
+    /// device signals it (`KgpuDevice::retire`), or fails it with `-EIO`
+    /// when the context is lost or the device reset.
+    Kgpu { context: u32, seqno: u64 },
 }
 
 /// `dma_fence_get_status` folded into a value.
@@ -139,8 +139,7 @@ struct FenceInner {
 }
 
 /// One reference to a kernel fence. Cloning takes a reference; dropping the
-/// last one releases it (and, for a pending host fence, the host's retained
-/// native fence).
+/// last one releases it.
 #[derive(Clone)]
 pub struct Fence(Rc<FenceInner>);
 
@@ -156,13 +155,8 @@ impl fmt::Debug for Fence {
 struct Globals {
     next_id: u64,
     next_context: u64,
-    last_export: u32,
     /// A fence signaled since the host last asked: parked callers retry.
     wake: bool,
-    /// Pending host fences a waiter enabled, by export id.
-    host_poll: Vec<(u32, Weak<FenceInner>)>,
-    /// Export ids whose last kernel reference dropped while pending.
-    host_release: Vec<u32>,
     /// Buffer reservations holding any implicit fence. While zero, a plane
     /// update looks up no buffer's fences (one integer test per commit).
     reservations_in_use: usize,
@@ -170,8 +164,7 @@ struct Globals {
 
 impl Globals {
     const fn new() -> Self {
-        Self { next_id: 1, next_context: 1, last_export: 0, wake: false,
-            host_poll: Vec::new(), host_release: Vec::new(), reservations_in_use: 0 }
+        Self { next_id: 1, next_context: 1, wake: false, reservations_in_use: 0 }
     }
 }
 
@@ -205,25 +198,12 @@ fn with_globals<R>(f: impl FnOnce(&mut Globals) -> R) -> R {
     { GLOBALS.with(|g| f(&mut g.borrow_mut())) }
 }
 
-/// GL fences take their session's identity as their fence context, in a
-/// range `context_alloc` never reaches.
-pub const GL_SESSION_CONTEXT_BASE: u64 = 1 << 63;
-
 /// `dma_fence_context_alloc(1)`.
 pub fn context_alloc() -> u64 {
     with_globals(|g| {
         let context = g.next_context;
         g.next_context = g.next_context.checked_add(1).expect("fence context space exhausted");
         context
-    })
-}
-
-/// Issue a never-reused id naming one host-retained GL fence.
-pub fn allocate_export_id() -> Result<u32, wasm_posix_shared::Errno> {
-    with_globals(|g| {
-        let next = g.last_export.checked_add(1).ok_or(wasm_posix_shared::Errno::ENOMEM)?;
-        g.last_export = next;
-        Ok(next)
     })
 }
 
@@ -241,83 +221,9 @@ pub fn take_wake() -> bool {
     with_globals(|g| core::mem::replace(&mut g.wake, false))
 }
 
-/// Host requests from [`host_requests`]: poll this export, or release it.
-pub const HOST_REQUEST_POLL: u32 = 1;
-pub const HOST_REQUEST_RELEASE: u32 = 2;
-
-/// Whether the host has fence work: an enabled pending host fence to poll
-/// or a released one to drop.
-pub fn host_work_pending() -> bool {
-    with_globals(|g| !g.host_poll.is_empty() || !g.host_release.is_empty())
-}
-
-/// Every host fence the host must act on: releases first (consumed), then
-/// the enabled pending fences it must poll (kept until they signal).
-pub fn host_requests() -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    // Collect strong references outside the globals borrow: upgrading and
-    // dropping them must not run a fence destructor inside the borrow.
-    let (releases, polls) = with_globals(|g| {
-        let releases = core::mem::take(&mut g.host_release);
-        let polls: Vec<(u32, Weak<FenceInner>)> = g.host_poll.clone();
-        (releases, polls)
-    });
-    for id in releases {
-        out.push((id, HOST_REQUEST_RELEASE));
-    }
-    let mut live = Vec::new();
-    for (id, weak) in polls {
-        if let Some(inner) = weak.upgrade() {
-            let fence = Fence(inner);
-            if fence.status() == Status::Pending {
-                out.push((id, HOST_REQUEST_POLL));
-                live.push((id, Rc::downgrade(&fence.0)));
-            }
-        }
-    }
-    with_globals(|g| g.host_poll = live);
-    out
-}
-
-/// Outcome of a host's report that export `export_id` signaled.
-#[derive(Debug, PartialEq, Eq)]
-pub enum HostSignal {
-    Signaled,
-    /// No pending fence holds this export (its last reference dropped).
-    Released,
-}
-
-/// The host observed host fence `export_id` signal. An id the kernel never
-/// issued is a host fault.
-pub fn host_signaled(export_id: u32, error: i32, timestamp_ns: i64)
-    -> Result<HostSignal, wasm_posix_shared::Errno> {
-    let issued = with_globals(|g| export_id != 0 && export_id <= g.last_export);
-    if !issued || error > 0 {
-        return Err(wasm_posix_shared::Errno::EINVAL);
-    }
-    let target = with_globals(|g| g.host_poll.iter()
-        .find(|(id, _)| *id == export_id).and_then(|(_, weak)| weak.upgrade()));
-    match target {
-        Some(inner) => {
-            Fence(inner).signal(error, timestamp_ns);
-            Ok(HostSignal::Signaled)
-        }
-        None => Ok(HostSignal::Released),
-    }
-}
-
 impl Drop for FenceInner {
     fn drop(&mut self) {
-        if let Kind::Leaf { leaf, .. } = &self.kind {
-            if let LeafState::Pending(Source::HostGl { export_id }) = leaf.borrow().state {
-                // The host keeps the native fence alive for this export; the
-                // kernel's last reference is gone, so it may delete it.
-                with_globals_on_drop(|g| {
-                    g.host_release.push(export_id);
-                    g.host_poll.retain(|(id, _)| *id != export_id);
-                });
-                crate::wakeup::push_fence_host_work();
-            }
+        if let Kind::Leaf { .. } = &self.kind {
             return;
         }
         // WHY: ordinary Rc drop glue recursively releases every chain link
@@ -431,15 +337,24 @@ impl Fence {
         make(context, seqno, Kind::Chain(RefCell::new(Link { prev, fence, prev_seqno })))
     }
 
-    /// The export id of a pending host GL leaf fence.
-    pub fn host_export_id(&self) -> Option<u32> {
-        match &self.0.kind {
-            Kind::Leaf { leaf, .. } => match leaf.borrow().state {
-                LeafState::Pending(Source::HostGl { export_id }) => Some(export_id),
-                _ => None,
-            },
-            _ => None,
-        }
+    /// Whether the kgpu executor may consume this fence by ring order
+    /// alone (ruling G8): every unsignaled leaf is a kgpu submission's, so
+    /// anything the executor runs after those submissions in the device's
+    /// one outbox already follows them. True for a signaled fence, which
+    /// leaves nothing to wait for. Any other pending leaf -- a KMS
+    /// out-fence or a software fence -- needs its own completion.
+    ///
+    /// Only the executor's consumers may use this. Every other consumer
+    /// waits for the fence to signal, which for a kgpu leaf is the
+    /// submission's retirement.
+    pub fn ring_ordered_for_kgpu(&self) -> bool {
+        let mut leaves = Vec::new();
+        self.unwrap_into(&mut leaves);
+        leaves.iter().all(|leaf| match &leaf.0.kind {
+            Kind::Leaf { leaf, .. } => matches!(leaf.borrow().state,
+                LeafState::Signaled { .. } | LeafState::Pending(Source::Kgpu { .. })),
+            _ => true,
+        })
     }
 
     pub fn id(&self) -> u64 { self.0.id }
@@ -662,8 +577,7 @@ impl Fence {
     }
 
     /// `dma_fence_enable_sw_signaling` for every pending leaf: a waiter now
-    /// needs this fence's completion observed. For a host GL fence this is
-    /// what starts the host's polling.
+    /// needs this fence's completion observed.
     pub fn enable_signaling(&self) {
         let mut leaves = Vec::new();
         self.unwrap_into(&mut leaves);
@@ -673,14 +587,8 @@ impl Fence {
             if leaf.signaling {
                 continue;
             }
-            if let LeafState::Pending(source) = leaf.state {
+            if let LeafState::Pending(_) = leaf.state {
                 leaf.signaling = true;
-                if let Source::HostGl { export_id } = source {
-                    let weak = Rc::downgrade(&fence.0);
-                    drop(leaf);
-                    with_globals(|g| g.host_poll.push((export_id, weak)));
-                    crate::wakeup::push_fence_host_work();
-                }
             }
         }
     }
@@ -923,9 +831,8 @@ mod tests {
     #[test]
     fn dropping_deep_chain_uses_bounded_stack() {
         std::thread::Builder::new().stack_size(128 * 1024).spawn(|| {
-            let export_id = allocate_export_id().unwrap();
             let leaf = Fence::pending(context_alloc(), 1, "test", Timeline::Static("drop"),
-                Source::HostGl { export_id });
+                Source::Software);
             leaf.enable_signaling();
             let mut head = None;
             let mut middle = None;
@@ -938,10 +845,6 @@ mod tests {
             drop(head);
             assert!(middle.unwrap().upgrade().is_none(), "history must be released, not leaked");
             assert_eq!(Rc::strong_count(&leaf.0), 1, "shared leaf belongs to its remaining owner");
-            assert_eq!(host_requests(), alloc::vec![(export_id, HOST_REQUEST_POLL)]);
-            drop(leaf);
-            assert_eq!(host_requests(), alloc::vec![(export_id, HOST_REQUEST_RELEASE)]);
-            assert!(host_requests().is_empty(), "native release happens exactly once");
         }).unwrap().join().unwrap();
     }
 
@@ -1045,28 +948,6 @@ mod tests {
     }
 
     #[test]
-    fn host_fences_are_polled_only_after_a_waiter_enables_them() {
-        let export_id = allocate_export_id().unwrap();
-        let fence = Fence::pending(context_alloc(), 1, "kandelo-drm", Timeline::Static("gles"),
-            Source::HostGl { export_id });
-        assert!(!host_work_pending(), "no waiter, no host work");
-        fence.enable_signaling();
-        assert_eq!(host_requests(), alloc::vec![(export_id, HOST_REQUEST_POLL)]);
-        assert_eq!(host_signaled(export_id, 0, 10), Ok(HostSignal::Signaled));
-        assert!(fence.is_signaled());
-        assert!(host_requests().is_empty());
-        assert_eq!(host_signaled(export_id + 1, 0, 10), Err(wasm_posix_shared::Errno::EINVAL));
-        // Dropping an unsignaled host fence releases the host's native fence.
-        let export_id = allocate_export_id().unwrap();
-        let fence = Fence::pending(context_alloc(), 1, "kandelo-drm", Timeline::Static("gles"),
-            Source::HostGl { export_id });
-        fence.enable_signaling();
-        drop(fence);
-        assert_eq!(host_requests(), alloc::vec![(export_id, HOST_REQUEST_RELEASE)]);
-        assert_eq!(host_signaled(export_id, 0, 10), Ok(HostSignal::Released));
-    }
-
-    #[test]
     fn crtc_out_fences_are_ordered_points_on_one_timeline() {
         let mut crtc = CrtcFences::new(1, 0);
         let first = crtc.create("kandelo-drm");
@@ -1095,5 +976,33 @@ mod tests {
         assert!(resv.wait_set(false).is_empty());
         assert!(resv.singleton(false, 3).is_signaled());
         assert!(!resv.singleton(true, 3).is_signaled());
+    }
+
+    #[test]
+    fn ring_ordered_for_kgpu_only_for_kgpu_leaves() {
+        let kgpu = |context: u32, seqno: u64| Fence::pending(context_alloc(), seqno, "kgpu",
+            Timeline::Static("kgpu"), Source::Kgpu { context, seqno });
+        let (a, b) = (kgpu(1, 1), kgpu(2, 2));
+        assert!(a.ring_ordered_for_kgpu());
+        // Every other source waits for its own completion.
+        let mut t = sw("other");
+        let software = t.create_fence(1, 0);
+        assert!(!software.ring_ordered_for_kgpu());
+        let kms = CrtcFences::new(1, 0).create("kandelo-drm");
+        assert!(!kms.ring_ordered_for_kgpu());
+        // Containers: ordered when every unsignaled leaf is kgpu.
+        assert!(Fence::merge(&[a.clone(), b.clone()]).ring_ordered_for_kgpu());
+        let mixed = Fence::merge(&[a.clone(), software.clone()]);
+        assert!(!mixed.ring_ordered_for_kgpu());
+        t.inc(1, 3);
+        assert!(mixed.ring_ordered_for_kgpu(), "the software leaf has signaled");
+        let point = Fence::chain(None, a.clone(), 1);
+        assert!(point.ring_ordered_for_kgpu());
+        assert!(!Fence::chain(Some(point), kms, 2).ring_ordered_for_kgpu());
+        // A signaled fence leaves nothing to wait for.
+        assert!(Fence::stub(0).ring_ordered_for_kgpu());
+        // Ring order is the executor's only: a kgpu fence is still pending
+        // to every other consumer until its submission retires.
+        assert!(!a.is_signaled());
     }
 }

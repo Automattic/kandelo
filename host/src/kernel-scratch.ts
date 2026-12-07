@@ -151,7 +151,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_drain_audio",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
-  "kernel_dri_fence_host_requests",
   "kernel_enum_procs",
   "kernel_epoll_wake_indices",
   "kernel_exchange_add_entry",
@@ -183,7 +182,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_handle_guest_io",
   "kernel_inject_datagram",
   "kernel_ioctl",
-  "kernel_kms_cursor_read",
+  "kernel_kgpu_complete",
+  "kernel_kgpu_drain",
   "kernel_memory_group_snapshot",
   "kernel_memory_group_storage_action",
   "kernel_group_completion",
@@ -362,7 +362,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
-    case "kernel_dri_fence_host_requests":
     case "kernel_enum_procs":
     case "kernel_handle_channel":
     case "kernel_handle_channel_record":
@@ -375,7 +374,10 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    case "kernel_kms_cursor_read":
+    // Rust copies the drained records into, or decodes the completion batch
+    // out of, the lent bytes before returning and keeps no pointer.
+    case "kernel_kgpu_drain":
+    case "kernel_kgpu_complete":
     case "kernel_rootfs_stat_mode":
     case "kernel_rootfs_unlink_file":
     case "kernel_truncate":
@@ -519,7 +521,6 @@ function isKernelScratchExportName(
     case "kernel_drain_audio":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
-    case "kernel_dri_fence_host_requests":
     case "kernel_enum_procs":
     case "kernel_epoll_wake_indices":
     case "kernel_exchange_add_entry":
@@ -553,6 +554,8 @@ function isKernelScratchExportName(
     case "kernel_ioctl":
     case "kernel_ipc_shm_read_chunk":
     case "kernel_ipc_shm_write_chunk":
+    case "kernel_kgpu_complete":
+    case "kernel_kgpu_drain":
     case "kernel_mq_drain_notification":
     case "kernel_pipe2":
     case "kernel_pipe_read":
@@ -575,7 +578,6 @@ function isKernelScratchExportName(
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    case "kernel_kms_cursor_read":
     case "kernel_rootfs_stat_mode":
     case "kernel_rootfs_inspect_stat":
     case "kernel_rootfs_inspect_read_file":

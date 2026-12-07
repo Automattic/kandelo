@@ -14,7 +14,6 @@
       "kernel_final_retry_results",
       "kernel_imports",
       "kifs_stat_certificate_wire",
-      "kms_cursor_transport",
       "memory_group_contract",
       "pcm_transport_abi",
       "process_metadata_contract",
@@ -1408,10 +1407,6 @@
     "delivery": "synchronous-in-kernel-worker-no-retry-kernel-identity-never-reused",
     "host_fault": "host-throws-from-the-import-and-the-kernel-instance-stops",
     "imports": [
-      "host_gbm_bo_unbind",
-      "host_gbm_bo_destroy",
-      "host_gl_unbind",
-      "host_kms_rmfb",
       "host_kms_drop_master"
     ]
   },
@@ -1571,6 +1566,7 @@
     ]
   },
   "extension_requests": {
+    "GROUPED_SIDE_MODULE_V1": 606,
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
@@ -1611,7 +1607,38 @@
           }
         }
       ],
-      "603": []
+      "603": [],
+      "605": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
+      ],
+      "606": [
+        {
+          "argIndex": 1,
+          "direction": "in",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
+          }
+        },
+        {
+          "argIndex": 2,
+          "direction": "out",
+          "required": true,
+          "size": {
+            "size": 32,
+            "type": "fixed"
+          }
+        }
+      ]
     }
   },
   "gl_buffer_snapshot_draw": {
@@ -2500,16 +2527,6 @@
   "host_adapter": {
     "kernel_export_lifecycles": [
       {
-        "name": "kernel_kms_cursor_configure",
-        "optional_since_abi": 50,
-        "required_from_abi": 51
-      },
-      {
-        "name": "kernel_kms_cursor_read",
-        "optional_since_abi": 50,
-        "required_from_abi": 51
-      },
-      {
         "name": "kernel_publish_process_exit",
         "optional_since_abi": 53,
         "required_from_abi": 54
@@ -2525,7 +2542,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 48,
+      "required_host_adapter_version": 50,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2672,6 +2689,7 @@
       "kernel_create_process",
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
+      "kernel_device_pinned_frames",
       "kernel_drain_wait_completions",
       "kernel_entropy_read_cancel",
       "kernel_entropy_read_step",
@@ -2729,8 +2747,13 @@
       "kernel_ipc_shmdt_for_process",
       "kernel_ipc_shmdt_for_task",
       "kernel_is_fd_nonblock",
-      "kernel_kms_cursor_configure",
-      "kernel_kms_cursor_read",
+      "kernel_kgpu_complete",
+      "kernel_kgpu_drain",
+      "kernel_kgpu_reset",
+      "kernel_kgpu_set_display",
+      "kernel_kgpu_set_renderer",
+      "kernel_kgpu_watchdog",
+      "kernel_kms_report_display",
       "kernel_mark_process_signaled",
       "kernel_pcm_claim_transport",
       "kernel_pcm_clock_update",
@@ -2778,7 +2801,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 48,
+    "version": 50,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4154,6 +4177,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_device_pinned_frames",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_drain_audio",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4171,16 +4199,6 @@
       "kind": "func",
       "name": "kernel_drain_wakeup_events",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_dri_fence_host_requests",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_dri_fence_host_signal",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4799,6 +4817,41 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kgpu_complete",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_drain",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_executor_ready",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_reset",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_set_display",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_set_renderer",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kgpu_watchdog",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_kill",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4809,18 +4862,18 @@
     },
     {
       "kind": "func",
-      "name": "kernel_kms_cursor_configure",
+      "name": "kernel_kms_crtc_scanning",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kms_cursor_read",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_kms_last_frame_us",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kms_report_display",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5957,42 +6010,6 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_gbm_bo_bind",
-      "signature": "(i32,i32,i32,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gbm_bo_bind_group",
-      "signature": "(i32,i32,i32,i32,i64,i64,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gbm_bo_create",
-      "signature": "(i32,i32,i64,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gbm_bo_destroy",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gbm_bo_unbind",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gbm_gpu_bo_create",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
       "name": "host_getaddrinfo",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -6001,96 +6018,6 @@
       "module": "env",
       "name": "host_getrandom",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_bind",
-      "signature": "(i32,i32,i32,i32,i64) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_bind_foreign_texture",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_create_context",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_create_surface",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_destroy_context",
-      "signature": "(i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_destroy_surface",
-      "signature": "(i32,i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_export_image",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_import_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_import_planar_image",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_make_current",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_present",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_query",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_submit",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_unbind",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_gl_update_surface",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6185,44 +6112,14 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_kms_addfb",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_connector_mm",
-      "signature": "(i32,i32) -> ()"
+      "name": "host_kgpu_kick",
+      "signature": "() -> ()"
     },
     {
       "kind": "func",
       "module": "env",
       "name": "host_kms_drop_master",
       "signature": "(i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_mode_info",
-      "signature": "(i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_rmfb",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_set_fb",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_kms_set_gamma",
-      "signature": "(i32,i32,i32) -> ()"
     },
     {
       "kind": "func",
@@ -6591,31 +6488,6 @@
     "STAT_OFFSET": 160,
     "SYSCALL_OFFSET": 52,
     "TID_OFFSET": 12
-  },
-  "kms_cursor_transport": {
-    "byte_order": "little-endian",
-    "disabled_image": "zero-bo-framebuffer-dimensions-and-hotspot",
-    "image_identity": "kernel-framebuffer-id-of-the-device-cursor-plane",
-    "offsets": {
-      "bo_u32": 8,
-      "framebuffer_u32": 36,
-      "height_u32": 16,
-      "hot_x_i32": 28,
-      "hot_y_i32": 32,
-      "reserved_u64": 0,
-      "width_u32": 12,
-      "x_i32": 20,
-      "y_i32": 24
-    },
-    "plane_lifetime": "device-state-independent-of-master-grant",
-    "read_reconciliation": "same-entry-authoritative-plane-no-nonzero-image-synthesis",
-    "record_bytes": 40,
-    "unsupported_versions": [
-      1,
-      2,
-      3
-    ],
-    "version": 4
   },
   "marshalled_structs": {
     "AudioBufInfo": {
@@ -8865,6 +8737,13 @@
         "slotStart": 16
       },
       "fork_layout_offset": 32,
+      "fork_loader_control_words_wasm32": [
+        12,
+        20,
+        24,
+        32,
+        28
+      ],
       "kinds": {
         "clone": 6,
         "fork": 5,
@@ -14948,6 +14827,7 @@
         "type": "u32"
       }
     ],
+    "final_eagain_errno": 131072,
     "flags": {
       "cancelled": 2,
       "published": 4,
@@ -14993,7 +14873,6 @@
     ],
     "record_size": 5,
     "reserved_indices": {
-      "fenceHostWork": 4294967294,
       "fenceReady": 4294967295
     },
     "types": [

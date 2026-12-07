@@ -992,6 +992,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-gl"
+version = "0.1.0"
+dependencies = [
+ "kandelo-glsl",
+ "kandelo-gpu-executor",
+ "kgpu-stream",
+ "wasm-posix-shared",
+]
+
+[[package]]
+name = "kandelo-glsl"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "kandelo-gpu-executor"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "kgpu-stream",
+ "wasm-posix-shared",
+]
+
+[[package]]
 name = "kandelo-image-module"
 version = "0.1.0"
 dependencies = [
@@ -1011,6 +1037,10 @@ dependencies = [
  "sha2",
  "wasm-artifact",
 ]
+
+[[package]]
+name = "kgpu-stream"
+version = "0.1.0"
 
 [[package]]
 name = "leb128"
@@ -1352,6 +1382,7 @@ name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "kandelo-program-policy",
+ "kgpu-stream",
  "miniz_oxide",
  "ruzstd",
  "sha2",
@@ -2481,12 +2512,14 @@ dependencies = [
  "bzip2",
  "flate2",
  "fork-instrument",
+ "kgpu-stream",
  "regex",
  "runtime-core",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "stack-check",
  "tar",
  "tempfile",
  "toml",

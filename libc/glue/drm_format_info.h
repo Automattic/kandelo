@@ -3,14 +3,11 @@
  * EGLImage can carry: Linux's `struct drm_format_info`
  * (drivers/gpu/drm/drm_fourcc.c) for those formats.
  *
- * libgbm and libEGL include this table; the kernel
- * (wasm_posix_shared::dri::DRM_FORMATS) and the host
- * (host/src/webgl/drm-format-info.ts) carry the same rows, and
- * host/test/webgl-drm-format-info.test.ts checks that all three agree.
- * One table means a plane is sized, strided and bounded identically by the
- * allocator, the importer, the kernel and the host that reads its bytes.
- * Spelled out with numeric fourccs because libEGL must not depend on
- * libdrm headers.
+ * libgbm includes this table, and the kernel
+ * (wasm_posix_shared::dri::DRM_FORMATS) carries the same rows, so a plane
+ * is sized, strided and bounded identically by the allocator, the
+ * importer and the kernel. Spelled out with numeric fourccs so that its
+ * includers need no libdrm headers.
  */
 #ifndef KANDELO_DRM_FORMAT_INFO_H
 #define KANDELO_DRM_FORMAT_INFO_H
@@ -23,7 +20,7 @@ struct wpk_drm_format_info {
     uint32_t cpp[3];      /* bytes per sample of each plane */
     uint32_t hsub, vsub;  /* chroma subsampling of planes 1 and 2 */
     int is_yuv;
-    uint32_t gpu_storage; /* WebGL 2 internal format of a GPU-tier buffer, 0: none */
+    uint32_t gpu_storage; /* GL internal format of a GPU-tier buffer, 0: none */
     int opaque;           /* alpha position is padding (X...), stored as 1.0 */
     uint32_t plane_formats[3]; /* the single-plane format each plane is read as */
 };

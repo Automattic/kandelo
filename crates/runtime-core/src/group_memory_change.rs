@@ -21,6 +21,9 @@ pub struct Description {
     pub shared_offset: u64,
 }
 impl Description {
+    /// A scattered exact unmap is recorded as an Unmap of its fragments' hull.
+    /// The record identifies the transaction; physical staging takes the
+    /// fragments from the kernel's own plan, never from this record.
     pub fn record(&self) -> wasm_posix_shared::group_memory_change::Description {
         let (kind, prot, address, length, old_address, old_length, flags) = match self.effect {
             Effect::Map { addr, len, prot, flags } => (1, prot, addr, len, 0, 0, flags),
@@ -392,12 +395,11 @@ impl ProcessTable {
         if pending.population.as_ref().is_some_and(|p| pending.population_position < p.len && !pending.population_eof) {
             return Err(Errno::EBUSY);
         }
-        if let Some(device) = &pending.device { device.bind(pid, &pending.plan, host)?; }
         let mut storage = proc.pending_group_memory_change.take().ok_or(Errno::ESRCH)?;
         let mut pending = storage.take().expect("published group mapping owner");
         let device_effects = pending.device.is_some() || pending.retirement.is_some();
         if let Some(retirement) = pending.retirement.take() {
-            retirement.commit_with_host(proc, host, pending.device.is_some());
+            retirement.commit(proc, host);
         }
         match proc.memory.commit_memory_change(pending.plan) {
             Ok(_) => {

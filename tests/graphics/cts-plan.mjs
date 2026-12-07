@@ -20,6 +20,7 @@ export const CTS_SUITES = Object.freeze({
   gles2: Object.freeze({
     root: "dEQP-GLES2",
     program: "programs/wasm32/graphics-cts/deqp-gles2.wasm",
+    grouped: "programs/wasm32/graphics-cts/deqp-gles2-shared.zip",
     guestPath: "/bin/deqp-gles2",
     inventory: "cts-inventory/gles2-cases.txt.gz",
     cases: 19825,
@@ -29,6 +30,7 @@ export const CTS_SUITES = Object.freeze({
   egl: Object.freeze({
     root: "dEQP-EGL",
     program: "programs/wasm32/graphics-cts/deqp-egl.wasm",
+    grouped: "programs/wasm32/graphics-cts/deqp-egl-shared.zip",
     guestPath: "/bin/deqp-egl",
     inventory: "cts-inventory/egl-cases.txt.gz",
     cases: 4117,
@@ -36,6 +38,26 @@ export const CTS_SUITES = Object.freeze({
     defaultChunkSize: 50,
   }),
 });
+
+/** The GLES2 data archive, rooted at gles2/ for --deqp-archive-dir. */
+export const CTS_DATA = "programs/wasm32/graphics-cts/data.zip";
+
+/** Hosts a run can use. The graphics-cts package links the Rust driver
+ * (crates/kandelo-gl) through the SDK sysroot's libEGL and libGLESv2 and
+ * runs on the GBM platform of a kgpu display machine (GLES2 in hidden GBM
+ * windows since Rust GPU slice 6, EGL since slice 5 Task 11). Each
+ * ordinary executable has the package's grouped output (`grouped`, a
+ * `shared_memory_from` ZIP holding `program.wasm`), which runs in a trusted
+ * memory group with the kgpu GPU worker. Only a browser has a WebGL 2
+ * renderer for it (slice 3 plan, D4), so Node is not a CTS host. */
+export const CTS_HOSTS = Object.freeze(["chromium", "firefox", "webkit"]);
+
+/** Validate a run's host before any guest runs, so an unsupported host
+ * fails as a usage error rather than as Missing cases. */
+export function checkHost(host) {
+  if (!CTS_HOSTS.includes(host)) throw new Error(`The CTS runs on ${CTS_HOSTS.join(", ")} only, not ${host}`);
+  return host;
+}
 
 /** Earlier bounded GLES2 selectors, kept as exact prefix selections. */
 export const LEGACY_SELECTORS = Object.freeze({
@@ -93,7 +115,9 @@ export function families(cases) {
 /** Selector forms, comma-separated and unioned in inventory order:
  * `all`; a top-level group (`functional`, `info`...); a family with or
  * without the suite root (`functional.fbo`, `dEQP-GLES2.functional.fbo`);
- * a legacy GLES2 name (`negative-state`, `negative-api`, `color-clear`). */
+ * a group below a family (`functional.robustness.reset_context`), which
+ * selects every case under it; an exact case; a legacy GLES2 name
+ * (`negative-state`, `negative-api`, `color-clear`). */
 export function selectCases(suite, cases, selector) {
   const spec = suiteSpec(suite);
   const terms = String(selector ?? "").split(",").map(term => term.trim()).filter(Boolean);
@@ -111,7 +135,8 @@ export function selectCases(suite, cases, selector) {
       matched = cases.filter(path => path.startsWith(`${spec.root}.${term}.`));
     } else {
       const family = term.startsWith(`${spec.root}.`) ? term : `${spec.root}.${term}`;
-      matched = byFamily.get(family) ?? (byCase.has(family) ? [family] : undefined);
+      matched = byFamily.get(family) ?? (byCase.has(family) ? [family]
+        : cases.filter(path => path.startsWith(`${family}.`)));
     }
     if (!matched || matched.length === 0) throw new Error(`CTS selector "${term}" matches no ${suite} case`);
     for (const path of matched) chosen.add(path);
@@ -135,7 +160,7 @@ export function buildPlan({ suite, selector = "all", chunkSize, cases = loadInve
   const spec = suiteSpec(suite);
   const selected = selectCases(suite, cases, selector);
   const size = chunkSize ?? spec.defaultChunkSize;
-  return { version: 1, suite, selector, chunkSize: size, inventorySha256: spec.sha256,
+  return { version: 2, suite, selector, chunkSize: size, inventorySha256: spec.sha256,
     caseCount: selected.length, chunks: chunkCases(selected, size) };
 }
 

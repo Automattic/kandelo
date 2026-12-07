@@ -74,9 +74,10 @@ int __kandelo_loader_find_symbol(const unsigned char *base, size_t size, const c
         } else if (order > 0) {
             first = middle + 1;
         } else {
-            if (entry.kind == 3)
-                return -2; /* A TLS offset needs the calling thread's base. */
-            if ((entry.kind != 1 && entry.kind != 2) || entry.value > UINTPTR_MAX)
+            /* Kind 3 is a thread-local symbol: its value is an offset into
+             * the module's thread-local block, which each thread has its
+             * own of. The caller adds the calling thread's base. */
+            if ((entry.kind < 1 || entry.kind > 3) || entry.value > UINTPTR_MAX)
                 return -1;
             *address = entry.value;
             *kind = entry.kind;
@@ -131,10 +132,12 @@ LOADER_PUBLIC void *dlsym(void *handle, const char *name)
         uintptr_t address = 0;
         uint32_t kind;
         int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, 0);
-        if (found == 1) return (void *)address;
-        if (found < 0) {
-            __kandelo_loader_set_error(found == -2 ?
-                "TLS symbol lookup is unavailable: " : "invalid executable symbol index: ", name);
+        if (found == 1 && kind != 3) return (void *)address;
+        if (found != 0) {
+            /* The executable's own thread-local symbols are not yet named
+             * by dlsym (docs/posix-status.md). */
+            __kandelo_loader_set_error(found == 1 ?
+                "executable TLS symbol lookup is unavailable: " : "invalid executable symbol index: ", name);
             return 0;
         }
     }

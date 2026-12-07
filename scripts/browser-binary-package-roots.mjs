@@ -228,6 +228,7 @@ function readProgramPackageProjection(registryRoot) {
         "mirrorPath",
         "guestPath",
         "mode",
+        ...(member?.sideModule === undefined ? [] : ["sideModule"]),
       ];
       if (
         typeof member !== "object"
@@ -264,6 +265,7 @@ function readProgramPackageProjection(registryRoot) {
             || !Number.isInteger(member.mode)
             || member.mode < 0
             || member.mode > 0o777
+            || (member.sideModule !== undefined && member.sideModule !== true)
           )
         )
       ) {

@@ -466,8 +466,7 @@ pub fn dequeue_caught_signal_for_task(
         let action = proc.signals.get_action(signum);
         match action.handler {
             SignalHandler::Handler(handler) => {
-                if crate::dri::atomic::waits_uninterruptibly(proc, tid)
-                    || crate::dri::implicit_sync::waits_uninterruptibly(proc.pid, tid) {
+                if crate::dri::atomic::waits_uninterruptibly(proc, tid) {
                     return Ok(None);
                 }
                 let (_, si_value_bits, si_code, siginfo_word_1, siginfo_word_2) =

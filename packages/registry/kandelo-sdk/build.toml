@@ -22,7 +22,6 @@ inputs = [
   "images/vfs/scripts/stage-sdk-sysroot.sh",
   "scripts/musl-output-state.mjs",
   "scripts/build-dri-stubs.sh",
-  "scripts/build-gles-stubs.sh",
   "scripts/build-step-input-hash.sh",
   "scripts/write-graphics-pkgconfig.sh",
   "packages/registry/libdrm",
@@ -41,6 +40,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/tar.ts",
@@ -64,6 +69,7 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

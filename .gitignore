@@ -64,6 +64,8 @@ test-results/
 # fixtures under host/test/fixtures/ are produced by the vitest
 # global-setup from .wat sources.
 *.wasm
+# Deliberately frozen pre-switch program (see its README); never rebuilt.
+!host/test/fixtures/frozen/*.wasm
 
 # VFS images are build artifacts produced by
 # images/vfs/scripts/build-*-vfs-image.ts. Reproducible from

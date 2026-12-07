@@ -1,0 +1,1 @@
+`/proc/PID/comm` reports the name of the program a process is running, instead of an empty file.

@@ -1,9 +1,10 @@
 id = "FIREFOX-OFFSCREEN-CONTEXT-REACQUISITION"
 kind = "bug"
-status = "confirmed"
+status = "retired"
 runtimes = ["firefox"]
 summary = "Firefox 159 rejects repeated WebGL2 getContext calls on the same transferred canvas in the same worker"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
 
 [[repro]]
 kind = "browser-page"
@@ -38,15 +39,3 @@ reproduced = true
 date = 2026-12-04
 source = "suite"
 released = false
-
-[[sites_without_tags]]
-path = "host/src/webgl/canvas-context.ts"
-note = "Weak canvas-keyed acquisition cache; recorded here because task agent instructions prohibit adding inline code comments."
-
-[[sites_without_tags]]
-path = "host/src/kernel.ts"
-note = "Guest EGL acquisition uses the canvas-owned context; no inline code comment per task instructions."
-
-[[sites_without_tags]]
-path = "host/src/kernel-worker.ts"
-note = "Scanout presenter shares acquisition with guest EGL; no inline code comment per task instructions."
