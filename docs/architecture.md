@@ -3452,7 +3452,11 @@ A mounted transaction combines adjacent appends in a bounded kernel buffer
 and drains it before installing a new live root. Reads follow that root.
 Grouped publication flushes the appended
 pages, writes and flushes one superblock, then writes and flushes the second.
-The two root replicas recover commits within a volume. Separate generation
+The two root replicas recover commits within a volume. Superblocks, records,
+pages, file blocks and the redo journal are checked with CRC32C, which finds
+accidental damage and torn writes but does not authenticate content. Volumes
+from the retired SHA-256 revision 3, which only development builds made from
+2026-11-27 to 2026-12-03 created, are refused with `EOPNOTSUPP`. Separate generation
 controls select a volume during upgrade or compaction. Ordinary v3 boot opens
 the selected volume directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
 
@@ -4729,11 +4733,11 @@ work. The new `rootfs::load_persistent_image` path mounts its logical VFSI
 payload and keeps the bounded verified cache for later file reads and image
 export. The source browser composer produces this envelope; the frozen
 WordPress checkpoint has not yet been rebuilt with it.
-Creation explicitly selects CRC32C accidental-corruption checking or SHA-256
-content binding; that choice is recorded in the canonical header identity,
-not selected again at open. Both readers retain one source and use bounded,
-I/O-admitted data/index caches whose budgets are independent of image size
-and checking policy. The core writer owns one target, which may itself be an
+Data and index pages are checked with CRC32C for accidental corruption. The
+header records that policy in its canonical identity. Images that recorded
+the retired, opt-in SHA-256 policy are refused with `EOPNOTSUPP`. Both readers
+retain one source and use bounded, I/O-admitted data/index caches whose
+budgets are independent of image size. The core writer owns one target, which may itself be an
 exclusive borrow, and returns an identity after flush. The positioned image
 module adds bounded stored-byte readback before releasing that identity to
 its host caller; crash-safe generation publication remains a separate step.
@@ -4747,14 +4751,12 @@ trees, checks stored payload blocks in bounded steps, and refuses a nested
 writer operation before retaining any new target. The host retains the
 exclusive physical handle through completion or cancellation. Ordinary VFSI
 composition remains available and the default image module still has zero
-imports. `KandeloImageFs.createPositioned` and its explicit-policy
+imports. `KandeloImageFs.createPositioned` and its
 `writePersistentImageTo`/`exportPersistentImageTo` methods expose this writer
 to both Node file and browser OPFS adapters, with separate write/readback
 progress. `createFromPositionedImage` can mount its output with an expected
 identity and bounded Rust caches. The source browser composer and checkpoint
-flow now publish these images through version 6 manifests. New computers
-default to CRC32C, with SHA-256 available as an explicit creation option;
-reopen and checkpoint retain the recorded choice. Header inspection in the
+flow now publish these images through version 6 manifests. Header inspection in the
 Rust module admits a saved base using a bounded ordinary prefix supplied by
 the host, without another OPFS sync handle or a payload scan. The frozen
 WordPress demo has not yet been rebuilt with this integration.

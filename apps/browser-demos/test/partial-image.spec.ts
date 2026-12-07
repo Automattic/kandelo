@@ -207,7 +207,7 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
       for (let offset = 0; offset < raw.length; offset += 65536) yield raw.subarray(offset, offset + 65536);
     }
     const legacy = await api.saveFixedPersistenceImageStream(legacyName, manifest.identity,
-      { chunks: chunks(), payloadLength: raw.length, integrityPolicy: installed.integrityPolicy },
+      { chunks: chunks(), payloadLength: raw.length },
       installed.lazyAssets, installed.composition);
     let output = "";
     const capture = (data: Uint8Array) => { output += new TextDecoder().decode(data); };

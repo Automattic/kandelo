@@ -6452,10 +6452,14 @@ export class CentralizedKernelWorker {
       if (loaded < 0) {
         this.#kernel.setPersistentOverlayStorage(null);
         if (volume.journal !== undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
-        return Object.assign(new Error(`kernel refused the KIFS v3 root volume (errno ${-loaded})`), { errno: -loaded });
+        const reason = -loaded === ERRNO.EOPNOTSUPP
+          ? "the volume uses the retired SHA-256 format from a development build"
+          : `errno ${-loaded}`;
+        return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno: -loaded });
       }
       // 2026-12-01: Carry the admitted disk policy from Rust to the owner
       // so generation publication needs no separate read of the volume.
+      // Every admitted KIFS v3 volume is CRC32C (1).
       this.#rootfsChecksum = loaded === 1 ? "crc32c" : undefined;
     } else if (binding === null) {
       loaded = loadImage(imageLenLo, imageLenHi);

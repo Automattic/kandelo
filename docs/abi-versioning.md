@@ -2171,12 +2171,21 @@ and trial-reads it before returning zero. Profile 0 preserves capacity and
 profile 1 applies the development floor. Negative errno leaves publication
 to the caller. The native activation codec uses operations 26–28 to encode
 a KIFG lineage seal and verify the predecessor and successor. Operations
-29–30 encode and authenticate a KIFR v1 retirement receipt. Its eight-byte
-magic/version header precedes a 32-byte random nonce, the complete journal
-SHA-256 and an optional index SHA-256. For a legacy conversion the KIFG
-nonce field holds the SHA-256 of this 72- or 104-byte record. Operation 30
-returns the bound digests only after verifying the active KOGA and KIFG. The
-stored KOGA control encoding and guest ABI are unchanged.
+29–30 encode and authenticate a revision 2 KIFR retirement receipt. Its
+eight-byte magic/revision header precedes a 32-byte random nonce, the
+complete legacy journal SHA-256 and an optional legacy index SHA-256. For a
+legacy conversion the KIFG nonce field holds 28 bytes of that nonce and the
+CRC32C of the 72- or 104-byte record. Operation 30 returns the bound digests
+only after verifying the active KOGA and KIFG. The stored KOGA control
+encoding and guest ABI are unchanged.
+
+Every KIFS v3 generation is CRC32C. Operation 26 refuses to seal a SHA-256
+successor, operation 27 refuses a version 1 KIFG seal (a SHA-256 volume)
+with `EOPNOTSUPP`, and receipt revision 1 is refused. The KIFS v3 mount
+exports return 1 (CRC32C) on success; the 0 they returned for a SHA-256
+volume is retired, and such a volume is refused with `EOPNOTSUPP`. SHA-256
+KOGA records remain readable because legacy KOVL saved computers use them
+until they convert.
 
 The optional `kernel_rootfs_kifs_compaction_needed` query reads committed
 counters. `kernel_rootfs_prepare_kifs_handoff` takes eight identity words,
@@ -2572,8 +2581,9 @@ The demand-verified base loader is another additive export in this epoch:
 digest2, digest3, digest4, digest5, digest6, digest7, data_pages, index_pages)`.
 All arguments are 32-bit scalars; the digest words encode the expected
 32-byte header identity in little-endian order. No host-staged pointer or
-additional kernel host import is required. The image header, not the host,
-selects CRC32C or SHA-256 checking. For this mounted mode, existing journal
+additional kernel host import is required. The image header records CRC32C
+checking; a header naming the retired SHA-256 policy is refused with
+`EOPNOTSUPP`. For this mounted mode, existing journal
 enable exports take the physical envelope length and bind the journal to the
 validated envelope identity without a whole-base hash pass. Their plain-VFSI
 behavior is unchanged. Hosts explicitly requesting checked images must refuse

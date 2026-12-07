@@ -181,10 +181,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         self.volume
     }
 
-    pub(crate) fn uses_crc32c(&self) -> bool {
-        self.volume.checksum() == super::checksum::Checksum::Crc32c
-    }
-
     pub(crate) fn compact_into<T: PositionedStorage>(&mut self, target: T) -> Result<(), Errno> {
         if self.volume.journal_tail_start.is_some() {
             // 2026-12-02: A snapshot can be requested at live-tail pressure.

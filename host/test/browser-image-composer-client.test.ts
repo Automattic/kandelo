@@ -33,7 +33,7 @@ import { UnprovenImageCodecCleanupError } from "../../apps/browser-demos/pages/k
 
 const composition = {} as Pick<ComposeImageResult, "imageConfig" | "profileId" | "terminalSession" | "requiredServices">;
 function job(): ComposeImageJob {
-  return { imageBytes: new Uint8Array(), persistentImage: { name: "computer", identity: "identity", integrityPolicy: "crc32c" },
+  return { imageBytes: new Uint8Array(), persistentImage: { name: "computer", identity: "identity" },
     maxVfsByteLength: 65536, imageLabel: "probe", requestedProfileId: null, requestedProfileSource: null,
     hasCandidateEvidence: false, descriptor: {} as never, appPath: "/", proto: "http", preforkServiceProcesses: 1 };
 }

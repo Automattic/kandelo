@@ -456,25 +456,24 @@ pipe pair.
   A separate low-level checked-base API is now under integration:
   `BrowserKernel.initFromOpfsImage({ persistentImageBinding })` accepts an
   expected header identity and explicit data/index cache page counts. The
-  Rust reader validates the recorded CRC32C or SHA-256 policy and checks
+  Rust reader validates the recorded CRC32C policy and checks
   demanded blocks before returning their bytes; normal reopen does not scan
   the entire base. Its host transport has no hashing or LRU, only one reusable
-  64 KiB ordinary OPFS bounce buffer. Real OPFS worker-restart tests pass for
-  both policies on Chromium, Firefox and WebKit, including journal replay and
+  64 KiB ordinary OPFS bounce buffer. Real OPFS worker-restart tests pass
+  on Chromium, Firefox and WebKit, including journal replay and
   wrong-root refusal without changing the journal. These are desktop-engine
   tests, not actual-phone performance measurements. The source composer publishes this format through version 6 computer manifests.
-  New computers default to CRC32C; creation can opt into SHA-256 using
-  `experimentalPersistenceIntegrity=sha256`. Reopen preserves
-  the recorded policy rather than applying a new URL default. CRC32C checks
-  accidental damage; it does not cryptographically bind payload content.
+  CRC32C checks accidental damage; it does not cryptographically bind payload
+  content. The opt-in SHA-256 policy (`experimentalPersistenceIntegrity=sha256`)
+  was removed; a computer saved with it is refused when opened, and the URL
+  parameter is an error.
   Small-image source integration tests cover composition, journal writes,
-  publication and reopening with both policies in all three engines.
+  publication and reopening in all three engines.
   The frozen WordPress checkpoint still uses its earlier whole-image checks
   and 4 MiB host cache; a rebuilt application checkpoint remains outstanding.
   The positioned Rust image module can now stream a new checked base directly
-  to a worker-owned OPFS handle, with explicit CRC32C/SHA-256 creation policy
-  and separate write/readback progress. Browser tests cover both policies,
-  aborting unresolved input/progress callbacks, and kernel restart against
+  to a worker-owned OPFS handle, with separate write/readback progress.
+  Browser tests cover aborting unresolved input/progress callbacks, and kernel restart against
   that output. The page wraps the worker's closed-output receipt in an atomic
   saved-computer publication; normal reopen checks only the small header
   before the kernel performs demand verification. Low-level raw VFSI image exports retain whole-image transport checks.
@@ -2977,7 +2976,7 @@ state.
 Experimental persistent computers instead use `p-<64 lowercase hex digits>`:
 native SHA-256 derives the name from a versioned domain, deployment scope,
 and persistent computer name. This small identity digest is unrelated to the
-filesystem's configurable CRC32C/SHA-256 checking policy. The same saved
+filesystem's CRC32C checks. The same saved
 computer retains its public URL across ordinary reloads and journal-generation
 changes; a different computer or deployment has a different route. The route
 does not boot an offline computer, transfer OPFS data, or make the computer
@@ -3188,7 +3187,7 @@ The positioned composer verifies the stored source with the same Rust digest
 implementation before parsing it. These two installation passes check the
 downloaded bytes and their stored representation separately; they are not
 part of ordinary reopen. Pinned compressed-source authentication remains a
-transport check, independent of the saved filesystem's CRC32C/SHA-256 policy.
+transport check, independent of the saved filesystem's CRC32C checks.
 Transport callbacks receive progress only after the relevant bounded source
 window has been copied for authentication and decoding.
 

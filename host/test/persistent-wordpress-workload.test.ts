@@ -57,7 +57,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
       const target = OverlayStorageFile.open(new HostFileSystem(directory), "/checked.base");
       try {
-        const result = await filesystem.exportPersistentImageTo(target, "crc32c");
+        const result = await filesystem.exportPersistentImageTo(target);
         binding = { identitySha256: result.identitySha256, dataCachePages: 0, indexCachePages: 0 };
       } finally { target.close(); }
       const configuredDescriptor = openSync(configuredPath, "wx");
@@ -172,7 +172,7 @@ for ((index=0; index<64; index++)); do test "$(cat /home/projects/node-workload/
         rmSync(configuredPath);
       }
     }
-    console.info("Node MariaDB persistence workload", JSON.stringify({ preparationMs, policy: "crc32c",
+    console.info("Node MariaDB persistence workload", JSON.stringify({ preparationMs,
       physicalBaseBytes: statSync(checkedPath).size, configuredKernelPages: 12288, configuredProcessPages: 4096,
       timings, memory, imageCheckpoints: 0,
       interpretation: "Sequential desktop diagnostics. The memory baseline starts from image state, not the warmed database; not a matched speedup or mobile measurement." }));

@@ -67,89 +67,91 @@ test("browser image binding selection uses bounded Rust policy without a filesys
   expect(result.moduleLength).toBeGreaterThan(0);
 });
 
-for (const policy of ["crc32c", "sha256"] as const) {
-  test(`browser codec publishes a closed ${policy} OPFS target before kernel reuse`, async ({ page, baseURL }) => {
-    test.setTimeout(180_000);
-    const rawUrl = new URL("/codec-source.vfs", baseURL).href;
-    const codecWasmUrl = new URL("/codec-module.wasm", baseURL).href;
-    const kernelUrl = new URL("/codec-kernel.wasm", baseURL).href;
-    await page.route(rawUrl, route => route.fulfill({ body: Buffer.from(rawImage) }));
-    await page.route(codecWasmUrl, route => route.fulfill({ body: readFileSync(resolve(repository, "local-binaries/kandelo_image_module_positioned32.wasm")) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
-    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
-    const result = await page.evaluate(async ({ codecModuleUrl, kernelModuleUrl, rawUrl, codecWasmUrl, kernelUrl, policy, payloadLength }) => {
-      const codec = await import(codecModuleUrl);
-      const { BrowserKernel } = await import(kernelModuleUrl);
-      const moduleBytes = new Uint8Array(await (await fetch(codecWasmUrl)).arrayBuffer());
-      const root = await navigator.storage.getDirectory();
-      const name = `codec-${crypto.randomUUID()}`;
-      const directory = await root.getDirectoryHandle(name, { create: true });
-      const file = await directory.getFileHandle("base", { create: true });
-      let active: InstanceType<typeof BrowserKernel> | undefined;
-      try {
-        const response = await fetch(rawUrl);
-        const reader = response.body!.getReader();
-        async function* chunks() {
-          try {
-            for (;;) {
-              const next = await reader.read();
-              if (next.done) return;
-              for (let offset = 0; offset < next.value.length; offset += 65536) yield next.value.subarray(offset, offset + 65536);
-            }
-          } finally { await reader.cancel(); reader.releaseLock(); }
-        }
-        const progress: Array<{ phase: string; bytes: number; total: number }> = [];
-        const written = await codec.writePersistentImageFile(file, moduleBytes, payloadLength, policy, chunks(), {
-          onProgress: (update: { phase: string; bytes: number; total: number }) => { progress.push(update); },
-        });
-        const geometry = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256, policy);
-        const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-        const boot = async (requireExisting = false) => {
-          active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
-          await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
-            persistentImageBinding: { identitySha256: written.identitySha256, dataCachePages: 1, indexCachePages: 1 },
-            experimentalResizablePersistenceName: name, persistentComputerName: name,
-            requireExistingRootfsPersistence: requireExisting });
-          return active;
-        };
-        const first = await boot();
-        const concurrentInspection = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256, policy);
-        await first.writeFileToVfs("/state", new TextEncoder().encode("persisted"), 0o640);
-        await first.destroy();
-        active = undefined;
-        const second = await boot(true);
-        const recovered = new TextDecoder().decode((await second.readFileFromVfs("/state"))!);
-        await second.destroy();
-        active = undefined;
-        let wrongPolicyErrno: number | undefined;
+test(`browser codec publishes a closed OPFS target before kernel reuse`, async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const rawUrl = new URL("/codec-source.vfs", baseURL).href;
+  const codecWasmUrl = new URL("/codec-module.wasm", baseURL).href;
+  const kernelUrl = new URL("/codec-kernel.wasm", baseURL).href;
+  await page.route(rawUrl, route => route.fulfill({ body: Buffer.from(rawImage) }));
+  await page.route(codecWasmUrl, route => route.fulfill({ body: readFileSync(resolve(repository, "local-binaries/kandelo_image_module_positioned32.wasm")) }));
+  await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const result = await page.evaluate(async ({ codecModuleUrl, kernelModuleUrl, rawUrl, codecWasmUrl, kernelUrl, payloadLength }) => {
+    const codec = await import(codecModuleUrl);
+    const { BrowserKernel } = await import(kernelModuleUrl);
+    const moduleBytes = new Uint8Array(await (await fetch(codecWasmUrl)).arrayBuffer());
+    const root = await navigator.storage.getDirectory();
+    const name = `codec-${crypto.randomUUID()}`;
+    const directory = await root.getDirectoryHandle(name, { create: true });
+    const file = await directory.getFileHandle("base", { create: true });
+    let active: InstanceType<typeof BrowserKernel> | undefined;
+    try {
+      const response = await fetch(rawUrl);
+      const reader = response.body!.getReader();
+      async function* chunks() {
         try {
-          await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256,
-            policy === "crc32c" ? "sha256" : "crc32c");
-        } catch (error) { wrongPolicyErrno = (error as { errno?: number }).errno; }
-        return { geometry, concurrentInspection, written, progress, recovered, wrongPolicyErrno, moduleLength: moduleBytes.length };
-      } finally {
-        await active?.destroy();
-        const overlay = await root.getDirectoryHandle("kandelo-persistent-overlay", { create: true });
-        for await (const filename of overlay.keys()) {
-          if (filename.startsWith(`${name}.`)) await overlay.removeEntry(filename, { recursive: true });
-        }
-        await root.removeEntry(name, { recursive: true });
+          for (;;) {
+            const next = await reader.read();
+            if (next.done) return;
+            for (let offset = 0; offset < next.value.length; offset += 65536) yield next.value.subarray(offset, offset + 65536);
+          }
+        } finally { await reader.cancel(); reader.releaseLock(); }
       }
-    }, {
-      codecModuleUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec.ts")}`, baseURL).href,
-      kernelModuleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
-      rawUrl, codecWasmUrl, kernelUrl, policy, payloadLength: rawImage.length,
-    });
-    expect(result.geometry.payloadLength).toBe(rawImage.length);
-    expect(result.concurrentInspection).toEqual(result.geometry);
-    expect(result.recovered).toBe("persisted");
-    expect(result.wrongPolicyErrno).toBe(ERRNO.EINVAL);
-    expect(result.moduleLength).toBeGreaterThan(0);
-    expect(result.progress.filter(update => update.phase === "write").at(-1)?.bytes).toBe(rawImage.length);
-    expect(result.progress.filter(update => update.phase === "verify").at(-1)?.bytes).toBe(rawImage.length);
-    expect(result.progress.length).toBeLessThanOrEqual(2 * Math.ceil(rawImage.length / (1024 * 1024)) + 4);
+      const progress: Array<{ phase: string; bytes: number; total: number }> = [];
+      const written = await codec.writePersistentImageFile(file, moduleBytes, payloadLength, chunks(), {
+        onProgress: (update: { phase: string; bytes: number; total: number }) => { progress.push(update); },
+      });
+      const geometry = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256);
+      const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
+      const boot = async (requireExisting = false) => {
+        active = new BrowserKernel({ kernelOwnedFs: true, kernelMaxPages: 1024, maxMemoryPages: 1024, memoryProfile: "constrained" });
+        await active.initFromOpfsImage({ kernelWasm, vfsImageFile: file,
+          persistentImageBinding: { identitySha256: written.identitySha256, dataCachePages: 1, indexCachePages: 1 },
+          experimentalResizablePersistenceName: name, persistentComputerName: name,
+          requireExistingRootfsPersistence: requireExisting });
+        return active;
+      };
+      const first = await boot();
+      const concurrentInspection = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256);
+      await first.writeFileToVfs("/state", new TextEncoder().encode("persisted"), 0o640);
+      await first.destroy();
+      active = undefined;
+      const second = await boot(true);
+      const recovered = new TextDecoder().decode((await second.readFileFromVfs("/state"))!);
+      await second.destroy();
+      active = undefined;
+      // Header bytes 60..64 name the page-check policy. Policy 2 was the
+      // retired SHA-256 option, which is refused as unsupported.
+      const retire = await file.createWritable({ keepExistingData: true });
+      await retire.write({ type: "write", position: 60, data: Uint8Array.of(2, 0, 0, 0) });
+      await retire.close();
+      let retiredErrno: number | undefined;
+      try {
+        await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256);
+      } catch (error) { retiredErrno = (error as { errno?: number }).errno; }
+      return { geometry, concurrentInspection, written, progress, recovered, retiredErrno, moduleLength: moduleBytes.length };
+    } finally {
+      await active?.destroy();
+      const overlay = await root.getDirectoryHandle("kandelo-persistent-overlay", { create: true });
+      for await (const filename of overlay.keys()) {
+        if (filename.startsWith(`${name}.`)) await overlay.removeEntry(filename, { recursive: true });
+      }
+      await root.removeEntry(name, { recursive: true });
+    }
+  }, {
+    codecModuleUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec.ts")}`, baseURL).href,
+    kernelModuleUrl: new URL(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`, baseURL).href,
+    rawUrl, codecWasmUrl, kernelUrl, payloadLength: rawImage.length,
   });
-}
+  expect(result.geometry.payloadLength).toBe(rawImage.length);
+  expect(result.concurrentInspection).toEqual(result.geometry);
+  expect(result.recovered).toBe("persisted");
+  expect(result.retiredErrno).toBe(ERRNO.EOPNOTSUPP);
+  expect(result.moduleLength).toBeGreaterThan(0);
+  expect(result.progress.filter(update => update.phase === "write").at(-1)?.bytes).toBe(rawImage.length);
+  expect(result.progress.filter(update => update.phase === "verify").at(-1)?.bytes).toBe(rawImage.length);
+  expect(result.progress.length).toBeLessThanOrEqual(2 * Math.ceil(rawImage.length / (1024 * 1024)) + 4);
+});
 
 test("browser codec closes cancelled progress and input operations before retrying their OPFS target", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
@@ -177,7 +179,7 @@ test("browser codec closes cancelled progress and input operations before retryi
           }),
         };
         try {
-          await codec.writePersistentImageFile(file, moduleBytes, 31, "sha256", chunks, {
+          await codec.writePersistentImageFile(file, moduleBytes, 31, chunks, {
             signal: controller.signal,
             ...(phase === "progress" ? { onProgress: () => {
               setTimeout(() => controller.abort(), 0);
@@ -192,8 +194,8 @@ test("browser codec closes cancelled progress and input operations before retryi
         await reset.truncate(0);
         await reset.close();
       }
-      const written = await codec.writePersistentImageFile(file, moduleBytes, 31, "crc32c", [new Uint8Array(31)]);
-      const inspected = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256, "crc32c");
+      const written = await codec.writePersistentImageFile(file, moduleBytes, 31, [new Uint8Array(31)]);
+      const inspected = await codec.inspectPersistentImageFile(file, moduleBytes, written.physicalLength, written.identitySha256);
       return { cancelled, inspected };
     } finally { await root.removeEntry(name, { recursive: true }); }
   }, { codecModuleUrl: new URL(`/@fs/${resolve(repository, "apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec.ts")}`, baseURL).href, codecWasmUrl });

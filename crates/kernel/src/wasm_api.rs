@@ -2473,7 +2473,8 @@ struct HostOverlayStorage;
 
 /// Open an explicitly selected standalone KIFS v3 root using the active
 /// positioned-storage imports. No legacy loader is consulted.
-/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+/// Success returns 1: the volume's checksum is CRC32C. The retired SHA-256
+/// revision, reported as 0 before, is refused with `EOPNOTSUPP`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_mount_kifs_v3(
     identity0: u32,
@@ -2487,13 +2488,14 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3(
 ) -> i32 {
     let identity = volume_identity([identity0, identity1, identity2, identity3, identity4, identity5, identity6, identity7]);
     match crate::rootfs::mount_kifs_v3(Box::new(HostOverlayStorage), identity) {
-        Ok(crc32c) => i32::from(crc32c),
+        Ok(()) => 1,
         Err(error) => -(error as i32),
     }
 }
 
 /// Open an explicitly selected disposable checkpoint with a journal in slot 2.
-/// Success reports the volume's integrity policy (0 for SHA-256, 1 for CRC32C).
+/// Success returns 1: the volume's checksum is CRC32C. The retired SHA-256
+/// revision, reported as 0 before, is refused with `EOPNOTSUPP`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
     initialize: u32,
@@ -2508,7 +2510,7 @@ pub extern "C" fn kernel_rootfs_mount_kifs_v3_journaled(
         identity,
         initialize == 1,
     ) {
-        Ok(crc32c) => i32::from(crc32c),
+        Ok(()) => 1,
         Err(error) => -(error as i32),
     }
 }

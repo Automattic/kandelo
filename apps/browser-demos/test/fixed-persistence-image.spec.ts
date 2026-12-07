@@ -35,7 +35,7 @@ for (const scenario of ["admission"] as const) {
         const page = context.pages()[0] ?? await context.newPage();
         await page.goto(new URL("/trap-signal-test.html", baseURL).href);
         const result = await page.evaluate(async ({ url, scenario }) => {
-        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength, integrityPolicy: "crc32c" as const });
+        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength });
           const api = await import(url);
           const name = "manifest-v6-" + crypto.randomUUID();
           const identity = "versioned manifest ownership";
@@ -163,7 +163,7 @@ test("experimental computer keeps exact payload bytes and rejects damaged images
       const page = context.pages()[0] ?? await context.newPage();
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async (url) => {
-        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength, integrityPolicy: "crc32c" as const });
+        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength });
         const { loadFixedPersistenceImageHandle, saveFixedPersistenceImageStream } = await import(url);
         const name = `image-${crypto.randomUUID()}`;
         const identity = "source A, profile A";

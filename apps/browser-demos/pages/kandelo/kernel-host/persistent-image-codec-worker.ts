@@ -81,7 +81,7 @@ async function run(job: Extract<ImageCodecRequest, { type: "write" | "inspect" |
           const bytes = job.prefix.subarray(offset, offset + destination.length);
           destination.set(bytes);
           return bytes.length;
-        }, job.identitySha256, job.policy);
+        }, job.identitySha256);
       const payloadLength = inspected.payloadLength;
       filesystem = inspected.filesystem;
       if (job.journalName !== undefined) {
@@ -117,7 +117,7 @@ async function run(job: Extract<ImageCodecRequest, { type: "write" | "inspect" |
       controller.signal.throwIfAborted();
       let lastPhase: ImageCodecProgress["phase"] | undefined;
       let lastBytes = 0;
-      const result = await filesystem.writePersistentImageTo(target, job.payloadLength, job.policy, inputChunks(), {
+      const result = await filesystem.writePersistentImageTo(target, job.payloadLength, inputChunks(), {
         signal: controller.signal,
         onProgress: progress => {
           if (progress.phase === lastPhase && progress.bytes !== progress.total && progress.bytes - lastBytes < 1024 * 1024) return;

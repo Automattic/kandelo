@@ -21,7 +21,7 @@
  * as plain data on {@link ComposeImageJob}.
  */
 
-import { KandeloImageFs, type PersistentImageIntegrityPolicy } from "../../../../../images/vfs/lib/kandelo-image-fs";
+import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import type { StorageMemoryUsage } from "../../../../../host/src/vfs/storage-memory-budget";
 import { readComposerFile } from "./composer-file";
 import { OpfsImageReader, type OpfsImageIntegrity } from "../../../../../host/src/vfs/opfs-image-reader";
@@ -154,7 +154,6 @@ export interface ComposeImageJob {
     journalName?: string;
     lazyAssets?: ImageOwnedRuntimeLazyAssets;
     lazyUrlBase?: string;
-    integrityPolicy: PersistentImageIntegrityPolicy;
   };
   /** Host filesystem budget; the image's own capacity still governs. */
   maxVfsByteLength: number;

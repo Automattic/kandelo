@@ -51,7 +51,7 @@ export interface KandeloImageStat {
 
 interface PersistentWriterExports {
   sm_stage_kifs_v3(target: number, capacityBlocks: bigint, identity: number): bigint;
-  sm_persistent_image_begin(target: number, lengthLo: number, lengthHi: number, policy: number): number;
+  sm_persistent_image_begin(target: number, lengthLo: number, lengthHi: number): number;
   sm_persistent_image_push(pointer: number, length: number): number;
   sm_persistent_image_finish(): number;
   sm_persistent_image_check_step(): number;
@@ -60,12 +60,10 @@ interface PersistentWriterExports {
   sm_persistent_image_inspect(lengthLo: number, lengthHi: number, ...binding: number[]): bigint;
 }
 
-export type PersistentImageIntegrityPolicy = "crc32c" | "sha256";
 export interface PersistentImageWriteResult {
   readonly identitySha256: string;
   readonly payloadLength: number;
   readonly physicalLength: number;
-  readonly integrityPolicy: PersistentImageIntegrityPolicy;
 }
 export interface PersistentImageWriteOptions {
   readonly signal?: AbortSignal;
@@ -338,9 +336,8 @@ export class KandeloImageFs {
     physicalLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
     identitySha256: string,
-    policy: PersistentImageIntegrityPolicy,
   ): number {
-    return this.inspectPersistentImageState(moduleBytes, physicalLength, readAt, identitySha256, policy).payloadLength;
+    return this.inspectPersistentImageState(moduleBytes, physicalLength, readAt, identitySha256).payloadLength;
   }
 
   static inspectPersistentImageState(
@@ -348,25 +345,30 @@ export class KandeloImageFs {
     physicalLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
     identitySha256: string,
-    policy: PersistentImageIntegrityPolicy,
   ): { payloadLength: number; memoryPages: number } {
-    const { filesystem, payloadLength } = this.openPersistentImageInspector(moduleBytes, physicalLength, readAt, identitySha256, policy);
+    const { filesystem, payloadLength } = this.openPersistentImageInspector(moduleBytes, physicalLength, readAt, identitySha256);
     return { payloadLength, memoryPages: filesystem.getMemoryPages() };
   }
 
   static openPersistentImageInspector(
     moduleBytes: Uint8Array, physicalLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
-    identitySha256: string, policy: PersistentImageIntegrityPolicy,
+    identitySha256: string,
   ): { filesystem: KandeloImageFs; payloadLength: number } {
-    if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0 || (policy !== "crc32c" && policy !== "sha256")) {
-      throw new Error("Persistent image length or integrity policy is invalid");
+    if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0) {
+      throw new Error("Persistent image length is invalid");
     }
     const words = persistentImageIdentityWords(identitySha256);
     const filesystem = this.instantiatePositioned(moduleBytes, readAt);
     const inspect = filesystem.exports.sm_persistent_image_inspect;
     if (typeof inspect !== "function") throw new Error("Image module lacks its persistent header inspector; rebuild the positioned image module");
-    const length = inspect(physicalLength >>> 0, Math.floor(physicalLength / 0x1_0000_0000), ...words, policy === "crc32c" ? 1 : 2);
+    const length = inspect(physicalLength >>> 0, Math.floor(physicalLength / 0x1_0000_0000), ...words);
+    if (length === -BigInt(ERRNO.EOPNOTSUPP)) {
+      // The SHA-256 page-checking policy was an opt-in experiment and is
+      // retired; only CRC32C images can be opened.
+      throw new KandeloImageError(ERRNO.EOPNOTSUPP, "inspectPersistentImage",
+        "image uses the retired SHA-256 checking option");
+    }
     if (length < 0n) throw new KandeloImageError(Number(-length), "inspectPersistentImage", "");
     const payloadLength = Number(length);
     if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || payloadLength >= physicalLength) {
@@ -1952,14 +1954,13 @@ export class KandeloImageFs {
   async writePersistentImageTo(
     target: PositionedImageTarget,
     payloadLength: number,
-    policy: PersistentImageIntegrityPolicy,
     chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
     options: PersistentImageWriteOptions = {},
   ): Promise<PersistentImageWriteResult> {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
     if (this.targets === undefined) throw new Error("Persistent image writing requires the positioned image module");
-    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || (policy !== "crc32c" && policy !== "sha256")) {
-      throw new Error("Persistent image length or integrity policy is invalid");
+    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0) {
+      throw new Error("Persistent image length is invalid");
     }
     const writer = this.persistentWriterExports();
     this.persistentWriteActive = true;
@@ -1974,7 +1975,7 @@ export class KandeloImageFs {
       options.signal?.throwIfAborted();
       token = this.targets.attach(target);
       const begun = writer.sm_persistent_image_begin(token, payloadLength >>> 0,
-        Math.floor(payloadLength / 0x1_0000_0000), policy === "crc32c" ? 1 : 2);
+        Math.floor(payloadLength / 0x1_0000_0000));
       cancelRequired = begun !== -ERRNO.EBUSY;
       this.check(begun, "beginPersistentImage", "");
       pointer = this.exports.sm_alloc(65536);
@@ -2041,7 +2042,7 @@ export class KandeloImageFs {
         throw new KandeloImageError(ERRNO.EIO, "persistentImageGeometry", "");
       }
       options.signal?.throwIfAborted();
-      return Object.freeze({ identitySha256, payloadLength, physicalLength, integrityPolicy: policy });
+      return Object.freeze({ identitySha256, payloadLength, physicalLength });
     } catch (error) {
       primaryFailure = error;
       failed = true;
@@ -2074,7 +2075,6 @@ export class KandeloImageFs {
 
   async exportPersistentImageTo(
     target: PositionedImageTarget,
-    policy: PersistentImageIntegrityPolicy,
     options: PersistentImageWriteOptions = {},
   ): Promise<PersistentImageWriteResult> {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
@@ -2084,7 +2084,7 @@ export class KandeloImageFs {
     try {
       const length = this.exports.sm_export_image_length();
       if (length < 0n) throw new KandeloImageError(Number(-length), "persistentExportLength", "");
-      return await this.writePersistentImageTo(target, Number(length), policy, this.ownedExportImageChunks(65536, owner), options);
+      return await this.writePersistentImageTo(target, Number(length), this.ownedExportImageChunks(65536, owner), options);
     } finally {
       if (this.exportOwner === owner) {
         this.exportOwner = null;

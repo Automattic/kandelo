@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use runtime_core::persistent_image::{
-    DATA_BYTES, ImageBuilder, IntegrityPolicy, PositionedImageWriter,
+    DATA_BYTES, ImageBuilder, PositionedImageWriter,
 };
 use wasm_posix_shared::Errno;
 
@@ -46,15 +46,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args_os().skip(1);
     let source = arguments.next().ok_or("expected source VFSI path")?;
     let path = PathBuf::from(arguments.next().ok_or("expected new target path")?);
-    let policy = match arguments
-        .next()
-        .and_then(|value| value.into_string().ok())
-        .as_deref()
-    {
-        Some("crc32c") => IntegrityPolicy::Crc32c,
-        Some("sha256") => IntegrityPolicy::Sha256,
-        _ => return Err("expected crc32c or sha256 creation policy".into()),
-    };
     if arguments.next().is_some() {
         return Err("unexpected argument".into());
     }
@@ -71,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         complete: false,
     };
     let mut builder =
-        ImageBuilder::begin(length, policy, &mut target).map_err(|error| format!("{error:?}"))?;
+        ImageBuilder::begin(length, &mut target).map_err(|error| format!("{error:?}"))?;
     let mut buffer = [0; DATA_BYTES];
     let mut remaining = length;
     while remaining > 0 {

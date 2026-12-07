@@ -12,7 +12,7 @@ set -euo pipefail
 #
 # Prerequisites:
 #   - bash build.sh (kernel + sysroot)
-#   - zlib built (auto-triggered if missing)
+#   - zlib and OpenSSL built (resolved if missing)
 # The SDK toolchain is activated automatically via sdk/activate.sh below.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -101,7 +101,7 @@ if [ -x "$HOST_BUILD_DIR/miniruby" ]; then
     fi
 fi
 
-# --- Resolve zlib via the dep cache ---
+# --- Resolve target libraries via the dep cache ---
 # Env-var short-circuit lets an outer resolver run pass the prefix
 # through without re-invoking cargo.
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -120,6 +120,17 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
     exit 1
 fi
 echo "==> zlib at $ZLIB_PREFIX"
+
+OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+if [ -z "$OPENSSL_PREFIX" ]; then
+    echo "==> Resolving OpenSSL via cargo xtask build-deps..."
+    OPENSSL_PREFIX="$(resolve_dep openssl)"
+fi
+if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ] || [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ]; then
+    echo "ERROR: openssl resolve returned '$OPENSSL_PREFIX' without libssl.a and libcrypto.a" >&2
+    exit 1
+fi
+echo "==> OpenSSL at $OPENSSL_PREFIX"
 
 # Build libyaml from its declared source dependency (psych/YAML).
 LIBYAML_DIR="$WORK_DIR/libyaml-install"
@@ -920,12 +931,12 @@ SITE_EOF
     NM=wasm32posix-nm \
     STRIP=wasm32posix-strip \
     PKG_CONFIG=wasm32posix-pkg-config \
-    PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
+    PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig" \
     BASERUBY="$BASERUBY_COMMAND" \
     WASM_POSIX_CROSS_COMPILE=1 \
     CFLAGS="-O2" \
-    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include" \
-    LDFLAGS="-L$ZLIB_PREFIX/lib" \
+    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
+    LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
     "$SRC_DIR/configure" \
         --host=wasm32-unknown-none \
         --build="$(uname -m)-apple-darwin" \
@@ -942,12 +953,12 @@ SITE_EOF
         --disable-yjit \
         --disable-rjit \
         --without-gmp \
-        --without-openssl \
+        --with-openssl-dir="$OPENSSL_PREFIX" \
         --without-fiddle \
         --without-readline \
         --with-static-linked-ext \
-        --with-ext=stringio,zlib,monitor,psych,digest,digest/md5,digest/sha1,digest/sha2,json,json/parser,json/generator,strscan,date,etc,fcntl,io/console,io/wait,pty,socket,continuation,ripper \
-        --with-out-ext=openssl,fiddle,readline,syslog,nkf,bigdecimal \
+        --with-ext=stringio,zlib,monitor,psych,digest,digest/md5,digest/sha1,digest/sha2,json,json/parser,json/generator,strscan,date,etc,fcntl,io/console,io/nonblock,io/wait,openssl,pty,socket,continuation,ripper \
+        --with-out-ext=fiddle,readline,syslog,nkf,bigdecimal \
         2>&1 | tail -50
 
     echo "==> Configure complete."
@@ -1219,11 +1230,12 @@ wasm32posix-ar rcs "$SQLITE_EXT_DIR/sqlite3.a" \
 wasm32posix-ranlib "$SQLITE_EXT_DIR/sqlite3.a"
 echo "==> sqlite3 ext archive ready"
 
-STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/wait json/ext/generator json/ext/parser monitor psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native"
-STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
+# openssl/ssl.rb requires the native io/nonblock extension at load time.
+STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/nonblock io/wait json/ext/generator json/ext/parser monitor openssl psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native"
+STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/nonblock/nonblock.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/openssl/openssl.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
 STATIC_ENCOBJS="enc/encinit.o enc/libenc.a enc/libtrans.a"
-STATIC_EXTLIBS="-lyaml -lz"
-STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib"
+STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
+STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib"
 FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS"
 
 echo "==> Relinking Ruby with static extensions and encodings..."
@@ -1288,6 +1300,7 @@ make install \
 if [ -d "$CROSS_BUILD_DIR/.ext/common" ]; then
     cp -R "$CROSS_BUILD_DIR/.ext/common"/. "$RUBY_LIB_DIR"/
 fi
+cp -R "$SRC_DIR/ext/openssl/lib/." "$RUBY_LIB_DIR/"
 for ext_lib_dir in "$SRC_DIR/ext/monitor/lib" "$SRC_DIR/ext/socket/lib"; do
     if [ -d "$ext_lib_dir" ]; then
         cp -R "$ext_lib_dir"/. "$RUBY_LIB_DIR"/

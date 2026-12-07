@@ -6,10 +6,8 @@ use crate::filesystem_tree::{
     EncodedKey, MAX_LEVEL, MAX_VALUE_BYTES, PAGE_BYTES, Page, PageBuilder, PageRef, decode_key,
 };
 use crate::positioned_storage::PositionedStorage;
-mod block_hash;
 pub(crate) mod checksum;
 mod coalescing;
-use checksum::Checksum;
 use coalescing::{ChangeMap, Epoch};
 mod page_cache;
 #[doc(hidden)]
@@ -20,7 +18,6 @@ mod stream_cursor;
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
-use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
 pub use crate::filesystem_tree::NamespaceKey as Key;
@@ -40,10 +37,6 @@ const SUPERBLOCK_BYTES: usize = 168;
 const CHECKSUM_START: usize = 136;
 const MAGIC: &[u8; 4] = b"KIFS";
 pub(crate) const VERSION: u32 = 3;
-// 2026-12-01: New standalone and staged volumes use CRC32C for
-// accidental-corruption checks. The stored revision controls recovery
-// and subsequent checkpoints, including those of existing SHA-256 volumes.
-pub(crate) const NEW_VOLUME_CHECKSUM: Checksum = Checksum::Crc32c;
 const LIVE_BLOCK_DIGEST: [u8; 32] = [0; 32];
 
 fn metadata_cache_budget() -> usize {
@@ -89,7 +82,6 @@ impl Usage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Superblock {
-    checksum: Checksum,
     sequence: u64,
     end: u64,
     usage: Usage,
@@ -103,7 +95,7 @@ impl Superblock {
     fn encode(self) -> [u8; SUPERBLOCK_BYTES] {
         let mut bytes = [0; SUPERBLOCK_BYTES];
         bytes[..4].copy_from_slice(MAGIC);
-        bytes[4..8].copy_from_slice(&self.checksum.revision().to_le_bytes());
+        bytes[4..8].copy_from_slice(&checksum::REVISION.to_le_bytes());
         bytes[8..16].copy_from_slice(&self.sequence.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.end.to_le_bytes());
         bytes[24..32].copy_from_slice(&self.usage.capacity_blocks.to_le_bytes());
@@ -114,18 +106,17 @@ impl Superblock {
         bytes[64..96].copy_from_slice(&self.root.digest);
         bytes[96..128].copy_from_slice(&self.identity);
         bytes[128] = self.level;
-        let checksum = self.checksum.digest(&bytes[..CHECKSUM_START]);
+        let checksum = checksum::digest(&bytes[..CHECKSUM_START]);
         bytes[CHECKSUM_START..].copy_from_slice(&checksum);
         bytes
     }
 
-    fn decode_verified(bytes: &[u8; SUPERBLOCK_BYTES], checksum: Checksum) -> Result<Self, Errno> {
+    fn decode_verified(bytes: &[u8; SUPERBLOCK_BYTES]) -> Result<Self, Errno> {
         if &bytes[..4] != MAGIC || bytes[129..CHECKSUM_START] != [0; 7] {
             return Err(Errno::EIO);
         }
         let field = |offset| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
         let block = Self {
-            checksum,
             sequence: field(8),
             end: field(16),
             usage: Usage {
@@ -170,15 +161,13 @@ fn read_superblock(
     let mut bytes = [0; SUPERBLOCK_BYTES];
     storage.read_exact_at(slot * BLOCK_BYTES as u64, &mut bytes)?;
     let revision = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
-    let checksum = Checksum::from_revision(revision);
-    if &bytes[..4] == MAGIC && checksum.is_none() {
-        return Err(Errno::EIO);
+    if &bytes[..4] == MAGIC && revision != checksum::REVISION {
+        return Err(if revision == checksum::RETIRED_SHA256_REVISION { Errno::EOPNOTSUPP } else { Errno::EIO });
     }
-    let checksum = checksum.unwrap_or(Checksum::Sha256);
-    if checksum.digest(&bytes[..CHECKSUM_START])[..] != bytes[CHECKSUM_START..] {
+    if checksum::digest(&bytes[..CHECKSUM_START])[..] != bytes[CHECKSUM_START..] {
         return Ok(None);
     }
-    Superblock::decode_verified(&bytes, checksum).map(Some)
+    Superblock::decode_verified(&bytes).map(Some)
 }
 
 pub struct KifsVolume<S> {
@@ -212,8 +201,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let second = read_superblock(&mut storage, 1)?;
         let (committed, first_write_slot) = match (first, second) {
             (Some(first), Some(second)) => {
-                if first.checksum != second.checksum
-                    || first.identity != second.identity
+                if first.identity != second.identity
                     || first.usage.capacity_blocks != second.usage.capacity_blocks
                     || first.sequence.abs_diff(second.sequence) > 1
                     || (first.sequence == second.sequence && first != second)
@@ -274,10 +262,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
         self.live.usage
     }
 
-    pub(crate) fn checksum(&self) -> Checksum {
-        self.live.checksum
-    }
-
     pub fn next_inode(&self) -> u64 {
         self.live.next_inode
     }
@@ -297,7 +281,6 @@ impl<S: PositionedStorage> KifsVolume<S> {
     fn make_tree(&mut self, cache_file_block: bool) -> Tree<'_, S> {
         Tree {
             storage: &mut self.storage,
-            checksum: self.live.checksum,
             cache: &mut self.cache,
             records: self.group_commit.then_some(&mut self.records),
             // 2026-11-30: Live payload references identify a location, not
@@ -372,7 +355,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     location.is_some_and(|location| location.number < tail)
                 })
             });
-            root.checksum.for_each_block(&run[..verified * BLOCK_BYTES], |slot, digest| {
+            checksum::for_each_block(&run[..verified * BLOCK_BYTES], |slot, digest| {
                 if digest != locations[i + slot].ok_or(Errno::EIO)?.digest {
                     return Err(Errno::EIO);
                 }
@@ -480,7 +463,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
                     Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, None, location, leaf, journal_tail_start, root.checksum, &mut data)?;
+                        read_block_at(storage, None, None, location, leaf, journal_tail_start, &mut data)?;
                         found.data_blocks += 1;
                     }
                     _ => {}
@@ -527,9 +510,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let journal_tail_start = self.journal_tail_start;
         let expected_usage = buffered.map_or(root.usage, |buffer| buffer.usage(root.usage));
         let mut ranges = buffered.into_iter().flat_map(|buffer| buffer.ranges()).peekable();
-        let mut builder = KifsVolumeBuilder::with_checksum(
-            target, root.usage.capacity_blocks, identity, root.checksum,
-        )?;
+        let mut builder = KifsVolumeBuilder::new(target, root.usage.capacity_blocks, identity)?;
         if buffered.is_some() {
             // 2026-12-02: Checkpoint writes form one contiguous stream.
             // Group more blocks per positioned call while the target is
@@ -552,7 +533,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                             range.checkpoint_new(&mut builder, data)?;
                         }
                         let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, None, location, leaf, journal_tail_start, root.checksum, data)?;
+                        read_block_at(storage, None, None, location, leaf, journal_tail_start, data)?;
                         if let Some(range) = ranges.next_if(|entry| entry.location() == (inode, block)) {
                             range.overlay_existing(data)?;
                         }
@@ -745,7 +726,6 @@ fn read_block_at(
     location: PageRef,
     end: u64,
     journal_tail_start: Option<u64>,
-    checksum: Checksum,
     output: &mut [u8],
 ) -> Result<(), Errno> {
     if location
@@ -764,7 +744,7 @@ fn read_block_at(
     let digest = if journal_tail_start.is_some_and(|start| location.number >= start) {
         LIVE_BLOCK_DIGEST
     } else {
-        checksum.digest(output)
+        checksum::digest(output)
     };
     if digest != location.digest {
         return Err(Errno::EIO);
@@ -787,7 +767,6 @@ impl Bounds<'_> {
 
 struct Tree<'a, S> {
     storage: &'a mut S,
-    checksum: Checksum,
     cache: &'a mut PageCache,
     records: Option<&'a mut RecordCache>,
     recent_block: Option<&'a mut RecentBlock>,
@@ -927,7 +906,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
 
     fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
         self.admit_append_window()?;
-        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), self.checksum, None)?;
+        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), None)?;
         if self.appends.is_some() && bytes.len() == PAGE_BYTES {
             self.cache.remember(reference, bytes)?;
         }
@@ -937,7 +916,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
     fn append_block(&mut self, bytes: &[u8; BLOCK_BYTES]) -> Result<PageRef, Errno> {
         self.admit_append_window()?;
         let digest = self.reusable_block_digest(bytes);
-        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), self.checksum, digest)?;
+        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), digest)?;
         if let Some(recent) = &mut self.recent_block {
             recent.remember(reference, bytes, digest.is_some());
         }
@@ -980,7 +959,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
                     let digest = self.reusable_block_digest(bytes);
                     let reference = PageRef {
                         number: spare.spare,
-                        digest: digest.unwrap_or_else(|| self.checksum.digest(bytes)),
+                        digest: digest.unwrap_or_else(|| checksum::digest(bytes)),
                     };
                     if let Some(recent) = &mut self.recent_block {
                         recent.remember(reference, bytes, digest.is_some());
@@ -1029,7 +1008,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
             .as_ref()
             .is_some_and(|window| window.read(reference.number, bytes))
         {
-            if self.checksum.digest(bytes) != reference.digest {
+            if checksum::digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
         } else if let Some(scan) = &mut self.scan {
@@ -1042,13 +1021,13 @@ impl<S: PositionedStorage> Tree<'_, S> {
             }
             let in_window = (reference.number - start) as usize * PAGE_BYTES;
             bytes.copy_from_slice(&scan.bytes[in_window..in_window + PAGE_BYTES]);
-            if self.checksum.digest(bytes) != reference.digest {
+            if checksum::digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
         } else {
             self.storage
                 .read_exact_at(offset(reference.number)?, bytes)?;
-            if self.checksum.digest(bytes) != reference.digest {
+            if checksum::digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
             if admit {
@@ -1199,7 +1178,6 @@ impl<S: PositionedStorage> Tree<'_, S> {
             location,
             leaf,
             self.journal_tail_start,
-            self.checksum,
             output,
         )?;
         Ok(Some(location))
@@ -1302,7 +1280,6 @@ fn append(
     end: &mut u64,
     bytes: &[u8],
     window: Option<&mut AppendWindow>,
-    checksum: Checksum,
     digest: Option<[u8; 32]>,
 ) -> Result<PageRef, Errno> {
     debug_assert_eq!(bytes.len() % PAGE_BYTES, 0);
@@ -1318,7 +1295,7 @@ fn append(
     *end = next;
     Ok(PageRef {
         number,
-        digest: digest.unwrap_or_else(|| checksum.digest(bytes)),
+        digest: digest.unwrap_or_else(|| checksum::digest(bytes)),
     })
 }
 
@@ -1335,21 +1312,11 @@ pub struct KifsVolumeBuilder<S> {
     end: u64,
     usage: Usage,
     identity: [u8; 32],
-    checksum: Checksum,
     error: Option<Errno>,
 }
 
 impl<S: PositionedStorage> KifsVolumeBuilder<S> {
-    pub fn new(storage: S, capacity_blocks: u64, identity: [u8; 32]) -> Result<Self, Errno> {
-        Self::with_checksum(storage, capacity_blocks, identity, NEW_VOLUME_CHECKSUM)
-    }
-
-    fn with_checksum(
-        mut storage: S,
-        capacity_blocks: u64,
-        identity: [u8; 32],
-        checksum: Checksum,
-    ) -> Result<Self, Errno> {
+    pub fn new(mut storage: S, capacity_blocks: u64, identity: [u8; 32]) -> Result<Self, Errno> {
         if storage.len()? != 0 {
             return Err(Errno::EEXIST);
         }
@@ -1376,7 +1343,6 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
             end: 0,
             usage,
             identity,
-            checksum,
             error: None,
         })
     }
@@ -1408,7 +1374,6 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
                 &mut self.end,
                 data,
                 self.append_window.as_mut(),
-                self.checksum,
                 None,
             )?;
             self.push_record(&key, &reference.encode(), 1)
@@ -1474,7 +1439,7 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         page.finish();
         let reference = PageRef {
             number: self.end,
-            digest: self.checksum.digest(&page.bytes),
+            digest: checksum::digest(&page.bytes),
         };
         offset(self.end + 1)?;
         let start = self.pending_units as usize * PAGE_BYTES;
@@ -1522,7 +1487,6 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
             window.drain(&mut self.storage)?;
         }
         let committed = Superblock {
-            checksum: self.checksum,
             sequence: 1,
             root,
             level,
@@ -1761,7 +1725,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
                     remember(index, LIVE_BLOCK_DIGEST)?;
                 }
             } else {
-                self.tree.checksum.for_each_block(bytes, remember)?;
+                checksum::for_each_block(bytes, remember)?;
             }
         }
         for (i, block) in bytes.chunks_exact(BLOCK_BYTES).enumerate() {

@@ -696,7 +696,7 @@ for (const scenario of [
           composed = await composeImageInWorker({
             imageBytes: new Uint8Array(),
             positionedSource: { file: source.reference, integrity: source.integrity },
-            persistentImage: { integrityPolicy: "crc32c", name, identity },
+            persistentImage: { name, identity },
             maxVfsByteLength: 64 * 1024 * 1024,
             imageLabel: "large positioned install",
             requestedProfileId: "probe",
@@ -911,7 +911,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
             file: source.reference,
             integrity: source.integrity,
           },
-          persistentImage: { integrityPolicy: "crc32c", name, identity, journalName },
+          persistentImage: { name, identity, journalName },
           maxVfsByteLength: 64 * 1024 * 1024,
           imageLabel: "persistence probe",
           requestedProfileId: "probe",
@@ -996,7 +996,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
         try {
           await composeImageInWorker({
             imageBytes: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
-            persistentImage: { integrityPolicy: "crc32c", name: supersededName, identity },
+            persistentImage: { name: supersededName, identity },
             maxVfsByteLength: 64 * 1024 * 1024,
             imageLabel: "persistence probe",
             requestedProfileId: "probe",
@@ -1029,7 +1029,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
           await composeImageInWorker({
             imageBytes: new Uint8Array(),
             positionedSource: { file: damagedSource.reference, integrity: damagedSource.integrity },
-            persistentImage: { integrityPolicy: "crc32c", name: damagedName, identity },
+            persistentImage: { name: damagedName, identity },
             maxVfsByteLength: 64 * 1024 * 1024,
             imageLabel: "persistence probe",
             requestedProfileId: "probe",
@@ -1052,7 +1052,7 @@ test("composer stages a persistent image in OPFS without returning its bytes", a
         const pendingName = `composer-pending-${crypto.randomUUID()}`;
         await composeImageInWorker({
           imageBytes: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
-          persistentImage: { integrityPolicy: "crc32c", name: pendingName, identity },
+          persistentImage: { name: pendingName, identity },
           maxVfsByteLength: 64 * 1024 * 1024,
           imageLabel: "persistence probe",
           requestedProfileId: "probe",
@@ -1204,7 +1204,7 @@ test("strict native admission rejects a committed invalid namespace without modi
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath!) }));
     const result = await page.evaluate(async ({ persistenceUrl, browserKernelUrl, imageUrl, kernelUrl }) => {
-        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength, integrityPolicy: "crc32c" as const });
+        const imageSource = (chunks: Iterable<Uint8Array>, payloadLength = Array.isArray(chunks) ? chunks.reduce((total, chunk) => total + chunk.byteLength, 0) : 0) => ({ chunks, payloadLength });
       const { loadFixedPersistenceImageHandle, markFixedPersistenceJournalInitialized,
         saveFixedPersistenceImageStream } = await import(persistenceUrl);
       const { BrowserKernel } = await import(browserKernelUrl);

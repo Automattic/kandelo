@@ -29,8 +29,7 @@ export class InvalidOverlayActivationError extends Error {
 export interface OverlayActivationCodec {
   encode(record: OverlayActivationRecord): Uint8Array;
   decode(bytes: Uint8Array): OverlayActivationRecord;
-  kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, crcSuccessor?: boolean,
-    journaled?: boolean): Uint8Array;
+  kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, journaled?: boolean): Uint8Array;
   kifsGenerationSource(active: OverlayActivationRecord, seal: Uint8Array):
     OverlayActivationRecord & { journalRevision?: 2 };
   kifsGenerationNext(source: OverlayActivationRecord, seal: Uint8Array): OverlayActivationRecord;
@@ -117,6 +116,9 @@ export function createOverlayActivationCodec(call: OverlayActivationCodecCall): 
     const result = call(operation, input);
     if (typeof result === "number") {
       if (result === -ERRNO.EINVAL || result === -ERRNO.EIO) throw new InvalidOverlayActivationError();
+      if (result === -ERRNO.EOPNOTSUPP) {
+        throw Object.assign(new Error("This computer was saved by a development build in the retired SHA-256 KIFS format and cannot be opened"), { errno: ERRNO.EOPNOTSUPP });
+      }
       if (Number.isInteger(result) && result < 0) throw Object.assign(new Error("Native activation codec refused its request"), { errno: -result });
       throw new Error("Native activation codec returned no bytes");
     }
@@ -141,13 +143,16 @@ export function createOverlayActivationCodec(call: OverlayActivationCodecCall): 
     return invoke(op, input);
   };
   return Object.freeze({
-    kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, crcSuccessor = false,
-      journaled = false) {
+    kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, journaled = false) {
       if (entropy.length !== 32) throw new InvalidOverlayActivationError();
-      if (!crcSuccessor && !journaled) return generationCall(26, source, entropy);
+      // A legacy (SHA-256) predecessor names its CRC32C successor with
+      // marker 1; a KIFS predecessor needs no marker. Marker 2 requests a
+      // journaled successor of either.
+      const marker = journaled ? 2 : source.checksum === undefined ? 1 : undefined;
+      if (marker === undefined) return generationCall(26, source, entropy);
       const payload = new Uint8Array(33);
       payload.set(entropy);
-      payload[32] = journaled ? 2 : 1;
+      payload[32] = marker;
       return generationCall(26, source, payload);
     },
     kifsGenerationSource(active: OverlayActivationRecord, seal: Uint8Array) {

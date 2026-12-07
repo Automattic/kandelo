@@ -88,6 +88,10 @@ const PROBES: Record<string, string> = {
   // libraries".
   "python-browser-bundle": "for login in '' -l; do bash $login -c " +
     "\"python3 -c 'import sys; print(\\\"python-prefix\\\", sys.prefix, sys.exec_prefix)'\" 2>&1; done",
+  "ruby-browser-bundle": "ruby -ropenssl -e '" +
+    'abort "unexpected SHA-256" unless OpenSSL::Digest::SHA256.hexdigest("abc") == ' +
+    '"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; ' +
+    "OpenSSL::SSL::SSLContext.new'",
   cmake: "cmake --version | head -n 1; ctest --version | head -n 1; cpack --version | head -n 1",
   "cmake-docs": "man -w cmake",
   zigcli: [
@@ -141,6 +145,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     }
     const script = [
       "set -eu",
+      'test "$OSTYPE" = kandelo',
       "echo partial-boot-ok",
       "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt",
       ...probes,

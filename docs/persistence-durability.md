@@ -73,7 +73,7 @@ image. This removes JavaScript decoded-image hashing from this import path,
 not the two passes themselves. Some compressed streams have no decoded length
 upfront, while the checked-image writer requires that length; staging therefore
 keeps the raw import format rather than inventing another saved-image format.
-The final checked base still uses the selected CRC32C or SHA-256 policy.
+The final checked base uses CRC32C checks.
 
 Authenticated asset-download hashes are a separate contract and remain checked
 before source EOF can complete. The importer snapshots at most 64 KiB of a
@@ -107,11 +107,11 @@ inputs and must not be silently converted, reset or recomposed from a URL.
 Native journal/index formats have their own admission rules; an envelope
 version is not a guest ABI version. The current guest ABI is 55.
 
-New computers default to CRC32C. SHA-256 content binding is opt-in at
-creation. Reopen preserves the recorded policy. CRC32C checks
-accidental damage, not malicious substitutions. SHA-256 binds blocks to an
-expected identity; storing that identity in the same origin does not create
-an external trust anchor or prevent coordinated rollback of all local files.
+Checked bases use CRC32C. It checks accidental damage, not malicious
+substitutions. The opt-in SHA-256 policy was removed; a base that recorded
+it is refused when opened. Storing an identity in the same origin would not
+have created an external trust anchor or prevented coordinated rollback of
+all local files in any case.
 
 ## Acknowledgements and sync
 
@@ -417,8 +417,8 @@ remains pending until an actual cut and verified recovery are recorded.
 
 A journaled saved generation uses a distinct KIFG seal revision to
 require CRC32C redo revision 2. Revision 4 selects a journaled
-successor from a SHA-256 predecessor. Revision 5 selects one from a
-CRC32C predecessor. The current activation record binds the seal
+successor from a legacy (SHA-256 KOVL) predecessor. Revision 5 selects one
+from a KIFS predecessor. The current activation record binds the seal
 and the checkpoint identity. The redo descriptors bind the log to
 the checkpoint's identity and committed root. The reader requires
 both files. A missing or unreadable redo file prevents the mount.
@@ -439,13 +439,18 @@ metadata, sparse blocks, deferred descriptors and allocator state. Upgrade
 diagnostics cover the copy and the handoff. Ordinary v3 boots open the
 selected generation directly.
 
-The two existing KOGA activation controls authenticate a 136-byte KIFG v1
+The two existing KOGA activation controls authenticate a 136-byte KIFG
 seal. The seal binds the predecessor's sequence, generation, slot, base
-digest and seal digest, the new slot and a fresh nonce. Its SHA-256 is also
-the expected identity of the v3 volume. Legacy conversion also stages
-a 72- or 104-byte KIFR v1 retirement receipt. Its SHA-256 supplies the
-KIFG nonce. It binds fresh randomness and SHA-256 digests of the complete
-source journal and optional index. The predecessor activation already
+digest and seal digest, the new slot and a fresh nonce. Its CRC32C and 28
+bytes of that nonce form the expected identity of the v3 volume. Legacy
+conversion also stages a 72- or 104-byte revision 2 KIFR retirement receipt.
+Its nonce and CRC32C supply the KIFG nonce. It binds fresh randomness and
+SHA-256 digests of the complete source journal and optional index, which is
+how the legacy KOVL format identifies them. KIFG version 1 seals and KIFR
+revision 1 receipts named SHA-256 KIFS volumes from development builds and
+are refused. The legacy KOVL journal, its index and its SHA-256 KOGA
+activation records stay readable until `main` ships the KIFS v3 conversion
+and saved computers have had time to convert. The predecessor activation already
 binds its checkpoint seal. The `.volume`, `.volume-seal` and `.retirement`
 files in slots g0 and g1 belong to this protocol. The checked base,
 source journal and checkpoint remain available through publication.
