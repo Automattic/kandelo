@@ -22,14 +22,18 @@ static POINTER_Y: AtomicI32 = AtomicI32::new(0);
 
 /// Absolute axes are device state, even when no reader is open or its event
 /// ring overflows. EVIOCGABS must allow consumers to recover that state.
-pub fn note_absolute_event(device: u8, axis: u16, value: i32) {
+///
+/// Returns whether the event changes that state. An `ABS_X`/`ABS_Y` value
+/// equal to the axis's current one returns false; any other event returns
+/// true (it is not tracked here).
+pub fn note_absolute_event(device: u8, axis: u16, value: i32) -> bool {
     if device != 1 {
-        return;
+        return true;
     }
     match axis {
-        ABS_X => POINTER_X.store(value, Ordering::Relaxed),
-        ABS_Y => POINTER_Y.store(value, Ordering::Relaxed),
-        _ => {}
+        ABS_X => POINTER_X.swap(value, Ordering::Relaxed) != value,
+        ABS_Y => POINTER_Y.swap(value, Ordering::Relaxed) != value,
+        _ => true,
     }
 }
 
