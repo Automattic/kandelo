@@ -5411,17 +5411,18 @@ fn load_and_plan(
     }
 
     // Registry non-roots are resolved only when a run names one (an optional
-    // compiler, a diagnostic fixture). Their closures must reach only selected
-    // packages, so nothing in the complete graph depends on them; they stay out
-    // of the plan's public levels and of every complete selection.
+    // compiler and its browser bundle, a diagnostic fixture). Their closures
+    // may reach selected packages and other non-roots; nothing selected may
+    // depend on them, so they stay out of the plan's public levels and of
+    // every complete selection.
     let mut explicit_only = BTreeSet::new();
+    let mut admitted = selected.clone();
+    admitted.extend(set.registry_non_roots.iter().map(|entry| entry.name.as_str()));
     for non_root in &set.registry_non_roots {
         let manifest = &manifests[&non_root.name];
         if !is_buildable(manifest.kind) {
             continue;
         }
-        let mut admitted = selected.clone();
-        admitted.insert(non_root.name.as_str());
         for arch in &manifest.target_arches {
             let graph = resolved_dependency_graph_from_manifests(manifest, &manifests, *arch)?;
             add_resolved_package_graph(
