@@ -1,0 +1,1 @@
+Input devices no longer report an absolute axis value that has not changed, or an empty frame, matching Linux evdev. A repeated pointer position no longer moves compositor focus.
