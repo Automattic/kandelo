@@ -42,7 +42,8 @@ post-link job is decided by the same code.
    scripts/dev-shell.sh bash scripts/build-musl.sh --ensure
    ```
    `--arch wasm64posix` selects the other architecture. `--core-only`
-   omits graphics refresh during dependency resolution to avoid recursion.
+   omits the libdrm and libgbm refresh during dependency resolution to
+   avoid recursion; the wasm32 core includes the Rust GL driver.
    Without `--ensure`, the command always rebuilds musl. After libc changes,
    also rebuild linked programs and fixtures before testing. `setup --all`
    refreshes package programs, and `scripts/build-programs.sh` builds test
@@ -64,8 +65,12 @@ outside it, source `sdk/activate.sh`, or link the tools globally:
 
 The first SDK tool run builds the native SDK driver from `crates/kandelo-cc`
 into `sdk/.build/bin/kandelo-cc` (a few seconds, with cargo from the dev
-shell); later runs rebuild it only when its sources change
-(`scripts/build-kandelo-cc.sh`, run by `./run.sh setup`). The package is not
+shell); later runs rebuild it only when its Cargo closure or build recipe
+changes (`scripts/build-kandelo-cc.sh`, run by `./run.sh setup`). The
+driver's stamp is `cargo xtask workspace-closure-sha --crates kandelo-cc
+--recipe scripts/build-kandelo-cc.sh`; each tool run compares a cheap
+content witness over the paths that key reads and recomputes the key only
+when the witness moves (`sdk/src/kandelo-cc-witness.sh`). The package is not
 published to a registry: the driver is built from the checkout it belongs to.
 
 The SDK provides eight LLVM wrappers for each architecture (16 commands):
@@ -311,6 +316,28 @@ this SDK. Already-built ABI-56 executables that use the old loader imports
 can still run with their existing side modules. Go's internal linker
 requires external link mode when a build requests dynamic loading.
 
+A program running in a memory group (a grouped program, such as ScummVM on
+its kgpu display machine) loads a side module only through its translated
+variant, installed at the SHA-256 of the library's bytes, which the kernel
+admits before it loads (the variant must record that digest); `dlopen` of a
+library without one fails before loading anything (and keeps no memory
+past the process's first loader operation), and `dlerror()` names the
+boundary first. Package builds derive the variants
+([shared-memory groups](shared-memory-groups.md#side-modules)). For a
+library built by hand:
+
+1. stamp it: `cargo xtask stamp-abi-contract libfoo.so`;
+2. translate it: `wasm32posix-shared-memory --side-module libfoo.so -o libfoo.grouped`;
+3. install both: the stamped `libfoo.so` where programs `dlopen` it, and
+   `libfoo.grouped` at
+   `/usr/libexec/kandelo/memory-group/<sha256 of the stamped libfoo.so>/program.wasm`,
+   as a regular file with no symbolic link on the way.
+
+The translator records the digest of its stamped input, so an unstamped
+library installed beside its variant is refused. A
+library built inside Kandelo with its own clang has no variant, so only
+ordinary processes can load it.
+
 #### Plugin modules and the programs that load them
 
 A side module carries no libc. The process resolves the module's imports
@@ -381,10 +408,23 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
 What `-rdynamic` exports is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
-with `-Wl,--export=<symbol>`. Calling `fork` from a plugin likewise needs a
-program that links `fork` and is fork-instrumented. For executables that
-open named modules, pass `-ldl` to retain that support explicitly. A
-lookup-only executable can still use `-ldl` without retaining it.
+with `-Wl,-u,<symbol> -Wl,--export=<symbol>`. Calling `fork` from a plugin
+likewise needs a program that links `fork` and is fork-instrumented. For
+executables that open named modules, pass `-ldl` to retain that support
+explicitly. A lookup-only executable can still use `-ldl` without
+retaining it.
+
+A library that programs open by name at run time, rather than a program's
+own plugins, comes with its list. libudev-zero ships `libudev.so`, which SDL
+opens as `libudev.so.1` to find input devices, and installs
+`lib/libudev-imports.txt`: the 32 libc functions it imports, derived from the
+built module with `cargo xtask side-module-imports`. sdl2's pkg-config file
+carries `-Wl,-u,<f> -Wl,--export=<f>` for each, so a program that links SDL
+through `pkg-config --libs sdl2` exports them; a program that links
+`libSDL2.a` by hand takes the same flags from the list. The package resolver
+fails a program build that can `dlopen` but misses one, naming the symbols.
+See [package management](package-management.md) ("Run-time side modules")
+for the manifest declarations and the resolver's handoff.
 
 Run the instrumenter on the executable and on every plugin a
 fork-instrumented process loads so the host can restore its side-module
@@ -700,7 +740,12 @@ __stack_base]`, the assignment is not committed and the thread receives
 throwing an exception, as a runtime that turns `SIGSEGV` into a language
 exception does. Without
 one, the process dies with `SIGSEGV`, the same outcome Linux produces when it
-cannot push a signal frame. Each pthread has its own window. The engine's
+cannot push a signal frame. Each pthread has its own window. A side module
+(`-shared`) gets the same check: it imports `__stack_limit`, `__stack_base`,
+`__stack_check_suspend` and `__kandelo_stack_overflow` from `env`, and the
+loader takes them from the program's exports on the calling thread
+(`loader_v1::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
+program's dynamic symbol index, which leaves `__kandelo_` names out. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
@@ -808,48 +853,57 @@ without pulling musl's syscall definitions ahead of Kandelo's glue overrides.
 
 ### Sysroot platform libraries
 
-`scripts/build-musl.sh` also builds Kandelo's platform graphics shims into the
-selected sysroot: `sysroot` for wasm32posix and `sysroot64` for
+`scripts/build-musl.sh` also builds Kandelo's platform graphics libraries
+into the selected sysroot: `sysroot` for wasm32posix and `sysroot64` for
 wasm64posix. Pass `--arch wasm64posix` to select the latter; the default
 remains wasm32posix. Both widths provision libdrm through its normal
-architecture-specific package recipe. `--core-only` skips graphics when
-the resolver needs to check libc without recursively resolving libdrm.
-The paths below use the default sysroot:
+architecture-specific package recipe. `--core-only` skips libdrm and
+libgbm when the resolver needs to check libc without recursively
+resolving libdrm. The paths below use the default sysroot:
 
 | Library | pkg-config name | Purpose |
 |---------|-----------------|---------|
 | `sysroot/lib/libdrm.a` | `libdrm` | DRM/KMS wrapper entry points and ioctl packing |
 | `sysroot/lib/libgbm.a` | `gbm` | GBM device and buffer-object helpers |
-| `sysroot/lib/libEGL.a` | `egl` | EGL setup over `/dev/dri/renderD128` |
-| `sysroot/lib/libGLESv2.a` | `glesv2` | GLES2/3 command-buffer encoder |
+| `sysroot/lib/libEGL.a` | `egl` | The Rust EGL 1.5 and OpenGL ES 2.0 driver (`crates/kandelo-gl`) |
+| `sysroot/lib/libGLESv2.a` | `glesv2` | The same archive as `libEGL.a` |
 
-GBM surfaces register their native window dimensions for EGL. When a
-program passes that window to `eglCreateWindowSurface`, libEGL forwards
-its real size before the first KMS modeset, including after window or
-renderer replacement. Applications need no Kandelo-specific dimension
-attributes. The private lookup recognizes only live GBM handles and does
-not interpret opaque pointers belonging to another window backend.
+The GL libraries are part of the core wasm32 sysroot, `--core-only` and
+`--ensure` included, so a fresh worktree's sysroot links GL programs with
+no further step (since the Rust GPU switch, ruling F16). `build-musl.sh` builds
+the driver once with `crates/kandelo-gl/build-archive.sh` and installs it
+under both names: a program's ordinary `-lEGL -lGLESv2` (from `egl.pc`
+and `glesv2.pc`) takes every member from one copy, because wasm-ld keeps
+the first archive that names a symbol. The core sysroot's freshness key
+(`scripts/musl-input-hash.mjs`) covers the driver's Cargo closure through
+`cargo xtask workspace-closure-sha --crates kandelo-gl --recipe
+crates/kandelo-gl/build-archive.sh`, and its output receipt records both
+archives and both `.pc` files. Package cache keys cover the same closure
+through the `cargo:kandelo-gl` global toolchain input
+(`tools/xtask/src/build_deps.rs`). The driver is wasm32 only: `sysroot64`
+has no GL archive, and a wasm64 `-lEGL` fails to link ("unable to find
+library -lEGL"). `scripts/test-sysroot-gl.sh` checks these properties.
+
+The driver is the only GL in the SDK: the Rust GPU switch deleted the C
+`libEGL` and `libGLESv2` stubs. It serves only memory-group processes, so
+a GL program draws when it runs grouped; outside a group `eglInitialize`
+fails with one `EOPNOTSUPP` line. An EGL window on a GBM surface renders
+directly into each frame's kgpu buffer object, which libgbm hands out
+through its window hooks (see "Windows, EGLImages and zero on fault" in
+[the architecture](architecture.md#windows-eglimages-and-zero-on-fault)).
+CPU-facing WRITE/LINEAR/CURSOR windows cannot supply EGL render targets and
+are refused at surface creation.
 
 Each GBM device retains its own close-on-exec alias of the caller's DRM
 file. `gbm_device_get_fd` still returns the caller's original descriptor.
 Buffer objects and GBM surfaces hold independent device references, so
 withdrawing the public device and reusing the caller's descriptor cannot
 redirect their DRM operations. The private alias closes when the final
-owner retires. EGL initialization validates the live device identity and
-duplicates its file under the same lock as public device withdrawal; it
-cannot duplicate a borrowed descriptor after that descriptor is retired.
-EGL native-window leases and locked fronts also retain
-their windows independently. A successful GBM swap copies the private render
-back into an unlocked GPU front with top-row-first buffer storage. Only an
-accepted copy publishes that front; rejected copies preserve the previously
-published front. Swaps do not post to the display. The bounded four-slot
-pool includes one private render back. CPU-facing
-WRITE/LINEAR/CURSOR windows cannot yet supply EGL render targets and fail
-with EGL_BAD_MATCH. Forwarded storage and broader combined validation remain
-separate compatibility work; see the versioned graphics inventory.
+owner retires.
 
 Programs should reference these through the matching SDK pkg-config
-wrapper (`wasm32posix-pkg-config` or `wasm64posix-pkg-config`), for example:
+wrapper (`wasm32posix-pkg-config`, or `wasm64posix-pkg-config` for libdrm
+and GBM), for example:
 
 ```bash
 wasm32posix-cc -D_DEFAULT_SOURCE \
@@ -1287,8 +1341,9 @@ See the [Porting Guide](porting-guide.md) for preparing browser-facing package i
   `scripts/dev-shell.sh bash scripts/build-musl.sh --arch wasm32posix`
   (or `--arch wasm64posix`) if `libdrm`, `libgbm`,
   `libEGL`, or `libGLESv2` is missing. `./run.sh setup` (and the deprecated
-  `build.sh` delegator) checks musl freshness and refreshes these graphics
-  libraries through their own build stamps.
+  `build.sh` delegator) checks musl freshness, which covers the GL driver,
+  and refreshes libdrm and libgbm through their own build stamps. EGL and
+  GLES are wasm32 only.
 - **Memory limit**: Default max memory is 1GB (16384 pages). Processes start with a smaller computed shared memory and grow on demand up to `maxMemoryPages`.
 
 ## Compile inside the base shell
@@ -1653,8 +1708,18 @@ is capacity, not measured RAM. See [inspection units and lifetime semantics](sha
 The command uses this checkout's normal SDK program version, ABI stamp and fork
 instrumenter, then compiles the checked translation helpers and runs
 `crates/shared-memory-instrument`. It retains the ordinary input, refuses stale
-stamps, side modules and already translated input, and validates the emitted
-Wasm. The versioned memory import changes no function, global or table indices;
+stamps and already translated input, and validates the emitted Wasm. A side
+module needs `--side-module`, which translates a `cc -shared` library into the
+variant a grouped process loads. Stamp the library first
+(`cargo xtask stamp-abi-contract`), because the variant records the stamped
+bytes' digest; then install the stamped library, and the variant at
+`/usr/libexec/kandelo/memory-group/<sha256 of the stamped library>/program.wasm`
+as a regular file reached without a symbolic link. The kernel admits it
+against those bytes before a grouped `dlopen` loads it. The package resolver
+derives these for packages
+([side-module variants](package-management.md#shared-memory-outputs)), and a
+grouped `dlopen` of a library without an admitted variant fails, naming the
+boundary. The versioned memory import changes no function, global or table indices;
 fork descriptor identities stay intact. This extension does not change the
 frozen program ABI 56 or permit an ordinary host to substitute `env.memory`.
 
@@ -1672,9 +1737,13 @@ logical page limits. Physical memory is group storage; host consumers must use
 explicit virtual-memory operations rather than treat its buffer as guest memory.
 The translator uses outlined checked accesses. Wrappers share an operation,
 alignment and lane while receiving each instruction's original constant offset
-as a private i64 argument. The checked helper still validates the complete
-effective address and permissions; this changes no public artifact interface.
-Other research optimization variants remain separate.
+as a private argument. A wrapper resolves an access that stays in one virtual
+page inline, with the checked helper's own checks (bound root, no address
+wrap, the extent by an acquire load of the page count, the entry's rights and
+frame, atomic alignment); every other access calls the unchanged checked
+helper, which validates the complete effective address and permissions. This
+changes no public artifact interface. Other research optimization variants
+remain separate.
 
 Bulk copies validate both complete virtual ranges before writing. Contiguous
 physical spans use an ordinary Wasm copy. Fragmented ranges can exceed the

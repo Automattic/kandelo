@@ -1,5 +1,15 @@
 # Graphics compatibility inventory, version 1
 
+**Status: a record of a removed stack.** This ledger tracked the old GL
+stack, in which C `libEGL`/`libGLESv2` libraries sent GL commands through
+kernel ioctls to a WebGL bridge in the host. The Rust GPU switch deleted
+that stack: GL is now the Rust driver over kgpu
+([architecture](../architecture.md#kernel-gpu-execution-kgpu)), and its
+results are in [kgpu conformance](kgpu-conformance.md). The entries below
+are kept as the record of what the old stack implemented and measured.
+Names of its deleted files and imports are written in prose. Nothing here
+describes current behavior unless the architecture says so too.
+
 This is the implementation and evidence ledger for the GLES 2.0, EGL 1.5,
 GBM and single-display legacy DRM/KMS baseline. Userspace graphics uses
 the normal wasm32 and wasm64 SDKs; compositor packages currently build for
@@ -2415,7 +2425,7 @@ read the pinned upstream dEQP sources (`a119e62de3`, including
 pass rule through Kandelo. A further audit found that the main-thread
 forwarding, owned-query, final-effects and server-wait-queue models are
 reachable only from tests: production GL runs synchronously in the kernel
-worker, and `host_gl_submit` drains before it returns.
+worker, and the host GL submit import drains before it returns.
 
 **Implemented, with focused causal tests** (each new test failed on the
 previous code):
@@ -2429,7 +2439,7 @@ previous code):
   window-attribute, dma-buf-query and release-thread semantics; GL texture,
   cube-map face and renderbuffer EGLImages that share the source object's
   storage and orphan on respecification (new private ioctl
-  `DRM_IOCTL_WPK_EXPORT_IMAGE` and import `host_gl_export_image`, additive in
+  `DRM_IOCTL_WPK_EXPORT_IMAGE` and the host GL export-image import, additive in
   the ABI 56 / host 3 family); dEQP version, `EGL_NO_DISPLAY` release and
   negative config-size errors.
 - G01–G10: one ES2 format table shared by C and host; texture rows wider than
@@ -2918,7 +2928,7 @@ factor is `ONE`, and a blended draw whose RGB equation uses factors runs a
 private fragment variant that multiplies the color by the logical source
 factor (clamped for fixed-point color buffers, unclamped for floating-point
 ones). Destination factors, alpha factors and the blend color stay native
-(`host/src/webgl/blend-constant.ts`).
+(the bridge's `blend-constant.ts`).
 
 Graphics reset notification: `EGL_EXT_create_context_robustness` and the
 EGL 1.5 reset-strategy attribute create `EGL_NO_RESET_NOTIFICATION` and
@@ -2988,7 +2998,7 @@ stress groups were not rerun.
 
 **Per-program uniform locations (decision D-41, 2026-11-02).** The trace
 above was right. Locations are now numbered per program as Mesa and
-native ANGLE number them (`host/src/webgl/uniform-layout.ts`): active
+native ANGLE number them (the bridge's `uniform-layout.ts`): active
 uniforms in GetActiveUniform order from 0, each array element its own
 consecutive location, structures flattened by native reflection, no
 location for `gl_` built-ins, and none for host-private uniforms, which
@@ -3025,7 +3035,7 @@ message. Standalone reproductions confirm both (registry entries
 `CHROMIUM-WEBGL-FINISH-RETURNS-EARLY`, `WEBKIT-WEBGL-FINISH-RETURNS-EARLY`;
 Firefox's `finish()` waits). On engines whose user agent contains
 `AppleWebKit/`, `QOP_FINISH` now also waits on a private 4-byte buffer copy
-read back with `getBufferSubData` (`host/src/webgl/finish.ts`). In
+read back with `getBufferSubData` (the bridge's `finish.ts`). In
 `dEQP-GLES2.functional.flush_finish.finish` on Chromium, the time
 `glFinish` takes per draw call went from 0.17 to 19.5 us and the time of
 the read after it from 18.9 to 0.30 us (before: the full-suite run at
@@ -3135,7 +3145,7 @@ never a per-draw readback; draws that stream client arrays get the same
 substitution for their buffer-backed attributes. The copy is a converted view of the
 buffer store: retired with it, invalidated by any write and rebuilt only when
 invalid or too small, never per draw. Other contexts pay one flag test per draw
-(`host/src/webgl/robust-access.ts`). Neither EGL specification ties robust
+(the bridge's `robust-access.ts`). Neither EGL specification ties robust
 access to the share group, so contexts sharing objects may differ in it.
 
 **Still open:** every validation phase item. The maintainer removed the
@@ -3996,7 +4006,7 @@ export inspection; it does not publish or validate package/image artifacts.
 
 ### Renderer creation acknowledgement
 
-`host_gl_create_context` now returns an acknowledged result through the
+The host GL create-context import now returns an acknowledged result through the
 Rust host trait and Wasm import. The kernel installs its context only after
 zero success; negative errno is preserved, while malformed positive or
 minimum-integer results fail with `EIO`. The default Rust host rejects an
@@ -6788,7 +6798,7 @@ implementation is ready. No hard platform boundary is inferred.
 
 ## Raw BO texture namespace, identity and retirement (2026-10-24)
 
-Public `wpkEglBindBoTexture` now owns the shared C dispatch scope across
+The public EGL bind-BO-texture extension call now owns the shared C dispatch scope across
 checked flush, native allocation and C adoption. A failed flush stops
 publication. The native allocator skips realized texture names and
 exhausts its positive-i32 result range truthfully. C reservations remain
@@ -7911,7 +7921,7 @@ standalone resolver is regenerated and tested. Main's process-exit export
 promotion at ABI 54 remains active; reducing the graphics number must not
 disable a newer main contract. No graphics API, sharing/lifecycle behavior,
 operation-table version or contributor history was removed to renumber it.
-The cage, sway, wlroots, libwayland and graphics-cts-egl package ABI floors
+The cage, sway, wlroots, libwayland and dEQP-EGL subset package ABI floors
 are corrected from provisional 55 to consolidated 54.
 
 | Check | Exact evidence |
@@ -8577,17 +8587,17 @@ cases in both files now pass without skips:
 `.context/graphics-compositor-early-node.log`, exact job
 `graphics-compositor-early-node-fixed-1024-205729-fdc4`.
 
-Normal browser-main-shell image and graphics-cts-egl package provisioning
+Normal browser-main-shell image and dEQP-EGL subset package provisioning
 has started as `graphics-compositor-browser-normal-build-1024-205824-05a0`,
 with eight graph workers, reusing the completed compositor closure. The
-new graphics-cts-egl.spec.ts runner collects on Chromium/Firefox/WebKit:
+new dEQP-EGL subset spec runner collects on Chromium/Firefox/WebKit:
 `.context/graphics-cts-browser-inventory.log`. Collection is not execution.
 The runner boots the normal packaged guest through BrowserKernel and the
 real kernel/WebGL path, requires every advertised GLES2 config to pass,
 and keeps the pinned upstream assertion method unchanged. No guest CTS
 or browser compositor pass is claimed yet.
 
-The normal graphics-cts-egl package was published and the real rebuilt
+The normal dEQP-EGL subset package was published and the real rebuilt
 upstream surfaceless-context subset now passes in all three engines:
 Chromium 153.0.8010.12, Firefox 155.0 and WebKit 26.6. Each run creates an
 ES2 context for the one advertised EGL configuration and reports
@@ -8805,7 +8815,7 @@ These results do not validate normal ABI 55 guest artifacts or rendered
 compositor/memory behavior. Those rebuilds and gates remain next.
 
 The five graphics package ABI floors (cage, sway, wlroots, libwayland
-and graphics-cts-egl) now require the combined ABI 55 contract. Their
+and dEQP-EGL subset) now require the combined ABI 55 contract. Their
 normal resolver rebuild is starting from this integrated source.
 
 
@@ -8852,7 +8862,7 @@ Guest SHA256 identities:
 | Artifact | SHA256 |
 |---|---|
 | Kernel | `128b1df4581cf2a14c840aba237ae74238997db9d7af513ce71fe55b85c72da2` |
-| graphics-cts-egl | `e3fa183764b8a77ed5c82ac93da933c775cd7a40c42c5a1d7d014e5a340286bd` |
+| dEQP-EGL subset package | `e3fa183764b8a77ed5c82ac93da933c775cd7a40c42c5a1d7d014e5a340286bd` |
 | cage | `23abcb8fee3b9e55264c0ae14198adfc2221c78946e384721abb4b19972d0d87` |
 | sway | `7b35bc94e886bf20e66b391cc8e3e19975478c108ac138bb11f33e240fc7dfc3` |
 | wlterm client | `6b61f5601dc4a25f3e682358e11962f79cbec212d2d505aa4363a02c96b50053` |
@@ -10576,7 +10586,7 @@ cb0a8226c965, already merged. No branch or contributor history was rewritten.
 `graphics-gbm-current-consumers-1028-195118-e1ab` completed all 239 normal
 program stamps (zero already-current) and built 59/60 selected package
 nodes, including cage, sway, foot and rootfs. The sole failed node was
-upstream graphics-cts-egl: the new GBM archive references
+upstream dEQP-EGL subset: the new GBM archive references
 `drmCloseBufferHandle`, but that recipe did not declare/link libdrm. This
 was a real normal-build failure; the later consumer tests in that job did
 not run. The recipe now declares libdrm 2.4.134, overlays that resolved direct
@@ -11306,7 +11316,7 @@ fixed-replacement/remap/device-admission increments above.
 
 The combined job `graphics-combined-vma-consumers-memory-1029-002908-d3db`
 failed after 4h27m. Three consumer failures are provisioning: the default
-setup did not project the optional `graphics-cts-egl` package, so every
+setup did not project the optional dEQP-EGL subset package, so every
 engine rejected its missing complete artifact closure before running CTS.
 The remaining consumer failure is the retained Firefox inherited
 render-node-2D white-marker capture check. Cage/sway session cases passed
@@ -12914,7 +12924,7 @@ Performance was not measured.
 
 #### Private kernel import routing and retirement (2026-10-29)
 
-The existing `host_gl_query` import now routes its private control selector
+The existing host GL query import now routes its private control selector
 before live-context/current lookup. `GlKernelQueryControls` reserves exact
 session/token routing metadata before native admission, preflights bounded
 Rust scratch, and preserves the original full reply capacity on each control.
@@ -17026,7 +17036,7 @@ This is diagnostic transparency coverage, not full runtime acceptance.
 
 Frame boundaries follow the actual consumer. A GL submission is a command
 batch. EGL window swaps can complete immutable front copies without
-`host_gl_present`; this Sway session goes further and renders surfaceless
+the host GL present import; this Sway session goes further and renders surfaceless
 buffers followed by DRM latches. Its measured intervals are between
 successful `host_kms_set_fb` calls for the selected process/CRTC, with
 framebuffer generation recorded. Capture stops after three latches and a
@@ -21740,7 +21750,7 @@ entry points remain ordinary implementation work.
 
 Package source `7b9abb8c40` adds the complete pinned upstream EGL/GLES2
 framework/modules as `graphics-cts`, separately from the older extracted
-`graphics-cts-egl` fixture. Pin remains
+dEQP-EGL subset fixture. Pin remains
 `a119e62de3bb38dae67f05abee8acd011e0c729c`; archive SHA256 is
 `7f0a0601c96973a5919db369159d24557d9e4d82490e4bfad98180e3296dbedf`.
 Original main, registration, filters, assertions, comparisons, result
@@ -22402,7 +22412,7 @@ The earlier 22 source-only KMS setup failures were traced to fixture-created
 framebuffers without borrowed/present allocation custody. Make-current accepted
 their logical membership, but the first submit correctly refused to retain
 unjournaled drawable storage and returned ENOMEM. The fixture now publishes its
-real registry GPU BO retirement through normal `host_gl_update_surface`,
+real registry GPU BO retirement through normal host GL update-surface import,
 including both distinct read/draw surface cases. Its selector/error assertions
 remain measured after valid storage publication. A new negative control removes
 only that custody, verifies refusal before any clear, restores the real
@@ -27752,7 +27762,8 @@ existing native-control observations, with zero hard failures. The
 inconclusive/control rows remain explicit rather than relabeled passes.
 
 The complete consumer's first admission refuses missing wasm64 GL/DRI
-archives before tests. Canonical `build-gles-stubs.sh --arch wasm64posix`
+archives before tests. Canonical old-stub builds (`--arch wasm64posix`)
+(deleted with the old stack by the Rust GPU switch, slice 8)
 and `build-dri-stubs.sh --arch wasm64posix` provision them in 28s; both SDK
 widths pass freshness and all 24 selected preview products remain unchanged.
 The next admission stops before tests because the private launcher supplies

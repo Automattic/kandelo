@@ -33,6 +33,7 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/var/log` | Logs; MariaDB logs use `/var/log/mysql` |
 | `/var/cache` | Regenerable application caches |
 | `/run` | Boot-lifetime state, sockets and PID files; `/var/run` links here and `/var/lock` links to `/run/lock` |
+| `/run/kandelo/profile` | The demo profile this boot runs (its id and a newline), written by the browser session so guest programs can read their profile's metadata in `/etc/kandelo/demo.json`; file 0644, absent on the Node host |
 | `/run/kandelo/hosts-connected` | Generated live computer names and aliases; root-owned directory 0755 and file 0644, atomically replaced by the kernel-worker network owner |
 | `/tmp`, `/var/tmp` | Temporary files, with mode 1777; MariaDB's private temporary directory is `/var/tmp/mysql` |
 | `/home/maker`, `/root` | User and administrator homes |
@@ -138,3 +139,5 @@ would hide those host-backed inputs beneath scratch storage. This validation
 does not resolve arbitrary symlinks in custom images.
 
 SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.
+
+A library side module that programs open by name at run time is installed in `/usr/lib` under the name the library declares in `[[side_modules]]`, which is its upstream soname (`/usr/lib/libudev.so.1`, which SDL opens), with its grouped variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`; both are lazy files, fetched on first read. An image carries one when a package that its programs are built from lists the library in `runtime_libraries` (see "Run-time side modules" in [package management](package-management.md)). `dlopen` finds it there through the default library search path.
