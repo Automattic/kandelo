@@ -60,12 +60,11 @@ impl MountedKifs {
         initialize: bool,
     ) -> Result<Self, Errno> {
         let checkpoint = KifsVolume::open(storage, identity)?;
-        let checksum = checkpoint.checksum();
         let (mut namespace, binding) = open_frozen_checkpoint(checkpoint)?;
         let mut journal = if initialize {
-            RedoJournal::create_with_checksum(journal_storage, binding, checksum)?
+            RedoJournal::create(journal_storage, binding)?
         } else {
-            RedoJournal::open_with_checksum(journal_storage, binding, checksum)?
+            RedoJournal::open(journal_storage, binding)?
         };
         journal.replay(|mutation| apply_live_mutation(&mut namespace, mutation))?;
         // 2026-11-30: Replay restores detached inodes before the new mount
@@ -155,8 +154,8 @@ impl MountedKifs {
         if prepared.journal.is_some() {
             return Err(Errno::EBUSY);
         }
-        let checksum = self.journal.as_ref().ok_or(Errno::ENOTSUP)?.checksum();
-        match RedoJournal::create_with_checksum(log, prepared.binding, checksum) {
+        self.journal.as_ref().ok_or(Errno::ENOTSUP)?;
+        match RedoJournal::create(log, prepared.binding) {
             Ok(mut journal) => {
                 if let Some(active) = active {
                     journal.replace_storage(active);

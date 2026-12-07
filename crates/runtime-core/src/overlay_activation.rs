@@ -1,6 +1,29 @@
-use crate::kifs_v3::checksum::Checksum;
+use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 mod kifs_generation;
+
+/// How an activation record and the generation it names are checked.
+///
+/// `Sha256` is the format of every activation written for the legacy
+/// KOVL overlay journal, which `main` builds still use for saved
+/// computers. It stays readable so those computers can be converted to
+/// KIFS v3 generations, which always use CRC32C. Remove it together with
+/// the legacy journal, once `main` ships the conversion and saved
+/// computers have had time to convert.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Checksum {
+    Sha256,
+    Crc32c,
+}
+
+impl Checksum {
+    fn digest(self, bytes: &[u8]) -> [u8; 32] {
+        match self {
+            Self::Sha256 => Sha256::digest(bytes).into(),
+            Self::Crc32c => crate::kifs_v3::checksum::digest(bytes),
+        }
+    }
+}
 
 pub const RECORD_BYTES: usize = 128;
 pub const WIRE_BYTES: usize = 120;

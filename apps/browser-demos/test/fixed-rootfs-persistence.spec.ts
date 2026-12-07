@@ -1861,7 +1861,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
           return {
             state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
             redirected,
-            deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? diagnostics.join(" | "),
+            deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? diagnostics.join(" | "),
             sealLength: (await (await directory.getFileHandle(`${name}.g0.seal`)).getFile()).size,
             sourceLength: (await (await directory.getFileHandle(`${name}.journal`)).getFile()).size,
           };
@@ -1906,7 +1906,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
               if (await exit !== 0) throw new Error("guest quota-write did not observe ENOSPC");
               return {
                 state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
-                deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? "",
+                deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? "",
               };
             } finally {
               await kernel.destroy();
@@ -1939,7 +1939,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
               });
               return {
                 state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
-                deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? "",
+                deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? "",
                 sourceLength: (await (await directory.getFileHandle(`${name}.journal`)).getFile()).size,
                 journalLength: (await (await directory.getFileHandle(`${name}.g0.journal`)).getFile()).size,
                 indexLength: (await (await directory.getFileHandle(`${name}.g0.index`)).getFile()).size,

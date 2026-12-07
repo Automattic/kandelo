@@ -46,12 +46,12 @@ test("filesystem version reflects the mounted format", () => {
 
 test("mounted base details reflect supplied generation, size, checking policy and directory", () => {
   const rows = new Map(filesystemConfigRows({ storage: "opfs", baseGeneration: 7, baseBytes: 8192,
-    baseFile: "new-base", directory: "actual-directory", verification: "sha256", mode: "fixed" }, null)
+    baseFile: "new-base", directory: "actual-directory", verification: "crc32c", mode: "fixed" }, null)
     .map(row => [row.label, row.value]));
   assert.equal(rows.get("Base generation"), "7");
   assert.equal(rows.get("Base file size"), "8,192 bytes");
   assert.equal(rows.get("Mounted base file"), "new-base");
   assert.equal(rows.get("OPFS directory"), "actual-directory");
-  assert.match(rows.get("Base checking")!, /SHA-256/);
+  assert.equal(rows.get("Base checking"), "CRC32C accidental-corruption checks, on demand");
   assert.equal(rows.get("Journal mode"), "Fixed overwrite");
 });

@@ -22,7 +22,7 @@ export function filesystemConfigRows(
   if (configuration.baseFile) rows.push({ label: standalone ? "Source image file" : "Mounted base file", value: configuration.baseFile });
   if (configuration.baseGeneration !== undefined) rows.push({ label: "Base generation", value: String(configuration.baseGeneration) });
   if (configuration.baseBytes !== undefined) rows.push({ label: "Base file size", value: `${configuration.baseBytes.toLocaleString()} bytes` });
-  if (configuration.verification) rows.push({ label: "Base checking", value: configuration.verification === "sha256" ? "SHA-256 content binding, on demand" : "CRC32C accidental-corruption checks, on demand" });
+  if (configuration.verification) rows.push({ label: "Base checking", value: "CRC32C accidental-corruption checks, on demand" });
   if (configuration.mode && !standalone) rows.push({ label: "Journal mode", value: configuration.mode === "resizable" ? "Resizable filesystem" : "Fixed overwrite" });
   if (configuration.journalNamespace) rows.push({ label: "Journal namespace", value: configuration.journalNamespace });
   if (configuration.storage === "opfs") {

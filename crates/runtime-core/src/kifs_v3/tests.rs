@@ -1633,3 +1633,18 @@ fn partial_append_rejects_a_live_block_beyond_inode_eof() {
         assert_eq!(bytes, [0xee; BLOCK_BYTES]);
     }
 }
+
+#[test]
+fn retired_sha256_volumes_are_refused_as_unsupported() {
+    let volume = KifsVolume::create(Storage::default(), 64, ID).unwrap();
+    let mut storage = volume.into_storage().crash();
+    assert_eq!(&storage.live[..8], b"KIFS\x04\0\0\0");
+    for slot in [0, BLOCK_BYTES] {
+        storage.live[slot + 4..slot + 8].copy_from_slice(&3u32.to_le_bytes());
+    }
+    assert!(matches!(KifsVolume::open(storage.clone(), ID), Err(Errno::EOPNOTSUPP)));
+    for slot in [0, BLOCK_BYTES] {
+        storage.live[slot + 4..slot + 8].copy_from_slice(&5u32.to_le_bytes());
+    }
+    assert!(matches!(KifsVolume::open(storage, ID), Err(Errno::EIO)));
+}

@@ -923,7 +923,7 @@ export interface FilesystemConfiguration {
   baseFile?: string;
   baseGeneration?: number;
   baseBytes?: number;
-  verification?: "crc32c" | "sha256";
+  verification?: "crc32c";
   journalNamespace?: string;
 }
 

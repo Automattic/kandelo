@@ -2,7 +2,6 @@ import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-
 import { browserPersistenceDirectory, browserJournalBelongsToComputer } from "../../../../../host/src/browser-computer-storage";
 import type { ComposeImageResult } from "./image-composer";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../../../host/src/vfs/image-integrity";
-import type { PersistentImageIntegrityPolicy } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import { loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
 import { inspectPersistentImageFile, writePersistentImageFile, runPersistentImageControl, UnprovenImageCodecCleanupError } from "./persistent-image-codec";
 import { runWithPersistentImageProgress, type PersistentImageProgress } from "./persistent-image-progress";
@@ -59,7 +58,9 @@ interface ImageManifest {
   format: typeof FORMAT_V6;
   imageFormat: typeof IMAGE_FORMAT;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
+  // The stored manifest records how its base image's pages are checked.
+  // Only CRC32C remains; "sha256" names the retired opt-in policy.
+  integrityPolicy: "crc32c";
   identity: string;
   length: number;
   sha256?: string;
@@ -94,7 +95,6 @@ export interface FixedPersistenceImageHandle {
   length: number;
   generation: number;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
   persistentImageBinding: PersistentImageReadBinding;
   lazyAssets?: ImageOwnedRuntimeLazyAssets;
   composition: StoredComposition;
@@ -109,7 +109,6 @@ export interface FixedPersistenceImageHandle {
 export interface PersistentImageStream {
   chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
 }
 
 export function assertFixedPersistenceBootAllowed(
@@ -218,11 +217,15 @@ async function validateImageManifest(
   if (typeof manifest?.imageFormat === "string" && manifest.imageFormat !== IMAGE_FORMAT) {
     throw new UnsupportedPersistenceFormatError("Unsupported persistent checked-image format; refusing to select an older generation");
   }
+  if ((manifest as { integrityPolicy?: unknown } | null)?.integrityPolicy === "sha256") {
+    throw new UnsupportedPersistenceFormatError(
+      "This computer was saved with the retired SHA-256 base-image checking option and cannot be opened");
+  }
   if (
     manifest?.format !== FORMAT_V6 ||
     manifest.imageFormat !== IMAGE_FORMAT ||
     !Number.isSafeInteger(manifest.payloadLength) || manifest.payloadLength <= 0 || manifest.payloadLength >= manifest.length ||
-    (manifest.integrityPolicy !== "crc32c" && manifest.integrityPolicy !== "sha256") ||
+    manifest.integrityPolicy !== "crc32c" ||
     Object.hasOwn(manifest, "imageSha256") ||
     manifest.identity !== identity ||
     !Number.isSafeInteger(manifest.length) ||
@@ -476,7 +479,7 @@ async function verifySavedBinding(
   let geometry: { payloadLength: number };
   try {
     geometry = await inspectPersistentImageFile(imageFile, await loadPositionedImageWriterModuleBytes(),
-      manifest.length, manifest.imageIdentitySha256!, manifest.integrityPolicy,
+      manifest.length, manifest.imageIdentitySha256!,
       { journalName: requireJournal ? manifest.journalName : undefined });
   } catch (error) {
     const errno = (error as { errno?: number } | null)?.errno;
@@ -726,7 +729,6 @@ async function imageHandleFromSaved(
     length: saved.manifest.length,
     generation: saved.manifest.generation ?? 0,
     payloadLength: saved.manifest.payloadLength,
-    integrityPolicy: saved.manifest.integrityPolicy,
     persistentImageBinding: snapshotPersistentImageReadBinding({ identitySha256: imageIdentitySha256, dataCachePages: 0, indexCachePages: 0 }),
     lazyAssets: saved.lazyAssets,
     composition: saved.composition,
@@ -780,9 +782,8 @@ async function writeFixedPersistenceImageStream(
   journalName = name,
   signal?: AbortSignal,
 ): Promise<FixedPersistenceImageHandle> {
-  if (!source || !Number.isSafeInteger(source.payloadLength) || source.payloadLength <= 0
-    || (source.integrityPolicy !== "crc32c" && source.integrityPolicy !== "sha256")) {
-    throw new Error("experimental persistence image creation requires an explicit length and checking policy");
+  if (!source || !Number.isSafeInteger(source.payloadLength) || source.payloadLength <= 0) {
+    throw new Error("experimental persistence image creation requires an explicit length");
   }
   fileNames(name);
   if (!browserJournalBelongsToComputer(name, journalName)) {
@@ -818,7 +819,7 @@ async function writeFixedPersistenceImageStream(
     try {
       const moduleBytes = await loadPositionedImageWriterModuleBytes();
       const receipt = await runWithPersistentImageProgress(update => writePersistentImageFile(imageFile, moduleBytes,
-        source.payloadLength, source.integrityPolicy, source.chunks, {
+        source.payloadLength, source.chunks, {
           signal,
           assertCurrent,
           onProgress: update,
@@ -832,7 +833,6 @@ async function writeFixedPersistenceImageStream(
         imageIdentitySha256: receipt.identitySha256,
         length: receipt.physicalLength,
         payloadLength: receipt.payloadLength,
-        integrityPolicy: receipt.integrityPolicy,
         generation,
         persistentImageBinding: snapshotPersistentImageReadBinding({
           identitySha256: receipt.identitySha256, dataCachePages: 0, indexCachePages: 0,
@@ -893,7 +893,6 @@ async function manifestForStagedImage(
     !Number.isSafeInteger(staged.length) || staged.length <= 0 ||
     !Number.isSafeInteger(staged.generation) || staged.generation < 0 ||
     !Number.isSafeInteger(staged.payloadLength) || staged.payloadLength <= 0 || staged.payloadLength >= staged.length ||
-    (staged.integrityPolicy !== "crc32c" && staged.integrityPolicy !== "sha256") ||
     snapshotPersistentImageReadBinding(staged.persistentImageBinding).identitySha256 !== staged.imageIdentitySha256
   ) {
     throw new Error("experimental persistence staged image is invalid");
@@ -904,7 +903,7 @@ async function manifestForStagedImage(
     format: FORMAT_V6,
     imageFormat: IMAGE_FORMAT,
     payloadLength: staged.payloadLength,
-    integrityPolicy: staged.integrityPolicy,
+    integrityPolicy: "crc32c",
     identity,
     imageFileName,
     journalName: staged.journalName,

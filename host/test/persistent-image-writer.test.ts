@@ -391,7 +391,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     await temporary(async (directory, filesystem, open) => {
       filesystem.setImageCapacity(8 * 1024 * 1024);
       filesystem.writeFile("/base-file", new TextEncoder().encode("checked base"), 0o644);
-      const checked = await filesystem.exportPersistentImageTo(open("base.img"), "sha256");
+      const checked = await filesystem.exportPersistentImageTo(open("base.img"));
       const journal = join(directory, "computer");
       const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
       const guest = Uint8Array.from(readFileSync(capacityProgram)).buffer;
@@ -576,7 +576,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     });
   });
 
-  it.each(["crc32c", "sha256"] as const)("exports, checks and derives a demand-verified %s base", async policy => {
+  it("exports, checks and derives a demand-verified base", async () => {
     await temporary(async (directory, filesystem, open) => {
       const content = new Uint8Array(512 * 1024 + 17);
       for (let index = 0; index < content.length; index++) content[index] = index % 251;
@@ -591,8 +591,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
         writeAllAt: (offset, bytes) => { largestWrite = Math.max(largestWrite, bytes.length); target.writeAllAt(offset, bytes); },
         readExactAt: (offset, bytes) => { largestRead = Math.max(largestRead, bytes.length); target.readExactAt(offset, bytes); },
       };
-      const result = await filesystem.exportPersistentImageTo(monitored, policy, { onProgress: update => { progress.push(update); } });
-      expect(result.integrityPolicy).toBe(policy);
+      const result = await filesystem.exportPersistentImageTo(monitored, { onProgress: update => { progress.push(update); } });
       expect(result.identitySha256).toMatch(/^[0-9a-f]{64}$/);
       expect(result.physicalLength).toBe(target.len());
       expect(largestWrite).toBeLessThanOrEqual(65536);
@@ -605,19 +604,23 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       expect(KandeloImageFs.inspectPersistentImage(moduleBytes(), reader.length, (offset, destination) => {
         inspectedBytes += destination.length;
         return reader.readAt(offset, destination);
-      }, result.identitySha256, policy)).toBe(result.payloadLength);
+      }, result.identitySha256)).toBe(result.payloadLength);
       expect(inspectedBytes).toBe(128);
       const inspected = KandeloImageFs.inspectPersistentImageState(moduleBytes(), reader.length,
-        (offset, destination) => reader.readAt(offset, destination), result.identitySha256, policy);
+        (offset, destination) => reader.readAt(offset, destination), result.identitySha256);
       expect(inspected.payloadLength).toBe(result.payloadLength);
       expect(inspected.memoryPages).toBeGreaterThan(0);
       expect(inspected.memoryPages * 65536).toBeLessThanOrEqual(64 * 1024 * 1024);
-      expect(() => KandeloImageFs.inspectPersistentImage(moduleBytes(), reader.length,
-        (offset, destination) => reader.readAt(offset, destination), result.identitySha256,
-        policy === "crc32c" ? "sha256" : "crc32c")).toThrow(expect.objectContaining({ errno: ERRNO.EINVAL }));
+      // A header naming the retired SHA-256 page policy (2) is refused as
+      // unsupported, before its identity is compared.
+      expect(() => KandeloImageFs.inspectPersistentImage(moduleBytes(), reader.length, (offset, destination) => {
+        const count = reader.readAt(offset, destination);
+        for (let at = Math.max(offset, 60); at < Math.min(offset + count, 64); at++) destination[at - offset] = at === 60 ? 2 : 0;
+        return count;
+      }, result.identitySha256)).toThrow(expect.objectContaining({ errno: ERRNO.EOPNOTSUPP }));
       const wrongIdentity = (result.identitySha256[0] === "0" ? "1" : "0") + result.identitySha256.slice(1);
       expect(() => KandeloImageFs.inspectPersistentImage(moduleBytes(), reader.length,
-        (offset, destination) => reader.readAt(offset, destination), wrongIdentity, policy)).toThrow();
+        (offset, destination) => reader.readAt(offset, destination), wrongIdentity)).toThrow();
       let startupRead = 0;
       const derived = KandeloImageFs.createFromPositionedImage(moduleBytes(), reader.length, (offset, destination) => {
         startupRead += destination.length;
@@ -628,7 +631,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
         expect(derived.readlink("/link")).toBe("large");
         expect(derived.readFile("/large")).toEqual(content);
         derived.writeFile("/new", new Uint8Array([17, 23]));
-        const next = await derived.exportPersistentImageTo(open("derived.img"), policy);
+        const next = await derived.exportPersistentImageTo(open("derived.img"));
         expect(next.identitySha256).not.toBe(result.identitySha256);
         const nextReader = NodeImageReader.open(join(directory, "derived.img"), undefined, true);
         const restored = KandeloImageFs.createFromPositionedImage(moduleBytes(), nextReader.length,
@@ -656,9 +659,9 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
           target.flush();
         },
       };
-      await expect(filesystem.writePersistentImageTo(damaged, 31, "sha256", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(damaged, 31, [new Uint8Array(31)]))
         .rejects.toMatchObject({ errno: ERRNO.EIO });
-      await expect(filesystem.writePersistentImageTo(open("retry.img"), 31, "sha256", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(open("retry.img"), 31, [new Uint8Array(31)]))
         .resolves.toMatchObject({ payloadLength: 31 });
     });
   });
@@ -674,14 +677,14 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
           target.writeAllAt(offset, bytes);
         },
       };
-      await expect(filesystem.writePersistentImageTo(limited, 31, "crc32c", [new Uint8Array(31).fill(7)]))
+      await expect(filesystem.writePersistentImageTo(limited, 31, [new Uint8Array(31).fill(7)]))
         .rejects.toMatchObject({ errno: ERRNO.ENOSPC });
       const incomplete = open("incomplete.img");
-      await expect(filesystem.writePersistentImageTo(incomplete, 31, "crc32c", [new Uint8Array(17)]))
+      await expect(filesystem.writePersistentImageTo(incomplete, 31, [new Uint8Array(17)]))
         .rejects.toMatchObject({ errno: ERRNO.EINVAL });
       const existing = open("existing.img");
       existing.writeAllAt(0, new Uint8Array([17, 23]));
-      await expect(filesystem.writePersistentImageTo(existing, 31, "sha256", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(existing, 31, [new Uint8Array(31)]))
         .rejects.toMatchObject({ errno: ERRNO.EINVAL });
       const bytes = new Uint8Array(2);
       existing.readExactAt(0, bytes);
@@ -698,12 +701,12 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       let release!: () => void;
       const entered = new Promise<void>(resolve => { announce = resolve; });
       const blocked = new Promise<void>(resolve => { release = resolve; });
-      const pending = filesystem.writePersistentImageTo(first, 31, "sha256", [new Uint8Array(31)], {
+      const pending = filesystem.writePersistentImageTo(first, 31, [new Uint8Array(31)], {
         signal: controller.signal,
         onProgress: async () => { announce(); await blocked; },
       });
       await entered;
-      await expect(filesystem.writePersistentImageTo(other, 31, "sha256", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(other, 31, [new Uint8Array(31)]))
         .rejects.toThrow(/busy/);
       controller.abort();
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
@@ -711,7 +714,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       const header = new Uint8Array(128);
       first.readExactAt(0, header);
       expect(header.every(byte => byte === 0)).toBe(true);
-      await expect(filesystem.writePersistentImageTo(other, 31, "crc32c", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(other, 31, [new Uint8Array(31)]))
         .resolves.toMatchObject({ payloadLength: 31 });
       release();
       await blocked;
@@ -734,12 +737,12 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
           return: async () => { returned++; return { done: true, value: undefined }; },
         }),
       };
-      const pending = filesystem.writePersistentImageTo(first, 31, "sha256", input, { signal: controller.signal });
+      const pending = filesystem.writePersistentImageTo(first, 31, input, { signal: controller.signal });
       await entered;
       controller.abort();
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       expect(returned).toBe(1);
-      await filesystem.writePersistentImageTo(nextTarget, 31, "crc32c", [new Uint8Array(31)]);
+      await filesystem.writePersistentImageTo(nextTarget, 31, [new Uint8Array(31)]);
       const before = new Uint8Array(nextTarget.len());
       nextTarget.readExactAt(0, before);
       release({ done: false, value: new Uint8Array(31).fill(73) });
@@ -764,7 +767,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       } });
       let observer: IterableIterator<Uint8Array> | undefined;
       let observedCancellations = -1;
-      await filesystem.exportPersistentImageTo(open("base.img"), "sha256", {
+      await filesystem.exportPersistentImageTo(open("base.img"), {
         onProgress: progress => {
           if (progress.phase !== "verify" || progress.bytes !== 0) return;
           observer = filesystem.exportImageChunks(4096);
@@ -783,7 +786,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
   it("honors an abort between the final progress continuation and identity publication", async () => {
     await temporary(async (_directory, filesystem, open) => {
       const controller = new AbortController();
-      await expect(filesystem.writePersistentImageTo(open("final-abort.img"), 31, "crc32c", [new Uint8Array(31)], {
+      await expect(filesystem.writePersistentImageTo(open("final-abort.img"), 31, [new Uint8Array(31)], {
         signal: controller.signal,
         onProgress: progress => {
           if (progress.phase === "verify" && progress.bytes === progress.total) {
@@ -791,7 +794,7 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
           }
         },
       })).rejects.toMatchObject({ name: "AbortError" });
-      await expect(filesystem.writePersistentImageTo(open("after-final-abort.img"), 31, "crc32c", [new Uint8Array(31)]))
+      await expect(filesystem.writePersistentImageTo(open("after-final-abort.img"), 31, [new Uint8Array(31)]))
         .resolves.toMatchObject({ payloadLength: 31 });
     });
   });

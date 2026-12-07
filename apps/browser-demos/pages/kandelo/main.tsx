@@ -58,13 +58,12 @@ void (async () => {
     if (experimentalPersistenceName?.startsWith("computer-")) {
       throw new Error("The computer- namespace is reserved for Library computers. Use a ?computer= URL to reopen one; existing experimental storage is not imported or reset.");
     }
-    if (requestedPersistenceIntegrity !== null && requestedPersistenceIntegrity !== "crc32c" && requestedPersistenceIntegrity !== "sha256") {
-      throw new Error("experimental persistence checking must be crc32c or sha256");
+    if (requestedPersistenceIntegrity === "sha256") {
+      // The parameter chose SHA-256 page checks, an opt-in experiment that
+      // is retired. Persistent images always use CRC32C now; refuse rather
+      // than silently create a computer with different checking.
+      throw new Error("experimentalPersistenceIntegrity=sha256 is no longer supported; persistent images always use CRC32C checks");
     }
-    if (requestedPersistenceIntegrity !== null && experimentalPersistenceName === null) {
-      throw new Error("experimental persistence checking requires a computer name");
-    }
-    const experimentalPersistenceIntegrity = requestedPersistenceIntegrity ?? undefined;
     if (requestedPersistenceMode !== null &&
       requestedPersistenceMode !== "fixed" && requestedPersistenceMode !== "resizable") {
       throw new Error("experimental persistence mode must be fixed or resizable");
@@ -140,7 +139,6 @@ void (async () => {
         legacyScriptIgnored,
         experimentalPersistenceName,
         experimentalPersistenceMode,
-        experimentalPersistenceIntegrity,
         deferActivityLaunch: activityInvitation !== undefined,
       }));
     mount(host, invitation);

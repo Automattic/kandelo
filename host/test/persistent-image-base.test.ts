@@ -33,7 +33,7 @@ describe("Rust-verified persistent base through a real Node kernel worker", () =
     const directory = mkdtempSync(join(tmpdir(), "kandelo-persistent-homes-"));
     const paths = ["/home/maker/state", "/root/state", "/srv/state"];
     try {
-      const { path, binding } = await persistentBaseFixture(directory, "crc32c");
+      const { path, binding } = await persistentBaseFixture(directory);
       const journal = join(directory, "computer.journal");
       const committed = join(directory, "committed.journal");
       const first = await boot(path, binding, journal);
@@ -57,7 +57,7 @@ describe("Rust-verified persistent base through a real Node kernel worker", () =
     const bytes = Uint8Array.from({ length }, (_, offset) => (offset * 17 + Math.floor(offset / 4096)) & 255);
     const digest = createHash("sha256").update(bytes).digest("hex");
     try {
-      const { path, binding } = await persistentBaseFixture(directory, "crc32c", 0, undefined, 64 * 1024 * 1024);
+      const { path, binding } = await persistentBaseFixture(directory, 0, undefined, 64 * 1024 * 1024);
       const first = await boot(path, binding, journal);
       try {
         await first.writeFileToVfs("/published", bytes, 0o640);
@@ -74,10 +74,10 @@ describe("Rust-verified persistent base through a real Node kernel worker", () =
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90000);
 
-  it.each(["crc32c", "sha256"] as const)("boots and replays a resizable journal with %s checking", async policy => {
+  it("boots and replays a resizable journal over a checked base", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-verified-base-"));
     try {
-      const { path, binding, content } = await persistentBaseFixture(directory, policy);
+      const { path, binding, content } = await persistentBaseFixture(directory);
       const journal = join(directory, "journal");
       const first = await boot(path, binding, journal);
       try {

@@ -14,7 +14,7 @@ export async function writeCheckedUpgradeSource(directory: string, layout: "posi
     // /home. A minimal checked base suffices to exercise the normal upgrade.
     if (layout === "acknowledgement") image.mkdir("/home", 0o755);
     else image.writeFile("/base-file", Uint8Array.of(9), 0o644);
-    const { identitySha256 } = await image.exportPersistentImageTo(target, "sha256");
+    const { identitySha256 } = await image.exportPersistentImageTo(target);
     return { identity: identitySha256, path: join(directory, "base.img") };
   } finally { target.close(); image.reset(); }
 }

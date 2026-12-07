@@ -465,7 +465,6 @@ async function main() {
                 rootfs!.rootfsImage,
                 runnerFilesystem.persistentFixtureRoot,
                 runnerFilesystem.experimentalResizablePersistencePath! + ".base",
-                runnerFilesystem.persistentImageIntegrityPolicy!,
             );
         host = new NodeKernelHost({
             maxWorkers: 4,

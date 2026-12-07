@@ -54,7 +54,6 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       if (storageMode === "library") {
         targetUrl.searchParams.delete("experimentalPersistence");
         targetUrl.searchParams.delete("experimentalPersistenceMode");
-        targetUrl.searchParams.delete("experimentalPersistenceIntegrity");
       }
       const originalImage = targetUrl.searchParams.get("vfs");
       if (originalImage === null) throw new Error("WordPress machine URL has no image");

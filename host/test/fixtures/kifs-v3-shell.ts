@@ -74,7 +74,7 @@ export async function writeCheckedPartialShell(directory: string) {
   const image = KandeloImageFs.createPositioned(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
   try {
-    const checked = await image.writePersistentImageTo(target, raw.length, "sha256", [raw]);
+    const checked = await image.writePersistentImageTo(target, raw.length, [raw]);
     return { path: join(directory, "base.img"), identity: checked.identitySha256, source: digest.toString("hex") };
   } finally { target.close(); image.reset(); }
 }
