@@ -4,11 +4,14 @@
 
 use runtime_core::rootfs;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
+
+mod archives;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -30,12 +33,17 @@ struct Metadata<'a> {
 enum Content {
     Directory,
     File(Option<PathBuf>),
+    Artifact {
+        path: PathBuf,
+        lazy_url: Option<String>,
+    },
     Lazy {
         url: String,
         size: u64,
         digest: Option<[u8; 32]>,
     },
     Link(String),
+    Archive(archives::Archive),
 }
 
 struct Entry {
@@ -78,12 +86,21 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
     let Some(path) = fields.next() else {
         return Ok(None);
     };
+    if matches!(path, "archive" | "lazy-archive") {
+        return archives::Archive::parse(path == "lazy-archive", fields)
+            .map(|archive| {
+                Some(Entry {
+                    path: archive.base.clone(),
+                    location: location.clone(),
+                    mode: 0,
+                    uid: archive.uid,
+                    gid: archive.gid,
+                    content: Content::Archive(archive),
+                })
+            })
+            .map_err(|error| format!("{location}: {error}"));
+    }
     let result = (|| {
-        if matches!(path, "archive" | "lazy-archive") {
-            return Err(
-                "archive directives are not yet supported by the native rootfs builder".into(),
-            );
-        }
         if !canonical_path(path) {
             return Err(format!("{path:?} is not a canonical absolute POSIX path"));
         }
@@ -115,8 +132,25 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                 return Err(format!("empty or duplicate field {field:?}"));
             }
         }
+        let package = extras.remove("package");
+        let id = extras.remove("id");
+        for (field, name) in [("package", package), ("id", id)] {
+            if let Some(name) = name
+                && (!name.as_bytes()[0].is_ascii_alphanumeric()
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                    || (field == "package" && name.bytes().any(|byte| byte.is_ascii_uppercase())))
+            {
+                return Err(format!("invalid {field}={name}"));
+            }
+        }
         let content = match kind {
             "d" => Content::Directory,
+            "f" if extras.contains_key("artifact") => Content::Artifact {
+                path: extras.remove("artifact").expect("checked artifact=").into(),
+                lazy_url: extras.remove("lazy_url").map(String::from),
+            },
             "f" => match extras.remove("lazy_url") {
                 Some(url) => {
                     let size = extras
@@ -175,7 +209,10 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
         }
     }
     let mut paths = BTreeMap::<&str, &Entry>::new();
-    for entry in &entries {
+    for entry in entries
+        .iter()
+        .filter(|e| !matches!(e.content, Content::Archive(_)))
+    {
         if let Some(prior) = paths.insert(&entry.path, entry) {
             return Err(format!(
                 "{}: duplicate path {:?}, declared at {}",
@@ -183,7 +220,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             ));
         }
     }
-    for entry in &entries {
+    for entry in paths.values() {
         for (index, _) in entry.path.match_indices('/').skip(1) {
             let ancestor = &entry.path[..index];
             if let Some(parent) = paths.get(ancestor)
@@ -222,6 +259,7 @@ fn build_tree(
     timestamp: u64,
     metadata: &[u8],
 ) -> Result<Vec<u8>, String> {
+    let archives = archives::plan(entries, repo)?;
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
     let mut dirs: Vec<_> = entries
         .iter()
@@ -242,56 +280,43 @@ fn build_tree(
     let mut lazy_inode = 0x7fff_0000;
     for entry in entries {
         let path = entry.path.as_bytes();
-        match &entry.content {
-            Content::File(src) => {
-                let source = match src {
+        let (source, lazy_url) = match &entry.content {
+            Content::File(src) => (
+                match src {
                     Some(path) => repo.join(path),
                     None => source_tree.join(&entry.path[1..]),
-                };
-                let bytes = fs::read(&source).map_err(|error| {
-                    format!("{}: {}: {error}", entry.location, source.display())
-                })?;
-                let result = rootfs::write_file_at(path, 0, &bytes, entry.mode, true, |_, _| {
-                    Err(Errno::EIO)
-                });
-                check(
-                    entry,
-                    result.and_then(|count| {
-                        if count == bytes.len() {
-                            Ok(())
-                        } else {
-                            Err(Errno::EIO)
-                        }
-                    }),
-                )?;
-                check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
-            }
+                },
+                None,
+            ),
+            Content::Artifact { path, lazy_url } => (repo.join(path), lazy_url.as_deref()),
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
-                    rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
+                    insert_standalone(entry, url, *size, digest.as_ref(), &mut lazy_inode),
                 )?;
-                lazy_inode += 1;
-                check(
-                    entry,
-                    rootfs::insert_lazy_file(
-                        path,
-                        0,
-                        b"",
-                        *size,
-                        entry.mode,
-                        0,
-                        0,
-                        lazy_inode,
-                        url.as_bytes(),
-                        digest.as_ref().map_or(&[], |d| d.as_slice()),
-                        url.as_bytes(),
-                    ),
-                )?;
-                check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
-                check(entry, rootfs::chmod(path, entry.mode))?;
+                continue;
             }
-            _ => {}
+            _ => continue,
+        };
+        let bytes = fs::read(&source)
+            .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))?;
+        if let Some(url) = lazy_url {
+            let digest = Sha256::digest(&bytes).into();
+            check(
+                entry,
+                insert_standalone(
+                    entry,
+                    url,
+                    bytes.len() as u64,
+                    Some(&digest),
+                    &mut lazy_inode,
+                ),
+            )?;
+        } else {
+            check(
+                entry,
+                write_resident_file(path, entry.mode, entry.uid, entry.gid, &bytes),
+            )?;
         }
     }
     for entry in entries {
@@ -307,6 +332,7 @@ fn build_tree(
             )?;
         }
     }
+    archives::install(archives, &mut lazy_inode)?;
 
     rootfs::set_image_options(capacity, Some(timestamp), metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
@@ -327,6 +353,47 @@ fn build_tree(
         }
         image.extend_from_slice(&chunk[..count]);
     }
+}
+
+fn insert_standalone(
+    entry: &Entry,
+    url: &str,
+    size: u64,
+    digest: Option<&[u8; 32]>,
+    inode: &mut u64,
+) -> Result<(), Errno> {
+    let path = entry.path.as_bytes();
+    rootfs::mkdir_parents_checked(path, 0o755, 0, 0)?;
+    *inode += 1;
+    rootfs::insert_lazy_file(
+        path,
+        0,
+        b"",
+        size,
+        entry.mode,
+        0,
+        0,
+        *inode,
+        url.as_bytes(),
+        digest.map_or(&[], |digest| digest.as_slice()),
+        url.as_bytes(),
+    )?;
+    rootfs::chown(path, entry.uid, entry.gid, false)?;
+    rootfs::chmod(path, entry.mode)
+}
+
+fn write_resident_file(
+    path: &[u8],
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    bytes: &[u8],
+) -> Result<(), Errno> {
+    let written = rootfs::write_file_at(path, 0, bytes, mode, true, |_, _| Err(Errno::EIO))?;
+    if written != bytes.len() {
+        return Err(Errno::EIO);
+    }
+    rootfs::chown(path, uid, gid, false)
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {

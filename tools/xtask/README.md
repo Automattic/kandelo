@@ -13,8 +13,8 @@ it routes work through these commands. Key subcommands:
 - `vfs-image` — inspect, compare, and round-trip disks. The rootfs package
   recipe invokes `vfs-image build` to assemble its source tree and
   an already resolved package fragment. Run `vfs-image build --help` for
-  options. The native command currently accepts directories, resident files,
-  resolved standalone lazy files, and links.
+  options. It accepts directories, resident files, standalone lazy files,
+  symlinks, eager ZIPs, and deferred ZIP and Zstandard archives.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.
