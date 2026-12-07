@@ -143,6 +143,36 @@ describe("SourceOnly Vite asset snapshots", () => {
     assets.dispose();
   });
 
+  // F6: when the session reports a new authority (a rebuild replaced the
+  // projection), the store captures the new generation instead of serving
+  // the old one for the server's lifetime.
+  it("captures a new generation after the session's authority changes", () => {
+    const relPath = "programs/wasm32/demo/demo.wasm";
+    let generation = "one";
+    let available = snapshot(relPath, "demo generation one");
+    const calls: string[][] = [];
+    const session: SourceOnlyBinarySnapshotSession = {
+      snapshots(paths) {
+        calls.push([...paths]);
+        return paths.map((path) => path === relPath ? available : null);
+      },
+      authority: () => generation,
+    };
+    const assets = createSourceOnlyViteAssets(session, [relPath]);
+    const id = assets.resolve(relPath);
+    expect(emittedBytes(assets.plugin(), id).toString("utf8")).toBe("demo generation one");
+    // Same authority: the pinned bytes stand.
+    assets.resolve(relPath);
+    expect(calls).toHaveLength(1);
+
+    generation = "two";
+    available = snapshot(relPath, "demo generation two, rebuilt");
+    expect(assets.resolve(relPath)).toBe(id);
+    expect(calls).toHaveLength(2);
+    expect(emittedBytes(assets.plugin(), id).toString("utf8")).toBe("demo generation two, rebuilt");
+    assets.dispose();
+  });
+
   it("rejects a provider that exceeds the total retained-byte cap", () => {
     const bytes = Buffer.from("nine-byte");
     const session: SourceOnlyBinarySnapshotSession = {
