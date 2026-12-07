@@ -498,7 +498,7 @@ impl MemoryGroups {
     > {
         let (store, admission) = self.storage_owner(record)?;
         let resource = store.resource();
-        store.device_translate_and_pin(&HostMemory { resource, host }, admission, ranges, admit)
+        store.device_translate_and_pin(&mut HostMemory { resource, host }, admission, ranges, admit)
     }
 
     /// Read request metadata from the caller's memory into kernel memory.
