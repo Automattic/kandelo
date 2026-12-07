@@ -142,6 +142,24 @@ impl Archive {
         format!("{}/{}", self.base.trim_end_matches('/'), member)
     }
 
+    fn source(&self) -> &str {
+        self.src.as_deref().unwrap_or_else(|| {
+            if self.format == Format::EagerZip {
+                &self.url
+            } else {
+                self.url.strip_prefix("kandelo-lazy:").unwrap_or(&self.url)
+            }
+        })
+    }
+
+    pub(super) fn bind_source(&mut self, package: &str) -> Result<(), String> {
+        let source = super::artifact::resolve(Path::new(self.source()), None, package, |key| {
+            std::env::var_os(key)
+        })?;
+        self.src = Some(super::artifact::text_path(&source)?.into());
+        Ok(())
+    }
+
     fn file_permissions(&self, mode: u32, unix: bool) -> u32 {
         match (&self.mode_policy, self.file_mode) {
             (ModePolicy::Preserve, _) | (_, None) => mode & 0o7777,
@@ -258,14 +276,7 @@ fn open<'a>(
     location: &'a str,
     repo: &Path,
 ) -> Result<PlannedArchive<'a>, String> {
-    let source = spec.src.as_deref().unwrap_or_else(|| {
-        if spec.format == Format::EagerZip {
-            &spec.url
-        } else {
-            spec.url.strip_prefix("kandelo-lazy:").unwrap_or(&spec.url)
-        }
-    });
-    let source = repo.join(source);
+    let source = repo.join(spec.source());
     let bytes = fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
     let members = if spec.format == Format::LazyZstd {
         const MAX_EXPANSION: u64 = 1 << 30;

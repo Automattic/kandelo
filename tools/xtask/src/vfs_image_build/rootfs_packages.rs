@@ -2,6 +2,7 @@
 //! dependency outputs. Standalone clients can still use the legacy generator
 //! for its TOML and installed-projection interfaces.
 
+use super::artifact::{checked_absolute, dependency_root, portable, text_path};
 use super::{Content, Entry, digest, read_manifest};
 use crate::local_build::read_stable_file;
 use serde::Deserialize;
@@ -50,45 +51,6 @@ struct OriginalArtifact {
     mode: u32,
     size: u64,
     sha256: String,
-}
-
-fn text_path(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .filter(|value| !value.chars().any(char::is_control))
-        .ok_or_else(|| format!("invalid artifact path {}", path.display()))
-}
-
-fn portable(path: &Path) -> Result<&str, String> {
-    let text = text_path(path)?;
-    if text.contains('\\')
-        || text.as_bytes().get(1) == Some(&b':')
-        || !text.split('/').all(|part| !matches!(part, "" | "." | ".."))
-    {
-        return Err(format!(
-            "expected a canonical relative artifact path: {text:?}"
-        ));
-    }
-    Ok(text)
-}
-
-fn checked_absolute(path: &Path) -> Result<(), String> {
-    text_path(path)?;
-    if !path.is_absolute() {
-        return Err(format!(
-            "expected an absolute resolver input: {}",
-            path.display()
-        ));
-    }
-    let real = path
-        .canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if real.as_os_str() != path.as_os_str() {
-        return Err(format!(
-            "resolver input is not an exact canonical path: {}",
-            path.display()
-        ));
-    }
-    Ok(())
 }
 
 impl Handoff {
@@ -293,17 +255,7 @@ fn generate(entries: &[Entry], stage: &Path, inputs: &[OriginalInput]) -> Result
     let mut originals = BTreeMap::<&str, &OriginalArtifact>::new();
     for package in package_order {
         writeln!(lines, "# {package}").unwrap();
-        let env_name = format!(
-            "WASM_POSIX_DEP_{}_DIR",
-            package.to_ascii_uppercase().replace('-', "_")
-        );
-        let root = PathBuf::from(
-            std::env::var_os(&env_name).ok_or_else(|| format!("{env_name} is required"))?,
-        );
-        checked_absolute(&root)?;
-        if !root.is_dir() {
-            return Err(format!("{env_name} must name a real directory"));
-        }
+        let root = dependency_root(package, |key| std::env::var_os(key))?;
         for output in &groups[package] {
             let Content::Artifact {
                 path,

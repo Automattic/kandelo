@@ -20,7 +20,8 @@ it routes work through these commands. Key subcommands:
   `--manifest-fragment` in order, inheriting the base's metadata and capacity
   unless given a new capacity. Use `file.kandelo-manifest#section` to select
   one section headed by `# @section section`. `--selection` accepts the package
-  list format from `xtask partial-image`.
+  list format from `xtask partial-image`. `--resolver-artifacts` reads package
+  artifacts and archives from the owning package's resolver output directory.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

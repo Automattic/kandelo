@@ -1,6 +1,6 @@
 use super::{
-    Content, Entry, apply_entries, archives, export_image, read_entries, section_name, valid_name,
-    validate_manifest_entries,
+    Content, Entry, apply_entries, archives, artifact, export_image, read_entries, section_name,
+    valid_name, validate_manifest_entries,
 };
 use runtime_core::rootfs::{self, ByteReq};
 use serde::Deserialize;
@@ -72,11 +72,37 @@ fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
     read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+pub(super) struct Inputs<'a> {
+    pub(super) source_tree: &'a Path,
+    pub(super) repo: &'a Path,
+    pub(super) resolver_artifacts: bool,
+}
+
+fn bind_artifact(entry: &mut Entry) -> Result<(), String> {
+    let package = || {
+        entry
+            .package
+            .as_deref()
+            .ok_or("resolver artifacts require package=")
+    };
+    match &mut entry.content {
+        Content::Artifact {
+            path, source_path, ..
+        } => {
+            *path = artifact::resolve(path, source_path.as_deref(), package()?, |key| {
+                std::env::var_os(key)
+            })?;
+        }
+        Content::Archive(archive) => archive.bind_source(package()?)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     base: &Path,
     manifests: &[&str],
-    source_tree: &Path,
-    repo: &Path,
+    inputs: Inputs<'_>,
     capacity: Option<u64>,
     timestamp: u64,
     selection: Option<&Path>,
@@ -97,10 +123,22 @@ pub(super) fn run(
         if let Some(selection) = &selection {
             entries.retain(|entry| selection.includes(entry));
         }
+        if inputs.resolver_artifacts {
+            for entry in &mut entries {
+                bind_artifact(entry).map_err(|error| format!("{}: {error}", entry.location))?;
+            }
+        }
         stages.push(entries);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let result = compose(&disk, &stages, source_tree, repo, capacity, timestamp);
+    let result = compose(
+        &disk,
+        &stages,
+        inputs.source_tree,
+        inputs.repo,
+        capacity,
+        timestamp,
+    );
     rootfs::reset();
     result
 }
@@ -320,8 +358,11 @@ mod tests {
             run(
                 &base,
                 stages,
-                repo,
-                repo,
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                },
                 None,
                 KANDELO_REFERENCE_EPOCH_MILLIS,
                 Some(&selection),

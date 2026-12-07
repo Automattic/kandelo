@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
+mod artifact;
 mod compose;
 pub(crate) mod rootfs_packages;
 
@@ -19,7 +20,8 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
-Use --selection <json> to apply only entries owned by selected packages.";
+Use --selection <json> to apply only entries owned by selected packages.\n\
+Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
 
@@ -539,6 +541,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut snapshot = None;
     let mut base = None;
     let mut selection = None;
+    let mut resolver_artifacts = false;
     let mut compress = false;
     let mut seen = BTreeSet::new();
     let mut rest = rest.iter().map(String::as_str);
@@ -547,9 +550,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if key != "--manifest-fragment" && !seen.insert(key) {
             return Err(format!("duplicate option {key}"));
         }
-        if key == "--compress" {
-            compress = true;
-            continue;
+        match key {
+            "--compress" => {
+                compress = true;
+                continue;
+            }
+            "--resolver-artifacts" => {
+                resolver_artifacts = true;
+                continue;
+            }
+            _ => {}
         }
         let value = rest
             .next()
@@ -605,15 +615,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         compose::run(
             base,
             &manifests,
-            Path::new(source_tree),
-            repo,
+            compose::Inputs {
+                source_tree: Path::new(source_tree),
+                repo,
+                resolver_artifacts,
+            },
             capacity,
             epoch * 1000,
             selection,
         )?
     } else {
-        if selection.is_some() {
-            return Err("--selection requires --base".into());
+        if selection.is_some() || resolver_artifacts {
+            return Err("--selection and --resolver-artifacts require --base".into());
         }
         let capacity = match capacity {
             Some(value) => value,
