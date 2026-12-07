@@ -19,30 +19,12 @@ this patch when upstream recognizes the Kandelo host.
  wasm32-*)
  	_endian=little # the endian check below fails, but emscripten is always little endian anyway
  	_host_os=emscripten
-@@ -3473,7 +3478,7 @@
- 		append_var LIBS "-lmd -lfastm -lm"
- 		_ranlib=:
- 		;;
+@@ -3476 +3481 @@
 -	linux* | uclinux*)
 +	kandelo | linux* | uclinux*)
- 		;;
- 	mingw*)
- 		append_var DEFINES "-DWIN32"
-@@ -4912,7 +4917,7 @@
- 	amigaos* | dreamcast | ds | gamecube | kolibrios | mingw* | morphos | n64 | ps3 | psp2 | psp | riscos | wii)
- 		_posix=no
- 		;;
+@@ -4915 +4920 @@
 -	3ds | android | beos* | bsd* | cygwin* | darwin* | dragonfly* | freebsd* | gnu* | haiku* | hpux* | iphoneos | irix*| k*bsd*-gnu* | linux* | maemo | mint* | netbsd* | openbsd* | redox* | serenity* | solaris* | sunos* | switch | uclinux*)
 +	3ds | android | beos* | bsd* | cygwin* | darwin* | dragonfly* | freebsd* | gnu* | haiku* | hpux* | iphoneos | irix*| kandelo | k*bsd*-gnu* | linux* | maemo | mint* | netbsd* | openbsd* | redox* | serenity* | solaris* | sunos* | switch | uclinux*)
- 		_posix=yes
- 		;;
- 	os2-emx*)
-@@ -5218,7 +5223,7 @@
- '
- 		;;
- 
+@@ -5221 +5226 @@
 -	linux* | gnu* | k*bsd*-gnu*)
 +	kandelo | linux* | gnu* | k*bsd*-gnu*)
- 		_plugin_prefix="lib"
- 		_plugin_suffix=".so"
- 		append_var CXXFLAGS "-fPIC"

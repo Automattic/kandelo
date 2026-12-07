@@ -25,15 +25,9 @@ the bundled UAPI the same way.
  #endif
 --- a/meson.build
 +++ b/meson.build
-@@ -40,8 +40,9 @@
- dep_lm = cc.find_library('m')
- dep_rt = cc.find_library('rt')
- 
+@@ -43,2 +43,3 @@
 -input_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input.h'
 -input_event_codes_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input-event-codes.h'
 +uapi_system = host_machine.system() == 'freebsd' ? 'freebsd' : 'linux'
 +input_h = dir_root / 'include' / 'linux' / uapi_system / 'input.h'
 +input_event_codes_h = dir_root / 'include' / 'linux' / uapi_system / 'input-event-codes.h'
- 
- # event-names.h
- make_event_names = find_program('libevdev/make-event-names.py')
