@@ -10,7 +10,7 @@ lazy theme package and the actual client configurations are present. A bare
 it is insufficient evidence for the normal shell's theme without explicitly
 adding the real package through the ordinary image writer. Reuse the launch,
 input, two-plane display and diagnostics patterns in
-`apps/browser-demos/test/wlroots-rendered-session.spec.ts`, and the gallery
+`apps/browser-demos/test/kgpu-desktop.spec.ts`, and the gallery
 machine selection in `gallery-current-machine.spec.ts`. Keep one bounded
 focused selection, rather than cloning the entire gallery suite.
 

@@ -6,11 +6,13 @@ kind = "library"
 # The wlroots compositor library (libwlroots-0.20.a) that cage and other
 # upstream Wayland compositors are built on. Built through upstream's meson
 # build with the SDK cross file: the DRM and libinput backends over a
-# libseat session, the GLES2 renderer over the sysroot's libEGL/libGLESv2
-# (the host's WebGL2 bridge) with the gbm allocator, and the pixman
-# renderer with the DRM dumb-buffer allocator. wlroots picks GLES2 because
-# the card has a render node; a host without WebGL2 (Node) has no GL, so a
-# compositor there must ask for pixman with WLR_RENDERER=pixman. The
+# libseat session, the GLES2 renderer over the kgpu driver (kandelo-gl)
+# through the sysroot's libEGL/libGLESv2 with the gbm allocator, and the
+# pixman renderer with the DRM dumb-buffer allocator. wlroots picks GLES2
+# because the card has a render node; the driver answers GL only in a
+# memory group on a host with a renderer, so a compositor elsewhere (an
+# ordinary process, or Node's null renderer) must ask for pixman with
+# WLR_RENDERER=pixman. The
 # Vulkan renderer, the udmabuf allocator, the X11 backend and Xwayland are
 # off.
 name = "wlroots"
