@@ -18,7 +18,7 @@ convention — CI enforces it.
 
 ## Deferred resource resolution
 
-Host-adapter 49 moves deferred resources (files and lazy archives an image
+Host-adapter 51 moves deferred resources (files and lazy archives an image
 names but does not carry) to the kernel from their first byte. The kernel
 asks the host to resolve a URI with the new `host_resolve_resource(request,
 uri, size_lo, size_hi, reload)` import and can stop it with
@@ -38,6 +38,102 @@ kernel's other ingress.
 `host_resolution_rejected` reports refused bytes to the operator. This removes `host_fetch_deferred`, `host_discard_deferred` and
 `kernel_rootfs_deferred_transfer_size_address` (host-adapter 42). Rebuild the
 kernel and host together. Program ABI 56 and its digest are unchanged.
+
+## Host adapter 50: the Rust GPU switch
+
+Host-adapter 50 removes the old GL stack's kernel-host boundary. The kernel
+no longer imports a host renderer: the fifteen `host_gl_*` imports and
+`host_gbm_gpu_bo_create` are gone, and the `dri_cleanup_status` imports no
+longer include `host_gl_unbind`.
+
+The kernel worker's own KMS presenter is gone too. A kgpu display machine
+presents its scanout, cursor and color stage through kgpu display records,
+which its GPU worker draws, so the kernel no longer tells the host about
+framebuffers, latches, gamma or the cursor:
+
+- the imports `host_kms_addfb`, `host_kms_rmfb`, `host_kms_set_fb` and
+  `host_kms_set_gamma` are removed, and `dri_cleanup_status` no longer
+  lists `host_kms_rmfb`;
+- the cursor record transport is removed: the exports
+  `kernel_kms_cursor_configure` and `kernel_kms_cursor_read`, the
+  `kms_cursor_transport` section and the generated
+  `KMS_CURSOR_PROTOCOL_VERSION`, `KMS_CURSOR_RECORD_BYTES` and
+  `KMS_CURSOR_FRAMEBUFFER_OFFSET` constants. Only a display machine
+  advertises a cursor plane now;
+- the host GL fence source is removed: the exports
+  `kernel_dri_fence_host_requests` and `kernel_dri_fence_host_signal`,
+  and the `IDX_FENCE_HOST_WORK` wake event (`fenceHostWork` in
+  `WAKEUP_EVENT_RESERVED_INDICES`). Only the deleted host renderer
+  exported such fences.
+
+Off a display machine the kernel makes no presentation call at all: the
+KMS state machine still runs (modesets, flips, events, vblanks), but
+nothing presents its scanout.
+
+The host's GBM buffer-object registry is gone as well. A dumb BO's storage
+is its memory-group object, which every grouped mapping aliases, and only
+grouped processes map BOs, so the host kept mapping metadata that nothing
+read. The imports `host_gbm_bo_create`, `host_gbm_bo_destroy`,
+`host_gbm_bo_bind_group` and `host_gbm_bo_unbind` are removed, and
+`dri_cleanup_status` lists only `host_kms_drop_master`. A BO's last
+release now reaches no host; a kgpu BO's still reaches the kgpu device.
+
+Removing imports is compatible on its own, but the switch also removes
+exports and requests under this same version before it is released: the
+exports above, the kernel worker's KMS presenter exports, the
+`kernel_kgpu_set_display` export (every machine is a kgpu display machine)
+and request 604 (`KGPU_V1`, retired and never reused). The same version
+adds `wait_completion_wire::FINAL_EAGAIN_ERRNO` to the channel result: an
+`EAGAIN` the kernel marks as the caller's answer (a
+`KGPU2_SUBMIT_NONBLOCK` submit), which the host publishes instead of
+retrying. The program extension `kandelo.kgpu.v1` is retired with it; a
+program that imports it is refused at admission, which changes no program
+digest (extensions are outside it). A kernel or host
+built before the switch fails the exact version check against one built
+after it. Rebuild the kernel and host together. `dump-abi
+--classify-compat` treats a kernel-host section that a snapshot drops
+entirely (here `kms_cursor_transport`) as a kernel-host change, so the
+retirement needs this version and not a program ABI bump.
+
+Program ABI 56 and its digest are unchanged. The old stack's requests are
+program surface, and programs linked against the C `libEGL`/`libGLESv2`
+that the SDK shipped before the switch still carry them, so their records
+stay byte-identical and frozen: the `GLIO_*` session requests and the
+`gl` module's op tables, query ops and marshalled structs, the
+`WPK_BIND_FOREIGN_TEXTURE`, `WPK_IMPORT_IMAGE`, `WPK_IMPORT_PLANAR_IMAGE`,
+`WPK_EXPORT_IMAGE` and `WPK_EXPORT_FENCE` requests, and their ioctl
+contracts. The kernel answers every one of those requests with `ENODEV`
+on any machine, before any argument check, and changes no state. The first
+refusal in each process writes one kmsg line: "old-stack GL request
+refused: the Rust GPU switch removed it; relink against the SDK's
+libEGL/libGLESv2". `ENODEV` is what libEGL reports as an initialization
+failure, and what a kgpu display machine already answered old-stack
+contexts under program ABI 56, so a saved ABI-56 program observes only a
+behavior that ABI already had. `WPK_CREATE_GPU_BO` still allocates a kgpu
+BO on a kgpu display machine; without one it answers `ENODEV`, because the
+host-texture BO tier is gone. A program ABI bump would also invalidate
+every saved program, against the frozen-baseline policy
+(`docs/persistent-program-compatibility.md`).
+
+## Integrated kgpu contracts after develop's adapter 48
+
+Host-adapter 49 combines develop's adapters 43 through 48 (below) with the
+Rust GPU branch's kgpu and grouped side-module contracts: the
+`kandelo.kgpu.v1` request and kgpu host boundary, slice 5's kgpu protocol
+2, `kandelo.kgpu.v2` request and display, BO and watchdog exports, slice
+7's `kernel_kms_report_display` export, the `GROUPED_SIDE_MODULE_V1`
+request, and the kernel's copy of a thread-fork child's loader words
+(`fork_loader_control_words_wasm32`). Before it merged develop's 48, that
+branch carried those contracts as 48; before develop's 43 through 47, as
+44; and before an earlier develop merge, as 42 and 43. None of those
+branch-only numbers was released: 42 through 48 keep develop's meanings.
+Develop's `kandelo.psync.v1` request kept 602 and its
+`kandelo.stack-fault.v1` request 603, so the branch's extension requests
+moved above them: `KGPU_V1` is 604, `KGPU_V2` 605 and
+`GROUPED_SIDE_MODULE_V1` 606. The combined kernel and host require the
+fresh matching version 49. Program ABI 56 and its digest are unchanged;
+the request numbers are kernel-host surface, and the process worker, not
+program code, issues them.
 
 ## Guest TCP peer identity
 
@@ -466,6 +562,82 @@ program-contract digest and requests 400–414. Exec installs admission from
 the committed executable. The pthread operations use the same descriptor,
 admission and completion transport, so they require no further adapter bump.
 See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
+
+### The `kandelo.kgpu.v2` extension (Rust GPU slice 5)
+
+`kandelo.kgpu.v2` is a new [program extension](program-extensions.md#gpu-command-submission-version-2),
+served beside `kandelo.kgpu.v1`, not a change to v1: a v2 program imports
+`kandelo.kgpu.v2.__kandelo_kgpu_v2`, which a host that does not serve it
+refuses before instantiation. The process worker forwards it as kernel-host
+request `extension_requests::KGPU_V2` (603 on the branch, 604 after the
+2026-12-04 develop merge, 605 after the 2026-12-05 one), whose descriptor is in the
+`extension_requests` section. Every program-surface section stays
+byte-identical, so the program digest is unchanged and `ABI_VERSION` stays
+56. The request, its descriptor, and `kernel_kgpu_reset` now answering a
+restart delay are kernel-host changes. Slice 5 bumped
+`HOST_ADAPTER_VERSION` once for all of its kernel-host changes, because
+the slice's parts merge together. The branch numbered that bump 43; the
+merge with develop's adapter 42 carried it as 44, the merge with
+develop's adapter 47 as 48, and the merge with develop's adapter 48
+carries it as 49 (see "Integrated kgpu contracts after develop's adapter
+48" above).
+
+`__kandelo_kgpu_v2` is kept out of `libc/glue/kandelo-link-imports.txt`
+(`linkAllowance: false` in `abi/program-extensions.json`): that file is a
+build input of every package. Its header is generated outside the sysroot
+(`crates/kgpu-stream/include/kandelo/kgpu_v2.h`) for the same reason, and
+`<kandelo/kgpu.h>` (v1) is unchanged. Slice 8 retires v1 and moves both in
+one world rebuild. The admission lists that name v2 (`crates/program-abi`,
+`crates/wasm-artifact`) are inputs of the fork-instrumentation tool, so
+fork-instrumented program packages rebuild once; no other package does.
+
+Slice 5 Task 5 implements op 6 (fence export) in the kernel. The op, its
+struct and the request were defined in Task 4, and no record kind, import,
+export or descriptor changed, so `HOST_ADAPTER_VERSION` (43 on the branch,
+44 after the first develop merge, 48 after the second, 49 after the
+third), protocol 2 and
+the GPU shell interface 4 are unchanged. v2's wire contract is recorded in
+the kgpu2 entry's `wire` map of `abi/program-extensions.json`
+(`cargo xtask program-extensions --check` fails on any change to it).
+
+Slice 5 Task 6 implements v2's BO entries. Their guest layout
+(`KgpuBufferV2`) was defined and recorded in Task 4, so the `wire` map and
+the program digest are unchanged. The kernel-host side changed and extends
+slice 5's `HOST_ADAPTER_VERSION` bump (43 on the branch, then 44 and 48, now 49): the `kernel_kgpu_set_display` export, and BO
+records whose payloads are `BoCreatePayload` (16 bytes) and
+`BoDestroyPayload` (8 bytes; the codec now lets `BoDestroy` carry a
+payload). Ruling F17's GPU hang watchdog adds the `kernel_kgpu_watchdog`
+export, extending that bump too. The executor's `bo_create` and `bo_destroy` backend imports
+raise the GPU shell interface to 5. The kgpu protocol stays 2, which
+defined both record kinds, and the command stream is unchanged.
+
+Rust GPU slice 7 (review I2) moves the connector's preferred mode into
+the kernel. The host reports its display through the new
+`kernel_kms_report_display` export (the pane's size in 1/256 pixel, the
+image's maximum mode, the physical size, and whether the size is a
+reference grid), and Rust derives the mode and the physical size. The
+`host_kms_mode_info` and `host_kms_connector_mm` imports are removed.
+These are kernel-host changes that extend the same `HOST_ADAPTER_VERSION`
+history line (slice 7 ruling J10), 44 on the branch, 48 after the
+2026-12-04 develop merge and 49 after the 2026-12-05 one. The program digest and `ABI_VERSION` 56 are unchanged.
+
+Slice 7 Task 9's review (I1) adds extension request 606 (604 on the
+branch before develop's `PSYNC_V1` took 602, and 605 before develop's
+`STACK_FAULT_V1` took 603),
+`GROUPED_SIDE_MODULE_V1`, and its descriptor (`fd`, a 32-byte In digest, a
+32-byte Out digest): a grouped `dlopen` has the kernel admit a side
+module's translated variant (`runtime_core::side_module_variant`). It is a
+kernel-host request like 600-605, so it extends the same history line (49).
+Request 606 is reachable from guest code: the process worker issues it on
+the thread's syscall channel, which is guest memory, so the kernel cannot
+tell the worker's request from a raw `syscall(606, ...)`. That is
+harmless by construction. The request only reads a file the caller
+already holds open, at a root-owned content address it could hash
+itself, and answers that file's SHA-256 or an errno. The kernel streams
+the file through a fixed 64 KiB window, so a repeated request costs time,
+never kernel heap that a Wasm memory cannot give back: at most
+`MAX_MARKER_WRAPPER_DEPTH + 1` passes over a file of at most 64 MiB
+(`crates/runtime-core/src/side_module_variant.rs`, `admit_variant`).
 
 ### Frozen baseline records
 

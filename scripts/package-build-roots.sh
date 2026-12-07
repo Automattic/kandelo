@@ -796,6 +796,17 @@ kandelo_package_canonical_gnu_source_url() {
 }
 
 kandelo_package_stage_verified_source() {
+    kandelo_package_copy_verified_source "$@" || return
+    kandelo_package_refresh_gnu_config "$2"
+}
+
+kandelo_package_refresh_gnu_config() {
+    local repo_root
+    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return
+    python3 "$repo_root/sdk/src/refresh-gnu-config.py" "$1"
+}
+
+kandelo_package_copy_verified_source() {
     local label="$1"
     local dest="$2"
     local verified_dir="$3"

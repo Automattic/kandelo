@@ -38,8 +38,9 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
     expect(requests).toEqual([]);
 
     for (const sample of guestCompilerCases) {
+      const compiler = "alias" in sample ? sample.alias : sample.compiler;
       const marker = `compiler verified ${sample.name} status ${sample.exitCode}`;
-      const script = `set -e\n${guestCompileCommand(sample)}\n` +
+      const script = `set -e\n${guestCompileCommand(sample, compiler)}\n` +
         `set +e\nactual=$(/tmp/${sample.name}${sample.args})\nstatus=$?\n` +
         `if [ "$status" -eq ${sample.exitCode} ] && [ "$actual" = "${sample.output}" ]; then\n` +
         `  printf '%s\\n' "$actual"\n` +

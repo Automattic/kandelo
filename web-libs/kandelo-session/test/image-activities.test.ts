@@ -4,7 +4,7 @@ import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-c
 
 const config: KandeloDemoConfig = { version: 1, profiles: {
   shell: { identity: { title: "Shell", summary: "Workspace", accent: "#123456", glyph: "sh" } },
-  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { features: ["kms", "evdev-input"] } },
+  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input"] } },
   framebuffer: { init: { shellCommand: "/usr/bin/framebuffer" }, runtime: { features: ["framebuffer"] } },
   service: { init: { target: "web" }, web: { requiredPorts: [8080], probeHttp: true } },
   init: { init: { program: "/usr/bin/server", args: [], uid: 0, gid: 0 } },

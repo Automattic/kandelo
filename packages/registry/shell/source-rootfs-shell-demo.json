@@ -135,7 +135,8 @@
         "features": [
           "kms",
           "evdev-input"
-        ]
+        ],
+        "executionBackend": "memory-group"
       },
       "display": {
         "minWidth": 1920,

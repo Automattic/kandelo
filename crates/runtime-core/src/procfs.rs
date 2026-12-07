@@ -64,6 +64,7 @@ pub enum ProcfsEntry {
     Stat(u32),            // /proc/<pid>/stat
     Status(u32),          // /proc/<pid>/status
     Cmdline(u32),         // /proc/<pid>/cmdline
+    Comm(u32),            // /proc/<pid>/comm
     Environ(u32),         // /proc/<pid>/environ
     Maps(u32),            // /proc/<pid>/maps
     Cwd(u32),             // /proc/<pid>/cwd (symlink)
@@ -162,6 +163,7 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::Stat(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
+        | ProcfsEntry::Comm(pid)
         | ProcfsEntry::Environ(pid)
         | ProcfsEntry::Maps(pid)
         | ProcfsEntry::Cwd(pid)
@@ -315,6 +317,7 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
         b"stat" => Some(ProcfsEntry::Stat(pid)),
         b"status" => Some(ProcfsEntry::Status(pid)),
         b"cmdline" => Some(ProcfsEntry::Cmdline(pid)),
+        b"comm" => Some(ProcfsEntry::Comm(pid)),
         b"environ" => Some(ProcfsEntry::Environ(pid)),
         b"maps" => Some(ProcfsEntry::Maps(pid)),
         b"mounts" => Some(ProcfsEntry::PidMounts(pid)),
@@ -551,6 +554,38 @@ pub fn cmdline_len(proc: &Process) -> Result<usize, Errno> {
     let length = proc.argv.iter().try_fold(proc.argv.len().saturating_sub(1),
         |length, argument| length.checked_add(argument.len()).ok_or(Errno::ENOMEM))?;
     if length == 0 { Ok(0) } else { length.checked_add(1).ok_or(Errno::ENOMEM) }
+}
+
+/// Generate /proc/<pid>/comm: the process name and a newline, as Linux
+/// gives it. The name is what `PR_SET_NAME` set, or the basename of the
+/// path the process last exec'd (`exec_target::finish_commit`), or, for a
+/// process that never exec'd, its `argv[0]`'s basename; at most
+/// `TASK_COMM_LEN - 1` (15) bytes.
+pub fn generate_comm(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
+    let name = comm_bytes(process_name(proc).as_bytes());
+    let mut buf = crate::IoBuffer::try_with_capacity(name.len() + 1)?;
+    buf.extend_from_slice(name);
+    buf.push(b'\n');
+    Ok(buf)
+}
+
+/// Linux's `TASK_COMM_LEN` less its terminator.
+pub const COMM_MAX_BYTES: usize = wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1;
+
+fn comm_bytes(name: &[u8]) -> &[u8] { &name[..name.len().min(COMM_MAX_BYTES)] }
+
+/// The comm a successful exec of `path` gives a process, as Linux sets it
+/// from the exec'd filename (`__set_task_comm(kbasename(filename))`): the
+/// final component, truncated to 15 bytes, NUL-padded to the prctl size.
+pub fn comm_for_exec_path(path: &[u8]) -> [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize] {
+    let base = match path.iter().rposition(|&b| b == b'/') {
+        Some(slash) => &path[slash + 1..],
+        None => path,
+    };
+    let mut name = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+    let base = comm_bytes(base);
+    name[..base.len()].copy_from_slice(base);
+    name
 }
 
 pub fn generate_cmdline(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
@@ -867,6 +902,7 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloWritebackLosses => (0, 23),
         ProcfsEntry::KandeloFilesystemMemory => (0, 24),
         ProcfsEntry::KandeloSharedMappingFailures => (0, 25),
+        ProcfsEntry::Comm(pid) => (*pid, 26),
     }
 }
 
@@ -965,6 +1001,7 @@ pub(crate) fn generate_content(
         ProcfsEntry::Stat(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
+        | ProcfsEntry::Comm(pid)
         | ProcfsEntry::Environ(pid)
         | ProcfsEntry::Maps(pid) => {
             validate_pid(proc, *pid)?;
@@ -973,6 +1010,7 @@ pub(crate) fn generate_content(
                     ProcfsEntry::Stat(_) => generate_stat(proc),
                     ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
                     ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
+                    ProcfsEntry::Comm(_) => generate_comm(proc),
                     ProcfsEntry::Environ(_) => generate_environ(proc),
                     ProcfsEntry::Maps(_) => generate_maps(proc),
                     _ => unreachable!(),
@@ -1340,6 +1378,7 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"stat")?, DT_REG, procfs_ino(pid, 11)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"status")?, DT_REG, procfs_ino(pid, 12)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"cmdline")?, DT_REG, procfs_ino(pid, 13)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"comm")?, DT_REG, procfs_ino(pid, 26)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"environ")?, DT_REG, procfs_ino(pid, 14)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"maps")?, DT_REG, procfs_ino(pid, 15)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"mounts")?, DT_REG, procfs_ino(pid, 5)))?;
@@ -1475,6 +1514,7 @@ pub fn procfs_generate_for_pid(
         ProcfsEntry::Stat(_) => generate_stat(proc),
         ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
         ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
+        ProcfsEntry::Comm(_) => generate_comm(proc),
         ProcfsEntry::Environ(_) => generate_environ(proc),
         ProcfsEntry::Maps(_) => generate_maps(proc),
         ProcfsEntry::FdInfo(_, fd) => generate_fdinfo(proc, *fd),
@@ -1734,6 +1774,29 @@ mod tests {
         let mut fields = after_comm.split_whitespace();
         assert_eq!(fields.nth(15).unwrap(), "25"); // field 18: scheduler priority
         assert_eq!(fields.next().unwrap(), "5"); // field 19: nice value
+    }
+
+    // /proc/PID/comm: Linux's task name and a newline, at most 15 bytes.
+    #[test]
+    fn comm_names_the_exec_path_prctl_name_or_argv0() {
+        assert_eq!(match_procfs(b"/proc/42/comm", 1), Some(ProcfsEntry::Comm(42)));
+        let mut proc = Process::new(42);
+        proc.argv.try_push(&b"/usr/bin/test_program".to_vec()).unwrap();
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"test_program\n");
+        proc.thread_name = comm_for_exec_path(b"/usr/libexec/a-very-long-program-name");
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"a-very-long-pro\n");
+        assert_eq!(&comm_for_exec_path(b"ffplay")[..7], b"ffplay\0");
+        sys_prctl_name(&mut proc, b"worker\0");
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"worker\n");
+        proc.argv = crate::process::ProcessStrings::copy_from(&[b"x".repeat(40).as_slice()]).unwrap();
+        proc.thread_name = [0; 16];
+        assert_eq!(generate_comm(&proc).unwrap().len(), 16);
+    }
+
+    fn sys_prctl_name(proc: &mut Process, name: &[u8]) {
+        let mut buf = [0u8; 16];
+        buf[..name.len()].copy_from_slice(name);
+        crate::syscalls::sys_prctl(proc, wasm_posix_shared::prctl::PR_SET_NAME, 0, &mut buf).unwrap();
     }
 
     #[test]
@@ -2132,9 +2195,9 @@ mod tests {
             procfs_getdents64(&proc, b"/proc/1", &mut buf, 0, &[1]).unwrap();
         assert!(bytes > 0);
         assert!(exhausted);
-        // . , .. , fd, fdinfo, stat, status, cmdline, environ, maps,
-        // mounts, mountinfo, cwd, exe, root, net = 15
-        assert_eq!(offset, 15);
+        // . , .. , fd, fdinfo, stat, status, cmdline, comm, environ, maps,
+        // mounts, mountinfo, cwd, exe, root, net = 16
+        assert_eq!(offset, 16);
     }
 
     #[test]

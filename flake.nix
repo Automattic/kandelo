@@ -240,6 +240,11 @@
             # qt_add_shaders(... OPTIMIZED), which Quickshell's widgets
             # module uses.
             pkgs.spirv-tools
+            # glslangValidator — the differential oracle for kandelo-glsl's
+            # GLSL ES 1.00 compile status (crates/kandelo-glsl/tests/
+            # glslang_oracle.rs, slice 4a plan decision E4). A test tool
+            # only; nothing links glslang.
+            pkgs.glslang
             # Qt 6 host tools — the code generators a Qt cross-build runs on
             # the build machine: moc, rcc, uic, qmltyperegistrar and
             # qmlcachegen. They emit plain C++ that consumers compile to

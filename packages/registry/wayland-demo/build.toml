@@ -60,15 +60,11 @@ inputs = [
   "packages/registry/wayland-demo/desktops/hyprdesktop",
   "packages/registry/wayland-demo/desktops/omarchydesktop",
   "libc/glue/libgbm_stub.c",
-  "libc/glue/libegl_stub.c",
-  "libc/glue/libglesv2_stub.c",
-  "libc/glue/gl_abi.h",
   "libc/glue/drm_format_info.h",
   "scripts/build-musl.sh",
   "scripts/build-dri-stubs.sh",
-  "scripts/build-gles-stubs.sh",
   "scripts/package-build-roots.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = ""
-revision    = 18
+revision    = 19

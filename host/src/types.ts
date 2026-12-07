@@ -1,4 +1,10 @@
 export interface KernelConfig {
+  /**
+   * The kgpu GPU worker this kernel worker may start (`kgpu/kgpu-host.ts`).
+   * Absent, or with renderer "null", the kernel has no renderer and guest
+   * context creation answers ENODEV.
+   */
+  kgpu?: import("./kgpu/kgpu-host").KgpuHostConfig;
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;
@@ -11,15 +17,6 @@ export interface KernelConfig {
    *  are wasm32 — enabling enableSyscallLog drowns the trace in unrelated
    *  syscalls. */
   syscallLogPtrWidth?: 4 | 8;
-  /**
-   * Test-only GL native-divergence audit (host/src/webgl/native-audit.ts):
-   * every native WebGL call is checked against the host's prediction.
-   * "fatal" latches a host fault at the first divergence; "record" reports
-   * each divergence as an `onHostDiagnostic` with source "gl-audit" and
-   * continues. Never set by default: it adds a GPU-process round trip after
-   * every native GL call.
-   */
-  glAudit?: "record" | "fatal";
   /**
    * Ceiling for the kernel's own wasm address space, in 64 KiB pages.
    *

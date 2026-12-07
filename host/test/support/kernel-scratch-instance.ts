@@ -72,10 +72,6 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
-    kernel_dri_fence_host_requests: {
-      parameters: [pointer, i32],
-      result: i32,
-    },
     kernel_take_pty_readiness_changed: {
       parameters: [],
       result: i32,
@@ -360,14 +356,6 @@ function signatures(
     },
     kernel_input_event: {
       parameters: [i32, i32, i32, i32],
-      result: i32,
-    },
-    kernel_kms_cursor_configure: {
-      parameters: [i32],
-      result: i32,
-    },
-    kernel_kms_cursor_read: {
-      parameters: [pointer, i32],
       result: i32,
     },
     kernel_ioctl: {

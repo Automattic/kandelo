@@ -1,6 +1,6 @@
 /* A surface has available storage before EGL produces its first frame, but
  * no produced front is lockable. Rendered ring/storage checks live in the
- * normal SDK gbm-rendered-ring fixture and three-engine browser tests. */
+ * gbm-rendered-ring fixture and its three-engine browser test. */
 #include <errno.h>
 #include <fcntl.h>
 #include <gbm.h>

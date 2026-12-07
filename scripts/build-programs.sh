@@ -253,14 +253,6 @@ build_program() {
         return 0
     fi
 
-    # Auto-append GL stubs when the source pulls in EGL/GLES headers.
-    # Static linking won't pick symbols out of libEGL.a / libGLESv2.a
-    # unless the program references them, so this is a no-op for
-    # non-GL programs even if the archives are appended.
-    if grep -qE '^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](EGL|GLES[23]?)/' "$src" 2>/dev/null; then
-        extra_libs+=("$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a")
-    fi
-
     echo "  Compiling $name..."
     # WHY: a failed compile or instrumentation pass must not leave a raw or
     # stale-ABI module at the resolver-visible final path.
@@ -404,6 +396,16 @@ if ls "$REPO_ROOT"/programs/sdl2_*.c >/dev/null 2>&1 \
         --target "$HOST_TRIPLE" --quiet -- build-deps path sdl2)"
     stage_sysroot_file "$SDL2_PREFIX/lib/libSDL2.a" "$SYSROOT/lib/libSDL2.a"
     stage_sysroot_tree "$SDL2_PREFIX/include/SDL2" "$SYSROOT/include/SDL2"
+    # SDL opens libudev.so.1 at run time, and the side module takes its libc
+    # from the program, so an SDL program exports what libudev.so imports.
+    # sdl2.pc carries those flags (-Wl,-u and -Wl,--export); these fixtures
+    # name SDL's archives by hand, so they take only those.
+    read -r -a SDL2_RUNTIME_EXPORT_FLAGS <<< "$(PKG_CONFIG_PATH="$SDL2_PREFIX/lib/pkgconfig" \
+        wasm32posix-pkg-config --libs-only-other sdl2)"
+    if [ "${#SDL2_RUNTIME_EXPORT_FLAGS[@]}" -eq 0 ]; then
+        echo "Error: sdl2.pc carries no export flags for libudev.so" >&2
+        exit 1
+    fi
 fi
 
 # Resolve libwayland (+ its deps libffi + wayland-protocols) and copy
@@ -678,26 +680,63 @@ if ls "$REPO_ROOT"/programs/libinput_smoke.c >/dev/null 2>&1; then
     LIBINPUT_MTDEV_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path mtdev)"
 fi
 
+# The Rust EGL/GLES driver (crates/kandelo-gl) is the SDK sysroot's
+# libEGL.a and libGLESv2.a (scripts/build-musl.sh step 9b; Rust GPU slice 8,
+# ruling F16). A GL program names both archives, as any program's
+# -lEGL -lGLESv2 would.
+GL_ARCHIVES=("$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a")
+
 echo "Building user programs..."
 for src in "$REPO_ROOT/programs/"*.c; do
     [ -f "$src" ] || continue
     # Skip hello64.c — built separately with wasm64 toolchain below
     [ "$(basename "$src")" = "hello64.c" ] && continue
     # DRI programs link against the libdrm / libgbm shims
-    # (sysroot/lib/libdrm.a, libgbm.a). EGL/GLES2 stubs are picked up
-    # by build_program's header-based auto-detection.
+    # (sysroot/lib/libdrm.a, libgbm.a); GL programs name GL_ARCHIVES.
     case "$(basename "$src")" in
         login.c|sudo-lite.c|kifs-v3-guest.c|kifs-capacity.c|persistence-overwrite.c|persistence-boot-counter.c|persistence-mapping-memory.c|persistence-aggregate-pressure.c|http-retirement-server.c|exec-memory-refusal.c|exec-memory-refusal-small.c|exec-memory-refusal-large.c)
             # Keep runtime-only test programs outside the ordinary resolver mirror.
             build_program "$src" "$TEST_FIXTURE_DIR/wasm32"
             ;;
-        modeset.c|dri-modeset.c|dumb_roundtrip.c|egl_dmabuf_smoke.c|egl_image_ownership.c|egl_dri_fd_ownership.c|egl_fork_reinitialize.c|gbm_fork_ownership.c|gbm_surface_smoke.c)
+        modeset.c|dri-modeset.c|dumb_roundtrip.c|gbm_fork_ownership.c|gbm_surface_smoke.c)
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
             ;;
         libdrm-kms-smoke.c)
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-clear.c)
+            # <kandelo/kgpu_stream.h> is the driver-executor format, not a
+            # sysroot header (crates/kgpu-stream/include; see dump_abi.rs).
+            build_program "$src" "$OUT_DIR_32" \
+                "-I$REPO_ROOT/crates/kgpu-stream/include"
+            ;;
+        kgpu-egl-image.c|kgpu-egl-image-ownership.c|kgpu-egl-gbm.c)
+            # The Rust driver, then libgbm and libdrm: gbm_bo_create and
+            # its PRIME export (slice 5 Task 7, review M3), and GBM
+            # windows and KMS (Task 9).
+            build_program "$src" "$OUT_DIR_32" "${GL_ARCHIVES[@]}" \
+                "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-egl-wayland.c)
+            # Slice 5 Task 10: the Rust driver, then the Wayland libraries
+            # as wl_smoke links them (both archives, libffi after), with
+            # libwayland-egl from the libwayland resolved above (the
+            # sysroot gets a copy only for the GTK smoke), then libgbm and
+            # libdrm.
+            : "${LIBWL_PREFIX:?kgpu-egl-wayland needs the libwayland block above}"
+            build_program "$src" "$OUT_DIR_32" "${GL_ARCHIVES[@]}" \
+                "$SYSROOT/lib/libwayland-server.a" \
+                "$SYSROOT/lib/libwayland-client.a" \
+                "$LIBWL_PREFIX/lib/libwayland-egl.a" \
+                "$SYSROOT/lib/libffi.a" \
+                "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
+            ;;
+        kgpu-gl-*.c|kgpu-egl-*.c)
+            # The Rust driver alone supplies EGL and GLES (the Khronos
+            # headers come from the sysroot).
+            build_program "$src" "$OUT_DIR_32" "${GL_ARCHIVES[@]}"
             ;;
         wpkdraw_smoke.c)
             # PR7 Phase 1: links the in-tree CPU rasterizer built above.
@@ -907,9 +946,8 @@ for src in "$REPO_ROOT/programs/"*.c; do
         sdl2_*.c)
             # SDL2's KMSDRM backend calls into gbm, libdrm and — through
             # SDL_egl.c's SDL_VIDEO_STATIC_ANGLE path — EGL/GLES2, so all
-            # four follow libSDL2.a in the link order. build_program's
-            # header-based auto-detection cannot see the EGL dependency:
-            # these fixtures include only SDL headers, and without the
+            # four follow libSDL2.a in the link order. These fixtures
+            # include only SDL headers, and without the
             # explicit archives every eglFoo SDL2 references becomes an
             # `env.*` import that traps the first time a window is made.
             #
@@ -925,6 +963,7 @@ for src in "$REPO_ROOT/programs/"*.c; do
             # and libxkbcommon (the sdl2-demo package links the same set).
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libSDL2.a" \
+                "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
                 "$SYSROOT/lib/libwayland-client.a" \
                 "$SYSROOT/lib/libwayland-egl.a" \
                 "$SYSROOT/lib/libwayland-cursor.a" \
@@ -1391,10 +1430,17 @@ PY
             exit 1
         fi
         echo "  Skipping sdl2: package resolver owns wasm32/sdl2.wasm"
+    elif package_owns_program_output wasm32 sdl2.wasm; then
+        # The sdl2-demo package has more than one output (its grouped
+        # sdl2-shared, Rust GPU slice 6), so it publishes
+        # sdl2-demo/sdl2.wasm. A local old-stack build at the flat path
+        # would be a second model of the same program.
+        echo "  Skipping sdl2: a package publishes sdl2.wasm"
     else
         echo "  Compiling sdl2 (multi-source: ${#sdl2_sources[@]} file(s))..."
         "${WASM32_CC[@]}" "${CFLAGS[@]}" -I"$REPO_ROOT/third_party" "${sdl2_sources[@]}" \
             "$SYSROOT/lib/libSDL2.a" \
+            "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
             "$SYSROOT/lib/libwayland-client.a" \
             "$SYSROOT/lib/libwayland-egl.a" \
             "$SYSROOT/lib/libwayland-cursor.a" \
@@ -1492,6 +1538,25 @@ if [ -f "$SYSROOT64/lib/libc.a" ]; then
             -lc++ -lc++abi \
             -o "$TEST_FIXTURE_DIR/wasm64/sjlj_noexcept_boundary.raw.wasm"
         record_built_program_output "$TEST_FIXTURE_DIR/wasm64/sjlj_noexcept_boundary.raw.wasm"
+    fi
+
+    # The signal-handler exception trampoline in libc/glue has a separate
+    # memory64 encoding. Leave out the fork mode, which needs the wasm32
+    # instrumented program, so this raw fixture is not a fork artifact.
+    signal_exception_src="$REPO_ROOT/programs/signal_handler_exception.cpp"
+    if [ -f "$signal_exception_src" ]; then
+        LIBCXX_PREFIX_64="$(resolve_libcxx_prefix wasm64)"
+        mkdir -p "$TEST_FIXTURE_DIR/wasm64"
+        echo "  Compiling signal_handler_exception (raw wasm64 test fixture)..."
+        # shellcheck disable=SC2046
+        "$WASM64_CXX" \
+            -O2 \
+            -DKANDELO_SIGNAL_EXCEPTION_NO_FORK \
+            $(libcxx_flags "$LIBCXX_PREFIX_64") \
+            "$signal_exception_src" \
+            -lc++ -lc++abi \
+            -o "$TEST_FIXTURE_DIR/wasm64/signal_handler_exception.raw.wasm"
+        record_built_program_output "$TEST_FIXTURE_DIR/wasm64/signal_handler_exception.raw.wasm"
     fi
 fi
 

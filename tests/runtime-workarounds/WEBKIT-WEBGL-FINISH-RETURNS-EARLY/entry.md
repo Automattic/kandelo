@@ -1,5 +1,9 @@
 # WEBKIT-WEBGL-FINISH-RETURNS-EARLY
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed (Playwright WebKit 26.6, build `webkit-2359`, on macOS;
 not yet checked on a released Safari, on iOS, or on Linux).
 

@@ -50,9 +50,9 @@
  *   - GPU path (browser hosts with WebGL2): an OpenGL ES 2.0 context on
  *     an EGL display for the compositor's own GBM device renders each
  *     frame into an EGL window on a GBM surface — client bos are imported
- *     as textures via the WPK dmabuf extension (wpkEglImportDmabufHandle
- *     + wpkEglBindBoTexture; the host uploads pixels straight from the
- *     bo's shared storage, no cmdbuf marshalling); a wl_shm buffer whose
+ *     as EGLImages (EGL_EXT_image_dma_buf_import) and bound as textures
+ *     with glEGLImageTargetTexture2DOES, so the texture shares the bo's
+ *     storage; a wl_shm buffer whose
  *     pool is not a dma-buf is uploaded from our mapping of the pool with
  *     glTexImage2D/glTexSubImage2D, as any GLES compositor uploads shm
  *     buffers. Both are composited as textured quads. eglSwapBuffers finishes the frame; the bo it
@@ -121,6 +121,8 @@
 #include <xf86drmMode.h>
 #include <drm/drm_fourcc.h>
 
+#define EGL_EGLEXT_PROTOTYPES
+#define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
@@ -128,15 +130,6 @@
 
 #include <wpkdraw/wpkdraw.h>
 #include <wpkdraw/wpkfont.h>
-
-/* WPK dmabuf-import EGL extension (libc/glue/libegl_stub.c): import a
- * prime-fd on the EGL session's render fd and bind the bo as a texture
- * in the current context. Re-binding refreshes the texture pixels from
- * the producer's latest commit. */
-extern unsigned wpkEglImportDmabufHandle(EGLDisplay dpy, int prime_fd, uint32_t fourcc);
-extern unsigned wpkEglBindBoTexture(EGLDisplay dpy, unsigned bo_handle,
-                                    unsigned gl_target);
-extern void wpkEglCloseBoHandle(EGLDisplay dpy, unsigned bo_handle);
 
 /* The Wayland runtime dir when XDG_RUNTIME_DIR is unset: Kandelo has no
  * login manager to create one, / is a read-only rootfs and /var/run is a
@@ -354,13 +347,13 @@ struct shm_buffer {
      * libwayland-egl normalizes its fronts to top-down rows and sends no
      * flags (wlroots rejects nonzero ones), so it is not a GL marker. */
     int y_invert;
-    /* GPU path: the bo imported on the EGL fd + its texture. gl_dirty is
-     * set on every commit of this buffer so the next GL repaint rebinds
-     * (= re-uploads) only surfaces whose content actually changed. A wl_shm
-     * buffer uploaded from the pool mapping instead owns gl_tex outright
-     * (egl_bo_handle stays 0); gl_specified says its storage exists, so
-     * later commits update it with glTexSubImage2D. */
-    unsigned egl_bo_handle;
+    /* GPU path: the bo imported as an EGLImage + the texture that shares
+     * its storage. A wl_shm buffer uploaded from the pool mapping instead
+     * owns gl_tex outright (egl_image stays EGL_NO_IMAGE_KHR); gl_dirty is
+     * set on every commit of this buffer so the next GL repaint re-uploads
+     * only surfaces whose content actually changed, and gl_specified says
+     * its storage exists, so later commits update it with glTexSubImage2D. */
+    EGLImageKHR egl_image;
     unsigned gl_tex;
     int gl_dirty;
     int gl_specified;
@@ -1486,12 +1479,13 @@ static void buffer_resource_destroy(struct wl_resource *r) {
         if (b->map_data) gbm_bo_unmap(b->bo, b->map_data);
         gbm_bo_destroy(b->bo);
     }
-    /* GEM_CLOSE on the EGL fd; the host deletes the bound WebGLTexture
-     * when the bo's refcount hits zero (the bo owns the texture). */
-    if (b->egl_bo_handle) wpkEglCloseBoHandle(glc.dpy, b->egl_bo_handle);
-    /* An uploaded texture belongs to this buffer alone. Once the GPU path
-     * has fallen back, the EGL session (and every name in it) is gone. */
-    else if (b->gl_tex && glc.active) glDeleteTextures(1, &b->gl_tex);
+    /* The texture (uploaded or an EGLImage sibling) and the image belong
+     * to this buffer alone. Once the GPU path has fallen back, the EGL
+     * display is terminated and every name in it is gone. */
+    if (glc.active) {
+        if (b->gl_tex) glDeleteTextures(1, &b->gl_tex);
+        if (b->egl_image != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(glc.dpy, b->egl_image);
+    }
     if (--b->pool->refcount == 0) shm_pool_free(b->pool);
     free(b);
 }
@@ -4059,9 +4053,10 @@ static unsigned shm_buffer_gl_upload(struct shm_buffer *b) {
  * when its pool fd is a dma-buf at offset 0 (a linux-dmabuf buffer, or a
  * wl_shm pool a client allocated as a DRM buffer), else uploaded from the
  * wl_shm pool mapping. Returns 0 when the buffer has no GL representation;
- * the caller draws the rest of the frame without it. NOTE: rebinding
- * flushes the cmdbuf, so this must run BEFORE the frame's draw sequence
- * starts — a flush mid-frame would present a half-composited desktop. */
+ * the caller draws the rest of the frame without it. An imported texture
+ * shares the bo's storage, so a commit needs no re-upload. This runs
+ * BEFORE the frame's draw sequence starts, so an upload never lands
+ * mid-frame. */
 static unsigned shm_buffer_gl_texture(struct shm_buffer *b) {
     /* An imported texture is the whole bo, so a wl_shm buffer that starts
      * partway into its pool, or whose pool is no dma-buf, is uploaded from
@@ -4070,74 +4065,65 @@ static unsigned shm_buffer_gl_texture(struct shm_buffer *b) {
     if (!b->dmabuf && (b->offset != 0 || b->pool->gl_import_failed))
         return shm_buffer_gl_upload(b);
     if (b->dmabuf && b->offset != 0) return 0;
-    if (!b->egl_bo_handle && !b->gl_tex) {
+    if (b->egl_image == EGL_NO_IMAGE_KHR && !b->gl_tex) {
         /* Import as the client's real format: a GPU-tier buffer must have
          * been made in storage that format names (libEGL refuses otherwise,
          * and so does the CPU path's gbm_bo_import). */
-        b->egl_bo_handle = wpkEglImportDmabufHandle(glc.dpy, b->pool->fd, shm_buffer_fourcc(b));
-        if (!b->egl_bo_handle) {
+        const EGLint attributes[] = {
+            EGL_WIDTH, b->width, EGL_HEIGHT, b->height,
+            EGL_LINUX_DRM_FOURCC_EXT, (EGLint)shm_buffer_fourcc(b),
+            EGL_DMA_BUF_PLANE0_FD_EXT, b->pool->fd,
+            EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+            EGL_DMA_BUF_PLANE0_PITCH_EXT, b->stride,
+            EGL_NONE };
+        EGLImageKHR image = eglCreateImageKHR(glc.dpy, EGL_NO_CONTEXT,
+                                              EGL_LINUX_DMA_BUF_EXT, NULL,
+                                              attributes);
+        if (image == EGL_NO_IMAGE_KHR) {
             if (b->dmabuf) return 0;
             b->pool->gl_import_failed = 1;
             return shm_buffer_gl_upload(b);
         }
-        b->gl_dirty = 1;
-    }
-    if (!b->egl_bo_handle) return shm_buffer_gl_upload(b);
-    if (b->gl_dirty || !b->gl_tex) {
-        unsigned tex = wpkEglBindBoTexture(glc.dpy, b->egl_bo_handle,
-                                           GL_TEXTURE_2D);
-        if (!tex) return 0;
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        if (tex) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)image);
+        }
+        if (!tex || glGetError() != GL_NO_ERROR) {
+            if (tex) glDeleteTextures(1, &tex);
+            eglDestroyImageKHR(glc.dpy, image);
+            return 0;
+        }
         glc_texture_params(tex);
+        b->egl_image = image;
         b->gl_tex = tex;
-        b->gl_dirty = 0;
     }
+    if (b->egl_image == EGL_NO_IMAGE_KHR) return shm_buffer_gl_upload(b);
+    b->gl_dirty = 0;
     return b->gl_tex;
 }
 
-/* The staging bo behind the wallpaper texture. Held for the process lifetime:
- * it owns the texture's pixels, and a theme switch rewrites it in place. */
-static struct gbm_bo *wallpaper_bo;
-static unsigned wallpaper_bo_handle;
-
-/* Copy g.wallpaper into the staging bo and (re)bind it as the texture. A
- * rebind re-reads the bo, which is how a theme switch reaches the GPU path. */
+/* Upload g.wallpaper as the wallpaper texture, or update it in place: a
+ * theme switch re-renders g.wallpaper and calls this again. */
 static int gl_wallpaper_upload(void) {
-    uint32_t stride = 0;
-    void *map_data = NULL;
-    uint32_t *px = gbm_bo_map(wallpaper_bo, 0, 0, g.pw, g.ph, 0, &stride,
-                              &map_data);
-    if (!px) return -1;
-    for (uint32_t y = 0; y < g.ph; y++)
-        memcpy(px + (size_t)y * (stride / 4), g.wallpaper + (size_t)y * g.pw,
-               (size_t)g.pw * 4);
-    gbm_bo_unmap(wallpaper_bo, map_data);   /* flushes the bytes into host storage */
-
-    unsigned tex = wpkEglBindBoTexture(glc.dpy, wallpaper_bo_handle,
-                                       GL_TEXTURE_2D);
-    if (!tex) return -1;
-    glc_texture_params(tex);
-    glc.wallpaper_tex = tex;
-    return 0;
-}
-
-/* Stage the pre-rendered wallpaper through a dumb bo so the host uploads
- * it as a texture from shared storage — cmdbuf TLV records cap at 64 KB,
- * far below a framebuffer-sized glTexImage2D payload. */
-static int setup_gl_wallpaper(void) {
-    wallpaper_bo = gbm_bo_create(g.gbm, g.pw, g.ph,
-                                 GBM_FORMAT_XRGB8888, GBM_BO_USE_LINEAR);
-    if (!wallpaper_bo) return -1;
-    int prime = gbm_bo_get_fd(wallpaper_bo);
-    if (prime < 0) { gbm_bo_destroy(wallpaper_bo); return -1; }
-    wallpaper_bo_handle = wpkEglImportDmabufHandle(glc.dpy, prime, GBM_FORMAT_XRGB8888);
-    close(prime);
-    if (!wallpaper_bo_handle) { gbm_bo_destroy(wallpaper_bo); return -1; }
-    if (gl_wallpaper_upload() != 0) {
-        wpkEglCloseBoHandle(glc.dpy, wallpaper_bo_handle);
-        gbm_bo_destroy(wallpaper_bo);
-        return -1;
+    if (!glc.wallpaper_tex) {
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        if (!tex) return -1;
+        glc.wallpaper_tex = tex;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)g.pw, (GLsizei)g.ph, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, g.wallpaper);
+        glc_texture_params(tex);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, glc.wallpaper_tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)g.pw, (GLsizei)g.ph,
+                        GL_RGBA, GL_UNSIGNED_BYTE, g.wallpaper);
     }
-    return 0;
+    return glGetError() == GL_NO_ERROR ? 0 : -1;
 }
 
 static void terminate_gl_display(void) {
@@ -4252,7 +4238,7 @@ static void setup_gl(void) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-    if (setup_gl_wallpaper() != 0) {
+    if (gl_wallpaper_upload() != 0) {
         fprintf(stderr, "wlcompositor: GL wallpaper staging failed\n");
         setup_gl_fail();
         return;
@@ -4260,9 +4246,9 @@ static void setup_gl(void) {
     glc.active = 1;
 }
 
-/* GPU frame: refresh dirty textures (host-side uploads, safe to flush),
+/* GPU frame: refresh dirty textures (uploads, before any draw),
  * then encode clear + wallpaper + z-ordered window quads and present
- * them in ONE cmdbuf flush via eglSwapBuffers. Returns 0 only when the
+ * them in ONE submission via eglSwapBuffers. Returns 0 only when the
  * GL session itself failed, so repaint() can fall back to the CPU blit.
  *
  * A single buffer without a GL representation is NOT such a failure: a
@@ -4428,10 +4414,10 @@ static void repaint(void) {
             fprintf(stderr,
                     "wlcompositor: GPU compositing failed; falling back to CPU\n");
             glc.active = 0;
-            /* Tear the EGL session down. This also invalidates every
-             * egl_bo_handle; the CPU path never touches them and
-             * wpkEglCloseBoHandle no-ops once the session fd is gone. A
-             * GPU bo still on screen or in flight is released to its
+            /* Tear the EGL display down. This also invalidates every
+             * buffer's EGLImage and texture; the CPU path never touches
+             * them and buffer destruction skips them once glc.active is
+             * 0. A GPU bo still on screen or in flight is released to its
              * surface when the next CPU frame replaces it. */
             terminate_gl_display();
         }

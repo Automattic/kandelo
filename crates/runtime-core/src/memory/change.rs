@@ -41,6 +41,11 @@ pub(crate) struct PreparedMemoryChange {
     proposed: MemoryManager,
     effect: MemoryChangeEffect,
     device_bo: Option<u32>,
+    /// Sorted, disjoint `[start, end)` intervals of a scattered unmap. The
+    /// effect then names their hull, and only these intervals lose pages:
+    /// whatever lies between them (a fixed replacement, say) is untouched.
+    /// Empty for every other change, including a contiguous unmap.
+    fragments: alloc::vec::Vec<(usize, usize)>,
 }
 impl core::fmt::Debug for PreparedMemoryChange {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -51,6 +56,7 @@ impl core::fmt::Debug for PreparedMemoryChange {
 impl PreparedMemoryChange {
     pub(crate) fn effect(&self) -> MemoryChangeEffect { self.effect }
     pub(crate) fn serial(&self) -> u64 { self.serial }
+    pub(crate) fn unmap_fragments(&self) -> &[(usize, usize)] { &self.fragments }
     pub(crate) fn prepare_group_bo(&mut self, group: u32, bo: u32) -> Result<(), Errno> {
         let MemoryChangeEffect::Map { addr, len, prot, flags } = self.effect else { return Err(Errno::EINVAL); };
         if self.proposed.grouped_linear.is_none() { return Err(Errno::EOPNOTSUPP); }
@@ -246,7 +252,40 @@ impl MemoryManager {
         let serial = next_change(&LAST_CHANGE)?;
         // No fallible step follows acquiring live transaction custody.
         self.pending_change = core::num::NonZeroU64::new(serial);
-        Ok(PreparedMemoryChange { serial, baseline, proposed, effect, device_bo: None })
+        Ok(PreparedMemoryChange { serial, baseline, proposed, effect, device_bo: None, fragments: alloc::vec::Vec::new() })
+    }
+
+    /// One transaction that unmaps several disjoint intervals, such as every
+    /// surviving fragment of an exact device mapping that a munmap or a
+    /// MAP_FIXED split. Each interval is an ordinary unmap of the proposed
+    /// snapshot, so either all of them publish together or none does.
+    /// Adjacent intervals coalesce; a single result is a plain unmap.
+    pub(crate) fn prepare_fragment_unmap(&mut self, fragments: &[(usize, usize)]) -> Result<PreparedMemoryChange, Errno> {
+        if self.pending_change.is_some() { return Err(Errno::EBUSY); }
+        if fragments.is_empty() || fragments.iter().any(|&(start, end)| start >= end)
+            || fragments.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(Errno::EINVAL);
+        }
+        let mut spans: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+        spans.try_reserve_exact(fragments.len()).map_err(|_| Errno::ENOMEM)?;
+        for &(start, end) in fragments {
+            match spans.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ => spans.push((start, end)),
+            }
+        }
+        let baseline = self.copy_for_change()?;
+        let mut proposed = self.copy_for_change()?;
+        for &(start, end) in &spans {
+            proposed.apply_change(MemoryChange::Unmap { addr: start, len: end - start })?;
+        }
+        let (addr, end) = (spans[0].0, spans[spans.len() - 1].1);
+        let effect = MemoryChangeEffect::Unmap { addr, len: end - addr };
+        if spans.len() == 1 { spans = alloc::vec::Vec::new(); }
+        let serial = next_change(&LAST_CHANGE)?;
+        // No fallible step follows acquiring live transaction custody.
+        self.pending_change = core::num::NonZeroU64::new(serial);
+        Ok(PreparedMemoryChange { serial, baseline, proposed, effect, device_bo: None, fragments: spans })
     }
 
     pub(crate) fn validate_memory_change(&self, plan: &PreparedMemoryChange) -> Result<(), Errno> {

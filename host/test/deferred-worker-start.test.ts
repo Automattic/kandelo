@@ -21,7 +21,6 @@ import {
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import { WasmModuleCache } from "../src/wasm-module-cache";
 import { MockWorkerAdapter } from "../src/worker-adapter";
 import {
   ABI_SYSCALLS,

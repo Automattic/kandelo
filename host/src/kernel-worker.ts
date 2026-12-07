@@ -3,8 +3,6 @@ import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
-import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
-import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
@@ -26,16 +24,8 @@ import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
-import { KMS_CURSOR_RECORD_BYTES } from "./dri/kms-cursor-protocol.js";
-import { GLIO_QUERY } from "./webgl/ops.js";
 import { mergeChangedByteRuns } from "./shared-byte-runs";
 import { hostFilePositionToSafeNumber } from "./file-offset";
-import { KmsCursorPlane, type KmsCursor } from "./dri/cursor-plane";
-import { scanoutFormat, snapshotScanout, scanoutRgba, ScanoutEncoding } from "./dri/scanout-format";
-import { kmsCrtcOutput, type KmsGamma } from "./dri/kms-gamma";
-import { KmsColorStage, resetKmsGlState } from "./webgl/kms-color-stage";
-import { rethrowNativeGlFault } from "./webgl/native-recovery.js";
-import type { HostScanout } from "./dri/kms-registry";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
 import type { VfsChangeEvent } from "./vfs/types";
 /**
@@ -64,7 +54,8 @@ import type { VfsChangeEvent } from "./vfs/types";
  * The generated `CH_*` constants below are authoritative; this summary is
  * explanatory only and generated-file drift tests cover the live values.
  */
-import { ERRNO } from "./generated/abi";
+import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -85,17 +76,15 @@ import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
 import { LongTimeouts, MAX_ENGINE_TIMER_DELAY_MS } from "./long-timeout";
 import {
   getWasmPosixKernelRuntimeAccess,
-  getKernelGraphicsAccess,
   negErrno,
   WasmPosixKernel,
   type KernelPointer,
+  type KmsDisplayGrid,
+  type KmsDisplayReportResult,
   type KmsDisplaySize,
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
-import { connectorModeSize } from "./dri/kms-registry";
 import { VblankClock } from "./dri/vblank-clock";
-import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
-import { getCanvasWebGl2Context } from "./webgl/canvas-context";
 import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
@@ -142,7 +131,7 @@ import {
 import {
   decodeExecTargetAdmission,
   launchPreparedExecTarget,
-  readPreparedExecTarget,
+  prepareSdkGroupImage,
   PreparedExecTargetError,
   type ExecLaunchCallback,
   type PreparedExecKernel,
@@ -277,8 +266,8 @@ import {
   WASM_POLL_FD_REVENTS_OFFSET,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
-  WAKEUP_EVENT_RESERVED_INDICES,
   WAKEUP_EVENT_TYPES,
+  KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
   WAIT_COMPLETION_FIELDS,
   WAIT_COMPLETION_FLAGS,
@@ -1442,6 +1431,9 @@ interface PlannedChannelDispatchResult {
   rawRetVal: bigint;
   errVal: number;
   outputWrites: ChannelOutputWrite[];
+  /** The kernel decided this EAGAIN is the caller's answer
+   * (`KERNEL_FINAL_EAGAIN_ERRNO`): publish it, never retry it. */
+  eagainFinal?: boolean;
 }
 
 /**
@@ -2489,8 +2481,11 @@ export interface CentralizedKernelCallbacks {
     memory: WebAssembly.Memory,
     target: object,
   ) => void;
-  /** Kernel-realm host diagnostics (for example a lost GBM writeback). */
+  /** Kernel-realm host diagnostics a guest cannot observe through a syscall. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /** The kgpu device's state after a reset, as the kernel decided it
+   * (`GpuDeviceState`, Rust GPU slice 6 ruling H9). */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /**
    * Called exactly once when the kernel instance can no longer be used
    * safely by any process.
@@ -2594,6 +2589,14 @@ export interface CentralizedKernelCallbacks {
    * attached to a slot that will later be reused.
    */
   onThreadExit?: (pid: number, tid: number, channelOffset: number) => boolean;
+
+  /**
+   * The kernel's kgpu outbox went from empty to non-empty. Called from
+   * inside a kernel entry: it must not re-enter the kernel, only schedule a
+   * later `drainKgpu()` loop. Without a GPU adapter there is nothing to do:
+   * no renderer is set, so no record is ever queued.
+   */
+  onKgpuKick?: () => void;
 
   /** Scalar observation after an actual kernel park or host wait registration.
    * Neither a completion nor an execution-stop fence; delivered outside entry. */
@@ -2977,172 +2980,6 @@ export function createCentralizedKernelWorkerTestDouble(
   ) as CentralizedKernelWorkerTestDouble;
 }
 
-/** WebGL2 state the vblank pump keeps per `mode: "webgl2-scanout"` CRTC:
- *  a fullscreen-triangle program that samples the scanout texture with a
- *  shader-side BGR→RGB swizzle, plus the texture's current geometry so
- *  steady-state frames go through `texSubImage2D`. */
-interface KmsGlPresenter {
-  gl: WebGL2RenderingContext;
-  tex: WebGLTexture;
-  /** The presenter's own program and (attribute-free) vertex array. Owned
-   *  so a stand-down can delete them: the context outlives the presenter,
-   *  and each GL-session claim/release cycle builds a new one. */
-  prog: WebGLProgram;
-  vao: WebGLVertexArrayObject;
-  texW: number;
-  texH: number;
-  texFormat: number;
-  bgrUniform: WebGLUniformLocation | null;
-  /** fb_id + kernel commit count at the last present. The presenter
-   *  re-presents only when one of them (or the target size) changes —
-   *  flip-driven renderers change content exclusively through
-   *  SETCRTC/PAGE_FLIP, so an unchanged count usually means an
-   *  identical frame and the 8 MB sync + upload + draw can be
-   *  skipped. The content probe below backstops the exceptions. */
-  lastFbId: number;
-  /** Byte offset of the presented viewport: a panning SETCRTC changes it
-   *  without a flip or a new framebuffer. */
-  lastOffset: number;
-  lastCommits: number;
-  /** The CRTC color stage (gamma table and cursor versions) the last
-   *  present applied; "" when the CRTC had none. */
-  lastOutput: string;
-  /** The CRTC color stage's GPU objects while the CRTC has a LUT: the raw
-   *  scanout texture is drawn through it, at framebuffer size, into a
-   *  texture that the scaled draw then samples. Null without a LUT. */
-  stage: KmsColorStage | null;
-  /** Tick phase for the low-rate exact content comparison.
-   *  Every 4th otherwise-skipped tick the presenter samples the
-   *  scanout bytes against the last owned upload. This catches
-   *  scanout mutations that never tick the commit count — a renderer
-   *  painting its single bound bo without flipping, or a broken
-   *  kernel leaving `currentFb` pinned to a bo the client is
-   *  repainting (the PAGE_FLIP-latch regression the wayland spec's
-   *  flicker gate exists to catch: flip-synced presents alone always
-   *  sample the pinned bo *before* its repaint and hide the bug). */
-  probePhase: number;
-  /** Presents completed (drives the one-warmup-frame degrade grace). */
-  presentCount: number;
-  /** Set once a steady-state present overruns the frame budget —
-   *  software GL (headless Chromium's SwiftShader) takes tens of ms
-   *  for the mipmap chain + trilinear fullscreen draw, which would
-   *  starve the kernel worker. Degraded presenters use plain bilinear
-   *  and skip generateMipmap. Hardware GL presents in well under a
-   *  millisecond; a stall landing mid-present (GC pause) can still
-   *  trip this, costing filtering quality, not correctness. */
-  degraded: boolean;
-}
-
-// Fullscreen triangle from gl_VertexID — no vertex buffers. v is flipped
-// so texture row 0 (the framebuffer's top scanline) lands at the top of
-// the viewport.
-const KMS_SCANOUT_VS = `#version 300 es
-out vec2 v_uv;
-void main() {
-  vec2 pos = vec2(float((gl_VertexID & 1) << 2) - 1.0,
-                  float((gl_VertexID & 2) << 1) - 1.0);
-  v_uv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
-  gl_Position = vec4(pos, 0.0, 1.0);
-}
-`;
-
-// DRM XRGB8888 little-endian bytes are [B,G,R,X]; uploaded as RGBA they
-// read back as (r=B, g=G, b=R). Swizzle in the sampler and force alpha
-// opaque — this replaces the 2d path's per-pixel CPU swizzle loop.
-// highp: mediump can be fp16, which loses texel addressing precision
-// above ~2048 px — connector modes go to 3840 wide.
-const KMS_SCANOUT_FS = `#version 300 es
-precision highp float;
-uniform sampler2D u_scanout;
-uniform bool u_bgr;
-in vec2 v_uv;
-out vec4 o_color;
-void main() {
-  vec3 color = texture(u_scanout, v_uv).rgb;
-  o_color = vec4(u_bgr ? color.bgr : color, 1.0);
-}
-`;
-
-/** Compile the scanout presenter program + texture on a fresh WebGL2
- *  context. Returns null when anything fails (context lost, compile
- *  error) so the pump can degrade to stats-only. The program stays
- *  bound for the context's lifetime — the pump is its sole user. */
-/** Delete the GL objects a presenter owns. Its context lives on (a program
- *  GL session may be inheriting it), so they are not freed otherwise. */
-function releaseKmsGlPresenter(presenter: KmsGlPresenter | null | undefined): void {
-  if (!presenter) return;
-  const { gl } = presenter;
-  gl.deleteTexture(presenter.tex);   // also unbinds it from unit 0
-  gl.deleteVertexArray(presenter.vao);
-  gl.deleteProgram(presenter.prog);
-  presenter.stage?.release();
-  presenter.stage = null;
-}
-
-function buildKmsGlPresenter(gl: WebGL2RenderingContext): KmsGlPresenter | null {
-  resetKmsGlState(gl);
-  const compile = (type: number, src: string): WebGLShader | null => {
-    const sh = gl.createShader(type);
-    if (!sh) return null;
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      gl.deleteShader(sh);
-      return null;
-    }
-    return sh;
-  };
-  const vs = compile(gl.VERTEX_SHADER, KMS_SCANOUT_VS);
-  const fs = compile(gl.FRAGMENT_SHADER, KMS_SCANOUT_FS);
-  const prog = vs && fs ? gl.createProgram() : null;
-  if (prog) {
-    gl.attachShader(prog, vs!);
-    gl.attachShader(prog, fs!);
-    gl.linkProgram(prog);
-  }
-  // A linked program keeps its code; the shader objects are not needed.
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!prog) return null;
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    gl.deleteProgram(prog);
-    return null;
-  }
-  // A vertex array of our own, not the default one: the dying session may
-  // have left attribute arrays enabled on the default VAO pointing at
-  // buffers it deleted. The triangle is generated from gl_VertexID, so a
-  // fresh VAO (every attribute disabled) is all the draw needs.
-  const vao = gl.createVertexArray();
-  const tex = gl.createTexture();
-  if (!vao || !tex) {
-    gl.deleteVertexArray(vao);
-    gl.deleteTexture(tex);
-    gl.deleteProgram(prog);
-    return null;
-  }
-  gl.bindVertexArray(vao);
-  gl.useProgram(prog);
-  const loc = gl.getUniformLocation(prog, "u_scanout");
-  if (loc) gl.uniform1i(loc, 0);
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  // LINEAR_MIPMAP_LINEAR: the desktop framebuffer is a fixed 1920×1080
-  // and panes usually show it smaller — plain bilinear minification
-  // undersamples 1-px window borders and glyph strokes into shimmer
-  // ("everything is pixelated"). Trilinear over a per-frame mip chain
-  // integrates every source pixel.
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return {
-    gl, tex, prog, vao, texW: 0, texH: 0, texFormat: 0,
-    bgrUniform: gl.getUniformLocation(prog, "u_bgr"),
-    lastFbId: -1, lastOffset: -1, lastCommits: -1, lastOutput: "", stage: null,
-    presentCount: 0, degraded: false,
-    probePhase: 0,
-  };
-}
-
 function preservePersistentOverlayQuotaCode(error: Error, cause: unknown): Error {
   if (typeof cause === "number" && cause < 0) Object.assign(error, { errno: -cause });
   if (cause === -ERRNO.ENOSPC || (typeof cause === "object" && cause !== null
@@ -3436,34 +3273,19 @@ export class CentralizedKernelWorker {
     prepareImageTarget: (path: string) => number, group: number): Promise<Uint8Array<ArrayBuffer> | null> {
     const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
     const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
-    const image = await retryKernelEntryResult(() => prepareImageTarget(path));
-    if (image === -ERRNO.ENOENT) return null;
-    if (image <= 0) throw new PreparedExecTargetError('Cannot retain SDK program variant', image < 0 ? -image : EIO);
-    try {
-      // Populate the retained candidate before Rust checks its exact bytes,
-      // source digest, ABI, permissions and executable binding.
-      const observedImage = await readPreparedExecTarget(this as PreparedExecKernel, ownerPid, image);
-      const result = await retryKernelEntryResult(() => {
-        let status = -EIO;
-        this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
-          const previousPid = this.currentHandlePid;
-          this.currentHandlePid = ownerPid;
-          try {
-            const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
-            if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
-            status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
-          } finally { this.currentHandlePid = previousPid; }
-        });
-        return status;
+    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, path, prepareImageTarget, image => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
+        const previousPid = this.currentHandlePid;
+        this.currentHandlePid = ownerPid;
+        try {
+          const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
+          if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
+          status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
+        } finally { this.currentHandlePid = previousPid; }
       });
-      if (result < 0) throw new PreparedExecTargetError('Kernel refused SDK group image binding', -result);
-      // Binding verified this observation against the retained executable
-      // and installed the image as the target's snapshot. Commit revalidates it.
-      return observedImage;
-    } finally {
-      const cancelled = await retryKernelEntryResult(() => this.execTargetCancel(ownerPid, image));
-      if (cancelled < 0) throw new PreparedExecTargetError('Cannot release SDK image target', -cancelled);
-    }
+      return status;
+    });
   }
 
   #memoryGroupReplicas = new WeakMap<PreparedGroupReplica, GroupMemoryTransport>();
@@ -3624,6 +3446,12 @@ export class CentralizedKernelWorker {
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
   #tcpScratchRegion: KernelScratchRegion | null = null;
+  /** The kgpu drain/complete staging region, allocated by the first kgpu
+   * entry: most kernels never render, and the region is a whole outbox. */
+  #kgpuScratchRegion: KernelScratchRegion | null = null;
+  /** The kgpu GPU worker's host side, when the embedder configured one
+   * (`KernelConfig.kgpu`). It starts its worker on the first kick. */
+  readonly #kgpuHost: KgpuHost | null;
   /** Node.js net module (loaded dynamically for browser compatibility) */
   private netModule: typeof import("net") | null = null;
   /**
@@ -3866,91 +3694,25 @@ export class CentralizedKernelWorker {
   private networkListenObserver:
     | ((pid: number, fd: number, port: number) => void)
     | undefined;
-  /** KMS presenter: OffscreenCanvas per CRTC for the vblank pump to blit
-   *  the bound framebuffer into. Populated via `attachKmsCanvas`. */
-  private kmsBitmapRelays = new Map<number, KmsBitmapRelay>();
-  private kmsBitmapCursorCanvases = new Map<number, OffscreenCanvas>();
-  private retiringKmsBitmapRelays = new Set<Promise<void>>();
-  private retireKmsBitmapRelay(relay: KmsBitmapRelay): Promise<void> {
-    const retirement = relay.close();
-    this.retiringKmsBitmapRelays.add(retirement);
-    // Rejected retirements remain in the ledger until destroy observes them.
-    void retirement.then(() => this.retiringKmsBitmapRelays.delete(retirement), () => {});
-    return retirement;
-  }
-  async closeKmsBitmapRelays(): Promise<void> {
-    for (const relay of this.kmsBitmapRelays.values()) this.retireKmsBitmapRelay(relay);
-    this.kmsBitmapRelays.clear();
-    this.kmsBitmapCursorCanvases.clear();
-    const results = await Promise.allSettled(this.retiringKmsBitmapRelays);
-    const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
-    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'KMS bitmap retirement failed');
-  }
-  private kmsCanvases = new Map<number, OffscreenCanvas>();
-  private kmsContexts = new Map<number, OffscreenCanvasRenderingContext2D>();
-  /** Which context type each CRTC's canvas has been claimed for. Set
-   *  by `attachKmsCanvas` when the embedder declares the mode up-front
-   *  (`"2d"` for legacy CPU-blit demos, `"webgl2-scanout"` for the
-   *  pump-owned WebGL2 scanout presenter, `"webgl2"` for libdrm/libgbm/
-   *  EGL apps like modeset.c). Auto-mode leaves this unset so the pump
-   *  never touches the canvas — `host_gl_create_context` later flips
-   *  it to `"webgl2"` via `markKmsCanvasGlOwned` once the GL session
-   *  claims the canvas. Once set, the value is sticky: an OffscreenCanvas
-   *  can only ever hold one context type for its lifetime. */
-  private kmsContextMode = new Map<number, "2d" | "webgl2" | "webgl2-scanout">();
-  /** Presenter mode a CRTC had before a program GL context claimed its
-   *  canvas (`markKmsCanvasGlOwned`), so `markKmsCanvasGlReleased` can
-   *  resume it. Key present = canvas currently GL-claimed. */
-  private kmsModeBeforeGlOwn = new Map<
-    number, "2d" | "webgl2" | "webgl2-scanout" | undefined
-  >();
-  /** KMS stats SAB per CRTC. Slots [0..4] populated by the pump (frame
-   *  count, timestamp, width, height, blit µs); slots [5,6] populated
-   *  from kernel-side `kernel_kms_commit_count` / `kernel_kms_last_frame_us`;
-   *  slot 7 = active presenter (1 = 2d, 2 = pump webgl2-scanout,
-   *  3 = program-owned WebGL2, 0 = none); slot 8 = DRM master pid; slot 9
-   *  = scanout state (1 = the CRTC scans out a framebuffer, 0 = it shows
-   *  nothing: never lit, or dark). */
+  /** KMS stats SAB per CRTC. Slots [0..4] are the GPU worker's presented
+   *  frames (frame count, timestamp, width, height, draw µs); slots [5,6]
+   *  come from kernel-side `kernel_kms_commit_count` /
+   *  `kernel_kms_last_frame_us`; slot 7 = active presenter (4 = the kgpu
+   *  presenter, 0 = none); slot 8 = DRM master pid; slot 9 = scanout state
+   *  (1 = the CRTC scans out a framebuffer, 0 = it shows nothing: never lit,
+   *  or dark); slots 10-15 the presented mode and the rectangle it fills. */
   private kmsStatsViews = new Map<number, Int32Array>();
-  /** CRTCs whose canvas has been cleared to black since they went dark
-   *  (`KmsRegistry.isDark`); cleared once per dark period, so a dark CRTC
-   *  costs the pump nothing per tick. */
-  private kmsBlanked = new Set<number>();
-  /** Cached per-CRTC scratch for both presenters (putImageData /
-   *  texImage2D) so the pump doesn't allocate 8 MB/frame at 1080p.
-   *  Resized on bo geometry change. Backed by a plain `ArrayBuffer` so
-   *  `new ImageData(scratch, …)` accepts it (an `ImageDataArray` rejects
-   *  SAB-backed views). */
-  private kmsScratchBytes = new Map<number, Uint8ClampedArray<ArrayBuffer>>();
-  /** Per-CRTC WebGL2 presenter state for `mode: "webgl2-scanout"`.
-   *  `null` marks a canvas where WebGL2 acquisition failed (e.g. a Node
-   *  host without an OffscreenCanvas polyfill) so the pump doesn't retry
-   *  `getContext` at 60 Hz. */
-  private kmsGlPresenters = new Map<number, KmsGlPresenter | null>();
-  /** Cursor output is independent of the CPU/GPU scanout presenter. */
-  private kmsCursorPlanes = new Map<number, KmsCursorPlane>();
-  /** Canvases whose WebGL context-loss listeners are installed. A lost
-   *  context silently no-ops every GL call, so without these hooks the
-   *  pump keeps "presenting" frozen pixels while the kernel-side flip
-   *  counters advance. Loss stands the presenter down (`null` cache);
-   *  `preventDefault()` opts into restoration, and restore drops the
-   *  cache so the next tick rebuilds program, texture and a full
-   *  repaint via the fresh presenter's never-presented sentinels. */
-  private kmsContextLossHooked = new WeakSet<OffscreenCanvas>();
-  private kmsRestoredCanvases = new WeakSet<OffscreenCanvas>();
   /** Embedder-reported display size (device pixels) per CRTC, fed by
    *  `setKmsDisplaySize`. The webgl2-scanout presenter sizes the canvas
    *  drawing buffer to this and lets the GPU scale the framebuffer
    *  texture, instead of scaling an fb-sized bitmap in CSS. Absent →
    *  the canvas tracks the framebuffer size. */
   private kmsDisplaySizes = new Map<number, KmsDisplaySize>();
-  /** The vblank pump's clock: display frames where the worker has them,
-   *  else a timer at the mode's refresh (see dri/vblank-clock.ts). */
-  private vblankClock: VblankClock | null = null;
-  /** `KmsRegistry.flipCount()` at the last vblank tick. The pump wakes
-   *  blocked retries only when this moved — an unconditional 60 Hz wake
-   *  would retry every parked poll/select in the system each tick. */
-  private vblankFlipCount = 0;
+  /** The connector's preferred mode per CRTC, as the kernel derived it
+   *  from the last display report (`kernel_kms_report_display`). Sizes a
+   *  drawing buffer that has no framebuffer yet, so it and the mode the
+   *  guest reads can never disagree by a pixel. */
+  private kmsModeSizes = new Map<number, KmsDisplaySize>();
   /** Construction-time schedulers include the browser worker's installed
    * polyfill but cannot be replaced by a later guest/host callback. */
   readonly #schedulerReceiver: typeof globalThis;
@@ -3961,10 +3723,6 @@ export class CentralizedKernelWorker {
   readonly #cancelTimeout: typeof clearTimeout;
   readonly #scheduleInterval: typeof setInterval;
   readonly #cancelInterval: typeof clearInterval;
-  /** The worker's display-frame scheduler (`requestAnimationFrame`), or
-   *  undefined on a host without one (Node). Captured with the timers. */
-  readonly #scheduleFrame: ((callback: FrameRequestCallback) => number) | undefined;
-  readonly #cancelFrame: ((handle: number) => void) | undefined;
   readonly #performanceReceiver: Performance;
   readonly #performanceNow: () => number;
   readonly #promiseReceiver: PromiseConstructor;
@@ -3982,6 +3740,23 @@ export class CentralizedKernelWorker {
       );
     }
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
+    this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
+      ...config.kgpu,
+      groupMemory: () => getWasmPosixKernelRuntimeAccess(this.#kernel).soleGroupMemory(),
+      kernel: {
+        drain: () => this.drainKgpu(),
+        complete: records => this.completeKgpu(records),
+        reset: () => this.resetKgpu(),
+        watchdog: () => this.watchdogKgpu(),
+        setRenderer: available => this.setKgpuRenderer(available),
+        executorReady: () => this.kgpuExecutorReady(),
+      },
+      onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
+      onDown: () => this.#startKgpuDownVblanks(),
+      onUp: () => this.#stopKgpuDownVblanks(),
+      onFrame: frame => this.#kgpuFrameStats(frame),
+      onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
+    });
     this.#schedulerReceiver = globalThis;
     this.#scheduleImmediate = setImmediate;
     this.#cancelImmediate = clearImmediate;
@@ -3990,26 +3765,6 @@ export class CentralizedKernelWorker {
     this.#cancelTimeout = clearTimeout;
     this.#scheduleInterval = setInterval;
     this.#cancelInterval = clearInterval;
-    const frameScope = globalThis as {
-      requestAnimationFrame?: (callback: FrameRequestCallback) => number;
-      cancelAnimationFrame?: (handle: number) => void;
-    };
-    // WHY not on WebKit: its worker animation frames come from a 15 ms timer
-    // (WebCore's WorkerAnimationController) stamped with the callback time,
-    // not from the display, as the HTML standard leaves the cadence to the
-    // browser. Decimated to 60 Hz they still landed at random display phases
-    // and gave more doubled display frames than the timer (measured on the
-    // labwc desktop in Playwright WebKit), so WebKit keeps the timer.
-    const userAgent = (globalThis as { navigator?: { userAgent?: string } })
-      .navigator?.userAgent;
-    this.#scheduleFrame = typeof frameScope.requestAnimationFrame === "function"
-      && typeof frameScope.cancelAnimationFrame === "function"
-      && !isJavaScriptCoreUserAgent(userAgent)
-      ? frameScope.requestAnimationFrame
-      : undefined;
-    this.#cancelFrame = this.#scheduleFrame === undefined
-      ? undefined
-      : frameScope.cancelAnimationFrame;
     this.#performanceReceiver = performance;
     this.#performanceNow = performance.now;
     this.#promiseReceiver = Promise;
@@ -4050,71 +3805,10 @@ export class CentralizedKernelWorker {
       onHostFault: (fault: Error): void => {
         this.#failKernelInstance(fault);
       },
-      // KMS scanout canvas lookup for the GL bridge's auto-attach
-      // path. `host_gl_create_context` calls this when a DRM-master
-      // pid has no canvas bound yet; the kernel-worker's KMS registry
-      // is the single source of truth for `crtc_id → OffscreenCanvas`.
-      getKmsCanvas: (crtcId: number) => this.kmsCanvases.get(crtcId),
-      // CRTCs with a registered scanout canvas, so the GL auto-attach can
-      // resolve a canvas for a DRM-master pid that creates its GL context
-      // before binding an FB (SDL2's KMSDRM ordering). See
-      // WasmPosixKernel.tryAttachKmsGlCanvas.
-      getKmsCrtcIds: () => [...this.kmsCanvases.keys()],
-      // Absolute pointer axes belong to the device, not the framebuffer.
-      // Never change their range at SETCRTC: running input clients cache it.
-      markKmsCanvasGlOwned: (crtcId: number) => {
-        // A program GL context now owns the canvas (fires only after the
-        // context actually exists). If the pump's webgl2-scanout
-        // presenter was active on this CRTC, it holds state on the SAME
-        // WebGL2 context the program just inherited — stand it down and
-        // free what it owns (texture, program, vertex array; deletion also
-        // unbinds each); anything else the presenter set (viewport, clear
-        // color) is state the claiming session sets itself before drawing.
-        this.releaseKmsPresenter(crtcId);
-        this.kmsGlPresenters.delete(crtcId);
-        if (!this.kmsModeBeforeGlOwn.has(crtcId)) {
-          this.kmsModeBeforeGlOwn.set(crtcId, this.kmsContextMode.get(crtcId));
-        }
-        this.kmsContextMode.set(crtcId, "webgl2");
-        // Slot 7 = 3: program-owned WebGL2 (direct GL rendering; no pump
-        // presenter). Distinct from 2 (pump webgl2-scanout) so gates can
-        // tell GPU compositing from CPU-composite-then-GPU-present.
-        const stats = this.kmsStatsViews.get(crtcId);
-        if (stats && stats.length > 7) Atomics.store(stats, 7, 3);
+      onKgpuKick: (): void => {
+        this.#kgpuHost?.onKick();
+        this.callbacks.onKgpuKick?.();
       },
-      onKmsCanvasUpdated: (crtcId: number) => this.kmsBitmapRelays.get(crtcId)?.changed(0),
-      onKmsGlPresented: (crtcId: number) => {
-        this.kmsBitmapRelays.get(crtcId)?.changed(0);
-        const stats = this.kmsStatsViews.get(crtcId);
-        if (stats) {
-          Atomics.add(stats, 0, 1);
-          Atomics.store(stats, 1, performance.now() | 0);
-        }
-      },
-      markKmsCanvasGlReleased: (crtcId: number) => {
-        // The claiming GL session is gone (context destroyed / EGL
-        // terminated — e.g. a GPU compositor degrading to its CPU
-        // path). Resume the pre-claim presenter mode; the next tick
-        // rebuilds a webgl2-scanout presenter on the same context and
-        // repopulates slot 7.
-        if (!this.kmsModeBeforeGlOwn.has(crtcId)) return;
-        const prev = this.kmsModeBeforeGlOwn.get(crtcId);
-        this.kmsModeBeforeGlOwn.delete(crtcId);
-        if (prev) this.kmsContextMode.set(crtcId, prev);
-        else this.kmsContextMode.delete(crtcId);
-        const stats = this.kmsStatsViews.get(crtcId);
-        if (stats && stats.length > 7) Atomics.store(stats, 7, 0);
-      },
-      // Display size for connector-mode derivation (host_kms_mode_info).
-      // Single-head today: any registered CRTC's size stands in for the
-      // one virtual connector.
-      getKmsDisplaySize: () => {
-        for (const size of this.kmsDisplaySizes.values()) return size;
-        return undefined;
-      },
-      // The first SETCRTC/PAGE_FLIP needs vblank ticks to retire its flips;
-      // startVblankPump is a no-op once the pump runs.
-      onKmsScanoutActive: () => this.startVblankPump(),
       onAlarm: (seconds: number): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return 0;
@@ -4293,6 +3987,18 @@ export class CentralizedKernelWorker {
       },
     });
     this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
+    // A display machine writes the panes' master slot (8) after each
+    // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
+    // flip is pending, so a master that exits is followed by no vblank:
+    // publish the kernel's release (and every other change) at once, or
+    // the app, which waits for the slot to clear before it hands the
+    // display to another program, waits out its deadline (slice 6 Task 8,
+    // Task 5 review I1).
+    if (config.kgpu !== undefined) {
+      this.#kernel.kms.onMasterPidChange = pid => {
+        for (const stats of this.kmsStatsViews.values()) if (stats.length > 8) Atomics.store(stats, 8, pid ?? 0);
+      };
+    }
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
     this.#kernelEntryGate.setFatalHandler((error) => {
@@ -4360,9 +4066,6 @@ export class CentralizedKernelWorker {
         this.#largeTransferScratchInUse = false;
         this.#kernelFatalError = null;
         this.#initialized = true;
-        if (this.kmsCanvases.size > 0 || this.kmsStatsViews.size > 0) {
-          this.startVblankPump();
-        }
       },
       processQuiescentEpochForTest: (pid: number): bigint =>
         this.#processQuiescentEpoch(pid),
@@ -5629,16 +5332,15 @@ export class CentralizedKernelWorker {
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
     for (const store of this.#memoryGroupStores.values()) store.close();
+    // The GPU worker may still hold views of group memory; stop it. No
+    // device reset follows: the kernel generation is gone.
+    void this.#kgpuHost?.terminate().catch(() => {});
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
     this.blockingRetrySnapshots.clear();
     this.blockingRetryWakeTargets.clear();
     this.activeChannelRequests.clear();
-    if (this.vblankClock !== null) {
-      this.vblankClock.stop();
-      this.vblankClock = null;
-    }
     this.stopPolling();
     for (const channel of this.activeChannels) {
       channel.handling = true;
@@ -5649,12 +5351,6 @@ export class CentralizedKernelWorker {
     this.#scheduleMicrotaskListenerRoot(
       "kernel fatal observer",
       () => {
-        // Retirement can post device messages and await capture/display
-        // fences. Start it only after the failing entry's authority ended;
-        // destroy still observes the same retirement ledger and promise.
-        void this.closeKmsBitmapRelays().catch(error => {
-          this.callbacks.onHostDiagnostic?.({pid: 0, source: "kms-bitmap-retirement", message: String(error)});
-        });
         try {
           this.callbacks.onKernelFatal?.(error);
         } catch (callbackError) {
@@ -7035,8 +6731,52 @@ export class CentralizedKernelWorker {
    * `mode`; the remainder are positioned continuations. Runs in one kernel entry.
    * Throws `KernelScratchError` (POSIX errno) on failure, or
    * `KernelReentrantEntryError` if a kernel entry is already active.
+   * A caller that can wait uses {@link rootfsWriteFileWaitingForCompaction},
+   * which this fails with `EAGAIN` where that one would wait.
    */
   rootfsWriteFile(path: string, data: Uint8Array, mode: number): void {
+    const stopped = this.#rootfsWriteFileFrom(path, data, mode, 0);
+    if (stopped !== null) {
+      throw new KernelScratchError(`rootfs write failed: ${path} (errno ${EAGAIN})`, EAGAIN);
+    }
+  }
+
+  /**
+   * {@link rootfsWriteFile} for a host request that can wait, such as an
+   * Activity installing its assets (`write_vfs_file`). A persistent overlay
+   * whose journal tail is at its bound refuses the next chunk with `EAGAIN`
+   * and asks for compaction, having accepted none of that chunk. A guest
+   * syscall waits for the compactor and retries
+   * (`#waitForRootfsCompaction`); this does the same for the host's write,
+   * and resumes at the refused chunk. WHY resume rather than restart: a
+   * file larger than the tail bound could never be written from its start
+   * in one entry. Without this, a 4 MiB WAD written after a busy boot failed
+   * with "rootfs write failed (errno 11)" (slice 7 round 12b). A refusal
+   * at the same offset after a compaction is reported, not retried again.
+   */
+  async rootfsWriteFileWaitingForCompaction(path: string, data: Uint8Array, mode: number): Promise<void> {
+    let from = 0;
+    let compactedAt: number | null = null;
+    for (;;) {
+      const stopped = this.#rootfsWriteFileFrom(path, data, mode, from);
+      if (stopped === null) return;
+      const handler = this.#rootfsCompactionHandler;
+      if (handler === null || compactedAt === stopped) {
+        throw new KernelScratchError(`rootfs write failed: ${path} (errno ${EAGAIN})`, EAGAIN);
+      }
+      await handler();
+      compactedAt = stopped;
+      from = stopped;
+    }
+  }
+
+  /**
+   * The chunks of {@link rootfsWriteFile} from byte `from` on (truncating
+   * only when `from` is 0), in one kernel entry. Returns null when every
+   * chunk landed, or the offset of the chunk the overlay refused with
+   * `EAGAIN` while requesting compaction; throws for any other failure.
+   */
+  #rootfsWriteFileFrom(path: string, data: Uint8Array, mode: number, from: number): number | null {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const encodedPath = new TextEncoder().encode(path);
     const pathLen = encodedPath.byteLength;
@@ -7046,6 +6786,7 @@ export class CentralizedKernelWorker {
     // A routine errno must NOT throw inside the ingress (that is a fatal kernel
     // fault); capture it and raise it after the entry returns.
     let failErrno = 0;
+    let compactionAt: number | null = null;
     this.#runImmediateKernelEntry(
       "kernel rootfs write file",
       (entry) => {
@@ -7061,8 +6802,8 @@ export class CentralizedKernelWorker {
           failErrno = ENAMETOOLONG;
           return undefined;
         }
-        let dataOffset = 0;
-        let first = true;
+        let dataOffset = from;
+        let first = from === 0;
         // A single crossing even for empty data: the truncating first write
         // creates/empties the file.
         for (;;) {
@@ -7097,7 +6838,8 @@ export class CentralizedKernelWorker {
             return 0;
           });
           if (errno !== 0) {
-            failErrno = errno;
+            if (errno === EAGAIN && this.#takeRootfsCompactionRequest(entry)) compactionAt = dataOffset;
+            else failErrno = errno;
             break;
           }
           dataOffset += chunkLen;
@@ -7110,6 +6852,7 @@ export class CentralizedKernelWorker {
     if (failErrno !== 0) {
       throw new KernelScratchError(`rootfs write failed: ${path} (errno ${failErrno})`, failErrno);
     }
+    return compactionAt;
   }
 
   /**
@@ -7671,14 +7414,13 @@ export class CentralizedKernelWorker {
 
     this.#initialized = true;
     this.setInputCanvasDims(ABSOLUTE_POINTER_EXTENT, ABSOLUTE_POINTER_EXTENT);
-    // The vblank pump runs only when something needs it: an attached KMS
-    // canvas or stats view (attachKmsCanvas starts it too), or a program
-    // that has started scanning out -- onKmsScanoutActive, since its page
-    // flips retire at vblank even with no canvas (Node, headless). A kernel
-    // that never touches KMS pays no 60 Hz tick.
-    if (this.kmsCanvases.size > 0 || this.kmsStatsViews.size > 0) {
-      this.startVblankPump();
-    }
+    // A renderer exists only where the embedder configured a WebGL 2 GPU
+    // worker and its executor; the worker itself starts on the first kick.
+    // Every machine with a kgpu host is a kgpu display machine (the Rust
+    // GPU switch), set once, before any process can make a GPU buffer or a
+    // GL context.
+    if (this.config.kgpu !== undefined) this.setKgpuDisplay();
+    if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
   }
 
   #requireMainScratchRegion(): KernelScratchRegion {
@@ -8314,6 +8056,12 @@ export class CentralizedKernelWorker {
       if (rawRetVal !== -1n) {
         return { retVal: -1, publicationRetVal: -1, errVal: EIO };
       }
+      // The kernel's final EAGAIN (a non-blocking call that would have
+      // parked) is published as EAGAIN; the planned dispatch records that
+      // it must not be retried.
+      if (errVal === KERNEL_FINAL_EAGAIN_ERRNO) {
+        return { retVal: -1, publicationRetVal: -1, errVal: EAGAIN };
+      }
       return { retVal: -1, publicationRetVal: -1, errVal };
     }
 
@@ -8435,12 +8183,13 @@ export class CentralizedKernelWorker {
       (lease) => {
         const kernelView = lease.dataView(0, CH_DATA);
         const rawRetVal = kernelView.getBigInt64(CH_RETURN, true);
+        const rawErrno = kernelView.getUint32(CH_ERRNO, true);
         let { retVal, publicationRetVal, errVal } =
           this.normalizeKernelSyscallResult(
             channel,
             plan.syscallNr,
             rawRetVal,
-            kernelView.getUint32(CH_ERRNO, true),
+            rawErrno,
           );
         if (
           plan.syscallNr === SYS_SCHED_GETAFFINITY
@@ -8621,6 +8370,7 @@ export class CentralizedKernelWorker {
           rawRetVal,
           errVal,
           outputWrites,
+          eagainFinal: rawErrno === KERNEL_FINAL_EAGAIN_ERRNO && errVal === EAGAIN,
         };
       },
       retryToken,
@@ -8767,11 +8517,7 @@ export class CentralizedKernelWorker {
         this.cleanupSharedMappings(channel.pid, address, alignWasmPageLength(length), entry);
       }
       this.ensureProcessMemoryCovers(channel.pid, channel.memory, channel.source, SYS_MMAP, address, args, entry);
-      const bo = this.#kernel.bos.findBindingByAddr(channel.pid, address);
-      if (bo !== undefined && !this.#kernel.bos.primeBindFromSab(channel.pid, bo, channel.memory, address)) {
-        throw new Error("owned mapping could not prime its exact backing");
-      }
-      // WHY: finishing, zeroing and priming stay in this one serialized entry.
+      // WHY: finishing and zeroing stay in this one serialized entry.
       // A lost guest reply can only recover a sealed receipt; it never repeats
       // these memory effects over later writes or a replacement at this address.
       return recovered;
@@ -10161,13 +9907,297 @@ export class CentralizedKernelWorker {
       if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
       const admission = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
       if (typeof admission === 'number') { result = admission; return undefined; }
-      const backing = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
+      const snapshot = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
+      // Frames a device may still touch, from the same entry. The kernel
+      // counts over every group; a machine has one opted-in group.
+      const pinned = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as (() => number) | undefined;
+      if (typeof pinned !== 'function') this.#memoryGroupProtocolError('Missing device pinned-frames export');
+      const backing = snapshot === null || snapshot === 'busy' ? snapshot
+        : { ...snapshot, devicePinnedFrames: pinned() >>> 0 };
       // WHY: select public scalar fields before any RPC can reach a persistent
       // browser realm. A future internal snapshot field must not export a view.
       result = backing === 'busy' ? -EAGAIN : validateMemoryGroupUsage({ admission, backing })!;
       return undefined;
     });
     return result;
+  }
+
+  // --- kgpu host adapter boundary -------------------------------------------
+  //
+  // The kernel owns the GPU device (`crates/runtime-core/src/dri/kgpu`); a
+  // host GPU adapter only moves records across this boundary. After
+  // `onKgpuKick`, it calls `drainKgpu()` until that returns no bytes, and it
+  // returns the executor's answers through `completeKgpu()`. Both can free
+  // outbox room for a request the host is retrying after EAGAIN, or decide a
+  // parked wait, so each drains the kernel's wake events in its own entry.
+
+  /** Whether this host can render. Without a renderer (the default), guest
+   * context creation fails with ENODEV rather than appearing to work. */
+  /** Make this a kgpu display machine (`kernel_kgpu_set_display`). */
+  setKgpuDisplay(): void {
+    this.#runImmediateKernelEntry("set kgpu display", entry => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_display as
+        ((attached: number) => void) | undefined;
+      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_display export");
+      set(1);
+      return undefined;
+    });
+  }
+
+  /** A display-only GPU worker's executor is running
+   * (`kernel_kgpu_executor_ready`, ruling G13). */
+  kgpuExecutorReady(): void {
+    this.#runImmediateKernelEntry("kgpu executor ready", entry => {
+      const ready = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_executor_ready as (() => void) | undefined;
+      if (typeof ready !== "function") throw new Error("kernel has no kernel_kgpu_executor_ready export");
+      ready();
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+  }
+
+  /** A display machine's presenter draws at the display's size (Task 8b):
+   * the same size the connector's mode follows, clamped as it is. */
+  #setKgpuDisplaySize(crtcId: number, width: number, height: number): void {
+    if (this.config.kgpu === undefined || crtcId !== 1 || !(width >= 1) || !(height >= 1)) return;
+    this.#kgpuHost?.setDisplaySize(Math.min(Math.round(width), 4096), Math.min(Math.round(height), 4096));
+  }
+
+  /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
+   * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
+   * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
+   * kernel's slots (5, 6, 8, 9) are written at each vblank.
+   *
+   * Slots 10-15 (Rust GPU slice 6 Task 4) are the CRTC's mode (w, h) and
+   * the rectangle of the frame it fills (x, y, w, h), as the executor's
+   * presenter letterboxed it: the frame is display-sized, so a page maps
+   * pointer input through these to mode pixels, and never re-derives the
+   * letterbox itself. The mode slots are written last, so a reader never
+   * sees a mode before its first rectangle. */
+  #kgpuFrameStats(frame: KgpuFrameStats): void {
+    const stats = this.kmsStatsViews.get(1);
+    if (!stats || stats.length < 5) return;
+    Atomics.add(stats, 0, 1);
+    Atomics.store(stats, 1, performance.now() | 0);
+    Atomics.store(stats, 2, frame.width);
+    Atomics.store(stats, 3, frame.height);
+    Atomics.store(stats, 4, frame.drawUs);
+    if (stats.length > 7) Atomics.store(stats, 7, 4);
+    if (stats.length >= 16) {
+      frame.viewport.forEach((v, i) => Atomics.store(stats, 12 + i, v));
+      Atomics.store(stats, 10, frame.mode[0]);
+      Atomics.store(stats, 11, frame.mode[1]);
+    }
+  }
+
+  /** The kgpu display machine's down-mode clock (Task 8a). */
+  #kgpuDownClock: VblankClock | null = null;
+
+  /** While a display machine's kgpu device is down or resetting, the
+   * kernel worker's own timer drives vblanks, with no presentation
+   * (ruling G6): `kernel_vblank_elapsed` completes every pending commit,
+   * since no executor exists to apply its display records, so flips,
+   * events, out-fences and `WAIT_VBLANK` keep completing. Timer only: no
+   * display frames, since nothing is shown. */
+  #startKgpuDownVblanks(): void {
+    if (this.#kgpuDownClock || this.config.kgpu === undefined) return;
+    const clock: VblankClock = new VblankClock({
+      now: () => kernelEntryIntrinsicApply(this.#performanceNow, this.#performanceReceiver, []) as number,
+      setTimer: (callback, delayMs) => {
+        const timer = kernelEntryIntrinsicApply(this.#scheduleTimeout, this.#schedulerReceiver,
+          [callback, delayMs]) as ReturnType<typeof setTimeout>;
+        (timer as { unref?: () => void }).unref?.();
+        return timer;
+      },
+      clearTimer: (timer) => {
+        kernelEntryIntrinsicApply(this.#cancelTimeout, this.#schedulerReceiver, [timer]);
+      },
+    }, () => {
+      this.#runScheduledListenerRoot("kgpu down vblank", () => {
+        if (this.#kgpuDownClock !== clock) { clock.stop(); return; }
+        if (this.#kernelFatalError !== null || !this.#initialized || this.#kernelInstance === null) {
+          clock.stop();
+          this.#kgpuDownClock = null;
+          return;
+        }
+        this.#runOrDeferKernelEntry("kgpu down vblank", entry => {
+          if (this.#kgpuDownClock !== clock) return undefined;
+          (entry.instance.exports.kernel_vblank_elapsed as (elapsedUs: number) => number)(0);
+          this.#afterDisplayVblank(entry);
+          return undefined;
+        });
+      });
+    });
+    this.#kgpuDownClock = clock;
+    clock.start();
+  }
+
+  #stopKgpuDownVblanks(): void {
+    this.#kgpuDownClock?.stop();
+    this.#kgpuDownClock = null;
+  }
+
+  /** After a display machine's vblank (the GPU worker's or the down-mode
+   * clock's), in the same kernel entry: retry the callers it may have
+   * released, and write stats slots 5, 6, 8 and 9 (commit count, last
+   * frame interval, master pid, scanning) from the kernel. Slots 0-4 and
+   * 7 belong to the GPU worker's presenter (Task 8b). */
+  #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
+    const exports = entry.instance.exports;
+    if ((exports.kernel_kms_take_vblank_wake as (() => number) | undefined)?.() === 1) {
+      this.scheduleWakeBlockedRetries(entry);
+    }
+    if (this.kmsStatsViews.size === 0) return;
+    const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
+    const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
+    const scanning = exports.kernel_kms_crtc_scanning as ((id: number) => number) | undefined;
+    const ownerPid = this.#kernel.kms.getMasterPid() ?? 0;
+    for (const [crtcId, stats] of this.kmsStatsViews) {
+      if (stats.length >= 7) {
+        Atomics.store(stats, 5, Number((commitCount?.(crtcId) ?? 0n) & 0x7fffffffn));
+        Atomics.store(stats, 6, Number((lastFrameUs?.(crtcId) ?? 0n) & 0x7fffffffn));
+      }
+      if (stats.length > 8) Atomics.store(stats, 8, ownerPid);
+      if (stats.length > 9) Atomics.store(stats, 9, scanning?.(crtcId) ? 1 : 0);
+    }
+  }
+
+  setKgpuRenderer(available: boolean): void {
+    this.#runImmediateKernelEntry("set kgpu renderer", entry => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
+        ((available: number) => void) | undefined;
+      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_renderer export");
+      set(available ? 1 : 0);
+      return undefined;
+    });
+  }
+
+  /**
+   * Take whole queued submission records (`shared::kgpu` submission wire)
+   * from the kernel outbox; an empty result means the outbox is empty. The
+   * staging region is a whole outbox, so every call that finds a record
+   * returns at least one.
+   */
+  drainKgpu(): Uint8Array {
+    let drained: Uint8Array = new Uint8Array(0);
+    this.#runImmediateKernelEntry("drain kgpu outbox", entry => {
+      drained = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        const written = this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_drain",
+          [lease.exportPointer(0, KGPU_OUTBOX_CAPACITY), KGPU_OUTBOX_CAPACITY]);
+        const length = this.#checkedScratchProducerByteLength(written, KGPU_OUTBOX_CAPACITY, "kernel_kgpu_drain");
+        return length === 0 ? new Uint8Array(0) : lease.copyOut(0, length);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return drained;
+  }
+
+  /**
+   * Deliver executor completion records (`shared::kgpu` completion wire).
+   * Returns 0, or a negative errno for a malformed batch, which applies no
+   * record and loses every context (the adapter and kernel disagree).
+   */
+  completeKgpu(records: Uint8Array): number {
+    if (records.byteLength === 0) return 0;
+    if (records.byteLength > KGPU_OUTBOX_CAPACITY) {
+      throw new RangeError(`kgpu completion batch of ${records.byteLength} bytes exceeds ${KGPU_OUTBOX_CAPACITY}`);
+    }
+    let status = -EIO;
+    this.#runImmediateKernelEntry("complete kgpu records", entry => {
+      status = this.#requireKgpuScratchRegion(entry).withLease(lease => {
+        lease.copyFrom(records, 0, 0, records.byteLength);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_kgpu_complete",
+          [lease.exportPointer(0, records.byteLength), records.byteLength]);
+      });
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      // A display machine's vblanks arrive as completions (Task 8a).
+      if (this.config.kgpu !== undefined) this.#afterDisplayVblank(entry);
+      return undefined;
+    });
+    return status;
+  }
+
+  /**
+   * The GPU worker is proven gone (it exited, or its termination completed):
+   * lose every context, release every pin and discard the outbox
+   * (`kernel_kgpu_reset`, Ruling R15). Never call it while a worker could
+   * still touch group memory. Parked waits are decided by the wake drain.
+   * Returns the kernel's restart delay in ms, or -1 to stay down.
+   */
+  /** The kernel's GPU hang watchdog (ruling F17): -1 nothing to watch, 0
+   * hung (reset the device), else the ms until it should be asked again. */
+  watchdogKgpu(): number {
+    let answer = -1;
+    this.#runImmediateKernelEntry("kgpu watchdog", entry => {
+      const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
+      if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
+      answer = watchdog() | 0;
+      return undefined;
+    });
+    return answer;
+  }
+
+  resetKgpu(): number {
+    let delay = -1;
+    this.#runImmediateKernelEntry("reset kgpu device", entry => {
+      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => number) | undefined;
+      if (typeof reset !== "function") throw new Error("kernel has no kernel_kgpu_reset export");
+      // The kernel's restart decision (ruling G6): a delay in ms, or -1.
+      delay = reset() | 0;
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return delay;
+  }
+
+  /** Start a new GPU worker after a reset and set the renderer again once it
+   * is ready; nothing without a configured renderer. The kernel restarts
+   * the device by itself after a reset unless its restart limit was
+   * reached; this is the embedder's manual restart. */
+  restartKgpu(): Promise<void> {
+    return this.#kgpuHost?.restart() ?? Promise.resolve();
+  }
+
+  /** Copied counters of the GPU worker host, or null without one. */
+  kgpuStatus(): KgpuHostStatus | null {
+    return this.#kgpuHost?.status() ?? null;
+  }
+
+  /** Kernel teardown: stop the GPU worker. */
+  shutdownKgpu(): Promise<void> {
+    return this.#kgpuHost?.terminate() ?? Promise.resolve();
+  }
+
+  /** Distinct group-memory frames device pins hold, over every memory group:
+   * frames a device may still touch. Inspection only. */
+  devicePinnedFrames(): number {
+    let frames = 0;
+    this.#runImmediateKernelEntry("inspect device-pinned frames", entry => {
+      const count = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as
+        (() => number) | undefined;
+      if (typeof count !== "function") throw new Error("kernel has no kernel_device_pinned_frames export");
+      frames = count() >>> 0;
+      return undefined;
+    });
+    return frames;
+  }
+
+  #requireKgpuScratchRegion(entry: KernelWorkerEntryContext): KernelScratchRegion {
+    if (this.#kgpuScratchRegion) return this.#kgpuScratchRegion;
+    // As at initialization: allocate through this entry's scoped facade, but
+    // bind the region to the persistent gated generation it outlives.
+    const instance = this.#kernelInstanceForEntry(entry);
+    this.#kgpuScratchRegion = allocateKernelScratchRegion(
+      this.#kernelMemory!,
+      instance.exports.kernel_alloc_scratch as (size: number) => KernelPointer,
+      KGPU_OUTBOX_CAPACITY,
+      this.#kernelPointerWidth,
+      "kernel kgpu scratch",
+      this.#kernelInstance!,
+      instance,
+    );
+    return this.#kgpuScratchRegion;
   }
 
   #exactMemoryGroupReceiptWithinKernelEntry(receipt: MemoryGroupTaskReceipt,
@@ -16086,7 +16116,7 @@ export class CentralizedKernelWorker {
     entry?: KernelWorkerEntryContext,
   ): void {
     if (channel.source instanceof GroupProcessAddressSpace) {
-      this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry, false, false, true);
+      this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry, false, true);
       return;
     }
     // WHY: Rust already owns the authoritative exit, so never cancel a TID
@@ -16098,7 +16128,7 @@ export class CentralizedKernelWorker {
     view.setUint32(CH_SIG_HANDLER, 0, true);
     view.setUint32(CH_SIG_SI_CODE, EXIT_RETIRE_SIGNAL_CODE, true);
     // No Rust entry or syscall marshalling belongs to an exited Process.
-    this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry, false, false, true);
+    this.completeChannelRaw(channel, -1, EINTR_ERRNO, entry, false, true);
     // JS-side deferred-signal imports can make one more request before the
     // glue observes SIGKILL. Keep serving only this exact retired transport.
     if (entry) {
@@ -16133,7 +16163,7 @@ export class CentralizedKernelWorker {
     // outlive it. Retire this exact host match before the terminal handshake;
     // its result must never be overwritten or re-armed by that old park.
     channel.kernelWaitGeneration = undefined;
-    this.completeChannelRaw(channel, 0, 0, entry, false, false, true);
+    this.completeChannelRaw(channel, 0, 0, entry, false, true);
     if (channel.source instanceof GroupProcessAddressSpace) return;
     if (syscallNr === SYS_EXIT_GROUP) {
       // musl follows a returning EXIT_GROUP with the non-returning SYS_EXIT
@@ -17981,34 +18011,6 @@ export class CentralizedKernelWorker {
             if (this.hostReaped?.has(channel.pid)) return;
           }
         }
-        // DRI bo mmap prime: the kernel's sys_mmap on /dev/dri/{render,card}
-        // already called `host_gbm_bo_bind` to record metadata, but the
-        // actual SAB→Memory copy is deferred until here so the
-        // anonymous-mmap zero-fill is in place first. This is what
-        // delivers the parent's writes to a child across PRIME
-        // export → fork → PRIME import. No-op for non-DRI mmaps.
-        if (retVal > 0) {
-          const mmapAddr = retVal;
-          const boId = this.#kernel.bos.findBindingByAddr(channel.pid, mmapAddr);
-          if (boId !== undefined) {
-            if (!this.#kernel.bos.primeBindFromSab(channel.pid, boId, channel.memory, mmapAddr)) {
-              // The numeric PID/address is not authority to prime a successor
-              // Memory. Roll back the reserved VMA before publishing mmap EIO.
-              // A failed rollback is not acknowledged as successful cleanup.
-              const rollback = this.runSyntheticMemorySyscall(
-                channel, SYS_MUNMAP,
-                [mmapAddr, alignWasmPageLength(origArgs[1])], entry,
-              );
-              if (this.hostReaped?.has(channel.pid)) return;
-              if (rollback.retVal !== 0 || rollback.errVal !== 0) {
-                this.#failBlockingRetryProtocol("DRI mmap prime rollback failed");
-              }
-              retVal = -1;
-              publicationRetVal = -1;
-              errVal = EIO;
-            }
-          }
-        }
       }
 
       // --- msync: flush MAP_SHARED regions back to file ---
@@ -18068,19 +18070,6 @@ export class CentralizedKernelWorker {
         );
       }
 
-      // --- Imported-bo coherence on poll readiness ---
-      // The GbmBoRegistry is bind-boundary-synced (see host/src/dri/
-      // registry.ts): an importer's long-lived mmap of another process's
-      // bo only gets the snapshot taken at mmap time. A wl_shm compositor
-      // keeps that mapping for the buffer's lifetime and re-reads it on
-      // every commit, so refresh imported mappings when a wait reports
-      // readiness — the moment the importer wakes to process a commit.
-      // Select and pselect6 still call this from their host completion path.
-      // Kernel-owned parks use the same refresh when their result is published.
-      if (syscallNr === SYS_POLL || syscallNr === SYS_PPOLL || DIRECT_READINESS_ADDRESS_SLOTS[syscallNr]) {
-        this.#syncImportedBosBeforeResume(channel, retVal);
-      }
-
       if ((this.sharedMmapBackings?.size ?? 0) > 0) {
         this.handleSharedMappingsAfterFileSyscall(
           channel,
@@ -18128,6 +18117,7 @@ export class CentralizedKernelWorker {
       const isRetryResult =
         retVal === -1
         && !kernelRetryResultIsFinal(syscallNr)
+        && kernelResult.eagainFinal !== true
         && (
           errVal === EAGAIN
           || errVal === EINPROGRESS
@@ -18750,29 +18740,6 @@ export class CentralizedKernelWorker {
     // materialization until after wake processing would expose stale bytes.
     // The stopped child's mailbox status/notification remains parked below.
     this.materializePreparedChannelCompletion(channel, prepared, entry);
-
-    // A producer can paint and send another message after the consumer's
-    // readiness wake, while it is still draining the socket or pipe. Refresh
-    // imported BO mappings at the receive's actual completion too. Output
-    // writes must land first: the receive destination can itself be mapped.
-    if (
-      prepared.retVal > 0
-      && (syscallNr === SYS_READ || syscallNr === SYS_READV
-        || syscallNr === SYS_RECVFROM || syscallNr === SYS_RECVMSG)
-    ) {
-      this.#syncImportedBosBeforeResume(channel, 1);
-    }
-
-    // WHY: child exit publishes its last BO writes into canonical storage,
-    // but the parent's independent mapped view is still stale. Both immediate
-    // waits and frozen retries reach this completion with their own syscall;
-    // import only after detached status/siginfo writes have landed, so a
-    // mapped output cannot be overwritten by an older BO baseline.
-    if (prepared.errVal === 0
-      && prepared.retVal >= 0
-      && (syscallNr === SYS_WAIT4 || syscallNr === SYS_WAITID)) {
-      this.#syncImportedBosBeforeResume(channel, 1);
-    }
 
     // The syscall is logically complete even if publication must wait for a
     // future SIGCONT. Retire one-shot timeout/deadline state now so no second
@@ -20171,12 +20138,11 @@ export class CentralizedKernelWorker {
     errVal: number,
     entry?: KernelWorkerEntryContext,
     relistenRequested = false,
-    refreshImportedBos = false,
     exitHandshake: boolean | 'thread' = false,
   ): void {
     if (channel.source instanceof GroupProcessAddressSpace && !entry) {
       this.#runOrDeferKernelEntry('grouped raw completion', next => {
-        this.completeChannelRaw(channel, retVal, errVal, next, relistenRequested, refreshImportedBos, exitHandshake);
+        this.completeChannelRaw(channel, retVal, errVal, next, relistenRequested, exitHandshake);
         return undefined;
       });
       return;
@@ -20200,11 +20166,6 @@ export class CentralizedKernelWorker {
       exitHandshake,
     };
     this.materializePreparedChannelCompletion(channel, prepared, entry);
-    // Kernel-decided waits already copied their outputs. Finish shared-map
-    // materialization before BO import too; both publications precede wake.
-    if (refreshImportedBos && prepared.errVal === 0 && prepared.retVal >= 0) {
-      this.#syncImportedBosBeforeResume(channel, 1);
-    }
     if (entry) {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     } else {
@@ -20230,7 +20191,6 @@ export class CentralizedKernelWorker {
     retVal: number,
     errVal: number,
     entry?: KernelWorkerEntryContext,
-    refreshImportedBos = false,
   ): void {
     // WHY: publication and relistening are one protocol transaction. Encoding
     // the relisten request in the prepared completion prevents a publication
@@ -20242,7 +20202,6 @@ export class CentralizedKernelWorker {
       errVal,
       entry,
       true,
-      refreshImportedBos,
     );
   }
 
@@ -20568,15 +20527,12 @@ export class CentralizedKernelWorker {
         (flags & WAIT_COMPLETION_FLAGS.suppressRestart) !== 0,
       );
       if (this.#finishSignalTermination(channel, entry)) continue;
-      // Kernel-decided waits bypass ordinary marshalled completion. Keep
-      // their existing BO refresh, after output/shared-map materialization
-      // and before publication in the raw completion owner.
+      // Kernel-decided waits bypass ordinary marshalled completion.
       this.completeChannelRawAndRelisten(
         channel,
         value,
         value < 0 ? -value : 0,
         entry,
-        true,
       );
     }
 
@@ -20726,19 +20682,11 @@ export class CentralizedKernelWorker {
     let needBroadWake = false;
     let needDatagramWriterWake = false;
     let needWaitCompletionDrain = false;
-    let needHostFencePass = false;
 
     for (const { wakeIdx, wakeType } of events) {
-      // A reserved index names no pipe. fenceHostWork asks the host to
-      // collect GL-fence work; fenceReady (a fence signaled) falls through
-      // as a readable record, whose only effect is the broad retry.
-      if (
-        wakeType & WAKEUP_EVENT_TYPES.readable
-        && wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.fenceHostWork
-      ) {
-        needHostFencePass = true;
-        continue;
-      }
+      // A reserved index names no pipe. fenceReady (a fence signaled)
+      // falls through as a readable record, whose only effect is the broad
+      // retry.
       if (wakeType & WAKEUP_EVENT_TYPES.waitComplete) {
         needWaitCompletionDrain = true;
       }
@@ -20855,9 +20803,6 @@ export class CentralizedKernelWorker {
     // conformance case once the Sortix runners stopped claiming Kandelo
     // lacks SIGSTOP, and it cost every shell at a prompt -- bash waits for
     // input in a masked pselect6 -- up to 50 ms per keystroke.
-    if (needHostFencePass && this.#runHostFencePassWithinKernelEntry(entry)) {
-      needBroadWake = true;
-    }
     if (needWaitCompletionDrain) {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
@@ -20867,82 +20812,6 @@ export class CentralizedKernelWorker {
     if (needBroadWake) {
       this.scheduleWakeBlockedRetries(entry);
     }
-  }
-
-  #hostFencePollTimer: ReturnType<typeof setTimeout> | undefined;
-
-  /**
-   * GL fences on a separate native context that the kernel exported as
-   * sync_files (decision D-17). The kernel lists the ones a waiter waits on
-   * and the ones it released; the host releases those, observes the others'
-   * native status and reports each signal. Runs only after the kernel's
-   * fenceHostWork wake event or while a listed fence is still pending, so a
-   * machine with no waited separate-context fence does no fence work.
-   * Returns whether any fence signaled (parked waiters must retry).
-   */
-  #runHostFencePassWithinKernelEntry(entry: KernelWorkerEntryContext): boolean {
-    const retained = this.#kernel.exportedFenceCount();
-    if (retained === 0) return false;
-    const bytes = retained * 8;
-    const records = this.#requireMainScratchRegion().withLease((lease) => {
-      const count = this.#invokeEntryScratchExport(
-        entry, lease, "kernel_dri_fence_host_requests",
-        [lease.exportPointer(0, bytes), bytes],
-      );
-      // Every request names a fence this host retains, so it fits.
-      if (!Number.isSafeInteger(count) || count < 0 || count > retained) {
-        throw new KernelScratchError(
-          `kernel GL fence requests returned invalid count ${count}`,
-          EIO,
-        );
-      }
-      return count > 0 ? lease.copyOut(0, count * 8) : new Uint8Array(0);
-    });
-    const signal = this.#kernelInstanceForEntry(entry).exports
-      .kernel_dri_fence_host_signal as (id: number, error: number) => number;
-    const view = new DataView(records.buffer, records.byteOffset, records.byteLength);
-    let pending = false;
-    let signaled = false;
-    for (let offset = 0; offset < records.byteLength; offset += 8) {
-      const id = view.getUint32(offset, true);
-      const request = view.getUint32(offset + 4, true);
-      if (request === 2) {
-        this.#kernel.releaseExportedFence(id);
-        continue;
-      }
-      if (request !== 1) {
-        throw new Error(`kernel GL fence request ${request} for export ${id} is unknown`);
-      }
-      const status = this.#kernel.pollExportedFence(id);
-      if (status === false) {
-        pending = true;
-        continue;
-      }
-      // A lost context can never complete the fence: it signals with EIO,
-      // as a device loss completes Linux fences with an error.
-      const rc = signal(id, status === true ? 0 : -EIO);
-      if (rc !== 0 && rc !== 1) {
-        throw new Error(`kernel rejected the signal of GL fence export ${id}: ${rc}`);
-      }
-      signaled = true;
-    }
-    if (pending) this.#armHostFencePoll();
-    return signaled;
-  }
-
-  /** WebGL reports a sync's status only as of the last completed task, so
-   * one poll per worker turn is the finest useful cadence. */
-  #armHostFencePoll(): void {
-    if (this.#hostFencePollTimer !== undefined) return;
-    this.#hostFencePollTimer = this.#registerTimeout(() => {
-      this.#hostFencePollTimer = undefined;
-      this.#runOrDeferKernelEntry("GL fence poll", (entry) => {
-        if (this.#runHostFencePassWithinKernelEntry(entry)) {
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        }
-        return undefined;
-      });
-    }, 0);
   }
 
   /** STOPPED/CONTINUED are waitable even when SA_NOCLDSTOP suppresses SIGCHLD. */
@@ -22074,12 +21943,6 @@ export class CentralizedKernelWorker {
       if (this.hostReaped?.has(channel.pid)) return;
     }
 
-    // Frozen retries do not run the original dispatch's post-syscall tail.
-    // Use the captured operation, not a mutable channel header, when this
-    // retry finally reports imported-buffer readiness.
-    if (snapshot.syscallNr === SYS_POLL || snapshot.syscallNr === SYS_PPOLL) {
-      this.#syncImportedBosBeforeResume(channel, result.retVal);
-    }
     this.completeChannel(
       channel,
       snapshot.syscallNr,
@@ -23376,9 +23239,6 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // Imported-bo coherence on readiness, as for poll/ppoll and epoll: a
-    // select-based importer wakes here to re-read long-lived mappings.
-    this.#syncImportedBosBeforeResume(channel, retVal);
     this.completeChannel(
       channel,
       SYS_SELECT,
@@ -23582,7 +23442,6 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    this.#syncImportedBosBeforeResume(channel, retVal);
     this.completeChannel(
       channel,
       SYS_PSELECT6,
@@ -26928,7 +26787,7 @@ export class CentralizedKernelWorker {
       // forever. Observed as: MariaDB's connection-handler thread (cloned when
       // it accepts php-fpm's DB connection) never runs its first syscall, so
       // the WordPress-over-MariaDB demo never gets a MySQL greeting and hangs.
-      this.completeChannelRaw(channel, 0, 0, entry, false, false, 'thread');
+      this.completeChannelRaw(channel, 0, 0, entry, false, 'thread');
       entry.deferProtocolEffect(() => {
         this.callbacks.onThreadExit?.(
           channel.pid,
@@ -31377,9 +31236,6 @@ export class CentralizedKernelWorker {
         this.sharedMappings.set(prepared.childPid, childSharedMap);
         sharedPublished = true;
       }
-      if (!this.#kernel.bos.primeProcessMappings(prepared.childPid, prepared.childMemory)) {
-        throw new Error("Inherited DRI mapping publication failed");
-      }
     } catch (cause) {
       // A trapped kernel generation cannot authorize rollback writes. Its
       // fatal boundary owns containment; ordinary host failures still unwind.
@@ -35523,876 +35379,88 @@ export class CentralizedKernelWorker {
 
   // ---- DRI/KMS presenter wiring ------------------------------------------
 
-  /** Live `/dev/dri/renderD128` GBM bos. Pixel storage for a bound bo
-   *  lives in the owning process's wasm Memory at the binding range;
-   *  consumers read pixels by projecting `[addr, addr+len)` onto the
-   *  SAB returned by `getProcessMemory(pid)`. */
-  get bos() {
-    return this.#kernel.bos;
-  }
-
-  get gl() {
-    return this.#kernel.gl;
-  }
-
   get kms() {
     return this.#kernel.kms;
   }
 
-  /** Register an `OffscreenCanvas` (and optional stats SAB) as the
-   *  scanout target for a CRTC. Starts the vblank pump on first
-   *  attach.
+  /** Report the display a CRTC is shown on. The kernel derives the
+   *  connector's preferred mode from it (`kernel_kms_report_display`,
+   *  `runtime_core::dri::modes::preferred_mode_size`); this resolves with
+   *  that mode and the size presenters draw at, once the kernel has it.
    *
-   *  `opts.mode` selects how the canvas is painted:
-   *  - `"auto"` (default): the pump never grabs a 2D context. If the
-   *    DRM-master pid later calls `eglCreateContext`, the GL bridge's
-   *    auto-attach path claims the canvas for WebGL2 and the user
-   *    program paints directly. Slots 5/6 (commit count, last µs)
-   *    still tick from kernel-side PAGE_FLIP state.
-   *  - `"2d"`: legacy CPU-blit path. The pump eagerly grabs 2D here
-   *    and copies the kernel's scanout BO into the canvas each frame.
-   *    Used by demos that render into the FB via memcpy rather than GL.
-   *  - `"webgl2-scanout"`: pump-owned WebGL2 presenter. The pump uploads
-   *    the scanout BO to a texture each frame and draws it as a
-   *    mipmapped, letterboxed quad — the XRGB→RGB swizzle happens in
-   *    the fragment shader and the scale/filter on the GPU. Combine
-   *    with `setKmsDisplaySize` to render at display resolution.
-   *    Used by CPU compositors (wlcompositor's dumb-bo + PAGE_FLIP).
-   *  - `"webgl2"`: marks the canvas as GL-owned up front. Pump never
-   *    blits. Same effect as auto + a later `markKmsCanvasGlOwned`,
-   *    but spares the GL bridge from racing the pump's 2D acquisition. */
-  attachKmsCanvas(
-    crtc_id: number,
-    canvas: OffscreenCanvas,
-    statsSab?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas; bitmapPort?: MessagePort },
-  ): void {
-    // An embedder may attach a NEW OffscreenCanvas for the same CRTC;
-    // a presenter cached against the old canvas would keep painting the
-    // orphaned bitmap (getContext on the new canvas is never called).
-    // Cached `null` failures are dropped too — the new canvas may accept
-    // a context the old one refused.
-    if (this.kmsCanvases.get(crtc_id) !== canvas) {
-      this.releaseKmsPresenter(crtc_id);
-      this.kmsGlPresenters.delete(crtc_id);
-      // A program's GL session owns the CRTC's current canvas, and a WebGL
-      // context cannot move to another canvas: it keeps drawing into the old
-      // one until the session ends (markKmsCanvasGlReleased), so this new
-      // canvas stays blank meanwhile. Say so instead of failing silently.
-      // Panes avoid this by mounting KernelHost.kmsDisplayCanvas, the one
-      // canvas per CRTC for the kernel's lifetime, so a remount re-attaches
-      // the SAME canvas; only an embedder attaching a second, different
-      // canvas reaches this.
-      if (this.kmsModeBeforeGlOwn.has(crtc_id)) {
-        console.warn(
-          `kms: crtc ${crtc_id} got a new canvas while a GL session owns the ` +
-          `current one; the new canvas stays blank until that session ends`,
-        );
-      }
-    }
-    const priorRelay = this.kmsBitmapRelays.get(crtc_id);
-    if (priorRelay) this.retireKmsBitmapRelay(priorRelay);
-    this.kmsBitmapRelays.delete(crtc_id);
-    this.kmsBitmapCursorCanvases.delete(crtc_id);
-    if (opts?.bitmapPort) {
-      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Keep ordinary
-      // bitmap capture until this particular scanout canvas is restored.
-      const capture = useChromiumKmsBitmapRecovery() ? this.restoredKmsCapture(canvas) : undefined;
-      this.kmsBitmapRelays.set(crtc_id, new KmsBitmapRelay(opts.bitmapPort, error => {
-        this.callbacks.onHostDiagnostic?.({pid: 0, source: 'kms-bitmap-relay', message: error.message + (error.cause === undefined ? '' : ': ' + String(error.cause))});
-      }, capture));
-      if (opts.cursorCanvas) this.kmsBitmapCursorCanvases.set(crtc_id, opts.cursorCanvas);
-    }
-    const statsView = statsSab === undefined
-      ? undefined
-      : new Int32Array(statsSab);
-    this.kmsCanvases.set(crtc_id, canvas);
-    if (opts?.cursorCanvas) this.kmsCursorPlanes.set(crtc_id, new KmsCursorPlane(opts.cursorCanvas));
-    else this.kmsCursorPlanes.delete(crtc_id);
-    if (statsView) this.kmsStatsViews.set(crtc_id, statsView);
-    const mode = opts?.mode ?? "auto";
-    if (mode === "2d") {
-      // Eagerly acquire 2D so the first tickVblank can blit without a
-      // round-trip. If acquisition fails (some other path already
-      // claimed the canvas), the pump will skip the blit branch and
-      // slots 0/1/4 stay 0 — better than throwing.
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        this.kmsContexts.set(crtc_id, ctx);
-        this.kmsContextMode.set(crtc_id, "2d");
-      }
-    } else if (mode === "webgl2" || mode === "webgl2-scanout") {
-      // webgl2-scanout defers context creation to the first tick so a
-      // host without WebGL2 (Node) degrades to stats-only instead of
-      // failing the attach.
-      this.kmsContextMode.set(crtc_id, mode);
-      // Arm loss/restore now — a GL claim can precede the first tick.
-      if (typeof canvas.addEventListener === "function") {
-        this.hookKmsContextLoss(canvas);
-      }
-    }
-    this.startVblankPump();
-  }
-
-  /** Report the embedder-side display size (device pixels) for a CRTC's
-   *  canvas. The `"webgl2-scanout"` presenter consumes it: the
-   *  drawing buffer is resized to match and the scanout texture is
-   *  GPU-scaled into it, so the page compositor never rescales an
-   *  fb-sized bitmap. Callers typically feed this from a ResizeObserver
-   *  with `devicePixelContentBoxSize`. Zero/negative dims are ignored
-   *  (a hidden pane reports 0×0 — keep the last real size).
+   *  - Without `grid`, `width` x `height` is the display in device pixels
+   *    (a ResizeObserver's `devicePixelContentBoxSize`): presenters draw
+   *    at it, and `physicalMm`, when given, is its physical size, from
+   *    which a compositor derives its output scale.
+   *  - With `grid`, it is a reference grid (CSS pixels over the image's
+   *    scale) and `grid.maximum` the image's declared maximum mode, if
+   *    any. Presenters draw at the derived mode, and the connector
+   *    reports it at the CSS reference density; `physicalMm` is unused.
    *
-   *  The pointer's fixed device range remains independent of this size;
-   *  SDL and libinput cache it before the first frame and across modesets.
-   *
-   *  `physicalMm`, when given, is the display's physical size; the kernel
-   *  reports it on the connector, where a compositor derives its output
-   *  scale from the display's DPI. */
+   *  A zero or negative size (a hidden pane) changes nothing: the kernel
+   *  keeps the last mode, and this resolves with it. The pointer's fixed
+   *  device range remains independent of this size; SDL and libinput
+   *  cache it before the first frame and across modesets. */
   setKmsDisplaySize(
     crtc_id: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    if (!(width >= 1) || !(height >= 1)) return;
-    // Sanity cap: a bogus resize report must not allocate an absurd
-    // drawing buffer.
-    const display: KmsDisplaySize = {
-      width: Math.min(Math.round(width), 4096),
-      height: Math.min(Math.round(height), 4096),
-    };
-    // Millimetres are only meaningful when both are positive and sane (a
-    // 10 m display is a bogus report, not a physical size).
-    if (
-      physicalMm && physicalMm.width >= 1 && physicalMm.height >= 1 &&
-      physicalMm.width <= 10_000 && physicalMm.height <= 10_000
-    ) {
-      display.mmWidth = Math.round(physicalMm.width);
-      display.mmHeight = Math.round(physicalMm.height);
-    }
-    this.kmsDisplaySizes.set(crtc_id, display);
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const visible = width >= 1 && height >= 1;
+    // In 1/256 pixel, bounded to the u32 the export takes.
+    const subpixels = (value: number) => visible
+      ? Math.min(Math.round(value * 256), 0xffff_ffff) >>> 0 : 0;
+    const whole = (value: number | undefined) =>
+      Number.isFinite(value) && value! >= 1 ? Math.min(Math.round(value!), 0xffff_ffff) >>> 0 : 0;
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry("KMS display report", (entry) => {
+        const report = this.#kernelInstanceForEntry(entry).exports.kernel_kms_report_display as
+          | ((crtc: number, w: number, h: number, maxW: number, maxH: number,
+              mmW: number, mmH: number, flags: number) => number)
+          | undefined;
+        if (typeof report !== "function") {
+          reject(new Error("kernel has no kernel_kms_report_display export"));
+          return undefined;
+        }
+        const w = subpixels(width), h = subpixels(height);
+        const maxW = whole(grid?.maximum?.width), maxH = whole(grid?.maximum?.height);
+        const mmW = grid ? 0 : whole(physicalMm?.width), mmH = grid ? 0 : whole(physicalMm?.height);
+        const flags = grid ? 1 : 0;
+        const packed = report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags) >>> 0;
+        if (packed === 0) {
+          resolve(undefined);
+          return undefined;
+        }
+        const mode = { width: packed >>> 16, height: packed & 0xffff };
+        this.kmsModeSizes.set(crtc_id, mode);
+        if (visible) {
+          // Sanity cap: a bogus resize report must not allocate an absurd
+          // drawing buffer.
+          const display = grid ? mode : {
+            width: Math.min(Math.round(width), 4096),
+            height: Math.min(Math.round(height), 4096),
+          };
+          this.kmsDisplaySizes.set(crtc_id, display);
+          this.#setKgpuDisplaySize(crtc_id, display.width, display.height);
+        }
+        const display = this.kmsDisplaySizes.get(crtc_id);
+        resolve({ mode, ...(display ? { display: { ...display } } : {}) });
+        return undefined;
+      });
+    });
   }
 
-  /** Attach a stats SAB for a CRTC without registering a scanout canvas.
-   *  Slots 5/6 (kernel commit count + last-frame µs) are populated by
-   *  the vblank pump regardless of whether the same crtc owns a blit
-   *  target. Used by demos that render through the GL bridge while
-   *  still driving real `drmModePageFlip` ioctls. */
+  /** Attach a stats SAB for a CRTC. The GPU worker's presenter writes
+   *  slots 0-4 and 7 (`#kgpuFrameStats`); the kernel's commit count, last
+   *  frame interval, master pid and scanout state (5, 6, 8, 9) are written
+   *  after each display vblank (`#afterDisplayVblank`). */
   attachKmsStats(crtc_id: number, statsSab: SharedArrayBuffer): void {
     this.kmsStatsViews.set(
       crtc_id,
       new Int32Array(statsSab),
     );
-    this.startVblankPump();
-  }
-
-  /**
-   * Imported-bo coherence before a ready wait or successful receive resumes.
-   * The GbmBoRegistry is
-   * bind-boundary-synced (host/src/dri/registry.ts): an importer's
-   * long-lived mmap of another process's bo holds the mmap-time snapshot
-   * until refreshed. A compositor wakes from its wait -- poll, ppoll,
-   * epoll_wait, select or pselect6 -- to process a client's commit, so every
-   * one of them refreshes the importer's mappings when it reports ready fds.
-   * A later message can arrive during that drain, so successful receive
-   * completions refresh again after their output writes are materialized.
-   */
-  #syncImportedBosBeforeResume(channel: ChannelInfo, readyCount: number): void {
-    if (readyCount > 0 && this.#kernel.bos.hasStaleableImports(channel.pid)) {
-      if (!this.isRegisteredChannel(channel)) return;
-      this.#kernel.bos.syncImportsForPid(channel.pid, channel.memory);
-    }
-  }
-
-  private startVblankPump(): void {
-    if (
-      this.vblankClock
-      || !this.#initialized
-      || this.#kernelInstance === null
-      || this.#kernelFatalError !== null
-    ) {
-      return;
-    }
-    const scheduleFrame = this.#scheduleFrame;
-    const cancelFrame = this.#cancelFrame;
-    const clock: VblankClock = new VblankClock({
-      now: () => kernelEntryIntrinsicApply(
-        this.#performanceNow, this.#performanceReceiver, [],
-      ) as number,
-      setTimer: (callback, delayMs) => {
-        const timer = kernelEntryIntrinsicApply(
-          this.#scheduleTimeout,
-          this.#schedulerReceiver,
-          [callback, delayMs],
-        ) as ReturnType<typeof setTimeout>;
-        // Node only: prevent the pump from blocking process exit.
-        (timer as { unref?: () => void }).unref?.();
-        return timer;
-      },
-      clearTimer: (timer) => {
-        kernelEntryIntrinsicApply(
-          this.#cancelTimeout,
-          this.#schedulerReceiver,
-          [timer],
-        );
-      },
-      requestFrame: scheduleFrame === undefined
-        ? undefined
-        : (callback) => kernelEntryIntrinsicApply(
-          scheduleFrame, this.#schedulerReceiver, [callback],
-        ),
-      cancelFrame: cancelFrame === undefined
-        ? undefined
-        : (handle) => {
-          kernelEntryIntrinsicApply(
-            cancelFrame, this.#schedulerReceiver, [handle],
-          );
-        },
-    }, (timeMs) => {
-      this.#runScheduledListenerRoot("vblank clock", () => {
-        if (this.vblankClock !== clock) {
-          clock.stop();
-          return;
-        }
-        if (
-          this.#kernelFatalError !== null
-          || !this.#initialized
-          || this.#kernelInstance === null
-        ) {
-          clock.stop();
-          if (this.vblankClock === clock) this.vblankClock = null;
-          return;
-        }
-        this.#tickVblank(clock, timeMs);
-      });
-    });
-    this.vblankClock = clock;
-    clock.start();
-  }
-
-  /** One vblank at `timeMs` (the clock `#performanceNow` reads): a display
-   *  frame's timestamp, or the moment a timer tick fired. */
-  #tickVblank(clock: VblankClock, timeMs: number): void {
-    this.#runOrDeferKernelEntry(
-      "vblank tick",
-      (entry) => {
-        if (this.vblankClock !== clock) return;
-        // The kernel stamps the vblank with its own CLOCK_MONOTONIC minus
-        // the vblank's age, measured here at the call because a busy gate
-        // can defer this entry past the frame. A kernel without
-        // kernel_vblank_elapsed (an additive export) stamps the call time.
-        const vblankElapsed = entry.instance.exports.kernel_vblank_elapsed as
-          ((elapsedUs: number) => number) | undefined;
-        if (vblankElapsed) {
-          const now = kernelEntryIntrinsicApply(
-            this.#performanceNow, this.#performanceReceiver, [],
-          ) as number;
-          vblankElapsed(Math.min(0xffff_ffff, Math.max(0, Math.round((now - timeMs) * 1000))));
-        } else {
-          (entry.instance.exports.kernel_vblank as (() => number) | undefined)?.();
-        }
-        // kernel_vblank just drained any pending page-flips into each open
-        // card0 fd's `event_ring`. Wake blocked DRM poll() callers now
-        // instead of letting them spin on the generic safety-net retry —
-        // without this hook the C-side frame loop is capped well below the
-        // 60 Hz tick unless something else (mouse input, etc.) triggers a
-        // wake. Gated on flip activity: the worker is single-threaded, so
-        // a flip queued before this tick's kernel_vblank moved the host
-        // latch counter, and a tick with no new latch retired nothing —
-        // waking then would retry every parked poll/select in the system
-        // at 60 Hz for no reason.
-        const flips = this.#kernel.kms.flipCount();
-        // The same tick may also have queued DRM_EVENT_VBLANK records or
-        // reached the target of a parked DRM_IOCTL_WAIT_VBLANK (an ioctl
-        // that returned EAGAIN onto the generic retry path). The kernel
-        // coalesces both into one flag, so a waiter returns at the vblank
-        // that satisfies it rather than at the next fallback retry timer,
-        // and a tick that satisfied nobody still wakes nothing.
-        const takeVblankWake = entry.instance.exports.kernel_kms_take_vblank_wake as
-          (() => number) | undefined;
-        const vblankWake = takeVblankWake?.() === 1;
-        if (flips !== this.vblankFlipCount || vblankWake) {
-          this.vblankFlipCount = flips;
-          this.scheduleWakeBlockedRetries(entry);
-        }
-
-        // Cursor pixels are already owned copies; the detached presenter
-        // never reads guest memory and cannot expose an unfinished GL frame.
-        // WHY: consume coalesced state before touching the old cursor BO: a
-        // newer ioctl may already have released it. All Wasm reads stay in
-        // this entry, and the presenter receives only owned pixel copies.
-        let cursor: KmsCursor | undefined;
-        if (typeof entry.instance.exports.kernel_kms_cursor_read === "function") {
-          this.#requireMainScratchRegion().withLease(lease => {
-            const pointer = lease.exportPointer(0, KMS_CURSOR_RECORD_BYTES);
-            const count = this.#invokeEntryScratchExport(
-              entry, lease, "kernel_kms_cursor_read", [pointer, KMS_CURSOR_RECORD_BYTES],
-            );
-            if (count === KMS_CURSOR_RECORD_BYTES) {
-              cursor = this.#kernel.kms.applyCursorRecord(lease.copyOut(0, KMS_CURSOR_RECORD_BYTES));
-            }
-            else if (count !== 0) throw new Error(`Invalid KMS cursor record length: ${count}`);
-          });
-        }
-        // An accepted record already sampled its live BO in this entry.
-        // Reuse that owned snapshot once; ticks without an accepted record
-        // must still observe mapping writes and native context loss.
-        cursor ??= this.#kernel.kms.cursorSnapshot();
-        const cursorSnapshot = cursor;
-        // Retain no guest views beyond this entry. GPU scanout is synchronous
-        // while the latched framebuffer owns its BO; a different native
-        // display context receives an independent pixel copy. CPU scanout
-        // likewise snapshots its visible rows before detached presentation.
-        const commitCountFn = entry.instance.exports
-          .kernel_kms_commit_count as
-          ((id: number) => bigint) | undefined;
-        const gpuFrames = new Map<number, { direct: true } | { direct: false; pixels: Uint8Array<ArrayBuffer> }>();
-        // A dark CRTC (turned off, DPMS Off, or its framebuffer removed)
-        // shows black, not its last frame: clear each presenter's output
-        // once per dark period. Native WebGL2 outputs (a GL session owning
-        // the canvas, direct GPU scanout) are cleared inside this entry;
-        // the pump's own 2D and WebGL2 presenters in the detached phase.
-        const blanks: Array<{ crtcId: number; canvas: OffscreenCanvas }> = [];
-        for (const [crtcId, canvas] of this.kmsCanvases) {
-          if (!this.#kernel.kms.isDark(crtcId)) {
-            this.kmsBlanked.delete(crtcId);
-            continue;
-          }
-          if (this.kmsBlanked.has(crtcId)) continue;
-          getKernelGraphicsAccess(this.#kernel).blankCrtcOutput(crtcId);
-          blanks.push({ crtcId, canvas });
-        }
-        for (const [crtcId, canvas] of this.kmsCanvases) {
-          if (this.#kernel.kms.isDark(crtcId)) continue;
-          const fb = this.#kernel.kms.currentFb(crtcId);
-          if (!fb || !this.#kernel.gl.scanoutSource(fb.bo_id)) {
-            // A GL session presenting its window to this canvas: re-present
-            // its last frame when the CRTC color stage or the cursor it
-            // blends changed since (a static frame must still change).
-            if (this.kmsContextMode.get(crtcId) === "webgl2") {
-              getKernelGraphicsAccess(this.#kernel).presentCrtcOutput(crtcId);
-            }
-            continue;
-          }
-          const frame = getKernelGraphicsAccess(this.#kernel).gpuScanout(
-            fb, canvas, this.kmsContextMode.get(crtcId) !== "2d", crtcId,
-            commitCountFn ? Number(commitCountFn(crtcId) & 0x7fffffffn) : undefined);
-          if (frame) gpuFrames.set(crtcId, frame);
-        }
-        const glPresents: Array<{
-          crtcId: number;
-          canvas: OffscreenCanvas;
-          fb: HostScanout;
-          pixels: Uint8Array<ArrayBuffer>;
-          commits: number;
-          output: string;
-          gamma: KmsGamma | null;
-        }> = [];
-        // The CRTC color stage: legacy gamma applies to the CRTC output,
-        // after the cursor plane is blended over the primary. With one, the
-        // presenters below show the blended, corrected frame and the cursor
-        // overlay stands down; without one, both are shown as they are.
-        const crtcGamma = (crtcId: number) => this.#kernel.kms.gamma(crtcId);
-        const outputKey = (crtcId: number) => {
-          const gamma = crtcGamma(crtcId);
-          return gamma ? `${gamma.version}:${cursorSnapshot.version}` : "";
-        };
-        for (const [crtcId, canvas] of this.kmsCanvases) {
-          const gpu = gpuFrames.get(crtcId);
-          if (gpu?.direct || this.kmsContextMode.get(crtcId) === "2d") continue;
-          if (!gpu && this.kmsContextMode.get(crtcId) !== "webgl2-scanout") continue;
-          const selected = this.#kernel.kms.currentFb(crtcId);
-          if (!selected) continue;
-          const fb = gpu && !gpu.direct
-            ? { ...selected, pixel_format: 0x34324241, pitch: selected.width * 4 } : selected;
-          const commits = commitCountFn
-            ? Number(commitCountFn(crtcId) & 0x7fffffffn) : -1;
-          const presenter = this.kmsGlPresenters.get(crtcId);
-          const display = this.kmsDisplaySizes.get(crtcId);
-          const output = outputKey(crtcId);
-          const changed = !presenter || presenter.lastFbId !== fb.fb_id
-            || presenter.lastOffset !== fb.offset || presenter.lastOutput !== output
-            || presenter.lastCommits !== commits || presenter.texW !== fb.width
-            || presenter.texH !== fb.height || presenter.texFormat !== fb.pixel_format
-            || canvas.width !== (display?.width ?? fb.width)
-            || canvas.height !== (display?.height ?? fb.height);
-          if (!changed && presenter) {
-            presenter.probePhase = (presenter.probePhase + 1) & 3;
-            if (presenter.probePhase !== 0) continue;
-          }
-          const pixels = gpu && !gpu.direct ? gpu.pixels : this.#kernel.kms.scanoutBytes(crtcId);
-          if (!pixels) continue;
-          // The detached GL phase gets a bounded owned snapshot, never a
-          // later lookup that reads guest memory after entry authority ends.
-          // The color stage, if any, runs in the presenter's shader: the
-          // raw scanout is uploaded as it is, never corrected on the CPU.
-          glPresents.push({ crtcId, canvas, fb: { ...fb }, commits, output,
-            pixels: snapshotScanout(fb, pixels), gamma: crtcGamma(crtcId) });
-        }
-
-        // WHY: process/BO memory may change on the next ingress. Copy every
-        // scanout now; the detached canvas phase retains no Wasm view.
-        const blits: Array<{
-          crtcId: number;
-          canvas: OffscreenCanvas;
-          context: OffscreenCanvasRenderingContext2D;
-          width: number;
-          height: number;
-          pixels: Uint8Array;
-          stats: Int32Array | undefined;
-        }> = [];
-        for (const [crtcId, canvas] of this.kmsCanvases) {
-          if (this.kmsContextMode.get(crtcId) !== "2d") continue;
-          const fb = this.#kernel.kms.currentFb(crtcId);
-          const gpu = gpuFrames.get(crtcId);
-          const pixels = gpu && !gpu.direct ? gpu.pixels : fb ? this.#kernel.kms.scanoutBytes(crtcId) : null;
-          const context = this.kmsContexts.get(crtcId);
-          if (!fb || !pixels || !context) continue;
-          const width = fb.width;
-          const height = fb.height;
-          const packedPixels = gpu && !gpu.direct
-            ? scanoutRgba(0x34324241, pixels)
-            : scanoutRgba(fb.pixel_format, snapshotScanout(fb, pixels));
-          kmsCrtcOutput(packedPixels, width, height, crtcGamma(crtcId), cursorSnapshot);
-          blits.push({
-            crtcId,
-            canvas,
-            context,
-            width,
-            height,
-            pixels: packedPixels,
-            stats: this.kmsStatsViews.get(crtcId),
-          });
-        }
-
-        const commitCount = entry.instance.exports
-          .kernel_kms_commit_count as
-          ((id: number) => bigint) | undefined;
-        const lastFrameUs = entry.instance.exports
-          .kernel_kms_last_frame_us as
-          ((id: number) => bigint) | undefined;
-        const statsSnapshots: Array<{
-          stats: Int32Array;
-          scanning: boolean;
-          ownerPid: number;
-          width: number | null;
-          height: number | null;
-          commits: number;
-          lastUs: number;
-        }> = [];
-        for (const [crtcId, stats] of this.kmsStatsViews) {
-          const fb = this.#kernel.kms.currentFb(crtcId);
-          const commits = stats.length < 7
-            ? 0
-            : Number((commitCount?.(crtcId) ?? 0n) & 0x7fffffffn);
-          const lastUs = stats.length < 7
-            ? 0
-            : Number((lastFrameUs?.(crtcId) ?? 0n) & 0x7fffffffn);
-          statsSnapshots.push({
-            stats,
-            scanning: fb !== undefined && !this.#kernel.kms.isDark(crtcId),
-            ownerPid: this.#kernel.kms.getMasterPid() ?? 0,
-            width: fb?.width ?? null,
-            height: fb?.height ?? null,
-            commits,
-            lastUs,
-          });
-        }
-
-        const cursorPlanes = Array.from(this.kmsCursorPlanes, ([crtcId, plane]) => {
-          const fb = this.#kernel.kms.currentFb(crtcId);
-          const size = fb ?? connectorModeSize(this.kmsDisplaySizes.get(crtcId));
-          return { crtcId, plane, width: size.width, height: size.height, composited: crtcGamma(crtcId) !== null };
-        });
-        entry.deferObserverEffect(() => {
-          if (this.vblankClock !== clock) return undefined;
-          for (const { crtcId, plane, width, height, composited } of cursorPlanes) {
-            if (plane.present(cursorSnapshot, width, height, composited)) this.kmsBitmapRelays.get(crtcId)?.changed(1);
-          }
-          // The pump never acquires a context here: only canvases explicitly
-          // attached in 2D mode can appear in the owned snapshot.
-          for (const [crtcId, frame] of gpuFrames) {
-            if (!frame.direct) continue;
-            const stats = this.kmsStatsViews.get(crtcId);
-            if (stats) {
-              Atomics.add(stats, 0, 1); Atomics.store(stats, 1, performance.now() | 0);
-              if (stats.length > 7) Atomics.store(stats, 7, 3);
-            }
-          }
-          for (const blit of blits) {
-            if (
-              blit.canvas.width !== blit.width
-              || blit.canvas.height !== blit.height
-            ) {
-              blit.canvas.width = blit.width;
-              blit.canvas.height = blit.height;
-            }
-            const blitStart = performance.now();
-            const need = blit.pixels.byteLength;
-            let scratch = this.kmsScratchBytes.get(blit.crtcId);
-            if (!scratch || scratch.byteLength !== need) {
-              scratch = new Uint8ClampedArray(
-                new ArrayBuffer(need),
-              ) as Uint8ClampedArray<ArrayBuffer>;
-              this.kmsScratchBytes.set(blit.crtcId, scratch);
-            }
-            scratch.set(blit.pixels);
-            blit.context.putImageData(
-              new ImageData(scratch, blit.width, blit.height),
-              0,
-              0,
-            );
-            this.kmsBitmapRelays.get(blit.crtcId)?.changed(0);
-            if (blit.stats) {
-              const blitUs =
-                ((performance.now() - blitStart) * 1000) | 0;
-              Atomics.add(blit.stats, 0, 1);
-              Atomics.store(blit.stats, 1, performance.now() | 0);
-              Atomics.store(blit.stats, 4, blitUs);
-              // Slot 7: which presenter painted (1 = 2d blit, 2 = webgl2
-              // scanout). Lets embedder UIs and browser gates assert the
-              // render path without reaching into the worker.
-              if (blit.stats.length > 7) Atomics.store(blit.stats, 7, 1);
-            }
-          }
-          for (const present of glPresents) {
-            const presentStart = performance.now();
-            const painted = this.presentKmsGlScanout(
-              present.crtcId,
-              present.canvas,
-              present.fb,
-              present.commits,
-              present.pixels,
-              present.output,
-              present.gamma,
-              cursorSnapshot,
-            );
-            if (!painted) continue;
-            this.kmsBitmapRelays.get(present.crtcId)?.changed(0);
-            const presentUs =
-              ((performance.now() - presentStart) * 1000) | 0;
-            const stats = this.kmsStatsViews.get(present.crtcId);
-            if (stats) {
-              Atomics.add(stats, 0, 1);
-              Atomics.store(stats, 1, performance.now() | 0);
-              Atomics.store(stats, 4, presentUs);
-              if (stats.length > 7) Atomics.store(stats, 7, 2);
-            }
-          }
-          for (const { crtcId, canvas } of blanks) {
-            if (this.kmsContextMode.get(crtcId) === "2d") {
-              const context = this.kmsContexts.get(crtcId);
-              if (context) {
-                context.fillStyle = "#000";
-                context.fillRect(0, 0, canvas.width, canvas.height);
-              }
-            }
-            const presenter = this.kmsGlPresenters.get(crtcId);
-            if (presenter && !presenter.gl.isContextLost()) {
-              const gl = presenter.gl;
-              gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-              gl.clearColor(0, 0, 0, 1);
-              gl.clear(gl.COLOR_BUFFER_BIT);
-              // Present the next lit frame even if it is the same buffer.
-              presenter.lastFbId = -1;
-            }
-            this.kmsBlanked.add(crtcId);
-            this.kmsBitmapRelays.get(crtcId)?.changed(0);
-          }
-          for (const [crtcId, relay] of this.kmsBitmapRelays) {
-            const canvas = this.kmsCanvases.get(crtcId);
-            if (canvas) relay.present(canvas, this.kmsBitmapCursorCanvases.get(crtcId));
-          }
-          for (const snapshot of statsSnapshots) {
-            // Display capability outlives applications. Publish ownership
-            // even without a framebuffer so consumers can observe release.
-            if (snapshot.stats.length > 8) {
-              Atomics.store(snapshot.stats, 8, snapshot.ownerPid);
-            }
-            // Whether the CRTC scans out at all: a dark CRTC reads 0 on
-            // every host, Node stats consumers included.
-            if (snapshot.stats.length > 9) {
-              Atomics.store(snapshot.stats, 9, snapshot.scanning ? 1 : 0);
-            }
-            if (snapshot.width !== null && snapshot.height !== null) {
-              Atomics.store(snapshot.stats, 2, snapshot.width);
-              Atomics.store(snapshot.stats, 3, snapshot.height);
-            }
-            if (snapshot.stats.length >= 7) {
-              Atomics.store(snapshot.stats, 5, snapshot.commits);
-              Atomics.store(snapshot.stats, 6, snapshot.lastUs);
-            }
-          }
-          return undefined;
-        });
-      },
-    );
-  }
-
-  /** Copy the SAB-backed scanout view into a cached plain-ArrayBuffer
-   *  scratch. Both presenters need it: `ImageData` rejects SAB-backed
-   *  views and WebGL refuses to upload from them. Resized on bo
-   *  geometry change so the pump doesn't allocate 8 MB/frame at 1080p. */
-  private kmsScratchFor(crtc_id: number, pixels: Uint8Array, need: number): Uint8ClampedArray<ArrayBuffer> {
-    let scratch = this.kmsScratchBytes.get(crtc_id);
-    if (!scratch || scratch.byteLength !== need) {
-      scratch = new Uint8ClampedArray(new ArrayBuffer(need)) as Uint8ClampedArray<ArrayBuffer>;
-      this.kmsScratchBytes.set(crtc_id, scratch);
-    }
-    scratch.set(pixels);
-    return scratch;
-  }
-
-  /** `mode: "webgl2-scanout"`: upload the scanout bo to a texture and
-   *  draw it as a letterboxed fullscreen triangle. The R/B swizzle
-   *  happens in the fragment shader; scaling + trilinear filtering on
-   *  the GPU at the embedder-reported display resolution. Presents only
-   *  when the frame actually changed (see the change gate below). */
-  private presentKmsGlScanout(
-    crtc_id: number,
-    canvas: OffscreenCanvas,
-    fb: HostScanout,
-    commits: number,
-    pixels: Uint8Array<ArrayBuffer>,
-    output = "",
-    gamma: KmsGamma | null = null,
-    cursor: KmsCursor | null = null,
-  ): boolean {
-    const presenter = this.ensureKmsGlPresenter(crtc_id, canvas);
-    if (!presenter) return false;
-    const { gl, tex } = presenter;
-    if (gl.isContextLost()) {
-      console.warn(
-        `kms: webgl2 context lost on crtc ${crtc_id}; presenter stands down until restore`,
-      );
-      this.kmsGlPresenters.set(crtc_id, null);
-      const stats = this.kmsStatsViews.get(crtc_id);
-      if (stats && stats.length > 7) Atomics.store(stats, 7, 0);
-      return false;
-    }
-    // Drawing buffer tracks the display size when the embedder reports
-    // one (setKmsDisplaySize), else the framebuffer size. Rendering at
-    // display resolution means the page compositor maps the canvas 1:1
-    // instead of rescaling an fb-sized bitmap a second time.
-    const disp = this.kmsDisplaySizes.get(crtc_id);
-    const cw = disp?.width ?? fb.width;
-    const ch = disp?.height ?? fb.height;
-    // Present-on-change gate. Flip-driven renderers change the scanout
-    // through SETCRTC (fb_id changes) or PAGE_FLIP (commit count
-    // advances), so an unchanged pair usually means a byte-identical
-    // frame — skip the 8 MB scanout sync, texture upload and draw
-    // entirely instead of redoing them at 60 Hz. Geometry/display-size
-    // changes re-present the same content at the new size. Scanout
-    // mutations that never tick the commit count are backstopped by
-    // the ~15 Hz content probe (see KmsGlPresenter.probePhase).
-    const changed =
-      presenter.lastFbId !== fb.fb_id ||
-      presenter.lastOffset !== fb.offset ||
-      presenter.lastCommits !== commits ||
-      presenter.lastOutput !== output ||
-      presenter.texW !== fb.width ||
-      presenter.texH !== fb.height ||
-      presenter.texFormat !== fb.pixel_format ||
-      canvas.width !== cw ||
-      canvas.height !== ch;
-    const previous = this.kmsScratchBytes.get(crtc_id);
-    // A sparse checksum can miss a single changed pixel (or collide). Compare
-    // the exact bounded snapshot against the last host-owned upload instead.
-    if (!changed && previous?.byteLength === pixels.byteLength &&
-        previous.every((value, index) => value === pixels[index])) return false;
-    return getKernelGraphicsAccess(this.#kernel).withGraphicsState(gl, () => {
-      resetKmsGlState(gl);
-      gl.useProgram(presenter.prog);
-      gl.bindVertexArray(presenter.vao);
-      const presentStart = performance.now();
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
-      }
-      const format = scanoutFormat(fb.pixel_format);
-      const scratch = this.kmsScratchFor(crtc_id, pixels, pixels.byteLength);
-      // Packed and half-float types upload from views of their element size.
-      const data = format.encoding === ScanoutEncoding.Rgb565 || format.encoding === ScanoutEncoding.Float
-        ? new Uint16Array(scratch.buffer, scratch.byteOffset, scratch.byteLength / 2)
-        : format.encoding === ScanoutEncoding.Unorm10
-          ? new Uint32Array(scratch.buffer, scratch.byteOffset, scratch.byteLength / 4) : scratch;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      // R8 and GR88 sample as (r, 0, 0) and (r, g, 0), their scanout colors.
-      const { internalFormat, format: external, type } = format.gl;
-      if (presenter.texW !== fb.width || presenter.texH !== fb.height || presenter.texFormat !== fb.pixel_format) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat,
-          fb.width, fb.height, 0, external, type, data);
-        presenter.texW = fb.width;
-        presenter.texH = fb.height;
-        presenter.texFormat = fb.pixel_format;
-      } else {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, fb.width, fb.height, external, type, data);
-      }
-      // The CRTC output stage, computed per scanout pixel at framebuffer
-      // size before the scaled draw filters it for the display: a 10-bit or
-      // half-float scanout reduced to 8 bits as every presenter reduces it
-      // (scanout-format.ts), then with a LUT the cursor blended over it and
-      // the LUT applied. Other formats without a LUT draw directly.
-      const reduced = format.encoding === ScanoutEncoding.Unorm10 || format.encoding === ScanoutEncoding.Float;
-      if (gamma || reduced) {
-        if (presenter.stage && !presenter.stage.usable(gl)) presenter.stage = null;
-        presenter.stage ??= KmsColorStage.create(gl);
-        const output = presenter.stage.render({ texture: tex, topFirst: true, bgr: format.bgr,
-          encoding: format.encoding, opaque: true }, fb.width, fb.height, gamma, cursor);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.useProgram(presenter.prog);
-        gl.bindVertexArray(presenter.vao);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, output);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, presenter.degraded ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
-        if (presenter.bgrUniform !== null) gl.uniform1i(presenter.bgrUniform, 0);
-      } else {
-        if (presenter.stage) {
-          // The stage ended; its textures are a frame's worth of memory.
-          presenter.stage.release();
-          presenter.stage = null;
-          gl.useProgram(presenter.prog);
-          gl.bindVertexArray(presenter.vao);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-        }
-        if (presenter.bgrUniform !== null) gl.uniform1i(presenter.bgrUniform, format.bgr ? 1 : 0);
-      }
-      if (!presenter.degraded) gl.generateMipmap(gl.TEXTURE_2D);
-      // Contain-fit letterbox, same math as the Modeset pane's
-      // toCanvasCoords / the wayland spec's desktopPoint (which assume
-      // the fb sits centered and aspect-true inside the canvas). Bars
-      // are cleared to black; the viewport clips the triangle to the
-      // content rect.
-      const scale = Math.min(cw / fb.width, ch / fb.height);
-      const vw = Math.max(1, Math.round(fb.width * scale));
-      const vh = Math.max(1, Math.round(fb.height * scale));
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.viewport((cw - vw) >> 1, (ch - vh) >> 1, vw, vh);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      presenter.lastFbId = fb.fb_id;
-      presenter.lastOffset = fb.offset;
-      presenter.lastCommits = commits;
-      presenter.lastOutput = output;
-      // Adaptive quality: a steady-state present that blows the 60 Hz
-      // frame budget means GL is running in software (headless Chromium's
-      // SwiftShader) where the mip chain + trilinear fullscreen draw cost
-      // tens of ms and would starve the kernel worker between presents.
-      // Fall back to plain bilinear once, permanently. Hardware GL
-      // presents in well under a millisecond; a false trip (a GC pause
-      // landing mid-present) costs filtering quality only. The first
-      // present is exempt — it pays one-off allocation costs.
-      if (!presenter.degraded && presenter.presentCount > 0 &&
-          performance.now() - presentStart > 16) {
-        presenter.degraded = true;
-        // The scanout texture itself, whichever texture this present drew:
-        // without mipmaps a mipmapped filter would leave it incomplete.
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      }
-      presenter.presentCount++;
-      return true;
-    });
-  }
-
-  /** Arm loss/restore listeners on a scanout canvas. Installed at attach
-   *  time, NOT first presenter build: a program GL session can claim the
-   *  canvas before the pump ever builds a presenter (the GPU compositor
-   *  boots straight into `markKmsCanvasGlOwned`), and a loss that fires
-   *  before the listener exists is never cancelled — the browser then
-   *  never restores the context and every later rebuild finds it dead.
-   *  Loss stands the presenter down; `preventDefault()` opts into
-   *  restoration; restore drops the cache so the next tick rebuilds. */
-  private hookKmsContextLoss(canvas: OffscreenCanvas): void {
-    if (this.kmsContextLossHooked.has(canvas)) return;
-    this.kmsContextLossHooked.add(canvas);
-    canvas.addEventListener("webglcontextlost", (event: Event) => {
-      event.preventDefault();
-      for (const [id, c] of this.kmsCanvases) {
-        if (c !== canvas) continue;
-        console.warn(
-          `kms: webgl2 context lost on crtc ${id}; presenter stands down until restore`,
-        );
-        this.kmsGlPresenters.set(id, null);
-        const stats = this.kmsStatsViews.get(id);
-        if (stats && stats.length > 7) Atomics.store(stats, 7, 0);
-      }
-    });
-    canvas.addEventListener("webglcontextrestored", () => {
-      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Native canvas
-      // snapshots can lose the restored framebuffer even as drawing resumes.
-      this.kmsRestoredCanvases.add(canvas);
-      for (const [id, c] of this.kmsCanvases) {
-        if (c !== canvas) continue;
-        console.warn(
-          `kms: webgl2 context restored on crtc ${id}; rebuilding the presenter`,
-        );
-        this.kmsGlPresenters.delete(id);
-      }
-    });
-  }
-
-  // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] The bounded
-  // relay owns one capture at a time, so reuse one device-sized image for it.
-  private restoredKmsCapture(canvas: OffscreenCanvas): (source: OffscreenCanvas) => Promise<ImageBitmap | null> | null {
-    let image: ImageData | undefined;
-    return source => {
-      if (source !== canvas || !this.kmsRestoredCanvases.has(source)) return createImageBitmap(source);
-      const gl = getCanvasWebGl2Context(source);
-      if (!gl || gl.isContextLost() || gl.drawingBufferWidth === 0 || gl.drawingBufferHeight === 0) return null;
-      if (image?.width !== source.width || image.height !== source.height) {
-        image = new ImageData(source.width, source.height);
-      }
-      const currentImage = image;
-      try {
-        const captured = getKernelGraphicsAccess(this.#kernel).withGraphicsState(gl, () => readRestoredKmsPixels(gl, currentImage));
-        if (!captured) return null;
-      } catch (error) {
-        return gl.isContextLost() ? null : confirmLossAfterCaptureError(source, gl, error);
-      }
-      // WebGL rows start at the lower edge, whereas ImageData starts at the top.
-      return createImageBitmap(currentImage, { imageOrientation: "flipY" });
-    };
-  }
-
-  private releaseKmsPresenter(crtcId: number): void {
-    const presenter = this.kmsGlPresenters.get(crtcId);
-    if (!presenter) return;
-    getKernelGraphicsAccess(this.#kernel).withGraphicsState(presenter.gl,
-      () => releaseKmsGlPresenter(presenter));
-  }
-
-  /** Lazily acquire the WebGL2 presenter for a `webgl2-scanout` CRTC.
-   *  A failed acquisition (no WebGL2 on this host, context refused) is
-   *  cached as `null` so the pump doesn't retry getContext at 60 Hz —
-   *  the CRTC then degrades to stats-only, which is exactly what the
-   *  Node host wants. */
-  private ensureKmsGlPresenter(crtc_id: number, canvas: OffscreenCanvas): KmsGlPresenter | null {
-    const cached = this.kmsGlPresenters.get(crtc_id);
-    if (cached !== undefined) return cached;
-    let presenter: KmsGlPresenter | null = null;
-    try {
-      this.hookKmsContextLoss(canvas);
-      const gl = getCanvasWebGl2Context(canvas);
-      if (gl && typeof gl.createTexture === "function") {
-        presenter = getKernelGraphicsAccess(this.#kernel).withGraphicsState(gl, () => buildKmsGlPresenter(gl));
-      }
-    } catch (error) {
-      // A refused native cleanup is fatal, never an unavailable presenter.
-      rethrowNativeGlFault(error);
-      presenter = null;
-    }
-    if (!presenter) {
-      // Loud one-shot: a silently-cached failure looks like a black
-      // canvas with advancing flip counters and is miserable to debug.
-      console.warn(
-        `kms: webgl2-scanout presenter unavailable for crtc ${crtc_id} ` +
-        `(WebGL2 context refused or shader build failed); CRTC degrades to stats-only`,
-      );
-    }
-    this.kmsGlPresenters.set(crtc_id, presenter);
-    return presenter;
   }
 }
 

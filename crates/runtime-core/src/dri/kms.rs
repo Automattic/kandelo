@@ -432,6 +432,10 @@ pub struct KmsDevice {
     /// The connector's `EDID` blob (device-owned, see `dri::edid`), 0
     /// before the first probe.
     pub(crate) edid_blob: u32,
+    /// The display the host last reported (`report_display`), from which
+    /// the connector's preferred mode and physical size are derived; `None`
+    /// before the first report.
+    display: Option<crate::dri::modes::DisplayReport>,
 }
 
 impl KmsDevice {
@@ -462,6 +466,7 @@ impl KmsDevice {
             closed_scanout: None,
             framebuffers: BTreeMap::new(),
             edid_blob: 0,
+            display: None,
         }
     }
 }
@@ -741,12 +746,45 @@ pub(crate) fn replace_pinned_blob(slot: u32, data: &[u8]) -> Result<u32, Errno> 
     Ok(id)
 }
 
+/// Record the display the host reports for `crtc_id` and answer the
+/// preferred mode it gives the connector. A report with a zero size (a
+/// hidden pane) changes nothing, so a live mode is never replaced by the
+/// minimum; it still answers the current mode. A physical size outside
+/// 1..=10000 mm is a bogus report, so it is recorded as unknown. `None` for
+/// a CRTC this device does not have.
+pub fn report_display(crtc_id: u32, report: crate::dri::modes::DisplayReport) -> Option<(u32, u32)> {
+    if crtc_id != CRTC_ID {
+        return None;
+    }
+    let device = dev();
+    if report.width != 0 && report.height != 0 {
+        let sane = |mm: u32| (1..=10_000).contains(&mm);
+        let mm = if sane(report.mm.0) && sane(report.mm.1) { report.mm } else { (0, 0) };
+        let maximum = report.maximum.filter(|&(w, h)| w != 0 && h != 0);
+        device.display = Some(crate::dri::modes::DisplayReport { mm, maximum, ..report });
+    }
+    Some(crate::dri::modes::preferred_mode_size(device.display.as_ref()))
+}
+
+/// The connector's preferred mode, derived from the reported display.
+pub fn preferred_mode() -> WpkDrmModeModeinfo {
+    crate::dri::modes::preferred_mode(dev().display.as_ref())
+}
+
+/// The connector's physical size in millimetres, `(width, height)`, as
+/// `DRM_IOCTL_MODE_GETCONNECTOR` reports it. `(0, 0)` means unknown, which
+/// is what a real connector reports when the panel gives no size (and what
+/// a host that never reported a display has).
+pub fn connector_mm() -> (u32, u32) {
+    crate::dri::modes::connector_mm(dev().display.as_ref())
+}
+
 /// Probe the connector's EDID (`drm_connector_update_edid_property`): the
-/// blob describes the host's current preferred mode and physical size, so
-/// it is rebuilt when they change and kept (same id) when they do not.
-pub fn refresh_edid(host: &mut dyn crate::process::HostIO) -> Result<(), Errno> {
-    let modes = crate::dri::modes::connector_modes(host.kms_mode_info(CONNECTOR_ID));
-    let edid = crate::dri::edid::build(&modes, host.kms_connector_mm(CONNECTOR_ID));
+/// blob describes the current preferred mode and physical size, so it is
+/// rebuilt when they change and kept (same id) when they do not.
+pub fn refresh_edid() -> Result<(), Errno> {
+    let modes = crate::dri::modes::connector_modes(preferred_mode());
+    let edid = crate::dri::edid::build(&modes, connector_mm());
     let id = replace_pinned_blob(dev().edid_blob, &edid)?;
     dev().edid_blob = id;
     Ok(())
@@ -886,6 +924,7 @@ pub fn disable_crtc_scanning(fb_id: u32) {
     device.pending_commit = None;
     crate::dri::atomic::abandon_pending_commit();
     note_vblank_transition(was_active);
+    crate::dri::atomic::note_dark();
 }
 
 #[cfg(test)]
@@ -900,6 +939,28 @@ pub fn reset_for_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_display_keeps_the_last_real_report_and_drops_bogus_sizes() {
+        let _master = super::super::master::lock_for_test();
+        reset_for_test();
+        let s = crate::dri::modes::REPORT_SUBPIXELS;
+        let report = |w: u32, h: u32, mm: (u32, u32)| crate::dri::modes::DisplayReport {
+            width: w * s, height: h * s, mm, ..Default::default()
+        };
+        assert_eq!(report_display(CRTC_ID + 1, report(800, 600, (0, 0))), None);
+        assert_eq!(report_display(CRTC_ID, report(0, 0, (0, 0))), Some((1920, 1080)));
+        assert_eq!(connector_mm(), (0, 0));
+        assert_eq!(report_display(CRTC_ID, report(960, 540, (254, 143))), Some((960, 540)));
+        assert_eq!((preferred_mode().hdisplay, preferred_mode().vdisplay), (960, 540));
+        assert_eq!(connector_mm(), (254, 143));
+        // A hidden pane keeps the live mode rather than the minimum.
+        assert_eq!(report_display(CRTC_ID, report(0, 0, (0, 0))), Some((960, 540)));
+        // A 10 m display is a bogus size, not a physical one.
+        assert_eq!(report_display(CRTC_ID, report(960, 540, (20_000, 143))), Some((960, 540)));
+        assert_eq!(connector_mm(), (0, 0));
+        reset_for_test();
+    }
 
     #[test]
     fn object_ids_are_unique_across_types() {

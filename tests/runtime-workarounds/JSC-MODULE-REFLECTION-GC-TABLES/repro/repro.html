@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Wasm module reflection of GC reference tables</title>
+<pre id="out">running...</pre>
+<script src="probe.js"></script>
+<script>
+// probe.js holds the modules and the judgment; see the comment at its top.
+try {
+  window.__reproVerdict = judgeModuleReflection();
+} catch (error) {
+  window.__reproVerdict = { verdict: 'inconclusive', details: String(error) };
+}
+document.getElementById('out').textContent =
+  window.__reproVerdict.verdict + '\n' + window.__reproVerdict.details.split('; ').join('\n');
+</script>

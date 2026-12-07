@@ -15,9 +15,8 @@
 #
 # Patches:
 #   0001-kandelo-host-triple.patch
-#       configure host case `wasm32posix` → _host_os=linux, so the
-#       generic POSIX/SDL backend builds instead of the Emscripten
-#       port that every `wasm32-*` triple selects.
+#       The Kandelo host selects the generic POSIX/SDL backend and
+#       dynamic plugin rules. Upstream's wasm32 case selects Emscripten.
 #   0002-kandelo-opengl-default-graphics-manager.patch
 #       -DKANDELO: the OpenGL graphics manager as default (SDL_Render
 #       is compiled out of Kandelo's SDL2, so SurfaceSDL cannot
@@ -35,9 +34,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
-RECIPE_DIR="${SCUMMVM_RECIPE_DIR:-$SCRIPT_DIR}"
-STATIC_ENGINES="${SCUMMVM_STATIC_ENGINES:-0}"
-case "$STATIC_ENGINES" in 0|1) ;; *) echo "Invalid static engine selection" >&2; exit 2 ;; esac
+RECIPE_DIR="$SCRIPT_DIR"
+
+# The engine's GL is the Rust driver: the SDK sysroot's libEGL.a and
+# libGLESv2.a are crates/kandelo-gl (Rust GPU slice 8, ruling F16), so
+# -lEGL -lGLESv2 reach only it.
+
 kandelo_package_load_source_metadata "$RECIPE_DIR"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
@@ -224,14 +226,7 @@ PLUGIN_OPTIONS=(--enable-plugins --default-dynamic)
 PLUGIN_CXXFLAGS=-DUNCACHED_PLUGINS
 DATA_DIRECTORY=scummvm
 PROGRAM_OUTPUT=scummvm.wasm
-if [ "$STATIC_ENGINES" = 1 ]; then
-    # Upstream defaults to static engines; it has no --disable-plugins flag.
-    PLUGIN_OPTIONS=()
-    PLUGIN_CXXFLAGS=
-    DATA_DIRECTORY=scummvm-static
-    PROGRAM_OUTPUT=scummvm-static.wasm
-fi
-echo "==> Configuring ScummVM (static engines=$STATIC_ENGINES, GLES2, SDL2 backend)..."
+echo "==> Configuring ScummVM (engine plugins, GLES2, SDL2 backend)..."
 (
     cd "$SRC_DIR"
     CXX="$CXX" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
@@ -242,7 +237,7 @@ echo "==> Configuring ScummVM (static engines=$STATIC_ENGINES, GLES2, SDL2 backe
     PKG_CONFIG_PATH= \
     PKG_CONFIG_LIBDIR="$FREETYPE_PREFIX/lib/pkgconfig:$LIBPNG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
     ./configure \
-        --host=wasm32posix \
+        --host="$(wasm32posix-configure --print-host)" \
         --backend=sdl \
         --with-sdl-prefix="$SDL_SHIM_PREFIX" \
         --disable-all-engines \
@@ -272,25 +267,24 @@ echo "==> Configuring ScummVM (static engines=$STATIC_ENGINES, GLES2, SDL2 backe
         --disable-eventrecorder
 )
 grep -q '^#define USE_MAD' "$SRC_DIR/config.h"
-if [ "$STATIC_ENGINES" = 1 ] && grep -q '^#define DYNAMIC_MODULES' "$SRC_DIR/config.h"; then
-    echo "ERROR: static ScummVM unexpectedly configured dynamic modules" >&2
-    exit 1
-fi
 
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 scummvm_make() {
-    if [ "$STATIC_ENGINES" = 1 ]; then
-        make -C "$SRC_DIR" -j"$JOBS" "$@"
-    else
-        make -C "$SRC_DIR" -j"$JOBS" \
-            PLUGIN_LDFLAGS=-shared \
-            PRE_OBJS_FLAGS="-Wl,--export-all $EXTRA_EXPORTS -Wl,-whole-archive" \
-            "$@"
-    fi
+    make -C "$SRC_DIR" -j"$JOBS" \
+        PLUGIN_LDFLAGS=-shared \
+        PRE_OBJS_FLAGS="-Wl,--export-all $EXTRA_EXPORTS -Wl,-whole-archive" \
+        "$@"
 }
 
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so the program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). The sdl2-config shim above does not carry sdl2.pc's flags.
+RUNTIME_LIBRARY_EXPORTS="$(awk '{ printf "-Wl,-u,%s -Wl,--export=%s ", $0, $0 }' \
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")"
+
 echo "==> Compiling ScummVM..."
-EXTRA_EXPORTS=
+EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
 scummvm_make
 
 # Exporting plugin imports.
@@ -312,11 +306,10 @@ program_exports() {
     wasm-objdump -x -j Export "$SRC_DIR/scummvm" \
         | sed -n 's/.*-> "\([^"]*\)"$/\1/p' | sort -u
 }
-if [ "$STATIC_ENGINES" = 0 ]; then
 MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
 if [ -n "$MISSING" ]; then
     echo "==> Exporting plugin imports the program does not define: $(echo $MISSING)"
-    EXTRA_EXPORTS="$(printf -- '-Wl,-u,%s ' $MISSING)"
+    EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS$(printf -- '-Wl,-u,%s ' $MISSING)"
     rm -f "$SRC_DIR/scummvm"
     scummvm_make scummvm
     STILL_MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
@@ -326,20 +319,31 @@ if [ -n "$MISSING" ]; then
     fi
 fi
 
-fi
-
 echo "==> Installing ScummVM data files..."
 scummvm_make install DESTDIR="$DEST_DIR"
 mkdir -p "$INSTALL_DIR/share/$DATA_DIRECTORY"
-# Only the [[runtime_files]] the manifest declares. `make install` also
-# produces translation, CJK-font, ImGui-font, Macintosh-font, shader, help
-# and achievement data (~103 MB) that the SCUMM launcher never reads.
+# Only the [[runtime_files]] the manifest declares: the launcher's GUI data,
+# and the engine data files the packaged engines read at startup
+# (dists/engine-data): Dráscula, Lure, Queen, Sky and God of Thunder each
+# refuse to start without theirs ("Unable to locate the 'lure.dat' engine
+# data file"), and WAGE's Macintosh GUI reads macgui.dat and its fonts.
+# `make install` also produces translation, CJK-font, ImGui-font, shader,
+# help and achievement data, and other engines' data, that none of these
+# reads.
 for data_file in \
     scummremastered.zip \
     scummmodern.zip \
     scummclassic.zip \
     gui-icons.dat \
-    fonts.dat; do
+    fonts.dat \
+    drascula.dat \
+    lure.dat \
+    queen.tbl \
+    sky.cpt \
+    got.gfx \
+    got.aud \
+    macgui.dat \
+    classicmacfonts.dat; do
     cp "$DEST_DIR/usr/share/$DATA_DIRECTORY/$data_file" "$INSTALL_DIR/share/$DATA_DIRECTORY/$data_file"
 done
 
@@ -347,7 +351,6 @@ echo "==> Fork-instrumenting scummvm.wasm and its engine plugins..."
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
     "$SRC_DIR/scummvm" \
     -o "$INSTALL_DIR/$PROGRAM_OUTPUT"
-if [ "$STATIC_ENGINES" = 0 ]; then
 mkdir -p "$INSTALL_DIR/lib/scummvm"
 for so in "$SRC_DIR"/plugins/*.so; do
     "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
@@ -355,14 +358,17 @@ for so in "$SRC_DIR"/plugins/*.so; do
         -o "$INSTALL_DIR/lib/scummvm/$(basename "$so")"
 done
 
-fi
-
 test -f "$INSTALL_DIR/$PROGRAM_OUTPUT"
 test -f "$INSTALL_DIR/share/$DATA_DIRECTORY/scummclassic.zip"
-if [ "$STATIC_ENGINES" = 0 ]; then
+# The engine reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1). A refusal fails the build, so
+# the resolver discards the staged output. Plugins import their GL calls,
+# like every other symbol, from this program's exports (the exact export
+# check above), so the program is the one module to check.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$INSTALL_DIR/$PROGRAM_OUTPUT"
 for engine in scumm sky drascula dreamweb queen got griffon lure adl \
     parallaction cge cge2 sludge wage; do
     test -f "$INSTALL_DIR/lib/scummvm/lib$engine.so"
 done
-fi
 echo "==> ScummVM $SCUMMVM_VERSION package complete"

@@ -3,14 +3,24 @@
 //! oldest record to make room for the newest and latches `dropped`; the
 //! next read prepends a synthetic `SYN_DROPPED` so userspace can resync
 //! via `EVIOCG*`.
+//!
+//! Before that fan-out, events pass the filter of Linux's input core
+//! (`drivers/input/input.c`): an absolute value equal to the axis's
+//! current one is ignored, and a `SYN_REPORT` that closes a frame with no
+//! other event is not delivered. A stationary pointer therefore reports
+//! nothing, as it does on Linux.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-use wasm_posix_shared::input::WpkInputEvent;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use wasm_posix_shared::input::{WpkInputEvent, EV_ABS, EV_KEY, EV_SYN, SYN_REPORT};
 
 use crate::ofd::INPUT_RING_MAX_BYTES;
 
 const RECORD_SIZE: usize = core::mem::size_of::<WpkInputEvent>();
 static LAST_DELIVERY_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Per device (0 = keyboard, 1 = pointer): whether an event has passed
+/// since the last delivered `SYN_REPORT`. Linux's `dev->num_vals`.
+static FRAME_OPEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 /// Push one `WpkInputEvent` onto every open OFD bound to `device`
 /// (0 = keyboard, 1 = pointer). Other device numbers are dropped.
@@ -33,10 +43,23 @@ pub fn push_event(
     // fan-out — so a key/button transition is recorded even when a ring
     // is full and drops a record. That is what lets a client recover the
     // true key state via EVIOCGKEY after a SYN_DROPPED.
-    if ev_type == wasm_posix_shared::input::EV_KEY {
+    if ev_type == EV_KEY {
         crate::input::note_key_event(device, code, value);
-    } else if ev_type == wasm_posix_shared::input::EV_ABS {
-        crate::input::note_absolute_event(device, code, value);
+    } else if ev_type == EV_ABS && !crate::input::note_absolute_event(device, code, value) {
+        // Linux `input_handle_abs_event`: a value equal to the axis's
+        // current one returns INPUT_IGNORE_EVENT and reaches no handler.
+        return 0;
+    }
+    let frame_open = &FRAME_OPEN[device as usize];
+    if ev_type == EV_SYN && code == SYN_REPORT {
+        // Linux `input_event_dispose`: a SYN_REPORT flushes the frame to
+        // handlers only when `num_vals >= 2`, the report and at least one
+        // event; an empty frame is discarded.
+        if !frame_open.swap(false, Ordering::Relaxed) {
+            return 0;
+        }
+    } else {
+        frame_open.store(true, Ordering::Relaxed);
     }
     let ev = WpkInputEvent {
         tv_sec,
@@ -100,7 +123,7 @@ mod tests {
     use crate::process::Process;
     use crate::process_table::GLOBAL_PROCESS_TABLE as PROCESS_TABLE;
     use wasm_posix_shared::flags::O_RDWR;
-    use wasm_posix_shared::input::{EV_KEY, EV_REL, EV_SYN, KEY_A, REL_X, SYN_REPORT};
+    use wasm_posix_shared::input::{ABS_X, ABS_Y, BTN_LEFT, EV_REL, KEY_A, REL_X};
 
     // Tests mutate the global PROCESS_TABLE and only assert on their
     // own pids, so concurrent runs are independent.
@@ -283,6 +306,38 @@ mod tests {
         push_event(0, EV_KEY, KEY_A, 1, 0, 0);
         push_event(0, EV_SYN, SYN_REPORT, 0, 0, 0);
         assert_eq!(ring_records(proc, ofd_idx), 2);
+    }
+
+    #[test]
+    fn unchanged_absolute_values_and_empty_frames_are_not_delivered() {
+        let proc = install_process(7060);
+        let ptr = install_input_ofd(proc, 1);
+        // A move to (640, 360): both axes change, so the frame is delivered.
+        push_event(1, EV_ABS, ABS_X, 640, 0, 0);
+        push_event(1, EV_ABS, ABS_Y, 360, 0, 0);
+        push_event(1, EV_SYN, SYN_REPORT, 0, 0, 0);
+        assert_eq!(ring_records(proc, ptr), 3);
+        // The same position again (a stationary pointer reported twice):
+        // Linux's input core ignores both values and the empty frame.
+        assert_eq!(push_event(1, EV_ABS, ABS_X, 640, 0, 0), 0);
+        assert_eq!(push_event(1, EV_ABS, ABS_Y, 360, 0, 0), 0);
+        assert_eq!(push_event(1, EV_SYN, SYN_REPORT, 0, 0, 0), 0);
+        assert_eq!(ring_records(proc, ptr), 3, "a stationary pointer reports nothing");
+        // One axis changes: only that axis and the report are delivered.
+        push_event(1, EV_ABS, ABS_X, 641, 0, 0);
+        push_event(1, EV_ABS, ABS_Y, 360, 0, 0);
+        push_event(1, EV_SYN, SYN_REPORT, 0, 0, 0);
+        assert_eq!(ring_records(proc, ptr), 5);
+        assert_eq!(newest_value(proc, ptr), 0, "the frame ends with its report");
+        // A click at an unchanged position: the button frame is delivered.
+        push_event(1, EV_ABS, ABS_X, 641, 0, 0);
+        push_event(1, EV_SYN, SYN_REPORT, 0, 0, 0);
+        push_event(1, EV_KEY, BTN_LEFT, 1, 0, 0);
+        push_event(1, EV_SYN, SYN_REPORT, 0, 0, 0);
+        assert_eq!(ring_records(proc, ptr), 7);
+        assert_eq!(crate::input::absolute_axis(ABS_X), 641);
+        crate::input::note_absolute_event(1, ABS_X, 0);
+        crate::input::note_absolute_event(1, ABS_Y, 0);
     }
 
     #[test]

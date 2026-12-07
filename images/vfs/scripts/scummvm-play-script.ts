@@ -1,6 +1,6 @@
 export const SCUMMVM_PLAY_CATALOG = "/usr/share/scummvm-play/games.tsv";
 
-export function scummvmPlayScript(program: "scummvm" | "scummvm-static"): string {
+export function scummvmPlayScript(program: "scummvm"): string {
   return `#!/bin/sh
 set -e
 CATALOG=${SCUMMVM_PLAY_CATALOG}

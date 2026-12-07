@@ -5,11 +5,10 @@ import { gotoMachine, waitForMachineBootInput } from './support/kandelo-machine'
 import { configureNewComputer, currentComputerMetadata } from './support/computer-library';
 import { setInternalsOpen } from './support/dock';
 import { typePhysicalText } from './support/physical-typing';
-import { matchesSwayFootPrompt } from './support/sway-foot-prompt';
+import { waitForSwayFootPrompt } from './support/sway-foot-prompt';
+import { runTerminalCommand } from './support/terminal-command';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from './support/browser-memory-boundary';
 import { writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-const { PNG } = createRequire(new URL('../package.json', import.meta.url))('playwright-core/lib/utilsBundle');
 
 const canvas = (page: Page) => page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
 async function graphics(page: Page) {
@@ -21,17 +20,12 @@ async function graphics(page: Page) {
   await page.mouse.move(box.x + box.width - 40, box.y + 100);
 }
 // Observe the intended new tile, not an older prompt whose focus is about
-// to move when the new Foot window maps. Otherwise typing can straddle shells.
-async function rightmostPrompt(page: Page, windows: number, timeout = 120_000) {
-  await expect.poll(async () => {
-    const pixels = PNG.sync.read(await page.screenshot({ timeout: 5000 }));
-    const box = await canvas(page).boundingBox(); if (!box) return false;
-    const left = box.x + box.width * (windows - 1) / windows;
-    for (let y = Math.round(box.y) + 30; y <= Math.round(box.y) + 36; y++)
-      for (let x = Math.floor(left); x <= Math.ceil(left) + 5; x++)
-        if (matchesSwayFootPrompt(pixels, x, y)) return true;
-    return false;
-  }, { timeout, message: 'The rightmost Foot tile must visibly own focus and render its prompt' }).toBe(true);
+// to move when the new Foot window maps, and the intended workspace, not
+// the one a pending Alt+N is about to leave. Otherwise typing can straddle
+// shells.
+async function rightmostPrompt(page: Page, windows: number, timeout = 120_000, workspaceButton?: number) {
+  await waitForSwayFootPrompt(page, canvas(page), windows, timeout,
+    { tile: windows - 1, ...(workspaceButton === undefined ? {} : { workspaceButton }) });
 }
 async function group(page: Page) {
   await setInternalsOpen(page, true);
@@ -65,7 +59,14 @@ async function proof(page: Page, value: string, prefix = '') {
     if (!await row('lifecycle-proof').isVisible()) return null;
     await row('lifecycle-proof').click(); await expect(page.locator('pre')).toBeVisible();
     return page.locator('pre').textContent();
-  }, { timeout: 30_000 }).toBe(value + '\n');
+  }, { timeout: 30_000 }).toBe(value + '\n').catch(async (error: unknown) => {
+    // A line that arrived altered leaves a file of another name (slice 7
+    // Task 3e: Foot's key repeat made /tmp/lifecyyycle-proof); keep the
+    // listing so a failure says which.
+    const names = await page.locator('.ktable tbody tr td:first-child').allInnerTexts().catch(() => []);
+    await test.info().attach('tmp-listing.txt', { body: names.join('\n'), contentType: 'text/plain' });
+    throw error;
+  });
   await graphics(page);
 }
 
@@ -112,7 +113,12 @@ test('desktops survive twelve same-page replacements and exact guest retirement'
         await graphics(page); await typePhysicalText(page, profile === 'cage' ? 'exit\n' : 'swaymsg exit\n', { delay: 40 });
         await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
         await footCount(page, 0);
-        await expect.poll(async () => { after = await group(page); latest.after = after; save(); return { objects: Number(after['backing.sharedObjects']), observers: Number(after['backing.nativeObservers']), quarantined: Number(after['backing.quarantinedReplicas']), images: Number(after['backing.images']) }; }, { timeout: 60_000 }).toEqual({ objects: 0, observers: 0, quarantined: 0, images: 2 });
+        // One image stays: syslogd, which init starts in the machine's group
+        // at boot. Before the desktops became kgpu display machines the
+        // login shell that ran the compositor stayed too (two images); now
+        // the compositor replaces that shell (exec) and the shell after it
+        // is ordinary (slice 7 Task 3e, U2: .context/s7t3e/u2/).
+        await expect.poll(async () => { after = await group(page); latest.after = after; save(); return { objects: Number(after['backing.sharedObjects']), observers: Number(after['backing.nativeObservers']), quarantined: Number(after['backing.quarantinedReplicas']), images: Number(after['backing.images']), processes: Number(after['admission.processes']) }; }, { timeout: 60_000 }).toEqual({ objects: 0, observers: 0, quarantined: 0, images: 1, processes: 1 });
       }
       expect(await memoryBoundaryRealmId(page)).toBe(realm);
       expect(await memoryBoundaryFailures(page)).toEqual([]); expect(failures).toEqual([]);
@@ -151,10 +157,10 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
       await rightmostPrompt(page, 2, 120_000);
       await proof(page, `cycle-${cycle}-tiled`, 'swaymsg -t get_tree > /tmp/lifecycle-tree && ');
       await page.keyboard.press('Alt+Shift+Digit2'); await page.keyboard.press('Alt+Digit2');
-      await rightmostPrompt(page, 1, 120_000);
+      await rightmostPrompt(page, 1, 120_000, 2);
       await proof(page, `cycle-${cycle}-workspace`);
       await page.keyboard.press('Alt+Shift+Digit1'); await page.keyboard.press('Alt+Digit1');
-      await rightmostPrompt(page, 2, 120_000);
+      await rightmostPrompt(page, 2, 120_000, 1);
       await proof(page, `cycle-${cycle}-retiled`, 'swaymsg -t get_tree > /tmp/lifecycle-tree && ');
       await page.keyboard.press('Control+d'); await footCount(page, 1);
       await rightmostPrompt(page, 1, 120_000);
@@ -173,7 +179,74 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
     await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
     await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
     await footCount(page, 0);
-    await expect.poll(async () => { const ended = await group(page); return { objects: ended['backing.sharedObjects'], images: ended['backing.images'], observers: ended['backing.nativeObservers'] }; }, { timeout: 60_000 }).toEqual({ objects: '0', images: '2', observers: '0' });
+    // syslogd alone stays in the group (see the replacement test above).
+    await expect.poll(async () => { const ended = await group(page); return { objects: ended['backing.sharedObjects'], images: ended['backing.images'], observers: ended['backing.nativeObservers'], processes: ended['admission.processes'] }; }, { timeout: 60_000 }).toEqual({ objects: '0', images: '1', observers: '0', processes: '1' });
     expect(samples).toHaveLength(120); expect(failures).toEqual([]);
   } finally { save(); await page.screenshot({ path: info.outputPath('last.png'), timeout: 5000 }).catch(() => {}); }
+});
+
+// Repeated live desktop replacement (Rust GPU slice 7 Task 12, from the
+// design constraint "repeated live desktop replacement can time out
+// there"): Sway, Cage, Sway with SFWBar and an ordinary shell computer
+// replace one another in one persistent page, for
+// KANDELO_DESKTOP_REPLACEMENT_CYCLES cycles (the slice runs 10). Each
+// machine proves input reached its shell. Each replacement's time is
+// recorded, so a time-out or blank page names the step that met it.
+// Opt-in, because ten cycles are forty boots.
+const replacementCycles = Number(process.env.KANDELO_DESKTOP_REPLACEMENT_CYCLES ?? 0);
+test('desktops survive repeated live replacement: Sway, Cage, Sway with SFWBar, shell', async ({ page, browserName }, info) => {
+  test.skip(!(replacementCycles > 0), 'set KANDELO_DESKTOP_REPLACEMENT_CYCLES to the number of cycles');
+  test.setTimeout(replacementCycles * 4 * 480_000);
+  const failures: string[] = [], steps: Array<Record<string, unknown>> = [];
+  page.on('pageerror', e => failures.push(e.stack || e.message));
+  page.on('console', m => { if (m.type() === 'error' || /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating|terminated the kernel worker realm|kernel-worker realm termination failed/.test(m.text())) failures.push(m.text()); });
+  await installBrowserMemoryBoundaryProbe(page);
+  const save = () => writeFileSync(info.outputPath('replacement.json'), JSON.stringify({ engine: browserName, cycles: replacementCycles, steps, failures, scope: 'One persistent page/context, normal profiles, live replacement through the Library, no reload or forced GC. Times include boot and the input proof.' }, null, 2));
+  const profiles = ['sway', 'cage', 'sway-sfwbar', 'shell'] as const;
+  let step: Record<string, unknown> = {};
+  try {
+    const started = Date.now();
+    await gotoMachine(page, 'sway', { search: { memoryProfile: 'constrained' } });
+    const realm = await memoryBoundaryRealmId(page);
+    for (let cycle = 0; cycle < replacementCycles; cycle++) {
+      for (const [index, profile] of profiles.entries()) {
+        const begun = cycle === 0 && index === 0 ? started : Date.now();
+        step = { cycle, profile, begun: new Date(begun).toISOString() };
+        if (cycle || index) {
+          const previous = new URL(page.url()).searchParams.get('computer');
+          await configureNewComputer(page, profile, `Replacement ${cycle}.${index}`);
+          await page.getByRole('button', { name: 'Create and boot', exact: true }).click();
+          await expect.poll(() => new URL(page.url()).searchParams.get('computer'), { timeout: 180_000 }).not.toBe(previous);
+          await expect.poll(async () => (await currentComputerMetadata(page)).profileId, { timeout: 180_000 }).toBe(profile);
+          await expect(page.locator('.kmprogress-card')).toHaveCount(0, { timeout: 180_000 });
+        }
+        await waitForMachineBootInput(page);
+        step.booted = Date.now() - begun;
+        const value = `replacement-${cycle}-${index}`;
+        if (profile === 'shell') {
+          await setInternalsOpen(page, false);
+          await runTerminalCommand(page, `printf '%s\\n' ${value}`, value);
+        } else {
+          await footCount(page, 1);
+          await expect(canvas(page)).toBeVisible();
+          if (profile === 'cage') {
+            await new CageSession(page, info).waitForPrompt();
+            await proof(page, value);
+          } else {
+            await rightmostPrompt(page, 1, 120_000);
+            await proof(page, value);
+          }
+        }
+        step.proved = Date.now() - begun;
+        expect(await memoryBoundaryRealmId(page)).toBe(realm);
+        expect(await memoryBoundaryFailures(page)).toEqual([]); expect(failures).toEqual([]);
+        steps.push(step); save();
+      }
+    }
+    expect(steps).toHaveLength(replacementCycles * profiles.length);
+  } finally {
+    if (steps.at(-1) !== step) steps.push({ ...step, failed: true, after: Date.now() - Date.parse(String(step.begun)) });
+    save();
+    await page.screenshot({ path: info.outputPath('last.png'), timeout: 5000 }).catch(() => {});
+  }
 });

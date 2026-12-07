@@ -83,7 +83,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   await reopened.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/image-families-library-${testInfo.project.name}.png`) });
 });
 
-test("Web and Graphics switch independently without reloading the website or restarting its computer", async ({ page }, testInfo) => {
+test("Web stays live while a kgpu-only KMS program fails truthfully in its terminal", async ({ page }, testInfo) => {
   test.setTimeout(360000);
   const kernels: string[] = [];
   const errors: string[] = [];
@@ -101,14 +101,20 @@ test("Web and Graphics switch independently without reloading the website or res
   await frame.evaluate((element: HTMLIFrameElement) => { element.contentDocument!.documentElement.dataset.viewRetention = "retained-web-preview"; });
   await terminal(page);
   await runTerminalCommand(page, `${supervisorPid} >/tmp/display-supervisor-pid && printf 'VIEW_TEST_READY\\n'`, "VIEW_TEST_READY");
-  await page.locator(".kshell-host:visible .xterm-helper-textarea").focus();
-  await page.keyboard.insertText("/usr/bin/modeset");
-  await page.keyboard.press("Enter");
-  const graphics = page.locator(".kmodeset-surface");
-  await expect(graphics).toBeVisible({ timeout: 120000 });
-  await expect(graphics).toHaveAttribute("data-kms-owner-pid", /^[1-9]\d*$/);
-  const owner = await graphics.getAttribute("data-kms-owner-pid");
-  const canvas = await page.locator(".kmodeset-canvas").elementHandle();
+  // Since Rust GPU slice 6, /usr/bin/modeset links the kgpu driver
+  // (kandelo-gl) with no old-stack variant (ruling H2). This computer is no
+  // kgpu display machine and its terminal is ordinary, so the program
+  // finds no GPU: eglInitialize fails with the driver's one diagnostic and
+  // the program exits, with no frame. The website and the computer are
+  // untouched, and the Graphics view stays unavailable.
+  const modeset = await runTerminalCommand(page,
+    "status=0; /usr/bin/modeset 2>&1 || status=$?; printf 'modeset exit %s\\n' \"$status\"", /modeset exit \d+/);
+  expect(modeset.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+  // The terminal's rows join without newlines, so count the prefix.
+  expect(modeset.output.split("kandelo-gl: ")).toHaveLength(2);
+  expect(Number(/modeset exit (\d+)/.exec(modeset.output)![1])).not.toBe(0);
+  await expect(page.getByRole("button", { name: "Graphics", exact: true })).toBeDisabled();
   for (let cycle = 0; cycle < 3; cycle++) {
     await page.getByRole("button", { name: "Web", exact: true }).click();
     await expectPreview(page, /Hello from nginx/, 30000);
@@ -117,12 +123,7 @@ test("Web and Graphics switch independently without reloading the website or res
     expect(await frame.evaluate((element, originalFrame) => element === originalFrame, iframe)).toBe(true);
     expect(await frame.evaluate((element: HTMLIFrameElement) => element.contentDocument!.documentElement.dataset.viewRetention)).toBe("retained-web-preview");
     await page.getByRole("button", { name: "Terminal", exact: true }).click();
-    await page.getByRole("button", { name: "Graphics", exact: true }).click();
-    await expect(graphics).toBeVisible();
-    await expect(graphics).toHaveAttribute("data-kms-owner-pid", owner!);
-    await expect(page.getByRole("button", { name: "Graphics", exact: true })).toHaveAttribute("aria-current", "true");
-    await expect(page.getByRole("textbox", { name: "Preview URL path" })).not.toBeVisible();
-    expect(await page.locator(".kmodeset-canvas").evaluate((element, originalCanvas) => element === originalCanvas, canvas)).toBe(true);
+    await expect(page.getByRole("button", { name: "Graphics", exact: true })).toBeDisabled();
   }
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/separate-views-${testInfo.project.name}.png`) });
   await terminal(page);

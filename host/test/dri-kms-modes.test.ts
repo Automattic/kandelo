@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { runCentralizedProgram } from "./centralized-test-helper";
+import { groupedFixture, KGPU_DISPLAY_GROUP_PAGES, runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 describe("KMS display owner notifications through Node's stats handle", () => {
@@ -15,6 +15,8 @@ describe("KMS display owner notifications through Node's stats handle", () => {
 
   it.each(["drop", "exit", "terminate"])("publishes release on %s, preserving ownership across child exit", async mode => {
     let stdout = "", stderr = "", pid = 0;
+    // Every machine is a kgpu display machine, whose kernel worker
+    // publishes the master pid to the stats at once (slot 8).
     const host = new NodeKernelHost({
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -51,7 +53,7 @@ it("enumerates selectable KMS modes through the Node guest ioctl channel", async
   const { programPath, cleanup } = compileSdkFixture(new URL("./fixtures/kms-modes.c", import.meta.url));
   try {
     const result = await runCentralizedProgram({
-      programPath, argv: ["kms-modes"], uid: 1000, gid: 1000, useDefaultRootfs: false,
+      programPath, argv: ["kms-modes"], uid: 1000, gid: 1000, useDefaultRootfs: false, grouped: true,
     });
     expect(result.exitCode, result.stderr + result.stdout).toBe(0);
     expect(result.stdout).toMatch(/kms-modes: \d+ modes, one preferred, .*: ok/);
@@ -62,7 +64,10 @@ it("enumerates selectable KMS modes through the Node guest ioctl channel", async
 it("preserves explicit producer bounds across host display setup and guest modesets", async () => {
   const { programPath, cleanup } = compileSdkFixture(new URL("./fixtures/kms-modes.c", import.meta.url));
   let stdout = "", stderr = "";
+  // The fixture allocates a dumb buffer, which on a kgpu display machine
+  // belongs to a memory-group process: it runs grouped.
   const host = new NodeKernelHost({
+    experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES },
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
@@ -71,8 +76,8 @@ it("preserves explicit producer bounds across host display setup and guest modes
     host.setInputCanvasDims(1024, 512);
     host.kmsSetDisplaySize(1, 960, 540);
     const exitCode = await host.spawn(
-      Uint8Array.from(readFileSync(programPath)).buffer,
-      ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000 },
+      Uint8Array.from(groupedFixture(new Uint8Array(readFileSync(programPath)))).buffer,
+      ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, executionBackend: "memory-group" },
     );
     expect(exitCode, stderr + stdout).toBe(0);
     expect(stdout).toContain("cached absolute range survives two modesets: ok");

@@ -18,11 +18,13 @@ export type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -65,11 +67,13 @@ import type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -145,6 +149,11 @@ export interface InitMessage {
   kernelWasmBytes: ArrayBuffer;
   config: {
     experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+    /** See `NodeKernelHostOptions.kgpuWebGL2Factory`. */
+    kgpuWebGL2Factory?: string;
+    /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
+     * the display's frames go (Task 8b). */
+    displayPort?: MessagePort;
     maxWorkers: number;
     maxPages?: number;
     kernelMaxPages?: number;
@@ -286,6 +295,11 @@ export interface KmsSetDisplaySizeMessage {
   /** The display's physical size in millimetres, when the embedder knows
    *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
   physicalMm?: { width: number; height: number };
+  /** Present when the size is a reference grid rather than device pixels
+   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
+  grid?: { maximum?: { width: number; height: number } };
+  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
+  requestId: number;
 }
 
 /**
@@ -396,6 +410,8 @@ export type MainToKernelMessage =
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
+  | GetGpuStatusRequestMessage
   | SignalProcessMessage
   | EnumProcsRequestMessage
   | ReadProcMapsRequestMessage
@@ -403,7 +419,6 @@ export type MainToKernelMessage =
   | DrainSyscallTraceMessage
   | WatchVfsChangesMessage
   | HttpRequestMessage
-  | KmsAttachCanvasMessage
   | KmsAttachStatsMessage
   | KmsSetDisplaySizeMessage
   | InputEventInjectMessage
@@ -456,6 +471,7 @@ export type KernelToMainMessage =
   | StdoutMessage
   | StderrMessage
   | HostDiagnosticMessage
+  | GpuDeviceStateMessage
   | PtyOutputMessage
   | ProcEventMessage
   | LazyDownloadMessage

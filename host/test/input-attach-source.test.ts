@@ -1,4 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
+
+// The KMS pane's display sink. The last attached sink's frame callback is
+// kept, so a test can show a frame as the GPU worker's presenter would.
+const sinkFrames = vi.hoisted(() => ({ onFrame: null as null | ((frame: unknown) => void) }));
+vi.mock("../src/kgpu/display-sink", () => ({
+  attachKgpuDisplaySink: (_canvas: unknown, _port: unknown, options: { onFrame: (frame: unknown) => void }) => {
+    sinkFrames.onFrame = options.onFrame;
+    return () => {};
+  },
+}));
+/** Show a `width` x `height` frame that the mode fills. */
+const showFrame = (width: number, height: number) => sinkFrames.onFrame!({
+  sequence: 0, width, height, mode: [width, height], viewport: [0, 0, width, height],
+  shown: true, drawUs: 0, relayMs: 0,
+});
 import { NodeKernelHost } from "../src/node-kernel-host.js";
 import { BrowserKernel } from "../src/browser-kernel-host.js";
 import { NodeInputSource } from "../src/input/node-input-source.js";
@@ -146,23 +161,19 @@ describe("KMS pointer frames through the existing host transports", () => {
       const proxy = kind === "Node" ? new NodeKernelHost() : new BrowserKernel();
       Object.assign(proxy, kind === "Node" ? { sendToWorker: send } : { sendToKernel: send });
       const host = new LiveKernelHost();
-      // Keep the actual transport methods/receivers; canvas transfer is not
-      // under test and no worker thread, display, SDK or guest is booted.
+      // Keep the actual transport methods/receivers. The display sink is
+      // mocked above; no worker thread, GPU worker, SDK or guest is booted.
       host.attachKernel({
-        kmsAttachCanvas: () => {},
         injectInputEvent: proxy.injectInputEvent.bind(proxy),
         injectInputEventBatch: proxy.injectInputEventBatch.bind(proxy),
-      });
-      const handle = host.attachKmsDisplay({
-        transferControlToOffscreen: () => ({}),
-      } as unknown as HTMLCanvasElement)!;
-      Atomics.store(handle.stats, 2, 960);
-      Atomics.store(handle.stats, 3, 540);
+        kmsAttachStats: () => {},
+      }, { displayPort: new MessageChannel().port2 });
+      const handle = host.attachKmsDisplay({} as HTMLCanvasElement)!;
+      showFrame(960, 540);
       handle.sendPointerAbs(959, 0, 2);
       handle.sendPointerAbs(0, 539, 1);
       handle.sendPointerAbs(0, 539, 1);
-      Atomics.store(handle.stats, 2, 1280);
-      Atomics.store(handle.stats, 3, 720);
+      showFrame(1280, 720);
       handle.sendPointerAbs(1279, 719, 0);
       const syn = [1, 0, 0, 0];
       expect(records).toEqual([

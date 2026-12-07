@@ -6,6 +6,7 @@ revision    = 1
 # The fetched `jsoncpp-src/` tree lives under the build's work root; the
 # resolver hashes these tracked inputs on a clean checkout.
 inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
   "packages/registry/jsoncpp/build-jsoncpp.sh",
   "packages/registry/jsoncpp/build-jobs.sh",
   "scripts/package-build-roots.sh",

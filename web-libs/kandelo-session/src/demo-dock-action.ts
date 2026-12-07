@@ -20,6 +20,10 @@ export type DockActionPhase = "stopping" | "starting" | "done";
 
 export interface RunDemoDockActionOptions {
   terminalPath?: string;
+  /** The display the action's program draws on, as its pane shows it.
+   * A KMS program runs in a memory group (`launchBackend`); a framebuffer
+   * one stays ordinary. Default: framebuffer. */
+  display?: "kms" | "framebuffer";
   /**
    * Awaited before the next step, so a caller can attach to the terminal in
    * `starting` and see the command's first line of output.
@@ -46,15 +50,43 @@ export async function runDemoDockAction(
   if (options.terminalPath !== undefined && options.terminalPath !== "/dev/pts/0" && !stop) {
     throw new Error("A non-primary activity terminal requires its own stop handler");
   }
+  // The KMS display serves GL and dumb buffers only to memory-group
+  // processes (Rust GPU slice 6 ruling H6). On the machine's own terminal
+  // the replacement starts grouped in its own right (`startMachineProgram`),
+  // so the shell a user lands in when it exits stays ordinary (maintainer
+  // ruling 2026-12-02). An Activity's terminal was started grouped as a
+  // whole; refuse before stopping anything if it is not, rather than
+  // replace a working program with one that cannot draw.
+  const terminal = options.terminalPath ?? "/dev/pts/0";
+  const kms = options.display === "kms";
+  const machineTerminal = kms && terminal === "/dev/pts/0";
+  if (kms && !machineTerminal) {
+    const backend = host.terminalExecutionBackend(terminal);
+    if (backend !== "memory-group") {
+      throw new Error(
+        `This computer runs KMS display programs only in a memory group, `
+        + `and the terminal ${terminal} is ${backend === null ? "not running" : `${backend}, not grouped`}.`,
+      );
+    }
+  }
   await onPhase("stopping");
   if (stop) await stop();
-  else await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
-  // Like the machine's own command, the restart is usually a long-lived
-  // foreground program: resolve on the PTY write, not on a later prompt.
-  await host.dispatchShellCommand(action.restart, {
-    ...(options.terminalPath === undefined ? {} : { path: options.terminalPath }),
-    beforeWrite: () => onPhase("starting"),
-  });
+  else if (!machineTerminal) await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
+  if (machineTerminal) {
+    // Ends whatever still runs on the terminal (a program that ignored the
+    // stop, or the shell left after it exited) and starts the replacement.
+    await host.startMachineProgram(action.restart, {
+      executionBackend: "memory-group",
+      beforeWrite: () => onPhase("starting"),
+    });
+  } else {
+    // Like the machine's own command, the restart is usually a long-lived
+    // foreground program: resolve on the PTY write, not on a later prompt.
+    await host.dispatchShellCommand(action.restart, {
+      ...(options.terminalPath === undefined ? {} : { path: options.terminalPath }),
+      beforeWrite: () => onPhase("starting"),
+    });
+  }
   await onPhase("done");
 }
 

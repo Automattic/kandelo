@@ -25,13 +25,16 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
+# The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
+# -lEGL -lGLESv2 link reaches only it. The build links against this
+# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# cache key does not cover.
 export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
 
 if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libGLESv2.a" ]; then
-    echo "ERROR: DRI/EGL/GLES sysroot libraries are missing." >&2
+   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+    echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
 fi
@@ -52,6 +55,11 @@ wasm32posix-cc \
     $PKG_LIBS \
     -lm \
     -o "$OUT_BIN"
+
+# The program reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_BIN"
 
 cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/install-local-binary.sh"

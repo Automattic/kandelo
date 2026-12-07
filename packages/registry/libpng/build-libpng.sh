@@ -80,7 +80,7 @@ echo "==> Configuring libpng for wasm32 (zlib at $ZLIB_PREFIX)..."
     CFLAGS="-O2 -fPIC" \
     ac_cv_func_feenableexcept=no \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

@@ -19,6 +19,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import {
   binariesDir,
+  binaryLibraryCacheRoot,
   binaryProgramCacheRoot,
   findRepoRoot,
   LAZY_BINARIES_URL_PREFIX,
@@ -223,6 +224,28 @@ function executableWasmWithAbi(abi: number): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+/**
+ * A library side module's grouped variant in miniature: it exports a library
+ * function, has no `_start` and imports the shared memory of a memory group,
+ * so the executable-program policy refuses it on two counts.
+ */
+function groupedSideModuleWasm(): Uint8Array {
+  const bytes: number[] = [
+    0x00, 0x61, 0x73, 0x6d,
+    0x01, 0x00, 0x00, 0x00,
+  ];
+  bytes.push(...section(1, [0x01, 0x60, 0x00, 0x01, 0x7f]));
+  bytes.push(...section(2, [
+    0x01,
+    ...nameBytes("kandelo.memory-group.v3"), ...nameBytes("memory"),
+    0x02, 0x03, 0x01, 0x01,
+  ]));
+  bytes.push(...section(3, [0x01, 0x00]));
+  bytes.push(...section(7, [0x01, ...nameBytes("udev_new"), 0x00, 0x00]));
+  bytes.push(...section(10, [0x01, ...functionBody([0x41, 0x00])]));
+  return new Uint8Array(bytes);
+}
+
 function kernelWasmWithExports(
   abi: number,
   extraExports: readonly string[] = [],
@@ -314,6 +337,7 @@ interface FixtureProjectionMember {
   originalWasm?: string;
   guestPath?: string;
   mode?: number;
+  sideModule?: true;
 }
 
 interface FixtureDependencyIdentity {
@@ -666,6 +690,94 @@ describe("program package source freshness boundary", () => {
     expect(tryResolveBinarySet(paths)).toEqual(paths.map(path => join(root, path)));
     expect(resolveLazyAssetPath(`kandelo-lazy:${originalRelPath}`)).toBe(join(root, originalRelPath));
     expect(() => resolveBinary(legacyRelPath)).toThrow(/association changed/);
+  });
+
+  // The dev server serves an image's lazy libudev.so.1 and its grouped
+  // variant from the source-only projection. Each is a declared run-time
+  // file, a side module rather than an executable, so the executable-program
+  // policy does not judge it even though the variant's name ends in `.wasm`.
+  // Slice 7 round 8: the policy refused the variant (no `_start`, memory-group
+  // imports), which refused the whole package, so the browser read
+  // /usr/lib/libudev.so.1 as an I/O error and SDL found no keyboard.
+  // The exemption covers only members the projection marks `sideModule`
+  // (a library's `[[side_modules]]`); the same bytes as an unmarked
+  // run-time file (a program's `[[runtime_files]]`) are judged as an
+  // executable and refused (review 9h M7).
+  it.each([
+    ["source-only-v1", true], ["ambient", true], ["source-only-v1", false], ["ambient", false],
+  ] as const)("serves a library's side modules from the source-only projection (%s, sideModule %s)", (policy, sideModule) => {
+    const repo = makeTempRepo();
+    process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = repo;
+    const name = fixturePackageName();
+    writeFixturePackageManifest(name, `kind = "library"
+name = "${name}"
+version = "1.0.0"
+depends_on = []
+
+[source]
+url = "https://example.invalid/${name}.tar.gz"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[license]
+spdx = "MIT"
+
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
+`);
+    const declared = ["lib/libudev-shared.wasm", "lib/libudev.so"];
+    writeFixturePackageProjection(name, declared.map((artifact) => ({
+      kind: "runtime-file" as const,
+      sourceArtifact: artifact,
+      mirrorPath: `${name}/${artifact}`,
+      guestPath: "/usr/lib/libudev.so.1",
+      mode: 0o755,
+      ...(sideModule ? { sideModule: true as const } : {}),
+    })));
+    const root = writeSourceOnlyProjectionWithKernel(join(repo, "local-binaries/source-only-v1"));
+    const cacheKey = "6".repeat(64);
+    const projected = fixtureRegistryPackages[name] as { manifestSha256: string };
+    const authorityPath = join(root, ".kandelo/source-only-program-projection-v1.json");
+    const authority = JSON.parse(readFileSync(authorityPath, "utf8"));
+    authority.projection.identities[name] = { manifestSha256: projected.manifestSha256,
+      cacheKeys: { wasm32: cacheKey, wasm64: "7".repeat(64) } };
+    authority.projection.packages[name] = { ...projected, cacheKeys: { wasm32: cacheKey } };
+    const contents = [groupedSideModuleWasm(), Buffer.from("\0asm\x01\0\0\0")];
+    const materialized = declared.map((artifact, index) => {
+      const mirrorPath = `programs/wasm32/${name}/${artifact}`;
+      const bytes = contents[index]!;
+      const path = writeCandidate(root, mirrorPath, bytes);
+      chmodSync(path, 0o755);
+      return { mirrorPath, sourceArtifact: artifact, mode: 0o755, size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex") };
+    });
+    authority.nodes.push({
+      node: { kind: "package", name, targetArch: "wasm32" },
+      manifestSha256: projected.manifestSha256, cacheKeySha256: cacheKey, cacheReceiptSha256: "8".repeat(64),
+      members: materialized,
+    });
+    authority.nodes.sort((left: { node: { name: string } }, right: { node: { name: string } }) =>
+      left.node.name < right.node.name ? -1 : 1
+    );
+    writeFileSync(authorityPath, JSON.stringify(authority));
+    if (policy === "source-only-v1") {
+      process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
+      process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = root;
+    }
+
+    const paths = materialized.map((member) => member.mirrorPath);
+    if (!sideModule) {
+      // The variant (no _start, memory-group imports) fails the policy.
+      expect(() => tryResolveBinarySet(paths)).toThrow(/artifact policy/);
+      return;
+    }
+    expect(tryResolveBinarySet(paths)).toEqual(paths.map((path) => join(root, path)));
+    for (const path of paths) {
+      expect(resolveLazyAssetPath(`kandelo-lazy:${path}`)).toBe(join(root, path));
+    }
   });
 
   it("rejects a direct dependency whose projected package closure is incomplete", () => {
@@ -3119,6 +3231,7 @@ exit 2
 
     for (const relPath of [
       "local-binaries/test-fixtures/wasm32/kms-cursor.wasm",
+      "local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm",
       "local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm",
       "host/wasm/rootfs.kandelo-disk",
       "examples/gencat.wasm",
@@ -3469,6 +3582,66 @@ wasm = "bin/${renamedOutput}.zip"
     expect(() => resolveBinary(fixture.members[0]!.relPath)).toThrow(
       /fetched mirror targets are not one canonical program-cache generation/,
     );
+  });
+
+  // A host that uses fetched binaries serves a library's side modules
+  // (each module and its grouped variant) from the program mirror, linked
+  // into the library's generation in the cache's library namespace, so an
+  // image's lazy libudev.so.1 resolves there as it does from the
+  // source-only projection (slice 7 round 7).
+  it("resolves a library's side modules from its fetched library-cache generation", () => {
+    const name = fixturePackageName();
+    writeFixturePackageManifest(name, `kind = "library"
+name = "${name}"
+version = "1.0.0"
+depends_on = []
+
+[source]
+url = "https://example.invalid/${name}.tar.gz"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[license]
+spdx = "MIT"
+
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
+`);
+    const members = ["lib/libudev.so", "lib/libudev-shared.wasm"].map((artifact) => ({
+      relPath: `programs/wasm32/${name}/${artifact}`,
+      sourceArtifact: artifact,
+    }));
+    writeFixturePackageProjection(name, members.map((member) => ({
+      kind: "runtime-file" as const,
+      sourceArtifact: member.sourceArtifact,
+      mirrorPath: `${name}/${member.sourceArtifact}`,
+      guestPath: "/usr/lib/libudev.so.1",
+      mode: 0o755,
+      sideModule: true as const,
+    })));
+    for (const root of [localBinariesDir(), binariesDir()]) {
+      cleanupDirs.add(join(root, "programs", "wasm32", name));
+    }
+    const libraryRoot = join(
+      binaryLibraryCacheRoot(),
+      `${name}-1.0.0-rev1-wasm32-abi1-${fixtureCacheKey(name)}`,
+    );
+    mkdirSync(libraryRoot, { recursive: true });
+    cleanupDirs.add(libraryRoot);
+    // The variant is named `.wasm` but is a declared side module
+    // (`sideModule`), not an executable: the executable-program policy does
+    // not judge it (round 8; review 9h M7).
+    const targets = members.map((member) => realpathSync(
+      linkClosureMember(binariesDir(), member, libraryRoot,
+        member.relPath.endsWith(".wasm") ? groupedSideModuleWasm() : member.relPath),
+    ));
+
+    expect(resolveBinary(members[0]!.relPath)).toBe(targets[0]);
+    expect(resolveLazyAssetPath(`kandelo-lazy:${members[1]!.relPath}`)).toBe(targets[1]);
   });
 
   it("pins canonical member paths across a concurrent live-directory swap", () => {

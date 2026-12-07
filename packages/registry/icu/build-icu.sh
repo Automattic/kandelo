@@ -206,8 +206,8 @@ cd "$ICU_SRC"
 make distclean 2>/dev/null || true
 
 # ICU maps the configure host triple to a config/mh-<platform> makefile
-# fragment. Our SDK forces --host=wasm32-unknown-none, whose OS component
-# ("none") ICU does not recognize, so it selects the stock config/mh-unknown —
+# fragment. ICU does not recognize the Kandelo host, so it selects
+# the stock config/mh-unknown —
 # a stub that hard-errors "configure could not detect your platform" and aborts
 # `make`. ICU's own remedy (printed in that error) is to supply mh-unknown from
 # a known platform. We use mh-linux: this is a --disable-shared --enable-static

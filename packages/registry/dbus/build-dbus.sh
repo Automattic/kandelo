@@ -72,7 +72,7 @@ echo "==> Configuring dbus for wasm32 (expat at $EXPAT_PREFIX)..."
     ac_cv_func_getpeerucred=no \
     ac_cv_func__NSGetEnviron=no \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix=/usr \
         --sysconfdir=/etc \
         --localstatedir=/var \

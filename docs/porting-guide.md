@@ -207,16 +207,16 @@ cargo xtask build-deps resolve sdl3
 For an external SDL2 build, retain the equivalent of:
 
 ```bash
-./configure --host=wasm32-unknown-none \
+wasm32posix-configure \
   --enable-static --disable-shared \
   --enable-audio --enable-oss \
   --disable-alsa --disable-pulseaudio --disable-pipewire \
   --disable-jack --disable-sndio
 ```
 
-SDL2 2.32.x does not classify `wasm32-unknown-none` as a Unix target upstream,
-so the Kandelo package carries a minimal platform-classification patch to its
-generated configure logic. It does not change `src/audio/dsp/`.
+SDL2 2.32.x needs the Kandelo package's platform-classification patch to
+recognize `wasm32-unknown-kandelo` as a Unix target. Refresh its bundled GNU
+config scripts as described in the [SDK guide](sdk-guide.md#autoconf-projects).
 
 For SDL3, configure a truthful Kandelo CMake toolchain and retain:
 
@@ -254,6 +254,22 @@ The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 44.1 kHz signed-16 stereo and 22.05 kHz unsigned-8 mono WAVs byte-for-byte at
 the paced Node sink, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
+
+### GL programs
+
+The SDK sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
+(`crates/kandelo-gl`; see the SDK guide, "Sysroot platform libraries"). A
+GL package links `-lEGL -lGLESv2` (or `pkg-config egl glesv2`) like any
+other library and needs no dependency for the driver: a driver edit
+re-keys every SDK package through the sysroot inputs. Run
+`scripts/check-kgpu-gl-imports.py` on each linked GL program, and declare
+the check and `abi/program-extensions.json` (which it reads) as build
+inputs, so a change to either re-keys the package. EGL and GLES are
+wasm32 only.
+
+A GL program runs in its machine's memory group, so it shares memory with
+every other program there, and they must trust one another
+([kgpu security model](architecture.md#security-model)).
 
 ### Step 3: Test it
 
@@ -1322,7 +1338,7 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | libxkbregistry | `packages/registry/libxkbregistry/build-libxkbregistry.sh` | meson bypass | The `rxkb_*` half of libxkbcommon 1.7.0 (one TU against libxml2), split into its own package so adding it does not re-key libxkbcommon and cascade a rebuild through gtk3 and every compositor consumer. Waybar's `hyprland/language` module links it |
 | fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
 | waybar | `packages/registry/waybar/build-waybar.sh` | meson bypass | 0.14.0, the O2 gate's bar: core + the dependency-free compositor module families (hyprland, sway, river, dwl, niri, wayfire, wlr-taskbar) + `simpleclock`. The `is_linux` modules (battery, cpu, memory, systemd units) stay out — their headers are guarded on `__linux__`, which wasm32-unknown-unknown does not define, and nothing here serves `/proc`, `/sys` or logind. `src/glib-static-init.c` forces glib's initializer ahead of gobject's with a priority-101 constructor: upstream relies on shared-library load order for that, which a static link does not have |
-| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer, so it needs GL: browser only |
+| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer on `kandelo-gl`, so it needs a kgpu display machine (the ffplay and FFmpeg video computers); on any other machine `eglInitialize` fails with one `kandelo-gl:` diagnostic |
 
 ## Callback signatures across GLib and GTK dispatch
 

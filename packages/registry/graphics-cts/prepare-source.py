@@ -24,4 +24,5 @@ if names != expected:
     raise SystemExit(f"unexpected upstream build macros: {names}")
 (source / "upstream-module-macros.cmake").write_text("\n\n".join(macros) + "\n")
 shutil.copyfile(package / "cmake/CMakeLists.txt", source / "CMakeLists.txt")
-shutil.copyfile(package / "src/tcuKandeloPlatform.cpp", source / "framework/platform/tcuKandeloPlatform.cpp")
+shutil.copyfile(package / "src/tcuKandeloSurfacelessPlatform.cpp",
+                source / "framework/platform/tcuKandeloSurfacelessPlatform.cpp")

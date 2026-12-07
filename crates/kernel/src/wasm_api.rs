@@ -366,52 +366,6 @@ unsafe extern "C" {
     );
     fn host_unbind_framebuffer(pid: i32);
     fn host_fb_write(pid: i32, offset: usize, src: *const u8, len: usize);
-    fn host_gbm_bo_create(
-        pid: i32,
-        bo_id: u32,
-        size: u64,
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> i32;
-    fn host_gbm_gpu_bo_create(
-        pid: i32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        format: u32,
-        usage: u32,
-    ) -> i32;
-    // DRI/GL cleanup imports answer with a `dri_cleanup_status` outcome;
-    // see `HostIO::gbm_bo_destroy` and `syscalls::apply_dri_release_effect`.
-    fn host_gbm_bo_destroy(pid: i32, bo_id: u32) -> i32;
-    fn host_gbm_bo_bind(pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32;
-    fn host_gbm_bo_bind_group(pid: i32, bo_id: u32, addr: usize, len: usize,
-        bo_offset: u64, resource: u64, pages_ptr: *const u32, pages_count: u32, object_len: usize) -> i32;
-    fn host_gbm_bo_unbind(pid: i32, bo_id: u32, addr: usize, len: usize) -> i32;
-    fn host_gl_bind(pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64);
-    fn host_gl_unbind(pid: i32, session_id: u32) -> i32;
-    fn host_gl_create_context(pid: i32, ctx_id: u32, attrs_ptr: *const u8, attrs_len: usize, session_id: u32) -> i32;
-    fn host_gl_destroy_context(pid: i32, ctx_id: u32);
-    fn host_gl_create_surface(pid: i32, surface_id: u32, attrs_ptr: *mut u8, attrs_len: usize, session_id: u32) -> i32;
-    fn host_gl_update_surface(pid: i32, surface_id: u32, attrs_ptr: *const u8, attrs_len: usize, session_id: u32) -> i32;
-    fn host_gl_destroy_surface(pid: i32, surface_id: u32, session_id: u32);
-    fn host_gl_make_current(pid: i32, ctx_id: u32, draw_surface_id: u32, read_surface_id: u32, session_id: u32) -> i32;
-    fn host_gl_submit(pid: i32, offset: usize, length: usize, session_id: u32) -> i32;
-    fn host_gl_present(pid: i32, session_id: u32) -> i32;
-    fn host_gl_query(
-        pid: i32,
-        op: u32,
-        in_ptr: *const u8,
-        in_len: usize,
-        out_ptr: *mut u8,
-        out_len: usize,
-        session_id: u32,
-    ) -> i32;
-    fn host_gl_bind_foreign_texture(pid: i32, ctx_id: u32, bo_id: u32, gl_target: u32) -> i32;
-    fn host_gl_import_image(pid: i32, ctx_id: u32, bo_id: u32, width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32;
-    fn host_gl_export_image(pid: i32, ctx_id: u32, bo_id: u32, attrs_ptr: *mut u8, attrs_len: usize) -> i32;
-    fn host_gl_import_planar_image(pid: i32, ctx_id: u32, record_ptr: *const u8, record_len: usize) -> i32;
     fn host_kms_set_master(pid: i32, file_id: u64, lease_id: u64);
     fn host_kms_drop_master(pid: i32, file_id: u64, lease_id: u64) -> i32;
     fn host_proc_write_bytes(pid: i32, addr: u64, src_ptr: *const u8, len: u32) -> i32;
@@ -438,29 +392,10 @@ unsafe extern "C" {
     /// (a completion's output bytes, `host_proc_write_bytes`). See
     /// `runtime_core::memory::CleanStamp`.
     fn host_proc_quiescent_epoch(pid: i32) -> i64;
-    fn host_kms_mode_info(connector_id: u32, out_ptr: *mut u8);
-    /// Writes the connector's physical size, two u32s (width, height) in
-    /// millimetres, to `out_ptr`; zeros when the display's size is unknown.
-    fn host_kms_connector_mm(connector_id: u32, out_ptr: *mut u32);
-    fn host_kms_addfb(
-        pid: i32,
-        fb_id: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        pixel_format: u32,
-        pitch: u32,
-        offset: u32,
-    ) -> i32;
-    fn host_kms_rmfb(pid: i32, fb_id: u32) -> i32;
-    /// Latch `fb_id` on `crtc_id`, scanning out the `width` x `height`
-    /// viewport whose top-left pixel is (`x`, `y`) in the framebuffer (the
-    /// CRTC's mode at its panning offset). `fb_id` 0 disables the CRTC.
-    fn host_kms_set_fb(pid: i32, crtc_id: u32, fb_id: u32, x: u32, y: u32, width: u32, height: u32);
-    /// Set the LUT `crtc_id`'s output passes through: `entries` red u16s at
-    /// `lut_ptr` (kernel memory), then as many green and blue. `entries` 0
-    /// clears the LUT (colors pass through unchanged).
-    fn host_kms_set_gamma(crtc_id: u32, lut_ptr: *const u16, entries: u32);
+    // The kgpu outbox went from empty to non-empty (`HostIO::kgpu_kick`).
+    // Called from inside a kernel entry: the host schedules a later entry
+    // that calls `kernel_kgpu_drain` and must not re-enter the kernel here.
+    fn host_kgpu_kick();
 }
 
 // ---------------------------------------------------------------------------
@@ -584,6 +519,10 @@ fn zeroed_wasm_stat() -> WasmStat {
 }
 
 impl HostIO for WasmHostIO {
+    fn kgpu_kick(&self) {
+        unsafe { host_kgpu_kick() }
+    }
+
     fn host_close(&mut self, handle: i64) -> Result<(), Errno> {
         let result = unsafe { host_close(handle) };
         i32_to_result(result)
@@ -1262,127 +1201,6 @@ impl HostIO for WasmHostIO {
         unsafe { host_fb_write(pid, offset, bytes.as_ptr(), bytes.len()) }
     }
 
-    fn gbm_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        size: u64,
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> i32 {
-        unsafe { host_gbm_bo_create(pid, bo_id, size, width, height, stride) }
-    }
-
-    fn gbm_gpu_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        format: u32,
-        usage: u32,
-    ) -> i32 {
-        unsafe { host_gbm_gpu_bo_create(pid, bo_id, width, height, format, usage) }
-    }
-
-    fn gbm_bo_destroy(&mut self, pid: i32, bo_id: u32) -> i32 {
-        unsafe { host_gbm_bo_destroy(pid, bo_id) }
-    }
-
-    fn gbm_bo_bind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32 {
-        unsafe { host_gbm_bo_bind(pid, bo_id, addr, len, bo_offset) }
-    }
-
-    fn gbm_bo_bind_group(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize,
-        bo_offset: u64, object: &runtime_core::memory::GroupSharedMapping) -> i32 {
-        object.with_physical_pages(|resource, pages| unsafe {
-            host_gbm_bo_bind_group(pid, bo_id, addr, len, bo_offset,
-                resource, pages.as_ptr(), pages.len() as u32, object.length())
-        }).unwrap_or_else(|error| -(error as i32))
-    }
-
-    fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 {
-        unsafe { host_gbm_bo_unbind(pid, bo_id, addr, len) }
-    }
-
-    fn gl_bind(&mut self, pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64) {
-        unsafe { host_gl_bind(pid, addr, len, session_id, display_file_id) }
-    }
-
-    fn gl_unbind(&mut self, pid: i32, session_id: u32) -> i32 {
-        unsafe { host_gl_unbind(pid, session_id) }
-    }
-
-    fn gl_create_context(&mut self, pid: i32, ctx_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        unsafe { host_gl_create_context(pid, ctx_id, attrs.as_ptr(), attrs.len(), session_id) }
-    }
-
-    fn gl_destroy_context(&mut self, pid: i32, ctx_id: u32) {
-        unsafe { host_gl_destroy_context(pid, ctx_id) }
-    }
-
-    fn gl_create_surface(&mut self, pid: i32, surface_id: u32, attrs: &mut [u8], session_id: u32) -> i32 {
-        unsafe { host_gl_create_surface(pid, surface_id, attrs.as_mut_ptr(), attrs.len(), session_id) }
-    }
-
-    fn gl_update_surface(&mut self, pid: i32, surface_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        unsafe { host_gl_update_surface(pid, surface_id, attrs.as_ptr(), attrs.len(), session_id) }
-    }
-
-    fn gl_destroy_surface(&mut self, pid: i32, surface_id: u32, session_id: u32) {
-        unsafe { host_gl_destroy_surface(pid, surface_id, session_id) }
-    }
-
-    fn gl_make_current(&mut self, pid: i32, ctx_id: u32, draw_surface_id: u32, read_surface_id: u32, session_id: u32) -> i32 {
-        unsafe { host_gl_make_current(pid, ctx_id, draw_surface_id, read_surface_id, session_id) }
-    }
-
-    fn gl_submit(&mut self, pid: i32, offset: usize, length: usize, session_id: u32) -> i32 {
-        unsafe { host_gl_submit(pid, offset, length, session_id) }
-    }
-
-    fn gl_present(&mut self, pid: i32, session_id: u32) -> i32 {
-        unsafe { host_gl_present(pid, session_id) }
-    }
-
-    fn gl_query(&mut self, pid: i32, op: u32, input: &[u8], out: &mut [u8], session_id: u32) -> i32 {
-        unsafe {
-            host_gl_query(
-                pid,
-                op,
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-                out.len(),
-                session_id,
-            )
-        }
-    }
-
-    fn gl_bind_foreign_texture(
-        &mut self,
-        pid: i32,
-        ctx_id: u32,
-        bo_id: u32,
-        gl_target: u32,
-    ) -> i32 {
-        unsafe { host_gl_bind_foreign_texture(pid, ctx_id, bo_id, gl_target) }
-    }
-
-    fn gl_import_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32,
-        width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32 {
-        unsafe { host_gl_import_image(pid, ctx_id, bo_id, width, height, format, pitch, offset) }
-    }
-
-    fn gl_export_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, attrs: &mut [u8]) -> i32 {
-        unsafe { host_gl_export_image(pid, ctx_id, bo_id, attrs.as_mut_ptr(), attrs.len()) }
-    }
-
-    fn gl_import_planar_image(&mut self, pid: i32, ctx_id: u32, record: &[u8]) -> i32 {
-        unsafe { host_gl_import_planar_image(pid, ctx_id, record.as_ptr(), record.len()) }
-    }
-
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {
         unsafe { host_kms_set_master(pid, file_id, lease_id) }
     }
@@ -1414,57 +1232,11 @@ impl HostIO for WasmHostIO {
         }
     }
 
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
-        let mut info = wasm_posix_shared::dri::WpkDrmModeModeinfo::default();
-        unsafe { host_kms_mode_info(connector_id, &mut info as *mut _ as *mut u8) }
-        info
-    }
-
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) {
-        let mut mm = [0u32; 2];
-        unsafe { host_kms_connector_mm(connector_id, mm.as_mut_ptr()) }
-        (mm[0], mm[1])
-    }
-
-    fn kms_addfb(
-        &mut self,
-        pid: i32,
-        fb_id: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        pixel_format: u32,
-        pitch: u32,
-        offset: u32,
-    ) -> i32 {
-        unsafe { host_kms_addfb(pid, fb_id, bo_id, width, height, pixel_format, pitch, offset) }
-    }
-
-    fn kms_rmfb(&mut self, pid: i32, fb_id: u32) -> i32 {
-        unsafe { host_kms_rmfb(pid, fb_id) }
-    }
-
-    fn kms_set_fb(&mut self, pid: i32, crtc_id: u32, fb_id: u32, viewport: [u32; 4]) {
-        let [x, y, width, height] = viewport;
-        unsafe { host_kms_set_fb(pid, crtc_id, fb_id, x, y, width, height) }
-    }
-
-    fn kms_set_gamma(&mut self, crtc_id: u32, lut: Option<&[u16]>) {
-        match lut {
-            Some(lut) => unsafe { host_kms_set_gamma(crtc_id, lut.as_ptr(), (lut.len() / 3) as u32) },
-            None => unsafe { host_kms_set_gamma(crtc_id, core::ptr::null(), 0) },
-        }
-    }
-
     fn kms_cursor_supported(&mut self) -> bool {
-        CURSOR_TRANSPORT.lock().supported()
-    }
-
-    fn kms_cursor(
-        &mut self, _pid: i32, _crtc_id: u32, flags: u32, bo_id: u32,
-        width: u32, height: u32, x: i32, y: i32, hot_x: i32, hot_y: i32, fb_id: u32,
-    ) {
-        CURSOR_TRANSPORT.lock().update(flags, bo_id, width, height, x, y, hot_x, hot_y, fb_id);
+        // Only a kgpu display machine has a cursor plane: its GPU worker's
+        // presenter composes it from display records (Rust GPU slice 5
+        // Task 8a). The Rust GPU switch removed the host cursor transport.
+        crate::dri::kgpu::display_attached()
     }
 }
 
@@ -1922,6 +1694,19 @@ fn release_orphaned_ofd_locks() {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.release_orphaned_ofd_locks();
+}
+
+/// Queue the kgpu display records this entry's call noted, and kick the
+/// host (`ProcessTable::kgpu_queue_noted_display`). Runs after every
+/// channel dispatch. The lock-free flag keeps the ordinary system call to
+/// one relaxed load: the kernel lock is taken only when a record was noted.
+fn queue_noted_kgpu_display() {
+    if !crate::dri::kgpu::take_display_noted() {
+        return;
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_queue_noted_display(&WasmHostIO);
 }
 
 fn finish_machine_scm_rights_cleanup_if_pending() {
@@ -4191,31 +3976,10 @@ pub extern "C" fn kernel_fork_process(parent_pid: u32, caller_tid: u32, mode: u3
     }
     match table.fork_process_for_caller_with_mode(parent_pid, caller_tid, mode) {
         Ok(child_pid) => {
-            let mut host = WasmHostIO;
-            // Announce exact kernel-owned aliases while they are still
-            // pending. The host primes them only after cloning child Memory.
-            let accepted = table.get(child_pid).unwrap().dri_bindings.iter().all(|binding| {
-                // Inherit the actual mapping extent, including a surviving
-                // padding-only fragment. Host pixel baselines remain clipped
-                // independently to BO storage, never to cleanup authority.
-                host.gbm_bo_bind(child_pid as i32, binding.bo_id, binding.addr, binding.len, binding.bo_offset) >= 0
-            });
-            if !accepted {
-                // The host has not published this child. Use the same checked
-                // lifecycle/IO cleanup as ordinary removal so partially bound
-                // aliases and executable holds retire exactly once. A refused
-                // rollback cannot masquerade as a clean allocation failure.
-                match lifecycle::run(
-                    table,
-                    &mut host,
-                    LifecycleRequest::Remove { pid: child_pid, reap: false },
-                ) {
-                    Ok(LifecycleCompletion::Removed(result)) => finish_removed_process(result),
-                    Ok(_) => unreachable!("fork rollback lifecycle completion"),
-                    Err(error) => panic!("fork binding rollback failed for child {child_pid}: {error:?}"),
-                }
-                return -(Errno::ENOMEM as i32);
-            }
+            // Only memory-group processes map BOs (`refuse_ordinary_dumb`),
+            // and this export refuses a grouped parent above, so
+            // an ordinary child inherits no BO mapping to bind.
+            debug_assert!(table.get(child_pid).is_some_and(|child| child.dri_bindings.is_empty()));
             child_pid as i32
         },
         Err(e) => -(e as i32),
@@ -4519,30 +4283,8 @@ pub extern "C" fn kernel_group_memory_fork(group: u32, pid: u32, tid: u32,
         generation: generation_lo as u64 | ((generation_hi as u64) << 32) };
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    group_fork_with_bindings(table, receipt, observed_pages)
+    table.fork_group_memory_process(receipt, observed_pages)
         .map(|child| child as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-fn group_fork_with_bindings(table: &mut runtime_core::process_table::ProcessTable,
-    receipt: wasm_posix_shared::memory_group::ReceiptRecord, observed_pages: u32,
-) -> Result<u32, Errno> {
-    let child = table.fork_group_memory_process(receipt, observed_pages)?;
-    let mut host = WasmHostIO;
-    let accepted = table.get(child).unwrap().dri_bindings.iter().all(|binding| {
-        let backing = crate::dri::with_registry(|r| r.group_storage_binding(binding.bo_id));
-        backing.is_some_and(|object| object.group() == receipt.group
-            && host.gbm_bo_bind_group(child as i32, binding.bo_id, binding.addr, binding.len,
-                binding.bo_offset, &object) >= 0)
-    });
-    if !accepted {
-        match lifecycle::run(table, &mut host, LifecycleRequest::Remove { pid: child, reap: false }) {
-            Ok(LifecycleCompletion::Removed(result)) => finish_removed_process(result),
-            Ok(_) => unreachable!("grouped fork binding rollback completion"),
-            Err(error) => panic!("grouped fork binding rollback failed for child {child}: {error:?}"),
-        }
-        return Err(Errno::ENOMEM);
-    }
-    Ok(child)
 }
 
 #[unsafe(no_mangle)]
@@ -4900,7 +4642,7 @@ pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u3
                 let pages = match table.group_operation_fork_create_input(receipt, operation) {
                     Ok(pages) => pages, Err(error) => return -(error as i32),
                 };
-                let child = group_fork_with_bindings(table, receipt, pages);
+                let child = table.fork_group_memory_process(receipt, pages);
                 if let Err(error) = table.finish_group_operation_fork_create(receipt, operation, child) { return -(error as i32); }
                 result = table.poll_group_operation(receipt, operation, None, &mut WasmHostIO);
             }
@@ -6579,6 +6321,12 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // (see `wasm_posix_shared::wait_completion_wire`). Always consume the
     // cell so a generation can never leak into a later entry's result.
     let parked_generation = crate::wait_park::take_parked_result();
+    // A non-blocking call's EAGAIN is its answer, not a park the host
+    // retries (`wait_park::note_eagain_final`); consumed every entry, as
+    // the park generation is.
+    if crate::wait_park::take_eagain_final() && outcome.channel_errno == Errno::EAGAIN as u32 {
+        outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
+    }
     if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
         match parked_generation.and_then(|g| i64::try_from(g).ok()) {
             Some(generation) => outcome.channel_result = generation,
@@ -6611,6 +6359,10 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // while the ordinary hot path pays only an empty-queue check.
     finish_machine_scm_rights_cleanup_if_pending();
     release_orphaned_ofd_locks();
+    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
+    // drain after it, so the display records it noted are queued, and the
+    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
+    queue_noted_kgpu_display();
 
     // Write result back to channel
     let out = unsafe {
@@ -7619,6 +7371,19 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             let tid = syscalls::current_tid_for_process(proc);
             crate::signal::request_stack_fault(proc, locks, &mut WasmHostIO, tid, args[0] as u64, a2 == 1);
             0
+        }
+        // `kandelo.kgpu.v2` (`__kandelo_kgpu_v2(arg, size, op)`), issued by
+        // the process worker on the calling thread's own channel. The kernel
+        // stages `arg` through the request's InOut descriptor, sized by
+        // `size`; see `channel_kgpu`. Request 604, v1's, is retired and
+        // answers ENOSYS like any unassigned request.
+        wasm_posix_shared::extension_requests::KGPU_V2 => {
+            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)
+        }
+        // Grouped `dlopen`: admit the translated variant read from `fd`
+        // (`runtime_core::side_module_variant`), issued by the process worker.
+        wasm_posix_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
+            kernel_admit_side_module_variant(a1 as i32, channel_const_ptr!(1, u8), channel_mut_ptr!(2, u8))
         }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
@@ -15186,6 +14951,25 @@ pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
 /// `buf_ptr` is either null or the start of `len` writable bytes of channel
 /// scratch whose extent `channel_mut_ptr!` has already proved at the dispatch
 /// site; this is the same contract every other pointer-taking arm here has.
+/// Extension request `GROUPED_SIDE_MODULE_V1`: admit the side-module
+/// variant open at `fd` as the translation of the library whose SHA-256 is
+/// at `source_ptr`, and write the admitted variant's SHA-256 to `out_ptr`.
+/// Both buffers are 32 bytes, staged by the request's descriptor.
+pub fn kernel_admit_side_module_variant(fd: i32, source_ptr: *const u8, out_ptr: *mut u8) -> i32 {
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let source: [u8; 32] = unsafe { core::slice::from_raw_parts(source_ptr, 32) }.try_into().unwrap();
+    let mut host = WasmHostIO;
+    let result = match crate::side_module_variant::admit_variant(proc, &mut host, fd, &source) {
+        Ok(digest) => {
+            unsafe { core::slice::from_raw_parts_mut(out_ptr, 32) }.copy_from_slice(&digest);
+            0
+        }
+        Err(e) => -(e as i32),
+    };
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result
+}
+
 pub fn kernel_syslog(action: i32, buf_ptr: *mut u8, len: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // `None` means the caller supplied no usable buffer: a negative length,
@@ -16959,6 +16743,187 @@ fn channel_legacy_pshared(nr: u32, a1: u32, a2: u32) -> i32 {
     result
 }
 
+/// One `kandelo.kgpu.v2` op from the calling task (`crate::dri::kgpu`).
+///
+/// `size` must equal the op's argument struct size or the answer is
+/// `EINVAL` (R11), checked here before the staged bytes are borrowed and
+/// again by the device. A wait parks like any other kernel-owned wait;
+/// grouped callers' results are published through `group_completion`. An op
+/// that finds the outbox full commits nothing and answers `EAGAIN`, which the
+/// host's generic blocking retry re-executes from scratch (Ruling R13), so
+/// the committing execution's outputs reach the guest through the request's
+/// ordinary output path. A `KGPU_SUBMIT_NONBLOCK` submit's `EAGAIN` is
+/// final instead (`FINAL_EAGAIN_ERRNO`).
+fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
+    match (wasm_posix_shared::kgpu::op_arg_size_v2(op), usize::try_from(size)) {
+        (Some(expected), Ok(size)) if expected == size => {}
+        _ => return -(Errno::EINVAL as i32),
+    }
+    let task = {
+        let (_gkl, proc) = unsafe { get_process() };
+        channel_guest_task(proc)
+    };
+    // SAFETY: the descriptor validator proved `size` staged bytes at `arg`
+    // for this request, and nothing else borrows them during the call.
+    let arg = unsafe { slice::from_raw_parts_mut(arg, size as usize) };
+    let mut host = WasmHostIO;
+    let outcome = {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        table.kgpu_request(&mut host, task.pid, task.tid, op, arg)
+    };
+    let result = report_park(outcome);
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result
+}
+
+/// Re-decide parked kgpu waits whose sources fired (a retirement or a loss),
+/// and destroy the GPU contexts of retired images. A drained outbox wakes a
+/// refused submit through the host's broad blocking retry instead.
+fn settle_kgpu_waits() {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_settle(&WasmHostIO);
+}
+
+// ---------------------------------------------------------------------------
+// kgpu host adapter boundary
+// ---------------------------------------------------------------------------
+//
+// The kernel owns the GPU device (`crate::dri::kgpu`); the host GPU adapter
+// only moves records. Submission records leave through `kernel_kgpu_drain`
+// after a `host_kgpu_kick`; the executor's answers come back through
+// `kernel_kgpu_complete`. Both may wake parked guests or free outbox room for
+// a request the host is retrying, so the host drains wake events
+// (`kernel_drain_wakeup_events`) after either, in the same kernel entry.
+
+/// Copy whole queued submission records (`wasm_posix_shared::kgpu`
+/// submission wire) into `out`; returns the bytes written, 0 when the outbox
+/// is empty. The host calls this until it returns 0. A buffer of at least
+/// `OUTBOX_CAPACITY` (256 KiB) bytes always takes the first record; a
+/// smaller one may take none.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
+    if out_ptr.is_null() {
+        return 0;
+    }
+    // The hang watchdog starts watching each drained submission now; a
+    // host without a monotonic clock has no watchdog (see
+    // `kernel_kgpu_watchdog`).
+    let now = crate::wait_park::now_ns(&mut WasmHostIO);
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    table.kgpu_drain(out, now) as u32
+}
+
+/// The GPU hang watchdog (Rust GPU slice 5 ruling F17), decided in the
+/// kernel at host monotonic time: -1 when no forwarded submission is
+/// pending (no check is needed until the host forwards one), 0 when the
+/// oldest has made no progress for `GPU_HANG_TIMEOUT_NS` (10 s), so the
+/// host must reset the device through its ordinary path (fail the GPU
+/// worker, then `kernel_kgpu_reset`), or the ms until the host should ask
+/// again. A hang is reported once per reset. Without a monotonic clock
+/// there is no watchdog (-1).
+///
+/// While a restart the kernel scheduled is outstanding, it watches the
+/// restart instead (slice 7 Task 3, ruling T1): the ms until the restart
+/// must have served, or -2 (`RESTART_TIMED_OUT`) once
+/// `RESTART_SERVE_TIMEOUT_NS` (10 s) has passed since the reset with no
+/// replacement executor ready. The kernel has then declared the device
+/// down (creates waiting for the restart answer `ENODEV`), and the host
+/// stops the restart it started. Reported once.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_watchdog() -> i32 {
+    let Some(now) = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()) else {
+        return -1;
+    };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.kgpu_watchdog(&mut WasmHostIO, now) {
+        answer if answer <= 0 => answer as i32,
+        ns => i32::try_from((ns as u64).div_ceil(1_000_000)).unwrap_or(i32::MAX).max(1),
+    }
+}
+
+/// Apply `len` bytes of executor completion records (`wasm_posix_shared::kgpu`
+/// completion wire). Returns 0, or a negative errno for a malformed batch.
+/// A malformed batch applies none of its records, retires nothing and
+/// releases no pins, but loses every context: the host adapter and the
+/// kernel no longer agree, so the host also retires its GPU worker and,
+/// once the worker is gone, calls `kernel_kgpu_reset`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
+    if in_ptr.is_null() && len != 0 {
+        return -(Errno::EFAULT as i32);
+    }
+    let records: &[u8] = if len == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(in_ptr, len as usize) }
+    };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.kgpu_complete(&mut WasmHostIO, records) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The host's GPU worker is gone; call only once it is proven gone (its exit
+/// was observed, or its termination completed), never before (Ruling R15).
+/// In one step every context is lost, every in-flight submission is unpinned
+/// and fails its waiters with `EIO`, the outbox and backlog are discarded and
+/// the renderer is unavailable until `kernel_kgpu_set_renderer(1)` after a
+/// new worker starts. Parked waiters are decided by the settle pass, so the
+/// host drains wake events after this, in the same kernel entry.
+///
+/// Returns the restart delay in ms, or -1 to stay down: the kernel decides
+/// the restart policy (ruling G6: at most `RESTART_LIMIT` resets per
+/// `RESTART_WINDOW_NS` of host monotonic time), and the host only obeys
+/// it. Without a monotonic clock the device stays down.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_reset() -> i32 {
+    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let delay = table.kgpu_reset(now.unwrap_or(0));
+    if now.is_some() { delay } else { -1 }
+}
+
+/// Whether the host has a renderer. Without one (`available == 0`, the
+/// default), context creation answers `ENODEV` instead of appearing to work.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_set_renderer(available != 0);
+}
+
+/// A GPU worker's executor is running, with or without a renderer (Rust
+/// GPU slice 5 Task 8a, ruling G13: a display machine on a host with no
+/// WebGL 2 runs one over its null backend for display). After a reset the
+/// kernel first queues the device state for it: the live BOs, then the
+/// current display state. `kernel_kgpu_set_renderer(1)` implies it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_executor_ready() {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_executor_ready();
+}
+
+/// Whether this is a kgpu display machine (Rust GPU slice 5 ruling G1):
+/// `attached != 0` makes `DRM_IOCTL_WPK_CREATE_GPU_BO` allocate kgpu BOs,
+/// which the kgpu executor stores; without it a GPU BO is `ENODEV`. The
+/// host calls it once at init, before any process runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_set_display(attached: u32) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_set_display(attached != 0);
+}
+
+/// Distinct group-memory frames that device pins hold, over every memory
+/// group: frames a device may still read or write, which the allocator will
+/// not reuse until the device releases them. Inspection only.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_device_pinned_frames() -> u32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    u32::try_from(table.device_pinned_frames()).unwrap_or(u32::MAX)
+}
+
 /// The calling task, as the waiting syscalls name it.
 fn channel_guest_task(proc: &Process) -> syscalls::GuestTask {
     let pid = proc.pid;
@@ -18713,6 +18678,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
     settle_signal_waits();
     release_orphaned_ofd_locks();
     settle_retry_waits();
+    settle_kgpu_waits();
     if crate::wait_park::with(|parks| parks.epoll_ready()) {
         if let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) {
             settle_epoll_waits(now);
@@ -18801,6 +18767,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_signal_waits();
     release_orphaned_ofd_locks();
     settle_retry_waits();
+    settle_kgpu_waits();
     if let Some(now) = now {
         settle_epoll_waits(now);
         crate::wait_park::with(|parks| {
@@ -18948,61 +18915,6 @@ pub extern "C" fn kernel_vblank_elapsed(elapsed_us: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_take_vblank_wake() -> u32 {
     u32::from(crate::dri::take_vblank_wake())
-}
-
-// ---------------------------------------------------------------------------
-// Explicit synchronization: fences (crate::dri::fence)
-// ---------------------------------------------------------------------------
-
-/// Host work for GL fences on separate native contexts: write up to
-/// `out_len / 8` records of `[export_id u32, request u32]` and return the
-/// count (or a negative errno). Request 2 (release): the kernel dropped its
-/// last reference, so the host may delete the native fence it retained.
-/// Request 1 (poll): a waiter is waiting on this pending fence, so the host
-/// must observe its native status and report a signal through
-/// [`kernel_dri_fence_host_signal`]. Fences nobody waits on are never
-/// listed, so a host with no listed fence does no fence work at all. The
-/// kernel announces new work with the `IDX_FENCE_HOST_WORK` wake event; a
-/// host calls this only after seeing it (or while it is still polling).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_dri_fence_host_requests(out_ptr: *mut u8, out_len: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    if out_ptr.is_null() {
-        return -(Errno::EINVAL as i32);
-    }
-    let requests = crate::dri::fence::host_requests();
-    let capacity = (out_len / 8) as usize;
-    if requests.len() > capacity {
-        // The releases were consumed with this call; a short buffer would
-        // lose them. A host must size its buffer for every exported fence.
-        panic!("kernel_dri_fence_host_requests: {} requests exceed the host buffer of {}",
-            requests.len(), capacity);
-    }
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, requests.len() * 8) };
-    for (i, (export_id, request)) in requests.iter().enumerate() {
-        out[i * 8..i * 8 + 4].copy_from_slice(&export_id.to_le_bytes());
-        out[i * 8 + 4..i * 8 + 8].copy_from_slice(&request.to_le_bytes());
-    }
-    requests.len() as i32
-}
-
-/// The host observed GL fence export `export_id` signal (`error` 0, or a
-/// negative errno if its context was lost). Returns 0 when a pending fence
-/// signaled, 1 when the fence was already released, and `-EINVAL` for an id
-/// the kernel never issued (a host fault).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_dri_fence_host_signal(export_id: u32, error: i32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let mut host = WasmHostIO;
-    let now = match crate::dri::sync_file::monotonic_now(&mut host) {
-        Ok(now) => now,
-        Err(errno) => return -(errno as i32),
-    };
-    match crate::dri::fence::host_signaled(export_id, error, now) {
-        Ok(crate::dri::fence::HostSignal::Signaled) => 0,
-        Ok(crate::dri::fence::HostSignal::Released) => 1,
-        Err(errno) => -(errno as i32),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -19464,36 +19376,6 @@ pub extern "C" fn kernel_set_input_canvas_dims(width: u32, height: u32) {
     crate::input::set_canvas_dims(width, height);
 }
 
-static CURSOR_TRANSPORT: spin::Mutex<crate::dri::cursor::CursorTransport> =
-    spin::Mutex::new(crate::dri::cursor::CursorTransport::new());
-
-/// Negotiate cursor protocol 4: device cursor-plane state with framebuffer
-/// identity, independent of the master grant.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kms_cursor_configure(version: u32) -> i32 {
-    CURSOR_TRANSPORT.lock().configure(version)
-}
-
-/// Read the latest complete cursor state, coalescing image and motion updates.
-/// Protocol 4: ten LE words (two reserved zero, BO, width, height, x, y,
-/// hot_x, hot_y, actual framebuffer). Returns 40, 0 unchanged, or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kms_cursor_read(out_ptr: *mut u8, out_len: u32) -> i32 {
-    use wasm_posix_shared::kms_cursor as wire;
-    if out_ptr.is_null() || out_len < wire::RECORD_BYTES as u32 { return -(Errno::EINVAL as i32); }
-    // Host entry serialization owns the kernel. Acquire before the transport
-    // mutex: applying pending exits may itself clear this transport.
-    let _gkl = GklGuard::acquire();
-    // The cursor the CRTC shows: none while the CRTC is dark.
-    let (fb, x, y) = crate::dri::kms::presented_cursor();
-    let mut transport = CURSOR_TRANSPORT.lock();
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, wire::RECORD_BYTES) };
-    match transport.read_into(fb, x, y, out) {
-        Ok(count) => count as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Number of successful page-flip commits on the given crtc.
 ///
 /// Useful for the host-side stats UI ("how many frames has the
@@ -19502,6 +19384,53 @@ pub extern "C" fn kernel_kms_cursor_read(out_ptr: *mut u8, out_len: u32) -> i32 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_commit_count(crtc_id: u32) -> u64 {
     crate::dri::kms_commit_count(crtc_id)
+}
+
+/// Report the display a CRTC is shown on, and answer the preferred mode the
+/// connector now advertises, packed as `width << 16 | height`, or 0 for a
+/// CRTC this device does not have.
+///
+/// The host reports facts; the kernel decides the mode
+/// (`runtime_core::dri::modes::preferred_mode_size`):
+/// - `width_q8`, `height_q8`: the pane's size in 1/256 pixel. Device
+///   pixels for a native display; for a reference grid (`flags` bit 0),
+///   CSS pixels over the image's scale. 0 x 0 (a hidden pane) changes
+///   nothing and only answers the current mode.
+/// - `max_width`, `max_height`: the image's declared maximum mode, or 0.
+/// - `mm_width`, `mm_height`: the display's physical size in millimetres,
+///   or 0 when unknown. A reference grid has none: the connector reports
+///   its mode at the CSS reference density.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kms_report_display(
+    crtc_id: u32,
+    width_q8: u32,
+    height_q8: u32,
+    max_width: u32,
+    max_height: u32,
+    mm_width: u32,
+    mm_height: u32,
+    flags: u32,
+) -> u32 {
+    let reference = flags & 1 != 0;
+    let report = crate::dri::modes::DisplayReport {
+        width: width_q8,
+        height: height_q8,
+        maximum: (max_width != 0 && max_height != 0).then_some((max_width, max_height)),
+        mm: if reference { (0, 0) } else { (mm_width, mm_height) },
+        reference,
+    };
+    match crate::dri::kms::report_display(crtc_id, report) {
+        Some((width, height)) => (width << 16) | height,
+        None => 0,
+    }
+}
+
+/// Whether `crtc_id` scans out a framebuffer now (lit, with a primary
+/// plane): 1 or 0. A kgpu display machine's host has no presenter state
+/// to tell it (Rust GPU slice 5 Task 8a), so its stats read this.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kms_crtc_scanning(crtc_id: u32) -> u32 {
+    u32::from(crtc_id == crate::dri::kms::CRTC_ID && crate::dri::atomic::presented_primary().0 != 0)
 }
 
 /// Microseconds between the two most recent successful page-flip

@@ -4909,7 +4909,10 @@ where
 /// Whole-archive fetch and member inflation for ephemeral read/copy-on-write.
 /// Persistent reads use the separately bounded positioned archive path.
 /// Fetch/decode runs outside the store lock; partial or rejected fetches are
-/// not cached. These ephemeral buffers remain live until reset or rejection.
+/// not cached. These ephemeral buffers remain live until reset or rejection,
+/// except that a member materialized into its inode leaves the member cache
+/// ([`take_archive_member`]). A member that does not fit in memory fails
+/// with `ENOMEM` ([`crate::zip::extract`]).
 fn ensure_archive_member<F>(
     archive_id: u32,
     source_path: &[u8],
@@ -5157,16 +5160,51 @@ where
             // verified archive is deterministic, so the member is not hashed
             // again: that would be a whole-member SHA-256 inside this read.
             let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?.bytes;
+            let data = take_archive_member(archive_id, &source_path, bytes)?;
             ROOTFS.with(|state| {
                 state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a lazy member.
                     if matches!(inode.kind, InodeKind::LazyMember { .. }) {
-                        inode.kind = InodeKind::Regular(bytes.as_ref().clone());
+                        inode.kind = InodeKind::Regular(data);
                     }
                 }
             });
             Ok(())
+        }
+    }
+}
+
+/// Move a decoded member out of its archive's member cache, to become an
+/// inode's own bytes.
+///
+/// WHY a move and not a copy: once the inode holds the bytes, the cached
+/// copy serves nothing the inode does not, so keeping both doubled the
+/// kernel memory a materialized member costs (two 34.6 MB copies for a
+/// grouped static ScummVM image, since retired). The copy was also an infallible
+/// allocation, and in the kernel an allocation that cannot be served traps
+/// the whole instance instead of failing the read with `ENOMEM`. A member
+/// still shared elsewhere (never the case in the single-threaded kernel,
+/// but not assumed) is copied with a fallible reservation.
+fn take_archive_member(
+    archive_id: u32,
+    source_path: &[u8],
+    bytes: Arc<Vec<u8>>,
+) -> Result<Vec<u8>, Errno> {
+    ROOTFS.with(|state| {
+        if let Some(entry) = state.archives.get_mut(&archive_id) {
+            if entry.members.get(source_path).is_some_and(|cached| Arc::ptr_eq(&cached.bytes, &bytes)) {
+                entry.members.remove(source_path);
+            }
+        }
+    });
+    match Arc::try_unwrap(bytes) {
+        Ok(data) => Ok(data),
+        Err(shared) => {
+            let mut data = Vec::new();
+            data.try_reserve_exact(shared.len()).map_err(|_| Errno::ENOMEM)?;
+            data.extend_from_slice(&shared);
+            Ok(data)
         }
     }
 }
@@ -14921,6 +14959,76 @@ mod tests {
             getdents64(b"/wide", &mut buf, i64::MAX, &[]).unwrap(),
             (0, i64::MAX, true)
         );
+    }
+
+    /// Page a mounted KIFS directory of `entries` files through `getdents64`
+    /// with a small buffer. Returns every name and the entry lookups it took.
+    fn page_kifs_directory(path: &[u8], buffer: usize) -> (Vec<Vec<u8>>, usize) {
+        use core::sync::atomic::Ordering;
+        let before = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed);
+        let mut buf = alloc::vec![0u8; buffer];
+        let mut cookie = 0;
+        let mut names = Vec::new();
+        loop {
+            let (written, next, exhausted) = getdents64(path, &mut buf, cookie, &[]).unwrap();
+            let mut position = 0;
+            while position < written {
+                let record = &buf[position..written];
+                assert_eq!(i64::from_le_bytes(record[8..16].try_into().unwrap()), names.len() as i64 + 1);
+                let size = u16::from_le_bytes(record[16..18].try_into().unwrap()) as usize;
+                let name = &record[19..size];
+                names.push(name[..name.iter().position(|&byte| byte == 0).unwrap()].to_vec());
+                position += size;
+            }
+            cookie = next;
+            if exhausted { break; }
+        }
+        let lookups = crate::kifs_v3::NEXT_DIRENT_CALLS.load(Ordering::Relaxed) - before;
+        (names, lookups)
+    }
+
+    #[test]
+    fn kifs_getdents64_resumes_where_it_stopped_instead_of_rewalking() {
+        let _guard = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        mkdir(b"/wide", 0o755, 0, 0).unwrap();
+        let entries = 1024;
+        for entry in 0..entries {
+            let path = alloc::format!("/wide/file-{entry:04}");
+            release_handle(create(path.as_bytes()));
+        }
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [23; 32];
+        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes()).unwrap();
+        mount_kifs_v3(Box::new(storage), identity).unwrap();
+
+        // Two or three entries per call: hundreds of calls over one directory.
+        let (names, lookups) = page_kifs_directory(b"/wide", 80);
+        assert_eq!(names.len(), entries as usize + 2);
+        assert_eq!(names[0], b".");
+        assert_eq!(names[1], b"..");
+        for entry in 0..entries as usize {
+            assert_eq!(names[entry + 2], alloc::format!("file-{entry:04}").as_bytes());
+        }
+        // Each call resumes at its cookie: a lookup per entry and one per
+        // call, not a walk from the first entry (about N^2/4 here).
+        assert!(lookups <= 2 * entries as usize, "{lookups} lookups for {entries} entries");
+
+        // Seeking back to an earlier cookie still walks to it.
+        let mut buf = [0u8; 80];
+        let (written, _, _) = getdents64(b"/wide", &mut buf, 500, &[]).unwrap();
+        assert!(written > 0);
+        let size = u16::from_le_bytes(buf[16..18].try_into().unwrap()) as usize;
+        assert_eq!(&buf[19..19 + 9], b"file-0498");
+        assert!(size <= written);
+
+        // A changed namespace does not resume a stale cursor: a listing
+        // after a removal is complete and in order.
+        let (_, _, _) = getdents64(b"/wide", &mut buf, 0, &[]).unwrap();
+        unlink(b"/wide/file-0000").unwrap();
+        let (names, _) = page_kifs_directory(b"/wide", 80);
+        assert_eq!(names.len(), entries as usize + 1);
+        assert_eq!(names[2], b"file-0001");
     }
 
     #[test]

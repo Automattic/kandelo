@@ -24,6 +24,7 @@ path = "src/main.rs"
 [dependencies]
 wasm-posix-shared = { path = "../../crates/shared" }
 wasm-artifact = { path = "../../crates/wasm-artifact" }
+kgpu-stream = { path = "../../crates/kgpu-stream" }
 # The VFS image reader and writer the kernel itself uses. `vfs-image` (and the
 # image drill-down in `check-determinism`) decodes images through it rather
 # than reimplementing the format, so its answers match what the kernel mounts.
@@ -73,3 +74,6 @@ tempfile = "3"
 # `wat = "1"` matches fork-instrument, host-native, fork-codec and
 # wasm-local-root-spill.
 wat = "1"
+# `side_module_imports` tests guard a side module with the SDK's own pass to
+# check that the imports it adds are the loader's `PROGRAM_EXPORTS`.
+stack-check = { path = "../../crates/stack-check" }

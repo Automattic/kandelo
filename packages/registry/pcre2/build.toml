@@ -6,6 +6,7 @@ revision    = 1
 # The fetched `pcre2-src/` tree is gitignored; the resolver hashes
 # these tracked inputs on a clean checkout.
 inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
   "packages/registry/pcre2/build-pcre2.sh",
   "scripts/package-build-roots.sh",
 ]

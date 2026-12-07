@@ -16,10 +16,10 @@
  *           → gbm_bo_map (MAP_DUMB + mmap on the imported handle)
  *           → verify the gradient byte-for-byte at every (x,y).
  *
- * The byte-verify exercises the host's SAB-backed bo store + the
- * bind/unbind sync that primes the importing pid's wasm Memory from
- * the canonical bo SAB (plan §B2). If `GbmBoRegistry`'s sync ever
- * regresses, the child reads zeros and FAIL: pixel lines hit stderr.
+ * The byte-verify exercises the kernel's BO storage: both grouped
+ * processes map the BO's one memory-group object, so the child sees the
+ * parent's bytes with no host copy. If that sharing ever regresses, the
+ * child reads zeros and FAIL: pixel lines hit stderr.
  *
  * Worker-thread mode (default for runCentralizedProgram). Fork support
  * is sketchy in main-thread mode (see fork-from-thread.test.ts header),
@@ -39,6 +39,7 @@ describe("dri dumb-buffer round-trip", () => {
       const result = await runCentralizedProgram({
         programPath: dumbRoundtripBinary!,
         argv: ["dumb_roundtrip"],
+        grouped: true,
         timeout: 15_000,
       });
 

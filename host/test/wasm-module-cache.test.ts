@@ -3,6 +3,9 @@ import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WasmModuleCache } from "../src/wasm-module-cache";
+import { wasmModuleImports } from "../src/wasm-module-reflection";
+import { importsStatCache } from "../src/stat-lease";
+import { moduleDeclaresPsync } from "../src/program-extensions";
 
 /** An empty module plus one custom section, so `tag` changes the bytes. */
 function moduleBytes(tag: string, padding = 0): ArrayBuffer {
@@ -385,5 +388,34 @@ describe("WasmModuleCache", () => {
     const after = await cache.programModule(bytes);
     expect(after).not.toBe(before);
     expect(compile).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("program reflection in the kernel's realm", () => {
+  // (module (type (func)) (import "env" "callback" (func (type 0))))
+  const importingModule = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x02, 0x10, 0x01,
+    0x03, 0x65, 0x6e, 0x76,
+    0x08, 0x63, 0x61, 0x6c, 0x6c, 0x62, 0x61, 0x63, 0x6b,
+    0x00, 0x00,
+  ]).buffer;
+
+  it("keeps a compiled program's imports readable when the engine cannot reflect them", async () => {
+    // Safari's JavaScriptCore throws from WebAssembly.Module.imports() for
+    // fork artifacts with tag and GC reference imports. Kernel-side policy
+    // must read the imports from the exact bytes the cache compiled.
+    const module = await new WasmModuleCache().programModule(importingModule.slice(0));
+    const imports = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(() => {
+      throw new TypeError("WebAssembly.Module.imports unable to produce import descriptors for the given module");
+    });
+    try {
+      expect(wasmModuleImports(module)).toEqual([{ module: "env", name: "callback", kind: "function" }]);
+      expect(importsStatCache(module)).toBe(false);
+      expect(moduleDeclaresPsync(module)).toBe(false);
+    } finally {
+      imports.mockRestore();
+    }
   });
 });

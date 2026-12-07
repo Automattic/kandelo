@@ -125,15 +125,30 @@ fn side_module_translation_exports_its_start_without_the_process_gate() {
     let side_init = side_init.expect("side entry");
     assert!(dylink && !start);
     let mut calls_start = false;
-    let bodies =
-        wasmparser::Parser::new(0)
-            .parse_all(&bytes)
-            .filter_map(|payload| match payload.unwrap() {
-                wasmparser::Payload::CodeSectionEntry(body) => Some(body),
-                _ => None,
-            });
-    // Imported functions have no body. The side entry is the last defined function.
-    let body = bodies.last().unwrap();
+    let imported = wasmparser::Parser::new(0)
+        .parse_all(&bytes)
+        .filter_map(|payload| match payload.unwrap() {
+            wasmparser::Payload::ImportSection(imports) => Some(
+                imports
+                    .into_imports()
+                    .filter(|entry| {
+                        matches!(entry.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_))
+                    })
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum::<usize>();
+    // Imported functions have no body: the side entry's body is at its
+    // function index less the imported function count.
+    let body = wasmparser::Parser::new(0)
+        .parse_all(&bytes)
+        .filter_map(|payload| match payload.unwrap() {
+            wasmparser::Payload::CodeSectionEntry(body) => Some(body),
+            _ => None,
+        })
+        .nth(side_init as usize - imported)
+        .unwrap();
     for operator in body.get_operators_reader().unwrap() {
         if matches!(operator.unwrap(), wasmparser::Operator::Call { .. }) {
             calls_start = true;
@@ -227,6 +242,51 @@ fn outlined_offsets_share_code_without_changing_effective_addresses() {
     assert_eq!(result["checks"].as_array().unwrap().len(), 10);
 }
 
+/// The wrappers' inline single-page path at each of its boundaries: ending
+/// at a page end, crossing a page, at and just past the page-count limit
+/// (with a mapped entry beyond it), a raised and a lowered page count
+/// against the instance's cached copy, rights, a missing frame, atomic
+/// alignment, offset carry, direct vs scratch stores and stop.
+#[test]
+fn inline_single_page_path_keeps_every_helper_check() {
+    let directory = tempfile::tempdir().unwrap();
+    let helper = helpers(directory.path());
+    let source = input(
+        r#"
+        (func(export "load32")(param i32)(result i32) local.get 0 i32.load)
+        (func(export "load32Offset4")(param i32)(result i32) local.get 0 i32.load offset=4)
+        (func(export "load8")(param i32)(result i32) local.get 0 i32.load8_u)
+        (func(export "load64")(param i32)(result i64) local.get 0 i64.load)
+        (func(export "store32")(param i32 i32) local.get 0 local.get 1 i32.store)
+        (func(export "store8")(param i32 i32) local.get 0 local.get 1 i32.store8)
+        (func(export "store64")(param i32 i64) local.get 0 local.get 1 i64.store)
+        (func(export "atomicLoad32")(param i32)(result i32) local.get 0 i32.atomic.load)
+        (func(export "atomicAdd32")(param i32 i32)(result i32) local.get 0 local.get 1 i32.atomic.rmw.add)
+    "#,
+    );
+    let (bytes, _) = translate(&source, &helper, &digest()).unwrap();
+    let output = directory.path().join("fast-path.wasm");
+    fs::write(&output, &bytes).unwrap();
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/fast-path-node.mjs")
+        .canonicalize()
+        .unwrap();
+    let result = Command::new("node").args(["--input-type=module", "-e", r#"
+        import {Worker} from 'node:worker_threads';
+        const worker=new Worker(process.argv[1],{workerData:process.argv[2],execArgv:['--import','tsx']});
+        const timer=setTimeout(()=>{worker.terminate();process.exitCode=1;},20000);
+        worker.on('message',result=>{clearTimeout(timer);console.log(JSON.stringify(result));});
+        worker.on('error',error=>{clearTimeout(timer);console.error(error);process.exitCode=1;});
+    "#]).arg(worker).arg(output).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["checks"].as_array().unwrap().len(), 31);
+}
 #[test]
 fn bounded_copy_matches_snapshot_oracle_for_all_small_alias_mappings() {
     let directory = tempfile::tempdir().unwrap();
@@ -431,13 +491,12 @@ fn passive_initialization_preserves_large_ranges_and_segment_bounds() {
     assert_eq!(result["checks"].as_array().unwrap().len(), 12);
     println!("{}", String::from_utf8_lossy(&output.stdout));
 }
-#[test]
-fn translated_c_preserves_real_memory_operations_in_a_worker() {
-    let directory = tempfile::tempdir().unwrap();
-    let helpers = helpers(directory.path());
+/// Compile a freestanding C fixture into a stamped ordinary program with
+/// `pages` of imported shared memory.
+fn compile_fixture(directory: &Path, fixture: &str, pages: u32, max_pages: u32) -> Vec<u8> {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let llvm = std::env::var("LLVM_BIN").expect("run through scripts/dev-shell.sh");
-    let raw = directory.path().join("ordinary.wasm");
+    let raw = directory.join("ordinary.wasm");
     command(
         Command::new(Path::new(&llvm).join("clang"))
             .args([
@@ -452,20 +511,27 @@ fn translated_c_preserves_real_memory_operations_in_a_worker() {
                 "-Wl,--no-entry",
                 "-Wl,--import-memory",
                 "-Wl,--shared-memory",
-                "-Wl,--initial-memory=131072",
-                "-Wl,--max-memory=2097152",
                 "-Wl,-z,stack-size=65536",
             ])
+            .arg(format!("-Wl,--initial-memory={}", pages * 65536))
+            .arg(format!("-Wl,--max-memory={}", max_pages * 65536))
             .arg(format!("-fuse-ld={llvm}/wasm-ld"))
             .arg(format!(
                 "-DABI_VERSION={}",
                 wasm_posix_program_abi::ABI_VERSION
             ))
-            .arg(crate_root.join("tests/fixtures/access.c"))
+            .arg(crate_root.join("tests/fixtures").join(fixture))
             .arg("-o")
             .arg(&raw),
     );
-    let source = stamp(fs::read(raw).unwrap(), &DIGEST);
+    stamp(fs::read(raw).unwrap(), &DIGEST)
+}
+#[test]
+fn translated_c_preserves_real_memory_operations_in_a_worker() {
+    let directory = tempfile::tempdir().unwrap();
+    let helpers = helpers(directory.path());
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = compile_fixture(directory.path(), "access.c", 2, 32);
     let (bytes, report) = translate(&source, &helpers, &digest()).unwrap();
     assert!(report["rewritten"]["MemoryCopy"].as_u64().unwrap() > 0);
     assert!(report["rewritten"]["MemoryAtomicWait32"].as_u64().unwrap() > 0);
@@ -591,4 +657,58 @@ fn cli_refusal_preserves_input_and_existing_output() {
     assert!(
         wasm_artifact::read_custom_section(&fs::read(output).unwrap(), ARTIFACT_SECTION).is_some()
     );
+}
+
+/// Translator micro-benchmark: the same C kernels (scalar loads and stores,
+/// word and bulk copies, pointer chasing) ordinary and translated, timed in
+/// one Node Worker. Ignored by default: it measures, it does not check.
+/// Run: `cargo test -p shared-memory-instrument --release --test translation
+/// -- --ignored --nocapture translator_microbenchmark`.
+/// `KANDELO_SMI_BENCH_OUT=DIR` keeps the two programs and the JSON result.
+#[test]
+#[ignore]
+fn translator_microbenchmark() {
+    let directory = tempfile::tempdir().unwrap();
+    let helpers = helpers(directory.path());
+    let source = compile_fixture(directory.path(), "bench.c", 64, 64);
+    let (bytes, report) = translate(&source, &helpers, &digest()).unwrap();
+    let out = std::env::var("KANDELO_SMI_BENCH_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| directory.path().to_owned());
+    fs::create_dir_all(&out).unwrap();
+    let (ordinary, grouped) = (
+        out.join("bench-ordinary.wasm"),
+        out.join("bench-grouped.wasm"),
+    );
+    fs::write(&ordinary, &source).unwrap();
+    fs::write(&grouped, &bytes).unwrap();
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/bench-node.mjs")
+        .canonicalize()
+        .unwrap();
+    let options = std::env::var("KANDELO_SMI_BENCH_OPTIONS").unwrap_or_else(|_| "{}".into());
+    let output = Command::new("node").args(["--input-type=module", "-e", r#"
+        import {Worker} from 'node:worker_threads';
+        const worker=new Worker(process.argv[1],{workerData:{ordinary:process.argv[2],grouped:process.argv[3],options:JSON.parse(process.argv[4])},execArgv:['--import','tsx']});
+        worker.on('message',result=>console.log(JSON.stringify(result)));
+        worker.on('error',error=>{console.error(error);process.exitCode=1;});
+    "#]).arg(worker).arg(&ordinary).arg(&grouped).arg(options).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let summary = serde_json::json!({
+        "accessWrappers": report["accessWrappers"],
+        "groupedBytes": bytes.len(),
+        "ordinaryBytes": source.len(),
+        "results": results,
+    });
+    fs::write(
+        out.join("bench.json"),
+        serde_json::to_vec_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+    println!("{}", serde_json::to_string_pretty(&summary).unwrap());
 }

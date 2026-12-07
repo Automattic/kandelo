@@ -76,20 +76,6 @@ describe('kernel-issued foreign memory resources', () => {
     expect(resources.notify(1n, 0, 0xffffffff)).toBe(0);
   });
 
-  it('copies a fragmented Rust BO descriptor and preflights every span before writes', () => {
-    const resources = new GroupMemoryResources(); resources.create(1n, 4, 4);
-    const pages = Object.freeze([3, 1]);
-    expect(resources.writePages(1n, pages, PAGE - 2, Uint8Array.of(1, 2, 3, 4))).toBe(4);
-    const bytes = new Uint8Array(4);
-    resources.readPages(1n, pages, PAGE - 2, bytes);
-    expect([...bytes]).toEqual([1, 2, 3, 4]);
-    expect(resources.load(1n, PAGE)).toBe(0x0403);
-    expect(() => resources.writePages(1n, [3, 4], PAGE - 2, Uint8Array.of(9, 9, 9, 9))).toThrow();
-    resources.readPages(1n, pages, PAGE - 2, bytes);
-    expect([...bytes]).toEqual([1, 2, 3, 4]);
-    expect(() => resources.readPages(1n, pages, PAGE * 2 - 1, bytes)).toThrow();
-  });
-
   it('observes peer growth and shares signed atomic bits across old and new physical pages', () => {
     const resources = new GroupMemoryResources();
     resources.create(1n, 1, 3);

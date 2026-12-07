@@ -5434,7 +5434,6 @@ describe("WebAssembly memory write audit", () => {
         "scripts/check-fork-memory-artifact.ts",
         "host/vitest.config.ts",
         "host/vitest.browser-memory.config.ts",
-        "host/vitest.graphics.config.ts",
       ]) {
         mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
         writeFileSync(path.join(root, relative), "export {};\n");

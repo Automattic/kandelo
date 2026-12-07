@@ -10,7 +10,6 @@ inputs = [
   "images/vfs/scripts/stage-sdk-sysroot.sh",
   "scripts/musl-output-state.mjs",
   "scripts/build-dri-stubs.sh",
-  "scripts/build-gles-stubs.sh",
   "scripts/build-step-input-hash.sh",
   "scripts/write-graphics-pkgconfig.sh",
   "packages/registry/libdrm",
@@ -23,4 +22,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 5
+revision    = 7

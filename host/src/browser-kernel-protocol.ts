@@ -22,11 +22,13 @@ export type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -69,11 +71,13 @@ import type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -228,6 +232,15 @@ export interface InitMessage {
   bridgePort?: MessagePort;
   config: {
     experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+    /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
+     * GPU worker's executor. Absent, the machine has no renderer and kgpu
+     * context creation answers ENODEV. */
+    gpuExecutorUrl?: string;
+    /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
+    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+    /** `BrowserKernelOptions.displayPort` (transferred), if any: where the
+     * presenter's frames go (Task 8b). */
+    displayPort?: MessagePort;
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
@@ -254,8 +267,6 @@ export interface InitMessage {
     /** Forwarded to KernelConfig.syscallLogPtrWidth — only log for processes
      *  of the given pointer width. */
     syscallLogPtrWidth?: 4 | 8;
-    /** Forwarded to KernelConfig.glAudit (test-only). */
-    glAudit?: "record" | "fatal";
     /** Forwarded to TlsNetworkBackendOptions.dnsAliases. */
     dnsAliases?: Record<string, string>;
     /** Routes guest HTTP(S) and external lazy VFS downloads through a browser
@@ -420,6 +431,11 @@ export interface KmsSetDisplaySizeMessage {
   /** The display's physical size in millimetres, when the embedder knows
    *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
   physicalMm?: { width: number; height: number };
+  /** Present when the size is a reference grid rather than device pixels
+   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
+  grid?: { maximum?: { width: number; height: number } };
+  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
+  requestId: number;
 }
 
 /**
@@ -503,6 +519,8 @@ export type MainToKernelMessage =
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
+  | GetGpuStatusRequestMessage
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage
@@ -516,7 +534,6 @@ export type MainToKernelMessage =
   | DrainSyscallTraceMessage
   | WatchVfsChangesMessage
   | HttpRequestMessage
-  | KmsAttachCanvasMessage
   | KmsAttachStatsMessage
   | FbReleaseGenerationAckMessage
   | KmsSetDisplaySizeMessage;
@@ -659,6 +676,7 @@ export type KernelToMainMessage =
   | StdoutMessage
   | StderrMessage
   | HostDiagnosticMessage
+  | GpuDeviceStateMessage
   | PtyOutputMessage
   | ListenTcpMessage
   | FbBindMessage

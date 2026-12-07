@@ -23,6 +23,20 @@ primitive, show why the existing interface is insufficient, and specify how a
 host without it reports failure. Follow the [ABI guide](abi.md) for wire
 changes.
 
+Maintainer-approved exceptions in force:
+
+- **Side-module TLS block ownership** (approved 2026-12-04, slice 7 round
+  5). Each Worker's loader records which per-thread TLS blocks its thread
+  owns and unmaps them at `dlclose` and before the thread's `SYS_EXIT`
+  (`releaseThreadTls` in `host/src/worker-main.ts`, `threadTls` in
+  `host/src/dylink.ts`). Constraint: in a shared-memory group a mapping
+  change is a group memory change whose physical half the host drives for
+  a running caller (`group_memory_change.rs`, one pending change per
+  process); the kernel has no way to retire an exited task's mappings.
+  Removal condition: the kernel can retire an exited task's mappings in a
+  shared-memory group (a group operation for an exited task), at which
+  point the kernel frees a thread's TLS blocks on any exit.
+
 On Node.js and browsers, the kernel must run in a dedicated worker.
 `CentralizedKernelWorker` must never run on the main thread. Keep JavaScript
 engine types and worker protocols inside their adapters so a native engine

@@ -1,5 +1,9 @@
 # CHROMIUM-COPY-TEX-RESPEC
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed on Playwright Chromium 153.0.8010.12, macOS, using the
 `chromium` channel (new headless). Not filed upstream.
 

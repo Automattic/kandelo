@@ -42,6 +42,7 @@ import type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 import { BrowserWorkerAdapter } from "./worker-adapter-browser";
+import { browserKgpuConfig } from "./kgpu-browser";
 import {
   createWorkerAbsence,
   DeferredWorkerHandle,
@@ -183,7 +184,6 @@ import {
 import { closeKernelRealmStorage, kernelRealmDestroyResult } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
 import { createDestroyProgressReporter } from "./destroy-progress-reporter";
-import { parseGlAuditMode } from "./webgl/native-audit";
 import {
   configureRootfsOverlayFromImage,
   createProcessLifecycle,
@@ -1189,7 +1189,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
-      glAudit: parseGlAuditMode(msg.config.glAudit),
+      // The kgpu GPU worker: every machine is a kgpu display machine, with a
+      // renderer only with an executor URL and OffscreenCanvas
+      // (kgpu-browser.ts).
+      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.displayPort),
     },
     io,
     {
@@ -1201,6 +1204,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         console.error(diagnostic.message);
         post({ type: "host_diagnostic", ...diagnostic });
       },
+      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
       onFork: ({
         parentPid,
         childPid,
@@ -4119,14 +4123,14 @@ function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_
   }
 }
 
-function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>) {
+async function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>): Promise<void> {
   if (!rootImage.has()) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
   try {
     releaseMutation = rootfsSnapshotGate.beginMutation("write a rootfs file");
     // Written through the kernel so live guests see it. The kernel creates or
     // replaces the file and applies the requested mode either way.
-    kernelWorker.rootfsWriteFile(
+    await kernelWorker.rootfsWriteFileWaitingForCompaction(
       msg.path,
       msg.data,
       msg.mode & FILE_MODES.S_MODE_BITS,
@@ -4571,9 +4575,6 @@ async function performDestroy() {
   // Stop admitting frames immediately, but drain process owners in parallel.
   // Observe rejection now and report it only after all other cleanup runs.
   // An early image failure can leave storage open before the kernel exists.
-  const bitmapRetirement = kernelWorker?.closeKmsBitmapRelays().then(
-    () => null, error => ({ error }),
-  ) ?? Promise.resolve(null);
   await groupedSession?.destroy();
   groupedSession = undefined;
   await liveOverlayCompactor?.stop();
@@ -4719,6 +4720,11 @@ async function performDestroy() {
       console.error(persistenceSyncFailure);
     }
   }
+  try {
+    await kernelWorker?.shutdownKgpu();
+  } catch (error) {
+    console.error(`kgpu GPU worker shutdown failed: ${formatError(error)}`);
+  }
   let storageCleanupFailure: { error: unknown } | null = null;
   try {
     closeKernelRealmStorage([
@@ -4744,11 +4750,6 @@ async function performDestroy() {
   } catch (error) {
     storageCleanupFailure = { error: storageCleanupFailure === null ? error
       : new AggregateError([storageCleanupFailure.error, error], "kernel storage cleanup failed") };
-  }
-  const bitmapFailure = await bitmapRetirement;
-  if (bitmapFailure !== null) {
-    storageCleanupFailure = { error: storageCleanupFailure === null ? bitmapFailure.error
-      : new AggregateError([storageCleanupFailure.error, bitmapFailure.error], "kernel device/storage cleanup failed") };
   }
   if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
   initReady = false;
@@ -5042,7 +5043,7 @@ sw.onmessage = (e: MessageEvent) => {
     case "read_vfs_file_range": void handleReadVfsFileRange(msg); break;
     case "read_vfs_dir": void handleReadVfsDir(msg); break;
     case "stat_vfs_path": void handleStatVfsPath(msg); break;
-    case "write_vfs_file": handleWriteVfsFile(msg); break;
+    case "write_vfs_file": void handleWriteVfsFile(msg); break;
     case "unlink_vfs_file": handleUnlinkVfsFile(msg); break;
     case "export_rootfs_image": void handleExportRootfsImage(msg); break;
     case "export_rootfs_image_to_file":
@@ -5108,6 +5109,15 @@ sw.onmessage = (e: MessageEvent) => {
     case "get_wasm_module_cache_stats":
       respond(msg.requestId, kernelWorker.wasmModules.stats());
       break;
+    case "get_gpu_status":
+      respond(msg.requestId, kernelWorker.kgpuStatus());
+      break;
+    case "restart_gpu":
+      void kernelWorker.restartKgpu().then(
+        () => respond(msg.requestId, undefined),
+        error => respondError(msg.requestId, formatError(error)),
+      );
+      break;
     case "mouse_inject": handleMouseInject(msg); break;
     case "audio_snapshot":
       try {
@@ -5153,9 +5163,6 @@ sw.onmessage = (e: MessageEvent) => {
       }
       break;
     }
-    case "kms_attach_canvas":
-      kernelWorker.attachKmsCanvas(msg.crtcId, msg.canvas, msg.stats, msg.opts);
-      break;
     case "kms_attach_stats":
       kernelWorker.attachKmsStats(msg.crtcId, msg.stats);
       break;
@@ -5163,7 +5170,10 @@ sw.onmessage = (e: MessageEvent) => {
       acknowledgeMainFramebufferRelease(msg.requestId);
       break;
     case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm);
+      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
+        result => respond(msg.requestId, result),
+        error => respondError(msg.requestId, formatError(error)),
+      );
       break;
     case "input_event_inject":
       kernelWorker.injectInputEvent(msg.device, msg.ev_type, msg.code, msg.value);

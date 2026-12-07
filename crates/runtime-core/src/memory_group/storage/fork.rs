@@ -97,6 +97,60 @@ impl Storage {
         Ok(())
     }
 
+    /// Give a child forked from a pthread its process's dynamic-loader words.
+    ///
+    /// The fork layout runs such a child on the forking thread's channel
+    /// (`group_fork_launch_layout`), and its Worker reads the loader's
+    /// archive head, writer lock, staged-load owner and generation fence
+    /// from the control prefix below that channel's save buffer. Only the
+    /// process main channel's prefix holds them, so the child would find no
+    /// loaded module and its replay would fail. Copy the words, in the
+    /// child's copied memory, from below the save buffer at `from` (the
+    /// process main channel's) to below the one at `to` (the child's)
+    /// before the child is launched. Every word is translated first, so a
+    /// refusal writes nothing. The child's Worker resets the lock and owner
+    /// as for any fork child.
+    pub(crate) fn adopt_fork_loader_control(
+        &self,
+        memory: &mut impl PhysicalMemory,
+        child: GroupAdmission,
+        from: u32,
+        to: u32,
+    ) -> Result<(), Errno> {
+        use wasm_posix_shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32 as WORDS;
+        let member = self.owned(child)?;
+        let image = self.images.get(&member.image).ok_or(Errno::ESRCH)?;
+        if member.exposure != Exposure::Prepared || image.exposed || image.stopping {
+            return Err(Errno::EBUSY);
+        }
+        let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        let extent = memory.atomic_load(root)?;
+        let frames = memory.current_pages()?;
+        let physical = |address: u32| -> Result<u32, Errno> {
+            if address % 4 != 0 || address / PAGE >= extent {
+                return Err(Errno::EFAULT);
+            }
+            let entry = memory.atomic_load(root + layout::ROOT_HEADER_BYTES + address / PAGE * 4)?;
+            let frame = entry >> 16;
+            // A private page of this child only: never write through a
+            // shared object's frame.
+            if entry & 0xffff != 3 || !image.payload.contains(&frame) || frame >= frames {
+                return Err(Errno::EFAULT);
+            }
+            Ok(frame * PAGE + address % PAGE)
+        };
+        let mut copies = [(0, 0); WORDS.len()];
+        for (copy, distance) in copies.iter_mut().zip(WORDS) {
+            let source = from.checked_sub(distance).ok_or(Errno::EFAULT)?;
+            let target = to.checked_sub(distance).ok_or(Errno::EFAULT)?;
+            *copy = (physical(target)?, memory.atomic_load(physical(source)?)?);
+        }
+        for (target, value) in copies {
+            memory.atomic_store(target, value)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_private_fork(
         &mut self,
         memory: &mut impl PhysicalMemory,
@@ -411,6 +465,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A prepared child of `running()`'s parent, with both of its first two
+    /// pages filled with 0xa5 and the parent's loader words written below a
+    /// save buffer at 1024 on page 0.
+    fn child_with_loader_words() -> (Storage, crate::memory_group::physical::tests::Memory, GroupAdmission, GroupAdmission, u32, [u32; 5]) {
+        use wasm_posix_shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32 as WORDS;
+        let (mut groups, mut storage, mut memory, parent) = running();
+        let original = storage.descriptor(parent).unwrap();
+        for page in 0..2 {
+            memory
+                .fill(pte(&memory, original.root, page) & 0xffff0000, PAGE, 0xa5)
+                .unwrap();
+        }
+        let from = 1024;
+        let values = [0x1111_0001, 0x2222_0002, 0x3333_0003, 0x4444_0004, 0x5555_0005];
+        let page0 = pte(&memory, original.root, 0) & 0xffff0000;
+        for (distance, value) in WORDS.iter().zip(values) {
+            memory.atomic_store(page0 + from - distance, value).unwrap();
+        }
+        let epoch = storage.begin_image_pause(&mut memory, parent).unwrap();
+        memory
+            .atomic_store(original.replica + layout::REPLICA_ACK, epoch)
+            .unwrap();
+        let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .unwrap();
+        (storage, memory, parent, child, from, values)
+    }
+
+    #[test]
+    fn a_thread_fork_child_adopts_the_process_loader_words() {
+        use wasm_posix_shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32 as WORDS;
+        let (storage, mut memory, parent, child, from, values) = child_with_loader_words();
+        let to = PAGE + 2048;
+        storage
+            .adopt_fork_loader_control(&mut memory, child, from, to)
+            .unwrap();
+        let copied = storage.descriptor(child).unwrap();
+        let page1 = pte(&memory, copied.root, 1) & 0xffff0000;
+        let mut bytes = [0; PAGE as usize];
+        memory.read(page1, &mut bytes).unwrap();
+        for (offset, byte) in bytes.iter().enumerate() {
+            let address = PAGE + offset as u32;
+            let word = WORDS.iter().position(|distance| (to - distance..to - distance + 4).contains(&address));
+            match word {
+                Some(index) => assert_eq!(*byte, values[index].to_le_bytes()[(address - (to - WORDS[index])) as usize]),
+                None => assert_eq!(*byte, 0xa5),
+            }
+        }
+        // The parent's own pages keep their bytes.
+        let original = storage.descriptor(parent).unwrap();
+        memory
+            .read(pte(&memory, original.root, 1) & 0xffff0000, &mut bytes)
+            .unwrap();
+        assert!(bytes.iter().all(|byte| *byte == 0xa5));
+    }
+
+    #[test]
+    fn loader_word_adoption_refuses_before_writing_anything() {
+        let (storage, mut memory, parent, child, from, _) = child_with_loader_words();
+        let copied = storage.descriptor(child).unwrap();
+        let page1 = pte(&memory, copied.root, 1) & 0xffff0000;
+        // The target page is not a private page of the child.
+        let saved = memory.atomic_load(copied.root + layout::ROOT_HEADER_BYTES + 4).unwrap();
+        memory
+            .atomic_store(copied.root + layout::ROOT_HEADER_BYTES + 4, 0)
+            .unwrap();
+        assert_eq!(
+            storage.adopt_fork_loader_control(&mut memory, child, from, PAGE + 2048),
+            Err(Errno::EFAULT)
+        );
+        memory
+            .atomic_store(copied.root + layout::ROOT_HEADER_BYTES + 4, saved)
+            .unwrap();
+        let mut bytes = [0; PAGE as usize];
+        memory.read(page1, &mut bytes).unwrap();
+        assert!(bytes.iter().all(|byte| *byte == 0xa5));
+        // A save buffer too low for the words, and a running image.
+        assert_eq!(
+            storage.adopt_fork_loader_control(&mut memory, child, 8, PAGE + 2048),
+            Err(Errno::EFAULT)
+        );
+        assert_eq!(
+            storage.adopt_fork_loader_control(&mut memory, parent, from, PAGE + 2048),
+            Err(Errno::EBUSY)
+        );
     }
 
     #[test]

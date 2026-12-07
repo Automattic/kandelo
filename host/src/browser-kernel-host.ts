@@ -4,8 +4,6 @@ import { browserLinuxEngine } from "./linux/browser-engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
 import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
-import bitmapDisplayWorkerUrl from "./dri/kms-bitmap-display-worker.ts?worker&url";
-import { startKmsBitmapDisplay } from "./dri/kms-bitmap-display-bootstrap";
 import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
@@ -39,6 +37,8 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -120,6 +120,30 @@ export interface BrowserKernelOptions {
   /** Experimental opt-in for compatible trusted memory-group artifacts only. */
   experimentalMemoryGroup?: TrustedMemoryGroupOptions;
   /**
+   * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
+   * worker's executor. Without it the machine has no renderer and kgpu
+   * context creation answers ENODEV.
+   */
+  gpuExecutorUrl?: string;
+  /**
+   * Browser specs only: hooks the kgpu GPU worker runs
+   * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
+   * number of records, in every worker with `everyWorker`, or capturing
+   * what the executor consumes for a regression replay to the
+   * BroadcastChannel `capture` names (`kgpu/replay-capture.ts`). Not for
+   * embedders.
+   */
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+  /**
+   * Every machine is a kgpu display machine (the Rust GPU switch): KMS
+   * presents through the GPU worker's presenter, whose frames go to this
+   * port's display sink (`attachKgpuDisplaySink`). Without
+   * `gpuExecutorUrl` the machine has no GPU worker: its device goes down
+   * at the first kick, KMS flips still complete on the kernel worker's
+   * timer vblanks, and GL answers ENODEV.
+   */
+  displayPort?: MessagePort;
+  /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
    * `"on-demand"` (the default) or `"off"`, fixed for the machine's
@@ -191,6 +215,14 @@ export interface BrowserKernelOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
+   * `restarting` with the delay the kernel chose, `down` when the kernel's
+   * restart limit keeps it down until `restartGpu()`, and `up` once a
+   * restarted GPU worker serves. The kernel decides; this only reports.
+   * Mirrors `NodeKernelHostOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called when a process requests a TCP listener (for service worker bridging) */
   onListenTcp?: (pid: number, fd: number, port: number) => void;
   /** Called when the service-worker HTTP bridge gains or completes preview requests. */
@@ -221,12 +253,6 @@ export interface BrowserKernelOptions {
   kernelOwnedFs?: boolean;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
   enableSyscallLog?: boolean;
-  /** Test-only GL native-divergence audit; see KernelConfig.glAudit. When
-   *  absent, a test page may supply it through the dev server's test hook
-   *  `globalThis.__KANDELO_TEST_GL_AUDIT__` (apps/browser-demos vite.config.ts,
-   *  KANDELO_BROWSER_TEST_GL_AUDIT), which also receives every "gl-audit"
-   *  diagnostic. */
-  glAudit?: "record" | "fatal";
   /** Debug: only log syscalls for processes of the given pointer width
    *  (4=wasm32, 8=wasm64). Use 8 to focus on a single wasm64 process in a
    *  mixed-arch demo. */
@@ -395,17 +421,6 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
   return whole;
 }
 
-/** Test-only hook a development server may install in a test page (see
- * apps/browser-demos vite.config.ts, KANDELO_BROWSER_TEST_GL_AUDIT). It lets
- * an unmodified demo page boot its machine with the GL native-divergence
- * audit (webgl/native-audit.ts) and collect its records. Production pages
- * never define it. */
-type GlAuditTestHook = { mode?: unknown; report?: (record: string) => void };
-function glAuditTestHook(): GlAuditTestHook | undefined {
-  const hook = (globalThis as { __KANDELO_TEST_GL_AUDIT__?: GlAuditTestHook }).__KANDELO_TEST_GL_AUDIT__;
-  return hook && typeof hook === "object" ? hook : undefined;
-}
-
 export class BrowserKernel {
   private kernelWorkerHandle!: Worker;
   private workerStarted = false;
@@ -486,6 +501,10 @@ export class BrowserKernel {
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
+    if (options.displayPort !== undefined && typeof MessagePort === "function"
+        && !(options.displayPort instanceof MessagePort)) {
+      throw new Error("displayPort must be a MessagePort");
+    }
     // Resolve the reservation budget before anything sizes an address space.
     // On WebKit a declared ceiling is charged whether or not it is used, so
     // this is a real allocation decision, not presentation.
@@ -529,13 +548,6 @@ export class BrowserKernel {
     // included (the in-kernel tmpfs serves `/dev/shm`). The main thread holds
     // no filesystem buffer at all, so nothing accumulates on it across image
     // switches.
-  }
-
-  /** The explicit option wins; otherwise a test page's hook may select it. */
-  private glAuditMode(): "record" | "fatal" | undefined {
-    if (this.options.glAudit !== undefined) return this.options.glAudit;
-    const mode = glAuditTestHook()?.mode;
-    return mode === "record" || mode === "fatal" ? mode : undefined;
   }
 
   /**
@@ -939,6 +951,9 @@ export class BrowserKernel {
           workerEntryUrl,
           config: {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            gpuExecutorUrl: this.options.gpuExecutorUrl,
+            ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
+            ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -955,7 +970,6 @@ export class BrowserKernel {
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,
             syscallLogPtrWidth: this.options.syscallLogPtrWidth,
-            glAudit: this.glAuditMode(),
             dnsAliases: this.options.dnsAliases,
             corsProxy: this.options.corsProxy,
           },
@@ -976,6 +990,7 @@ export class BrowserKernel {
         if (this.options.remoteNetwork?.role === "joiner") {
           transfer.push(this.options.remoteNetwork.peer.port as MessagePort);
         }
+        if (this.options.displayPort !== undefined) transfer.push(this.options.displayPort);
         worker.postMessage(initMsg, transfer);
       });
       this.initialized = true;
@@ -1235,6 +1250,29 @@ export class BrowserKernel {
     return validateMemoryGroupUsage(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
+  }
+
+  /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `NodeKernelHost.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `NodeKernelHost.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1619,72 +1657,26 @@ export class BrowserKernel {
     );
   }
 
-  /**
-   * Hand an `OffscreenCanvas` to the kernel worker as the scanout
-   * target for KMS CRTC `crtcId`. The worker's vblank pump blits the
-   * CRTC's currently-bound framebuffer into this canvas at 60 Hz.
-   *
-   * `canvas` is transferred — the main thread loses control of it.
-   * Pass `stats` to receive blit + page-flip telemetry (see
-   * `attachKmsStats` for the slot layout).
-   */
-  private kmsBitmapWorkers = new Map<number, ReturnType<typeof startKmsBitmapDisplay>>();
-
-  /** Opt-in browser presentation relay. Both attached canvases move into a
-   * disposable display Worker. The kernel renders into independent detached
-   * canvases and sends bounded device ImageBitmaps directly to that realm. */
-  kmsAttachBitmapRelay(crtcId: number, canvas: OffscreenCanvas, stats?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas }): void {
-    if (!this.initialized || this.shuttingDown) throw new Error('Kernel is unavailable');
-    if (this.kmsBitmapWorkers.has(crtcId)) throw new Error('KMS bitmap display already attached');
-    const canvases = opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas];
-    if (canvases.some(c => c.width < 1 || c.width > 3840 || c.height < 1 || c.height > 2160)) {
-      throw new Error('KMS bitmap display exceeds its device extent');
-    }
-    const display = new Worker(bitmapDisplayWorkerUrl, { type: 'module' });
-    const sources = canvases.map(c => new OffscreenCanvas(c.width, c.height));
-    const ownedDisplay = startKmsBitmapDisplay(display, canvases,
-      () => this.initialized && !this.shuttingDown,
-      port => this.sendToKernel({type: 'kms_attach_canvas', crtcId, canvas: sources[0], stats,
-        opts: {mode: opts?.mode, cursorCanvas: sources[1], bitmapPort: port}}, [...sources, port]),
-      error => this.options.onHostDiagnostic?.({pid: 0,
-        source: 'kms-bitmap-display', message: error.message}));
-    this.kmsBitmapWorkers.set(crtcId, ownedDisplay);
-  }
-
-  kmsAttachCanvas(
-    crtcId: number,
-    canvas: OffscreenCanvas,
-    stats?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
-  ): void {
-    // Grouped graphics must keep presentation in a disposable device realm.
-    // The ordinary app uses this API too, so choosing a group backend must
-    // carry its ownership policy through the existing KMS surface.
-    if (this.options.experimentalMemoryGroup !== undefined) {
-      this.kmsAttachBitmapRelay(crtcId, canvas, stats, opts);
-      return;
-    }
-    this.sendToKernel(
-      { type: "kms_attach_canvas", crtcId, canvas, stats, opts },
-      opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas],
-    );
-  }
 
   /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Feeds the virtual connector's PREFERRED mode and the vblank pump's
-   * `webgl2-scanout` presenter, which resizes the drawing buffer and
-   * GPU-scales the scanout into it. Feed from a ResizeObserver on the
-   * placeholder canvas element.
+   * Report the display a CRTC is shown on: device pixels, or with `grid` a
+   * reference grid and the image's maximum mode. The kernel derives the
+   * connector's PREFERRED mode from it; the vblank pump's `webgl2-scanout`
+   * presenter and a kgpu display's presenter draw at the resolved
+   * `display` size. Feed from a ResizeObserver on the placeholder canvas
+   * element. See `CentralizedKernelWorker.setKmsDisplaySize`.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToKernel({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**
@@ -2203,16 +2195,10 @@ export class BrowserKernel {
   /** Destroy the kernel and release all resources. */
   async destroy(): Promise<void> {
     this.audioClosing = true;
-    // These realms own only device images, never guest address spaces.
-    // Retire after kernel graceful shutdown below, before returning to callers.
     // Remove input-source DOM listeners regardless of worker state.
     this.attachedInputSource?.stop();
     this.attachedInputSource = null;
-    if (!this.workerStarted) {
-      for (const display of this.kmsBitmapWorkers.values()) display.terminate();
-      this.kmsBitmapWorkers.clear();
-      return;
-    }
+    if (!this.workerStarted) return;
     this.shuttingDown = true;
     await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
       console.warn("Linux service shutdown failed", error);
@@ -2239,8 +2225,6 @@ export class BrowserKernel {
         this.persistenceShutdownFailure = outcome.result.persistenceSyncFailure ?? null;
       }
     }
-    for (const display of this.kmsBitmapWorkers.values()) display.terminate();
-    this.kmsBitmapWorkers.clear();
     this.initialized = false;
     this.rootfsFormatVersion = undefined;
     this.rootfsJournalEnabled = false;
@@ -2516,8 +2500,14 @@ export class BrowserKernel {
         this.options.onStderr?.(msg.data);
         this.options.onProcessStderr?.(msg.pid, msg.data);
         break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[BrowserKernel] onGpuDeviceState callback failed:", callbackError);
+        }
+        break;
       case "host_diagnostic": {
-        if (msg.source === "gl-audit") glAuditTestHook()?.report?.(msg.message);
         this.options.onHostDiagnostic?.({
           pid: msg.pid,
           source: msg.source,

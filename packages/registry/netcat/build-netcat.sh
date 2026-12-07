@@ -64,7 +64,7 @@ cd "$SRC_DIR"
 
 # GNU Netcat 0.7.1 predates Wasm and musl target tuples. Use the canonical
 # helpers from the declared Automake build input so configure can validate the
-# SDK's truthful wasm*-unknown-linux-musl host identity on every POSIX builder.
+# SDK's Kandelo host identity with a current GNU config script.
 # Candidate bottle builds project the sealed native Automake keg into the
 # target prefix, but the relocated Automake wrapper retains its native-prefix
 # Perl module path. Netcat only needs the keg's immutable support data, so
@@ -97,6 +97,7 @@ for auxiliary in config.sub config.guess; do
     fi
     install -m 0755 "$source_auxiliary" "$SRC_DIR/$auxiliary"
 done
+kandelo_package_refresh_gnu_config "$SRC_DIR"
 
 PATCH_MARKER="$SRC_DIR/.kandelo-patches-applied"
 PATCH_SET=(

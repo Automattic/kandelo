@@ -47,6 +47,10 @@
 
 #[path = "shared_memory_outputs.rs"]
 mod shared_memory_outputs;
+#[path = "shared_memory_side_modules.rs"]
+mod shared_memory_side_modules;
+#[path = "runtime_side_modules.rs"]
+mod runtime_side_modules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -2246,6 +2250,13 @@ pub(crate) struct ProgramPackageProjectionMember {
     pub(crate) guest_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<u32>,
+    /// `Some(true)` on a run-time file that is a library's declared side
+    /// module or its grouped variant (`[[side_modules]]`). The resolver
+    /// exempts only these from the executable-program policy: the loader
+    /// judges a side module at `dlopen`. A program's `[[runtime_files]]`
+    /// named `.wasm` stays judged as an executable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) side_module: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -3206,7 +3217,7 @@ impl SourceOnlyProgramProjectionAuthority<'_> {
                 target.spec()
             ));
         }
-        let mut expected_members = if before.manifest.kind == ManifestKind::Program {
+        let mut expected_members = if before.manifest.projects_to_program_mirror() {
             program_projection_members(&before.manifest)?
                 .into_iter()
                 .map(|member| {
@@ -3669,7 +3680,7 @@ where
     AfterCopy: FnMut(&Path),
     BeforePublish: FnMut(&Path) -> Result<(), String>,
 {
-    if manifest.kind != ManifestKind::Program {
+    if !manifest.projects_to_program_mirror() {
         return Ok(Vec::new());
     }
     let output_root = canonical_real_directory(output_root, "source-only projection output root")?;
@@ -3786,7 +3797,7 @@ fn canonical_program_members(
     arch: TargetArch,
     cache_key_sha: &str,
 ) -> Result<Vec<MaterializedProgramMemberV1>, String> {
-    if manifest.kind != ManifestKind::Program {
+    if !manifest.projects_to_program_mirror() {
         return Ok(Vec::new());
     }
     let mut declarations = Vec::<(String, PathBuf, Option<u32>)>::new();
@@ -3797,7 +3808,7 @@ fn canonical_program_members(
             None,
         ));
     }
-    declarations.extend(manifest.runtime_files.iter().map(|runtime_file| {
+    declarations.extend(manifest.mirror_runtime_files().iter().map(|runtime_file| {
         (
             runtime_file.artifact.clone(),
             manifest.runtime_file_dest_rel_for(runtime_file),
@@ -4216,7 +4227,7 @@ where
                 None,
             ));
         }
-        declarations.extend(manifest.runtime_files.iter().map(|runtime_file| {
+        declarations.extend(manifest.mirror_runtime_files().iter().map(|runtime_file| {
             (
                 runtime_file.artifact.clone(),
                 manifest.runtime_file_dest_rel_for(runtime_file),
@@ -5856,7 +5867,7 @@ fn program_package_index_for_root_once(
                 manifest.name,
             ));
         }
-        if !matches!(manifest.kind, ManifestKind::Program) {
+        if !manifest.projects_to_program_mirror() {
             continue;
         }
         // The kernel is published as a root boot artifact
@@ -5892,9 +5903,10 @@ fn program_package_index_for_root_once(
                 original_wasm: output.original_wasm.clone(),
                 guest_path: None,
                 mode: None,
+                side_module: None,
             });
         }
-        for runtime_file in &manifest.runtime_files {
+        for runtime_file in manifest.mirror_runtime_files().iter() {
             let mirror_path = portable_projection_path(
                 &manifest,
                 &manifest.runtime_file_dest_rel_for(runtime_file),
@@ -5916,6 +5928,7 @@ fn program_package_index_for_root_once(
                 original_wasm: None,
                 guest_path: Some(runtime_file.guest_path.clone()),
                 mode: Some(runtime_file.mode),
+                side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
             });
         }
         if members.is_empty() {
@@ -6052,7 +6065,7 @@ pub(crate) fn source_only_program_package_index_for_nodes(
                 manifest.spec()
             ));
         }
-        if manifest.kind != ManifestKind::Program || manifest.uses_root_binary_mirror() {
+        if !manifest.projects_to_program_mirror() || manifest.uses_root_binary_mirror() {
             continue;
         }
         required_identities.insert(manifest.name.clone());
@@ -6196,9 +6209,10 @@ fn program_projection_members(
             original_wasm: output.original_wasm.clone(),
             guest_path: None,
             mode: None,
+            side_module: None,
         });
     }
-    for runtime_file in &manifest.runtime_files {
+    for runtime_file in manifest.mirror_runtime_files().iter() {
         let mirror_path = portable_projection_path(
             manifest,
             &manifest.runtime_file_dest_rel_for(runtime_file),
@@ -6220,6 +6234,7 @@ fn program_projection_members(
             original_wasm: None,
             guest_path: Some(runtime_file.guest_path.clone()),
             mode: Some(runtime_file.mode),
+            side_module: manifest.mirror_runtime_files_are_side_modules().then_some(true),
         });
     }
     if members.is_empty() {
@@ -7484,6 +7499,9 @@ fn compute_sha_with_identity_context_for_platform(
                     h.update(b"|");
                 }
             }
+            // Run-time libraries and installed side-module names change
+            // the images built from this package (runtime_side_modules.rs).
+            runtime_side_modules::hash_declarations(target, &mut h);
             // Declared fictions change what the SDK links into every
             // program the build produces. The reason is free text and, like
             // comments, determines nothing.
@@ -7558,6 +7576,9 @@ fn compute_sha_with_identity_context_for_platform(
                 if let Some(source) = &out.shared_memory_from {
                     h.update(b"|shared_memory_from="); h.update(source.as_bytes());
                 }
+                if let Some(source) = &out.shared_memory_side_module_from {
+                    h.update(b"|shared_memory_side_module_from="); h.update(source.as_bytes());
+                }
                 if let Some(original) = &out.original_wasm {
                     h.update(b"|original_wasm=");
                     h.update((original.len() as u64).to_le_bytes());
@@ -7620,6 +7641,9 @@ fn compute_sha_with_identity_context_for_platform(
     for input in shared_memory_outputs::input_digests(target)? {
         h.update(b"shared-memory-output-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
     }
+    for input in shared_memory_side_modules::input_digests(target)? {
+        h.update(b"shared-memory-side-module-input:\0"); h.update(input.label.as_bytes()); h.update(input.digest);
+    }
     if policy == ResolvePolicy::SourceOnlyV1
         && matches!(target.kind, ManifestKind::Library | ManifestKind::Program)
     {
@@ -7663,6 +7687,7 @@ const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "scripts/musl-input-hash.mjs",
     "scripts/musl-output-state.mjs",
     "scripts/package-build-roots.sh",
+    "sdk/src/refresh-gnu-config.py",
     "scripts/package-source-metadata.py",
     "scripts/check-package-imports.sh",
     "tools/xtask/src/package_imports.rs",
@@ -7682,13 +7707,21 @@ const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "sdk/package.json",
     "sdk/package-lock.json",
     "sdk/src",
-    // The SDK driver behind every sdk/bin tool (its tests excluded), its
-    // build, and the helper that hands its compiler plugin to builds that
-    // call clang directly.
-    "crates/kandelo-cc/Cargo.toml",
-    "crates/kandelo-cc/src",
+    // The SDK driver behind every sdk/bin tool: its Cargo closure (the
+    // crates it compiles from, with the workspace manifest, lock file and
+    // toolchain pin), its build, and the helper that hands its compiler
+    // plugin to builds that call clang directly (Rust GPU slice 8, ruling
+    // F16: derived from Cargo's graph, not a hand list).
+    "cargo:kandelo-cc",
     "scripts/build-kandelo-cc.sh",
     "scripts/calltypes-plugin.sh",
+    // The sysroot's libEGL.a and libGLESv2.a are the Rust GL driver, built
+    // by build-musl.sh (step 9b) from its Cargo closure with its recipe and
+    // target spec, with egl.pc and glesv2.pc beside them (ruling F16).
+    "cargo:kandelo-gl",
+    "crates/kandelo-gl/build-archive.sh",
+    "sdk/rust/wasm32-unknown-kandelo.json",
+    "scripts/write-graphics-pkgconfig.sh",
 ];
 
 // Toolchain-free recipes still consume the pinned host environment, source
@@ -7703,6 +7736,7 @@ const PACKAGE_PACKAGING_INPUTS: &[&str] = &[
     "scripts/install-local-binary.sh",
     "scripts/wasm-artifact-guards.sh",
     "scripts/package-build-roots.sh",
+    "sdk/src/refresh-gnu-config.py",
     "scripts/package-source-metadata.py",
     "scripts/check-package-imports.sh",
     "tools/xtask/src/package_imports.rs",
@@ -8157,6 +8191,17 @@ fn global_package_build_input_digests_for(
 ) -> Result<Vec<BuildInputDigest>, String> {
     let mut out = Vec::with_capacity(inputs.len());
     for input in inputs {
+        // A `cargo:<crate>` entry is the crate's Cargo closure, expanded the
+        // same way as a package's declared `cargo:` input.
+        if let Some(crate_name) = input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX) {
+            for rel in crate::cargo_closure::cargo_closure_paths(root, crate_name)? {
+                out.push(BuildInputDigest {
+                    label: format!("{input}::{rel}"),
+                    digest: hash_global_package_build_input(root, &rel, &root.join(&rel))?,
+                });
+            }
+            continue;
+        }
         let path = root.join(input);
         if !path.exists() {
             return Err(format!(
@@ -10073,6 +10118,14 @@ pub(crate) fn source_only_skip_receipt_if_clean_with_use(
     let receipt = read_source_only_cache_receipt(&canonical, &cache_key_sha256)
         .ok()
         .flatten()?;
+    // The receipt must list every member the manifest projects now. One
+    // written before the projection grew (a library that declared
+    // `[[side_modules]]` before libraries projected them) lists fewer, under
+    // the same cache key; skipping it would leave those members out of the
+    // mirror. Not clean, so the node runs and projects them.
+    if !receipt_covers_projection(target, &receipt) {
+        return None;
+    }
     // Each projected member must be the exact bytes this receipt materialized,
     // not just a file at its path. Size and mode are not enough: artifacts embed
     // their fixed-length cache key, so a mirror left by an earlier cache key is
@@ -10091,6 +10144,25 @@ pub(crate) fn source_only_skip_receipt_if_clean_with_use(
         crate::cache_gc::touch_generation_last_used(&canonical, &cache_key_sha256);
     }
     Some(receipt)
+}
+
+/// Whether `receipt` records a projected member for every program output
+/// and mirrored runtime file `target` declares
+/// (`DepsManifest::mirror_runtime_files`).
+fn receipt_covers_projection(target: &DepsManifest, receipt: &PackageNodeReceiptV1) -> bool {
+    if !target.projects_to_program_mirror() {
+        return true;
+    }
+    let recorded: BTreeSet<&str> = receipt
+        .materialized_members
+        .iter()
+        .map(|member| member.source_artifact.as_str())
+        .collect();
+    target.program_outputs.iter().all(|output| recorded.contains(output.wasm.as_str()))
+        && target
+            .mirror_runtime_files()
+            .iter()
+            .all(|file| recorded.contains(file.artifact.as_str()))
 }
 
 /// Whether `path` is a regular (non-symlink) file with the member's recorded
@@ -11099,7 +11171,7 @@ fn ensure_built_uncached(
         // Library deps and source deps are linked at compile time via
         // WASM_POSIX_DEP_* env vars and don't need a binaries/ entry.
         if let Some(bdir) = opts.binaries_dir {
-            if matches!(dep_m.kind, ManifestKind::Program) && !dep_m.program_outputs.is_empty() {
+            if publishes_binaries_mirror(&dep_m) {
                 let cache_key_sha = manifest_cache_key_sha_for_policy(
                     &dep_m,
                     registry,
@@ -13442,6 +13514,12 @@ fn validate_source_only_cache_artifacts_from_receipt(
                 require_source_only_receipt_entry(target, receipt, relative, "files", true)?;
                 validate_source_only_side_file_imports(root, receipt, relative)?;
             }
+            for artifact in &target.shared_memory_side_modules {
+                let variant = crate::pkg_manifest::library_side_module_variant_path(artifact);
+                require_source_only_receipt_entry(target, receipt, &variant, SIDE_MODULE_VARIANT_LABEL, true)?;
+            }
+            shared_memory_side_modules::validate_library(target, &root.path)?;
+            runtime_side_modules::validate_library(target, &root.path)?;
         }
         ManifestKind::Program => {
             for output in &target.program_outputs {
@@ -13480,6 +13558,7 @@ fn validate_source_only_cache_artifacts_from_receipt(
                     ));
                 }
                 shared_memory_outputs::validate(target, output, &root.path)?;
+                shared_memory_side_modules::validate(target, output, &root.path)?;
                 if let Some(original) = &output.original_wasm {
                     let entry = require_source_only_receipt_entry(target, receipt, original, "original Wasm", true)?;
                     if entry.mode & 0o7111 != 0 {
@@ -14654,7 +14733,11 @@ fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
                     target.spec()
                 )
             })?;
-    for output in target.program_outputs.iter().filter(|output| output.shared_memory_from.is_none()) {
+    // Derived outputs bind the exact stamped source bytes, and are produced
+    // after this stamp.
+    for output in target.program_outputs.iter().filter(|output| {
+        output.shared_memory_from.is_none() && output.shared_memory_side_module_from.is_none()
+    }) {
         let member = tmp.join(&output.wasm);
         let bytes = std::fs::read(&member).map_err(|error| {
             format!(
@@ -14899,6 +14982,8 @@ fn build_into_cache(
         Err(error) => return Err(error),
     };
     let dependency_shared_memory_inputs = shared_memory_outputs::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_shared_memory_inputs = shared_memory_side_modules::extend_dependency_inputs(dependency_shared_memory_inputs, target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
+    let dependency_runtime_side_modules = runtime_side_modules::dependency_inputs(target, registry, &selected_cache_root, arch, abi_version, policy, &work.recipe_work)?;
     let dependency_original_inputs = write_dependency_original_inputs(target, registry, &dependency_paths,
         arch, abi_version, policy, &work.recipe_work)?;
 
@@ -14958,6 +15043,12 @@ fn build_into_cache(
         cmd.env("WASM_POSIX_DEP_PKG_CONFIG_PATH", pkgconfig_path);
         cmd.env_remove("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS");
         if let Some(path) = &dependency_shared_memory_inputs { cmd.env("WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS", path); }
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES");
+        cmd.env_remove("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS");
+        if let Some(inputs) = &dependency_runtime_side_modules {
+            cmd.env("WASM_POSIX_DEP_RUNTIME_SIDE_MODULES", &inputs.side_modules);
+            cmd.env("WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS", &inputs.imports);
+        }
         // A package's declared fictions reach every SDK link of its build;
         // a package without one must not inherit a caller's selection.
         match fiction_selections(target, repo_root)? {
@@ -15128,6 +15219,8 @@ fn build_into_cache(
         stamp_program_outputs(target, &tmp, repo_root, abi_version, cache_key_sha)?;
     }
     shared_memory_outputs::finalize(target, &tmp, arch, false)?;
+    shared_memory_side_modules::finalize(target, &tmp, arch, false)?;
+    runtime_side_modules::check_program_exports(target, registry, &selected_cache_root, arch, abi_version, policy, &tmp)?;
 
     // Kind-aware validation. Library and program manifests carry a
     // declared outputs list (libs/headers/pkgconfig/files or program wasms)
@@ -16447,6 +16540,10 @@ fn required_exports_for_program_output(
     }
 }
 
+/// The `validate_declared_artifact` label of a library side module's
+/// grouped variant.
+const SIDE_MODULE_VARIANT_LABEL: &str = "side-module variant";
+
 fn validate_declared_artifact(
     target: &DepsManifest,
     root: &Path,
@@ -16499,7 +16596,14 @@ fn validate_declared_artifact(
             rel
         ));
     }
-    if metadata.is_file() && label != "wasm" && (rel.ends_with(".wasm") || rel.ends_with(".so")) {
+    // A side-module variant imports the grouped memory namespace that the
+    // ordinary import policy refuses; `shared_memory_side_modules` admits it
+    // through its grouped layout instead.
+    if metadata.is_file()
+        && label != "wasm"
+        && label != SIDE_MODULE_VARIANT_LABEL
+        && (rel.ends_with(".wasm") || rel.ends_with(".so"))
+    {
         let bytes =
             std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
         validate_side_file_import_bytes(&bytes, rel)?;
@@ -17496,6 +17600,8 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, dir)?;
+            runtime_side_modules::validate_library(target, dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17513,6 +17619,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, dir)?;
+                shared_memory_side_modules::validate(target, out, dir)?;
                 if let Some(original) = &out.original_wasm {
                     let original_path = validate_declared_artifact(target, dir, original,
                         "original Wasm", "missing from cache entry", true)?;
@@ -17640,6 +17747,8 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     true,
                 )?;
             }
+            shared_memory_side_modules::validate_library(target, out_dir)?;
+            runtime_side_modules::validate_library(target, out_dir)?;
         }
         ManifestKind::Program => {
             for out in &target.program_outputs {
@@ -17657,6 +17766,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     required_exports_for_program_output(target, out),
                 )?;
                 shared_memory_outputs::validate(target, out, out_dir)?;
+                shared_memory_side_modules::validate(target, out, out_dir)?;
             }
             for runtime_file in &target.runtime_files {
                 validate_declared_artifact(
@@ -18371,6 +18481,12 @@ fn cmd_parse(m: &DepsManifest) -> Result<(), String> {
     if !m.runtime_files.is_empty() {
         println!("runtime_files    = {:?}", m.runtime_files);
     }
+    if !m.shared_memory_side_modules.is_empty() {
+        println!("side modules     = {:?} (grouped variants derived)", m.shared_memory_side_modules);
+    }
+    if let Some(reason) = &m.shared_memory_opt_out_reason {
+        println!("side-module variants opted out: {reason}");
+    }
     Ok(())
 }
 
@@ -18657,7 +18773,7 @@ fn cmd_resolve(
     // (which would also fire from archive-stage's ensure_built call,
     // where placing target symlinks isn't desired).
     if let Some(bdir) = binaries_dir {
-        if matches!(m.kind, ManifestKind::Program) && !m.program_outputs.is_empty() {
+        if publishes_binaries_mirror(m) {
             let cache_key_sha = manifest_cache_key_sha_for_policy(
                 m,
                 registry,
@@ -18679,6 +18795,18 @@ fn cmd_resolve(
 
     println!("{}", path.display());
     Ok(())
+}
+
+/// Whether a resolved package publishes into `<binaries>/programs/<arch>/`:
+/// a program with outputs, and a library whose `[[side_modules]]` an image
+/// installs as lazy files served from that mirror (as the source-only
+/// projection does), so a host using fetched binaries serves them too.
+fn publishes_binaries_mirror(manifest: &DepsManifest) -> bool {
+    match manifest.kind {
+        ManifestKind::Program => !manifest.program_outputs.is_empty(),
+        ManifestKind::Library => manifest.projects_to_program_mirror(),
+        ManifestKind::Source => false,
+    }
 }
 
 /// Publish one resolved program through the identity contract of its target
@@ -18713,6 +18841,12 @@ fn publish_resolved_program_artifacts(
     };
 
     if publishes_to_local_tier {
+        // The direct local tier holds program generations only. A local
+        // build serves a library's side modules from the source-only
+        // projection (`local-binaries/source-only-v1`) instead.
+        if manifest.kind == ManifestKind::Library {
+            return Ok(());
+        }
         if !force_source_build && resolved_local_generation_is_current(
             manifest,
             &publication_root,
@@ -19216,6 +19350,7 @@ fn install_local_artifact(
 
     if !claimed_before_member {
         shared_memory_outputs::finalize(manifest, &generation, arch, true)?;
+        shared_memory_side_modules::finalize(manifest, &generation, arch, true)?;
     }
     let present = validate_local_generation_tree(manifest, &generation, &expected)?;
     if present < expected.len() {
@@ -21590,8 +21725,15 @@ where
     F: FnMut(&Path) -> Result<(), String>,
 {
     let outputs = &manifest.program_outputs;
-    if outputs.is_empty() {
+    // A library with side modules publishes only its mirror members, which
+    // are always more than one (each module and its grouped variant).
+    if outputs.is_empty() && manifest.kind != ManifestKind::Library {
         return Err(format!("program {:?} has no [[outputs]]", manifest.name));
+    }
+    if !manifest.projects_to_program_mirror()
+        || (manifest.kind == ManifestKind::Library && !manifest.uses_package_mirror_directory())
+    {
+        return Err(format!("{}: has no program-mirror members to publish", manifest.spec()));
     }
     let binaries_dir = canonical_real_directory(binaries_dir, "binaries publication root")?;
     let programs_root = binaries_dir.join("programs");
@@ -21744,9 +21886,9 @@ impl PackageClosureMirrorPlan {
         canonical: &Path,
         arch_root: &Path,
     ) -> Result<Self, String> {
-        if !matches!(manifest.kind, ManifestKind::Program) {
+        if !manifest.projects_to_program_mirror() {
             return Err(format!(
-                "{}: only program packages can populate the program mirror",
+                "{}: only programs and libraries with side modules populate the program mirror",
                 manifest.spec()
             ));
         }
@@ -21794,7 +21936,7 @@ impl PackageClosureMirrorPlan {
                 &mut links_by_destination,
             )?;
         }
-        for runtime_file in &manifest.runtime_files {
+        for runtime_file in manifest.mirror_runtime_files().iter() {
             Self::insert_link(
                 manifest,
                 &canonical_root,
@@ -21804,7 +21946,7 @@ impl PackageClosureMirrorPlan {
             )?;
         }
 
-        let expected_count = manifest.program_outputs.len() + manifest.runtime_files.len();
+        let expected_count = manifest.program_closure_member_count();
         if links_by_destination.len() != expected_count {
             return Err(format!(
                 "{}: resolver mirror plan contains {} unique destinations for {} declared output/runtime artifacts",
@@ -27627,10 +27769,13 @@ spdx = "TestLicense"
             "libc/musl-overlay",
             "sdk/bin",
             "sdk/src",
-            "crates/kandelo-cc/src",
         ];
+        // `cargo:<crate>` inputs are Cargo closures: a workspace of empty
+        // crates with those names stands in for the real ones.
+        let crates: Vec<&str> = GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.iter()
+            .filter_map(|input| input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX)).collect();
         for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS {
-            if *input == "libc/musl" {
+            if *input == "libc/musl" || input.starts_with(crate::cargo_closure::CARGO_INPUT_PREFIX) {
                 continue;
             }
             let path = root.join(input);
@@ -27649,6 +27794,31 @@ spdx = "TestLicense"
                 std::fs::write(path, contents).unwrap();
             }
         }
+        write_fixture_cargo_workspace(root, &crates);
+    }
+
+    /// A Cargo workspace at `root` whose members are empty library crates
+    /// named `crates` (under `crates/<name>`), with its lock file and the
+    /// repository's toolchain pin, so `cargo metadata --locked` resolves a
+    /// fixture's `cargo:<crate>` inputs.
+    fn write_fixture_cargo_workspace(root: &Path, crates: &[&str]) {
+        let members: Vec<String> = crates.iter().map(|name| format!("\"crates/{name}\"")).collect();
+        fs::write(root.join("Cargo.toml"),
+            format!("[workspace]\nresolver = \"2\"\nmembers = [{}]\n", members.join(", "))).unwrap();
+        let mut lock = String::from("# This file is automatically @generated by Cargo.\nversion = 4\n");
+        let mut sorted = crates.to_vec();
+        sorted.sort();
+        for name in sorted {
+            lock.push_str(&format!("\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"));
+            let dir = root.join("crates").join(name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+        }
+        fs::write(root.join("Cargo.lock"), lock).unwrap();
+        let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-toolchain.toml");
+        fs::copy(toolchain, root.join("rust-toolchain.toml")).unwrap();
     }
 
     fn set_fixture_gitlink(repo: &Path, object_id: &str, add: bool) {
@@ -34956,8 +35126,13 @@ libs = ["lib/libF3b.a"]
         let tmp = tempdir("kernel-cargo-config");
         // Copy inputs, not unrelated mutable build products. In particular,
         // private musl scratch trees may disappear during SDK publication.
-        let mut inputs = GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.iter()
-            .map(|path| path.to_string()).collect::<BTreeSet<_>>();
+        let mut inputs = BTreeSet::new();
+        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS {
+            match input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX) {
+                Some(name) => inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, name).unwrap()),
+                None => { inputs.insert(input.to_string()); }
+            }
+        }
         inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, "kandelo").unwrap());
         inputs.extend(fork_instrument_tool_input_paths(&src).unwrap());
         inputs.extend(["Cargo.toml", "Cargo.lock", "crates", "tools/xtask", "packages/registry/kernel"]
@@ -35005,6 +35180,124 @@ libs = ["lib/libF3b.a"]
             before, after,
             ".cargo/config.toml must be a kernel cache input"
         );
+    }
+
+    /// A copy of this checkout's files for cache-key measurements that edit
+    /// inputs: every tracked or untracked-but-not-ignored file (so a change
+    /// not yet committed is measured too), and the musl submodule's tree,
+    /// which the toolchain inputs name. Other submodules and the editor's
+    /// own state are left out.
+    fn checkout_copy_for_key_measurement(label: &str) -> PathBuf {
+        let src = crate::repo_root();
+        let tmp = tempdir(label);
+        let list = |args: &[&str]| -> Vec<String> {
+            let out = Command::new("git").arg("-C").arg(&src).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty())
+                .map(|e| String::from_utf8(e.to_vec()).unwrap()).collect()
+        };
+        let mut files = Vec::new();
+        for entry in list(&["ls-files", "-z", "-s"]) {
+            let (meta, path) = entry.split_once('\t').unwrap();
+            if meta.starts_with("160000") {
+                if path == "libc/musl" {
+                    copy_dir_recursive(&src.join(path), &tmp.join(path)).expect("copy libc/musl");
+                }
+            } else {
+                files.push(path.to_string());
+            }
+        }
+        files.extend(list(&["ls-files", "-z", "--others", "--exclude-standard"])
+            .into_iter().filter(|path| !path.starts_with(".serena/")));
+        for path in files {
+            let source = src.join(&path);
+            let Ok(meta) = fs::symlink_metadata(&source) else { continue }; // deleted in the worktree
+            let destination = tmp.join(&path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            if meta.file_type().is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(&source).unwrap(), &destination).unwrap();
+            } else {
+                fs::copy(&source, &destination).expect("copy checkout file");
+            }
+        }
+        tmp
+    }
+
+    fn append_to(path: &Path, text: &str) {
+        let mut contents = fs::read(path).unwrap();
+        contents.extend_from_slice(text.as_bytes());
+        fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn sysroot_inputs_cover_kandelo_gl_closure() {
+        // Rust GPU slice 8, ruling F16: the SDK sysroot's libEGL.a and
+        // libGLESv2.a are the Rust driver (crates/kandelo-gl), so the
+        // driver's whole Cargo closure is a sysroot input. An edit to a
+        // crate the driver depends on (here the GLSL front end) moves the
+        // sysroot's input digest and re-keys every SDK package, whether or
+        // not it names -lEGL: a stale archive served from the cache would
+        // bring an old driver back. Measured on the global toolchain digest
+        // every SDK package key folds in (uncached: the resolver memoizes
+        // it per process, so a package key cannot move inside one test);
+        // nothing is built.
+        assert!(GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.contains(&"cargo:kandelo-gl"));
+        let tmp = checkout_copy_for_key_measurement("s8-sysroot-gl-closure");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        // Uncached on purpose: global_package_toolchain_digests memoizes per root.
+        let sysroot_digest = |root: &Path| -> Vec<(String, [u8; 32])> {
+            global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
+                .into_iter().map(|d| (d.label, d.digest)).collect()
+        };
+        let mut digest = sysroot_digest(&tmp);
+        for path in ["crates/kandelo-glsl/src/lib.rs", "crates/kandelo-gl/build-archive.sh"] {
+            append_to(&tmp.join(path), "\n");
+            let digest_after = sysroot_digest(&tmp);
+            assert_ne!(digest, digest_after, "the sysroot's input digest did not move on {path}");
+            digest = digest_after;
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn kandelo_cc_stamp_covers_crate_closure() {
+        // Rust GPU slice 8, ruling F16: the SDK driver's freshness stamp is
+        // xtask's closure key over crates/kandelo-cc and its recipe, not a
+        // hand list. The hand list named the driver's own sources and two
+        // dependencies and missed crates/stack-check, so a stack-check edit
+        // left an old driver current. The same closure is a package input:
+        // the driver compiles every package.
+        let recipe = "scripts/build-kandelo-cc.sh";
+        let src = crate::repo_root();
+        let script = fs::read_to_string(src.join(recipe)).unwrap();
+        assert!(
+            script.contains(&format!("workspace-closure-sha --crates kandelo-cc --recipe {recipe}")),
+            "{recipe} must stamp the key xtask computes over its own closure and recipe",
+        );
+        assert!(!src.join("sdk/src/kandelo-cc-inputs.sh").exists(), "the hand list must be gone");
+        assert!(GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.contains(&"cargo:kandelo-cc"));
+        let tmp = checkout_copy_for_key_measurement("s8-kandelo-cc-stamp");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let stamp = |root: &Path| {
+            crate::cargo_closure::side_module_build_key(root, &["kandelo-cc".to_string()], recipe).unwrap()
+        };
+        // Uncached, as in sysroot_inputs_cover_kandelo_gl_closure.
+        let global = |root: &Path| global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
+            .into_iter().map(|d| (d.label, d.digest)).collect::<Vec<_>>();
+        let mut before = (stamp(&tmp), global(&tmp));
+        // A crate the driver depends on, the workspace lock file (registry
+        // dependency versions) and the recipe each move the stamp and the
+        // digest every SDK package key folds in.
+        for path in ["crates/stack-check/src/lib.rs", "Cargo.lock", recipe] {
+            append_to(&tmp.join(path), "\n");
+            let after = (stamp(&tmp), global(&tmp));
+            assert_ne!(before.0, after.0, "the kandelo-cc stamp did not move on {path}");
+            assert_ne!(before.1, after.1, "the package toolchain digest did not move on {path}");
+            before = after;
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[cfg(unix)]
@@ -38715,6 +39008,146 @@ printf canonical-runtime > "$WASM_POSIX_DEP_OUT_DIR/icu.dat""#,
         materialize_source_only_program_target(&manifest, &canonical, &output, TEST_ARCH)
             .expect_err("missing closure member");
         assert_eq!(fs::read(output.join(&members[0].mirror_path)).unwrap(), before);
+    }
+
+    /// A library's `[[side_modules]]` are projected into the program mirror
+    /// beside programs, so an image can install them as lazy files served
+    /// from there; its static archive and headers are not, and a library
+    /// without side modules projects nothing.
+    #[test]
+    fn library_side_modules_are_projected_into_the_program_mirror() {
+        let root = tempdir("library-side-module-projection");
+        let package = root.join("udev");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.toml"),
+            format!(
+                "kind = \"library\"\nname = \"udev\"\nversion = \"1.0\"\n\n[source]\n\
+                 url = \"https://example.test/udev.tar.gz\"\nsha256 = \"{}\"\n\n[license]\nspdx = \"MIT\"\n\n\
+                 [outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\nfiles = [\"lib/libudev-imports.txt\"]\n\n\
+                 [[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.1\"\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let registry = Registry { roots: vec![root.clone()] };
+        let manifest = registry.load("udev").unwrap();
+        let canonical = root.join("canonical");
+        fs::create_dir_all(canonical.join("lib")).unwrap();
+        for (path, bytes) in [
+            ("lib/libudev.a", b"archive".as_slice()),
+            ("lib/libudev.so", b"\0asm side module".as_slice()),
+            ("lib/libudev-shared.wasm", b"\0asm variant".as_slice()),
+            ("lib/libudev-imports.txt", b"calloc\n".as_slice()),
+        ] {
+            fs::write(canonical.join(path), bytes).unwrap();
+        }
+        let output = root.join("output");
+        fs::create_dir(&output).unwrap();
+        let members =
+            materialize_source_only_program_target(&manifest, &canonical, &output, TEST_ARCH).unwrap();
+        let paths: Vec<_> = members.iter().map(|member| member.mirror_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["programs/wasm32/udev/lib/libudev-shared.wasm", "programs/wasm32/udev/lib/libudev.so"]
+        );
+        for member in &members {
+            assert_eq!(member.mode & 0o777, 0o755);
+            let projected = fs::read(output.join(&member.mirror_path)).unwrap();
+            assert_eq!(projected, fs::read(canonical.join(&member.source_artifact)).unwrap());
+        }
+        assert!(!output.join("programs/wasm32/udev/lib/libudev.a").exists());
+        // The receipt path derives the same members without publishing.
+        assert_eq!(
+            members,
+            canonical_program_members(&manifest, &canonical, TEST_ARCH, &"0".repeat(64)).unwrap()
+        );
+        let index_members = program_projection_members(&manifest).unwrap();
+        assert!(index_members.iter().all(|member| member.kind == "runtime-file"
+            && member.guest_path.as_deref() == Some("/usr/lib/libudev.so.1")));
+        // A receipt written before libraries projected their side modules
+        // lists none: a cached node with it is not clean, so it runs and
+        // projects them; the receipt this projection writes is.
+        let mut receipt = PackageNodeReceiptV1 {
+            manifest_sha256: "1".repeat(64),
+            cache_key_sha256: "0".repeat(64),
+            cache_receipt_sha256: "2".repeat(64),
+            materialized_members: Vec::new(),
+        };
+        assert!(!receipt_covers_projection(&manifest, &receipt));
+        receipt.materialized_members = members.clone();
+        assert!(receipt_covers_projection(&manifest, &receipt));
+
+        fs::write(
+            package.join("package.toml"),
+            fs::read_to_string(package.join("package.toml"))
+                .unwrap()
+                .split("\n[[side_modules]]")
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        let plain = registry.load("udev").unwrap();
+        assert!(
+            materialize_source_only_program_target(&plain, &canonical, &output, TEST_ARCH)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A host that uses fetched binaries (a `--binaries-dir` mirror of the
+    /// resolver cache, not the source-only projection) serves a library's
+    /// side modules from `programs/<arch>/<library>/` too: the mirror links
+    /// each side module and its grouped variant into the library's cache
+    /// generation, and nothing else of the library. A library without side
+    /// modules publishes nothing there.
+    #[cfg(unix)]
+    #[test]
+    fn library_side_modules_are_published_into_the_binaries_mirror() {
+        let root = tempdir("library-side-module-binaries-mirror");
+        let package = root.join("udev");
+        fs::create_dir_all(&package).unwrap();
+        let toml = format!(
+            "kind = \"library\"\nname = \"udev\"\nversion = \"1.0\"\n\n[source]\n\
+             url = \"https://example.test/udev.tar.gz\"\nsha256 = \"{}\"\n\n[license]\nspdx = \"MIT\"\n\n\
+             [outputs]\nlibs = [\"lib/libudev.a\", \"lib/libudev.so\"]\nfiles = [\"lib/libudev-imports.txt\"]\n",
+            "0".repeat(64)
+        );
+        fs::write(
+            package.join("package.toml"),
+            format!("{toml}\n[[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.1\"\n"),
+        )
+        .unwrap();
+        let registry = Registry { roots: vec![root.clone()] };
+        let manifest = registry.load("udev").unwrap();
+        assert!(publishes_binaries_mirror(&manifest));
+        let canonical = root.join("cache/udev-1.0-rev1-wasm32-abi56-key");
+        fs::create_dir_all(canonical.join("lib")).unwrap();
+        let module = wat::parse_str(r#"(module (@custom "dylink.0" "") (import "env" "calloc" (func)))"#).unwrap();
+        let variant = shared_memory_side_modules::tests::variant_naming(&module);
+        for (path, bytes) in [
+            ("lib/libudev.a", b"archive".as_slice()),
+            ("lib/libudev.so", module.as_slice()),
+            ("lib/libudev-shared.wasm", variant.as_slice()),
+            ("lib/libudev-imports.txt", b"calloc\n".as_slice()),
+        ] {
+            fs::write(canonical.join(path), bytes).unwrap();
+        }
+        let canonical = fs::canonicalize(&canonical).unwrap();
+        let output = root.join("binaries");
+        fs::create_dir(&output).unwrap();
+        place_binaries_symlinks(&manifest, &canonical, &output, TEST_ARCH, &"a".repeat(64)).unwrap();
+        let mirror = output.join("programs").join(TEST_ARCH.as_str()).join("udev/lib");
+        for name in ["libudev.so", "libudev-shared.wasm"] {
+            assert_eq!(fs::read_link(mirror.join(name)).unwrap(), canonical.join("lib").join(name));
+        }
+        assert!(fs::symlink_metadata(mirror.join("libudev.a")).is_err());
+        assert!(fs::symlink_metadata(mirror.join("libudev-imports.txt")).is_err());
+        // Publishing again is a no-op on an already current mirror.
+        place_binaries_symlinks(&manifest, &canonical, &output, TEST_ARCH, &"a".repeat(64)).unwrap();
+
+        fs::write(package.join("package.toml"), toml).unwrap();
+        assert!(!publishes_binaries_mirror(&registry.load("udev").unwrap()));
     }
 
     #[test]

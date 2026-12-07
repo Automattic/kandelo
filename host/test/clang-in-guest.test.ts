@@ -6,7 +6,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/binary-resolver";
-import { NodeKernelHost } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { guestCompileCommand, guestCompilerCases } from "./fixtures/in-guest-compiler";
@@ -23,8 +23,9 @@ const artifactNames = [
   ...utilityPaths,
 ];
 const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
-const artifacts = sourceOnly
-  ? createSourceOnlyBinarySnapshotSession().snapshots(artifactNames, 512 * 1024 * 1024)
+const snapshotSession = sourceOnly ? createSourceOnlyBinarySnapshotSession() : null;
+const artifacts = snapshotSession
+  ? snapshotSession.snapshots(artifactNames, 512 * 1024 * 1024)
     .map((snapshot) => snapshot?.bytes ?? null)
   : tryResolveBinaries(artifactNames).map((path) =>
       path === null ? null : new Uint8Array(readFileSync(path)));
@@ -42,13 +43,86 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+type GuestRun = (command: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+type CompilerCase = typeof guestCompilerCases[number];
+
+async function withGuest(
+  options: NodeKernelHostOptions,
+  check: (host: NodeKernelHost, run: GuestRun) => Promise<void>,
+): Promise<void> {
+  let stdout = "";
+  let stderr = "";
+  const decoder = new TextDecoder();
+  const host = new NodeKernelHost({
+    ...options,
+    onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
+    onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
+  });
+  try {
+    await host.init(arrayBuffer(artifacts[0]!));
+    await check(host, async (command) => {
+      stdout = "";
+      stderr = "";
+      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", command], {
+        env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "USER=maker", "TMPDIR=/tmp"],
+        cwd: "/tmp",
+        uid: 1000,
+        gid: 1000,
+        stdin: new Uint8Array(),
+      });
+      const exitCode = await exit;
+      return { exitCode, stdout, stderr };
+    });
+  } finally {
+    await host.destroy();
+  }
+}
+
+async function checkCompilerVersions(run: GuestRun): Promise<void> {
+  for (const compiler of ["clang", "clang++"]) {
+    const path = `/usr/bin/${compiler}`;
+    const result = await run(`set -eu\ntest -x ${path}\ntest "$(command -v ${compiler})" = ${path}\n${compiler} --version`);
+    expect(result.exitCode, `${path}: ${result.stderr}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).toMatch(/(?:clang|LLVM) version (\d+\.\d(?:\.\d)?)/);
+    console.info(`${path}: ${result.stdout.split("\n")[0]}`);
+  }
+}
+
+async function compileAndRun(
+  host: NodeKernelHost,
+  run: GuestRun,
+  sample: CompilerCase,
+  compiler: Parameters<typeof guestCompileCommand>[1] = sample.compiler,
+  output: string = sample.name,
+): Promise<Uint8Array> {
+  const command = guestCompileCommand(sample, compiler, output);
+  console.info(`Guest compiler acceptance: compiling ${sample.name} with ${compiler}`);
+  const compiled = await run(`set -eu\n${command}`);
+  expect(compiled.exitCode, `${command}\n${compiled.stderr}\n${compiled.stdout}`).toBe(0);
+  const wasm = await host.readFileFromVfs(`/tmp/${output}`);
+  expect(wasm?.subarray(0, 4)).toEqual(new Uint8Array([0, 97, 115, 109]));
+  const executed = await run(`/tmp/${output}${sample.args}`);
+  expect(executed.exitCode, `${output}: ${executed.stderr}\n${executed.stdout}`).toBe(sample.exitCode);
+  expect(executed.stdout).toContain(sample.output);
+  console.info(`Guest compiler acceptance: ${output} compiled and ran`);
+  return wasm!;
+}
+
+async function checkCompilerCase(host: NodeKernelHost, run: GuestRun, sample: CompilerCase): Promise<void> {
+  const original = await compileAndRun(host, run, sample);
+  if ("alias" in sample) {
+    const alias = await compileAndRun(host, run, sample, sample.alias, `${sample.name}-alias`);
+    expect(Buffer.from(alias).equals(original), `${sample.alias} and ${sample.compiler} output`).toBe(true);
+  }
+}
+
 describe.skipIf(!available)("base shell in-guest compiler", () => {
   it("fetches one deferred SDK archive on first use, then compiles and runs C and C++", async () => {
-    const [kernel, shell, sdk, ...utilities] = artifacts as Uint8Array[];
+    const [, shell, sdk, ...utilities] = artifacts as Uint8Array[];
     const image = KandeloImageFs.create();
     image.loadImage(shell!);
     for (const path of [
-      "/usr/bin/cc", "/usr/bin/c++", "/usr/lib/llvm/bin/clang",
+      "/usr/bin/cc", "/usr/bin/c++", "/usr/bin/clang", "/usr/bin/clang++", "/usr/lib/llvm/bin/clang",
       "/usr/lib/llvm/bin/wasm-ld", "/usr/lib/llvm/bin/llvm-ar",
       "/usr/lib/llvm/bin/llvm-ranlib", "/usr/lib/llvm/bin/llvm-nm",
       "/usr/lib/kandelo/wasm32posix/sysroot/lib/libc.a",
@@ -57,10 +131,13 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
       expect(image.isPathDeferred(path), `${path} must be a lazy reference in shell.kandelo-disk`).toBe(true);
     }
 
-    let stdout = "";
-    let stderr = "";
     const downloads: LazyDownloadEvent[] = [];
-    const host = new NodeKernelHost({
+    const sdkDownloads = () => downloads.filter((event) => event.url === sdkUrl);
+    const checkSdkDownload = () => {
+      expect(sdkDownloads().map((event) => event.status).filter((status) => status !== "progress"))
+        .toEqual(["started", "complete"]);
+    };
+    await withGuest({
       rootfsImage: shell!,
       rootfsLazyUrlBase: lazyBase,
       rootfsLazyAssetDirectory: lazyBase,
@@ -75,51 +152,44 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
         size: bytes.byteLength,
         bytes,
       }))],
-      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
-      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onLazyDownload: (event) => { downloads.push(event); },
-    });
-    const sdkDownloads = () => downloads.filter((event) => event.url === sdkUrl);
-    async function run(command: string) {
-      stdout = "";
-      stderr = "";
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", command], {
-        env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "USER=maker", "TMPDIR=/tmp"],
-        cwd: "/tmp",
-        uid: 1000,
-        gid: 1000,
-        stdin: new Uint8Array(),
-      });
-      const exitCode = await exit;
-      return { exitCode, stdout, stderr };
-    }
-
-    try {
-      await host.init(arrayBuffer(kernel!));
+    }, async (host, run) => {
       expect(await run("printf 'shell startup OK\\n'")).toMatchObject({
         exitCode: 0, stdout: "shell startup OK\n",
       });
       expect(sdkDownloads()).toEqual([]);
+      await checkCompilerVersions(run);
+      checkSdkDownload();
 
       for (const sample of guestCompilerCases) {
-        console.info(`Guest compiler acceptance: compiling ${sample.name}`);
-        const compiled = await run(`set -eu\n${guestCompileCommand(sample)}`);
-        expect(compiled.exitCode, `${sample.name}: ${compiled.stderr}\n${compiled.stdout}`).toBe(0);
-        const wasm = await host.readFileFromVfs(`/tmp/${sample.name}`);
-        expect(wasm?.subarray(0, 4)).toEqual(new Uint8Array([0, 97, 115, 109]));
-        const executed = await run(`/tmp/${sample.name}${sample.args}`);
-        expect(executed.exitCode, `${sample.name}: ${executed.stderr}\n${executed.stdout}`).toBe(sample.exitCode);
-        expect(executed.stdout).toContain(sample.output);
-        expect(sdkDownloads().filter((event) => event.status === "started")).toHaveLength(1);
-        expect(sdkDownloads().filter((event) => event.status === "complete")).toHaveLength(1);
-        expect(sdkDownloads().filter((event) => event.status === "error")).toEqual([]);
-        console.info(`Guest compiler acceptance: ${sample.name} compiled and ran`);
+        await checkCompilerCase(host, run, sample);
+        checkSdkDownload();
       }
-    } finally {
-      await host.destroy();
-    }
+    });
   // Each link runs the build machine's SDK jobs inside Kandelo: about eight
   // clang processes (traces, the glue compile, the link) at several seconds
   // of startup each, about 70 s per program on a loaded machine.
   }, 1_800_000);
+});
+
+describe.skipIf(artifacts[0] === null)("resident build image in-guest compiler", () => {
+  it("runs clang and clang++ with the same results as cc and c++", async () => {
+    const imagePath = "programs/wasm32/kandelo-build-image.kandelo-disk";
+    const [rootfsImage] = snapshotSession
+      ? snapshotSession.snapshots([imagePath], 512 * 1024 * 1024).map((snapshot) => snapshot?.bytes)
+      : tryResolveBinaries([imagePath]).map((path) => path === null ? null : new Uint8Array(readFileSync(path)));
+    if (!rootfsImage) throw new Error("Build kandelo-build-image before compiler acceptance");
+
+    const downloads: LazyDownloadEvent[] = [];
+    await withGuest({
+      rootfsImage,
+      onLazyDownload: (event) => { downloads.push(event); },
+    }, async (host, run) => {
+      await checkCompilerVersions(run);
+      for (const sample of guestCompilerCases.filter((sample) => "alias" in sample)) {
+        await checkCompilerCase(host, run, sample);
+      }
+    });
+    expect(downloads).toEqual([]);
+  }, 900_000);
 });

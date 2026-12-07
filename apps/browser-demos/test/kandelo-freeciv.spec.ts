@@ -1,18 +1,25 @@
 import { test } from "./support/persistent-page";
-import { expect, type Page } from "../playwright-test";
+import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
 import { writeFileSync } from "node:fs";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
-
-// Parameters<T> retains only the last overload. Preserve both native
-// putImageData forms so probes never pad a three-argument call with undefined.
-type PutImageDataArgs = [imageData: ImageData, dx: number, dy: number]
-  | [imageData: ImageData, dx: number, dy: number, dirtyX: number, dirtyY: number,
-    dirtyWidth: number, dirtyHeight: number];
+import { canvasPosition, kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas, type ClientRect } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 const running = (page: Page) => expect(page.locator(".kdock-status-text"))
   .toHaveAttribute("data-status", "running", { timeout: 180_000 });
-const canvas = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
+// The sink canvas carries the presenter's display-sized frames, with
+// Freeciv's mode letterboxed inside at the rectangle Rust publishes
+// (`data-kms-geometry`). Every aim, clip and offset below is measured from
+// that mode rectangle (`modeBox`), not from the canvas's box: on the old
+// stack the canvas was the mode; on a kgpu display machine it is the frame
+// (Rust GPU slice 7 Task 4, ruling J12).
+const canvas = (page: Page) => sinkCanvas(page);
+/** Click `position`, measured from the mode's top left in CSS pixels. */
+type ModeClick = Omit<NonNullable<Parameters<Locator["click"]>[0]>, "position"> & { position: { x: number; y: number } };
+async function clickMode(page: Page, options: ModeClick) {
+  await canvas(page).click({ ...options, position: await canvasPosition(page, canvas(page), options.position) });
+}
 test.beforeEach(async ({ page }) => {
   const observe = (target: Page) => {
     target.on("pageerror", error => console.log(`browser error: ${error.message}`));
@@ -50,10 +57,14 @@ async function showGame(page: Page, { pointerLock = false } = {}) {
 }
 async function terminalLines(page: Page) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  // The launcher runs in TTY1. A hidden xterm keeps parsing output but
-  // does not necessarily repaint its DOM, so reading the first terminal's
-  // hidden rows can mistake an old server log for a still-running process.
-  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+  // The machine's own launcher runs in TTY1. A relaunch asks the page for a
+  // display terminal (kandelo-page-terminal), which runs the launcher in a
+  // tab of its own named by its command line, so read the newest such tab
+  // when there is one. A hidden xterm keeps parsing output but does not
+  // necessarily repaint its DOM, so reading a hidden terminal's rows can
+  // mistake an old server log for a still-running process.
+  const relaunched = page.getByRole("tab", { name: /^freeciv-play\b/ }).last();
+  await (await relaunched.count() ? relaunched : page.getByRole("tab", { name: "TTY1", exact: true })).click();
   const screen = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen");
   await screen.screenshot(); // Observe its painted screen before hiding it again.
   const output = await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").evaluate(
@@ -98,7 +109,7 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   await running(page);
   await showGame(page);
   await waitForMainMenu(page);
-  await canvas(page).click({ position: await menuPosition(page, "quit") });
+  await clickMode(page, { position: await menuPosition(page, "quit") });
   await expect(page.getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
   await expect.poll(() => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText())
@@ -110,17 +121,23 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   // With no display owner the Demo tab is correctly unavailable. Relaunch
   // from the real shell rather than trying to open the old preview's controls.
   // This second terminal also verifies relaunches follow the actual display
-  // owner instead of assuming the primary terminal owns every game.
-  await page.keyboard.insertText("/usr/bin/freeciv");
+  // owner instead of assuming the primary terminal owns every game. Every
+  // terminal is ordinary on a kgpu display machine (maintainer ruling
+  // 2026-12-02), where the client's GL needs a memory group, so it asks the
+  // page for a grouped display terminal, the way the driver's diagnostic
+  // tells a user to.
+  await page.keyboard.insertText("kandelo-page-terminal --display=kms /usr/bin/freeciv");
   await page.keyboard.press("Enter");
   await expect(canvas(page)).toBeVisible({ timeout: 60_000 });
   // Dispatch completion can leave the previous menu on screen. Observe
   // the replacement client's selected scanout before sending its input.
   await expect(page.getByText(/960×540 · \d+ flips/i)).toBeVisible({ timeout: 60_000 });
+  // The selected scanout precedes the main menu: wait for its widgets.
+  await waitForMainMenu(page);
 }
 
 async function nativeAction(page: Page, action: () => Promise<unknown>) {
-  const box = (await canvas(page).boundingBox())!;
+  const box = await modeBox(page);
   const screenshot = () => page.screenshot({ clip: box, scale: "css" });
   const before = await screenshot();
   await action();
@@ -129,26 +146,76 @@ async function nativeAction(page: Page, action: () => Promise<unknown>) {
     { timeout: 30_000 }).not.toBe(0);
 }
 
+// The cursor plane (J12: composited, not a canvas). On a kgpu display
+// machine the GPU worker's presenter composites SDL's cursor plane into the
+// frames the sink canvas shows; there is no kernel-worker cursor canvas to
+// isolate or probe. These read it the way kandelo-sdl2's cursor case does:
+// the sink's pixels in a 32 x 32 square of mode pixels around a point,
+// through the published geometry, against the same square read while the
+// cursor was elsewhere. SDL's default cursor is an arrow whose body runs
+// down and right of its tip, its hotspot.
+const CURSOR_SQUARE = 32;
+const cursorSquare = (page: Page, at: { x: number; y: number }) => modePixels(page, canvas(page),
+  Math.round(at.x) - CURSOR_SQUARE / 2, Math.round(at.y) - CURSOR_SQUARE / 2, CURSOR_SQUARE, CURSOR_SQUARE);
+/** The square's pixels that changed by more than 24 in a channel, as
+ * offsets in mode pixels from the square's centre. */
+function cursorChanges(before: number[], after: number[]) {
+  const out: [number, number][] = [];
+  for (let i = 0; i < before.length; i += 4) {
+    if (Math.max(Math.abs(before[i]! - after[i]!), Math.abs(before[i + 1]! - after[i + 1]!),
+      Math.abs(before[i + 2]! - after[i + 2]!)) > 24) {
+      out.push([(i / 4) % CURSOR_SQUARE - CURSOR_SQUARE / 2, Math.floor(i / 4 / CURSOR_SQUARE) - CURSOR_SQUARE / 2]);
+    }
+  }
+  return out;
+}
+/** The arrow's tip, as the top left of its changed pixels relative to the
+ * square's centre, once an arrow's worth of pixels has changed. */
+function arrowTip(changes: [number, number][]) {
+  if (changes.length <= 20) return null;
+  return { x: Math.min(...changes.map(([x]) => x)), y: Math.min(...changes.map(([, y]) => y)) };
+}
+/** Where the arrow's tip lands, relative to mode point `at`, once the
+ * pointer moves there. `before` is the square around `at` read while the
+ * cursor was outside it. */
+async function arrowTipAt(page: Page, at: { x: number; y: number }, before: number[]) {
+  let tip: { x: number; y: number } | null = null;
+  await expect.poll(async () => (tip = arrowTip(cursorChanges(before, await cursorSquare(page, at)))) !== null,
+    { timeout: 15_000 }).toBe(true);
+  const centre = { x: Math.round(at.x), y: Math.round(at.y) };
+  return { x: centre.x + tip!.x - at.x, y: centre.y + tip!.y - at.y };
+}
+/** The page point mode point `at` is shown at. */
+async function modeClient(page: Page, at: { x: number; y: number }) {
+  return modePixelToClient(page, canvas(page), at.x, at.y);
+}
+
 // Native coordinates follow the actual scanout, including the minimum mode
 // on small panes. CSS size and browser device density are separate concerns.
+// The point is the centre of mode pixel (x, y) through the published
+// geometry, measured from the mode's top left like every other offset here.
 async function nativePosition(page: Page, x: number, y: number) {
-  const box = (await canvas(page).boundingBox())!;
-  const status = await page.getByText(/\d+×\d+ · \d+ flips/).innerText();
-  const [, w, h] = status.match(/(\d+)×(\d+)/)!;
-  const width = Number(w), height = Number(h);
-  return { x: box.width * (x < 0 ? width + x : x) / width,
-    y: box.height * (y < 0 ? height + y : y) / height };
+  const { mode } = await kmsGeometry(page);
+  const box = await modeBox(page);
+  const point = await modePixelToClient(page, canvas(page), x < 0 ? mode.width + x : x, y < 0 ? mode.height + y : y);
+  return { x: point.x - box.x, y: point.y - box.y };
 }
 async function menuPosition(page: Page, entry: "new" | "options" | "quit") {
   return nativePosition(page, -100, -({ new: 170, options: 55, quit: 32 }[entry]));
 }
 
 // Observe a painted native panel rather than racing the guest's next frame.
-async function waitForPanel(page: Page, x: number, y: number, visible = true) {
-  const box = await canvas(page).boundingBox();
-  expect(box).not.toBeNull();
+// The point is in CSS pixels from the mode's top left, or computed from the
+// mode box and the mode's size, both read on every sample so the point
+// follows the published geometry when a relaunched client's mode replaces
+// the previous one.
+type PanelOffset = number | ((box: ClientRect, mode: { width: number; height: number }) => number);
+async function waitForPanel(page: Page, x: PanelOffset, y: PanelOffset, visible = true) {
   await expect.poll(async () => {
-    const png = await page.screenshot({ clip: { x: box!.x + x, y: box!.y + y, width: 1, height: 1 } });
+    const box = await modeBox(page);
+    const { mode } = await kmsGeometry(page);
+    const at = (offset: PanelOffset) => typeof offset === "number" ? offset : offset(box, mode);
+    const png = await page.screenshot({ clip: { x: box.x + at(x), y: box.y + at(y), width: 1, height: 1 } });
     return page.evaluate(async encoded => {
       const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
       const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
@@ -161,11 +228,75 @@ async function waitForPanel(page: Page, x: number, y: number, visible = true) {
   }, { timeout: 30_000 }).toBe(visible);
 }
 
+// A started client takes input only once its page is painted. Freeciv
+// builds each page (the main menu, the lobby) in an idle callback, which
+// gui_event_loop runs after it has drained SDL's queue (set_client_page
+// -> update_queue_add -> add_idle_callback; gui-sdl2/gui_main.c). A click
+// read before the page exists finds no widget at its position and is
+// dropped (main_mouse_button_down_handler). The platform delivers it: an
+// SDL_EVENT_LOGGING trace shows the press read at the loop's first poll,
+// before the page's first flush, while the screen is still black (slice 7
+// Task 4b). Painted widgets exist, so cases wait for the page's pixels,
+// never for a frame count or a delay.
 async function waitForMainMenu(page: Page) {
-  const box = (await canvas(page).boundingBox())!;
   // Sample the menu above the audio status overlay, which can stay visible
-  // until the browser has an output sink and the user activates audio.
-  await waitForPanel(page, box.width - 60, box.height - 120);
+  // until the browser has an output sink and the user activates audio. The
+  // point is in mode pixels: 30 from the right is inside the menu panel's
+  // right margin, right of every entry's label, at any scale. A point a
+  // fixed number of CSS pixels in moves across the labels as the scale
+  // changes: 60 CSS pixels in at 1.12 CSS pixels per mode pixel (a 1280 x
+  // 720 page showing 960 x 540) landed on the "r" of "Join Pubserver".
+  await waitForPanel(page, (box, mode) => box.width - 30 * box.width / mode.width,
+    (box, mode) => box.height - 120 * box.height / mode.height);
+}
+// The lobby (chatline.c popup_conn_list_dialog) covers the whole mode with
+// light panels; the main menu shows dark red art at this point. The server
+// prints "has connected" before the client has built the lobby, so a case
+// clicks Start only once the lobby is painted.
+async function waitForLobby(page: Page) {
+  await waitForPanel(page, 60, 80);
+}
+// The game page too: the server prints "rules the" before the client has
+// built it, and a black frame or the leaving lobby can come first. The
+// lobby's light panel gives way, then the unit panel's light background
+// (mode pixel (-30, -95) from the bottom right, right of the unit's name)
+// is painted with the page. Its controls take clicks only later: the
+// page's widgets stay hidden to hit testing (WF_HIDDEN, which
+// find_next_widget_at_pos skips, though their pixels are drawn) until
+// real_menus_update runs in the running state (menu.c), so a click on the
+// top-left Options button before then is a map click. The same update
+// draws the focused unit's gold order buttons centred at the bottom, so
+// those painted are the signal that the page's controls are live. Plains
+// and desert have the same warm colour, so the signal is the buttons'
+// shape: at least three separate gold runs of button size along the row,
+// where terrain gives one long run or scattered pixels.
+async function waitForGamePage(page: Page) {
+  await waitForPanel(page, 60, 80, false);
+  const unitPanel = await nativePosition(page, -30, -95);
+  await waitForPanel(page, unitPanel.x, unitPanel.y);
+  const { mode } = await kmsGeometry(page);
+  let runs: number[] = [];
+  try {
+    await expect.poll(async () => {
+      const strip = await modePixels(page, canvas(page), Math.round(mode.width / 2) - 120, mode.height - 22, 240, 1);
+      const gold = [];
+      for (let i = 0; i < strip.length; i += 4) {
+        gold.push(strip[i]! > 150 && strip[i + 1]! > 100 && strip[i + 2]! < 100 && strip[i]! > strip[i + 2]! + 80);
+      }
+      // A run broken by one off pixel is one button's antialiasing.
+      for (let x = 1; x + 1 < gold.length; x++) if (gold[x - 1] && gold[x + 1]) gold[x] = true;
+      runs = [];
+      let run = 0;
+      for (const on of [...gold, false]) {
+        if (on) run++;
+        else if (run > 0) { runs.push(run); run = 0; }
+      }
+      return runs.filter(length => length >= 6 && length <= 80).length >= 3 && runs.every(length => length <= 80);
+    }, { timeout: 30_000 }).toBe(true);
+  } catch (error) {
+    console.error(`game page order buttons not found; gold runs ${JSON.stringify(runs)}`);
+    throw error;
+  }
 }
 
 // The empty center of the Options titlebar is a long light horizontal run.
@@ -174,7 +305,7 @@ async function waitForOptions(page: Page, visible = true) {
   await waitForTitlebar(page, -50, -220, visible);
 }
 async function waitForNationPicker(page: Page, visible = true) {
-  const box = (await canvas(page).boundingBox())!;
+  const box = await modeBox(page);
   await expect.poll(async () => {
     const png = await page.screenshot({ scale: "css", clip: {
       x: box.x + box.width / 2 + 100, y: box.y + box.height / 2 - 360,
@@ -200,7 +331,7 @@ async function waitForNationPicker(page: Page, visible = true) {
   }, { timeout: 15_000 }).toBe(visible);
 }
 async function waitForTitlebar(page: Page, xOffset: number, yOffset: number, visible = true, width = 150) {
-  const box = (await canvas(page).boundingBox())!;
+  const box = await modeBox(page);
   await expect.poll(async () => {
     const png = await page.screenshot({ scale: "css", clip: {
       x: box.x + box.width / 2 + xOffset, y: box.y + box.height / 2 + yOffset,
@@ -225,7 +356,7 @@ async function waitForTitlebar(page: Page, xOffset: number, yOffset: number, vis
 
 // Wait for the native editor to own text input before typing a command.
 async function waitForChatInput(page: Page) {
-  const box = (await canvas(page).boundingBox())!;
+  const box = await modeBox(page);
   await expect.poll(async () => {
     const png = await page.screenshot({ scale: "css", clip: {
       x: box.x + box.width / 2 - 175, y: box.y + box.height / 2 + 2,
@@ -266,7 +397,10 @@ async function relaunch(page: Page, mode: "host" | "join" | "local") {
   await expect.poll(() => slot.locator(".xterm-rows").innerText(), { timeout: 30_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
   await slot.locator(".xterm-screen").click();
-  await page.keyboard.insertText(`freeciv-play ${mode}`);
+  // TTY1 is an ordinary shell on a kgpu display machine (maintainer ruling
+  // 2026-12-02); the client starts grouped through a display terminal.
+  // kandelo-page-terminal takes the command line as one argument.
+  await page.keyboard.insertText(`kandelo-page-terminal --display=kms 'freeciv-play ${mode}'`);
   await page.keyboard.press("Enter");
   // The new client owns the display once it presents its first frame.
   await expect(graphics).toBeEnabled({ timeout: 60_000 });
@@ -292,6 +426,7 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
   // Why: this portable canvas render gate must cover every supported engine.
   test.setTimeout(240_000);
   console.log("Resolving and booting the Freeciv machine");
+  await armReplayCapture(page);
   await gotoDefaultMachine(page, "freeciv");
   console.log(`Boot URL: ${page.url()}`);
   writeFileSync(test.info().outputPath("freeciv-current-demo-url.txt"), page.url());
@@ -299,7 +434,30 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
     .toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await showGame(page);
   await waitForMainMenu(page);
+  await markReplayCapture(page, "freeciv-main-menu");
   await page.screenshot({ path: test.info().outputPath("freeciv-main-menu.png") });
+  // The presented frame reproduces Freeciv's own main-page art. The theme's
+  // themes/gui-sdl2/human/intro.png (640 x 480) darkens its middle third
+  // (x 212-429) by a factor of 0.80 from row 220 down, and draw_intro_gfx
+  // scales it to the mode, so the slice 6 screenshots' "shade bands" are the
+  // art (slice 7 Task 5). Red channel values below are the asset's at the
+  // same fractions of the mode: just outside and just inside each edge of
+  // that third, below the globe (row 0.8) and in the undarkened red band
+  // above the Messages window (row 0.025). A blend, alpha or colour defect
+  // that darkened, lightened or flattened the scene would move them.
+  const { mode } = await kmsGeometry(page);
+  const red = async (fx: number, fy: number) => {
+    const px = await modePixels(page, canvas(page), Math.round(fx * mode.width) - 1, Math.round(fy * mode.height) - 1, 3, 3);
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += px[i]!;
+    return sum / (px.length / 4);
+  };
+  const columns = [0.32, 0.345, 0.655, 0.68];
+  const below = await Promise.all(columns.map(fx => red(fx, 0.8)));
+  const above = await Promise.all(columns.map(fx => red(fx, 0.025)));
+  console.log(`Main-page art red, row 0.8: ${below.map(v => v.toFixed(1))}; row 0.025: ${above.map(v => v.toFixed(1))}`);
+  [107, 89, 89, 107].forEach((expected, i) => expect(Math.abs(below[i]! - expected), `row 0.8 column ${columns[i]}`).toBeLessThanOrEqual(6));
+  [107, 111, 111, 107].forEach((expected, i) => expect(Math.abs(above[i]! - expected), `row 0.025 column ${columns[i]}`).toBeLessThanOrEqual(6));
 });
 
 test("overlapping mouse buttons produce distinct kernel input records", async ({ page, browserName }) => {
@@ -322,7 +480,7 @@ test("overlapping mouse buttons produce distinct kernel input records", async ({
   await gotoMachine(page, "freeciv");
   await running(page);
   await showGame(page);
-  const box = (await canvas(page).boundingBox())!;
+  const box = await modeBox(page);
   await waitForPanel(page, box.width - 60, box.height - 60);
   await page.mouse.move(box.x + 300, box.y + 180);
   await page.evaluate(() => { (globalThis as any).__mouseButtonTrace = []; });
@@ -380,7 +538,7 @@ test("overlapping mouse buttons produce distinct kernel input records", async ({
     .toEqual([[272, 1], [272, 0]]);
   // Require real native buttons to accept subsequent clicks, twice.
   for (let i = 0; i < 2; i++) {
-    await canvas(page).click({ position: await menuPosition(page, "options") });
+    await clickMode(page, { position: await menuPosition(page, "options") });
     await waitForPanel(page, box.width / 2 + 100, box.height / 2 + 100);
     if (i === 1) await page.screenshot({ path: test.info().outputPath("freeciv-pointer-recovery.png"), scale: "css" });
     await page.keyboard.press("Escape");
@@ -526,10 +684,9 @@ test.describe("local Freeciv peer routing", () => {
       console.log("Both lobbies rendered; starting the game from each client");
       // Both players press Freeciv's own Start button in the connection lobby.
       for (const player of [page, joiner]) {
-        const display = canvas(player);
-        const box = await display.boundingBox();
+        const box = await modeBox(player);
         expect(box).not.toBeNull();
-        await display.click({ position: { x: box!.width * 0.925, y: box!.height * 0.95 } });
+        await clickMode(player, { position: { x: box!.width * 0.925, y: box!.height * 0.95 } });
       }
       await expect.poll(() => activityTerminal(page), { timeout: 90_000 }).toMatch(/rules the/);
       await showGame(page);
@@ -538,7 +695,7 @@ test.describe("local Freeciv peer routing", () => {
       // change on each real game display after the server advances the turn.
       const headers = [];
       for (const player of [page, joiner]) {
-        const display = await canvas(player).boundingBox();
+        const display = await modeBox(player);
         expect(display).not.toBeNull();
         const clip = { x: display!.x + 300, y: display!.y + 3, width: 480, height: 12 };
         headers.push({ player, clip, before: await player.screenshot({ clip }) });
@@ -576,11 +733,11 @@ test("New Game launches Freeciv's own local server child", async ({ page, browse
   await gotoMachine(page, "freeciv");
   await running(page);
   await showGame(page);
-  const box = await canvas(page).boundingBox();
+  const box = await modeBox(page);
   expect(box).not.toBeNull();
   // Start New Game in the upstream menu, anchored above the bottom edge.
   await waitForPanel(page, box!.width - 60, box!.height - 60);
-  await nativeAction(page, async () => canvas(page).click({ position: await menuPosition(page, "new") }));
+  await nativeAction(page, async () => clickMode(page, { position: await menuPosition(page, "new") }));
 
   // Observe the real child through /proc from a separate guest login shell.
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
@@ -604,7 +761,7 @@ test("New Game launches Freeciv's own local server child", async ({ page, browse
   await showGame(page);
   // The lobby paints chat text in the otherwise empty top-left of the
   // intro screen. Wait for that real frame, not only for the child spawn.
-  const display = await canvas(page).boundingBox();
+  const display = await modeBox(page);
   expect(display).not.toBeNull();
   await expect.poll(async () => (await page.screenshot({ clip: {
     x: display!.x, y: display!.y, width: 250, height: 60,
@@ -631,7 +788,7 @@ for (const density of [1, 2]) {
       await showGame(page, { pointerLock: true });
       const display = page.locator(".kmodeset-surface");
       const firstOwner = await display.getAttribute("data-kms-owner-pid");
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       await waitForPanel(page, box.width - 60, box.height - 60);
 
       const expectTerminalHandoff = async () => {
@@ -649,17 +806,23 @@ for (const density of [1, 2]) {
         return terminal;
       };
 
-      await canvas(page).click({ position: await menuPosition(page, "quit") });
+      await clickMode(page, { position: await menuPosition(page, "quit") });
       const terminal = await expectTerminalHandoff();
       const releasedFrame = Number(await display.getAttribute("data-kms-present-count"));
-      await page.keyboard.insertText('printf "FIRST_FREECIV_EXIT=%s\\n" "$?"; /usr/bin/freeciv');
+      // The shell the quit hands back is ordinary (maintainer ruling
+      // 2026-12-02), so the new client starts grouped through a display
+      // terminal, and that terminal is the one the second quit hands back.
+      await page.keyboard.insertText('printf "FIRST_FREECIV_EXIT=%s\\n" "$?"; kandelo-page-terminal --display=kms /usr/bin/freeciv');
       await page.keyboard.press("Enter");
       await expect.poll(() => terminal.innerText()).toMatch(/^FIRST_FREECIV_EXIT=0$/m);
       await expect(canvas(page)).toBeVisible({ timeout: 60_000 });
       await expect.poll(() => display.getAttribute("data-kms-owner-pid")).not.toBe(firstOwner);
       await expect.poll(async () => Number(await display.getAttribute("data-kms-present-count")))
         .toBeGreaterThan(releasedFrame);
-      await canvas(page).click({ position: await menuPosition(page, "quit") });
+      // The new client's first present is SDL's black modeset, before its
+      // main menu exists; a Quit sent then is dropped (waitForMainMenu).
+      await waitForMainMenu(page);
+      await clickMode(page, { position: await menuPosition(page, "quit") });
       await expectTerminalHandoff();
       await page.keyboard.insertText('printf "SECOND_FREECIV_EXIT=%s\\n" "$?"');
       await page.keyboard.press("Enter");
@@ -676,56 +839,108 @@ for (const density of [1, 2]) {
       for (const viewport of [{ width: 1440, height: 1000 }, { width: 800, height: 700 },
         { width: 650, height: 1000 }, { width: 1440, height: 1000 }]) {
         await page.setViewportSize(viewport);
-        const surface = canvas(page);
-        await expect.poll(async () => (await surface.boundingBox())!.width).toBeCloseTo(viewport.width, 0);
-        await expect.poll(async () => (await surface.boundingBox())!.height).toBeCloseTo(Math.floor(viewport.width * 9 / 16), 0);
-        const box = (await surface.boundingBox())!;
-        const fit = Math.min(box.width / 960, box.height / 540);
-        const offset = { x: (box.width - 960 * fit) / 2, y: (box.height - 540 * fit) / 2 };
-        const point = { x: offset.x + 700 * fit, y: offset.y + 380 * fit };
-        await page.mouse.move(box.x + point.x, box.y + point.y);
-        // Isolate the real cursor canvas in the screenshot. A bounding-box
-        // comparison alone misses a stretched bitmap inside an aligned box.
-        const sampleRadius = 16;
-        const cursorClip = {
-          x: box.x + point.x - sampleRadius,
-          y: box.y + point.y - sampleRadius,
-          width: 2 * sampleRadius,
-          height: 2 * sampleRadius,
+        // A viewport change moves the pane for 180 ms more: the dock's width
+        // follows it in a CSS transition, its height changes on the way,
+        // and the pane reports each step (six display modes at 800 x 700,
+        // the last ~190 ms after the change). Measure the display once it
+        // shows the kernel's answer to the pane's last report.
+        await kmsDisplaySettled(page);
+        // J12: the canvas no longer fits the mode's 16:9 aspect. On a kgpu
+        // display machine it shows the display-sized frame, with the
+        // 960 x 540 mode letterboxed inside at the published geometry, so
+        // the former checks that its box is the viewport's width and 9/16 of
+        // it are dropped. What stays: the display follows the pane at the
+        // pane's aspect, its frame fills the pane, the mode spans the pane
+        // along its limiting axis, and the cursor and Options target align,
+        // in mode pixels. The display is the pane's size at the image's
+        // 150% scale; a pane under the connector's 640 x 480 minimum is
+        // scaled up as a whole, keeping its aspect (preferred_mode_size in
+        // crates/runtime-core/src/dri/modes.rs). Waiting for the display that this
+        // pane asks for also keeps the aims below off a frame from the
+        // previous size.
+        const pane = page.getByRole("region", { name: "Graphics viewport" });
+        // The host measures the pane with ResizeObserver's fractional
+        // contentRect, so read the fractional box here too.
+        const content = () => pane.evaluate(element => {
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return {
+            width: rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+              - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth),
+            height: rect.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+              - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth),
+          };
+        });
+        const followed = async () => {
+          const size = await content();
+          const { frame } = await kmsGeometry(page);
+          const want = { width: size.width / 1.5, height: size.height / 1.5 };
+          // Even alignment moves an axis by up to 2 pixels, so the aspect
+          // is compared within 1%.
+          const sameAspect = Math.abs(frame.width / frame.height - size.width / size.height)
+            < 0.01 * (size.width / size.height);
+          const sized = want.width < 640 || want.height < 480
+            ? frame.width === 640 || frame.height === 480
+            : Math.abs(frame.width - want.width) <= 2 && Math.abs(frame.height - want.height) <= 2;
+          return { ok: sameAspect && sized, size, frame };
         };
-        const visibleCursorOrigin = async () => {
-          const png = await page.screenshot({ clip: cursorClip, scale: "css", style: `
-            .kmodeset-canvas, .kdemo-toast { visibility: hidden !important; }
-            .kmodeset-canvas-slot { background: #ff00ff !important; }
-          ` });
-          return page.evaluate(async encoded => {
-            const bitmap = await createImageBitmap(new Blob([
-              Uint8Array.from(atob(encoded), c => c.charCodeAt(0)),
-            ], { type: "image/png" }));
-            const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
-            ctx.drawImage(bitmap, 0, 0); bitmap.close();
-            const { width, height, data } = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
-            let x = width, y = height;
-            for (let row = 2; row < height - 2; row++) for (let column = 2; column < width - 2; column++) {
-              const i = (row * width + column) * 4;
-              if (data[i] < 250 || data[i + 1] > 5 || data[i + 2] < 250) {
-                x = Math.min(x, column); y = Math.min(y, row);
-              }
-            }
-            return { x, y };
-          }, png.toString("base64"));
-        };
+        let last: Awaited<ReturnType<typeof followed>> | undefined;
+        try {
+          await expect.poll(async () => (last = await followed()).ok, { timeout: 30_000 }).toBe(true);
+        } catch (error) {
+          console.error(`display did not follow the pane: ${JSON.stringify({ viewport, last })}`);
+          throw error;
+        }
         await expect.poll(async () => {
-          const origin = await visibleCursorOrigin();
-          return Math.hypot(origin.x - sampleRadius, origin.y - sampleRadius);
-        }).toBeLessThan(4);
+          const size = await content();
+          const frame = (await canvas(page).boundingBox())!;
+          // The frame is the pane's aspect up to its even alignment (2 mode
+          // pixels, 3 CSS pixels at 150%), so it fills one axis and comes
+          // within 4 pixels of the other.
+          const [dw, dh] = [Math.abs(frame.width - size.width), Math.abs(frame.height - size.height)];
+          return Math.min(dw, dh) <= 1 && Math.max(dw, dh) <= 4;
+        }).toBe(true);
+        {
+          // The mode spans the pane along the axis its 16:9 aspect limits,
+          // as it did when the canvas was the mode.
+          const size = await content();
+          const mode = await modeBox(page);
+          const spans = Math.abs(mode.width - size.width) <= 2 || Math.abs(mode.height - size.height) <= 2;
+          expect(spans, JSON.stringify({ viewport, size, mode })).toBe(true);
+        }
+        const box = await modeBox(page);
+        const fit = Math.min(box.width / 960, box.height / 540);
+        // J12, the cursor plane: the cursor is composited into the sink
+        // canvas, so hiding the canvas to isolate a cursor canvas leaves
+        // nothing. Its pixels are read in the sink through the geometry
+        // instead: move off to static menu art, then onto mode pixel
+        // (700, 380), and find the arrow's tip there. The tolerance stays
+        // 4 CSS pixels from the pointer, the former origin check's; reading
+        // the composited frame still catches a cursor drawn at the wrong
+        // place. Only the tip is checked, so neither this nor the former
+        // origin check catches a cursor drawn at the wrong scale.
+        const point = { x: 700, y: 380 };
+        const away = { x: 300, y: 300 };
+        const awayBefore = await cursorSquare(page, away);
+        const awayClient = await modeClient(page, away);
+        await page.mouse.move(awayClient.x, awayClient.y);
+        await arrowTipAt(page, away, awayBefore);
+        const shown = await kmsGeometry(page);
+        const before = await cursorSquare(page, point);
+        const client = await modeClient(page, point);
+        await page.mouse.move(client.x, client.y);
+        const tip = await arrowTipAt(page, point, before);
+        // Both squares must come from frames with one geometry: a relayout
+        // in between compares two different pictures.
+        expect(await kmsGeometry(page), "the display was re-laid out between the cursor samples").toEqual(shown);
+        expect(Math.hypot(tip.x, tip.y) * fit, JSON.stringify({ viewport, tip })).toBeLessThan(4);
         const viewportElement = page.getByRole("region", { name: "Graphics viewport" });
         expect(await viewportElement.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
           .toBe(true);
         // Click the visible native Options target after each resize, then
         // observe its painted panel. Cursor coordinates alone do not prove
         // that the scene and hit testing agree.
-        await surface.click({ position: await menuPosition(page, "options") });
+        await clickMode(page, { position: await menuPosition(page, "options") });
         await waitForPanel(page, box.width / 2 + 60 * fit, box.height / 2 + 60 * fit);
         await page.keyboard.press("Escape");
         await waitForPanel(page, box.width / 2 + 60 * fit, box.height / 2 + 60 * fit, false);
@@ -745,11 +960,19 @@ for (const density of [1, 2]) {
       const preferredWidth = Math.round(viewport.width / 1.5) & ~1;
       const preferredHeight = Math.round(viewport.height / 1.5) & ~1;
       await expect(page.getByText(`${preferredWidth}×${preferredHeight}`, { exact: false })).toBeVisible();
-      const box = (await canvas(page).boundingBox())!;
-      expect(box.width).toBeCloseTo(viewport.width, 0);
-      expect(box.height).toBeCloseTo(viewport.width * preferredHeight / preferredWidth, 0);
+      const box = await modeBox(page);
+      // The mode is the pane at 150% with each axis rounded to an even mode
+      // pixel (preferred_mode_size in crates/runtime-core/src/dri/modes.rs),
+      // so its aspect differs from the pane's by that rounding and either
+      // axis can bind the fit: a 1440 x 884.x pane gives 960 x 590, whose
+      // height binds and leaves the box 1438.4 wide. The mode fills the pane
+      // to within two mode pixels (3 CSS pixels) and keeps its own aspect.
+      expect(Math.abs(box.width - viewport.width), JSON.stringify({ box, viewport })).toBeLessThanOrEqual(3);
+      expect(Math.abs(box.height - viewport.height), JSON.stringify({ box, viewport })).toBeLessThanOrEqual(3);
+      expect(box.height).toBeCloseTo(box.width * preferredHeight / preferredWidth, 0);
       expect(await page.evaluate(() => devicePixelRatio)).toBe(density);
-      await canvas(page).click({ position: await menuPosition(page, "options") });
+      await waitForMainMenu(page);
+      await clickMode(page, { position: await menuPosition(page, "options") });
       await waitForOptions(page);
       const settings = await guestCommand(page,
         'cat "$HOME/.freeciv/freeciv-client-rc-3.2"');
@@ -774,20 +997,18 @@ for (const density of [1, 2]) {
       await gotoMachine(page, "freeciv");
       await running(page);
       await showGame(page);
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       await waitForPanel(page, box.width - 60, box.height - 60);
-      const worker = page.workers().find(worker => /browser-kernel-worker-entry/.test(worker.url()));
-      expect(worker).toBeTruthy();
-      await worker!.evaluate(() => {
-        const proto = OffscreenCanvasRenderingContext2D.prototype;
-        const put = proto.putImageData;
-        proto.putImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: PutImageDataArgs) {
-          if (args[0].width <= 64 && args[0].height <= 64) {
-            (globalThis as any).__edgeCursor = { x: args[1], y: args[2] };
-          }
-          return Reflect.apply(put, this, args);
-        };
-      });
+      // J12, the cursor plane: the cursor is composited into the sink
+      // canvas by the GPU worker, so the kernel worker's cursor
+      // putImageData this case hooked no longer runs. The cursor's
+      // position is read from the sink's pixels instead (cursorSquare):
+      // the arrow's tip must land within a mode pixel of the pointer's
+      // mode position, the former check on the cursor image's origin, with
+      // half a pixel more for the sink's resampling to mode pixels.
+      const { mode } = await kmsGeometry(page);
+      const toMode = (x: number, y: number) => ({ x: x * mode.width / box.width, y: y * mode.height / box.height });
+      const near = (tip: { x: number; y: number }) => Math.abs(tip.x) <= 1.5 && Math.abs(tip.y) <= 1.5;
       await page.mouse.move(box.x + 60, box.y + 80);
       await page.mouse.down();
       // Subpixel rounding at the right edge and captured motion below the
@@ -795,25 +1016,20 @@ for (const density of [1, 2]) {
       await page.mouse.move(box.x + box.width - 0.1, box.y + 80);
       await page.mouse.move(box.x + box.width - 1, box.y + box.height + 20);
       await page.mouse.up();
-      await worker!.evaluate(() => { (globalThis as any).__edgeCursor = undefined; });
+      // The cursor is at the bottom right corner, outside both squares.
+      const first = toMode(120, 80), second = toMode(60, 80);
+      const firstBefore = await cursorSquare(page, first);
       await page.mouse.move(box.x + 120, box.y + 80);
-      const status = await page.getByText(/\d+×\d+ · \d+ flips/).innerText();
-      const [, width, height] = status.match(/(\d+)×(\d+)/)!;
-      await expect.poll(async () => {
-        const cursor = await worker!.evaluate(() => (globalThis as any).__edgeCursor);
-        return cursor && Math.abs(cursor.x - 120 * Number(width) / box.width) <= 1
-          && Math.abs(cursor.y - 80 * Number(height) / box.height) <= 1;
-      }, { timeout: 15_000 }).toBe(true);
+      const firstTip = await arrowTipAt(page, first, firstBefore);
+      expect(near(firstTip), JSON.stringify(firstTip)).toBe(true);
       // Hovering at an axis maximum must also retain focus, without a
       // pressed button or capture masking an out-of-window coordinate.
       await page.mouse.move(box.x + box.width - 0.1, box.y + 80);
-      await worker!.evaluate(() => { (globalThis as any).__edgeCursor = undefined; });
+      const secondBefore = await cursorSquare(page, second);
       await page.mouse.move(box.x + 60, box.y + 80);
-      await expect.poll(async () => {
-        const cursor = await worker!.evaluate(() => (globalThis as any).__edgeCursor);
-        return cursor && Math.abs(cursor.x - 60 * Number(width) / box.width) <= 1;
-      }, { timeout: 15_000 }).toBe(true);
-      await canvas(page).click({ position: await menuPosition(page, "options") });
+      const secondTip = await arrowTipAt(page, second, secondBefore);
+      expect(near(secondTip), JSON.stringify(secondTip)).toBe(true);
+      await clickMode(page, { position: await menuPosition(page, "options") });
       await waitForOptions(page);
       await page.screenshot({ path: test.info().outputPath(`freeciv-edge-cursor-${density}.png`), scale: "css" });
     });
@@ -847,7 +1063,7 @@ for (const density of [1, 2]) {
       await running(page);
       await showGame(page);
       // A trusted gesture activates the machine's real AudioContext.
-      await canvas(page).click({ position: { x: 60, y: 80 } });
+      await clickMode(page, { position: { x: 60, y: 80 } });
       const audio = () => page.evaluate(() => {
         const probe = (globalThis as any).__freecivAudio;
         return { state: probe?.context.state, peak: probe?.peak ?? 0,
@@ -867,11 +1083,11 @@ for (const density of [1, 2]) {
       await gotoMachine(page, "freeciv");
       await running(page);
       await showGame(page);
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       await waitForPanel(page, box.width - 60, box.height - 60);
-      await nativeAction(page, async () => canvas(page).click({ position: await menuPosition(page, "new") }));
+      await nativeAction(page, async () => clickMode(page, { position: await menuPosition(page, "new") }));
       await waitForPanel(page, 60, 80);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width - 165, y: box.height - 24,
       } }));
       await waitForNationPicker(page);
@@ -909,7 +1125,7 @@ for (const density of [1, 2]) {
       const leaderCrop = { x: box.x + box.width / 2 + 160,
         y: box.y + box.height / 2 + 68, width: 160, height: 40 };
       const previous = await page.screenshot({ scale: "css", clip: leaderCrop });
-      await nativeAction(page, () => canvas(page).click({ position: leaderButton }));
+      await nativeAction(page, () => clickMode(page, { position: leaderButton }));
       await page.mouse.move(box.x + 1100, box.y + 300);
       await expect.poll(async () => Buffer.compare(previous,
         await page.screenshot({ scale: "css", clip: leaderCrop }))).not.toBe(0);
@@ -920,22 +1136,22 @@ for (const density of [1, 2]) {
       // server. This exercises filtered row identity as well as painting.
       const selection = { x: box.x + box.width / 2 + 10,
         y: box.y + box.height / 2 - 85, width: 290, height: 70 };
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 - 300, y: box.height / 2 - 225,
       } }));
       const first = await page.screenshot({ scale: "css", clip: selection });
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 - 300, y: box.height / 2 - 125,
       } }));
       await expect.poll(async () => Buffer.compare(first,
         await page.screenshot({ scale: "css", clip: selection }))).not.toBe(0);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 + 388, y: box.height / 2 + 290,
       } }));
       await waitForNationPicker(page, false);
       // Set up a single starting Settler through the lobby's normal chat
       // command. Unit focus otherwise depends on the random initial stack.
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: 250, y: box.height - 82,
       } }));
       await page.keyboard.type("/set startunits c", { delay: 30 });
@@ -945,7 +1161,7 @@ for (const density of [1, 2]) {
       // Upstream's lobby editor repeats after Enter. Leave it explicitly
       // before activating Start; the port preserves that native behavior.
       await page.keyboard.press("Escape", { delay: 100 });
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width - 50, y: box.height - 24,
       } }));
       // A dark in-game status strip distinguishes the world from the lobby.
@@ -994,7 +1210,7 @@ for (const density of [1, 2]) {
       await page.screenshot({ path: test.info().outputPath(`freeciv-production-fixed-${density}.png`), scale: "css" });
       // The first card is Barracks, or Aqueduct for a river city. With
       // zero random starting technologies, both are predictable choices.
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 - 115, y: box.height / 2 - 200,
       } }));
       const commit = (await commitIcon())!;
@@ -1042,10 +1258,10 @@ for (const density of [1, 2]) {
       await expect.poll(() => terminalLines(page), { timeout: 60_000 })
         .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
       await showGame(page);
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       writeFileSync(test.info().outputPath("freeciv-current-demo-url.txt"), page.url());
-      await waitForPanel(page, 60, 80);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await waitForLobby(page);
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width - 165, y: box.height - 24,
       } }));
       await waitForNationPicker(page);
@@ -1055,18 +1271,18 @@ for (const density of [1, 2]) {
         width: 58, height: 38 };
       const label = () => page.screenshot({ clip: labelClip, scale: "css" });
       const coreLabel = await label();
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 + 299, y: box.height / 2 - 165,
       } }));
       // The server replies asynchronously. Wait for the new label before
       // closing and reopening the dialog to exercise the Extended list.
       await expect.poll(async () => Buffer.compare(coreLabel, await label()),
         { timeout: 25_000, message: "Extended nation set did not repaint" }).not.toBe(0);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width / 2 - 393, y: box.height / 2 + 290,
       } }));
       await waitForNationPicker(page, false);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: box.width - 165, y: box.height - 24,
       } }));
       await waitForNationPicker(page);
@@ -1087,14 +1303,14 @@ for (const density of [1, 2]) {
             await page.screenshot({ clip: list, scale: "css" })), { timeout: 10_000 }).not.toBe(0);
         } catch (error) { scrollFailure = error; }
         // A subsequent Cancel must leave the modal and restore lobby clicks.
-        await nativeAction(page, () => canvas(page).click({ position: {
+        await nativeAction(page, () => clickMode(page, { position: {
           x: box.width / 2 - 393, y: box.height / 2 + 290,
         } }));
         await waitForNationPicker(page, false);
         await page.screenshot({ path: test.info().outputPath(`freeciv-nation-cancelled-${density}-${attempt}.png`), scale: "css" });
         if (scrollFailure) throw scrollFailure;
         if (attempt < 2) {
-          await nativeAction(page, () => canvas(page).click({ position: {
+          await nativeAction(page, () => clickMode(page, { position: {
             x: box.width - 165, y: box.height - 24,
           } }));
           await waitForNationPicker(page);
@@ -1111,9 +1327,9 @@ for (const density of [1, 2]) {
       await expect(page.getByRole("checkbox", { name: "Lock on click", exact: true })).toHaveCount(0);
       const captured = () => page.evaluate(() => document.pointerLockElement?.tagName ?? null);
       expect(await captured()).toBeNull();
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       // The initiating click must open Options before capture takes over.
-      await canvas(page).click({ position: await menuPosition(page, "options") });
+      await clickMode(page, { position: await menuPosition(page, "options") });
       await expect.poll(captured).toBe("CANVAS");
       await expect(page.getByTestId("kms-pointer-hint")).toHaveText("Pointer captured · Press Esc to release");
       await page.getByTestId("kms-pointer-hint").screenshot({
@@ -1125,7 +1341,7 @@ for (const density of [1, 2]) {
       await page.keyboard.press("Escape");
       await expect.poll(captured).toBeNull();
       await waitForPanel(page, box.width / 2 + 100, box.height / 2 + 100, false);
-      await canvas(page).click({ position: await menuPosition(page, "options") });
+      await clickMode(page, { position: await menuPosition(page, "options") });
       await expect.poll(captured).toBe("CANVAS");
       await waitForPanel(page, box.width / 2 + 100, box.height / 2 + 100);
       await page.keyboard.press("Escape");
@@ -1164,11 +1380,12 @@ for (const density of [1, 2]) {
       await relaunch(page, "host");
       await expect.poll(() => terminalLines(page), { timeout: 60_000 })
         .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
-      const box = (await canvas(page).boundingBox())!;
-      await canvas(page).click({ position: { x: box.width - 50, y: box.height - 24 } });
+      const box = await modeBox(page);
+      await waitForLobby(page);
+      await clickMode(page, { position: { x: box.width - 50, y: box.height - 24 } });
       await expect.poll(() => terminalLines(page), { timeout: 60_000 }).toMatch(/rules the/);
       await showGame(page);
-      await waitForPanel(page, 60, 80, false);
+      await waitForGamePage(page);
       await canvas(page).focus();
       await page.keyboard.press("c");
       const terrain = async () => {
@@ -1193,7 +1410,7 @@ for (const density of [1, 2]) {
       await showGame(page, { pointerLock: true });
       // Capture on empty terrain: clicking the starting unit stack opens
       // Freeciv's unit picker, whose modal correctly disables edge scrolling.
-      const capture = () => canvas(page).click({ position: { x: 120, y: 80 } });
+      const capture = () => clickMode(page, { position: { x: 120, y: 80 } });
       const captured = () => page.evaluate(() => document.pointerLockElement?.tagName ?? null);
       expect(await captured()).toBeNull();
       let mouseX = box.x + 120;
@@ -1245,7 +1462,7 @@ for (const density of [1, 2]) {
       await expect.poll(captured).toBeNull();
 
       await waitForOptions(page, false);
-      await canvas(page).click({ position: { x: 16, y: 16 } });
+      await clickMode(page, { position: { x: 16, y: 16 } });
       await waitForOptions(page);
       await page.keyboard.press("Escape");
       await waitForOptions(page, false);
@@ -1288,11 +1505,12 @@ for (const density of [1, 2]) {
       await expect.poll(() => terminalLines(page), { timeout: 60_000 })
         .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
       await showGame(page);
-      const box = (await canvas(page).boundingBox())!;
-      await canvas(page).click({ position: { x: box.width - 50, y: box.height - 24 } });
+      const box = await modeBox(page);
+      await waitForLobby(page);
+      await clickMode(page, { position: { x: box.width - 50, y: box.height - 24 } });
       await expect.poll(() => terminalLines(page), { timeout: 60_000 }).toMatch(/rules the/);
       await showGame(page);
-      await waitForPanel(page, 60, 80, false);
+      await waitForGamePage(page);
       const command = async (value: string) => {
         await canvas(page).focus();
         await page.keyboard.press("Tab");
@@ -1354,31 +1572,31 @@ for (const density of [1, 2]) {
       // This overview point is far from the starting island. Observe the
       // map turn black, then C restore terrain: accepting a click alone
       // does not prove that minimap recentering actually worked.
-      await canvas(page).click({ button: "right", position: await nativePosition(page, 5, -125) });
+      await clickMode(page, { button: "right", position: await nativePosition(page, 5, -125) });
       await expect.poll(centerTerrainPixels, { timeout: 10_000 }).toBeLessThan(10);
       await page.screenshot({ path: test.info().outputPath(`freeciv-minimap-pan-${density}.png`), scale: "css" });
       await canvas(page).focus();
       await page.keyboard.press("c");
       await expect.poll(centerTerrainPixels).toBeGreaterThan(5_000);
       for (let i = 0; i < 12; i++) {
-        await canvas(page).click({ button: "right", position: {
+        await clickMode(page, { button: "right", position: {
           x: box.width / 2 + (i % 2 ? -180 : 180), y: box.height / 2 - 60,
         } });
-        await canvas(page).click({ button: "right", position: await nativePosition(page, 50 + (i % 3) * 15, -65) });
+        await clickMode(page, { button: "right", position: await nativePosition(page, 50 + (i % 3) * 15, -65) });
         await canvas(page).focus();
         await page.keyboard.press("c");
-        await canvas(page).click({ position: { x: 16, y: 16 } });
+        await clickMode(page, { position: { x: 16, y: 16 } });
         await waitForOptions(page);
         await page.keyboard.press("Escape");
         await waitForOptions(page, false);
         if (i % 3 === 0) await page.screenshot({ path: test.info().outputPath(`freeciv-navigation-${density}-${i}.png`), scale: "css" });
       }
       for (let i = 0; i < 3; i++) {
-        await canvas(page).click({ button: "right", delay: 750,
+        await clickMode(page, { button: "right", delay: 750,
           position: { x: box.width / 2 + 64, y: box.height / 2 } });
         await page.screenshot({ path: test.info().outputPath(`freeciv-map-context-${density}-${i}.png`), scale: "css" });
         await page.keyboard.press("Escape");
-        await canvas(page).click({ position: { x: 16, y: 16 } });
+        await clickMode(page, { position: { x: 16, y: 16 } });
         await waitForOptions(page);
         await page.keyboard.press("Escape");
         await waitForOptions(page, false);
@@ -1391,7 +1609,7 @@ for (const density of [1, 2]) {
         if (release === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
         else await canvas(page).dispatchEvent(release, { pointerId: 1, pointerType: "mouse" });
         await page.mouse.up({ button: "right" });
-        await canvas(page).click({ position: { x: 16, y: 16 } });
+        await clickMode(page, { position: { x: 16, y: 16 } });
         await waitForOptions(page);
         await page.keyboard.press("Escape");
         await waitForOptions(page, false);
@@ -1405,9 +1623,9 @@ for (const density of [1, 2]) {
         await page.mouse.move(box.x + 220 + (i % 20) * 40,
           box.y + 260 + Math.floor(i / 20) * 70);
       }
-      await canvas(page).click({ button: "left",
+      await clickMode(page, { button: "left",
         position: { x: 50, y: box.height - 65 } });
-      await canvas(page).click({ button: "right",
+      await clickMode(page, { button: "right",
         position: { x: box.width / 2 + 150, y: box.height / 2 - 50 } });
       expect(await readUnits("controls-preview")).toBe(before);
       await canvas(page).focus();
@@ -1418,7 +1636,7 @@ for (const density of [1, 2]) {
       await page.screenshot({ path: test.info().outputPath(`freeciv-goto-escape-${density}.png`), scale: "css" });
       // Escape cancels the pending destination, rather than opening Options.
       await waitForOptions(page, false);
-      await canvas(page).click({ position: {
+      await clickMode(page, { position: {
         x: box.width / 2 + 220, y: box.height / 2 - 80,
       } });
       // A later selection click must not commit the cancelled destination.
@@ -1430,31 +1648,35 @@ for (const density of [1, 2]) {
         // Why: ordinary main-menu Quit is portable; retain the active-game scope.
         test.skip(inGame && browserName !== "chromium", "graphical lifecycle targets Chromium");
         test.setTimeout(180_000);
+        if (inGame && density === 1) await armReplayCapture(page);
         await gotoMachine(page, "freeciv");
         await running(page);
         await showGame(page);
         await waitForMainMenu(page);
         if (inGame) {
-          const box = (await canvas(page).boundingBox())!;
+          const box = await modeBox(page);
           await relaunch(page, "host");
           await expect.poll(() => terminalLines(page), { timeout: 60_000 })
             .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
-          await canvas(page).click({ position: { x: box.width - 50, y: box.height - 24 } });
+          await waitForLobby(page);
+          await clickMode(page, { position: { x: box.width - 50, y: box.height - 24 } });
           await expect.poll(() => terminalLines(page), { timeout: 60_000 }).toMatch(/rules the/);
           await showGame(page);
+          await waitForGamePage(page);
           // Observe actual map pixels before opening its options.
           await expect.poll(async () => (await page.screenshot({ clip: {
             x: box.x + 40, y: box.y + 60, width: 40, height: 30,
           } })).byteLength, { timeout: 30_000 }).toBeLessThan(300);
+          if (density === 1) await markReplayCapture(page, "freeciv-early-map");
           // Open the visible game menu: Escape can first cancel a unit
           // action. Terrain can also satisfy a single warm-pixel check.
-          await canvas(page).click({ position: await nativePosition(page, 16, 16) });
+          await clickMode(page, { position: await nativePosition(page, 16, 16) });
           await waitForOptions(page);
           await page.screenshot({ path: test.info().outputPath(`freeciv-quit-options-${density}.png`), scale: "css" });
           // Click the native settings dialog's bottom Quit entry.
-          await canvas(page).click({ position: { x: box.width / 2, y: box.height / 2 + 171 } });
+          await clickMode(page, { position: { x: box.width / 2, y: box.height / 2 + 171 } });
         } else {
-          await canvas(page).click({ position: await menuPosition(page, "quit") });
+          await clickMode(page, { position: await menuPosition(page, "quit") });
         }
         await page.screenshot({ path: test.info().outputPath(`freeciv-quit-after-${density}-${inGame}.png`), scale: "css" });
         // Require the actual display release and automatic terminal handoff.
@@ -1481,30 +1703,71 @@ for (const density of [1, 2]) {
       await gotoMachine(page, "freeciv");
       await running(page);
       await showGame(page);
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       await waitForPanel(page, box.width - 60, box.height - 60);
       await nativeAction(page, () => page.mouse.move(box.x + 160, box.y + 100));
-      // Instrument the normal WebGL API in the kernel worker, without
+      // Instrument the normal WebGL API in the GPU worker, without
       // replacing any guest or host rendering behavior. This probe counts
       // actual uploads and presentations, rather than inferring them from FPS.
+      // J12, the cursor plane: on a kgpu display machine the GPU worker's
+      // presenter composites the cursor into each frame it takes with
+      // transferToImageBitmap, and the guest's GL uploads reach WebGL there
+      // too, so this probe instruments that worker, not the kernel worker's
+      // old presenter (its cursor putImageData and blitFramebuffer).
+      // Freeciv's SDL cursor is a CPU (dumb buffer) plane, which the
+      // presenter redraws at every vblank (crates/gpu-executor
+      // presenter.rs), so a frame is not a cursor update: the old probe's
+      // count of cursor presentations becomes the cursor's position in each
+      // frame. The presenter sets three ivec4 uniforms per frame, uSrc,
+      // uViewport and uCursorRect, in that order (host/src/kgpu
+      // webgl2-backend.ts); the last one before the frame is taken is the
+      // cursor plane's rectangle in mode pixels, its top left the pointer
+      // less the cursor's hotspot. The program that is current when a frame
+      // is taken is the presenter's.
+      // KANDELO_FREECIV_PROBE_THROTTLE_MS is the perturbation that proves the
+      // checks below can fail: the presenter keeps drawing the cursor where
+      // it was until that many milliseconds have passed since it last moved.
+      const throttleMs = Number(process.env.KANDELO_FREECIV_PROBE_THROTTLE_MS ?? 0);
       const workers = page.workers();
-      const worker = workers.find(worker => /browser-kernel-worker-entry/.test(worker.url()));
+      const worker = workers.filter(worker => /gpu-worker/.test(worker.url())).at(-1);
       expect(worker, workers.map(worker => worker.url()).join("\n")).toBeTruthy();
-      await worker!.evaluate(() => {
+      await worker!.evaluate((throttleMs) => {
         const state = {
           uploadBytes: 0, sceneUploadBytes: 0, texturesCreated: 0,
-          presents: [] as number[], cursorPresents: [] as number[],
+          presents: [] as number[], cursorFrames: [] as [number, number, number][],
         };
         (globalThis as any).__freecivRenderProbe = state;
-        const cursorProto = OffscreenCanvasRenderingContext2D.prototype;
-        const put = cursorProto.putImageData;
-        cursorProto.putImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: PutImageDataArgs) {
-          if (args[0].width <= 64 && args[0].height <= 64) {
-            state.cursorPresents.push(performance.timeOrigin + performance.now());
-          }
-          return Reflect.apply(put, this, args);
-        };
         const proto = WebGL2RenderingContext.prototype;
+        let current: unknown = null;
+        let presenter: unknown = null;
+        let vec4Calls = 0;
+        let lastVec4: number[] = [];
+        let shown: [number, number] | null = null;
+        let shownAt = 0;
+        const use = proto.useProgram;
+        proto.useProgram = function (this: WebGL2RenderingContext, program: WebGLProgram | null) {
+          current = program; vec4Calls = 0;
+          return use.call(this, program);
+        };
+        const vec4 = proto.uniform4iv;
+        proto.uniform4iv = function (this: WebGL2RenderingContext, ...args: unknown[]) {
+          if (presenter !== null && current === presenter && ++vec4Calls === 3 && throttleMs > 0) {
+            const rect = Array.from(args[1] as Int32Array);
+            const now = performance.now();
+            if (shown === null || now - shownAt >= throttleMs) { shown = [rect[0]!, rect[1]!]; shownAt = now; }
+            args[1] = Int32Array.of(shown[0], shown[1], rect[2]!, rect[3]!);
+          }
+          lastVec4 = Array.from(args[1] as Int32Array);
+          return Reflect.apply(vec4, this, args);
+        };
+        const take = OffscreenCanvas.prototype.transferToImageBitmap;
+        OffscreenCanvas.prototype.transferToImageBitmap = function (this: OffscreenCanvas) {
+          const time = performance.timeOrigin + performance.now();
+          state.presents.push(time);
+          if (presenter === null) presenter = current;
+          else if (current === presenter) state.cursorFrames.push([time, lastVec4[0]!, lastVec4[1]!]);
+          return take.call(this);
+        };
         const upload = proto.texSubImage2D;
         proto.texSubImage2D = function (this: WebGL2RenderingContext, ...args: unknown[]) {
           if (typeof args[4] === "number" && typeof args[5] === "number") {
@@ -1519,33 +1782,65 @@ for (const density of [1, 2]) {
           state.texturesCreated++;
           return create.call(this);
         };
-        const present = proto.blitFramebuffer;
-        proto.blitFramebuffer = function (...args: Parameters<typeof present>) {
-          state.presents.push(performance.timeOrigin + performance.now());
-          return present.apply(this, args);
-        };
+      }, throttleMs);
+      const { mode: sweepMode } = await kmsGeometry(page);
+      const toMode = (client: { x: number; y: number }) => ({
+        x: (client.x - box.x) * sweepMode.width / box.width,
+        y: (client.y - box.y) * sweepMode.height / box.height,
       });
+      const sweepPoint = (i: number) => ({ x: box.x + 160 + (i % 60) * 4, y: box.y + 100 + Math.floor(i / 60) * 40 });
+      const sweepEndMode = toMode(sweepPoint(119));
+      const sweepEndBefore = await cursorSquare(page, sweepEndMode);
       // Feed the same two-second sweep at browser animation-frame cadence
       // on each build. Keep these instrumented counts separate from claims
       // about uninstrumented input latency or general Kandelo performance.
       const start = await page.evaluate(() => performance.timeOrigin + performance.now());
+      const sent: number[] = [];
       for (let i = 0; i < 120; i++) {
-        await page.mouse.move(box.x + 160 + (i % 60) * 4, box.y + 100 + Math.floor(i / 60) * 40);
+        sent.push(await page.evaluate(() => performance.timeOrigin + performance.now()));
+        const point = sweepPoint(i);
+        await page.mouse.move(point.x, point.y);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
       }
       const end = await page.evaluate(() => performance.timeOrigin + performance.now());
+      // The sweep's last motion reached the screen: its arrow is there.
+      const sweepTip = await arrowTipAt(page, sweepEndMode, sweepEndBefore);
+      const frames = await worker!.evaluate(() =>
+        (globalThis as any).__freecivRenderProbe.cursorFrames as [number, number, number][]);
+      // The hotspot: where the cursor plane rests once the last motion has
+      // been drawn, against the last point's mode pixel.
+      const rest = frames.at(-1)!;
+      const hotspot = { x: sweepEndMode.x - rest[1], y: sweepEndMode.y - rest[2] };
+      // For each motion, the first frame at or after its send that draws the
+      // cursor at that motion's point. Neighbouring points are 4 CSS pixels
+      // (3 or more mode pixels) apart, so a 1.5 mode pixel match names one.
+      const latencies: number[] = [];
+      for (let i = 0; i < sent.length; i++) {
+        const target = toMode(sweepPoint(i));
+        const hit = frames.find(([time, x, y]) => time >= sent[i]!
+          && Math.abs(x + hotspot.x - target.x) <= 1.5 && Math.abs(y + hotspot.y - target.y) <= 1.5);
+        if (hit) latencies.push(hit[0] - sent[i]!);
+      }
+      latencies.sort((a, b) => a - b);
       const metrics = await worker!.evaluate(({ start, end }) => {
         const state = (globalThis as any).__freecivRenderProbe;
-        const times = (state.cursorPresents as number[]).filter(time => time >= start && time <= end);
+        const times = (state.presents as number[]).filter(time => time >= start && time <= end);
         const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
+        const positions = new Set((state.cursorFrames as [number, number, number][])
+          .filter(([time]) => time >= start && time <= end).map(([, x, y]) => `${x},${y}`));
         return {
           uploadBytes: state.uploadBytes, sceneUploadBytes: state.sceneUploadBytes,
-          texturesCreated: state.texturesCreated, presentations: times.length,
-          elapsedMs: end - start, gapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
-          gapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
-          maxGapMs: gaps.at(-1) ?? null,
+          texturesCreated: state.texturesCreated, frames: times.length, cursorPositions: positions.size,
+          elapsedMs: end - start, frameGapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
+          frameGapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
+          frameGapMaxMs: gaps.at(-1) ?? null,
         };
       }, { start, end });
+      const cursor = {
+        motions: sent.length, reached: latencies.length, hotspot,
+        motionToCursorP50Ms: latencies[Math.floor(latencies.length * 0.5)] ?? null,
+        motionToCursorP95Ms: latencies[Math.floor(latencies.length * 0.95)] ?? null,
+      };
       const label = process.env.KANDELO_FREECIV_PROBE ?? "regression";
       // Serial Playwright mouse.move calls wait for browser input acks and
       // can themselves cap the first phase near 30 Hz. Feed a second sweep
@@ -1554,7 +1849,7 @@ for (const density of [1, 2]) {
       await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         state.uploadBytes = state.sceneUploadBytes = state.texturesCreated = 0;
-        state.presents = []; state.cursorPresents = [];
+        state.presents = []; state.cursorFrames = [];
       });
       const input = await page.context().newCDPSession(page);
       const deliveries: Promise<unknown>[] = [];
@@ -1573,13 +1868,15 @@ for (const density of [1, 2]) {
       const pacedEnd = await page.evaluate(() => performance.timeOrigin + performance.now());
       const paced = await worker!.evaluate(({ start, end }) => {
         const state = (globalThis as any).__freecivRenderProbe;
-        const times = (state.cursorPresents as number[]).filter(time => time >= start && time <= end);
+        const times = (state.presents as number[]).filter(time => time >= start && time <= end);
         const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
+        const positions = new Set((state.cursorFrames as [number, number, number][])
+          .filter(([time]) => time >= start && time <= end).map(([, x, y]) => `${x},${y}`));
         return { uploadBytes: state.uploadBytes, texturesCreated: state.texturesCreated,
-          presentations: times.length, elapsedMs: end - start,
-          gapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
-          gapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
-          maxGapMs: gaps.at(-1) ?? null };
+          frames: times.length, cursorPositions: positions.size, elapsedMs: end - start,
+          frameGapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
+          frameGapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
+          frameGapMaxMs: gaps.at(-1) ?? null };
       }, { start: pacedStart, end: pacedEnd });
       await input.detach();
       // A third phase sends a burst, then opens Options through normal
@@ -1588,7 +1885,7 @@ for (const density of [1, 2]) {
       await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         state.uploadBytes = state.sceneUploadBytes = state.texturesCreated = 0;
-        state.presents = []; state.cursorPresents = [];
+        state.presents = []; state.cursorFrames = [];
       });
       const center = { x: box.x + box.width / 2 - 40, y: box.y + box.height / 2 - 20,
         width: 80, height: 40 };
@@ -1597,27 +1894,35 @@ for (const density of [1, 2]) {
       for (let i = 0; i < 120; i++) {
         await page.mouse.move(box.x + 160 + (i % 60) * 4, box.y + 100 + Math.floor(i / 60) * 40);
       }
-      await canvas(page).click({ position: await menuPosition(page, "options") });
+      await clickMode(page, { position: await menuPosition(page, "options") });
       await expect.poll(async () => Buffer.compare(beforeDialog,
         await page.screenshot({ clip: center, scale: "css" })), { timeout: 60_000 }).not.toBe(0);
       const burstMs = Date.now() - burstStart;
       const burst = await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         return { uploadBytes: state.uploadBytes, sceneUploadBytes: state.sceneUploadBytes,
-          texturesCreated: state.texturesCreated, presentations: state.presents.length };
+          texturesCreated: state.texturesCreated, frames: state.presents.length };
       });
       const archiveModule = await (await page.request.get(
         "/@id/__x00__kandelo-source-only-asset:programs%2Fwasm32%2Ffreeciv-browser-bundle%2Ffreeciv.zip?import",
       )).text();
-      const result = { ...metrics, paced, burst: { ...burst, observedMs: burstMs },
+      const result = { ...metrics, cursor, throttleMs, paced, burst: { ...burst, observedMs: burstMs },
         density, browser: page.context().browser()!.version(), viewport: page.viewportSize(),
         archive: archiveModule.match(/export default "([^"]+)"/)?.[1] };
       writeFileSync(test.info().outputPath(`freeciv-render-${label}-${density}.json`), JSON.stringify(result, null, 2));
       console.log(`Cursor rendering ${label} ${density}x: ${JSON.stringify(result)}`);
       if (label !== "before") {
-        expect(metrics.presentations).toBeGreaterThan(20);
+        // The cursor followed the sweep: it was drawn at most of the
+        // motions' own points, each soon after its motion was sent. Motions
+        // arrive about every 30 ms (each waits for an input ack and a
+        // browser frame), slower than vblank, so the presenter has a frame
+        // for each; 80% leaves room for the host coalescing a pair. The
+        // median motion-to-cursor time is bounded at four 60 Hz vblanks.
+        expect(cursor.reached / cursor.motions, JSON.stringify(cursor)).toBeGreaterThanOrEqual(0.8);
+        expect(cursor.motionToCursorP50Ms!, JSON.stringify(cursor)).toBeLessThanOrEqual(67);
         expect(metrics.sceneUploadBytes).toBe(0);
         expect(metrics.texturesCreated).toBe(0);
+        expect(Math.hypot(sweepTip.x, sweepTip.y), JSON.stringify(sweepTip)).toBeLessThan(4);
       }
     });
     test("game cursor and unit panel remain readable", async ({ page, browserName }) => {
@@ -1629,13 +1934,14 @@ for (const density of [1, 2]) {
       await relaunch(page, "host");
       await expect.poll(() => terminalLines(page), { timeout: 90_000 })
         .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
-      const box = (await canvas(page).boundingBox())!;
-      await canvas(page).click({ position: { x: box.width - 50, y: box.height - 24 } });
+      const box = await modeBox(page);
+      await waitForLobby(page);
+      await clickMode(page, { position: { x: box.width - 50, y: box.height - 24 } });
       await expect.poll(() => terminalLines(page), { timeout: 90_000 }).toMatch(/rules the/);
       await showGame(page);
       // The server announces players before the client has replaced its
       // lobby with the map. Observe that actual scene transition first.
-      await waitForPanel(page, 60, 80, false);
+      await waitForGamePage(page);
       // The uncharted top-left is stable black. Browser screenshots omit
       // the OS pointer: changed pixels here prove a guest-rendered cursor.
       const clip = { x: box.x + 60, y: box.y + 80, width: 30, height: 35 };
@@ -1681,31 +1987,55 @@ for (const density of [1, 2]) {
       // SDL pointer coordinates and raw DRM image origins have different
       // semantics. Freeciv's shipped color sprites use a (16,16) hotspot.
       // Changing shape without moving the mouse must preserve its target.
-      const worker = page.workers().find(worker => /browser-kernel-worker-entry/.test(worker.url()));
-      expect(worker).toBeTruthy();
-      await worker!.evaluate(() => {
-        const proto = OffscreenCanvasRenderingContext2D.prototype;
-        const put = proto.putImageData;
-        proto.putImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: PutImageDataArgs) {
-          if (args[0].width <= 64 && args[0].height <= 64) {
-            (globalThis as any).__cursorOrigin = { x: args[1], y: args[2] };
-          }
-          return Reflect.apply(put, this, args);
-        };
-      });
-      const originNear = async (x: number, y: number) => {
-        const point = await worker!.evaluate(() => (globalThis as any).__cursorOrigin);
-        return { point, near: !!point && Math.abs(point.x - x) <= 1 && Math.abs(point.y - y) <= 1 };
+      // J12, the cursor plane: the cursor is composited into the sink canvas
+      // by the GPU worker, so the kernel worker's cursor putImageData, whose
+      // arguments gave the image's origin, no longer runs. The image is read
+      // from the sink's pixels around the target (cursorSquare) instead.
+      // The arrow's hotspot is its tip, so its tip is at the target (the
+      // former origin check at (600, 160)). The goto cursor
+      // (misc/cursors.spec, cursor.goto0-5) is a ring about 30 pixels
+      // across, centred in its 32 x 32 image, whose hotspot is that centre:
+      // placed by its hotspot, the ring changes pixels in all four diagonal
+      // corners around the target (the former origin check at (584, 144));
+      // placed by its image origin, it would leave the three corners above
+      // or left of the target untouched. Freeciv's own goto overlay is the
+      // path from the unit to the hovered tile (one line, from below) and a
+      // turn label: neither is a ring, and either adds pixels to only one or
+      // two corners. So each corner counts only pixels on the ring's circle
+      // (8 to 17 mode pixels from the target), and the four counts must
+      // agree within a factor of 2.5, as a centred ring's do (1x: 42, 42,
+      // 44, 48), where an overlay line through one corner would leave the
+      // others short.
+      const target = { x: 600, y: 160 };
+      const targetClient = await modeClient(page, target);
+      const withoutCursor = await cursorSquare(page, target);
+      const tipNear = (tip: { x: number; y: number }) => Math.abs(tip.x) <= 1.5 && Math.abs(tip.y) <= 1.5;
+      /** Changed pixels in each diagonal corner box, 6 to 15 mode pixels
+       * from the target on both axes. */
+      const corners = async () => {
+        const changes = cursorChanges(withoutCursor, await cursorSquare(page, target));
+        const inBox = (sx: number, sy: number) => changes.filter(([x, y]) =>
+          sx * x >= 6 && sx * x <= 15 && sy * y >= 6 && sy * y <= 15
+          && Math.hypot(x, y) >= 8 && Math.hypot(x, y) <= 17).length;
+        return [inBox(-1, -1), inBox(1, -1), inBox(-1, 1), inBox(1, 1)];
       };
-      const target = await nativePosition(page, 600, 160);
-      await page.mouse.move(box.x + target.x, box.y + target.y);
-      await expect.poll(() => originNear(600, 160)).toMatchObject({ near: true });
+      await page.mouse.move(targetClient.x, targetClient.y);
+      const arrow = await arrowTipAt(page, target, withoutCursor);
+      expect(tipNear(arrow), JSON.stringify(arrow)).toBe(true);
       await canvas(page).focus();
       await page.keyboard.press("g");
-      await expect.poll(() => originNear(584, 144)).toMatchObject({ near: true });
+      let ring: number[] = [];
+      await expect.poll(async () => {
+        ring = await corners();
+        return Math.min(...ring) > 0 && Math.max(...ring) <= 2.5 * Math.min(...ring);
+      }, { timeout: 15_000 }).toBe(true);
+      console.log(`Goto cursor corners ${density}x: ${JSON.stringify(ring)}`);
       await page.screenshot({ path: test.info().outputPath(`freeciv-color-cursor-${density}.png`), scale: "css" });
       await page.keyboard.press("Escape");
-      await expect.poll(() => originNear(600, 160)).toMatchObject({ near: true });
+      // Back to the arrow at the same target: nothing above or left of it.
+      await expect.poll(async () => (await corners())[0], { timeout: 15_000 }).toBe(0);
+      const restored = await arrowTipAt(page, target, withoutCursor);
+      expect(tipNear(restored), JSON.stringify(restored)).toBe(true);
 
       // Unmodified theme fonts and artwork must fit the unit panel together;
       // its text rows must remain separate at the shared display scale.
@@ -1762,7 +2092,7 @@ for (const density of [1, 2]) {
         await page.screenshot({ clip: unitClip, scale: "css" }))).not.toBe(0);
       const header = { x: box.x + 300, y: box.y + 3, width: 700, height: 18 };
       for (const endTurn of [
-        async () => canvas(page).click({ position: await nativePosition(page, 168, -118) }),
+        async () => clickMode(page, { position: await nativePosition(page, 168, -118) }),
         () => page.keyboard.press("Shift+Enter", { delay: 100 }),
       ]) {
         const beforeTurn = await page.screenshot({ clip: header, scale: "css" });
@@ -1780,9 +2110,9 @@ for (const density of [1, 2]) {
       await showGame(page);
       await expect(page.getByText("960×540", { exact: false })).toBeVisible();
       const click = async (x: number, y: number) => nativeAction(page,
-        async () => canvas(page).click({ position: await nativePosition(page, x, y) }));
+        async () => clickMode(page, { position: await nativePosition(page, x, y) }));
       const titlebar = async (width: number, height: number, y: number, visible = true) => {
-        const box = (await canvas(page).boundingBox())!;
+        const box = await modeBox(page);
         await waitForTitlebar(page, -15 * box.width / width,
           y * box.height / height, visible, 50 * box.width / width);
       };
@@ -1799,7 +2129,7 @@ for (const density of [1, 2]) {
         await titlebar(width, height, -133);
         await click(width / 2, height / 2 + 9); // Interface.
         await titlebar(width, height, -178);
-        const box = (await canvas(page).boundingBox())!;
+        const box = await modeBox(page);
         const thumb = await nativePosition(page, width / 2 + 233, height / 2 - 91);
         const bottom = await nativePosition(page, width / 2 + 233, height / 2 + 137);
         // Wait for the actual resolution field's long horizontal border,
@@ -1861,7 +2191,7 @@ for (const density of [1, 2]) {
       await page.screenshot({ path: test.info().outputPath(`freeciv-resolution-1280-${density}.png`), scale: "css" });
       await closeOptions(1280, 720);
       await click(1180, 665); // Options remains clickable at the new mode.
-      const box = (await canvas(page).boundingBox())!;
+      const box = await modeBox(page);
       await waitForPanel(page, box.width / 2 + 50, box.height / 2 + 50);
       await click(640, 358); // Save Local Options.
       const settings = await guestCommand(page,
@@ -1881,12 +2211,13 @@ for (const density of [1, 2]) {
       await expect.poll(() => terminalLines(page), { timeout: 60_000 })
         .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
       await showGame(page);
-      const lobby = (await canvas(page).boundingBox())!;
-      await canvas(page).click({ position: { x: lobby.width - 50, y: lobby.height - 24 } });
+      const lobby = await modeBox(page);
+      await waitForLobby(page);
+      await clickMode(page, { position: { x: lobby.width - 50, y: lobby.height - 24 } });
       await expect.poll(() => terminalLines(page), { timeout: 60_000 }).toMatch(/rules the/);
       await showGame(page);
       // The server announces players before the client replaces the lobby.
-      await waitForPanel(page, 60, 80, false);
+      await waitForGamePage(page);
       await openInterface(1280, 720, true);
       await click(795, 443);
       await click(795, 396); // 960x540, row index 15, menu top at 164.
@@ -1905,7 +2236,7 @@ for (const density of [1, 2]) {
       await gotoMachine(page, "freeciv");
       await running(page);
       await showGame(page);
-      const display = await canvas(page).boundingBox();
+      const display = await modeBox(page);
       expect(display).not.toBeNull();
       expect(await page.evaluate(() => devicePixelRatio)).toBe(density);
       // The virtual monitor stays readable at both physical densities; fonts
@@ -1915,15 +2246,15 @@ for (const density of [1, 2]) {
       await waitForPanel(page, display!.width - 60, display!.height - 60);
       await page.screenshot({ path: test.info().outputPath(`freeciv-density-${density}.png`), scale: "css" });
       // Options is the second entry from the bottom of Freeciv's menu.
-      await nativeAction(page, async () => canvas(page).click({ position: await menuPosition(page, "options") }));
+      await nativeAction(page, async () => clickMode(page, { position: await menuPosition(page, "options") }));
       await waitForPanel(page, display!.width / 2 + 100, display!.height / 2 + 100);
       await page.screenshot({ path: test.info().outputPath(`freeciv-options-${density}.png`), scale: "css" });
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: display!.width / 2, y: display!.height / 2 - 144,
       } }));
       await waitForPanel(page, display!.width / 2 - 145, display!.height / 2, false);
       await page.screenshot({ path: test.info().outputPath(`freeciv-categories-${density}.png`), scale: "css" });
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: display!.width / 2, y: display!.height / 2 + 149,
       } }));
       await waitForPanel(page, display!.width / 2 - 200, display!.height / 2);
@@ -1961,10 +2292,10 @@ for (const density of [1, 2]) {
         await page.mouse.up();
       }
       const fieldX = display!.width / 2 + 150;
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: fieldX, y: display!.height / 2 + 37,
       } })); // Disable theme size so the custom base size takes effect.
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: fieldX, y: display!.height / 2 + 80,
       } }));
       await nativeAction(page, async () => {
@@ -1981,14 +2312,14 @@ for (const density of [1, 2]) {
         width: 400, height: 250,
       } });
       // Apply through Freeciv's green check in the native title bar.
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: display!.width / 2 + 174,
         y: display!.height / 2 - 131,
       } }));
       await waitForPanel(page, display!.width / 2 - 200, display!.height / 2, false);
       await nativeAction(page, () => page.keyboard.press("Escape", { delay: 100 }));
       await waitForPanel(page, display!.width / 2 - 100, display!.height / 2);
-      await nativeAction(page, () => canvas(page).click({ position: {
+      await nativeAction(page, () => clickMode(page, { position: {
         x: display!.width / 2, y: display!.height / 2 - 3,
       } })); // Save Local Options.
       const settings = await guestCommand(page,

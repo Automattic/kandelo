@@ -1,0 +1,7 @@
++++
+headline = "OpenGL ES 2 through a kernel-owned Rust GPU driver"
+highlight = """GL programs link ordinary `libEGL` and `libGLESv2` from the
+SDK, and the kernel owns the GPU the way a Linux kernel owns a DRM device.
+[Architecture](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#kernel-gpu-execution-kgpu)."""
++++
+**OpenGL ES 2 programs draw through a GPU driver written in Rust.** The SDK's `libEGL` and `libGLESv2` are now the kandelo-gl driver, and the kernel schedules each program's GPU work in a GPU worker that draws with WebGL 2. Sway, Cage, Foot, the SDL2 games, LÖVE, ScummVM, Freeciv, ffplay and the modeset demos all run on it in Firefox, Safari and Chrome. GL programs run as memory-group programs on wasm32; Node.js has no renderer, so GL context creation there fails with `ENODEV`. **GL programs on one machine must trust one another:** they share one memory group, so each can read and write the others' memory. [Security model](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#security-model).
