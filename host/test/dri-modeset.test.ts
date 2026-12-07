@@ -13,6 +13,7 @@ describe("dri modeset — page-flip + vblank round-trip via libdrm wrappers", ()
       const result = await runCentralizedProgram({
         programPath: programBinary!,
         argv: ["modeset", "5"],
+        grouped: true,
         timeout: 5_000,
       });
       expect(

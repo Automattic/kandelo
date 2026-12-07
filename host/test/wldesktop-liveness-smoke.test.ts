@@ -82,7 +82,14 @@ async function waitFor(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("wayland desktop liveness — flips keep flowing across drag strokes", () => {
+// Skipped: every machine is a kgpu display machine, which refuses an
+// ordinary process's dumb buffer (`refuse_ordinary_dumb`), and wlcompositor
+// and its clients run as ordinary processes here. wlcompositor links the
+// SDK's Rust GL driver since the Rust GPU switch (slice 8 Task 7), but these
+// smokes still launch it and its clients ordinary. They run again when they
+// launch them grouped, as the wlroots session smokes do (plan K5), or when
+// exec admits a program into a group (follow-up M3).
+describe.skip("wayland desktop liveness — flips keep flowing across drag strokes", () => {
   it.skipIf(!hasBinaries)(
     "PAGE_FLIP commits advance at animation rate before, during, and after drag-paints",
     async () => {

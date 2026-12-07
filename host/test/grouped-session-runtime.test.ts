@@ -10,10 +10,13 @@ import { compileSdkFixture } from './support/compile-sdk-fixture';
 // Exercise the public host option, not the separate internal-admission fixture.
 const publicLaunchCases = [
   ['readonly-file', true], ['shared-file', true], ['fork', true], ['pthread', true], ['pthread-fork', true],
-  ['dri-mapping-fork', true], ['dri-mapping-fork', false], ['dri-direct', true],
+  // dri-mapping-fork and dri-direct run grouped only: an ordinary process
+  // gets no dumb buffers (the negative control below checks the refusal).
+  ['dri-mapping-fork', true], ['dri-direct', true],
   ['fork', false], ['pthread', false],
   ['sigchld-wnohang', true], ['sigchld-wnohang', false],
   ['admission', true], ['admission', false],
+  ['exit-threads', true], ['exit-threads', false],
 ] as const;
 it.each([
   ...publicLaunchCases.flatMap(([name, compatible]) =>
@@ -138,7 +141,7 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
 }, 90000);
 
 
-it('records the ordinary direct-DRM-alias negative control without claiming coherent aliases', async () => {
+it('refuses dumb buffers to an ordinary process (direct-DRM-alias negative control)', async () => {
   const fixture = compileSdkFixture(new URL('./fixtures/grouped-sdk-dri-direct.c', import.meta.url), [], {forkInstrument: true});
   let host: NodeKernelHost | undefined;
   try {
@@ -149,8 +152,11 @@ it('records the ordinary direct-DRM-alias negative control without claiming cohe
       onHostDiagnostic: event => diagnostics.push(event)});
     await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
     expect(await host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer, ['dri-direct'],
-      {env: ['PATH=/bin'], stdin: new Uint8Array()})).toBe(23);
-    expect(stderr).toBe('DIRECT-ALIAS-UNAVAILABLE\n');
+      {env: ['PATH=/bin'], stdin: new Uint8Array()})).toBe(1);
+    // Only memory-group processes get dumb buffers, so the ordinary run
+    // stops at MODE_CREATE_DUMB with EOPNOTSUPP instead of reaching the
+    // alias check.
+    expect(stderr).toMatch(/^line 17: .* errno=95\n$/);
     expect(diagnostics).toEqual([]);
   } finally { await host?.destroy(); fixture.cleanup(); }
 }, 90_000);

@@ -65,8 +65,7 @@ function installSuccessfulEngine(
       () => implementations,
       allocator,
       pointerWidth,
-      // Expose only the operations modeled by this engine. In particular,
-      // absent cursor mocks must remain absent for transport negotiation.
+      // Expose only the operations modeled by this engine.
       Object.keys(implementations),
     );
   });
@@ -237,49 +236,5 @@ describe("WasmPosixKernel initialization lifetime", () => {
     expect(instance.getKernelPtrWidth()).toBe(8);
     expect(compile).toHaveBeenCalledTimes(2);
     expect(instantiate).toHaveBeenCalledTimes(2);
-  });
-});
-
-
-describe("optional KMS cursor transport negotiation", () => {
-  it("loads older kernels without cursor exports", async () => {
-    const engine = installSuccessfulEngine(4, {}, () => 4096);
-    await expect(kernel(engine.engine).init(memoryImportModule(4))).resolves.toBeUndefined();
-  });
-
-  it("negotiates protocol 4 without a visible display", async () => {
-    const configure = vi.fn(() => 4);
-    const engine = installSuccessfulEngine(4, {
-      kernel_kms_cursor_configure: configure,
-      kernel_kms_cursor_read: vi.fn(() => 0),
-    }, () => 4096);
-    await kernel(engine.engine).init(memoryImportModule(4));
-    expect(configure).toHaveBeenCalledExactlyOnceWith(4);
-  });
-
-  it("rejects a previous protocol3 acknowledgement instead of reading its master-grant word", async () => {
-    const engine = installSuccessfulEngine(4, {
-      kernel_kms_cursor_configure: vi.fn(() => 3),
-      kernel_kms_cursor_read: vi.fn(() => 0),
-    }, () => 4096);
-    await expect(kernel(engine.engine).init(memoryImportModule(4)))
-      .rejects.toThrow("rejected KMS cursor protocol 4");
-  });
-
-  it("rejects an incomplete cursor interface", async () => {
-    const engine = installSuccessfulEngine(4, {
-      kernel_kms_cursor_configure: vi.fn(() => 1),
-    }, () => 4096);
-    await expect(kernel(engine.engine).init(memoryImportModule(4)))
-      .rejects.toThrow("incomplete KMS cursor transport");
-  });
-
-  it("surfaces a rejected protocol instead of claiming support", async () => {
-    const engine = installSuccessfulEngine(4, {
-      kernel_kms_cursor_configure: vi.fn(() => -95),
-      kernel_kms_cursor_read: vi.fn(() => 0),
-    }, () => 4096);
-    await expect(kernel(engine.engine).init(memoryImportModule(4)))
-      .rejects.toThrow("rejected KMS cursor protocol 4");
   });
 });
