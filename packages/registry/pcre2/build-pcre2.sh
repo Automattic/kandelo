@@ -66,7 +66,8 @@ fi
 
 echo "==> Configuring pcre2 for wasm32..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
-    -DCMAKE_SYSTEM_NAME=Linux \
+    -DCMAKE_SYSTEM_NAME=Kandelo \
+    -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
     -DCMAKE_C_COMPILER=wasm32posix-cc \
     -DCMAKE_AR="$(command -v wasm32posix-ar)" \

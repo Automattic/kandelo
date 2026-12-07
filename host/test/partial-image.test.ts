@@ -146,7 +146,13 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     if (manifest!.selection.includes("flang-browser-bundle")) {
       probes.push(fortranSmokeProbe());
     }
-    const script = ["set -eu", 'test "$OSTYPE" = kandelo', "echo partial-boot-ok", ...probes].join("\n");
+    const script = [
+      "set -eu",
+      'test "$OSTYPE" = kandelo',
+      'test "$MACHTYPE" = wasm32-unknown-kandelo',
+      "echo partial-boot-ok",
+      ...probes,
+    ].join("\n");
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];

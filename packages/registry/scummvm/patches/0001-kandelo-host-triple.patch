@@ -1,14 +1,30 @@
+Recognize the Kandelo host in ScummVM configure.
+
+The existing wasm32 case selects Emscripten and em++, which Kandelo
+cannot use. Select the generic SDL platform and the POSIX dynamic
+plugin rules for Kandelo, which supplies dlopen and dlclose. Remove
+this patch when upstream recognizes the Kandelo host.
+
 --- a/configure
 +++ b/configure
 @@ -1992,6 +1992,11 @@
  	_host_cpu=aarch64
  	_host_alias=arm64-apple-darwin11
  	;;
-+wasm32posix)
-+	_host_os=linux
++wasm32-*-kandelo)
++	_host_os=kandelo
 +	_host_cpu=wasm32
 +	_endian=little
 +	;;
  wasm32-*)
  	_endian=little # the endian check below fails, but emscripten is always little endian anyway
  	_host_os=emscripten
+@@ -3476 +3481 @@
+-	linux* | uclinux*)
++	kandelo | linux* | uclinux*)
+@@ -4915 +4920 @@
+-	3ds | android | beos* | bsd* | cygwin* | darwin* | dragonfly* | freebsd* | gnu* | haiku* | hpux* | iphoneos | irix*| k*bsd*-gnu* | linux* | maemo | mint* | netbsd* | openbsd* | redox* | serenity* | solaris* | sunos* | switch | uclinux*)
++	3ds | android | beos* | bsd* | cygwin* | darwin* | dragonfly* | freebsd* | gnu* | haiku* | hpux* | iphoneos | irix*| kandelo | k*bsd*-gnu* | linux* | maemo | mint* | netbsd* | openbsd* | redox* | serenity* | solaris* | sunos* | switch | uclinux*)
+@@ -5221 +5226 @@
+-	linux* | gnu* | k*bsd*-gnu*)
++	kandelo | linux* | gnu* | k*bsd*-gnu*)

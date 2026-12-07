@@ -1,0 +1,1 @@
+**Detect Kandelo in GNU configure and Meson builds.** The SDK's configure wrappers and Meson cross files select Kandelo. Packages staged by the resolver get GNU config scripts that recognize Kandelo for native and cross-builds.

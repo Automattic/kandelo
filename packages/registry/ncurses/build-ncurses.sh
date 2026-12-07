@@ -270,7 +270,7 @@ export ac_cv_sizeof_void_p=4
     CFLAGS="-O2" \
     LDFLAGS="" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --without-cxx \
         --without-cxx-binding \

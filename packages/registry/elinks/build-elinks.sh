@@ -154,6 +154,7 @@ if [ ! -f Makefile.config ]; then
     # The release tarball ships configure.ac but no generated configure.
     echo "==> Generating configure..."
     ./autogen.sh
+    kandelo_package_refresh_gnu_config "$SRC_DIR"
 
     echo "==> Configuring ELinks for wasm32..."
 

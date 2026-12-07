@@ -207,16 +207,16 @@ cargo xtask build-deps resolve sdl3
 For an external SDL2 build, retain the equivalent of:
 
 ```bash
-./configure --host=wasm32-unknown-none \
+wasm32posix-configure \
   --enable-static --disable-shared \
   --enable-audio --enable-oss \
   --disable-alsa --disable-pulseaudio --disable-pipewire \
   --disable-jack --disable-sndio
 ```
 
-SDL2 2.32.x does not classify `wasm32-unknown-none` as a Unix target upstream,
-so the Kandelo package carries a minimal platform-classification patch to its
-generated configure logic. It does not change `src/audio/dsp/`.
+SDL2 2.32.x needs the Kandelo package's platform-classification patch to
+recognize `wasm32-unknown-kandelo` as a Unix target. Refresh its bundled GNU
+config scripts as described in the [SDK guide](sdk-guide.md#autoconf-projects).
 
 For SDL3, configure a truthful Kandelo CMake toolchain and retain:
 

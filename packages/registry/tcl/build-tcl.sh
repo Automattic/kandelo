@@ -65,7 +65,7 @@ if [ ! -f Makefile ]; then
     RANLIB=wasm32posix-ranlib \
     CFLAGS="-O2" \
     "$SRC_DIR/unix/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
         --prefix=/usr \
         --disable-threads \

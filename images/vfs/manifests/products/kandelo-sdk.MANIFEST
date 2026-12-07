@@ -28,6 +28,8 @@
 /usr/bin/c89 l 0777 target=kandelo-cc
 /usr/bin/c99 l 0777 target=kandelo-cc
 /usr/bin/c++ l 0777 target=kandelo-cc
+/usr/bin/clang l 0777 target=kandelo-cc
+/usr/bin/clang++ l 0777 target=kandelo-cc
 /usr/lib/kandelo/wasm32posix/config.site f 0644 artifact=config-site package=kandelo-sdk
 
 # @section clang-resources

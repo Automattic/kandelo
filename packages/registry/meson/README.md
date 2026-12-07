@@ -31,8 +31,7 @@ the SDK's sysroot, so a missing function is reported missing. A build
 script that tests `host_machine.system() == 'linux'` takes its generic path
 here, as Kandelo is not Linux.
 
-This differs from the SDK's cross files (`sdk/meson/wasm32posix.ini`),
-which declare `system = 'linux'` for cross builds on the build machine.
+The SDK's Meson cross files also declare `system = 'kandelo'`.
 
 One patch:
 

@@ -175,7 +175,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
     LIBGBM_CFLAGS="-I$WASM_POSIX_SYSROOT/include" \
     LIBGBM_LIBS="-L$WASM_POSIX_SYSROOT/lib -lgbm" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

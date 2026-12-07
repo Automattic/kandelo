@@ -113,6 +113,8 @@ if [ ! -d "$SRC_DIR" ]; then
     # make only the copy writable before applying the host-compatibility
     # patches below.
     find "$SRC_DIR" ! -type l -exec chmod u+rwX,go-w {} +
+    # perl-cross supplies its own copies of the GNU config helpers.
+    kandelo_package_refresh_gnu_config "$SRC_DIR"
 
     # perl-cross uses GNU-sed-only `\s` escapes in version detection, module
     # list normalization, and its manifest source list. BSD sed treats `\s`
@@ -381,13 +383,9 @@ if [ ! -f config.sh ]; then
     # always on PATH in the nix shell (LLVM_BIN/clang) and ships its
     # own builtin <stdint.h>/<stdarg.h>, so the probes pass.
     #
-    # -Dosname=linux: the wasm32-unknown-none target leaves osname empty, which
-    # makes ExtUtils::MakeMaker abort ("CONFIG key 'osname' does not exist")
-    # when building every extension. This is not a claim that Kandelo emulates
-    # Linux — Kandelo is POSIX-centric. It is a guest-app compatibility
-    # convenience: `linux` is the value CPAN/core modules branch on most
-    # smoothly (via $^O / $Config{osname}), and picking it is purely metadata
-    # that does not compromise POSIX behavior.
+    # perl-cross has no Kandelo OS hint and leaves osname empty, which makes
+    # ExtUtils::MakeMaker refuse to build extensions. Keep linux as the CPAN
+    # and core module compatibility value for $^O and $Config{osname}.
     #
     # -Dusedl=undef: Kandelo has no runtime dlopen for perl's XS (C) extensions,
     # so build every extension statically into perl.wasm instead of as loadable
@@ -423,7 +421,7 @@ if [ ! -f config.sh ]; then
     fi
     ./configure \
         "${HOST_LOCALE_ARGS[@]}" \
-        --target=wasm32-unknown-none \
+        --target="$(wasm32posix-configure --print-host)" \
         --disable-mod=re \
         --prefix=/usr \
         --host-cc=clang \

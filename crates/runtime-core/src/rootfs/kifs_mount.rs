@@ -19,6 +19,30 @@ pub(super) struct MountedKifs {
     rotation_error: Option<Errno>,
     rotation_requested: bool,
     prepared_journal: Option<crate::IoBox<PreparedJournalHandoff>>,
+    /// Where recent directory listings stopped; see [`DirentCursor`].
+    dirent_cursors: Vec<DirentCursor>,
+}
+
+/// Directory listings resumed by name, so far.
+const MAX_DIRENT_CURSORS: usize = 8;
+
+/// Where a `getdents` call stopped: the directory, the namespace revision,
+/// the cookie it returned and the name of the last entry it emitted.
+///
+/// WHY: directory entries are stored by name, and a cookie is a numeric
+/// position. Without a cursor each call walked from the first entry to the
+/// cookie, one B-tree lookup per entry, so listing a directory of N entries
+/// cost about N^2/2 lookups. Under a file-heavy load those calls ran 10 ms
+/// (113 ms on Firefox, whose OPFS reads cost ~20 us each) and starved every
+/// other process on the kernel Worker, including audio. A cursor resumes the
+/// next call at its successor. It is used only at the same revision, so a
+/// changed namespace falls back to the walk and cookies keep their meaning.
+struct DirentCursor {
+    inode: u64,
+    revision: u64,
+    cookie: i64,
+    /// `None` when no on-disk entry was emitted yet.
+    last: Option<([u8; 255], usize)>,
 }
 
 struct PreparedJournalHandoff {
@@ -50,6 +74,7 @@ impl MountedKifs {
             rotation_error: None,
             rotation_requested: false,
             prepared_journal: None,
+            dirent_cursors: Vec::new(),
         })
     }
 
@@ -94,6 +119,7 @@ impl MountedKifs {
             rotation_error: None,
             rotation_requested: false,
             prepared_journal: None,
+            dirent_cursors: Vec::new(),
         })
     }
 
@@ -668,11 +694,26 @@ impl MountedKifs {
             position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
 
-        // The on-disk iterator resumes by name. Keep a bounded cursor while
-        // walking to the numeric cookie used by getdents and seekdir.
+        // The on-disk iterator resumes by name. Resume where the previous
+        // call on this directory stopped, or walk to the numeric cookie used
+        // by getdents and seekdir.
         let mut prior = [0; 255];
         let mut prior_length = None;
+        let revision = self.namespace.revision();
+        if offset > position {
+            if let Some(index) = self.dirent_cursors.iter().position(|cursor| {
+                cursor.inode == inode && cursor.revision == revision && cursor.cookie == offset
+            }) {
+                let cursor = self.dirent_cursors.remove(index);
+                if let Some((bytes, length)) = cursor.last {
+                    prior = bytes;
+                    prior_length = Some(length);
+                }
+                position = offset;
+            }
+        }
         let mut name = [0; 255];
+        let mut result = None;
         while let Some((length, child, record)) =
             self.namespace
                 .next_dirent(inode, prior_length.map(|n| &prior[..n]), &mut name)?
@@ -680,14 +721,29 @@ impl MountedKifs {
             let name = &name[..length];
             if position >= offset {
                 if let Some(full) = emit(position, child, dirent_type(record.mode), name)? {
-                    return Ok(full);
+                    result = Some(full);
+                    break;
                 }
             }
             prior[..length].copy_from_slice(name);
             prior_length = Some(length);
             position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
-        Ok((written, cookie, true))
+        let result = result.unwrap_or((written, cookie, true));
+        // The next call resumes after the last name this one emitted, at the
+        // cookie it returns.
+        if self.dirent_cursors.len() >= MAX_DIRENT_CURSORS {
+            self.dirent_cursors.remove(0);
+        }
+        if self.dirent_cursors.try_reserve(1).is_ok() {
+            self.dirent_cursors.push(DirentCursor {
+                inode,
+                revision,
+                cookie: result.1,
+                last: prior_length.map(|length| (prior, length)),
+            });
+        }
+        Ok(result)
     }
 }
 

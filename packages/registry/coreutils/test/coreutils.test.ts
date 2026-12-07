@@ -204,10 +204,8 @@ describe.skipIf(!hasCoreutils)("GNU coreutils", () => {
     expect(result.stdout.trim()).toBe("4");
   });
 
-  // The kernel fields come from uname(2). `-o` is fixed when coreutils is
-  // configured: gnulib derives it from the host tuple, which would say
-  // "GNU/Linux" for wasm32-unknown-linux-musl, so sdk/config.site names the
-  // operating system instead.
+  // The kernel fields come from uname(2). `-o` uses the display name that
+  // sdk/config.site supplies to gnulib when coreutils is configured.
   it("uname reports the kernel's fields and Kandelo as the OS", async () => {
     const uname = async (...args: string[]) => {
       const result = await runCentralizedProgram({

@@ -938,7 +938,7 @@ SITE_EOF
     CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
     LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
         --prefix="$GUEST_PREFIX" \
         --with-baseruby="$BASERUBY_COMMAND" \
@@ -972,11 +972,12 @@ SITE_EOF
 
     # Patch config.h: disable HAVE_* that slipped through link-based detection
     echo "==> Patching config.h..."
-    # Find the generated config.h — location varies by host triple
+    RUBY_ARCH="$(sed -n 's/^arch = //p' Makefile)"
+    : "${RUBY_ARCH:?Ruby configure did not select an architecture}"
+    # Find the generated config.h for the architecture Ruby selected.
     CONFIG_H=""
     for candidate in \
-        ".ext/include/wasm32-wasi/ruby/config.h" \
-        ".ext/include/wasm32-none/ruby/config.h" \
+        ".ext/include/$RUBY_ARCH/ruby/config.h" \
         "config.h"; do
         if [ -f "$candidate" ]; then
             CONFIG_H="$candidate"
@@ -1206,7 +1207,7 @@ SQLITE_CFG="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_
 SQLITE_GEM_DEFS="-DHAVE_SQLITE3_H -DHAVE_RB_INTEGER_PACK -DHAVE_RB_PROC_ARITY \
 -DHAVE_RB_ENC_INTERNED_STR_CSTR -DHAVE_SQLITE3_INITIALIZE -DHAVE_SQLITE3_BACKUP_INIT \
 -DHAVE_SQLITE3_COLUMN_DATABASE_NAME -DHAVE_SQLITE3_OPEN_V2 -DHAVE_SQLITE3_PREPARE_V2"
-SQLITE_RUBY_INCS="-I$SRC_DIR/include -I.ext/include/wasm32-none -I$SQLITE_GEMEXT"
+SQLITE_RUBY_INCS="-I$SRC_DIR/include -I.ext/include/$RUBY_ARCH -I$SQLITE_GEMEXT"
 wasm32posix-cc -O2 $SQLITE_CFG -I"$SQLITE_WORK/amalg" \
     -c "$SQLITE_WORK/amalg/sqlite3.c" -o "$SQLITE_EXT_DIR/sqlite3_amalg.o"
 for c in aggregator backup database exception sqlite3 statement; do
@@ -1244,7 +1245,7 @@ make -f exts.mk \
     LIBRUBY_EXTS=./.libruby-with-ext.time \
     "EXTENCS=$STATIC_ENCOBJS" \
     "BASERUBY=$BASERUBY_COMMAND" \
-    "MINIRUBY=$BASERUBY_COMMAND -I. -rwasm32-none-fake" \
+    "MINIRUBY=$BASERUBY_COMMAND -I. -r$RUBY_ARCH-fake" \
     static
 
 # Regenerate extinit.c from the augmented EXTINITS so the built-in sqlite3 ext
@@ -1330,10 +1331,7 @@ canonicalize_rbconfig_paths() {
 }
 canonicalize_rbconfig_paths rbconfig.rb
 
-RUBY_ARCH_DIR="$RUBY_LIB_DIR/wasm32-none"
-mkdir -p "$RUBY_ARCH_DIR"
-cp rbconfig.rb "$RUBY_ARCH_DIR/rbconfig.rb"
-RUBY_ARCH_DIR="$RUBY_LIB_DIR/wasm32-unknown-none"
+RUBY_ARCH_DIR="$RUBY_LIB_DIR/$RUBY_ARCH"
 mkdir -p "$RUBY_ARCH_DIR"
 cp rbconfig.rb "$RUBY_ARCH_DIR/rbconfig.rb"
 

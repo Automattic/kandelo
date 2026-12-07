@@ -62,7 +62,8 @@ describe.skipIf(!available)("GNU build tools inside Kandelo (Node host, build im
     // config.guess identified the machine, so this is a native build: the
     // configure tests ran inside Kandelo rather than being assumed.
     const configureLog = read("configure.log");
-    expect(configureLog).toMatch(/checking build system type\.\.\. wasm32-unknown-linux-musl/);
+    expect(configureLog).toMatch(/checking build system type\.\.\. wasm32-unknown-kandelo/);
+    expect(configureLog).toMatch(/checking host system type\.\.\. wasm32-unknown-kandelo/);
     expect(configureLog).toMatch(/checking whether we are cross compiling\.\.\. no/);
     expect(configureLog).toMatch(/checking for greeting >= 1\.0\.\.\. yes/);
     expect(configureLog).toMatch(/checking whether to use NLS\.\.\. yes/);

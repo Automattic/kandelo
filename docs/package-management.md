@@ -348,9 +348,12 @@ for the grammar and fragment collision rules.
 Service, SDK, and test-image overlays have image manifests under
 `images/vfs/manifests/products/`. These declare the guest paths for tracked
 configurations, built programs, staged runtime trees, aliases, and generated
-files. Recipe code supplies exact build inputs and generates state such as
-database bootstrap files. The product definitions in `images/vfs/products/`
-identify the output and its build and boot contracts.
+files. WordPress and LAMP apply their overlays to the built shell disk.
+WordPress Family starts from LAMP and copies selected SQLite files from
+WordPress. Shared manifests such as dinit describe layers that recipes
+can add independently. Recipe code supplies exact build inputs and
+generates state such as database bootstrap files. The product definitions
+in `images/vfs/products/` identify the output and its build and boot contracts.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

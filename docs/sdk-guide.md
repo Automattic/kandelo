@@ -696,7 +696,9 @@ guard page**. The SDK inserts a check on every `__stack_pointer` assignment
 instead. If the new pointer would leave that thread's `[__stack_limit,
 __stack_base]`, the assignment is not committed and the thread receives
 `SIGSEGV` before any store through the bad pointer. A handler installed with
-`SA_ONSTACK` runs on the alternate stack and may `siglongjmp` out. Without
+`SA_ONSTACK` runs on the alternate stack and may leave with `siglongjmp` or by
+throwing an exception, as a runtime that turns `SIGSEGV` into a language
+exception does. Without
 one, the process dies with `SIGSEGV`, the same outcome Linux produces when it
 cannot push a signal frame. Each pthread has its own window. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
@@ -911,22 +913,35 @@ This sets:
 - `RANLIB=wasm32posix-ranlib`
 - `NM=wasm32posix-nm`
 - `STRIP=wasm32posix-strip`
-- `--host=wasm32-unknown-linux-musl`
+- `--host=wasm32-unknown-kandelo`
 - `--build` (auto-detected from host system)
 
-The `--host` tuple describes Kandelo's musl userland to GNU build systems.
-GNU `config.sub` only accepts musl when paired with a Linux kernel component,
-so this is the canonical tuple that lets Autoconf and gnulib select musl ABI
-and libc behavior. It is not the compiler code-generation triple and does not
-promise a Linux kernel: `wasm32posix-cc` continues to invoke Clang with
-`--target=wasm32-unknown-unknown`, and Kandelo's documented POSIX surface
-remains authoritative.
+The wasm64 wrapper selects `wasm64-unknown-kandelo`. For a project that
+invokes `configure` directly, `wasm32posix-configure --print-host` reports
+the same host name without running configure. Bash's normal `host_os`
+configuration supplies `$OSTYPE`. Both architectures use the Kandelo musl
+sysroot and their corresponding LLVM Wasm code-generation target.
 
-The tuple is not the operating system's name. gnulib's host-os module would
-derive "GNU/Linux" from it and bake that into programs at configure time, so
-`sdk/config.site` (below) sets `gl_cv_host_operating_system` to `Kandelo`;
-GNU coreutils prints that value for `uname -o`. The kernel reports the same
-name, `Kandelo`, as the `uname(2)` sysname at run time.
+The package source staging helper adds Kandelo recognition to bundled
+GNU `config.guess` and `config.sub` in the private source copy. For other
+source checkouts with older helper scripts, run
+`python3 sdk/src/refresh-gnu-config.py /path/to/source` before configuring.
+Refresh any copies introduced later by a source overlay or by host
+Autotools before configuring for Kandelo.
+
+`sdk/config.site` sets gnulib's display name to `Kandelo`. GNU coreutils
+prints it for `uname -o`, and the kernel returns `Kandelo` as the `uname(2)`
+sysname at run time.
+
+Some upstream build systems tie a platform name to specific behavior.
+CPython still selects its WASI cross-build profile, and the legacy
+SpiderMonkey shell uses Mozilla's Linux-musl profile. The newer
+SpiderMonkey core recipe has a Kandelo profile. The deferred Erlang and
+Qt recipes still use their WASI and Linux profiles, respectively. Perl
+targets Kandelo and retains `linux` in `$^O` for CPAN compatibility.
+FFmpeg selects `--target-os=none` to probe individual capabilities.
+OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
+according to the selected address width.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
@@ -1290,8 +1305,10 @@ headers, musl and libc++ sysroot, syscall glue, the SDK driver
 (`kandelo-cc`) and Binaryen's `wasm-opt`. The five
 LLVM tools live in `/usr/lib/llvm/bin`. The driver lives in `/usr/bin`
 under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
-`wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`
-and `c++`; `ld` runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
+`wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
+`c++`, `clang` and `clang++`. Build tools that look for the platform compiler
+as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
+The `ld` command runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
 This delivery uses the base shell's existing lazy archive mechanism and
 requires no separate compiler image.
 
@@ -1456,33 +1473,22 @@ Autoconf Archive installs macros, not commands, and has none.
 page either (`packages/registry/gettext/README.md`).
 
 **Build identity.** Inside Kandelo, `uname` reports the machine `wasm32`
-(or `wasm64`) and the system `Kandelo`, which upstream `config.guess` does
-not know.
-The `config.guess` that Automake and Libtool install, and `autoreconf -fi`
-copies into a project, is patched to answer `wasm32-unknown-linux-musl`:
-the identity the SDK's `configure` wrapper already gives GNU build systems
-for cross builds (see `sdk/config.site`). It names musl's userland and does
-not claim a Linux kernel or define `__linux__`. Because the build and host
-types match, `configure` runs natively: its run tests execute inside
-Kandelo instead of being answered from a cache. A release tarball whose
-own `config.guess` predates this stops with "unable to guess system type";
-run `autoreconf -fi`, or pass `--build=wasm32-unknown-linux-musl`.
-
-Bash normally derives its default `$OSTYPE` from the OS component of the
-configure host. Kandelo's Bash build sets the existing Makefile `OS` variable
-to `kandelo` while configuring with the SDK's musl identity. Native GNU
-build-system identification would require `config.guess` to recognize
-Kandelo, `config.sub` to canonicalize its target tuple, and projects to
-recognize the tuple where they select libc or platform behavior.
+or `wasm64` and the system `Kandelo`. Automake and Libtool install the
+refreshed GNU config scripts. Their `config.guess` returns `wasm32-unknown-kandelo`
+or `wasm64-unknown-kandelo`, and their `config.sub` accepts those names.
+`autoreconf -fi` updates the auxiliary scripts in a project. With the
+same build and host identity, configure runs its probes inside Kandelo.
+For a project whose host checks still require the musl compatibility
+tuple, pass both `--build=wasm32-unknown-linux-musl` and
+`--host=wasm32-unknown-linux-musl` (use `wasm64` when appropriate).
 
 **Meson and Ninja.** A Meson project builds natively with
 `meson setup build`, `ninja -C build` (or `meson compile -C build`),
 `meson test -C build` and `meson install -C build`. Meson is Python: its
 package is in `/usr/lib/meson`, outside Python's own tree, and
 `/usr/bin/meson` runs it with `/usr/bin/python3`.
-It describes the machine as `uname` does: `host_machine.system()` is
-`kandelo` and `cpu_family()` is `wasm32`, with no native file; this
-differs from the SDK's cross files, which say `linux` for cross builds.
+`host_machine.system()` is `kandelo` both inside Kandelo and when using
+the SDK's cross files. `cpu_family()` reports the selected Wasm architecture.
 Executables are unsuffixed: Meson's `.js` convention for Emscripten
 applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
 to shared, and a Kandelo program cannot be linked against a shared
@@ -1500,10 +1506,9 @@ time unless told otherwise. `packages/registry/meson/README.md` and
 static. A Kandelo executable cannot be linked against a shared library
 (linking a program against one fails with "attempted static link of
 dynamic object"), but `dlopen()` loads the side modules `cc -shared`
-builds. Given the `linux-musl` identity, upstream libtool would build
-`libfoo.so` for every library and fail to link programs against it, so
-the shipped `libtool.m4` and `ltmain.sh` describe Kandelo's loader (a
-package patch): `configure` reports the dynamic linker as `Kandelo dlopen
+builds. The shipped `libtool.m4` and `ltmain.sh` recognize the Kandelo
+host and the Linux-musl compatibility host. They describe Kandelo's loader
+so `configure` reports the dynamic linker as `Kandelo dlopen
 (modules only)`, a `-module` library (or one whose link passes
 `-shared`) becomes an unversioned side module, `NAME.so`, with no soname,
 run path or libc of its own, and every other installed library is a `.a`

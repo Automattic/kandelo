@@ -69,7 +69,7 @@ echo "==> Configuring freetype for wasm32 (zlib at $ZLIB_PREFIX)..."
     CC_BUILD="$(command -v clang)" \
     CFLAGS="-O2" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \
