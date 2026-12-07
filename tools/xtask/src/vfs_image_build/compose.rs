@@ -697,6 +697,7 @@ mod tests {
                 "/bin d 0755\n",
                 "/bin/new f 0755 package=keep lazy_url=kandelo-lazy:bin/new lazy_size=5 replaces=/bin/alias\n",
                 "/bin/alias l 0777 package=keep target=/bin/new\n",
+                "/var/lib/demo/file f 0644 package=keep src=resident\n",
                 "/bin/missing f 0755 package=skip artifact=missing\n",
                 "/bin/missing-dependency f 0755 package=keep requires=skip artifact=missing\n",
                 "# @section archives\n",
@@ -760,6 +761,10 @@ mod tests {
         assert_eq!(
             node("/bin/old").content_sha256.as_deref(),
             Some(format!("{:x}", Sha256::digest(b"inherited bytes")).as_str())
+        );
+        assert_eq!(
+            node("/var/lib/demo/file").content_sha256,
+            node("/bin/old").content_sha256
         );
         assert!(
             out.entries

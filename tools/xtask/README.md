@@ -27,6 +27,8 @@ it routes work through these commands. Key subcommands:
   `--reuse-inherited` permits a declaration to keep a matching standalone lazy
   file or symlink from the base. The builder checks mode, ownership, and the
   digest and size or symlink target, and keeps the base's fetch address.
+  New resident files in overlays create missing parent directories with the
+  default root ownership and mode 0755.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

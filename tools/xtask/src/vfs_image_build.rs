@@ -482,6 +482,12 @@ fn apply_entries(
                 insert_standalone(entry, url, bytes.len() as u64, Some(&digest), lazy_inode),
             )?;
         } else {
+            if overlay.is_some() {
+                check(
+                    entry,
+                    rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
+                )?;
+            }
             check(
                 entry,
                 write_resident_file(path, entry.mode, entry.uid, entry.gid, &bytes),
