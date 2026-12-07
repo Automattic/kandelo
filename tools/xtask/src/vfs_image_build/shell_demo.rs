@@ -3,15 +3,83 @@
 //! order here because the serialized document is part of the disk artifact.
 
 use super::{compose::Selection, valid_name};
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{MapAccess, Visitor},
+};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::Path;
 
 const MAX_DEMO_BYTES: usize = 256 * 1024;
 const USAGE: &str = "usage: xtask vfs-image prepare-shell-demo <base.json> <profiles.json> <output.json> [--selection <selection.json>]";
 
-type Object = IndexMap<String, Value>;
+#[derive(Default)]
+struct Object(Vec<(String, Value)>);
+
+impl Object {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.0
+            .iter_mut()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    fn insert(&mut self, key: String, value: Value) {
+        if let Some(existing) = self.get_mut(&key) {
+            *existing = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+}
+
+impl PartialEq for Object {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .all(|(key, value)| other.get(key) == Some(value))
+    }
+}
+
+impl Serialize for Object {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (key, value)))
+    }
+}
+
+impl<'de> Deserialize<'de> for Object {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OrderedFields;
+
+        impl<'de> Visitor<'de> for OrderedFields {
+            type Value = Object;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a demo JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut fields = Object::default();
+                while let Some((key, value)) = map.next_entry()? {
+                    fields.insert(key, value);
+                }
+                Ok(fields)
+            }
+        }
+
+        deserializer.deserialize_map(OrderedFields)
+    }
+}
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -42,7 +110,7 @@ fn load(path: &Path) -> Result<Object, String> {
 fn take_profiles(document: &mut Object) -> Result<Object, String> {
     // Replace the value without changing the field's position.
     let Some(profiles) = document.get_mut("profiles") else {
-        return Ok(Object::new());
+        return Ok(Object::default());
     };
     match std::mem::replace(profiles, Value::Null) {
         Value::Object(profiles) => Ok(profiles),
@@ -82,17 +150,18 @@ fn prepare(
     selection: Option<&Selection>,
 ) -> Result<Vec<u8>, String> {
     if overlay
-        .keys()
-        .any(|key| !matches!(key.as_str(), "version" | "profiles"))
+        .0
+        .iter()
+        .any(|(key, _)| !matches!(key.as_str(), "version" | "profiles"))
     {
         return Err("demo overlay can only declare named profiles".into());
     }
     let additional = take_profiles(&mut overlay)?;
-    if additional.is_empty() {
+    if additional.0.is_empty() {
         return Err("demo overlay contains no profiles".into());
     }
     let mut profiles = take_profiles(&mut base)?;
-    for (id, profile) in additional {
+    for (id, profile) in additional.0 {
         if let Some(existing) = profiles.get(&id) {
             if existing != &profile {
                 return Err(format!("demo overlay differs from existing profile {id:?}"));
@@ -101,8 +170,8 @@ fn prepare(
             profiles.insert(id, profile);
         }
     }
-    let mut selected = Object::new();
-    for (id, profile) in profiles {
+    let mut selected = Object::default();
+    for (id, profile) in profiles.0 {
         let requires = requirements(&id, &profile)?;
         if selection.is_none_or(|selection| {
             requires
@@ -116,7 +185,7 @@ fn prepare(
         let Value::String(default) = default else {
             return Err("demo defaultProfile must name a profile".into());
         };
-        if !selected.contains_key(default) {
+        if selected.get(default).is_none() {
             return Err(format!(
                 "demo default profile {default:?} is missing from this selection"
             ));

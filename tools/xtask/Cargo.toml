@@ -32,9 +32,6 @@ runtime-core = { path = "../../crates/runtime-core" }
 fork-instrument = { path = "../../crates/fork-instrument" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Preserve the shell demo document's field order without changing how
-# serde_json serializes the resolver's other manifests and cache identities.
-indexmap = { version = "2", features = ["serde"] }
 # `autoconf-probes run-conftest` carries probe programs and their outputs to
 # the probe server as base64 inside JSON. Already in the lockfile via ureq.
 base64 = "0.22"

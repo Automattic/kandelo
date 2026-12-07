@@ -2512,7 +2512,6 @@ dependencies = [
  "bzip2",
  "flate2",
  "fork-instrument",
- "indexmap",
  "kgpu-stream",
  "regex",
  "runtime-core",
