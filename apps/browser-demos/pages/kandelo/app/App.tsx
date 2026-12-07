@@ -49,6 +49,7 @@ import { ActivitiesPanel } from "./ActivitiesPanel";
 import { activityConflicts } from "./activity-launcher";
 import { countUsage, markNextCreationSource, recordActivityLaunched } from "./usage-events";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
+import { launchBackend } from "../../../../../web-libs/kandelo-session/src/machine-display";
 import { useExchangeConsumer } from "../kernel-host/react";
 
 /** What an activity launch needs to know about where its command shows. */
@@ -455,7 +456,11 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setOpenActivities([...activityTerminals.current.values()]);
     // Own the fresh login/PTY before it can fork. The worker's existing job
     // ledger follows every descendant across exec, reparenting and setsid.
-    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend: procedure.executionBackend ?? "ordinary" });
+    // Every KMS launch is grouped (Rust GPU slice 6 ruling H6): an
+    // Activity, a package session, and a terminal request alike. A
+    // framebuffer launch uses no GL and stays ordinary (`launchBackend`).
+    const executionBackend = launchBackend(procedure);
+    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend });
     pty.close(); assertCurrent();
     flushSync(() => {
       setTerminals(previous => [...previous, terminal]);
@@ -463,7 +468,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       selectMachineView("terminal");
     });
     if (procedure.display === "kms") {
-      if (!host.setKmsDisplayMode || !host.whenKmsDisplaySized || !host.getSurfaceAvailability().kms) throw new Error("This computer does not provide the required KMS display");
+      if (!host.whenKmsDisplaySized || !host.getSurfaceAvailability().kms) throw new Error("This computer does not provide the required KMS display");
       if (procedure.displayScale !== undefined && !host.setKmsDisplayScale) throw new Error("This computer cannot configure the activity display scale");
       host.setKmsDisplayScale?.(procedure.displayScale ?? null);
       flushSync(() => surface.requestActivityDisplay("kms"));

@@ -138,9 +138,9 @@ fn chroma(v: f64) -> u16 {
 /// The EDID of the virtual connector advertising `modes` (the preferred
 /// mode first) at a physical size of `mm` millimetres.
 ///
-/// Panics if the first mode cannot be a detailed timing: the host bounds
-/// the preferred mode at 3840x2160 (`connectorModeSize`), so a mode beyond
-/// the descriptor's range is a host fault, not a display to describe.
+/// Panics if the first mode cannot be a detailed timing: the preferred mode
+/// is bounded at 3840x2160 (`modes::preferred_mode_size`), so a mode beyond
+/// the descriptor's range is a kernel fault, not a display to describe.
 pub fn build(modes: &[WpkDrmModeModeinfo], mm: (u32, u32)) -> [u8; EDID_LEN] {
     let mut e = [0u8; EDID_LEN];
     e[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);

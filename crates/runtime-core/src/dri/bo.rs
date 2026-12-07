@@ -12,8 +12,8 @@
 //!   another process-local handle mapping. The receiver can `mmap`
 //!   the bo through this handle just like the creator.
 //! - `gem_close` (or implicit close of the last process-local handle
-//!   for a bo) decrements refcount. Refcount-to-zero frees the
-//!   underlying host SAB.
+//!   for a bo) decrements refcount. Refcount-to-zero forgets the bo;
+//!   the host holds no copy of any bo.
 
 extern crate alloc;
 
@@ -30,15 +30,24 @@ pub type BoId = u32;
 pub type PrimeCookie = u64;
 
 /// Storage tier of a bo. `CpuShared` bos (`MODE_CREATE_DUMB`) are backed
-/// by a host SAB, LINEAR and CPU-mmap'able. `GpuTexture` bos
-/// (`WPK_CREATE_GPU_BO`, PR10) are backed by a host `WebGLTexture` on the
-/// shared multiplexer context — unmappable on the CPU side; the compositor
-/// samples them and their producer renders into an FBO whose color
-/// attachment IS the texture (zero-copy dmabuf semantics).
+/// by a host SAB, LINEAR and CPU-mmap'able.
+///
+/// `Kgpu` bos (`WPK_CREATE_GPU_BO` on a kgpu display machine, Rust GPU
+/// slice 5 ruling G9) are device storage the kgpu executor allocates from
+/// the kernel's `BoCreate` record; the kernel worker holds nothing of them,
+/// so the CPU cannot reach their contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoTier {
     CpuShared,
-    GpuTexture,
+    Kgpu,
+}
+
+impl BoTier {
+    /// The bo has no CPU storage (review I3): no mapping, no byte
+    /// addressing, no CPU scanout.
+    pub const fn is_device_only(self) -> bool {
+        matches!(self, BoTier::Kgpu)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -52,19 +61,15 @@ pub struct GbmBo {
     pub refcount: u32,
     pub prime_cookie: Option<PrimeCookie>,
     pub tier: BoTier,
-    /// The DRM fourcc a GPU-tier bo's texture storage holds (from
-    /// `WPK_CREATE_GPU_BO` or an exported image's internal format); 0 for a
-    /// CPU-tier bo, whose bytes any format may describe, or an exported
-    /// image no DRM format describes.
+    /// The DRM fourcc a kgpu bo's storage holds (from `WPK_CREATE_GPU_BO`);
+    /// 0 for a CPU-tier bo, whose bytes any format may describe.
     pub format: u32,
     /// The buffer's implicit fences (`dma_buf.resv`), set and read through
     /// `DMA_BUF_IOCTL_{IMPORT,EXPORT}_SYNC_FILE` and observed by dma-buf
     /// `poll`. They live and die with the buffer.
     pub reservation: crate::dri::fence::Reservation,
     /// CPU storage affiliation is permanent after its first committed map.
-    /// Ordinary mirrored mappings cannot coexist with direct group aliases.
     group_storage: Option<GroupStorage>,
-    ordinary_storage: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +86,24 @@ pub struct BoRegistry {
     next_id: BoId,
     next_cookie: PrimeCookie,
     map: crate::PreparedMap<BoId, GbmBo>,
+    /// Live kgpu bos, and the device storage bytes they are accounted at
+    /// (`KGPU_BO_BUDGET_BYTES`).
+    kgpu_live: usize,
+    kgpu_bytes: u64,
 }
+
+/// The largest width or height of a kgpu bo: the executor's largest
+/// surface (`kgpu_stream::MAX_SURFACE_DIM`), which `REQUIRED_LIMITS`
+/// guarantees the renderer's texture and renderbuffer sizes meet. A larger
+/// request is `EINVAL` at allocation, as a Linux driver refuses a BO past
+/// its limits, instead of a WebGL refusal that would fault the device for
+/// every process (Task 6 review C1).
+pub const KGPU_BO_MAX_DIM: u32 = kgpu_stream::MAX_SURFACE_DIM;
+
+/// The kgpu device storage budget and the bytes a bo counts against it
+/// (defined beside the device records, which the executor also reads, so
+/// both sides count the same; Task 7 review M5).
+pub use wasm_posix_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes};
 
 impl BoRegistry {
     const fn new() -> Self {
@@ -89,6 +111,8 @@ impl BoRegistry {
             next_id: 1,
             next_cookie: 1,
             map: crate::PreparedMap::new(),
+            kgpu_live: 0,
+            kgpu_bytes: 0,
         }
     }
 
@@ -96,12 +120,31 @@ impl BoRegistry {
         self.try_alloc_tier(width, height, bpp, BoTier::CpuShared)
     }
 
-    /// Allocate a GPU-tier bo (`WPK_CREATE_GPU_BO`). The stride/size are
-    /// still computed for the LINEAR-equivalent layout so `gbm_bo_get_stride`
-    /// returns a sensible value, but the bo carries no CPU-side SAB and
-    /// cannot be `mmap`'d — the host backs it with a `WebGLTexture`.
-    pub fn try_alloc_gpu(&mut self, width: u32, height: u32, bpp: u32) -> Result<&mut GbmBo, Errno> {
-        self.try_alloc_tier(width, height, bpp, BoTier::GpuTexture)
+    /// Allocate a kgpu bo of DRM `fourcc` (ruling G9: one of the four
+    /// 32-bit formats `kgpu::kgpu_bo_rgb_only` accepts, `EINVAL` for any
+    /// other). Its stride and size are the LINEAR equivalent, so
+    /// `gbm_bo_get_stride` answers sensibly.
+    pub fn try_alloc_kgpu(&mut self, width: u32, height: u32, fourcc: u32) -> Result<&mut GbmBo, Errno> {
+        let dim = 1..=KGPU_BO_MAX_DIM;
+        if !dim.contains(&width) || !dim.contains(&height) || wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
+            return Err(Errno::EINVAL);
+        }
+        let bytes = kgpu_accounted_bytes(width, height);
+        if self.kgpu_bytes + bytes > KGPU_BO_BUDGET_BYTES {
+            return Err(Errno::ENOMEM);
+        }
+        crate::dri::kgpu::reserve_bo_events(self.kgpu_live + 1)?;
+        let id = self.try_alloc_tier(width, height, 32, BoTier::Kgpu)?.id;
+        self.kgpu_live += 1;
+        self.kgpu_bytes += bytes;
+        let bo = self.map.get_mut(&id).expect("just allocated");
+        bo.format = fourcc;
+        Ok(bo)
+    }
+
+    /// The device storage bytes live kgpu bos are accounted at.
+    pub fn kgpu_bytes(&self) -> u64 {
+        self.kgpu_bytes
     }
 
     fn try_alloc_tier(&mut self, width: u32, height: u32, bpp: u32, tier: BoTier) -> Result<&mut GbmBo, Errno> {
@@ -127,27 +170,11 @@ impl BoRegistry {
             format: 0,
             reservation: Default::default(),
             group_storage: None,
-            ordinary_storage: false,
         };
         let prepared = self.map.prepare_io(id, bo)?;
         self.next_id = next_id;
         self.map.publish_io(prepared);
         Ok(self.map.get_mut(&id).unwrap())
-    }
-
-    /// Set the extent and pixel size of a GPU-tier bo whose storage is
-    /// decided by the host after allocation (an exported GLES image). The
-    /// LINEAR-equivalent stride/size follow the same arithmetic as
-    /// allocation.
-    pub fn set_gpu_extent(&mut self, id: BoId, width: u32, height: u32, bpp: u32, format: u32) -> Option<()> {
-        let bo = self.map.get_mut(&id)?;
-        if bo.tier != BoTier::GpuTexture || bpp == 0 { return None; }
-        bo.format = format;
-        let bytes_per_row = width.checked_mul(bpp)?.checked_add(7)? / 8;
-        let stride = bytes_per_row.checked_add(3)? & !3;
-        let size = (stride as u64).checked_mul(height as u64)?;
-        bo.width = width; bo.height = height; bo.bpp = bpp; bo.stride = stride; bo.size = size;
-        Some(())
     }
 
     #[cfg(test)]
@@ -167,7 +194,7 @@ impl BoRegistry {
     pub(crate) fn prepare_group_storage(&mut self, bo: BoId, group: u32, id: u64)
         -> Result<crate::memory::GroupSharedMapping, Errno> {
         let bo = self.map.get_mut(&bo).ok_or(Errno::EBADF)?;
-        if bo.tier != BoTier::CpuShared || bo.ordinary_storage { return Err(Errno::EOPNOTSUPP); }
+        if bo.tier != BoTier::CpuShared { return Err(Errno::EOPNOTSUPP); }
         // An abandoned constructor cannot leave an affiliation behind after
         // its last VMA capability disappears (including exec/destroy cleanup).
         if bo.group_storage.as_ref().is_some_and(|s| !s.committed && s.object.only_inode_hold()) {
@@ -200,18 +227,6 @@ impl BoRegistry {
         }
     }
 
-    pub(crate) fn ordinary_storage_allowed(&mut self, bo: BoId) -> bool {
-        let Some(bo) = self.map.get_mut(&bo) else { return false; };
-        if bo.group_storage.as_ref().is_some_and(|s| !s.committed && s.object.only_inode_hold()) {
-            bo.group_storage = None;
-        }
-        bo.group_storage.is_none()
-    }
-
-    pub(crate) fn mark_ordinary_storage(&mut self, bo: BoId) {
-        self.map.get_mut(&bo).expect("retained mapped BO").ordinary_storage = true;
-    }
-
     pub fn group_storage_alive(&self, group: u32, id: u64) -> bool {
         self.map.values().any(|bo| bo.group_storage.as_ref().is_some_and(|s|
             s.object.group() == group && s.object.id() == id && (s.committed || !s.object.only_inode_hold())))
@@ -220,9 +235,6 @@ impl BoRegistry {
     pub(crate) fn group_storage(&self, bo: BoId) -> Option<&crate::memory::GroupSharedMapping> {
         self.map.get(&bo)?.group_storage.as_ref().filter(|s| s.committed).map(|s| &s.object)
     }
-    pub fn group_storage_binding(&self, bo: BoId) -> Option<crate::memory::GroupSharedMapping> {
-        self.group_storage(bo).cloned()
-    }
 
     pub fn incref(&mut self, id: BoId) -> Option<u32> {
         let bo = self.map.get_mut(&id)?;
@@ -230,18 +242,35 @@ impl BoRegistry {
         Some(bo.refcount)
     }
 
-    /// Returns `Some(new_refcount)`. When `new_refcount` drops to 0,
-    /// the caller MUST also call `host_io.gbm_bo_destroy(bo_id)` to
-    /// drop the host-side SAB before forgetting the bo.
+    /// Returns `Some(new_refcount)`. At 0 the bo is forgotten. A dumb bo's
+    /// storage is its memory-group object, which the mappings and the
+    /// group own; the host holds nothing of any bo. A kgpu bo's last
+    /// reference tells the kgpu device, which queues the executor's
+    /// `BoDestroy` (ruling G9).
     pub fn decref(&mut self, id: BoId) -> Option<u32> {
         let bo = self.map.get_mut(&id)?;
         bo.refcount = bo.refcount.saturating_sub(1);
         let rc = bo.refcount;
         if rc == 0 {
+            let kgpu = bo.tier == BoTier::Kgpu;
+            let accounted = kgpu_accounted_bytes(bo.width, bo.height);
             // Tombstone: drop the entry but do not reuse the id.
             self.map.remove(&id);
+            if kgpu {
+                self.kgpu_live -= 1;
+                self.kgpu_bytes -= accounted;
+                // Its event was reserved at allocation
+                // (`kgpu::reserve_bo_events`), so this never allocates.
+                crate::dri::kgpu::note_bo_released(id);
+            }
         }
         Some(rc)
+    }
+
+    /// Drop a reference the kgpu device took for work in flight. A final
+    /// release reaches the device's own record through `decref`.
+    pub fn release_device_hold(&mut self, id: BoId) {
+        self.decref(id);
     }
 
     /// Issues a fresh cookie for the first `PRIME_HANDLE_TO_FD` on
@@ -289,6 +318,8 @@ pub fn reset_registry() {
         r.map.clear();
         r.next_id = 1;
         r.next_cookie = 1;
+        r.kgpu_live = 0;
+        r.kgpu_bytes = 0;
     });
 }
 
@@ -314,7 +345,6 @@ mod tests {
         assert_eq!(registry.prepare_group_storage(bo, 1, 102), Err(Errno::EBUSY));
         assert_eq!(registry.prepare_group_storage(bo, 2, 102), Err(Errno::EACCES));
         assert_eq!(registry.commit_group_storage(bo, 100), Err(Errno::ESRCH));
-        assert!(!registry.ordinary_storage_allowed(bo));
         registry.commit_group_storage(bo, 101).unwrap();
         let alias = registry.prepare_group_storage(bo, 1, 103).unwrap();
         assert_eq!(first, alias);
@@ -327,21 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn abandoned_grouped_cpu_constructor_can_reaffiliate_but_committed_ordinary_cannot() {
+    fn abandoned_grouped_cpu_constructor_can_reaffiliate() {
         let mut registry = BoRegistry::new();
         let bo = registry.alloc(4, 4, 32).id;
         let first = registry.prepare_group_storage(bo, 1, 201).unwrap();
         assert!(registry.group_storage_alive(1, 201));
         drop(first);
         assert!(!registry.group_storage_alive(1, 201));
-        assert!(registry.ordinary_storage_allowed(bo));
         let next = registry.prepare_group_storage(bo, 2, 202).unwrap();
         assert_eq!((next.group(), next.id()), (2, 202));
         registry.cancel_group_storage(bo, 202);
-        assert!(registry.ordinary_storage_allowed(bo));
-        registry.mark_ordinary_storage(bo);
-        assert_eq!(registry.prepare_group_storage(bo, 2, 203), Err(Errno::EOPNOTSUPP));
-        let gpu = registry.try_alloc_gpu(4, 4, 32).unwrap().id;
+        let again = registry.prepare_group_storage(bo, 3, 203).unwrap();
+        assert_eq!((again.group(), again.id()), (3, 203));
+        let gpu = registry.try_alloc_kgpu(4, 4, wasm_posix_shared::dri::DRM_FORMAT_ABGR8888).unwrap().id;
         assert_eq!(registry.prepare_group_storage(gpu, 2, 204), Err(Errno::EOPNOTSUPP));
     }
 
@@ -353,12 +381,11 @@ mod tests {
         {
             let _limit = crate::io_buffer::test_budget(baseline);
             assert!(matches!(registry.try_alloc(8, 8, 32), Err(Errno::ENOMEM)));
-            assert!(matches!(registry.try_alloc_gpu(8, 8, 32), Err(Errno::ENOMEM)));
-        }
+                    }
         assert_eq!(registry.next_id, 1);
         assert!(registry.map.is_empty());
         let first = registry.try_alloc(8, 8, 32).unwrap().id;
-        let second = registry.try_alloc_gpu(8, 8, 32).unwrap().id;
+        let second = registry.try_alloc(8, 8, 32).unwrap().id;
         let held = crate::io_buffer::IO_MEMORY.usage().0;
         assert!(held > baseline);
         {
@@ -475,33 +502,6 @@ mod tests {
             assert_eq!(bo.tier, BoTier::CpuShared);
             let id = bo.id;
             r.decref(id);
-        });
-    }
-
-    #[test]
-    fn alloc_gpu_marks_gpu_tier_and_keeps_stride() {
-        let _g = fresh();
-        with_registry(|r| {
-            // GPU-tier bos still compute a LINEAR-equivalent stride/size
-            // so gbm_bo_get_stride returns a sane value.
-            let bo = r.try_alloc_gpu(17, 3, 32).unwrap();
-            assert_eq!(bo.tier, BoTier::GpuTexture);
-            assert_eq!(bo.stride, 68);
-            assert_eq!(bo.size, 68 * 3);
-            let id = bo.id;
-            r.decref(id);
-        });
-    }
-
-    #[test]
-    fn gpu_and_cpu_bos_share_the_id_space() {
-        let _g = fresh();
-        with_registry(|r| {
-            let a = r.alloc(64, 64, 32).id;
-            let b = r.try_alloc_gpu(64, 64, 32).unwrap().id;
-            assert!(b > a, "gpu bo draws the next monotonic id");
-            r.decref(a);
-            r.decref(b);
         });
     }
 

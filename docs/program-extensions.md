@@ -169,6 +169,318 @@ and descriptor are kernel-host surface (`extension_requests` in
 program digest. They are reachable only through this import: no
 program's libc marshals 600.
 
+## GPU command submission version 1 (retired)
+
+Version 1 of the `kandelo.kgpu` module (`__kandelo_kgpu_v1`, kernel-host
+request 604) was the first GPU interface. The Rust GPU switch retired it with
+`HOST_ADAPTER_VERSION` 50: it is no longer an implemented extension, so a
+program that imports it is refused at admission, naming the import, like
+any unknown required version. Request 604 answers `ENOSYS` like any
+unassigned request and is never reused. Its header, `<kandelo/kgpu.h>`, is
+gone from the sysroot.
+
+## GPU command submission version 2
+
+Module `kandelo.kgpu.v2` supplies `__kandelo_kgpu_v2`:
+
+```text
+(arg: pointer, size: i32, op: i32) -> i32
+```
+
+`op` selects one of six operations, each with its own argument struct
+(`crates/shared/src/kgpu.rs`, generated into `<kandelo/kgpu_v2.h>` by
+`cargo xtask program-extensions`, which also checks it for drift); the
+[operations](#gpu-command-submission-operations) are listed below. It is
+the interface of the Rust GL driver (`crates/kandelo-gl`), which the SDK's
+`libEGL` and `libGLESv2` are. v2 is frozen once the Rust GPU branch
+merges: a later change is a v3, never a new meaning under this name.
+
+`size` must equal the op's struct size, or the result is `-22`. A
+non-negative return is the op's result. An error is a negative errno and
+never sets the caller's `errno`. The errors are exactly those the kernel's
+v2 path can return (`kgpu_v2::ERRORS`); each names where it comes from:
+
+| errno | meaning |
+|---|---|
+| `-1` `EPERM` | the context belongs to another process |
+| `-2` `ENOENT` | a context destroyed or never created (also a wait parked on a context destroyed meanwhile); a BO handle the DRM file does not hold, or a PRIME file whose BO is gone |
+| `-4` `EINTR` | a caught signal ended a call that was waiting: a submit waiting for fences or outbox room, a create waiting out a device restart, or a wait; nothing was committed |
+| `-5` `EIO` | the context was lost (a fault, a lost renderer or a device reset) |
+| `-7` `E2BIG` | a submission whose record could never fit the outbox |
+| `-9` `EBADF` | a BO entry's descriptor is neither a DRM nor a PRIME file |
+| `-11` `EAGAIN` | a `KGPU2_SUBMIT_NONBLOCK` submit that would have waited |
+| `-12` `ENOMEM` | the kernel could not allocate the call's records |
+| `-13` `EACCES` | a CPU BO of another memory group's storage |
+| `-14` `EFAULT` | an unusable stream, buffer-table or buffer address |
+| `-19` `ENODEV` | no renderer, or a device that stays down |
+| `-22` `EINVAL` | an invalid size, op, flag or argument |
+| `-24` `EMFILE` | a fence export with the descriptor table full |
+| `-28` `ENOSPC` | the kernel's context limit |
+| `-62` `ETIME` | a wait whose timeout passed (or a zero-timeout poll of pending work) |
+| `-75` `EOVERFLOW` | sequence numbers or a BO's reference count exhausted |
+| `-95` `EOPNOTSUPP` | a program outside a memory group |
+
+The driver's answer to each is tested in
+`crates/kandelo-gl/src/egl/tests.rs` (`errno_*_maps_to_*`): at context
+creation `-28` and `-12` are `EGL_BAD_ALLOC`, `-5` and `-19`
+`EGL_CONTEXT_LOST`, and the rest `EGL_BAD_ALLOC`; at a submit every error
+loses the context, which the next swap reports as `EGL_CONTEXT_LOST`; each
+writes one diagnostic naming the errno. `-4` is re-issued, never reported.
+
+**Why an extension.** The ABI-56 base program surface is frozen, and
+adding GPU ioctls to it changes the digest every supported program
+carries. A program that links the GL driver imports this instead, so it is
+refused on a host that cannot serve it, and every other program keeps its
+base identity.
+
+**How the call reaches the kernel.** The process worker, on Node and in
+browsers, serves the import by issuing kernel-host request
+`extension_requests::KGPU_V2` (605) on the calling thread's own channel.
+The kernel stages the argument through that request's descriptor in
+`host_abi::EXTENSION_REQUEST_DESCRIPTORS`, so no argument bytes pass
+through host code. The request number and descriptor are kernel-host
+surface, versioned by `HOST_ADAPTER_VERSION` (50), not by the program
+digest.
+
+**Bounded staging.** The descriptor sizes its buffer from `size`. Before
+issuing 605, the import answers `-22` unless `op` is 1 to 6 and `size` is
+that op's struct size, read from `KGPU2_OP_ARG_SIZES`, which `dump-abi`
+generates from `wasm_posix_shared::kgpu` into `host/src/generated/abi.ts`.
+The host therefore never stages more than the largest op struct. The
+kernel checks the size again.
+
+**Blocking.** A wait parks in the kernel like any other kernel-owned wait.
+An op that finds the kernel's 256 KiB submission outbox full commits
+nothing and answers `EAGAIN` to the host. The import sets no flag that
+forbids the host's blocking retry, so the host re-executes the request once
+a drain frees room, and the guest sees only the final answer: the
+submission's real sequence number, or `-5` if its context was lost
+meanwhile. A caught signal ends that wait with `-4` (the kernel decides,
+`ProcessTable::interrupt_host_park`).
+
+**Non-blocking submit.** `KGPU2_SUBMIT_NONBLOCK` (1) in `kgpu2_submit`'s
+`flags` makes a submit that would wait (for outbox room, or for another
+source's fences on its BOs) answer `-11` at once, having committed
+nothing; any other flag bit is `-22`. The kernel decides that this `EAGAIN`
+is the caller's answer and reports it to the host as
+`wait_completion_wire::FINAL_EAGAIN_ERRNO`, which the host publishes as
+`EAGAIN` instead of retrying, so the host keeps no policy of its own about
+it. The flag lets a driver issue submits under its lock and re-issue a
+refused one without it; `kandelo-gl` does not set it yet (that needs its
+flush and every reader of a submission's sequence number moved out of the
+locked section; architecture, "Userspace driver").
+
+**The host GPU adapter.** The kernel owns the device, and the adapter only
+moves records:
+
+- The kernel calls the `host_kgpu_kick` import when its outbox goes from
+  empty to non-empty. The host must not re-enter the kernel inside that
+  call.
+- From a later kernel entry, the host calls `kernel_kgpu_drain` into a
+  buffer of at least `KGPU_OUTBOX_CAPACITY` bytes until it returns 0.
+- It delivers the executor's records through `kernel_kgpu_complete`. That
+  export returns 0, or a negative errno for a malformed batch, which applies
+  no record and loses every context. The records are kernel-executor
+  protocol 2 (`KGPU_PROTOCOL_VERSION`, `crates/shared/src/kgpu.rs`). A
+  `Retired` arrives once the GPU has completed the work, not when the
+  executor issued it, so a wait, and `glFinish` with it, means completion
+  (GLES 2.0.25 §5.1). The `Vblank` kind is refused as malformed until
+  display records exist.
+- After either call, the host drains the kernel's wake events, so freed room
+  or a decided wait reaches the guest.
+- `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
+  context creation answers `-19`.
+- `kernel_kgpu_reset` resets the device after the host's GPU worker dies,
+  and answers the restart delay in ms the kernel decided, or -1 to stay
+  down (see [version 2](#gpu-command-submission-version-2)).
+  The host calls it after closing the worker's session port and
+  terminating it. On Node the worker's exit is observed first. In browsers
+  `Worker.terminate()` returns before the worker has stopped, but the GPU
+  worker never writes guest memory: its readbacks travel on the session
+  port and the kernel worker writes them (`docs/architecture.md`, "Readbacks
+  travel through the kernel worker"). A worker that outlives `terminate()`
+  reaches a closed port, so it cannot write frames the reset has released.
+  In one step the
+  reset loses every context and unpins every in-flight submission without
+  retiring it, so those waits answer `-5`. It also discards the outbox and
+  its backlog, and clears the renderer. The host sets the renderer again
+  only after a new worker has started. The new executor never knew the old
+  contexts, so destroying one sends no record.
+- `kernel_device_pinned_frames` counts the group frames that device pins
+  still hold.
+
+**Losing a context.** When the executor reports `ContextLost` for a
+context, the kernel unpins all of that context's in-flight submissions,
+drained or not. The executor never touches a lost context's memory again.
+Waits past the context's last retirement answer `-5`, and any later
+completion for the context is ignored. Since kernel-executor protocol 2 a
+submit retires only when the GPU completes it, so a submit that ran
+before a later fault of its context, in the same batch or in one whose
+fence had not yet signaled, is covered by the `ContextLost` and a wait on
+it answers `-5`; protocol 1 answered success. The seqno-0 `Retired` that answers
+a lost context's destroy names no submission, so it is accepted and
+changes nothing. A malformed completion batch is different. There the
+kernel concludes the adapter is out of step, and nothing promises the
+executor has stopped, so drained work stays pinned until it is retired or
+the host resets the device.
+
+**The GPU worker.** On Node and in browsers, the kernel worker's
+`KgpuHost` (`host/src/kgpu/kgpu-host.ts`) starts a disposable GPU worker
+(`host/src/kgpu/gpu-worker.ts`) on the first kick. That worker runs the Rust
+executor (`kandelo_gpu_executor32.wasm`, `crates/gpu-executor`) over one
+WebGL 2 context. Records cross a 64 KiB shared byte ring in each direction
+(`host/src/device-worker/ring.ts`), with payload-free `MessagePort`
+doorbells and, from the GPU worker, readbacks. Neither worker blocks on
+the other. The GPU worker copies each
+submit's stream bytes from the group's shared backing into executor memory
+once, before the executor reads them. It never writes guest memory: it
+posts each readback on the session port, and `KgpuHost` writes it at the
+WRITE extents of the record it forwarded before it hands the kernel the
+completion that covers it (the completion's `aux` counts the readbacks
+posted before it). When the worker exits, errors, reports a
+fault (including the loss of its WebGL context) or breaks the protocol, the
+host terminates it, and only after
+termination completes does it call `kernel_kgpu_reset`. The same happens,
+before any further record reaches the worker, when the group backing it was
+given has been replaced (its group removed and another created): records
+name offsets into the current backing, which that worker cannot see. The
+kernel then decides whether the device restarts (ruling G6; see
+[version 2](#gpu-command-submission-version-2), "Loss and restart"): after
+at most three resets in 60 s the host starts a new worker 100 ms later,
+and past that the device stays down until the embedder's
+`BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. The
+executor's memory has a
+16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
+`runtime-memory-profile.ts` budgets it.
+
+**Status.** `kandelo.kgpu.v2` is in the implemented-extension and
+grouped-worker lists (Rust and TypeScript).
+Every op from a program outside a memory group answers `-95`. A renderer
+exists only where the embedder provides one. In browsers that needs
+`BrowserKernelOptions.gpuExecutorUrl` and `OffscreenCanvas`.
+`apps/browser-demos/test/kgpu-clear.spec.ts` runs `programs/kgpu-clear.c`
+(a clear and a 4x4 readback) through that path in Playwright's Chromium,
+Firefox and WebKit builds; native iOS Safari is unverified. On Node it needs
+`NodeKernelHostOptions.kgpuWebGL2Factory`, a module whose
+`createWebGL2Context()` returns `{ gl, canvas }`, since Node has no WebGL 2.
+Without a renderer, context creation answers `-19`. The device addresses
+group memory only while the machine has a single memory-group backing,
+because records name backing offsets, not groups.
+
+### GPU command submission operations
+
+| op | name | struct | bytes |
+|---|---|---|---|
+| 1 | `KGPU2_OP_CONTEXT_CREATE` | `kgpu2_context_create { flags, context /*out*/ }` | 8 |
+| 2 | `KGPU2_OP_CONTEXT_DESTROY` | `kgpu2_context_destroy { context, pad }` | 8 |
+| 3 | `KGPU2_OP_SUBMIT` | `kgpu2_submit { context, flags, stream_addr, stream_len, buffer_count, buffers_addr, seqno /*out*/ }`; `buffers_addr` names `kgpu2_buffer` entries | 40 |
+| 4 | `KGPU2_OP_WAIT` | `kgpu2_wait { context, flags, seqno, timeout_ns }` | 24 |
+| 5 | `KGPU2_OP_CONTEXT_STATUS` | `kgpu2_context_status { context, flags, status /*out*/, reset /*out*/ }` | 16 |
+| 6 | `KGPU2_OP_FENCE_EXPORT` | `kgpu2_fence_export { context, flags, seqno, fd /*out*/, pad }` | 24 |
+
+- **Buffer entries.** `kgpu2_buffer { addr: u64, len: u32, access: u32,
+  fd: i32, handle: u32 }` is 24 bytes. A memory entry has `fd` -1 and
+  `handle` 0; any other value there is `-22`. A BO entry has
+  `access & KGPU_ACCESS_BO` (4), `addr` 0 and `len` 0, and names the BO by
+  a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0, and
+  must carry READ and/or WRITE (`-22` otherwise). A descriptor that is
+  neither a DRM nor a PRIME file is `-9`; a handle the file does not
+  hold, or a PRIME file whose BO is gone, `-2`; a CPU BO without memory
+  group storage `-22`; a CPU BO of another
+  group's storage `-13`. A submission whose BOs carry pending fences of
+  another source waits for them before it commits, interruptibly (`-4`),
+  or answers `-11` with `KGPU2_SUBMIT_NONBLOCK` (`docs/architecture.md`
+  "kgpu buffer objects").
+- **Fence export** (ruling G8) installs a close-on-exec `sync_file` for
+  submission `seqno` of the caller's own context and writes its
+  descriptor to `fd`. Its fence is pending until that submission retires,
+  which the executor reports only once the GPU has completed it, then
+  signals with no error; a context loss or device reset fails it with
+  `-5`. A seqno at or below the context's last retired one (and 0, which
+  names no work) gives an already signaled fence; a later seqno of a
+  context already lost gives a fence failed with `-5`. A seqno never
+  assigned, or one above every submission of the context still in flight
+  (which the context will never reach), is `-22`, as is a nonzero
+  `flags` or `pad`. The test is the context's own retirement, not whose
+  submission the seqno was: another context's seqno at or below this
+  context's last retired one gives a signaled fence, and one between
+  that and this context's last in-flight submission a pending one; a context destroyed or never
+  created is `-2`, another process's `-1`. Every export of one pending
+  point shares one kernel fence, so their merge is that fence. The fence's
+  driver is `kgpu` and its timeline `kgpu-<context>`
+  (`SYNC_IOC_FILE_INFO`). It never blocks and queues nothing for the GPU.
+  The driver's `EGL_ANDROID_native_fence_sync` exports through it.
+- **Context status** answers from what the kernel stored, with no GPU
+  work. `status` is 0 for a live context, else the negative errno it was
+  lost with: the executor's own (`-71` a refused call, `-12` out of GPU
+  memory, `-95` a renderer below the driver's limits), or `-5` for a lost
+  renderer or a device reset. `reset` is the reset class:
+  `KGPU_RESET_NONE` (0) while live, `KGPU_RESET_GUILTY` (1) for a fault of
+  the context's own work, `KGPU_RESET_UNKNOWN` (3) for `-5`.
+  `KGPU_RESET_INNOCENT` (2) is defined but never produced: one context's
+  fault changes no other context. A context keeps its first loss's
+  status: a later reset does not overwrite a fault the executor already
+  reported. A context destroyed or never created answers `-2`, another
+  process's `-1`, and a nonzero `flags` `-22`.
+
+**Link allowance.** `__kandelo_kgpu_v2` is in
+`libc/glue/kandelo-link-imports.txt` (`linkAllowance: true` in
+`abi/program-extensions.json`), and v1's import is not. The Rust driver
+also names the import's module itself
+(`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), and C code including
+`kgpu_v2.h` gets the same through its `import_module` attribute.
+
+**Loss and restart (ruling G6).** A device reset (`kernel_kgpu_reset`)
+answers the restart delay the kernel decided: 100 ms if this is at most
+the third reset in the trailing 60 s of host monotonic time
+(`RESTART_LIMIT`, `RESTART_WINDOW_NS` in `crates/runtime-core/src/dri/kgpu`),
+else -1, and the device stays down. The kernel worker's `KgpuHost` only
+obeys it: after the delay it starts a new GPU worker and sets the renderer
+once that worker is ready, and the kernel then replays the device state to
+it: every live kgpu BO is created again with zeroed contents, as VRAM is
+lost in a Linux GPU reset, then the current display state is applied.
+Contexts are not replayed: every context of the dead executor is lost, and
+a guest that wants one again creates it. Until the renderer is set again,
+context creation answers
+`-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+the manual restart for a device the kernel kept down.
+
+**Guest robustness.** The driver reports a reset through
+`GL_EXT_robustness` and `EGL_EXT_create_context_robustness`. When a kgpu
+call answers `-5`, it asks the context's status once and writes
+`kandelo-gl: <call>: GPU context lost: <errno name> (<meaning>)`. With
+`EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
+reset once (`GL_GUILTY_CONTEXT_RESET_EXT` or
+`GL_UNKNOWN_CONTEXT_RESET_EXT`), then `GL_NO_ERROR`; it answers from the
+driver's model, with no kgpu call, so it learns of a loss only at the next
+kgpu call the driver already makes (a submit, a wait or a flush poll).
+With the default `EGL_NO_RESET_NOTIFICATION_EXT` it always answers
+`GL_NO_ERROR`, though the context is lost all the same.
+`GL_KHR_robustness` is listed beside it for ES 2.0 contexts (Rust GPU
+slice 7, Open decision 2): wlroots detects a GPU reset only through
+`glGetGraphicsResetStatusKHR`, which it loads once
+`GL_RESET_NOTIFICATION_STRATEGY_KHR` answers
+`GL_LOSE_CONTEXT_ON_RESET_KHR` (the EXT tokens' values). The KHR entry
+points are the EXT ones' behavior under KHR names
+(`glGetGraphicsResetStatusKHR`, `glReadnPixelsKHR`, `glGetnUniformfvKHR`,
+`glGetnUniformivKHR`); `glGetnUniformuivKHR` is not defined, since the
+extension removes it without ES 3.0. A context created with
+`EGL_LOSE_CONTEXT_ON_RESET` now reports `GL_CONTEXT_LOST_KHR` from the
+call that lost it and from every later call but `glGetError` and the
+reset status query; such calls have no other effect. A context with
+`EGL_NO_RESET_NOTIFICATION` reports nothing, as before.
+
+**Status.** Served on Node and in browsers, and in the
+implemented-extension and grouped-worker lists. v2 is frozen when the Rust
+GPU branch merges: any later change is a new version. Its wire
+contract (op numbers, argument struct sizes and field offsets, buffer
+access bits and reset classes) is recorded as the kgpu2 entry's `wire` map
+in `abi/program-extensions.json`, generated from
+`wasm_posix_shared::kgpu`. A change to any of them fails
+`cargo xtask program-extensions --check` until the record is regenerated,
+so it shows in review as the ABI change it is. The record is not a
+program-digest input.
+
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).
 
@@ -177,14 +489,17 @@ and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtrac
 An executable that can open a named side module declares
 `kandelo.loader.v1.__kandelo_map_module_v1`. Its arguments are a pointer
 to a request in process memory, a byte length and an action. Its result
-is an i32. Four pointer-width words form each request.
+is an i32. Four pointer-width words form each request; actions 1 to 6
+are defined.
 
 | Action | Request words | Result |
 | --- | --- | --- |
-| Inspect | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
-| Map | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
-| Advance | Token and three output words | Positive table slot to call, zero when finished, or negative error |
-| Retire | Guest mapping record and three reserved words | Zero on retirement or negative error |
+| Inspect (1) | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
+| Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
+| Advance (3) | Token and three output words | Positive table slot to call, zero when finished, or negative error |
+| Retire (4) | Guest mapping record and three reserved words | Zero on retirement or negative error |
+| Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
+| TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
 Inspection returns the module's needed names, import rows and symbol
 index in one transfer. Libc selects providers and builds a binding
@@ -194,6 +509,25 @@ mapping generation. Libc calls initializer slots from Wasm. Advance
 returns the memory and table bases and tracks the table high-water
 mark across Workers. Retire releases the process-selected mapping
 after libc has applied its lifetime rules and called finalizers.
+
+Reason copies the host's account of why it refused this Worker's last
+Map or Advance (a grouped process's missing variant, a variant naming
+other bytes, a link on the variant's path) into the buffer, and clears
+it. The text is truncated at a UTF-8 boundary to capacity minus one and
+always NUL-terminated; the result counts the bytes before the NUL. The
+host clears a pending reason at the next Map, so a reason never outlives
+the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
+appends the library's path when the reason does not name it.
+
+TLS base answers the calling thread's thread-local block for a mapped
+module: the base the loader gave this thread (in a fork child, the
+forking thread's). `dlsym` of a thread-local symbol adds the symbol's
+offset to it, so each thread names its own object, as POSIX requires.
+
+Both actions are additive within ABI 56. An older host answers either
+with `-EINVAL`; libc then keeps its generic "side module mapping failed"
+message, and `dlsym` of a thread-local symbol fails with "no thread-local
+block for symbol".
 
 The extension preserves the base program ABI. The runtime still
 recognizes artifacts using the ABI-56 host loader imports. SDK links

@@ -9,6 +9,7 @@ import {
   type KmsDisplayHandle,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
+import { formatKmsGeometry, kmsClientToModePixel, kmsPointerGeometry } from "../../../../../web-libs/kandelo-session/src/kms-pointer";
 import { describeClipboardPasteFailure } from "../../../../../web-libs/kandelo-session/src/clipboard-paste";
 import { injectChunkedMouseMotion, type MouseEventSink } from "@host/framebuffer/browser-controls";
 import { pointerButtons } from "@host/input/pointer-buttons";
@@ -17,6 +18,9 @@ import { useDockActions } from "./DockActions";
 import { useExchangeDrop } from "../app/exchange-drop";
 import { ExchangeDropOverlay, ExchangePickControl } from "../app/ExchangeToasts";
 import { useFittedCanvasStyle } from "./canvasFit";
+import { kmsStatusLabel } from "./kms-status";
+import { type GpuDeviceState } from "../../../../../web-libs/kandelo-session/src/gpu-device-state";
+import { GpuDeviceToast } from "./GpuDeviceToast";
 
 // modeset.c hardcodes 1920×1080 (CANVAS_W/CANVAS_H). The kernel-side
 // auto-attach resizes the OffscreenCanvas drawing buffer to match the
@@ -49,15 +53,21 @@ export interface ModesetProps {
 
 interface KmsStats {
   ownerPid: number | null;
+  /** The frame the canvas shows. */
   width: number;
   height: number;
+  /** The program's mode when the frame is not it (a kgpu display
+   *  machine's display-sized frame), else 0 (stats slots 10/11). */
+  modeWidth: number;
+  modeHeight: number;
   commitCount: number;
   presentCount: number;
   lastFrameUs: number;
-  /** Vblank-pump presenter id from stats slot 7: 1 = legacy 2d blit,
-   *  2 = WebGL2 scanout presenter, 3 = program-owned WebGL2 (the app —
-   *  e.g. a GPU compositor — renders the canvas itself; pump stood
-   *  down), 0 = pump not painting this canvas. */
+  /** Presenter id from stats slot 7: 1 = legacy 2d blit, 2 = WebGL2
+   *  scanout presenter, 3 = program-owned WebGL2 (the app — e.g. a GPU
+   *  compositor — renders the canvas itself; pump stood down), 4 = the
+   *  kgpu GPU worker's presenter (a kgpu display machine), 0 = nothing
+   *  painting this canvas. See kms-status.ts. */
   renderer: number;
 }
 
@@ -65,13 +75,13 @@ const ZERO_STATS: KmsStats = {
   ownerPid: null,
   width: 0,
   height: 0,
+  modeWidth: 0,
+  modeHeight: 0,
   commitCount: 0,
   presentCount: 0,
   lastFrameUs: 0,
   renderer: 0,
 };
-
-const RENDERER_LABELS: Record<number, string> = { 1: "2d", 2: "webgl2", 3: "webgl2-gl" };
 
 export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PRIMARY_CRTC, onDockControlsChange, onOwnerChange, activityTerminalPath }) => {
   const host = useKernelHost();
@@ -96,6 +106,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   );
   const stageRef = React.useRef<HTMLDivElement>(null);
   const slotRef = React.useRef<HTMLDivElement>(null);
+  const surfaceRef = React.useRef<HTMLDivElement>(null);
   const handleRef = React.useRef<KmsDisplayHandle | null>(null);
   // The same handle as state, for effects that must start once it exists
   // (the stats drain); input callbacks read handleRef.
@@ -104,6 +115,14 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   const releaseInputRef = React.useRef<(() => void) | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [stats, setStats] = React.useState<KmsStats>(ZERO_STATS);
+  // The kgpu device's state as the kernel decided it (ruling H9): while it
+  // is down the pane offers the embedder's restart.
+  const [gpuState, setGpuState] = React.useState<GpuDeviceState | null>(() => host.getGpuDeviceState());
+  React.useEffect(() => {
+    setGpuState(host.getGpuDeviceState());
+    return host.subscribeGpuDeviceState(setGpuState);
+  }, [host]);
+  const restartGpu = React.useCallback(() => host.restartGpu(), [host]);
   // The flip counter tells a dock action when its replacement is drawing.
   const readPresentCount = React.useCallback(() => {
     const counters = handleRef.current?.stats;
@@ -141,10 +160,9 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     const display = host.kmsDisplayCanvas(crtcId, { width: MODESET_FB_W, height: MODESET_FB_H });
     display.classList.add("kmodeset-canvas");
     display.tabIndex = 0;
-    const cursor = host.kmsCursorCanvas(crtcId);
-    cursor.classList.add("kmodeset-cursor");
-    cursor.setAttribute("aria-hidden", "true");
-    if (display.parentNode !== slot) slot.replaceChildren(display, cursor);
+    // No cursor plane here: the GPU worker composites the cursor into each
+    // frame (Rust GPU slice 6 ruling H4).
+    if (display.parentNode !== slot || slot.childElementCount !== 1) slot.replaceChildren(display);
     setCanvas(display);
   }, [host, status, crtcId]);
 
@@ -165,7 +183,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
       // withdraw the connector mode it is about to present.
       const attached = host.attachKmsDisplay(canvas, crtcId, { displayViewport });
       if (!attached) {
-        setError("Kernel does not expose kmsAttachCanvas (older ABI?)");
+        setError("This computer has no KMS display");
         return;
       }
       handleRef.current = attached;
@@ -186,11 +204,11 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   // Pointer events cover mouse, touch, and pen with one listener set; a
   // touch acts as a left-button mouse. The wasm side has no
   // absolute-cursor input — it integrates int8 deltas from PS/2 packets
-  // — so we mirror the wasm cursor estimate here (centered at the FB
+  // — so we mirror the wasm cursor estimate here (centered at the mode's
   // midpoint, matching modeset.c's initial `cursor_x/y = CANVAS_W/H / 2`)
   // and snap it to the OS pointer on pointerenter (or a touch press)
   // with a synthetic teleport delta. Browser Y grows down, PS/2 dy is
-  // positive-up, so flip once in `sendDelta`. Large jumps get chunked
+  // positive-up, so flip once in `handlePointerAt`. Large jumps get chunked
   // into legal i8 packets — without that, a fast drag wraps
   // `(int8_t)pkt[1]` and `drain_mouse()` interprets it as the opposite
   // direction.
@@ -199,8 +217,14 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     if (!canvas) return;
 
     let closed = false;
-    let wasmCursorX = MODESET_FB_W / 2;
-    let wasmCursorY = MODESET_FB_H / 2;
+    // The estimate starts where modeset.c starts its cursor, the centre of
+    // the mode it scans out (`CANVAS_W / 2`, integer division), once the
+    // first frame says what that mode is. WHY not the seed constants: on a
+    // kgpu display machine the mode follows the pane (1280 x 606, say),
+    // and an estimate started at 960, 540 put every drag's dye 320 px left
+    // and 237 px up of the pointer (slice 7 round 10, the modeset replay).
+    let wasmCursorX: number | null = null;
+    let wasmCursorY = 0;
     let buttons = 0;
     let lastPointerType = "";
     let activePointerId: number | null = null;
@@ -215,52 +239,43 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         else for (const { dx, dy, buttons } of packets) display.sendMouseEvent(dx, dy, buttons);
       },
     };
-    // The framebuffer dimensions the pointer math must map into. Do NOT
-    // read `canvas.width` here: after `transferControlToOffscreen()` the
-    // placeholder's width/height reflect whatever bitmap the worker last
-    // committed — under the webgl2-scanout presenter that's the DISPLAY
-    // size, not the framebuffer. The kernel publishes the real scanout
-    // dims in stats slots 2/3. Before the first frame there is no valid
-    // input coordinate space, even if layout emits pointerenter.
+    // The mode the pointer math must map into (`pointerGeometry`): on a
+    // kgpu display machine the shown frame's own geometry, elsewhere the
+    // stats slots'. Do NOT read `canvas.width` here: after
+    // `transferControlToOffscreen()` the placeholder's width/height
+    // reflect whatever bitmap the worker last committed — under the
+    // webgl2-scanout presenter that's the DISPLAY size, not the
+    // framebuffer. On a kgpu display machine the frame is display-sized
+    // with the mode letterboxed in it, at the rectangle Rust published.
+    // Before the first frame there is no valid input coordinate space,
+    // even if layout emits pointerenter.
     const fbDims = () => {
-      const s = handleRef.current?.stats;
-      const w = s && Atomics.load(s, 2);
-      const h = s && Atomics.load(s, 3);
-      return w && h && w > 0 && h > 0 ? { w, h } : null;
+      const geometry = handleRef.current?.pointerGeometry() ?? null;
+      return geometry ? { w: geometry.mode.width, h: geometry.mode.height } : null;
     };
     const toCanvasCoords = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
-      const dims = fbDims();
-      if (!dims || rect.width <= 0 || rect.height <= 0) return null;
-      // The framebuffer keeps its aspect ratio inside the element with
-      // letterbox bars — via CSS `object-fit: contain` when the bitmap
-      // is fb-sized (2d / GL-owned modes), or via the webgl2-scanout
-      // presenter's GL viewport when the bitmap tracks the display
-      // size. Both letterbox the framebuffer into the element with the
-      // same contain math, so one mapping covers every mode: map
-      // through the fitted content box, clamping bar-area pointers to
-      // the nearest framebuffer edge.
-      const { w: fbW, h: fbH } = dims;
-      const scale = Math.min(rect.width / fbW, rect.height / fbH);
-      const offX = rect.left + (rect.width - fbW * scale) / 2;
-      const offY = rect.top + (rect.height - fbH * scale) / 2;
-      const clamp = (v: number, max: number) =>
-        Math.min(Math.max(v, 0), max);
-      return {
-        x: clamp((clientX - offX) / scale, fbW - 1),
-        y: clamp((clientY - offY) / scale, fbH - 1),
-      };
+      const geometry = handleRef.current?.pointerGeometry() ?? null;
+      if (!geometry) return null;
+      // The frame keeps its aspect inside the element (CSS
+      // `object-fit: contain` or the presenter's own viewport), and the
+      // mode lies in the frame at its rectangle; bar-area pointers clamp
+      // to the nearest mode edge.
+      return kmsClientToModePixel(canvas.getBoundingClientRect(), geometry, clientX, clientY);
     };
-    const sendDelta = (dx: number, dy: number) => {
+    const handlePointerAt = (canvasX: number, canvasY: number) => {
+      if (wasmCursorX === null) {
+        const dims = fbDims();
+        if (!dims) return;
+        wasmCursorX = Math.floor(dims.w / 2);
+        wasmCursorY = Math.floor(dims.h / 2);
+      }
+      // Difference rounded positions, not rounded deltas: repeated fractional
+      // steps must accumulate identically in the absolute and PS/2 devices.
+      const dx = Math.round(canvasX) - wasmCursorX, dy = Math.round(canvasY) - wasmCursorY;
       if (dx === 0 && dy === 0) return;
       injectChunkedMouseMotion(sink, dx, -dy, buttons);
       wasmCursorX += dx;
       wasmCursorY += dy;
-    };
-    const handlePointerAt = (canvasX: number, canvasY: number) => {
-      // Difference rounded positions, not rounded deltas: repeated fractional
-      // steps must accumulate identically in the absolute and PS/2 devices.
-      sendDelta(Math.round(canvasX) - wasmCursorX, Math.round(canvasY) - wasmCursorY);
     };
     // Absolute-position pointer feed for evdev consumers (SDL2's
     // KMSDRM backend reads `/dev/input/event1`, which the PS/2
@@ -471,15 +486,45 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         ownerPid: s.length > 8 ? Atomics.load(s, 8) || null : null,
         width: Atomics.load(s, 2),
         height: Atomics.load(s, 3),
+        modeWidth: s.length >= 16 ? Atomics.load(s, 10) : 0,
+        modeHeight: s.length >= 16 ? Atomics.load(s, 11) : 0,
         commitCount: Atomics.load(s, 5),
         presentCount: Atomics.load(s, 0),
         lastFrameUs: Atomics.load(s, 6),
         renderer: s.length > 7 ? Atomics.load(s, 7) : 0,
       });
+      // A pane with no shown-frame report publishes the stats' geometry,
+      // which there is the frame's (no letterbox).
+      if (!handle.onFrameShown) {
+        surfaceRef.current?.setAttribute("data-kms-geometry", formatKmsGeometry(kmsPointerGeometry(s)));
+      }
     };
     tick();
     const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
+  }, [handle]);
+
+  // The pointer geometry Rust published (`formatKmsGeometry`), shown on
+  // the surface as `data-kms-geometry` so specs can aim at mode pixels. On
+  // a kgpu display it is the shown frame's own, written in the task that
+  // shows the frame, so a page reading it with the canvas's pixels in one
+  // task never pairs them with another frame's geometry. A geometry from
+  // the stats slots on the 4 Hz timer above lagged the frame on screen by
+  // up to 250 ms, and a spec sampled pixels through a stale one after a
+  // resize. `data-kms-display-settled` says the frame shows the display
+  // size the kernel answered for the pane's newest report.
+  React.useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!handle?.onFrameShown || !surface) return;
+    const off = handle.onFrameShown(({ geometry, settled }) => {
+      surface.setAttribute("data-kms-geometry", formatKmsGeometry(geometry));
+      surface.setAttribute("data-kms-display-settled", settled ? "true" : "false");
+    });
+    return () => {
+      off();
+      surface.removeAttribute("data-kms-geometry");
+      surface.removeAttribute("data-kms-display-settled");
+    };
   }, [handle]);
 
   React.useEffect(() => {
@@ -511,14 +556,8 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     // the guest's cursor and the OS pointer disagree. A guest that draws
     // no cursor declares `hostPointer` so the browser keeps drawing one.
     canvas.style.cursor = presentation.hostPointer ? "default" : "none";
-    const cursor = host.kmsCursorCanvas(crtcId);
-    cursor.style.width = canvas.style.width;
-    cursor.style.height = canvas.style.height;
-  }, [canvas, canvasStyle, presentation.hostPointer, host, crtcId]);
-  const statusLabel = hasFrame
-    ? `${stats.width}×${stats.height} · ${stats.commitCount} flips · ${stats.lastFrameUs}µs` +
-      (RENDERER_LABELS[stats.renderer] ? ` · ${RENDERER_LABELS[stats.renderer]}` : "")
-    : "waiting for PAGE_FLIP";
+  }, [canvas, canvasStyle, presentation.hostPointer]);
+  const statusLabel = kmsStatusLabel(stats);
 
 
   const dockControls = React.useMemo(() => (
@@ -541,7 +580,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   }, [dockControls, onDockControlsChange]);
 
   return (
-    <div className="kmodeset-surface" data-kms-owner-pid={stats.ownerPid ?? 0}
+    <div className="kmodeset-surface" ref={surfaceRef} data-kms-owner-pid={stats.ownerPid ?? 0}
       data-kms-present-count={stats.presentCount}
       data-drag-active={exchangeDrop.dragActive ? "true" : "false"}
       {...exchangeDrop.handlers}>
@@ -569,6 +608,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
               : <>Waiting for the kernel to reach 'running'.</>}
           </div>
         )}
+        <GpuDeviceToast state={gpuState} restart={restartGpu} />
         {dockActions.toasts}
         {pointerLocked && (
           <div className="kdemo-toast kmodeset-pointer-hint" role="status" data-testid="kms-pointer-hint">

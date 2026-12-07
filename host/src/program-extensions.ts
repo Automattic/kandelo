@@ -1,5 +1,8 @@
 /** Import namespaces are required interfaces, not optional metadata to ignore. */
+import { wasmModuleImports } from "./wasm-module-reflection";
 import {
+  KGPU2_IMPORT,
+  KGPU2_MODULE,
   ABI56_LOADER_IMPORTS,
   KLOG_IMPORT,
   KLOG_MODULE,
@@ -29,6 +32,7 @@ interface FunctionImport {
 const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [STACK_MODULE, STACK_IMPORT],
   [KLOG_MODULE, KLOG_IMPORT],
+  [KGPU2_MODULE, KGPU2_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],
@@ -49,7 +53,7 @@ export function isProgramExtensionImportName(name: string): boolean {
 
 /** Inspect the exact compiled module after the normal signature policy. */
 export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
-  return WebAssembly.Module.imports(module).some((entry) =>
+  return wasmModuleImports(module).some((entry) =>
     entry.module === PSYNC_MODULE && entry.name === PSYNC_IMPORT && entry.kind === "function");
 }
 

@@ -243,6 +243,8 @@ pub struct DmaBufSyncFile {
 /// its `sync_file` is signaled when it is created. A fence on a separate
 /// native context stays pending until the host observes its native status,
 /// which it polls only while a kernel waiter exists.
+///
+/// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
 pub const DRM_IOCTL_WPK_EXPORT_FENCE: u32 = 0xc010_64e6;
 
 /// `DRM_IOCTL_WPK_EXPORT_FENCE` argument (16 bytes). `flags` accepts only

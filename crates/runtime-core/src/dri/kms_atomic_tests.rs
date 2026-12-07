@@ -433,6 +433,36 @@ fn kms_atomic_crtc_invalid_params_fence() {
     igt.close();
 }
 
+/// Review M6 (ruling G8), the kernel half: a KMS out-fence is the only
+/// fence of another source a kgpu display machine can hold pending, and a
+/// kgpu submission parks on one. It completes from the vblank pump alone:
+/// the out-fence and the pump share no kgpu state, so nothing about the
+/// GPU device can hold it back (Task 5 review M2: this fixture's KMS state
+/// is not a kgpu display machine's, so the device itself is not driven
+/// down here). Driving the vblanks through a table whose device is down
+/// needs display records, which come with slice 5 Task 8a and its named
+/// test `submit_parked_on_out_fence_completes_while_device_down`; on such
+/// a machine those vblanks come from `KgpuHost`'s timer-mode
+/// `VblankClock` while the device is down (`flip_completes_while_device_down`).
+#[test]
+fn out_fence_completes_from_the_vblank_pump_alone() {
+    let _locks = locks();
+    let mut igt = Igt::open();
+    igt.setup();
+    let crtc = kms::CRTC_ID;
+    let out_fence = igt.crtc("OUT_FENCE_PTR");
+    assert_eq!(igt.commit(ATOMIC_NONBLOCK, &[(crtc, &[(out_fence, OUT_FENCE)])]), Ok(()));
+    let fd = le_u32(&igt.host.proc_memory, OUT_FENCE as usize) as i32;
+    let fence = crate::dri::sync_file::from_fd(&igt.proc, fd).unwrap().fence().clone();
+    // A foreign fence: a kgpu submission must wait for it, not ring order.
+    assert!(!fence.ring_ordered_for_kgpu());
+    assert!(!igt.fence_signaled(fd));
+    igt.vblank();
+    assert!(igt.fence_signaled(fd));
+    assert_eq!(fence.status().get_status(), 1);
+    igt.close();
+}
+
 /// igt@kms_atomic@plane-invalid-params-fence.
 #[test]
 fn kms_atomic_plane_invalid_params_fence() {
@@ -475,22 +505,19 @@ fn kms_atomic_transition_plane_all_transition_fencing() {
     let (in_fence, fb_id, out_fence) = (igt.plane("IN_FENCE_FD"), igt.plane("FB_ID"), igt.crtc("OUT_FENCE_PTR"));
     let mut timeline = sw_timeline();
     let fence_fd = igt.sw_fence(&mut timeline, 1);
-    let latched = igt.host.kms_set_fb_calls.len();
     assert_eq!(igt.commit(ATOMIC_NONBLOCK | PAGE_FLIP_EVENT, &[
         (kms::CRTC_ID, &[(out_fence, OUT_FENCE)]),
         (kms::PRIMARY_PLANE_ID, &[(fb_id, u64::from(next)), (in_fence, fence_fd as u64)]),
     ]), Ok(()));
     let out_fd = le_u32(&igt.host.proc_memory, OUT_FENCE as usize) as i32;
     assert!(out_fd >= 0);
-    // The state is swapped in, but the host still scans the old frame.
+    // The state is swapped in; the flip waits for the fence.
     assert_eq!(igt.value(kms::PRIMARY_PLANE_ID, DRM_MODE_OBJECT_PLANE, "FB_ID"), u64::from(next));
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched);
     // Vblanks before the fence signals complete nothing.
     for _ in 0..3 {
         igt.vblank();
         assert!(kms::flip_pending());
         assert!(!igt.fence_signaled(out_fd));
-        assert_eq!(igt.host.kms_set_fb_calls.len(), latched);
         assert_eq!(kms_state(&igt.proc, igt.proc.fd_table.get(igt.fd).unwrap().ofd_ref.0)
             .unwrap().event_ring.len(), 0);
     }
@@ -500,7 +527,6 @@ fn kms_atomic_transition_plane_all_transition_fencing() {
     timeline.inc(1, 0);
     igt.vblank();
     assert!(!kms::flip_pending());
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched + 1);
     assert!(igt.fence_signaled(out_fd));
     assert_eq!(kms_state(&igt.proc, igt.proc.fd_table.get(igt.fd).unwrap().ofd_ref.0)
         .unwrap().event_ring.len(), 32);
@@ -552,20 +578,20 @@ fn kms_atomic_test_only() {
     assert_eq!(igt.commit(ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET, &enable), Ok(()));
     assert_eq!((igt.primary_state(), igt.crtc_state()), (plane_before, crtc_before));
     assert_eq!(igt.getcrtc().mode_valid, 0);
-    assert!(igt.host.kms_set_fb_calls.is_empty() && igt.host.cursor_calls.is_empty());
+    assert_eq!(crate::dri::atomic::presented_primary().0, 0, "nothing scanned out");
     assert!(!kms::crtc_active() && !kms::flip_pending());
     // Lit through the legacy API, then test a disable: still nothing.
     let request = kms_modeset(&mut igt.host, fb);
     kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_SETCRTC, request).unwrap();
     let (plane_before, crtc_before) = (igt.primary_state(), igt.crtc_state());
-    let latched = igt.host.kms_set_fb_calls.len();
+    let presented = crate::dri::atomic::presented_primary();
     assert_eq!(igt.commit(ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET, &[
         (kms::CRTC_ID, &[(mode_id, 0), (active, 0)]),
         (kms::CONNECTOR_ID, &[(conn_crtc, 0)]),
         (kms::PRIMARY_PLANE_ID, &[(fb_id, 0), (crtc_id, 0)]),
     ]), Ok(()));
     assert_eq!((igt.primary_state(), igt.crtc_state()), (plane_before, crtc_before));
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched);
+    assert_eq!(crate::dri::atomic::presented_primary(), presented);
     assert!(kms::crtc_active() && !kms::flip_pending());
     igt.close();
 }
@@ -582,7 +608,7 @@ fn kms_atomic_plane_primary_legacy() {
     let plane = kms::PRIMARY_PLANE_ID;
     assert_eq!(igt.commit_blocking(0, &[(plane, &[(fb_id, u64::from(fb2))])]), Ok(()));
     assert_eq!((igt.getcrtc().fb_id, igt.getplane(plane).fb_id), (fb2, fb2));
-    assert_eq!(*igt.host.kms_set_fb_calls.last().unwrap(), (1, kms::CRTC_ID, fb2));
+    assert_eq!(crate::dri::atomic::presented_primary().0, fb2);
     // Legacy SETCRTC: the atomic state follows (MODE_ID may be a new blob
     // of the same mode, as CRTC_RELAX_MODE allows).
     let request = kms_modeset(&mut igt.host, fb);
@@ -615,15 +641,15 @@ fn kms_atomic_plane_cursor_legacy() {
         (cx, 320), (cy, 240), (cw, 64), (ch, 64), (sw, 64 << 16), (sh, 64 << 16)])]), Ok(()));
     let plane = igt.getplane(cursor);
     assert_eq!((plane.fb_id, plane.crtc_id), (image, kms::CRTC_ID));
-    let call = *igt.host.cursor_calls.last().unwrap();
-    assert_eq!((call.4, call.5, call.2, call.3), (320, 240, 64, 64));
+    let ((_, _, width, height, _, _), (x, y)) = crate::dri::atomic::presented_cursor();
+    assert_eq!((x, y, width, height), (320, 240, 64, 64));
     // Negative positions are allowed: the cursor is clipped, not refused.
     assert_eq!(igt.commit_blocking(0, &[(cursor, &[(cx, -16i64 as u64), (cy, -16i64 as u64)])]), Ok(()));
     assert_eq!(igt.value(cursor, DRM_MODE_OBJECT_PLANE, "CRTC_X"), -16i64 as u64);
     // Disable through atomic.
     assert_eq!(igt.commit_blocking(0, &[(cursor, &[(fb_id, 0), (crtc_id, 0)])]), Ok(()));
     assert_eq!(igt.getplane(cursor).fb_id, 0);
-    assert_eq!(igt.host.cursor_calls.last().unwrap().1, 0, "hidden");
+    assert_eq!(crate::dri::atomic::presented_cursor().0.1, 0, "hidden");
     // The legacy cursor API, verified through atomic.
     let dumb = kms_ioctl(&mut igt.proc, &mut igt.host, igt.fd, DRM_IOCTL_MODE_CREATE_DUMB,
         WpkDrmModeCreateDumb { width: 64, height: 64, bpp: 32, ..Default::default() }).unwrap();
@@ -720,19 +746,19 @@ fn kms_atomic_blocking_commit_waits_for_its_flip_once() {
     let fb2 = igt.fb(640, 480, DRM_FORMAT_XRGB8888);
     let fb_id = igt.plane("FB_ID");
     let req = igt.request(0, &[(kms::PRIMARY_PLANE_ID, &[(fb_id, u64::from(fb2))])], 0);
-    let latched = igt.host.kms_set_fb_calls.len();
+    let commits = crate::dri::kms_commit_count(kms::CRTC_ID);
     assert!(!crate::dri::atomic::waits_uninterruptibly(&igt.proc, tid));
     assert_eq!(igt.raw(req), Err(Errno::EAGAIN), "parked on its own flip");
     assert!(crate::dri::atomic::waits_uninterruptibly(&igt.proc, tid), "signals stay pending");
     assert_eq!(igt.getcrtc().fb_id, fb2, "applied before parking");
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched + 1);
+    assert_eq!(crate::dri::kms_commit_count(kms::CRTC_ID), commits + 1);
     assert_eq!(igt.raw(req), Err(Errno::EAGAIN), "a retry before the vblank still waits");
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched + 1, "and does not commit twice");
+    assert_eq!(crate::dri::kms_commit_count(kms::CRTC_ID), commits + 1, "and does not commit twice");
     igt.vblank();
     assert!(crate::dri::take_vblank_wake(), "the completing vblank wakes the parked caller");
     assert_eq!(igt.raw(req), Ok(()));
     assert!(!crate::dri::atomic::waits_uninterruptibly(&igt.proc, tid));
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched + 1);
+    assert_eq!(crate::dri::kms_commit_count(kms::CRTC_ID), commits + 1);
     // Behind a pending nonblocking commit, a blocking one waits for it
     // (uninterruptibly) without applying anything, then applies and waits
     // for its own flip.
@@ -766,7 +792,7 @@ fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
         &[(kms::CRTC_ID, &[(active, 0)])], 7);
     assert_eq!(igt.raw(req), Ok(()));
     assert!(!kms::crtc_active() && !kms::flip_pending());
-    assert_eq!(*igt.host.kms_set_fb_calls.last().unwrap(), (1, kms::CRTC_ID, 0));
+    assert_eq!(crate::dri::atomic::presented_primary().0, 0, "dark");
     let event = read_drm_events(&mut igt.proc, &mut igt.host, igt.fd, 32).unwrap();
     assert_eq!((le_u32(&event, 0), u64::from_le_bytes(event[8..16].try_into().unwrap())),
         (DRM_EVENT_FLIP_COMPLETE, 7));
@@ -776,7 +802,7 @@ fn kms_atomic_disabling_the_crtc_completes_at_once_and_goes_dark() {
         value: DRM_MODE_DPMS_ON, prop_id: kms::PROP_DPMS, obj_id: kms::CONNECTOR_ID,
         obj_type: DRM_MODE_OBJECT_CONNECTOR, pad: 0 }).unwrap();
     assert_eq!(igt.value(kms::CRTC_ID, DRM_MODE_OBJECT_CRTC, "ACTIVE"), 1);
-    assert_ne!(igt.host.kms_set_fb_calls.last().unwrap().2, 0, "scanning out again");
+    assert_ne!(crate::dri::atomic::presented_primary().0, 0, "scanning out again");
     igt.close();
 }
 
@@ -799,7 +825,7 @@ fn kms_atomic_primary_plane_neither_scales_nor_moves() {
     let big = igt.fb(800, 600, DRM_FORMAT_XRGB8888);
     assert_eq!(igt.commit_blocking(0, &[(plane, &[(fb_id, u64::from(big)), (sx, 16 << 16)])]), Ok(()));
     assert_eq!(igt.getcrtc().x, 16);
-    assert_eq!(*igt.host.kms_set_fb_viewports.last().unwrap(), [16, 0, 640, 480]);
+    assert_eq!(crate::dri::atomic::presented_primary().1, [16, 0, 640, 480]);
     assert_eq!(igt.commit(0, &[(plane, &[(sx, (16 << 16) + (1 << 15))])]), Err(Errno::EINVAL), "sub-pixel pan");
     let active = igt.crtc("ACTIVE");
     assert_eq!(igt.commit(0, &[(kms::CRTC_ID, &[(active, 0)])]), Err(Errno::EINVAL), "modeset without ALLOW_MODESET");
@@ -940,7 +966,12 @@ fn kms_connector_reports_a_kandelo_edid() {
     assert_eq!(&bytes[..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
     assert_eq!(bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
     assert_eq!((bytes[18], bytes[19]), (1, 4));
-    let mode = kms_test_mode();
+    // The connector's first mode: the preferred mode derived from the
+    // host's display report, DEFAULT_MODE before any (dri/modes.rs).
+    // `kms_test_mode` is the first standard mode, which leads only when no
+    // preferred mode is published.
+    let mode = kms::preferred_mode();
+    assert_eq!((mode.hdisplay, mode.vdisplay), (1920, 1080));
     let hactive = u16::from(bytes[56]) | u16::from(bytes[58] >> 4) << 8;
     let vactive = u16::from(bytes[59]) | u16::from(bytes[61] >> 4) << 8;
     assert_eq!((hactive, vactive), (mode.hdisplay, mode.vdisplay));
@@ -970,15 +1001,12 @@ fn kms_atomic_plane_update_waits_for_implicit_write_fences() {
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation
         .add(&render_done, crate::dri::fence::Usage::Write));
     let (fb_id, in_fence) = (igt.plane("FB_ID"), igt.plane("IN_FENCE_FD"));
-    let latched = igt.host.kms_set_fb_calls.len();
     assert_eq!(igt.commit(ATOMIC_NONBLOCK, &[(kms::PRIMARY_PLANE_ID, &[(fb_id, u64::from(next))])]), Ok(()));
     igt.vblank();
     assert!(kms::flip_pending());
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched);
     producer.inc(1, 0);
     igt.vblank();
     assert!(!kms::flip_pending());
-    assert_eq!(igt.host.kms_set_fb_calls.len(), latched + 1);
     // A blocking legacy-style wait: the commit parks before taking effect.
     let other = igt.fb(640, 480, DRM_FORMAT_XRGB8888);
     let other_bo = kms::framebuffer(other).unwrap().bo_id;

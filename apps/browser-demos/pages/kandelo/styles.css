@@ -5125,17 +5125,7 @@
 .knetwork-members code { font-family: var(--k-font-mono); min-width: 7.5em; }
 .knetwork-members small { margin-left: auto; color: var(--k-text-faint); font-size: 11px; }
 
-/* A hardware cursor is composited independently of the guest's frame. */
-.kmodeset-cursor {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  image-rendering: pixelated;
-}
-
-/* Scene and cursor always fit this viewport, regardless of preferred mode. */
+/* The scene always fits this viewport, regardless of preferred mode. */
 .kmodeset-viewport {
   flex: 1; align-self: stretch; min-width: 0; min-height: 0;
   display: flex; overflow: hidden; align-items: center; justify-content: center;

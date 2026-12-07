@@ -90,12 +90,11 @@ impl ProcessTable {
         host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
         let description = self.validate_group_owned_mapping(pid, tid, token, transaction)?;
-        let model = crate::owned_resource::grouped_mapping_backing(
-            self.get(pid).ok_or(Errno::ESRCH)?,
-            token,
-        )?;
+        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+        let model = crate::owned_resource::grouped_mapping_backing(proc, token)?;
+        let fragments = crate::owned_resource::grouped_mapping_fragments(proc, token)?;
         let (store, admission) = self.memory_groups().storage_owner(description.receipt)?;
-        store.stage_mapping(
+        store.stage_mapping_fragments(
             &mut HostMemory {
                 resource: store.resource(),
                 host,
@@ -104,6 +103,7 @@ impl ProcessTable {
             epoch,
             description,
             model.as_ref(),
+            &fragments,
         )
     }
 

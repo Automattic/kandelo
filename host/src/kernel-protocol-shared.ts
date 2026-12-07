@@ -21,6 +21,7 @@
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
+import type { GpuDeviceState } from "./kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 export type { HttpRequest, HttpResponse };
@@ -67,6 +68,29 @@ export interface GetWasmModuleCacheStatsRequestMessage {
   requestId: number;
 }
 
+/** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
+ * response comes once its renderer is set again. */
+export interface RestartGpuRequestMessage {
+  type: "restart_gpu";
+  requestId: number;
+}
+
+/** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
+ * kernel worker relays what `kernel_kgpu_reset` and the restart decided
+ * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+export interface GpuDeviceStateMessage {
+  type: "gpu_device_state";
+  state: GpuDeviceState;
+}
+
+/** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its
+ * state, workers started and device resets; `null` without a GPU host.
+ * Inspection only. */
+export interface GetGpuStatusRequestMessage {
+  type: "get_gpu_status";
+  requestId: number;
+}
+
 /** Snapshot the kernel's process table. The kernel-worker forwards to
  * `CentralizedKernelWorker.enumProcs()`; the response carries `ProcessSnapshot[]`.
  * Used by Kandelo's Inspector → Procs tab. */
@@ -97,25 +121,8 @@ export interface DrainSyscallTraceMessage {
   requestId: number;
 }
 
-/** Register an `OffscreenCanvas` as the scanout target for a KMS CRTC.
- *  The kernel-worker's vblank pump blits the CRTC's bound framebuffer
- *  into this canvas at 60 Hz. The canvas MUST be transferred (the
- *  `transfer` array contains it) — the browser would otherwise refuse
- *  to hand off control. Optional `stats` SAB receives blit/page-flip
- *  telemetry. An optional transferred `opts.cursorCanvas` presents the
- *  virtual hardware cursor independently; omit it on headless hosts. */
-export interface KmsAttachCanvasMessage {
-  type: "kms_attach_canvas";
-  crtcId: number;
-  canvas: OffscreenCanvas;
-  stats?: SharedArrayBuffer;
-  opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas; bitmapPort?: MessagePort };
-}
-
-/** Register a stats SAB for a CRTC without binding a scanout canvas. The
- *  vblank pump still writes kernel-side `commit_count` / `last_frame_us`
- *  into slots 5/6. Used by GL-rendered demos that present via WebGL
- *  rather than the 2D blit path. */
+/** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
+ *  gives the slot layout). */
 export interface KmsAttachStatsMessage {
   type: "kms_attach_stats";
   crtcId: number;

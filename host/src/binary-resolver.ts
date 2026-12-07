@@ -158,6 +158,16 @@ export function binaryProgramCacheRoot(): string {
   return join(binaryCacheRoot(), "programs");
 }
 
+/**
+ * The resolver cache's library namespace. A library that ships side
+ * modules publishes them into the program mirror (each module and its
+ * grouped variant), linked into its generation here, so an image's lazy
+ * side-module files resolve on a host that uses fetched binaries.
+ */
+export function binaryLibraryCacheRoot(): string {
+  return join(binaryCacheRoot(), "libs");
+}
+
 function isWellFormedUnicode(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const codeUnit = value.charCodeAt(index);
@@ -371,6 +381,8 @@ interface ProgramPackageClosureMember {
   sourceArtifact: string;
   cacheKey: string;
   forkInstrumentation: "auto" | "disabled" | null;
+  /** A library's declared side module or variant (artifactPolicyApplies). */
+  sideModule: boolean;
   originalWasm?: string;
   projectionIdentity: string;
 }
@@ -497,6 +509,8 @@ interface ProgramPackageProjectionMember {
   originalWasm?: string;
   guestPath?: string;
   mode?: number;
+  /** A library's declared side module or grouped variant (`[[side_modules]]`). */
+  sideModule?: true;
 }
 
 interface ProgramPackageProjection {
@@ -1212,6 +1226,7 @@ function parseProgramPackageProjection(
             "mirrorPath",
             "guestPath",
             "mode",
+            ...(Object.hasOwn(member, "sideModule") ? ["sideModule"] : []),
           ];
         if (!hasExactObjectKeys(member, expectedMemberKeys)) {
           throw new Error(
@@ -1258,9 +1273,10 @@ function parseProgramPackageProjection(
           || !Number.isInteger(member.mode)
           || (member.mode as number) < 0
           || (member.mode as number) > 0o777
+          || (Object.hasOwn(member, "sideModule") && member.sideModule !== true)
         ) {
           throw new Error(
-            `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} runtime member lacks valid guestPath or mode`,
+            `Invalid program package index ${indexPath}: package ${JSON.stringify(packageName)} runtime member lacks valid guestPath or mode, or has an invalid sideModule`,
           );
         }
         return member as unknown as ProgramPackageProjectionMember;
@@ -1369,6 +1385,8 @@ interface SourceOnlyProjectionMember {
   sha256: string;
   forkInstrumentation: "auto" | "disabled" | null;
   associatedOriginal: boolean;
+  /** A library's declared side module or variant (artifactPolicyApplies). */
+  sideModule: boolean;
 }
 
 function originalCompanionRelPath(packageName: string, arch: string, cacheKey: string, artifact: string): string {
@@ -1414,15 +1432,25 @@ export interface SourceOnlyBinarySnapshot {
 }
 
 /**
- * A receipt authority parsed once and pinned for one consumer lifetime.
- * Every later capture remains bound to that in-memory authority even if a
- * producer atomically replaces the aggregate pathname.
+ * A receipt authority parsed once and reused while it stays current. Each
+ * batch of captures is validated against one in-memory authority, so a batch
+ * never mixes two generations. When a producer replaces the aggregate (a
+ * partial or local build rewrites the projection and its members), the next
+ * batch reads the new authority: a long-lived consumer such as the dev
+ * server then serves the new members instead of failing every rebuilt one
+ * as "member size is A, expected B" until it restarts.
  */
 export interface SourceOnlyBinarySnapshotSession {
   snapshots(
     relPaths: readonly string[],
     maxTotalBytes: number,
   ): Array<SourceOnlyBinarySnapshot | null>;
+  /**
+   * The identity of the authority the next batch will read (re-checked on
+   * each call). It changes when the producer replaced the aggregate, so a
+   * consumer that retains captures knows to drop them.
+   */
+  authority?(): string;
 }
 
 function sourceOnlyPolicyEnabled(): boolean {
@@ -1893,6 +1921,7 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
         ...memberRecord,
         forkInstrumentation: null,
         associatedOriginal: false,
+        sideModule: false,
       };
       members.push(member);
     }
@@ -1935,6 +1964,7 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
         "kandelo_image_module_positioned32.wasm",
       ],
       "kandelo-program-policy": ["kandelo_program_policy32.wasm"],
+      "kandelo-gpu-executor": ["kandelo_gpu_executor32.wasm"],
     };
     const allowedStandaloneArtifacts = standaloneModuleArtifacts[packageName];
     const isStandaloneModuleNode =
@@ -1999,6 +2029,8 @@ function readSourceOnlyProjectionAt(root: string): LoadedSourceOnlyProjection {
           member.forkInstrumentation = !expected.associatedOriginal && expected.declaration.kind === "output"
             ? expected.declaration.forkInstrumentation ?? null
             : null;
+          member.sideModule = !expected.associatedOriginal && expected.declaration.kind === "runtime-file"
+            && expected.declaration.sideModule === true;
           return false;
         })
       ) {
@@ -2037,7 +2069,7 @@ function validateSourceOnlyMember(
         `member size is ${before.size}, expected ${member.size}`,
       );
     }
-    const inspectArtifactBytes = !member.associatedOriginal && (
+    const inspectArtifactBytes = !member.associatedOriginal && !member.sideModule && (
       member.mirrorPath.endsWith(".wasm")
       || member.mirrorPath.endsWith(".vfs")
       || member.mirrorPath.endsWith(".vfs.zst")
@@ -2080,6 +2112,7 @@ function validateSourceOnlyMember(
         retainedBytes,
         member.mirrorPath,
         member.forkInstrumentation,
+        member.sideModule,
       )
     ) {
       throw new Error("member is rejected by artifact policy");
@@ -2141,9 +2174,35 @@ export function createSourceOnlyBinarySnapshotSession():
       "Source-only binary snapshots require source-only-v1 resolution",
     );
   }
-  const loaded = readSourceOnlyProjection();
+  // The aggregate's file identity. A producer replaces it atomically
+  // (a new inode) or rewrites it (a new size or mtime); either changes this.
+  const projectionPath = join(
+    sourceOnlyBinaryRoot()!,
+    SOURCE_ONLY_PROJECTION_REL_PATH,
+  );
+  const fileIdentity = (): string => {
+    const metadata = statSync(projectionPath, { bigint: true });
+    return `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeNs}:${metadata.ctimeNs}`;
+  };
+  let identity = fileIdentity();
+  let loaded = readSourceOnlyProjection();
+  const current = (): LoadedSourceOnlyProjection => {
+    const now = fileIdentity();
+    if (now !== identity) {
+      // Read after the stat: if the file changes again in between, the
+      // next call sees a newer identity and reads once more.
+      loaded = readSourceOnlyProjection();
+      identity = now;
+    }
+    return loaded;
+  };
   return {
+    authority() {
+      current();
+      return identity;
+    },
     snapshots(relPaths, maxTotalBytes) {
+      const loaded = current();
       if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0) {
         throw new Error(
           `SourceOnly snapshot total-byte limit must be a non-negative safe integer: ${maxTotalBytes}`,
@@ -2253,6 +2312,7 @@ function programPackageProjectionIdentity(
           mirrorPath: member.mirrorPath,
           guestPath: member.guestPath,
           mode: member.mode,
+          ...(member.sideModule === undefined ? {} : { sideModule: member.sideModule }),
         }
     ),
   });
@@ -2753,6 +2813,7 @@ function closureForProjection(
       forkInstrumentation: member.kind === "output"
         ? member.forkInstrumentation ?? null
         : null,
+      sideModule: member.kind === "runtime-file" && member.sideModule === true,
       ...(member.originalWasm === undefined ? {} : { originalWasm: member.originalWasm }),
       projectionIdentity,
     }),
@@ -3124,6 +3185,7 @@ export function resolveDirectProgramPackageArtifact(
             pinned,
             member.relPath,
             member.forkInstrumentation,
+            member.sideModule,
           )
         ) {
           throw new Error("member is rejected by artifact policy");
@@ -3219,8 +3281,9 @@ function hasWasmArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): boolean {
-  if (!relPath.endsWith(".wasm")) return false;
+  if (!artifactPolicyApplies(relPath, sideModule)) return false;
   try {
     return hasWasmArtifactPolicyFailuresForBytes(
       readFileSync(path),
@@ -3234,12 +3297,33 @@ function hasWasmArtifactPolicyFailures(
   }
 }
 
+/**
+ * Whether the executable-program artifact policy judges `relPath`.
+ *
+ * It judges every member named `.wasm` except a library's declared side
+ * modules: an executable needs its entry point and ABI export, and may
+ * require only the program extensions every backend supports. A library's
+ * side module and its grouped variant (`[[side_modules]]`, such as
+ * libudev-zero's `libudev-shared.wasm`; `sideModule` in the projection) have
+ * no `_start`, and the variant requires the memory-group extensions only a
+ * grouped Worker supplies. The loader that maps a side module judges it
+ * there (inspection at dlopen; a variant's identity, layout and ABI in
+ * runtime-core's side-module variant admission), as for a run-time file named
+ * `.so`, which this policy never read. A program's own `[[runtime_files]]`
+ * named `.wasm` (a helper executable) stays judged: the exemption once
+ * covered every run-time file (review 9h M7).
+ */
+function artifactPolicyApplies(relPath: string, sideModule: boolean): boolean {
+  return relPath.endsWith(".wasm") && !sideModule;
+}
+
 function hasWasmArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): boolean {
-  if (!relPath.endsWith(".wasm")) return false;
+  if (!artifactPolicyApplies(relPath, sideModule)) return false;
   try {
     const programBytes = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(programBytes).set(bytes);
@@ -3272,11 +3356,13 @@ function hasBinaryArtifactPolicyFailures(
   path: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): boolean {
   return hasWasmArtifactPolicyFailures(
     path,
     relPath,
     capturedForkInstrumentation,
+    sideModule,
   );
 }
 
@@ -3284,11 +3370,13 @@ function hasBinaryArtifactPolicyFailuresForBytes(
   bytes: Uint8Array,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): boolean {
   return hasWasmArtifactPolicyFailuresForBytes(
     bytes,
     relPath,
     capturedForkInstrumentation,
+    sideModule,
   );
 }
 
@@ -3296,6 +3384,7 @@ function chooseBinaryCandidate(
   candidates: string[],
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): string | null {
   const existing = candidates.filter(pathEntryExists);
   if (existing.length === 0) return null;
@@ -3307,6 +3396,7 @@ function chooseBinaryCandidate(
           candidate,
           relPath,
           capturedForkInstrumentation,
+          sideModule,
         );
     } catch {
       return false;
@@ -3318,6 +3408,7 @@ function pinScalarCandidate(
   candidate: string,
   relPath: string,
   capturedForkInstrumentation?: "auto" | "disabled" | null,
+  sideModule = false,
 ): string {
   try {
     const metadata = lstatSync(candidate);
@@ -3329,6 +3420,7 @@ function pinScalarCandidate(
         pinned,
         relPath,
         capturedForkInstrumentation,
+        sideModule,
       )
     ) {
       throw new Error("canonical target is not an accepted regular file");
@@ -3352,7 +3444,7 @@ function pinScalarCandidate(
 }
 
 function isResolverOwnedProgramGenerationTarget(path: string): boolean {
-  const roots = [binaryProgramCacheRoot()];
+  const roots = [binaryProgramCacheRoot(), binaryLibraryCacheRoot()];
   try {
     roots.push(
       join(
@@ -3435,16 +3527,17 @@ function mutableGenerationIdentityFailure(
       : "local mirror targets are not one direct immutable local generation";
   }
   if (tier.identity === "program-cache") {
-    const expectedParentPath = binaryProgramCacheRoot();
-    if (!pathEntryExists(expectedParentPath)) {
-      return "fetched mirror targets are not one canonical program-cache generation";
-    }
-    const expectedParent = realpathSync(expectedParentPath);
+    // A program's generation lives in the cache's program namespace; a
+    // library's side modules link into the library's generation in its
+    // library namespace (binaryLibraryCacheRoot).
+    const expectedParents = [binaryProgramCacheRoot(), binaryLibraryCacheRoot()]
+      .filter((path) => pathEntryExists(path))
+      .map((path) => realpathSync(path));
     const generationName = basename(sharedRoot);
     // `xtask`'s `canonical_path`: `<name>-<version>-rev<N>-<arch>-abi<N>-<key>`.
     const hasCanonicalName = generationName.startsWith(`${packageName}-`)
       && new RegExp(`-rev[0-9]+-${arch}-abi[0-9]+-${cacheKey}$`).test(generationName);
-    return dirname(sharedRoot) === expectedParent && hasCanonicalName
+    return expectedParents.includes(dirname(sharedRoot)) && hasCanonicalName
       ? null
       : "fetched mirror targets are not one canonical program-cache generation";
   }
@@ -4219,6 +4312,7 @@ function tryResolveBinarySetFromTiers(
         candidates,
         relPath,
         closureMembers?.[index]?.forkInstrumentation,
+        closureMembers?.[index]?.sideModule,
       );
       if (candidate) {
         selected.push(candidate);
@@ -4242,6 +4336,7 @@ function tryResolveBinarySetFromTiers(
             path,
             relPaths[index]!,
             closureMembers[index]!.forkInstrumentation,
+            closureMembers[index]!.sideModule,
           )
             ? [relPaths[index]!]
             : []
@@ -4261,6 +4356,7 @@ function tryResolveBinarySetFromTiers(
           path,
           relPaths[index]!,
           closureMembers?.[index]?.forkInstrumentation,
+          closureMembers?.[index]?.sideModule,
         )
       );
     }

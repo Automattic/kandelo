@@ -313,6 +313,12 @@ export function rewriteBinaryMirrorUrlGlobs(
  * immutable temp directory, so Vite retains neither mutable producer paths nor
  * an unbounded set of Buffers. Later undeclared requests still use the same
  * pinned session and the remaining total-byte budget.
+ *
+ * When the session reports a new authority (a rebuild replaced the
+ * projection), the store drops the old generation's retained members and
+ * invalidates their Vite modules, so the next request captures the new
+ * generation. URLs already handed out stay valid: they name content by
+ * SHA-256 and keep serving the bytes they named until the store is disposed.
  */
 export function createSourceOnlyViteAssets(
   snapshotSession: SourceOnlyBinarySnapshotSession,
@@ -335,8 +341,31 @@ export function createSourceOnlyViteAssets(
   let serveBase: string | null = null;
   let snapshotRoot: string | null = null;
   let retainedBytes = 0;
+  let snapshotCount = 0;
   let initialBatchCaptured = false;
   let disposed = false;
+  let generation = snapshotSession.authority?.();
+  const servers: ViteDevServer[] = [];
+
+  // A rebuild replaced the aggregate: forget what this generation retained
+  // and invalidate the virtual modules whose `export default` named it.
+  function refreshGeneration(): void {
+    const now = snapshotSession.authority?.();
+    if (now === undefined || now === generation) return;
+    generation = now;
+    const stale = [...byVirtualId.keys()];
+    byRelPath.clear();
+    absentRelPaths.clear();
+    byVirtualId.clear();
+    retainedBytes = 0;
+    initialBatchCaptured = false;
+    for (const server of servers) {
+      for (const id of stale) {
+        const module = server.moduleGraph.getModuleById(id);
+        if (module) server.moduleGraph.invalidateModule(module);
+      }
+    }
+  }
 
   function dispose(): void {
     if (disposed) return;
@@ -369,7 +398,7 @@ export function createSourceOnlyViteAssets(
     chmodSync(snapshotRoot, 0o700);
     const snapshotPath = join(
       snapshotRoot,
-      `${byVirtualId.size.toString().padStart(6, "0")}.snapshot`,
+      `${(snapshotCount++).toString().padStart(6, "0")}.snapshot`,
     );
     writeFileSync(snapshotPath, snapshot.bytes, { flag: "wx", mode: 0o400 });
     chmodSync(snapshotPath, 0o400);
@@ -412,6 +441,7 @@ export function createSourceOnlyViteAssets(
   }
 
   function retain(relPath: string): string {
+    refreshGeneration();
     if (!initialBatchCaptured) {
       captureBatch([...declared, relPath]);
       initialBatchCaptured = true;
@@ -428,6 +458,7 @@ export function createSourceOnlyViteAssets(
   }
 
   function tryRetain(relPath: string): string | null {
+    refreshGeneration();
     if (!initialBatchCaptured) {
       captureBatch([...declared, relPath]);
       initialBatchCaptured = true;
@@ -485,6 +516,11 @@ export function createSourceOnlyViteAssets(
           return rewritten === null ? null : { code: rewritten, map: null };
         },
         load(id) {
+          // After a generation change the module may be reloaded before
+          // anything resolves it again: capture it from the new authority.
+          if (id.startsWith(VIRTUAL_PREFIX)) {
+            tryRetain(decodeURIComponent(id.slice(VIRTUAL_PREFIX.length)));
+          }
           const asset = byVirtualId.get(id);
           if (asset === undefined) return null;
           if (config === null) {
@@ -501,6 +537,7 @@ export function createSourceOnlyViteAssets(
           return `export default import.meta.ROLLUP_FILE_URL_${referenceId};`;
         },
         configureServer(server: ViteDevServer) {
+          servers.push(server);
           server.httpServer?.once("close", dispose);
           server.middlewares.use((request, response, next) => {
             const pathname = new URL(

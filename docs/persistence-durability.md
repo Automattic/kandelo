@@ -175,8 +175,9 @@ computers. Installing a replacement must retain ownership, verify its
 bytes and preserve the last bootable generation through publication.
 
 Automatic journal compaction creates a separate journal/index/seal target.
-New writes and metadata mutations wait for immediate host compaction when the
-active tail reaches its admission bound. This maintenance pressure is not
+New writes and metadata mutations, from guests or from the host's own
+whole-file writes, wait for immediate host compaction when the active tail
+reaches its admission bound. This maintenance pressure is not
 reported as `ENOSPC`; logical filesystem capacity and actual host quota still
 produce `ENOSPC`. When the underlying storage refuses a write, flush or truncate for lack of space, the host emits a `storage-capacity` diagnostic once per boot. Logical capacity refusals occur in the kernel. Waiting does not acknowledge data or alter the existing
 checkpoint/activation publication order. Already accepted dirty data can

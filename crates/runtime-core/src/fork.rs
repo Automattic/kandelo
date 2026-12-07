@@ -854,8 +854,6 @@ fn read_dri_fd_state(r: &mut Reader<'_>) -> Result<crate::ofd::DriFdState, Errno
     if next_handle == 0 || handles.keys().any(|handle| *handle >= next_handle) { return Err(Errno::EINVAL); }
     Ok(crate::ofd::DriFdState {
         gem: crate::ofd::SharedGemNamespace::new(crate::ofd::GemNamespace { handles, next_handle }),
-        gl: None,
-        gl_resources: crate::ofd::SharedGlResources::default(),
         syncobjs: Default::default(),
     })
 }

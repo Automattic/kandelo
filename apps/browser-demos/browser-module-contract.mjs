@@ -29,6 +29,15 @@ export const browserRootfsModuleSpecifier = "@rootfs-vfs";
  */
 export const browserImageModule32ModuleSpecifier = "@kandelo-image-module32-wasm";
 export const browserPositionedImageModule32ModuleSpecifier = "@kandelo-image-module-positioned32-wasm";
+/**
+ * The wasm32 kgpu GPU executor (`crates/gpu-executor`) that a kgpu display
+ * machine's GPU worker runs (Rust GPU slice 6 ruling H5). The app passes its
+ * URL as `BrowserKernel`'s `gpuExecutorUrl`; the URL is the deployment's,
+ * never an image's. A build that cannot supply it fails, as one without the
+ * image module does, so a deployment never ships display machines it cannot
+ * serve.
+ */
+export const browserGpuExecutor32ModuleSpecifier = "@kandelo-gpu-executor32-wasm";
 export const browserPagesVfsProductsModuleSpecifier =
   "virtual:kandelo-pages-vfs-products";
 export const browserPartialImageModuleSpecifier = "virtual:kandelo-partial-image";
@@ -46,6 +55,7 @@ export const browserVirtualModuleCapabilities = Object.freeze({
   [browserKernelModuleSpecifier]: "kernel-wasm",
   [browserImageModule32ModuleSpecifier]: "kandelo-image-module32-wasm",
   [browserPositionedImageModule32ModuleSpecifier]: "kandelo-image-module-positioned32-wasm",
+  [browserGpuExecutor32ModuleSpecifier]: "kandelo-gpu-executor32-wasm",
   [browserPagesVfsProductsModuleSpecifier]: "pages-vfs-products",
   [browserRootfsModuleSpecifier]: "rootfs-vfs",
 });

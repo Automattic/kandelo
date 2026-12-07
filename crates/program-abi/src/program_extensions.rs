@@ -89,6 +89,49 @@ pub mod klog_v1 {
     ];
 }
 
+/// GPU contexts, command-stream submission, fence waits, context status and
+/// fence export (Rust GPU slice 5, ruling G7).
+///
+/// WHY an extension: the base program surface is frozen, and a new GPU
+/// interface must not change the digest every supported program carries.
+/// Only a program that links the GL driver (the SDK's libEGL and
+/// libGLESv2) imports this, so it is refused on a host that cannot serve it
+/// instead of failing at first use.
+///
+/// Its first version, `kandelo.kgpu.v1` (`__kandelo_kgpu_v1`, extension
+/// request 604), was retired by the Rust GPU switch and is no longer an
+/// extension: a program importing it is refused at admission like any
+/// unknown version, and request 604 is never reused. v2 is frozen when the
+/// Rust GPU branch merges: a later change is a v3, never a new meaning
+/// under this name.
+pub mod kgpu_v2 {
+    pub const MODULE: &str = "kandelo.kgpu.v2";
+    pub const IMPORT: &str = "__kandelo_kgpu_v2";
+    /// (arg: pointer, size: i32, op: i32) -> i32. `size` must equal the op's
+    /// struct size. A non-negative return is the op's result; an error is a
+    /// negative errno and does not set the caller's `errno`. Each error's
+    /// meaning for the driver is in `docs/program-extensions.md`.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("PERMISSION_DENIED", -1),
+        ("NOT_FOUND", -2),
+        ("INTERRUPTED", -4),
+        ("IO_ERROR", -5),
+        ("ARGUMENT_LIST_TOO_LONG", -7),
+        ("BAD_DESCRIPTOR", -9),
+        ("TRY_AGAIN", -11),
+        ("NO_MEMORY", -12),
+        ("ACCESS_DENIED", -13),
+        ("INVALID_ADDRESS", -14),
+        ("NO_DEVICE", -19),
+        ("INVALID_ARGUMENT", -22),
+        ("TOO_MANY_FILES", -24),
+        ("NO_SPACE", -28),
+        ("TIMED_OUT", -62),
+        ("OVERFLOW", -75),
+        ("NOT_SUPPORTED", -95),
+    ];
+}
+
 /// Host-owned loader entry points accepted for previously linked ABI-56
 /// artifacts. New SDK links use the process-owned loader.
 pub const ABI56_LOADER_IMPORTS: &[&str] = &[
@@ -111,16 +154,71 @@ pub mod loader_v1 {
     pub const MAP: u32 = 2;
     pub const ADVANCE: u32 = 3;
     pub const RETIRE: u32 = 4;
+    /// `[buffer, capacity, 0, 0]`: copy the reason the host refused this
+    /// Worker's last MAP or ADVANCE into `buffer` (NUL-terminated,
+    /// truncated to `capacity`) and clear it. Returns the copied length,
+    /// or zero when no refusal is pending. Additive within ABI 56: libc
+    /// keeps its generic message when an older host answers -EINVAL.
+    pub const REASON: u32 = 5;
+    /// `[module, 0, 0, 0]`: write the calling thread's thread-local block
+    /// base for the mapped module into field 1 and return zero, or
+    /// -ENOENT when this thread has no block for it. dlsym of a
+    /// thread-local symbol adds the symbol's offset to it. Additive
+    /// within ABI 56.
+    pub const TLS_BASE: u32 = 6;
     pub const MAX_IMPORTS: u32 = 8192;
     pub const BIND_DIRECT: u32 = 1;
     pub const BIND_FUNCTION_POINTER: u32 = 2;
     pub const BIND_DATA: u32 = 3;
     pub const BIND_WEAK: u32 = 0x80;
+    /// `env` functions of a side module that its activation supplies
+    /// rather than the program: fork instrumentation's `fork` entry and
+    /// its runtime (`ACTIVATION_FUNCTION_PREFIX`).
+    pub const ACTIVATION_FUNCTIONS: &[&str] = &["fork"];
+    pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
+    /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
+    /// handle (C++ `__cxa_atexit` registrations name it), which is the
+    /// module's memory base, never a program symbol.
+    pub const LOADER_DATA: &[&str] = &["__dso_handle"];
+    /// `env` imports the loader takes from the program's own exports, not
+    /// through a binding row: the SDK's shadow-stack guard
+    /// (crates/stack-check), which adds them to every side module that
+    /// adjusts its shadow stack. Every SDK executable exports them
+    /// (kandelo-cc's link flags), and each thread's own instance supplies
+    /// its own stack window. WHY not binding rows: the program's dynamic
+    /// symbol index (sdk/lld patch) leaves `__kandelo_` names out as
+    /// private platform hooks and lists no globals, so a row for
+    /// `__kandelo_stack_overflow` never resolved and every guarded side
+    /// module failed to load ("unresolved side module binding").
+    pub const PROGRAM_EXPORTS: &[&str] =
+        &["__kandelo_stack_overflow", "__stack_base", "__stack_check_suspend", "__stack_limit"];
+
+    /// How the loader binds a side module's import from the program that
+    /// maps it: the binding row INSPECT answers, or `None` when the
+    /// loader, the activation or the engine supplies it (memory, table,
+    /// `__memory_base`, ...) or the loader takes it from the program's
+    /// exports (`PROGRAM_EXPORTS`). The one definition of which imports a
+    /// program must provide: the host's INSPECT reads the same constants
+    /// (generated into `host/src/generated/program-extensions.ts`), and
+    /// the build's export check (`xtask side-module-imports`) calls this.
+    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
+        match module {
+            "env" if function
+                && !ACTIVATION_FUNCTIONS.contains(&name)
+                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX)
+                && !PROGRAM_EXPORTS.contains(&name) => Some(BIND_DIRECT),
+            "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
+            "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
+            _ => None,
+        }
+    }
     pub const WIRE: &[(&str, u32)] = &[
         ("INSPECT", INSPECT),
         ("MAP", MAP),
         ("ADVANCE", ADVANCE),
         ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
         ("MAX_IMPORTS", MAX_IMPORTS),
         ("BIND_DIRECT", BIND_DIRECT),
         ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
@@ -349,6 +447,7 @@ pub mod stack_fault_v1 {
 pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v1::MODULE, stack_v1::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
+    (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),

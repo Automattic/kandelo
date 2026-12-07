@@ -44,6 +44,14 @@ export class GroupMemoryResources {
   }
 
   memory(id: bigint): WebAssembly.Memory { return this.#resource(id).memory; }
+  /** The one resource's Memory, or null with none or several. A device
+   * record names backing offsets, not resources, so a device can address
+   * group memory only while a single backing exists. */
+  sole(): WebAssembly.Memory | null {
+    if (this.#resources.size !== 1) return null;
+    for (const resource of this.#resources.values()) return resource.memory;
+    return null;
+  }
   pages(id: bigint): number { return this.memory(id).buffer.byteLength / PAGE; }
 
   grow(id: bigint, additional: number): number {
@@ -57,21 +65,6 @@ export class GroupMemoryResources {
   }
   write(id: bigint, address: number, input: Uint8Array): void {
     this.#bytes(id, address, input.byteLength).set(input);
-  }
-  /** Scatter/gather transport for a Rust-lent, immutable BO page descriptor.
-   * Preflight the complete span before copying any bytes. The descriptor's
-   * owner, lifetime and page selection remain kernel decisions. */
-  readPages(id: bigint, pages: readonly number[], offset: number, output: Uint8Array): number {
-    const spans = this.#pageSpans(id, pages, offset, output.length);
-    let copied = 0;
-    for (const span of spans) { output.set(span, copied); copied += span.length; }
-    return copied;
-  }
-  writePages(id: bigint, pages: readonly number[], offset: number, input: Uint8Array): number {
-    const spans = this.#pageSpans(id, pages, offset, input.length);
-    let copied = 0;
-    for (const span of spans) { span.set(input.subarray(copied, copied + span.length)); copied += span.length; }
-    return copied;
   }
   fill(id: bigint, address: number, length: number, byte: number): void {
     if (!Number.isInteger(byte) || byte < 0 || byte > 255) fail(ERRNO.EINVAL);
@@ -122,17 +115,5 @@ export class GroupMemoryResources {
       resource.words = new Int32Array(buffer);
     }
     return resource;
-  }
-  #pageSpans(id: bigint, pages: readonly number[], offset: number, length: number): Uint8Array[] {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !u32(length)
-        || offset > pages.length * PAGE || length > pages.length * PAGE - offset) fail(ERRNO.EFAULT);
-    const spans: Uint8Array[] = [];
-    for (let copied = 0; copied < length;) {
-      const logical = offset + copied, page = pages[Math.floor(logical / PAGE)], within = logical % PAGE;
-      if (!u32(page) || page === 0 || page >= MEMORY_GROUP_MAXIMUM_PAGES) fail(ERRNO.EFAULT);
-      const count = Math.min(length - copied, PAGE - within);
-      spans.push(this.#bytes(id, page * PAGE + within, count)); copied += count;
-    }
-    return spans;
   }
 }

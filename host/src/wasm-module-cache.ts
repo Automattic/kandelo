@@ -38,6 +38,8 @@
  * many small modules never fill the large budget.
  */
 
+import { registerWasmModuleReflection } from "./wasm-module-reflection";
+
 /** Which instantiation shape of a program's bytes a module was compiled for. */
 export type WasmModuleVariant = "program" | "thread";
 
@@ -428,7 +430,15 @@ export class WasmModuleCache {
     this.#stats.compiles += 1;
     this.#stats.compiledBytes += bytes.byteLength;
     try {
-      return await this.#compile(bytes);
+      const module = await this.#compile(bytes);
+      // WHY: [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Safari's
+      // JavaScriptCore compiles fork artifacts, which import an anyref
+      // table, but throws from WebAssembly.Module.imports() on them.
+      // Kernel-side policy (stat cache, psync) reads a program's imports in
+      // this realm, so bind the module to its exact bytes here, as process
+      // workers already do for the modules they compile.
+      registerWasmModuleReflection(module, bytes);
+      return module;
     } catch (error) {
       this.#stats.compileFailures += 1;
       throw error;
