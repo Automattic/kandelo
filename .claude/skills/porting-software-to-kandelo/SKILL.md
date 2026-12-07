@@ -117,7 +117,7 @@ instead, and what the final report must say: `docs/agent-guidance/packages-and-b
 "Partial images are development builds".
 
 Once the package builds, declare its files with `package=` ownership in the
-shell MANIFEST fragments under `images/vfs/manifests/shell/` and lock the
+shell manifest at `images/vfs/manifests/shell/shell.kandelo-manifest` and lock the
 dependency in `packages/registry/shell/package.toml`. Then compose a partial
 shell carrying the rootfs base and your package.
 

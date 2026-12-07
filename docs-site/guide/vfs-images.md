@@ -86,7 +86,7 @@ The partial-image build also writes a compressed disk to
 For custom images, use your own source tree and manifest:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs build ./MY-MANIFEST ./rootfs \
+node tools/mkrootfs/bin/mkrootfs.mjs build ./my-machine.kandelo-manifest ./rootfs \
   -o ./dist/my-machine.kandelo-disk \
   --kernel-abi "$abi"
 ```
@@ -155,7 +155,7 @@ node tools/mkrootfs/bin/mkrootfs.mjs extract ./dist/my-machine.kandelo-disk ./ou
   --manifest
 ```
 
-`--manifest` writes a sidecar manifest that preserves mode, uid, and gid values that the host filesystem usually cannot represent.
+`--manifest` writes `image.kandelo-manifest` in the output directory. The sidecar records modes, UIDs, and GIDs from the image for use with `mkrootfs build`.
 
 ## Patch An Existing Image
 

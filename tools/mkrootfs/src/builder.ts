@@ -66,7 +66,7 @@ const symlinkTargetDecoder = new TextDecoder("utf-8", {
 export interface BuildOptions {
   /** Absolute or repo-relative path to the implicit source tree (typically `images/rootfs/`). */
   sourceTree: string;
-  /** Absolute or repo-relative path to the MANIFEST file. */
+  /** Absolute or repo-relative path to the manifest file. */
   manifest: string;
   /** Additional manifests applied after `manifest`, in order. */
   manifestFragments?: string[];

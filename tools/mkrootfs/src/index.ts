@@ -3,13 +3,13 @@
 // VFS images.
 //
 // Usage:
-//   mkrootfs build <MANIFEST> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
+//   mkrootfs build <manifest> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
 //   mkrootfs inspect <image> [--metadata]
 //   mkrootfs extract <image> <outDir>
 //   mkrootfs add <image> <vfs-path> {--file <src>|--dir|--symlink <target>} [--mode=N] [--uid=N] [--gid=N] [--force]
 
 const USAGE = `Usage: mkrootfs {build|inspect|extract|add} ...
-  build   <MANIFEST> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
+  build   <manifest> <sourceTree> -o <output.kandelo-disk> [--compress] [options]
   inspect <image> [--metadata]
   extract <image> <outDir>
   add     <image> <vfs-path> {--file <src>|--dir|--symlink <target>} [--mode=N] [--uid=N] [--gid=N] [--force]

@@ -1,5 +1,5 @@
 // `mkrootfs add` — programmatically inject a single entry into an existing
-// VFS image, in place. Useful for ad-hoc edits when rebuilding from MANIFEST
+// VFS image, in place. Useful for ad-hoc edits when rebuilding from manifest
 // would be overkill.
 //
 // Three operation modes (mutually exclusive):

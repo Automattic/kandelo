@@ -395,7 +395,7 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
     if (node.lazySize === undefined && node.artifact === undefined) {
       throw err(lineNumber, sourcePath, `"${node.path}" requires lazy_size= with lazy_url=`);
     }
-    // Set-ID on bytes this image cannot vouch for. Refused in the MANIFEST,
+    // Set-ID on bytes this image cannot vouch for. Refused in the manifest,
     // which is the earliest place it is expressible and the place a person can
     // fix it. The kernel meets the same combination as a property of an image
     // already handed to it and demotes the bits instead of refusing the image,

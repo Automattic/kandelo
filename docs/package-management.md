@@ -341,7 +341,7 @@ The shell's ordered sections live in
 registration records the size and digest from the built package output,
 which both hosts verify when downloading it. Keep locked dependency versions in
 `packages/registry/shell/package.toml`. The shell checks the recipe graph
-against the same MANIFEST ownership fields used to select partial contents.
+against the same manifest ownership fields used to select partial contents.
 See [image content manifests](filesystem-layout.md#image-content-manifests)
 for the grammar and fragment collision rules.
 
@@ -2405,7 +2405,7 @@ What it contains:
 - the `rootfs` package's closure (bash, coreutils, grep, sed, gawk,
   findutils, diffutils, make, login, sudo, ...) and `ca-certificates`;
 - each named package, installed exactly as the canonical shell installs it:
-  the same MANIFEST entries, wrappers, exchange rules and
+  the same manifest entries, wrappers, exchange rules and
   `/etc/profile.d` script;
 - only the activities whose `requires` packages are present (see
   [docs/package-sessions.md](package-sessions.md) "Activity catalog and game
@@ -2413,7 +2413,7 @@ What it contains:
   that activity needs, e.g. `left out scummvm: needs scummvm, curl, unzip`.
 
 A partial image can select packages already declared by the canonical shell.
-Add the content with `package=` ownership to the shell MANIFEST fragments
+Add the content with `package=` ownership to the shell manifest
 and lock the dependency in `packages/registry/shell/package.toml`.
 Naming a base package is a no-op.
 

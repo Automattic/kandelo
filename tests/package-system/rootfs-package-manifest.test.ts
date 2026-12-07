@@ -117,7 +117,7 @@ function makeOriginalRootfsFixture(install = "lazy") {
   saveInputs();
   const packages = join(scratch, "PACKAGES.toml");
   writeFileSync(packages, `default_install = "${install}"\nlazy_url_prefix = "binaries/"\n[[packages]]\nname = "fixture"\n[[packages.outputs]]\nbinary = "${binaryRel}"\npath = "/usr/bin/fixture"\n`);
-  const out = join(scratch, "original.MANIFEST");
+  const out = join(scratch, "original.kandelo-manifest");
   const args = ["--packages", packages, "--binaries-dir", selectedRoot, "--original-inputs", inputs, "--out", out];
   const env = { WASM_POSIX_DEP_NAME: "rootfs", WASM_POSIX_DEPS_REGISTRY: join(scratch, "absent-registry") };
   return { scratch, selectedRoot, original, program, executable, originalFile, originalRel, digest, metadata,
@@ -361,7 +361,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         schema: 1,
       }),
     );
-    const out = join(scratch, "resolved.MANIFEST");
+    const out = join(scratch, "resolved.kandelo-manifest");
 
     const result = runGenerator([
       "--packages", packages,
@@ -391,7 +391,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const extra = runGenerator([
       "--packages", packages,
       "--resolved-output-map", resolved,
-      "--out", join(scratch, "extra.MANIFEST"),
+      "--out", join(scratch, "extra.kandelo-manifest"),
     ]);
     expect(extra.status).toBe(1);
     expect(extra.stderr).toContain("unconsumed resolved package output");
@@ -422,7 +422,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       ].join("\n"),
     );
     const stageRoot = join(scratch, "resolver-stage");
-    const out = join(scratch, "resolver.MANIFEST");
+    const out = join(scratch, "resolver.kandelo-manifest");
 
     const result = runGenerator(
       [
@@ -487,7 +487,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--stage-resolver-binaries",
       join(scratch, "missing-env-stage"),
       "--out",
-      join(scratch, "missing-env.MANIFEST"),
+      join(scratch, "missing-env.kandelo-manifest"),
     ]);
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("WASM_POSIX_DEP_FIXTURE_DIR is required");
@@ -501,7 +501,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         occupiedStage,
         "--out",
-        join(scratch, "occupied.MANIFEST"),
+        join(scratch, "occupied.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -537,7 +537,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -574,7 +574,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: linkedRoot },
     );
@@ -611,7 +611,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -750,7 +750,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       ].join("\n"),
     );
 
-    const selectedOut = join(scratch, "selected.MANIFEST");
+    const selectedOut = join(scratch, "selected.kandelo-manifest");
     const selected = runGenerator([
       "--packages",
       packages,
@@ -813,7 +813,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "",
       ].join("\n"),
     );
-    const out = join(scratch, "eager-default.MANIFEST");
+    const out = join(scratch, "eager-default.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -849,7 +849,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const scratch = makeScratch();
     const packages = join(scratch, "PACKAGES.toml");
     writeFileSync(packages, "");
-    const out = join(scratch, "invalid-default.MANIFEST");
+    const out = join(scratch, "invalid-default.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -869,7 +869,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
   it("keeps no-argument package builds canonical despite ambient release mode", () => {
     const { scratch, binaryRel, commonEnv } = makeRootfsBuildFixture();
-    const canonicalManifest = join(scratch, "canonical.MANIFEST");
+    const canonicalManifest = join(scratch, "canonical.kandelo-manifest");
     const canonicalImage = join(scratch, "canonical.vfs");
 
     const canonical = spawnSync(
@@ -898,7 +898,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
   it("makes only an explicit direct build eager despite ambient package mode", () => {
     const { scratch, binary, commonEnv } = makeRootfsBuildFixture();
-    const eagerManifest = join(scratch, "eager.MANIFEST");
+    const eagerManifest = join(scratch, "eager.kandelo-manifest");
     const eagerImage = join(scratch, "eager.vfs");
     const eager = spawnSync(
       "bash",
@@ -982,7 +982,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--binaries-dir",
       relative(repoRoot, selectedRoot),
       "--out",
-      join(scratch, "missing.MANIFEST"),
+      join(scratch, "missing.kandelo-manifest"),
     ]);
 
     expect(result.status).toBe(1);
@@ -1024,7 +1024,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--binaries-dir",
       relative(repoRoot, selectedRoot),
       "--out",
-      join(scratch, "noncanonical.MANIFEST"),
+      join(scratch, "noncanonical.kandelo-manifest"),
     ]);
 
     expect(result.status).toBe(1);
@@ -1058,7 +1058,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
           "",
         ].join("\n"),
       );
-      const out = join(scratch, "encoded.MANIFEST");
+      const out = join(scratch, "encoded.kandelo-manifest");
 
       const result = runGenerator([
         "--packages",
@@ -1104,7 +1104,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "",
       ].join("\n"),
     );
-    const out = join(scratch, "symlink.MANIFEST");
+    const out = join(scratch, "symlink.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -1157,7 +1157,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--binaries-dir",
         relative(repoRoot, selectedRoot),
         "--out",
-        join(scratch, "invalid.MANIFEST"),
+        join(scratch, "invalid.kandelo-manifest"),
       ]);
 
       expect(result.status).toBe(1);
@@ -1251,7 +1251,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     resolverRoot.write("local-binaries", eagerRel, "stale eager");
     resolverRoot.write("binaries", lazyRel, "fetched");
     const packages = writeFixturePackages(scratch, lazyRel, eagerRel);
-    const out = join(scratch, "resolved.MANIFEST");
+    const out = join(scratch, "resolved.kandelo-manifest");
 
     const result = runGenerator(["--packages", packages, "--out", out], resolverRoot.env);
 
@@ -1279,7 +1279,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     const scratch = makeScratch();
     const resolverRoot = makeResolverRoot();
     const packages = writeFixturePackages(scratch, "share/fixture/missing.dat", "share/fixture/also-missing.dat");
-    const out = join(scratch, "missing.MANIFEST");
+    const out = join(scratch, "missing.kandelo-manifest");
 
     const result = runGenerator(["--packages", packages, "--out", out], resolverRoot.env);
 

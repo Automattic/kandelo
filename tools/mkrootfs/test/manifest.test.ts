@@ -3,12 +3,12 @@ import { parseManifest, parseManifestSection } from "../src/manifest.ts";
 
 it("selects an install section without changing source line numbers", () => {
   const manifest = "# @section files\n/etc/test d 0755\n# @section links\n/bin/test l 0777 target=/usr/bin/test\n";
-  expect(parseManifestSection(manifest, "links", "image.MANIFEST")).toEqual([
+  expect(parseManifestSection(manifest, "links", "image.kandelo-manifest")).toEqual([
     expect.objectContaining({ path: "/bin/test", lineNumber: 4 }),
   ]);
   expect(parseManifest(manifest)).toHaveLength(2);
-  expect(() => parseManifestSection(manifest, "missing", "image.MANIFEST")).toThrow("missing section missing");
-  expect(() => parseManifestSection(manifest + "# @section links\n", "links", "image.MANIFEST"))
+  expect(() => parseManifestSection(manifest, "missing", "image.kandelo-manifest")).toThrow("missing section missing");
+  expect(() => parseManifestSection(manifest + "# @section links\n", "links", "image.kandelo-manifest"))
     .toThrow("duplicate section links");
 });
 
@@ -301,7 +301,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
 
     it("includes sourcePath in errors when provided", () => {
-      expect(() => parseManifest("/x  q  0644\n", "MANIFEST")).toThrow(/MANIFEST/);
+      expect(() => parseManifest("/x  q  0644\n", "image.kandelo-manifest")).toThrow(/image\.kandelo-manifest/);
     });
 
     it("reports invalid integer for uid", () => {
@@ -414,7 +414,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
 
     it("includes sourcePath in archive errors when provided", () => {
-      expect(() => parseManifest("archive  base=/usr\n", "MANIFEST")).toThrow(/MANIFEST/);
+      expect(() => parseManifest("archive  base=/usr\n", "image.kandelo-manifest")).toThrow(/image\.kandelo-manifest/);
     });
   });
 
@@ -504,7 +504,7 @@ describe("package-backed manifest entries", () => {
     ["/bin/app l 0777 target=/bin/other artifact=app", /file or directory/],
     ["/bin/app f 0755 artifact=app package=../app", /invalid package/],
   ] as const)("rejects %s", (line, error) => {
-    expect(() => parseManifest(line, "test.MANIFEST")).toThrow(error);
+    expect(() => parseManifest(line, "test.kandelo-manifest")).toThrow(error);
   });
 });
 

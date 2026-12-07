@@ -10,17 +10,17 @@ import { writeFileSync } from "node:fs";
 import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 import { buildImage } from "../builder.ts";
 
-const SUBCOMMAND_USAGE = `Usage: mkrootfs build <MANIFEST> <sourceTree> -o <output.kandelo-disk> [options]
+const SUBCOMMAND_USAGE = `Usage: mkrootfs build <manifest> <sourceTree> -o <output.kandelo-disk> [options]
 
 Required:
-  <MANIFEST>             path to the manifest file
+  <manifest>             path to the manifest file
   <sourceTree>           on-disk rootfs source directory (implicit src=)
   -o, --output <path>    write the VFS image to this path
 
 Options:
   --repo-root <path>     root for resolving relative src= and url= paths (default: cwd)
   --manifest-fragment <path>
-                        additional manifest to apply after MANIFEST (repeatable)
+                        additional manifest to apply after manifest (repeatable)
   --sab-size <bytes>     backing SharedArrayBuffer size (default: 16777216)
   --max-size <bytes>     maximum growable filesystem size
   --kernel-abi <n>       declare exact kernel ABI required by this VFS image
@@ -174,7 +174,7 @@ function parseArgs(args: string[]): ParsedArgs | "help" {
 
   if (positional.length !== 2) {
     throw new UsageError(
-      `expected 2 positional args (MANIFEST, sourceTree), got ${positional.length}`,
+      `expected 2 positional args (manifest, sourceTree), got ${positional.length}`,
     );
   }
   if (!output) {

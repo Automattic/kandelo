@@ -349,7 +349,7 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
   (`foot-docs`, `dbus-docs`, `ncurses-docs`).
 
 Ship pages for commands declared in `images/rootfs/packages.kandelo-manifest`
-or the relevant shell MANIFEST fragment. Name pages explicitly
+or the relevant section of the shell manifest. Name pages explicitly
 rather than globbing, because tarballs carry translations, changelogs that
 end in `.1`, and pages for tools that are not built. A file listing does
 not identify installable troff source: `less` keeps it in `less.nro` and

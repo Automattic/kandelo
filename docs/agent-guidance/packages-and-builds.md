@@ -437,7 +437,7 @@ they were not.
 Keep three rules:
 
 - A package enters a partial image only the way it enters the canonical
-  shell. Declare its entries with `package=` in the shell MANIFEST fragments
+  shell. Declare its entries with `package=` in the shell manifest
   and lock its dependency in the shell recipe.
 - The shell composer's partial mode is a selection, not a relaxation. Every
   installation step it guards must name the package that owns it, and the

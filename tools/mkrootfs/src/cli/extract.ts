@@ -6,7 +6,7 @@
 // survive the round-trip; uid/gid are dropped silently because the host
 // running `mkrootfs` is rarely root and `chown` would just fail.
 //
-// `--manifest` opts into a sidecar `<out-dir>/MANIFEST` capturing every entry's
+// `--manifest` writes a sidecar manifest capturing every entry's
 // uid/gid + mode in the manifest grammar from `src/manifest.ts`, so the tree is
 // fully round-trippable through `mkrootfs build` even though uid/gid weren't
 // preserved on the host filesystem.
@@ -27,6 +27,8 @@ import { join } from "node:path";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs.ts";
 import { describeImageLoadFailure } from "./image-load-failure.ts";
 
+const SIDECAR_NAME = "image.kandelo-manifest";
+
 const SUBCOMMAND_USAGE = `Usage: mkrootfs extract <image> <out-dir> [options]
 
 Required:
@@ -36,8 +38,7 @@ Required:
 Options:
   --force      extract even if <out-dir> exists (overlays; chmod/symlink may
                fail on existing entries)
-  --manifest   also write <out-dir>/MANIFEST capturing uid/gid + mode for
-               full round-trippability (host fs can't preserve uid/gid)
+  --manifest   write <out-dir>/${SIDECAR_NAME} with UID, GID and mode
   --help       print this message
 `;
 
@@ -155,7 +156,7 @@ function collectEntries(mfs: KandeloImageFs): ExtractEntry[] {
       });
     } else {
       // Skip device / fifo / socket — extract has no host-fs path that can
-      // create them without privileges. The MANIFEST sidecar still won't
+      // create them without privileges. The manifest sidecar still won't
       // capture them; that's an explicit limitation of the host-fs round-trip.
     }
   }
@@ -265,6 +266,11 @@ export async function runExtract(args: string[]): Promise<number> {
 
   const entries = collectEntries(mfs);
 
+  if (parsed.manifest && entries.some(({ path }) => path === `/${SIDECAR_NAME}`)) {
+    process.stderr.write(`mkrootfs extract: image already contains /${SIDECAR_NAME}; omit --manifest to extract it\n`);
+    return 1;
+  }
+
   try {
     writeEntries(parsed.outDir, entries);
   } catch (e) {
@@ -275,10 +281,10 @@ export async function runExtract(args: string[]): Promise<number> {
 
   if (parsed.manifest) {
     try {
-      writeFileSync(join(parsed.outDir, "MANIFEST"), formatManifest(entries));
+      writeFileSync(join(parsed.outDir, SIDECAR_NAME), formatManifest(entries));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`mkrootfs extract: failed to write MANIFEST: ${msg}\n`);
+      process.stderr.write(`mkrootfs extract: failed to write ${SIDECAR_NAME}: ${msg}\n`);
       return 1;
     }
   }
