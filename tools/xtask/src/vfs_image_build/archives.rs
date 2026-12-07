@@ -1,4 +1,4 @@
-use super::{Content, Entry, canonical_path, write_resident_file};
+use super::{Content, Entry, canonical_path, parse_replacements, valid_name, write_resident_file};
 use runtime_core::{rootfs, seal, zip};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,8 @@ pub(super) struct Archive {
     pub(super) base: String,
     pub(super) uid: u32,
     pub(super) gid: u32,
+    pub(super) package: Option<String>,
+    pub(super) replaces: Vec<String>,
     url: String,
     src: Option<String>,
     format: Format,
@@ -58,6 +60,8 @@ impl Archive {
             base: "/".into(),
             uid: 0,
             gid: 0,
+            package: None,
+            replaces: Vec::new(),
             url: String::new(),
             src: None,
             format: if lazy {
@@ -108,15 +112,9 @@ impl Archive {
                         archive.required.push(part.into());
                     }
                 }
-                // Package and entry IDs identify a declaration for other
-                // composers. This CLI resolves local paths against repo-root.
-                "id" | "package"
-                    if value.as_bytes()[0].is_ascii_alphanumeric()
-                        && value
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                        && (key == "id" || !value.bytes().any(|b| b.is_ascii_uppercase())) => {}
-                "replaces" => return Err("replaces= requires an imported base image".into()),
+                "id" if valid_name(value, true) => {}
+                "package" if valid_name(value, false) => archive.package = Some(value.into()),
+                "replaces" => archive.replaces = parse_replacements(value)?,
                 _ => return Err(format!("unsupported archive field {field:?}")),
             }
         }
@@ -185,6 +183,23 @@ pub(super) struct PlannedArchive<'a> {
     location: &'a str,
     bytes: Vec<u8>,
     members: Vec<Member>,
+}
+
+impl PlannedArchive<'_> {
+    pub(super) fn location(&self) -> &str {
+        self.location
+    }
+
+    pub(super) fn paths(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.members
+            .iter()
+            .filter(|m| !m.skip)
+            .map(|m| (m.path.as_str(), m.is_dir()))
+    }
+
+    pub(super) fn replacements(&self) -> &[String] {
+        &self.spec.replaces
+    }
 }
 
 fn zip_member(spec: &Archive, entry: zip::ZipEntry) -> Result<Member, String> {
@@ -377,14 +392,14 @@ pub(super) fn plan<'a>(
 pub(super) fn install(
     archives: Vec<PlannedArchive<'_>>,
     lazy_inode: &mut u64,
+    archive_id: &mut u32,
 ) -> Result<(), String> {
-    let mut archive_id = 0;
     for mut archive in archives {
         let id = if archive.spec.format == Format::EagerZip {
             None
         } else {
-            archive_id += 1;
-            Some(archive_id)
+            *archive_id = archive_id.checked_add(1).ok_or("archive IDs exhausted")?;
+            Some(*archive_id)
         };
         let result = install_archive(&mut archive, id, lazy_inode);
         result.map_err(|error| {

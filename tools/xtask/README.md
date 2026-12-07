@@ -16,6 +16,11 @@ it routes work through these commands. Key subcommands:
   an already resolved package fragment. Run `vfs-image build --help` for
   options. It accepts directories, resident files, standalone lazy files,
   symlinks, eager ZIPs, and deferred ZIP and Zstandard archives.
+  With `--base <disk>`, it applies the manifest and each
+  `--manifest-fragment` in order, inheriting the base's metadata and capacity
+  unless given a new capacity. Use `file.kandelo-manifest#section` to select
+  one section headed by `# @section section`. `--selection` accepts the package
+  list format from `xtask partial-image`.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

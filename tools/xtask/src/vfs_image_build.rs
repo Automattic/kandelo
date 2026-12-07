@@ -1,4 +1,4 @@
-//! Native assembly of the base rootfs and its resolved package fragment.
+//! Native assembly of a rootfs or ordered overlays on an existing disk.
 //! Both the browser image module and this tool use runtime-core's composition
 //! and export APIs so they produce the same filesystem and lazy records.
 
@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
+mod compose;
 pub(crate) mod rootfs_packages;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
-[--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]";
+[--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
+With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
+Use --selection <json> to apply only entries owned by selected packages.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
 
@@ -55,6 +58,8 @@ struct Entry {
     uid: u32,
     gid: u32,
     package: Option<String>,
+    requires: Vec<String>,
+    replaces: Vec<String>,
     content: Content,
 }
 
@@ -81,6 +86,29 @@ fn digest(input: &str) -> Result<[u8; 32], String> {
     Ok(digest)
 }
 
+fn valid_name(name: &str, uppercase: bool) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || (uppercase && byte.is_ascii_uppercase())
+                || b"._-".contains(&byte)
+        })
+}
+
+fn parse_replacements(value: &str) -> Result<Vec<String>, String> {
+    let mut seen = BTreeSet::new();
+    if !value
+        .split(',')
+        .all(|path| path != "/" && canonical_path(path) && seen.insert(path))
+    {
+        return Err("replaces= must list unique canonical absolute paths below /".into());
+    }
+    Ok(value.split(',').map(String::from).collect())
+}
+
 fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
     let mut fields = line
         .split_whitespace()
@@ -98,7 +126,9 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     mode: 0,
                     uid: archive.uid,
                     gid: archive.gid,
-                    package: None,
+                    package: archive.package.clone(),
+                    requires: Vec::new(),
+                    replaces: archive.replaces.clone(),
                     content: Content::Archive(archive),
                 })
             })
@@ -140,15 +170,31 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         let id = extras.remove("id");
         for (field, name) in [("package", package), ("id", id)] {
             if let Some(name) = name
-                && (!name.as_bytes()[0].is_ascii_alphanumeric()
-                    || !name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                    || (field == "package" && name.bytes().any(|byte| byte.is_ascii_uppercase())))
+                && !valid_name(name, field == "id")
             {
                 return Err(format!("invalid {field}={name}"));
             }
         }
+        let requires = extras.remove("requires").map_or_else(Vec::new, |value| {
+            value.split(',').map(String::from).collect()
+        });
+        if !requires.is_empty() {
+            if package.is_none() {
+                return Err("requires= needs an owning package=".into());
+            }
+            let mut seen = BTreeSet::new();
+            if !requires
+                .iter()
+                .all(|name| valid_name(name, false) && seen.insert(name))
+            {
+                return Err("requires= must list unique package names".into());
+            }
+        }
+        let replaces = extras
+            .remove("replaces")
+            .map(parse_replacements)
+            .transpose()?
+            .unwrap_or_default();
         let content = match kind {
             "d" => Content::Directory,
             "f" if extras.contains_key("artifact") => Content::Artifact {
@@ -191,9 +237,9 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         if path == "/" && !matches!(content, Content::Directory) {
             return Err("the root path must be a directory".into());
         }
-        Ok((mode, uid, gid, package, content))
+        Ok((mode, uid, gid, package, requires, replaces, content))
     })();
-    let (mode, uid, gid, package, content) =
+    let (mode, uid, gid, package, requires, replaces, content) =
         result.map_err(|error: String| format!("{location}: {error}"))?;
     Ok(Some(Entry {
         location,
@@ -202,6 +248,8 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         uid,
         gid,
         package: package.map(String::from),
+        requires,
+        replaces,
         content,
     }))
 }
@@ -209,11 +257,60 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
 fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     for path in paths {
-        let source = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-        for (index, line) in source.lines().enumerate() {
-            entries.extend(parse_entry(line, format!("{path} line {}", index + 1))?);
+        entries.extend(read_entries(path, None)?);
+    }
+    if let Some(entry) = entries.iter().find(|entry| !entry.replaces.is_empty()) {
+        return Err(format!(
+            "{}: replaces= requires an imported base image",
+            entry.location
+        ));
+    }
+    validate_manifest_entries(&entries)?;
+    Ok(entries)
+}
+
+fn section_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+fn read_entries(path: &str, section: Option<&str>) -> Result<Vec<Entry>, String> {
+    let source = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let mut entries = Vec::new();
+    let mut selected = section.is_none();
+    let mut found = selected;
+    for (index, line) in source.lines().enumerate() {
+        let location = format!("{path} line {}", index + 1);
+        if let Some(section) = section {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("#")
+                && parts.next() == Some("@section")
+                && let Some(name) = parts.next().filter(|name| section_name(name))
+                && parts.next().is_none()
+            {
+                selected = name == section;
+                if selected && found {
+                    return Err(format!("{location}: duplicate section {section}"));
+                }
+                found |= selected;
+            }
+        }
+        if selected {
+            entries.extend(parse_entry(line, location)?);
         }
     }
+    if !found {
+        return Err(format!(
+            "{path}: missing section {}",
+            section.unwrap_or_default()
+        ));
+    }
+    Ok(entries)
+}
+
+fn validate_manifest_entries(entries: &[Entry]) -> Result<(), String> {
     let mut paths = BTreeMap::<&str, &Entry>::new();
     for entry in entries
         .iter()
@@ -239,7 +336,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             }
         }
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn build(
@@ -267,23 +364,47 @@ fn build_tree(
 ) -> Result<Vec<u8>, String> {
     let archives = archives::plan(entries, repo)?;
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
+    // Match the image module's standalone inode allocation.
+    let mut lazy_inode = 0x7fff_0000;
+    apply_entries(entries, source_tree, repo, false, &mut lazy_inode)?;
+    archives::install(archives, &mut lazy_inode, &mut 0)?;
+    export_image(capacity, timestamp, metadata, |_, _| Err(Errno::EIO))
+}
+
+fn apply_entries(
+    entries: &[Entry],
+    source_tree: &Path,
+    repo: &Path,
+    overlay: bool,
+    lazy_inode: &mut u64,
+) -> Result<(), String> {
     let mut dirs: Vec<_> = entries
         .iter()
-        .filter(|e| matches!(e.content, Content::Directory) && e.path != "/")
+        .filter(|e| matches!(e.content, Content::Directory) && (overlay || e.path != "/"))
         .collect();
     dirs.sort_by_key(|e| e.path.bytes().filter(|b| *b == b'/').count());
     let check = |entry: &Entry, result: Result<(), Errno>| {
         result.map_err(|error| format!("{}: {}: {error:?}", entry.location, entry.path))
     };
     for entry in dirs {
-        check(
-            entry,
-            rootfs::mkdir(entry.path.as_bytes(), entry.mode, entry.uid, entry.gid),
-        )?;
+        let path = entry.path.as_bytes();
+        if overlay {
+            check(
+                entry,
+                rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
+            )?;
+            if rootfs::lstat(path).is_ok() {
+                if entry.uid != 0 || entry.gid != 0 {
+                    check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
+                }
+                if entry.mode != 0o755 || entry.uid != 0 || entry.gid != 0 {
+                    check(entry, rootfs::chmod(path, entry.mode))?;
+                }
+                continue;
+            }
+        }
+        check(entry, rootfs::mkdir(path, entry.mode, entry.uid, entry.gid))?;
     }
-    // Match the module bridge's standalone inode allocation. The filesystem
-    // may allocate parent directories between successive registrations.
-    let mut lazy_inode = 0x7fff_0000;
     for entry in entries {
         let path = entry.path.as_bytes();
         let (source, lazy_url) = match &entry.content {
@@ -298,7 +419,7 @@ fn build_tree(
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
-                    insert_standalone(entry, url, *size, digest.as_ref(), &mut lazy_inode),
+                    insert_standalone(entry, url, *size, digest.as_ref(), lazy_inode),
                 )?;
                 continue;
             }
@@ -310,13 +431,7 @@ fn build_tree(
             let digest = Sha256::digest(&bytes).into();
             check(
                 entry,
-                insert_standalone(
-                    entry,
-                    url,
-                    bytes.len() as u64,
-                    Some(&digest),
-                    &mut lazy_inode,
-                ),
+                insert_standalone(entry, url, bytes.len() as u64, Some(&digest), lazy_inode),
             )?;
         } else {
             check(
@@ -338,17 +453,22 @@ fn build_tree(
             )?;
         }
     }
-    archives::install(archives, &mut lazy_inode)?;
+    Ok(())
+}
 
+fn export_image(
+    capacity: u64,
+    timestamp: u64,
+    metadata: &[u8],
+    mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<Vec<u8>, String> {
     rootfs::set_image_options(capacity, Some(timestamp), metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
     let mut image = Vec::new();
     let mut chunk = vec![0; 1 << 20];
     loop {
-        let count = rootfs::export_container_read(image.len() as i64, &mut chunk, &mut |_, _| {
-            Err(Errno::EIO)
-        })
-        .map_err(|e| format!("export image: {e:?}"))?;
+        let count = rootfs::export_container_read(image.len() as i64, &mut chunk, &mut source)
+            .map_err(|e| format!("export image: {e:?}"))?;
         if count == 0 {
             return Ok(image);
         }
@@ -417,6 +537,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut capacity = None;
     let mut kernel_abi = None;
     let mut snapshot = None;
+    let mut base = None;
+    let mut selection = None;
     let mut compress = false;
     let mut seen = BTreeSet::new();
     let mut rest = rest.iter().map(String::as_str);
@@ -434,6 +556,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{key} requires a value"))?;
         match key {
             "--manifest-fragment" => manifests.push(value),
+            "--base" => base = Some(Path::new(value)),
+            "--selection" => selection = Some(Path::new(value)),
             "--repo-root" => repo = Path::new(value),
             "--output" => output = Some(value),
             "--sab-size" => sab_size = value.parse().map_err(|_| "invalid --sab-size")?,
@@ -447,15 +571,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let output = output.ok_or("missing -o <output>")?;
-    let capacity = match capacity {
-        Some(value) => value,
-        None => sab_size
-            .checked_mul(4)
-            .ok_or("default capacity overflows")?,
-    };
-    if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
-        return Err("capacity must cover a positive --sab-size and fit in i64".into());
-    }
     if snapshot.is_some() && kernel_abi.is_none() {
         return Err("--abi-snapshot-sha256 requires --kernel-abi".into());
     }
@@ -481,15 +596,44 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let entries = read_manifest(&manifests)?;
-    let image = build(
-        &entries,
-        Path::new(source_tree),
-        repo,
-        capacity,
-        epoch * 1000,
-        &metadata,
-    )?;
+    let image = if let Some(base) = base {
+        if kernel_abi.is_some() || seen.contains("--sab-size") {
+            return Err(
+                "--base inherits ABI metadata and uses --max-size to override capacity".into(),
+            );
+        }
+        compose::run(
+            base,
+            &manifests,
+            Path::new(source_tree),
+            repo,
+            capacity,
+            epoch * 1000,
+            selection,
+        )?
+    } else {
+        if selection.is_some() {
+            return Err("--selection requires --base".into());
+        }
+        let capacity = match capacity {
+            Some(value) => value,
+            None => sab_size
+                .checked_mul(4)
+                .ok_or("default capacity overflows")?,
+        };
+        if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
+            return Err("capacity must cover a positive --sab-size and fit in i64".into());
+        }
+        let entries = read_manifest(&manifests)?;
+        build(
+            &entries,
+            Path::new(source_tree),
+            repo,
+            capacity,
+            epoch * 1000,
+            &metadata,
+        )?
+    };
     let bytes = if compress || output.ends_with(".zst") {
         compress_image(&image).map_err(|error| format!("compress image: {error}"))?
     } else {
