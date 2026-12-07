@@ -5726,16 +5726,73 @@ export class CentralizedKernelWorker {
 
   /**
    * The kernel calls a deferred-resource resolution feeds: resolved bytes,
-   * restarts and outcomes. `schedule` is this Worker's immediate queue (the
-   * one syscall retries use), which the transport yields to between pieces.
+   * restarts and outcomes. Each call is one kernel entry, run on a later task
+   * of this Worker and in order with the kernel's other ingress.
+   *
+   * WHY: a transfer runs on its own schedule, between syscalls, audio frames
+   * and timers. A direct call from it would enter the kernel while other
+   * ingress is queued, which the entry gate refuses, and the transfer would
+   * fail with bytes the kernel never saw. Taking a later task also bounds the
+   * work: a resource that arrives as one giant chunk is handed over in small
+   * pieces with other work between them.
    */
   rootfsResolutionKernel(): ResolutionKernel {
     return {
-      resolveData: (request, bytes) => this.#kernel.resolveData(request, bytes),
-      resolveRestart: (request) => this.#kernel.resolveRestart(request),
-      resolveEnd: (request, status) => this.#kernel.resolveEnd(request, status),
-      schedule: (work) => { this.#registerImmediate(work); },
+      resolveData: (request, bytes) => this.#resolutionEntry(
+        "deferred resolution data",
+        (entry) => {
+          if (bytes.byteLength === 0) return 0;
+          return this.#requireMainScratchRegion().withLease((lease) => {
+            lease.copyFrom(bytes, 0, 0, bytes.byteLength);
+            return this.#invokeEntryScratchExport(entry, lease, "kernel_resolve_data", [
+              request,
+              lease.exportPointer(0, bytes.byteLength),
+              bytes.byteLength,
+            ]);
+          });
+        },
+      ),
+      resolveRestart: (request) => this.#resolutionEntry(
+        "deferred resolution restart",
+        (entry) => {
+          const restart = this.#kernelInstanceForEntry(entry).exports
+            .kernel_resolve_restart as (request: number) => number;
+          return restart(request);
+        },
+      ),
+      resolveEnd: (request, status) => this.#resolutionEntry(
+        "deferred resolution end",
+        (entry) => {
+          const end = this.#kernelInstanceForEntry(entry).exports
+            .kernel_resolve_end as (request: number, status: number) => number;
+          return end(request, status);
+        },
+      ),
     };
+  }
+
+  /**
+   * Run `call` as one kernel entry on a later task, settling with its result.
+   * After a fatal kernel failure the entry never runs and the result never
+   * settles: the kernel generation is gone, and its teardown ends transfers.
+   */
+  #resolutionEntry(
+    label: string,
+    call: (entry: KernelWorkerEntryContext) => number,
+  ): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.#registerImmediate(() => {
+        this.#runOrDeferKernelEntry(label, (entry) => {
+          try {
+            resolve(call(entry));
+          } catch (error) {
+            reject(error);
+            this.#rethrowKernelEntryFatal(error);
+          }
+          return undefined;
+        });
+      });
+    });
   }
 
   /**
@@ -5751,31 +5808,38 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Run one kernel background step on its own task, and schedule the next
-   * while the kernel reports more. Yielding between steps is the host's
-   * part of the bound: each step is small, and other work runs between them.
+   * Run one kernel background step as its own kernel entry, on its own task,
+   * and schedule the next while the kernel reports more. Yielding between
+   * steps is the host's part of the bound: each step is small, and other work
+   * runs between them. Each step is ordinary ingress, queued behind any other.
    */
   #scheduleBackgroundStep(): void {
     if (this.#backgroundStepScheduled) return;
     this.#backgroundStepScheduled = true;
     this.#registerImmediate(() => {
-      this.#backgroundStepScheduled = false;
-      let flags: number;
-      try {
-        flags = this.#kernel.backgroundStep();
-      } catch (error) {
-        this.#backgroundPending = false;
-        this.#settleDeferredWaiters();
-        console.error("Kernel background step failed", error);
-        return;
-      }
-      if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
-      if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
-        this.#scheduleBackgroundStep();
-      } else {
-        this.#backgroundPending = false;
-        this.#settleDeferredWaiters();
-      }
+      this.#runOrDeferKernelEntry("kernel background step", (entry) => {
+        this.#backgroundStepScheduled = false;
+        let flags: number;
+        try {
+          const step = this.#kernelInstanceForEntry(entry).exports
+            .kernel_background_step as () => number;
+          flags = step();
+        } catch (error) {
+          this.#rethrowKernelEntryFatal(error);
+          this.#backgroundPending = false;
+          this.#settleDeferredWaiters();
+          console.error("Kernel background step failed", error);
+          return undefined;
+        }
+        if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
+        if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
+          this.#scheduleBackgroundStep();
+        } else {
+          this.#backgroundPending = false;
+          this.#settleDeferredWaiters();
+        }
+        return undefined;
+      });
     });
   }
 

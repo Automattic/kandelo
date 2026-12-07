@@ -153,12 +153,13 @@ function timeoutError(message: string): Error {
 async function readBoundedResponse(
   response: Response,
   maxBytes: number | undefined,
-  sink: { reset(): void; write(bytes: Uint8Array): void | Promise<void> },
+  sink: { reset(): void | Promise<void>; write(bytes: Uint8Array): void | Promise<void> },
   onProgress: DeferredByteProgress | undefined,
   transfer: LazyTransfer,
 ): Promise<number> {
   const { signal } = transfer;
-  sink.reset();
+  await sink.reset();
+  if (signal.aborted) throw signal.reason;
   const header = response.headers.get("content-length");
   const advertised = header !== null && /^\d+$/.test(header.trim()) ? Number(header) : undefined;
   if (maxBytes !== undefined && advertised !== undefined && advertised > maxBytes) {
@@ -303,7 +304,7 @@ export async function streamLazyResourceBytes(
   fetcher: LazyFetch,
   url: string,
   maxBytes: number,
-  sink: { reset(): void; write(bytes: Uint8Array): void | Promise<void> },
+  sink: { reset(): void | Promise<void>; write(bytes: Uint8Array): void | Promise<void> },
   onProgress?: DeferredByteProgress,
   options?: LazyTransferOptions,
 ): Promise<number> {

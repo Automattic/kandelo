@@ -956,22 +956,23 @@ test("OPFS deferred resolution isolates deployment aliases", async ({ page, base
           const requests = new Map();
           const resources = new Map();
           let end = 0;
+          // Each call is a kernel entry on a later task, as on the Worker.
+          const entry = call => new Promise(resolve => setTimeout(() => resolve(call()), 0));
           const kernel = {
-            resolveData(request, bytes) {
+            resolveData: (request, bytes) => entry(() => {
               const resource = requests.get(request);
               writes.push([...bytes]);
               store.writeAt(resource.offset + resource.length, bytes);
               resource.length += bytes.byteLength;
               return 0;
-            },
-            resolveRestart(request) { requests.get(request).length = 0; return 0; },
-            resolveEnd(request, status) {
+            }),
+            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
+            resolveEnd: (request, status) => entry(() => {
               const resource = requests.get(request);
               resource.state = status === 0 ? "ready" : "failed";
               resource.errno = status;
               return 0;
-            },
-            schedule: work => setTimeout(work, 0),
+            }),
           };
           let resolution;
           let settled;
@@ -1076,22 +1077,23 @@ test("OPFS deferred resolution deadlines release stalled work without late write
           const requests = new Map();
           const resources = new Map();
           let end = 0;
+          // Each call is a kernel entry on a later task, as on the Worker.
+          const entry = call => new Promise(resolve => setTimeout(() => resolve(call()), 0));
           const kernel = {
-            resolveData(request, bytes) {
+            resolveData: (request, bytes) => entry(() => {
               const resource = requests.get(request);
               writes.push([...bytes]);
               store.writeAt(resource.offset + resource.length, bytes);
               resource.length += bytes.byteLength;
               return 0;
-            },
-            resolveRestart(request) { requests.get(request).length = 0; return 0; },
-            resolveEnd(request, status) {
+            }),
+            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
+            resolveEnd: (request, status) => entry(() => {
               const resource = requests.get(request);
               resource.state = status === 0 ? "ready" : "failed";
               resource.errno = status;
               return 0;
-            },
-            schedule: work => setTimeout(work, 0),
+            }),
           };
           let resolution;
           let settled;

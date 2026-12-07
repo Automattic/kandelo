@@ -4566,7 +4566,12 @@ they arrive, at most 64 KiB per background step (`kernel_background_step`),
 so a large file that arrives in one burst is still hashed in bounded steps
 and never inside a transfer call or a read. The kernel asks for steps with
 `host_kernel_wake`; the host runs one step per task on the Worker's
-immediate queue, between other work, while the kernel reports more. Each
+immediate queue, between other work, while the kernel reports more. Every
+transfer call and every step is ordinary kernel ingress: it runs on its own
+task, through the kernel entry gate and in order behind ingress already
+queued there, such as audio frames. A transfer that called the kernel
+directly would be refused whenever other ingress was queued, and its file
+would fail to read. Each
 resource keeps its own check, reset whenever its stored bytes are
 rewritten. Every other step goes to the oldest resource with work, and the
 rest go through resources in order of age, so a stream of new files cannot

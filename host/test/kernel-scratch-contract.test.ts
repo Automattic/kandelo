@@ -605,17 +605,17 @@ const reviewedScalarKernelExportCall = (
 
 const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.resolveRestart::kernel-export-direct-use::restart(request)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::restart(request)",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_resolve_restart takes one Rust-issued resolution request id and restarts its received count; it returns an i32 status. No kernel pointer, byte range or scratch reservation crosses the call.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.resolveEnd::kernel-export-direct-use::end(request, status)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status)",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.backgroundStep::kernel-export-direct-use::step()",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
   },

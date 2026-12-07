@@ -1843,37 +1843,6 @@ export class WasmPosixKernel {
     this.#kernelWake = wake;
   }
 
-  /** The next resolved bytes of `request`: 0 or a negated errno. */
-  resolveData(request: number, bytes: Uint8Array): number {
-    if (bytes.byteLength === 0) return 0;
-    return this.#requireApiScratch().withLease((scratch) => {
-      scratch.copyFrom(bytes, 0, 0, bytes.byteLength);
-      return scratch.invokeKernelExport("kernel_resolve_data", [
-        request,
-        scratch.exportPointer(0, bytes.byteLength),
-        bytes.byteLength,
-      ]);
-    });
-  }
-
-  /** `request` restarts from its first byte: 0 or a negated errno. */
-  resolveRestart(request: number): number {
-    const restart = this.#instance!.exports.kernel_resolve_restart as (request: number) => number;
-    return restart(request);
-  }
-
-  /** `request` ended with `status` (0 or a negated errno): 0 or a negated errno. */
-  resolveEnd(request: number, status: number): number {
-    const end = this.#instance!.exports.kernel_resolve_end as (request: number, status: number) => number;
-    return end(request, status);
-  }
-
-  /** One bounded step of kernel background work: `host_kernel_wake` bits. */
-  backgroundStep(): number {
-    const step = this.#instance!.exports.kernel_background_step as () => number;
-    return step();
-  }
-
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
     this.#rootfsExportLazyResolver = resolve;
   }

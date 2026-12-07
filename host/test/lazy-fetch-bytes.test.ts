@@ -15,12 +15,13 @@ function resolveThrough(fetcher: LazyFetch, maxBytes: number, onProgress?: (even
   const received: number[] = [];
   const ends: number[] = [];
   let ended!: () => void;
-  const done = new Promise<void>((resolve) => { ended = resolve; });
+  // The transport reports the outcome once the kernel has taken it.
+  const done = new Promise<void>((resolve) => { ended = resolve; })
+    .then(() => new Promise<void>((resolve) => { setTimeout(resolve, 0); }));
   const kernel: ResolutionKernel = {
-    resolveData: (_request, bytes) => { received.push(...bytes); return 0; },
-    resolveRestart: () => { received.length = 0; return 0; },
-    resolveEnd: (_request, status) => { ends.push(status); ended(); return 0; },
-    schedule: (work) => work(),
+    resolveData: async (_request, bytes) => { received.push(...bytes); return 0; },
+    resolveRestart: async () => { received.length = 0; return 0; },
+    resolveEnd: async (_request, status) => { ends.push(status); ended(); return 0; },
   };
   const { resolution } = buildRootfsResolution((uri, _size, _reload, sink, progress, signal) =>
     streamLazyResourceBytes(fetcher, uri, maxBytes, sink, progress, { signal }), () => kernel, onProgress);

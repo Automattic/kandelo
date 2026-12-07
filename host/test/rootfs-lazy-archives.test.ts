@@ -17,16 +17,20 @@ import { MAX_RESOLVED_STORE_IO_BYTES } from "../src/vfs/resolved-store";
  * steps; it is tested in `runtime-core::resolved`.
  */
 
-/** A kernel that records the calls a resolution makes; scheduled work runs
- * only when the test says so. */
+/** A kernel that records the calls a resolution makes. Each call is a kernel
+ * entry on a later task, as on the kernel Worker; tasks run only when the
+ * test says so. */
 function recordingKernel() {
   const calls: string[] = [];
   const queue: Array<() => void> = [];
+  const results = { data: 0 };
+  const entry = (call: string, result: () => number) => new Promise<number>((resolve) => {
+    queue.push(() => { calls.push(call); resolve(result()); });
+  });
   const kernel: ResolutionKernel = {
-    resolveData: (request, bytes) => { calls.push(`data ${request} ${bytes.byteLength}`); return 0; },
-    resolveRestart: (request) => { calls.push(`restart ${request}`); return 0; },
-    resolveEnd: (request, status) => { calls.push(`end ${request} ${status}`); return 0; },
-    schedule: (work) => { queue.push(work); },
+    resolveData: (request, bytes) => entry(`data ${request} ${bytes.byteLength}`, () => results.data),
+    resolveRestart: (request) => entry(`restart ${request}`, () => 0),
+    resolveEnd: (request, status) => entry(`end ${request} ${status}`, () => 0),
   };
   /** Run the queued tasks one at a time, letting promises settle between. */
   const runTasks = async () => {
@@ -38,7 +42,7 @@ function recordingKernel() {
       work();
     }
   };
-  return { kernel, calls, queue, runTasks };
+  return { kernel, calls, queue, results, runTasks };
 }
 
 /** A resolution whose transfer the test completes. */
@@ -73,7 +77,7 @@ function flush(): Promise<void> {
 }
 
 describe("deferred resource resolution", () => {
-  it("hands a giant chunk to the kernel one store-sized piece per task, then ends it", async () => {
+  it("hands a giant chunk to the kernel one store-sized piece per kernel entry, then ends it", async () => {
     const { kernel, calls, queue, runTasks } = recordingKernel();
     const transfer = gatedResolve();
     const { resolution, inFlight } = buildRootfsResolution(transfer.resolveBytes, () => kernel);
@@ -82,14 +86,15 @@ describe("deferred resource resolution", () => {
     expect(inFlight()).toBe(true);
     await transfer.started;
     const done = transfer.finish(async (sink) => {
-      sink.reset();
+      // Before any bytes there is nothing to restart.
+      await sink.reset();
       // One large network chunk: the kernel receives it in store-sized pieces.
       await sink.write(new Uint8Array(2 * MAX_RESOLVED_STORE_IO_BYTES + 5));
       return 2 * MAX_RESOLVED_STORE_IO_BYTES + 5;
     });
     await flush();
-    expect(calls).toEqual(["restart 7"]);
-    // Each piece waits for its own task on the kernel Worker's queue.
+    expect(calls).toEqual([]);
+    // Each piece is its own kernel entry, on its own task.
     for (const expected of [MAX_RESOLVED_STORE_IO_BYTES, MAX_RESOLVED_STORE_IO_BYTES, 5]) {
       expect(queue).toHaveLength(1);
       queue.shift()!();
@@ -97,9 +102,10 @@ describe("deferred resource resolution", () => {
       expect(calls.filter((call) => call.startsWith("data")).at(-1)).toBe(`data 7 ${expected}`);
     }
     await done;
+    await flush();
+    expect(inFlight(), "in flight until the kernel takes the outcome").toBe(true);
     await runTasks();
     expect(calls).toEqual([
-      "restart 7",
       `data 7 ${MAX_RESOLVED_STORE_IO_BYTES}`,
       `data 7 ${MAX_RESOLVED_STORE_IO_BYTES}`,
       "data 7 5",
@@ -109,21 +115,39 @@ describe("deferred resource resolution", () => {
   });
 
   it("ends a failed transfer with its errno", async () => {
-    const { kernel, calls } = recordingKernel();
+    const { kernel, calls, runTasks } = recordingKernel();
     const transfer = gatedResolve();
     const { resolution, inFlight } = buildRootfsResolution(transfer.resolveBytes, () => kernel);
     resolution.resolve(3, "a", 10, true);
     expect(transfer.calls[0]!.reload).toBe(true);
     await transfer.started;
     transfer.fail(Object.assign(new Error("stalled"), { name: "TimeoutError" }));
-    await flush();
+    await runTasks();
     expect(calls).toEqual(["end 3 -110"]);
     expect(inFlight()).toBe(false);
   });
 
-  it("stops a transfer the kernel refused without ending it a second time", async () => {
+  it("restarts the kernel's count when a transfer starts over after handing over bytes", async () => {
     const { kernel, calls, runTasks } = recordingKernel();
-    kernel.resolveData = (request) => { calls.push(`data ${request}`); return -27; };
+    const transfer = gatedResolve();
+    const { resolution } = buildRootfsResolution(transfer.resolveBytes, () => kernel);
+    resolution.resolve(9, "a", 3, false);
+    await transfer.started;
+    const done = transfer.finish(async (sink) => {
+      await sink.write(new Uint8Array(3));
+      await sink.reset();
+      await sink.write(new Uint8Array(2));
+      return 2;
+    });
+    await runTasks();
+    await done;
+    await runTasks();
+    expect(calls).toEqual(["data 9 3", "restart 9", "data 9 2", "end 9 0"]);
+  });
+
+  it("stops a transfer the kernel refused without ending it a second time", async () => {
+    const { kernel, calls, results, runTasks } = recordingKernel();
+    results.data = -27;
     const transfer = gatedResolve();
     const { resolution, inFlight } = buildRootfsResolution(transfer.resolveBytes, () => kernel);
     resolution.resolve(4, "a", 1, false);
@@ -133,7 +157,7 @@ describe("deferred resource resolution", () => {
     await runTasks();
     await refused;
     await flush();
-    expect(calls).toEqual(["data 4"]);
+    expect(calls).toEqual(["data 4 2"]);
     expect(inFlight()).toBe(false);
   });
 
@@ -165,18 +189,17 @@ describe("deferred resource resolution", () => {
     }).catch(() => undefined);
     await flush();
     queue.shift()!();
-    await flush();
     resolution.cancel(8);
-    queue.shift()!();
     await done;
     expect(calls).toEqual([`data 8 ${MAX_RESOLVED_STORE_IO_BYTES}`]);
+    expect(queue, "no further piece is handed over").toEqual([]);
   });
 
   it("ends every in-flight resolution in the kernel when the transport closes", async () => {
     // A closing transport aborts its transfers. The kernel must hear that each
     // one ended, or a reader waiting on it keeps getting EAGAIN until its own
     // backstop expires, which outlasts a machine's graceful shutdown.
-    const { kernel, calls } = recordingKernel();
+    const { kernel, calls, runTasks } = recordingKernel();
     const { resolution, inFlight, dispose } = buildRootfsResolution(
       (_uri, _size, _reload, _sink, _progress, signal) => new Promise<number>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -188,7 +211,7 @@ describe("deferred resource resolution", () => {
     resolution.cancel(2);
     expect(inFlight()).toBe(true);
     dispose();
-    await flush();
+    await runTasks();
     // The kernel cancelled request 2 itself, so only request 1 is ended here.
     expect(calls).toEqual(["end 1 -5"]);
     expect(inFlight()).toBe(false);

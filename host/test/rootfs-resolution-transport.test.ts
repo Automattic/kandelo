@@ -55,17 +55,17 @@ function fakeNativeKernel(limits: Map<string, number>) {
   const requests = new Map<number, string>();
   let next = 1;
   const resolutionKernel: ResolutionKernel = {
-    resolveData: (request, bytes) => { resources.get(requests.get(request)!)!.bytes.push(...bytes); return 0; },
-    resolveRestart: (request) => { resources.get(requests.get(request)!)!.bytes = []; return 0; },
-    resolveEnd: (request, status) => {
+    // Any later turn will do for this stand-in; each call being its own kernel
+    // entry on its own task is tested in rootfs-lazy-archives.test.ts. A
+    // microtask keeps fake-timer tests from waiting on a timer they never
+    // advance.
+    resolveData: async (request, bytes) => { resources.get(requests.get(request)!)!.bytes.push(...bytes); return 0; },
+    resolveRestart: async (request) => { resources.get(requests.get(request)!)!.bytes = []; return 0; },
+    resolveEnd: async (request, status) => {
       resources.get(requests.get(request)!)!.state = status === 0 ? "ready" : "failed";
       settle();
       return 0;
     },
-    // Any later turn will do for this stand-in; the transport's per-piece
-    // yield is tested in rootfs-lazy-archives.test.ts. A microtask keeps
-    // fake-timer tests from waiting on a timer they never advance.
-    schedule: (work) => { void Promise.resolve().then(work); },
   };
   const native = {
     configureRootfsOverlay: (
@@ -168,15 +168,14 @@ describe("deferred resolution transport", () => {
     let ended!: (status: number) => void;
     const done = new Promise<number>((resolve) => { ended = resolve; });
     const kernel: ResolutionKernel = {
-      resolveData: (_request, bytes) => {
+      resolveData: async (_request, bytes) => {
         pieces++;
         largest = Math.max(largest, bytes.byteLength);
         written += store.writeAt(written, bytes);
         return 0;
       },
-      resolveRestart: () => 0,
-      resolveEnd: (_request, status) => { ended(status); return 0; },
-      schedule: (work) => work(),
+      resolveRestart: async () => 0,
+      resolveEnd: async (_request, status) => { ended(status); return 0; },
     };
     const size = 96 * 1024 * 1024;
     let sent = 0;

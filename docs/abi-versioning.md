@@ -32,7 +32,9 @@ the transfer. The kernel asks for those steps through the `host_kernel_wake`
 import (bit 1: background work is pending; bit 2: a resource settled, so
 waiting readers should retry). The host records the request and later calls
 the required `kernel_background_step` export, one call per task, yielding to
-other work between calls; it never runs a step from inside the wake.
+other work between calls; it never runs a step from inside the wake. Each
+transfer call and each step is its own kernel entry, queued in order with the
+kernel's other ingress.
 `host_resolution_rejected` reports refused bytes to the operator. This removes `host_fetch_deferred`, `host_discard_deferred` and
 `kernel_rootfs_deferred_transfer_size_address` (host-adapter 42). Rebuild the
 kernel and host together. Program ABI 56 and its digest are unchanged.

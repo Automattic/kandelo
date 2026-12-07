@@ -136,21 +136,23 @@ function report(
   }
 }
 
-/** The kernel calls a resolution feeds (`kernel_resolve_*`). */
+/**
+ * The kernel calls a resolution feeds (`kernel_resolve_*`). Each is one
+ * kernel entry, run on a later task of the kernel Worker and in order with
+ * the kernel's other ingress; each settles with 0 or a negated errno.
+ */
 export interface ResolutionKernel {
-  /** The next resolved bytes, at most {@link MAX_RESOLVED_STORE_IO_BYTES}; 0 or a negated errno. */
-  resolveData(request: number, bytes: Uint8Array): number;
-  /** The resolution restarts from its first byte; 0 or a negated errno. */
-  resolveRestart(request: number): number;
-  /** The resolution ended (0, or a negated errno); 0 or a negated errno. */
-  resolveEnd(request: number, status: number): number;
-  /** Run `work` on the kernel Worker's task queue, between other work. */
-  schedule(work: () => void): void;
+  /** The next resolved bytes, at most {@link MAX_RESOLVED_STORE_IO_BYTES}. */
+  resolveData(request: number, bytes: Uint8Array): Promise<number>;
+  /** The resolution restarts from its first byte. */
+  resolveRestart(request: number): Promise<number>;
+  /** The resolution ended (0, or a negated errno). */
+  resolveEnd(request: number, status: number): Promise<number>;
 }
 
 /** Deliver a resolution's bytes: `reset` restarts it, `write` appends. */
 export interface ResolutionSink {
-  reset(): void;
+  reset(): Promise<void>;
   write(bytes: Uint8Array): Promise<void>;
 }
 
@@ -192,10 +194,10 @@ class ResolutionFailure extends Error {
  * not this module's business at all; the kernel Worker runs those steps when
  * the kernel asks (`host_kernel_wake`).
  *
- * Handing bytes over is bounded per task: before each piece of at most
- * {@link MAX_RESOLVED_STORE_IO_BYTES}, the transfer yields to the kernel
- * Worker's task queue, so a resource that arrives as one giant chunk is still
- * copied in small pieces with other work between them.
+ * Handing bytes over is bounded per task: each piece of at most
+ * {@link MAX_RESOLVED_STORE_IO_BYTES} is its own kernel entry on its own task,
+ * so a resource that arrives as one giant chunk is still copied in small
+ * pieces with other work between them.
  * Progress belongs to the transfer, so reporting it stays here.
  */
 export function buildRootfsResolution(
@@ -210,7 +212,10 @@ export function buildRootfsResolution(
 } {
   const transfers = new Map<number, AbortController>();
   let disposed = false;
-  const nextTurn = () => new Promise<void>((resolve) => { kernel().schedule(resolve); });
+  const end = (request: number, status: number, when: string): Promise<void> =>
+    kernel().resolveEnd(request, status).then(() => undefined, (error: unknown) => {
+      console.error(`Deferred resolution could not be ended ${when}`, error);
+    });
 
   const resolve = (request: number, uri: string, size: number, reload: boolean): number => {
     if (disposed) return EIO;
@@ -220,16 +225,20 @@ export function buildRootfsResolution(
     transfers.set(request, controller);
     const base = { id: uri, kind: "file" as const, url: uri };
     report(onProgress, { ...base, status: "started", loadedBytes: 0 });
+    let delivered = false;
     const sink: ResolutionSink = {
-      reset: () => {
-        const result = kernel().resolveRestart(request);
+      // A retry restarts the kernel's count; before any bytes there is none.
+      reset: async () => {
+        if (!delivered) return;
+        const result = await kernel().resolveRestart(request);
         if (result < 0) throw new ResolutionFailure(result);
+        delivered = false;
       },
       write: async (bytes) => {
         for (let at = 0; at < bytes.byteLength; at += MAX_RESOLVED_STORE_IO_BYTES) {
-          await nextTurn();
           if (signal.aborted) throw signal.reason;
-          const result = kernel().resolveData(request, bytes.subarray(at, at + MAX_RESOLVED_STORE_IO_BYTES));
+          delivered = true;
+          const result = await kernel().resolveData(request, bytes.subarray(at, at + MAX_RESOLVED_STORE_IO_BYTES));
           if (result < 0) throw new ResolutionFailure(result);
         }
       },
@@ -237,16 +246,21 @@ export function buildRootfsResolution(
     const progress: DeferredByteProgress = (loadedBytes, totalBytes) => {
       if (!signal.aborted) report(onProgress, { ...base, status: "progress", loadedBytes, totalBytes });
     };
-    void resolveBytes(uri, size, reload, sink, progress, signal).then((length) => {
+    // WHY: a transfer stays in flight until the kernel has taken its outcome.
+    // A reader that gets EAGAIN in between then waits for the kernel's
+    // settlement instead of a fixed timer (`DeferredFetchSettled`).
+    const finish = async (status: number | null): Promise<void> => {
+      if (status !== null) await end(request, status, "after its transfer");
+      if (transfers.get(request) === controller) transfers.delete(request);
+    };
+    void resolveBytes(uri, size, reload, sink, progress, signal).then(async (length) => {
       if (signal.aborted) return;
-      transfers.delete(request);
-      kernel().resolveEnd(request, 0);
+      await finish(0);
       report(onProgress, { ...base, status: "complete", loadedBytes: length });
-    }, (reason: unknown) => {
+    }, async (reason: unknown) => {
       if (signal.aborted) return;
-      transfers.delete(request);
       // The kernel already failed a resolution it refused itself.
-      if (!(reason instanceof ResolutionFailure)) kernel().resolveEnd(request, deferredErrno(reason));
+      await finish(reason instanceof ResolutionFailure ? null : deferredErrno(reason));
       const detail = reason instanceof Error ? reason.message : String(reason);
       report(onProgress, { ...base, status: "error", loadedBytes: 0, error: `fetching ${uri} failed: ${detail}` });
     }).catch((error: unknown) => {
@@ -278,9 +292,7 @@ export function buildRootfsResolution(
       // admitted before shutdown, would then hold the machine's graceful
       // teardown until its own backstop expired. Ending it here gives that
       // reader its terminal error, as any other failed transfer does.
-      try { kernel().resolveEnd(request, EIO); } catch (error) {
-        console.error("Deferred resolution could not be ended at close", error);
-      }
+      void end(request, EIO, "at close");
     }
   };
   return { resolution: { resolve, cancel, rejected }, inFlight: () => transfers.size > 0, dispose };
