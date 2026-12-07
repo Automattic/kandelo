@@ -1,8 +1,11 @@
-use super::eager_budget::{Budget, EagerContent};
 use super::{
     Content, Entry, apply_entries, archives, artifact, export_image, read_entries, read_manifest,
     resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
     validate_manifest_entries,
+};
+use super::{
+    eager_budget::{Budget, EagerContent},
+    lazy_state::LazyState,
 };
 use runtime_core::rootfs::{self, ByteReq};
 use serde::Deserialize;
@@ -333,13 +336,8 @@ pub(super) fn assemble(
     result
 }
 
-fn compose(
-    disk: &[u8],
-    stages: &mut [Vec<Entry>],
-    inputs: Inputs<'_>,
-    output: Export<'_>,
-) -> Result<(Vec<u8>, Option<EagerContent>), String> {
-    let source = |request, out: &mut [u8]| {
+fn image_source(disk: &[u8]) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
+    move |request, out: &mut [u8]| {
         let ByteReq::Image { offset } = request else {
             return Err(Errno::EIO);
         };
@@ -348,7 +346,16 @@ fn compose(
         let count = tail.len().min(out.len());
         out[..count].copy_from_slice(&tail[..count]);
         Ok(count)
-    };
+    }
+}
+
+fn compose(
+    disk: &[u8],
+    stages: &mut [Vec<Entry>],
+    inputs: Inputs<'_>,
+    output: Export<'_>,
+) -> Result<(Vec<u8>, Option<EagerContent>), String> {
+    let source = image_source(disk);
     rootfs::load_image_for_composition(disk.len() as u64, source)
         .map_err(|error| format!("load base image: {error:?}"))?;
     let capacity = output
@@ -358,6 +365,7 @@ fn compose(
         .ok_or("image capacity must be positive and fit in i64")?;
     let metadata = export_metadata(&output.metadata)?;
     let shell = matches!(output.metadata, Metadata::Shell(_));
+    let inherited_lazy = shell.then(|| LazyState::inherited(stages)).transpose()?;
     let inherited_programs = if shell {
         super::shell_checks::check_base(source)?;
         Some(EagerContent::measure()?.wasm_programs(source)?)
@@ -378,7 +386,8 @@ fn compose(
     let mut lazy_inode = 0x7fff_0000;
     let mut installed = BTreeSet::new();
     let mut updated_members = BTreeSet::new();
-    for stage in stages {
+    let mut reused_files = BTreeSet::new();
+    for stage in stages.iter_mut() {
         resolve_groups(stage, source)?;
         for entry in stage.iter() {
             if matches!(entry.content, Content::ArchiveMemberMetadata { .. })
@@ -403,6 +412,9 @@ fn compose(
             &mut lazy_inode,
         )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
+        if shell {
+            reused_files.extend(reused);
+        }
     }
     if shell {
         super::shell_checks::check_result(source)?;
@@ -422,7 +434,20 @@ fn compose(
         let current = eager.wasm_programs(source)?;
         super::shell_checks::check_eager_programs(&inherited, &current)?;
     }
+    let composed_lazy = if let Some(inherited) = inherited_lazy {
+        let composed = LazyState::capture()?;
+        inherited.check_preserved(&composed)?;
+        composed.check_standalone(stages, &reused_files)?;
+        Some(composed)
+    } else {
+        None
+    };
     let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
+    if let Some(expected) = composed_lazy {
+        rootfs::load_image_for_composition(bytes.len() as u64, image_source(&bytes))
+            .map_err(|error| format!("verify exported shell image: {error:?}"))?;
+        expected.check_export(LazyState::capture()?)?;
+    }
     Ok((bytes, eager_content))
 }
 

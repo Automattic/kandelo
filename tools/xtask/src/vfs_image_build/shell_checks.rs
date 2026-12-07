@@ -168,6 +168,24 @@ pub(super) fn check_result(
     source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), String> {
     check_bash_aliases(false)?;
+    for path in ["/etc/gitconfig", "/etc/profile"] {
+        let stat = rootfs::lstat(path.as_bytes())
+            .map_err(|error| format!("shell is missing {path}: {error:?}"))?;
+        if stat.st_mode & mode::S_IFMT != mode::S_IFREG {
+            return Err(format!("{path} must be a regular file"));
+        }
+    }
+    let path = "/home/projects";
+    let projects = rootfs::lstat(path.as_bytes())
+        .map_err(|error| format!("shell is missing {path}: {error:?}"))?;
+    if projects.st_mode != mode::S_IFDIR | 0o755
+        || projects.st_uid != 1000
+        || projects.st_gid != 1000
+    {
+        return Err(format!(
+            "{path} must be a directory with mode 0755 and owner 1000:1000"
+        ));
+    }
     let (_, demo) = read_resident("/etc/kandelo/demo.json", 256 << 10, source)?;
     let config: serde_json::Value = serde_json::from_slice(&demo)
         .map_err(|error| format!("invalid composed shell demo: {error}"))?;

@@ -9,9 +9,10 @@ use super::{
     read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
 use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
-use wasm_posix_shared::{ABI_VERSION, KANDELO_REFERENCE_EPOCH_SECONDS};
+use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 const USAGE: &str = "usage: xtask vfs-image build-shell -o <output> [--selection <json>]";
 const INODE_CAPACITY: u32 = 64 * 1024;
@@ -93,7 +94,13 @@ fn stage_generated(entries: &mut [Entry], artifact: &str, bytes: Vec<u8>) -> Res
     Ok(())
 }
 
-fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<Vec<Vec<Entry>>, String> {
+#[derive(Default)]
+struct ShellPlan {
+    stages: Vec<Vec<Entry>>,
+    omitted: BTreeMap<String, String>,
+}
+
+fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<ShellPlan, String> {
     let manifest = repo.join("images/vfs/manifests/shell/shell.kandelo-manifest");
     let config = repo.join("packages/registry/shell");
     let sections = read_sectioned_manifest(&manifest)?;
@@ -112,13 +119,31 @@ fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<Vec<Vec<
         scummvm.verify_demo_menu(demo.as_deref().expect("prepared demo"))?;
         catalog = Some(scummvm.tsv().into_bytes());
     }
-    let mut stages = Vec::new();
+    let mut plan = ShellPlan::default();
     for (section, mut entries) in sections {
         if let Some(selection) = selection {
             entries.retain(|entry| {
-                selection.includes(entry)
+                let include = selection.includes(entry)
                     || (matches!(section.as_str(), "demo" | "rust-sdk")
-                        && entry.package.as_deref() == Some("shell"))
+                        && entry.package.as_deref() == Some("shell"));
+                if !include {
+                    let paths = match &entry.content {
+                        Content::Archive(archive) => archive.required_deferred_paths().collect(),
+                        Content::Artifact {
+                            lazy_url: Some(_), ..
+                        }
+                        | Content::Lazy { .. } => {
+                            vec![entry.path.clone()]
+                        }
+                        _ => Vec::new(),
+                    };
+                    for path in paths {
+                        if !entry.replaces.contains(&path) {
+                            plan.omitted.insert(path, entry.location.clone());
+                        }
+                    }
+                }
+                include
             });
         }
         match section.as_str() {
@@ -139,13 +164,14 @@ fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<Vec<Vec<
             }
             _ => {}
         }
-        stages.push(entries);
+        plan.stages.push(entries);
     }
     if demo.is_some() || sdk.is_some() || catalog.is_some() {
         return Err("shell manifest is missing a section for its generated files".into());
     }
     for id in ["bash", "terminfo", "ca-certificates"] {
-        if !stages
+        if !plan
+            .stages
             .iter()
             .flatten()
             .any(|entry| entry.id.as_deref() == Some(id))
@@ -153,10 +179,10 @@ fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<Vec<Vec<
             return Err(format!("shell build requires the manifest entry id={id}"));
         }
     }
-    Ok(stages)
+    Ok(plan)
 }
 
-fn check_headroom(image: &[u8]) -> Result<(), String> {
+fn check_image(image: &[u8], omitted: &BTreeMap<String, String>) -> Result<(), String> {
     let (offset, length) = kandelo_image_span(&image)
         .map_err(|error| format!("inspect shell image container: {error:?}"))?;
     let body = image
@@ -172,6 +198,17 @@ fn check_headroom(image: &[u8]) -> Result<(), String> {
         return Err(format!(
             "shell image has {free} free inodes, {MIN_FREE_INODES} required"
         ));
+    }
+    for (path, location) in omitted {
+        match fs.resolve(path.as_bytes(), false) {
+            Err(Errno::ENOENT) => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{location}: partial shell contains unselected {path}"
+                ));
+            }
+            Err(error) => return Err(format!("{location}: inspect omitted {path}: {error:?}")),
+        }
     }
     Ok(())
 }
@@ -197,7 +234,7 @@ fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Res
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let stages = prepare_stages(repo, selection)?;
+    let ShellPlan { stages, omitted } = prepare_stages(repo, selection)?;
     let (image, eager) = compose::assemble(
         &base,
         stages,
@@ -217,7 +254,7 @@ fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Res
             timestamp: epoch * 1000,
         },
     )?;
-    check_headroom(&image)?;
+    check_image(&image, &omitted)?;
     let bytes = compress_image(&image).map_err(|error| format!("compress shell image: {error}"))?;
     budget.check(
         &budget_path,
@@ -273,11 +310,14 @@ mod tests {
             r#"{"schema":1,"packages":["bash","ca-certificates","less","ncurses","rootfs"]}"#,
         )
         .unwrap();
-        let stages = prepare_stages(&crate::repo_root(), Some(&selection)).unwrap();
-        let entries: Vec<_> = stages.iter().flatten().collect();
+        let plan = prepare_stages(&crate::repo_root(), Some(&selection)).unwrap();
+        let entries: Vec<_> = plan.stages.iter().flatten().collect();
         assert_eq!(entries[0].path, "/bin/bash");
         assert!(entries[0].materialize);
         assert!(entries.iter().any(|entry| entry.path == "/usr/bin/less"));
+        assert!(plan.omitted.contains_key("/usr/bin/vim"));
+        assert!(!plan.omitted.contains_key("/usr/bin/less"));
+        assert!(!plan.omitted.contains_key("/usr/bin/gettext"));
         assert!(
             !entries
                 .iter()

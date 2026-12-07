@@ -172,6 +172,13 @@ impl Archive {
         format!("{}/{}", self.base.trim_end_matches('/'), member)
     }
 
+    pub(super) fn required_deferred_paths(&self) -> impl Iterator<Item = String> + '_ {
+        self.required
+            .iter()
+            .filter(|_| self.format != Format::EagerZip)
+            .map(|member| self.path(member))
+    }
+
     pub(super) fn source(&self) -> &str {
         self.src.as_deref().unwrap_or_else(|| {
             if self.format == Format::EagerZip {

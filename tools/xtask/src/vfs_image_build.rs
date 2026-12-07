@@ -16,6 +16,7 @@ mod archives;
 mod artifact;
 mod compose;
 mod eager_budget;
+mod lazy_state;
 mod ordered_json;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
