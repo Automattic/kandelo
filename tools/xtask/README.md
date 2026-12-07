@@ -31,8 +31,9 @@ it routes work through these commands. Key subcommands:
   whose owning packages are reached through the base image.
   New resident files in overlays create missing parent directories with the
   default root ownership and mode 0755.
-  `--resolver-handoffs` adds the validated original-program companions and
-  shared-memory archives named by the resolver. `vfs-image prepare-shell-demo`
+  `--resolver-handoffs` adds the validated original-program companions,
+  runtime side modules and shared-memory archives named by the resolver.
+  `vfs-image prepare-shell-demo`
   merges the tracked demo documents and applies the same package selection.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).

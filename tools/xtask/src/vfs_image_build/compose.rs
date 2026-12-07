@@ -301,6 +301,7 @@ pub(super) fn run(
     }
     if let Some(handoffs) = handoffs {
         stages.push(originals.into_values().collect());
+        stages.push(handoffs.runtime_side_modules);
         stages.push(handoffs.shared_memory);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);

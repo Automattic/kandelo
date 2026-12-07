@@ -27,7 +27,7 @@ Use --metadata-json <file> and --inode-capacity <inodes> for product export sett
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.\n\
-Use --resolver-handoffs to install verified originals and shared-memory variants.";
+Use --resolver-handoffs to install verified originals, runtime side modules and shared-memory variants.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
 
