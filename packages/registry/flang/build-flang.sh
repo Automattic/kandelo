@@ -43,13 +43,17 @@ cmake --build "$host_build" --parallel "$jobs" \
 
 # Native Flang must give any Fortran runtime objects the same target features
 # as the Kandelo C/C++ toolchain and the in-guest driver.
+# The SDK toolchain makes CMake's try-compile link executables through the
+# SDK driver. The native Flang here targets wasm32 directly and only builds
+# the runtime's static archives, so it cannot link a Kandelo executable; skip
+# CMake's executable check for it rather than weakening the toolchain.
 fortran_flags="-Xflang -target-feature -Xflang +atomics -Xflang -target-feature -Xflang +bulk-memory"
 fortran_flags+=" -Xflang -target-feature -Xflang +mutable-globals -Xflang -target-feature -Xflang +sign-ext"
 cmake -G Ninja -S "$source_dir/runtimes" -B "$runtime_build" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$repo/sdk/cmake/kandelo-toolchain.cmake" \
     -DLLVM_DEFAULT_TARGET_TRIPLE="$target" -DLLVM_ENABLE_RUNTIMES=flang-rt -DLLVM_INCLUDE_TESTS=OFF \
     -DCMAKE_Fortran_COMPILER="$host_build/bin/flang" -DCMAKE_Fortran_COMPILER_TARGET="$target" \
-    -DCMAKE_Fortran_FLAGS="$fortran_flags" \
+    -DCMAKE_Fortran_FLAGS="$fortran_flags" -DCMAKE_Fortran_COMPILER_WORKS=ON \
     -DRUNTIMES_FORTRAN_MODULES=ON -DFLANG_RT_ENABLE_SHARED=OFF -DFLANG_RT_INCLUDE_TESTS=OFF
 cmake --build "$runtime_build" --parallel "$jobs" --target flang-rt flang-rt-mod
 
