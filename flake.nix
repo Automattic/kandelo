@@ -16,6 +16,13 @@
     # nodejs/node#63323). Bump this input deliberately: flake.lock is a
     # package cache-key input, so every move rebuilds every package.
     nixpkgs-node.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Swift 6.4.2, only for the optional swift-browser-bundle package
+    # (packages.swift-bootstrap below). The toolchain pin above has Swift
+    # 6.4.0, and nothing in the default shell uses Swift. Locked to a
+    # revision whose Swift 6.4.2 is on cache.nixos.org for every system
+    # below; move it only with the Swift version the Kandelo patches in
+    # sdk/swift target.
+    nixpkgs-swift.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -23,7 +30,7 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-node, rust-overlay, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-node, nixpkgs-swift, rust-overlay, flake-utils }:
     flake-utils.lib.eachSystem [
       "aarch64-darwin"
       "x86_64-linux"
@@ -35,6 +42,7 @@
           overlays = [ (import rust-overlay) ];
         };
         nodePkgs = import nixpkgs-node { inherit system; };
+        swiftPkgs = import nixpkgs-swift { inherit system; };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
@@ -462,6 +470,15 @@
           name = "kandelo-d-llvm-${pkgs.llvmPackages_22.llvm.version}";
           paths = [ pkgs.llvmPackages_22.llvm pkgs.llvmPackages_22.llvm.dev ];
         };
+        # The Swift compiler that bootstraps the Kandelo-patched host Swift
+        # compiler in packages/registry/swift-browser-bundle. Swift's
+        # compiler is partly written in Swift, so building it needs an
+        # existing Swift compiler (Swift's HOSTTOOLS bootstrapping). It is a
+        # separate output, not a dev-shell package: its closure is several
+        # GiB and its bin/ carries its own clang. The recipe realizes it
+        # through the dev shell's KANDELO_NIX_BIN.
+        packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
+          swiftPkgs.swift;
         devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
         devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
         devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);

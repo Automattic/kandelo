@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Cross-build the Swift compiler (swift-frontend) and its standard library to
-# run inside Kandelo. Run from the repository dev shell. The script prints
-# its two outputs, swift-frontend.wasm and swift-usr.zip.
+# run inside Kandelo. Run from the repository dev shell. The script prints its
+# output, swift.zip, a /usr tree with bin/swift-frontend and the standard
+# library.
 #
 # usage: sdk/swift/build-guest.sh <checkout> <host-build> <libcxx-package-dir> \
 #            <libuuid-package-dir> <work-dir>
 #
-# <checkout> holds the patched swift, llvm-project and cmark sources that
-# Swift's update-checkout cloned. <host-build> is the build-script output
-# directory (llvm-<host>, swift-<host>) built from the same sources; its
-# TableGen, swiftc and Swift's build tools run on the build machine while the
-# guest compiler builds.
+# <checkout> holds the patched swift, llvm-project and cmark sources
+# (apply-patches.sh). <host-build> is build-host.sh's output directory
+# (llvm-host, swift-host) built from the same sources; its TableGen, swiftc
+# and Swift's build tools run on the build machine while the guest compiler
+# builds. The C SDK seed is $WASM_POSIX_SYSROOT, or the checkout's sysroot.
 set -euo pipefail
 
 if [ "$#" -ne 5 ]; then
@@ -23,7 +24,7 @@ host_build=$(cd "$2" && pwd)
 libcxx=$(cd "$3" && pwd)
 libuuid=$(cd "$4" && pwd)
 mkdir -p "$5"
-work=$(cd "$5" && pwd)
+work=$(cd "$5" && pwd -P)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 jobs=${KANDELO_SWIFT_BUILD_JOBS:-8}
 
@@ -44,9 +45,10 @@ export WASM_POSIX_GLUE_DIR="$repo/libc/glue"
 export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
 # The sysroot with libc++ overlaid. Its path is part of every compile
 # command, so it is made once and reused; remove it to pick up a new sysroot.
+sysroot_seed=${WASM_POSIX_SYSROOT:-$repo/sysroot}
 export WASM_POSIX_SYSROOT="$work/sysroot"
 if [ ! -d "$WASM_POSIX_SYSROOT" ]; then
-    mv "$(kandelo_package_prepare_private_sysroot guest-swift "$repo/sysroot" libcxx)" \
+    mv "$(kandelo_package_prepare_private_sysroot guest-swift "$sysroot_seed" libcxx)" \
         "$WASM_POSIX_SYSROOT"
 fi
 
@@ -58,7 +60,16 @@ printf '#ifndef _MACHINE_ENDIAN_H\n#define _MACHINE_ENDIAN_H\n#include <endian.h
     > "$compat/machine/endian.h"
 
 common_flags="-g0 -fno-exceptions -fno-rtti -isystem $compat -DCLANG_BUILD_STATIC -DLLVM_BUILD_STATIC"
-link_flags="-Wl,--threads=1 $libcxx/lib/libc++.a $libcxx/lib/libc++abi.a"
+# -lkandelo-mprotect: libc.a has no mprotect(). LLVMSupport's mapped-memory
+# code calls it for executable requests only, which the opt-in library
+# refuses with ENOTSUP; the compiler does not JIT. The clang package links it
+# for the same reason (docs/sdk-guide.md, opt-in libraries).
+# --no-kandelo-fork-for-plugins: LLVM's CMake links with -ldl, which asks the
+# SDK to keep fork for plugins that fork. This compiler loads no plugin
+# (macros are not built) and starts its tools with posix_spawn, so it links
+# without fork and the instrumenter makes no function resumable.
+link_flags="-Wl,--threads=1 $libcxx/lib/libc++.a $libcxx/lib/libc++abi.a -lkandelo-mprotect"
+link_flags+=" -Wl,--no-kandelo-fork-for-plugins"
 cross=(
     -G Ninja
     -DCMAKE_BUILD_TYPE=MinSizeRel
@@ -175,23 +186,30 @@ cmake -S "$checkout/swift" -B "$swift_build" "${cross[@]}" \
     -DLLVM_ENABLE_ASSERTIONS=OFF
 ninja -C "$swift_build" -j "$jobs" swift-frontend stdlib sdk-overlay
 
-# --- Guest outputs -----------------------------------------------------------
-# swift-frontend.wasm, prepared like every Kandelo executable (fork
-# instrumentation and the program ABI stamp), and swift-usr.zip, rooted at
-# /usr: the standard library, its overlays, Clang's builtin headers and
-# share/swift/swiftc-target.args, which Swift compiles for Kandelo pass.
+# --- Guest output -----------------------------------------------------------
+# swift.zip, rooted at /usr: bin/swift-frontend, prepared like every Kandelo
+# executable (fork instrumentation and the program ABI stamp), the standard
+# library, its overlays, Clang's builtin headers, share/swift/swiftc-target.args,
+# which Swift compiles for Kandelo pass, and the upstream licenses.
 stage="$work/install"
 rm -rf "$stage"
-for component in stdlib sdk-overlay clang-builtin-headers license; do
+for component in stdlib sdk-overlay clang-builtin-headers; do
     DESTDIR="$stage" cmake --install "$swift_build" --prefix /usr --component "$component"
 done
-mkdir -p "$stage/usr/share/swift"
+mkdir -p "$stage/usr/bin" "$stage/usr/share/swift"
 cp "$repo/sdk/swift/swiftc-target.args" "$stage/usr/share/swift/"
-bash images/vfs/scripts/create-deterministic-zip.sh "$stage/usr" "$work/swift-usr.zip"
+licenses="$stage/usr/share/licenses"
+mkdir -p "$licenses/swift" "$licenses/llvm" "$licenses/cmark"
+install -m 0644 "$checkout/swift/LICENSE.txt" "$licenses/swift/LICENSE.txt"
+install -m 0644 "$checkout/llvm-project/llvm/LICENSE.TXT" "$licenses/llvm/LICENSE.TXT"
+install -m 0644 "$checkout/cmark/COPYING" "$licenses/cmark/COPYING"
 scripts/run-wasm-fork-instrument.sh "$swift_build/bin/swift-frontend.wasm" \
-    -o "$work/swift-frontend.wasm"
+    -o "$stage/usr/bin/swift-frontend"
 REPO_ROOT="$repo"
 source scripts/abi-contract-stamp.sh
 abi_contract_stamp_prepare
-abi_contract_stamp "$work/swift-frontend.wasm"
-printf '%s\n' "$work/swift-frontend.wasm" "$work/swift-usr.zip"
+abi_contract_stamp "$stage/usr/bin/swift-frontend"
+chmod 0755 "$stage/usr/bin/swift-frontend"
+rm -f "$work/swift.zip"
+bash images/vfs/scripts/create-deterministic-zip.sh "$stage/usr" "$work/swift.zip"
+printf '%s\n' "$work/swift.zip"

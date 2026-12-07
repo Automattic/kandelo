@@ -1,6 +1,7 @@
 // A guest image with the Swift compiler, its standard library and the
 // Kandelo C/C++ SDK, shared by the Node.js and browser guest Swift tests.
-// sdk/swift/build-guest.sh builds swift-frontend.wasm and swift-usr.zip.
+// The swift-browser-bundle package (sdk/swift/build-guest.sh) builds swift.zip,
+// which the image mounts at /usr as a lazy archive.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -35,7 +36,7 @@ export function swiftLinkArgv(objects: string[], output: string): string[] {
 }
 
 export async function createSwiftCompilerImage(
-  compiler: Uint8Array, swiftUsr: Uint8Array, sdk: Uint8Array, instrumenter: Uint8Array,
+  swift: Uint8Array, sdk: Uint8Array, instrumenter: Uint8Array,
   extraFiles: Array<{ path: string; bytes: Uint8Array; mode: number }> = [],
 ) {
   const fs = KandeloImageFs.create();
@@ -48,16 +49,14 @@ export async function createSwiftCompilerImage(
   fs.chown("/home/maker/posix.swift", 1000, 1000);
   for (const file of extraFiles) fs.writeFile(file.path, file.bytes, file.mode);
   const assets = [
-    { url: "https://swift.kandelo.invalid/swift-frontend.wasm", bytes: compiler },
     { url: "https://swift.kandelo.invalid/wasm-fork-instrument.wasm", bytes: instrumenter },
-    { url: "https://swift.kandelo.invalid/swift-usr.zip", bytes: swiftUsr },
+    { url: "https://swift.kandelo.invalid/swift.zip", bytes: swift },
     { url: "https://swift.kandelo.invalid/kandelo-sdk.zip", bytes: sdk },
   ].map(asset => ({ ...asset, size: asset.bytes.byteLength,
     sha256: createHash("sha256").update(asset.bytes).digest("hex") }));
-  const [frontend, fork] = assets;
-  fs.registerLazyFile("/usr/bin/swift-frontend", frontend!.url, frontend!.size, 0o755, frontend!.sha256);
+  const [fork] = assets;
   fs.registerLazyFile("/usr/bin/wasm-fork-instrument", fork!.url, fork!.size, 0o755, fork!.sha256);
-  for (const asset of assets.slice(2)) {
+  for (const asset of assets.slice(1)) {
     const entries = parseZipCentralDirectory(asset.bytes);
     const symlinkTargets = new Map<string, string>(entries.filter(entry => entry.isSymlink).map(entry =>
       [entry.fileName, new TextDecoder("utf-8", { fatal: true }).decode(extractZipEntry(asset.bytes, entry))]));

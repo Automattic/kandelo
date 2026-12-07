@@ -8,28 +8,27 @@ import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,
 } from "../../../host/test/fixtures/swift-compiler";
 
-// sdk/swift/build-guest.sh prints the two Swift outputs; the Kandelo C/C++ SDK
-// archive and the guest wasm-fork-instrument come from their packages.
-const swiftDir = process.env.KANDELO_SWIFT_GUEST_DIR;
+// The guest Swift toolchain is the optional swift-browser-bundle package
+// (swift.zip); the Kandelo C/C++ SDK archive and the guest wasm-fork-instrument
+// come from their packages.
 const [kernelPath] = tryResolveBinaries(["kernel.wasm"]);
 const inputs = {
   kernel: kernelPath,
   sdk: process.env.KANDELO_SDK_ZIP,
   instrumenter: process.env.KANDELO_GUEST_FORK_INSTRUMENT,
-  frontend: swiftDir && `${swiftDir}/swift-frontend.wasm`,
-  swiftUsr: swiftDir && `${swiftDir}/swift-usr.zip`,
+  swift: process.env.KANDELO_SWIFT_BUNDLE,
 };
 const available = Object.values(inputs).every(Boolean);
 
 test("guest Swift compiler compiles, links and runs a POSIX program", async ({ page, baseURL }) => {
-  test.skip(!available, "Set KANDELO_SWIFT_GUEST_DIR, KANDELO_SDK_ZIP and KANDELO_GUEST_FORK_INSTRUMENT");
+  test.skip(!available, "Set KANDELO_SWIFT_BUNDLE, KANDELO_SDK_ZIP and KANDELO_GUEST_FORK_INSTRUMENT");
   test.setTimeout(1_800_000);
   page.on("console", message => console.log(`[swift browser ${message.type()}] ${message.text()}`));
   page.on("pageerror", error => console.error(`[swift browser pageerror] ${error.message}`));
   page.on("crash", () => console.error("[swift browser] page crashed"));
   const read = (path: string) => Uint8Array.from(readFileSync(path));
-  const { image, assets } = await createSwiftCompilerImage(read(inputs.frontend!), read(inputs.swiftUsr!),
-    read(inputs.sdk!), read(inputs.instrumenter!));
+  const { image, assets } = await createSwiftCompilerImage(read(inputs.swift!), read(inputs.sdk!),
+    read(inputs.instrumenter!));
   // Large toolchain downloads take the real HTTP path, as in a deployed image.
   const payloads = new Map<string, Uint8Array>([
     ["/kernel.wasm", read(inputs.kernel!)], ["/image.vfs", image],

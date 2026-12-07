@@ -1,0 +1,64 @@
+kind = "program"
+name = "swift-browser-bundle"
+version = "6.4.2"
+kernel_abi = 56
+arches = ["wasm32"]
+# The in-guest Swift compiler: swift-frontend 6.4.2 and the Swift standard
+# library for wasm32-unknown-kandelo-musl. One archive, rooted to be mounted
+# at /usr. The guest also needs the Kandelo C/C++ SDK and
+# wasm-fork-instrument; see README.md. The recipe realizes the flake's
+# swift-bootstrap package (Swift 6.4.2 from Nix) to build the patched host
+# compiler.
+depends_on = [
+  "libcxx@23.1.3",
+  "libuuid@2.40.2",
+  "swift-llvm-project-source@6.4.2",
+  "swift-cmark-source@6.4.2",
+]
+
+[source]
+provider = "archive"
+url = "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.4.2-RELEASE.tar.gz"
+sha256 = "c9c0c37995aa69994807eeb62c1e7e89bdd9f1a366dd8fc98a4bf65753dc6cbb"
+
+[license]
+spdx = "Apache-2.0 WITH LLVM-exception AND BSD-2-Clause"
+url = "https://github.com/swiftlang/swift/blob/swift-6.4.2-RELEASE/LICENSE.txt"
+
+[build]
+script_path = "packages/registry/swift-browser-bundle/build.sh"
+
+# The archive holds bin/swift-frontend, already fork-instrumented and
+# ABI-stamped by sdk/swift/build-guest.sh; the ZIP itself is data.
+[[outputs]]
+name = "swift"
+wasm = "swift.zip"
+fork_instrumentation = "disabled"
+
+[[host_tools]]
+name = "cmake"
+version_constraint = ">=3.20"
+probe = { args = ["--version"], version_regex = "cmake version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "clang"
+version_constraint = ">=21.0"
+probe = { args = ["--version"], version_regex = "clang version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }

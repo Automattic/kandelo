@@ -1,0 +1,16 @@
+kind = "source"
+name = "swift-llvm-project-source"
+version = "6.4.2"
+# Swift's fork of llvm-project at its swift-6.4.2-RELEASE tag, built for the
+# build machine and for the guest by swift-browser-bundle. The Swift compiler
+# links this fork's LLVM and Clang APIs, so the SDK's LLVM cannot replace it.
+# The project publishes no source archive, so the pin is the tag archive.
+
+[source]
+provider = "archive"
+url = "https://github.com/swiftlang/llvm-project/archive/refs/tags/swift-6.4.2-RELEASE.tar.gz"
+sha256 = "f551dffa43b2a7150c35b31fd7d0b823400b029f28c0b5339ee0f88f2684f7ed"
+
+[license]
+spdx = "Apache-2.0 WITH LLVM-exception"
+url = "https://github.com/swiftlang/llvm-project/blob/swift-6.4.2-RELEASE/llvm/LICENSE.TXT"
