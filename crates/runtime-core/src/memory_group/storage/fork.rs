@@ -265,6 +265,34 @@ impl Storage {
         Ok(())
     }
 
+    /// Give every mapped copy-on-write page of a device range a frame only
+    /// this image names, whatever its rights. A device holds the frames it
+    /// translated until it retires the work, past any later break or the
+    /// last sharer's release, so it must pin only frames in this image's
+    /// payload, which the pin and reclaim rules already cover; a read
+    /// breaks too. Unmapped pages are left for the translation to refuse.
+    /// Like `break_copy_on_write_range`, this takes no pause gate.
+    pub(super) fn break_copy_on_write_for_device(&mut self, memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission, address: u64, length: u32,
+    ) -> Result<(), Errno> {
+        self.owned(admission)?;
+        if length == 0 || self.cow_shares.frames() == 0 {
+            return Ok(());
+        }
+        let end = address.checked_add(u64::from(length)).ok_or(Errno::EFAULT)?;
+        for page in address / u64::from(PAGE)..=(end - 1) / u64::from(PAGE) {
+            let at = u32::try_from(page * u64::from(PAGE)).map_err(|_| Errno::EFAULT)?;
+            match self.mapped_entry(memory, admission, at) {
+                Ok(entry) if entry & COPY_ON_WRITE != 0 => {
+                    self.break_copy_on_write(memory, admission, at)?;
+                }
+                Ok(_) | Err(Errno::EFAULT) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// The entry translating `address` in a live image, which must name a
     /// frame inside the backing and grant read or write rights.
     fn mapped_entry(&self, memory: &impl PhysicalMemory,
@@ -1263,6 +1291,40 @@ mod tests {
             storage.adopt_fork_loader_control(&mut memory, child, to, from),
             Err(Errno::EFAULT)
         );
+    }
+
+    #[test]
+    fn a_device_pins_only_frames_its_image_alone_names() {
+        use super::super::device_io::DeviceRange;
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        let root = storage.descriptor(parent).unwrap().root;
+        let shared = pte(&memory, root, 0) & 0xffff0000;
+        memory.fill(shared, PAGE, 0x5a).unwrap();
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 3 * PAGE)])
+            .unwrap();
+        let image = storage.owned(child).unwrap().image;
+        let table = storage.descriptor(child).unwrap().root;
+        assert_eq!(pte(&memory, table, 0), shared | 3 | COPY_ON_WRITE);
+        // Kernel metadata reads use the shared frame; a write never does.
+        assert_eq!(storage.device_extents(&memory, image, 8, 16, false).map(|e| e[0].offset), Ok(u64::from(shared) + 8));
+        assert_eq!(storage.device_extents(&memory, image, 8, 16, true), Err(Errno::EFAULT));
+        // A device request breaks the page first, even to read it.
+        let (translated, _pin) = storage
+            .device_translate_and_pin(&mut memory, child, &[DeviceRange { addr: 8, len: 16, write: false }], |_| Ok(()))
+            .unwrap();
+        let entry = pte(&memory, table, 0);
+        assert_eq!(entry & (0xffff | COPY_ON_WRITE), 3);
+        assert_ne!(entry & 0xffff0000, shared);
+        assert_eq!(translated[0][0].offset, u64::from(entry & 0xffff0000) + 8);
+        let mut bytes = [0; 16];
+        memory.read(entry & 0xffff0000, &mut bytes).unwrap();
+        assert_eq!(bytes, [0x5a; 16]);
+        // The parent keeps the frame it had.
+        assert_eq!(pte(&memory, root, 0) & 0xffff0000, shared);
     }
 
     #[test]
