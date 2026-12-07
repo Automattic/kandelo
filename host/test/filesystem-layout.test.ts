@@ -1,4 +1,4 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { parseManifestSection } from "../../tools/mkrootfs/src/manifest.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +14,8 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
-    const installed = parseManifest(manifest).flatMap(entry =>
+    const manifest = readFileSync(new URL("../../images/vfs/MANIFEST", import.meta.url), "utf8");
+    const installed = parseManifestSection(manifest, "rootfs-packages", "images/vfs/MANIFEST").flatMap(entry =>
       entry.kind === "node" && entry.package === "coreutils" ? [entry.path] : []);
     const expected = ["/bin/coreutils", ...COREUTILS_ALIASES];
     expect(installed.sort()).toEqual([...expected].sort());
@@ -38,10 +38,11 @@ describe("Kandelo FHS image layout", () => {
   });
 
   it("keeps installed FHS recovery tools in /bin", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+    const manifest = readFileSync(new URL("../../images/vfs/MANIFEST", import.meta.url), "utf8");
+    const files = parseManifestSection(manifest, "rootfs-packages", "images/vfs/MANIFEST");
     for (const command of ["more", "ed"]) {
-      expect(manifest).toMatch(new RegExp(`^/bin/${command} f `, "m"));
-      expect(manifest).not.toMatch(new RegExp(`^/usr/bin/${command} `, "m"));
+      expect(files).toContainEqual(expect.objectContaining({ kind: "node", type: "f", path: `/bin/${command}` }));
+      expect(files).not.toContainEqual(expect.objectContaining({ path: `/usr/bin/${command}` }));
     }
     for (const [id, paths] of [["tar", ["/bin/tar"]], ["gzip", ["/bin/gzip", "/bin/gunzip", "/bin/zcat"]]] as const) {
       const spec = SHELL_LAZY_BINARY_SPECS.find(s => s.id === id)!;

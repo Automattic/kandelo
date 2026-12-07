@@ -327,14 +327,14 @@ package rebuild unless they are package build inputs.
 
 ### Current package-backed root and shell images
 
-The base rootfs composes the repository's `MANIFEST` and
-`images/rootfs/PACKAGES.MANIFEST`. The rootfs generator resolves the latter's
-declared artifacts and writes a build-local fragment with their exact lazy
-addresses, sizes, and digests. The shell extends the resolved rootfs artifact
-and preserves its kernel ABI.
+The base rootfs composes the repository's `MANIFEST` and the
+`rootfs-packages` section of `images/vfs/MANIFEST`. The rootfs generator
+resolves the declared artifacts in that section and writes a build-local
+fragment with their exact lazy addresses, sizes, and digests. The shell
+extends the resolved rootfs artifact and preserves its kernel ABI.
 
-The shell's ordered sections live in
-`images/vfs/manifests/shell/shell.MANIFEST`. Use
+The shell's install stages are the `shell/` sections in
+`images/vfs/MANIFEST`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
 `lazy-archive` with `required=` for a deferred bundle. Deferred bundle
@@ -345,8 +345,8 @@ against the same MANIFEST ownership fields used to select partial contents.
 See [image content manifests](filesystem-layout.md#image-content-manifests)
 for the grammar and fragment collision rules.
 
-Service, SDK, and test-image overlays have image manifests under
-`images/vfs/manifests/products/`. These declare the guest paths for tracked
+Service, SDK, and test-image overlays have their own named sections in
+`images/vfs/MANIFEST`. These declare the guest paths for tracked
 configurations, built programs, staged runtime trees, aliases, and generated
 files. Recipe code supplies exact build inputs and generates state such as
 database bootstrap files. The product definitions in `images/vfs/products/`
@@ -1234,7 +1234,7 @@ a second `sh` resolver output; guest images own their explicit `/bin/sh`
 symlink. That symlink always targets bash: every Kandelo image installs
 `/bin/bash` and links `/bin/sh` to it, and bash
 honors POSIX mode when invoked as `sh`. The base rootfs declares the binding
-as a symlink in `images/rootfs/PACKAGES.MANIFEST`, and images composed on it
+as a symlink in `images/vfs/MANIFEST`, and images composed on it
 (the source-rootfs shell image) inherit it and assert that `/bin/bash`
 and `/bin/sh` both resolve to the image's
 bash; images built from scratch (the MariaDB, MariaDB-test and SQLite-test
@@ -2025,7 +2025,7 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `images/vfs/manifests/shell/shell.MANIFEST`).
+  `images/vfs/MANIFEST`).
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
@@ -2410,8 +2410,8 @@ What it contains:
   that activity needs, e.g. `left out scummvm: needs scummvm, curl, unzip`.
 
 A partial image can select packages already declared by the canonical shell.
-Add the content with `package=` ownership to the shell MANIFEST fragments
-and lock the dependency in `packages/registry/shell/package.toml`.
+Add the content with `package=` ownership to the shell sections of
+`images/vfs/MANIFEST` and lock the dependency in `packages/registry/shell/package.toml`.
 Naming a base package is a no-op.
 
 How it is built: `xtask partial-image` builds the kernel, SDK and member

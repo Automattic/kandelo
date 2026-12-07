@@ -1,4 +1,4 @@
-import { parseManifest } from "../src/manifest.ts";
+import { parseManifestSection } from "../src/manifest.ts";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,7 +58,7 @@ const existingPackageUtilities = new Set([
   "awk", "cmp", "diff", "find", "lex", "logger", "patch", "tabs", "tput", "xargs", "yacc",
 ]);
 
-const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/PACKAGES.MANIFEST"), "utf8"));
+const entries = parseManifestSection(readFileSync(resolve(repoRoot, "images/vfs/MANIFEST"), "utf8"), "rootfs-packages", "images/vfs/MANIFEST");
 const nodes = entries.filter(entry => entry.kind === "node");
 
 describe("rootfs package composition", () => {

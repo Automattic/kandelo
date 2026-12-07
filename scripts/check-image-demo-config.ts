@@ -161,7 +161,7 @@ export const COMPOSED_TRACKED_SOURCES = new Set<string>([
 
 /**
  * Every other tracked source bakes verbatim into exactly one built image
- * (declared in images/vfs/manifests/products/). This maps the tracked path to
+ * (declared in images/vfs/MANIFEST). This maps the tracked path to
  * that image's `programs/<architecture>/<output>` artifact path, i.e. the
  * relPath `tryResolveBinary` / `snapshotSourceOnlyBinary` expect. Adding a
  * new tracked source without adding it here (or to

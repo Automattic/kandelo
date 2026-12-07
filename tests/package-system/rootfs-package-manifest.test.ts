@@ -1,4 +1,4 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { parseManifestSection } from "../../tools/mkrootfs/src/manifest.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -266,7 +266,7 @@ describe("rootfs retained original programs", () => {
 
 describe("generate-rootfs-package-manifest artifact provenance", () => {
   it("keeps login eager while sudo implementations remain lazy", () => {
-    const packages = parseManifest(readFileSync(join(repoRoot, "images/rootfs/PACKAGES.MANIFEST"), "utf8"));
+    const packages = parseManifestSection(readFileSync(join(repoRoot, "images/vfs/MANIFEST"), "utf8"), "rootfs-packages", "images/vfs/MANIFEST");
     const nodes = packages.filter(entry => entry.kind === "node");
     const login = nodes.find(entry => entry.path === "/bin/login");
     expect(login).toMatchObject({ package: "login", mode: 0o4755 });

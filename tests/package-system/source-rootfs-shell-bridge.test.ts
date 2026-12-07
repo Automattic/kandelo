@@ -159,7 +159,7 @@ async function writeRootfs(
     new Uint8Array(readFileSync(join(repoRoot, "images/rootfs/etc/group"))),
     0o644,
   );
-  // Every Kandelo rootfs also binds bash as /bin/sh (images/rootfs/PACKAGES.MANIFEST
+  // Every Kandelo rootfs also binds bash as /bin/sh (images/vfs/MANIFEST
   // `aliases`), and the shell image builder asserts all four names.
   fs.symlink("/bin/bash", "/bin/sh");
   writeVfsBinary(
@@ -548,7 +548,7 @@ describe("canonical source-rootfs shell", () => {
       "images/vfs/scripts/source-rootfs-shell-overlay.ts",
       "images/vfs/scripts/shell-lazy-archives.ts",
       "images/vfs/lib/init/shell-manifest-files.ts",
-      "images/vfs/manifests/shell",
+      "images/vfs/MANIFEST",
 
       "web-libs/kandelo-session/src/experimental-terminal-session.ts",
       "web-libs/kandelo-session/src/demo-config.ts",

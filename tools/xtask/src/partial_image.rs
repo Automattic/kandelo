@@ -26,7 +26,7 @@ use crate::build_deps::Registry;
 pub(crate) const PARTIAL_DIR: &str = "local-binaries/partial";
 pub(crate) const MANIFEST_NAME: &str = "partial.json";
 
-const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
+const SHELL_CONTENTS: &str = "images/vfs/MANIFEST";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
 const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";

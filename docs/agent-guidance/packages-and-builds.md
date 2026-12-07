@@ -437,8 +437,8 @@ they were not.
 Keep three rules:
 
 - A package enters a partial image only the way it enters the canonical
-  shell. Declare its entries with `package=` in the shell MANIFEST fragments
-  and lock its dependency in the shell recipe.
+  shell. Declare its entries with `package=` in the shell sections of
+  `images/vfs/MANIFEST` and lock its dependency in the shell recipe.
 - The shell composer's partial mode is a selection, not a relaxation. Every
   installation step it guards must name the package that owns it, and the
   canonical shell (no selection) must keep every completeness check.

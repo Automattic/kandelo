@@ -52,6 +52,7 @@ import { devSignallingServer } from "./vite/dev-signalling";
 import { batchedResolverFiles, devLazyAssets } from "./vite/dev-lazy-assets";
 import { devPartialImage } from "./vite/dev-partial-image";
 import { terminalFontAssets } from "./vite/terminal-font-assets.mjs";
+import { parseManifestSection } from "../../tools/mkrootfs/src/manifest.ts";
 import { normalizeDeploymentBase } from "../../web-libs/kandelo-session/src/deployment-scope";
 import {
   createVfsProductDeploymentPlugin,
@@ -60,6 +61,23 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
+
+function vfsManifestSections(): Plugin {
+  const manifestPath = normalizePath(path.join(repoRoot, "images/vfs/MANIFEST"));
+  return {
+    name: "kandelo-vfs-manifest-sections",
+    enforce: "pre",
+    load(id) {
+      const [file, query] = id.split("?");
+      const section = new URLSearchParams(query).get("manifest-section");
+      if (file !== manifestPath || section === null) return;
+      this.addWatchFile(file);
+      const entries = parseManifestSection(fs.readFileSync(file, "utf8"), section, "images/vfs/MANIFEST");
+      return `export default ${JSON.stringify(entries)};`;
+    },
+  };
+}
+
 const authoredBrowserBinaryRelPaths = browserBinariesImports(repoRoot);
 const requiredBrowserBinaryRelPaths = new Set(
   browserBinariesImports(repoRoot, { includeOptionalGlobs: false }),
@@ -1037,6 +1055,7 @@ export default defineConfig(() => {
     plugins: [
       disableBrowserTestHmr && disableBrowserTestDevSocket(),
       vfsProductsPlugin(base),
+      vfsManifestSections(),
       devPartialImage({ partialDir: path.resolve(repoRoot, "local-binaries/partial") }),
       react(),
       terminalFontAssets(),
@@ -1141,6 +1160,7 @@ export default defineConfig(() => {
       },
       plugins: () => [
         vfsProductsPlugin(base),
+        vfsManifestSections(),
         ...(sourceOnlyViteAssets === null
           ? []
           : [sourceOnlyViteAssets.plugin()]),

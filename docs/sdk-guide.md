@@ -1436,7 +1436,7 @@ make check
 | `meson` 1.12.1 | `meson` |
 | `ninja` 1.13.2 | `ninja` |
 
-The list is `images/vfs/manifests/shell/shell.MANIFEST`. In the shell each tool
+The list is `images/vfs/MANIFEST`. In the shell each tool
 is a lazy file or archive, fetched on first use; the build image holds
 them resident, together with Perl, Python and `tar`, `gzip`, `bzip2` and
 `xz`.
@@ -1558,7 +1558,7 @@ cmake --build build
 ctest --test-dir build
 ```
 
-The programs are in `images/vfs/manifests/shell/shell.MANIFEST` with the GNU build
+The programs are in `images/vfs/MANIFEST` with the GNU build
 tools; `/usr/share/cmake-4.5` (Modules, Templates and the Help files that
 `cmake --help-*` reads) is the lazy archive `cmake-data.zip`, and their
 manual pages, `cmake(1)`, `ctest(1)`, `cpack(1)` and the `cmake-*(7)`

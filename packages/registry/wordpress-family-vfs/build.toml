@@ -1,11 +1,8 @@
 script_path = "packages/registry/wordpress-family-vfs/build.sh"
 inputs = [
-  "images/vfs/manifests/products/wordpress-family.MANIFEST",
-  "images/vfs/manifests/products/service-activities.MANIFEST",
-  "images/vfs/manifests/products/wordpress-family",
-  "images/vfs/manifests/products/mariadb-writable.MANIFEST",
-  "images/vfs/manifests/products/dinit.MANIFEST",
-  "images/vfs/manifests/products/dinit",
+  "images/vfs/MANIFEST",
+  "images/vfs/guest-files/products/wordpress-family",
+  "images/vfs/guest-files/products/dinit",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",

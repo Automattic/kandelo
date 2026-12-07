@@ -26,9 +26,8 @@ interface ProductTree {
 type ProductArtifact = Uint8Array | string | ProductTree;
 
 export function readProductManifest(fragment: string) {
-  const [name, section] = fragment.split("#");
-  const path = fileURLToPath(new URL(`../manifests/products/${name}.MANIFEST`, import.meta.url));
-  const entries = loadManifestFile(path, section);
+  const path = fileURLToPath(new URL("../MANIFEST", import.meta.url));
+  const entries = loadManifestFile(path, fragment.replace("#", "/"));
   validateManifestEntries(entries);
   return entries;
 }

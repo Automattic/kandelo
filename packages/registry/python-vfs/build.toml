@@ -1,6 +1,6 @@
 script_path = "packages/registry/python-vfs/build-python-vfs.sh"
 inputs = [
-  "images/vfs/manifests/products/python.MANIFEST",
+  "images/vfs/MANIFEST",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",

@@ -1,7 +1,0 @@
-/var/lib/mysql d 0775 101 101
-/var/lib/mysql/mysql d 0775 101 101
-/var/tmp/mysql d 0775 101 101
-/var/lib/mysql/test d 0775 101 101
-/var/log/mysql d 0775 101 101
-/run/mysqld d 0775 101 101
-/tmp d 1777

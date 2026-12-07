@@ -369,7 +369,7 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
   // WHY: bash is the image's only shell, including /bin/sh (#1403), and ships
   // eagerly, so login never fetches a shell runtime and dash is not in the
   // image at all. The `id` utility still resolves through the image's lazy
-  // Coreutils identity (images/rootfs/PACKAGES.MANIFEST installs package outputs
+  // Coreutils identity (images/vfs/MANIFEST installs package outputs
   // lazily by default), so exactly one Coreutils fetch is expected. An
   // environment switch once selected zero for Homebrew-bottle images, which
   // shipped Coreutils eagerly; #1316 removed those images and the switch's

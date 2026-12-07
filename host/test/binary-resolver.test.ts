@@ -1,4 +1,4 @@
-import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
+import { parseManifestSection } from "../../tools/mkrootfs/src/manifest.ts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1487,9 +1487,9 @@ describe("image-relative lazy asset paths", () => {
 
   it("matches the image builder's lazy_url_prefix", () => {
     const manifest = readFileSync(
-      new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8",
+      new URL("../../images/vfs/MANIFEST", import.meta.url), "utf8",
     );
-    const lazy = parseManifest(manifest).flatMap(entry =>
+    const lazy = parseManifestSection(manifest, "rootfs-packages", "images/vfs/MANIFEST").flatMap(entry =>
       entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
     expect(lazy.length).toBeGreaterThan(0);
     expect(lazy.every(url => url.startsWith(LAZY_BINARIES_URL_PREFIX))).toBe(true);

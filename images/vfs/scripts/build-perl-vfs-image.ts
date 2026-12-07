@@ -10,7 +10,7 @@
 import { readFileSync, readdirSync, lstatSync, statSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { registerManifestLazyFile } from "../../../tools/mkrootfs/src/lazy-file.ts";
-import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files.ts";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
@@ -128,9 +128,7 @@ export async function buildPerlVfsImage(
   inputs: PerlVfsImageBuildInputs,
 ): Promise<void> {
   // Deduplication map: VFS path -> file data. Later sources override earlier.
-  const entries = loadManifestFiles([
-    fileURLToPath(new URL("../manifests/perl.MANIFEST", import.meta.url)),
-  ]);
+  const entries = loadManifestFile(fileURLToPath(new URL("../MANIFEST", import.meta.url)), "perl");
   validateManifestEntries(entries);
   const program = entries.find(entry => entry.kind === "node" && entry.type === "f");
   if (program?.kind !== "node" || !program.lazyUrl) throw new Error("Perl manifest is missing its program");

@@ -29,8 +29,8 @@ import re
 import sys
 
 # Guest locations of the commands these scripts invoke. /bin holds the
-# essential commands (images/rootfs/PACKAGES.MANIFEST and the programs section
-# of images/vfs/manifests/shell/shell.MANIFEST); everything else is in /usr/bin.
+# essential commands (rootfs-packages and shell/programs
+# in images/vfs/MANIFEST); everything else is in /usr/bin.
 ESSENTIAL = {
     "bash", "sh", "sed", "grep", "egrep", "fgrep", "tar", "gzip", "gunzip",
     "cat", "chgrp", "chmod", "chown", "cp", "date", "dd", "df", "echo",

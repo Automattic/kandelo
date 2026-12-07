@@ -2,7 +2,7 @@
  * Which of the shell's packages an image carries.
  *
  * The canonical shell carries every package its dependency contract
- * (images/vfs/manifests/shell) declares.
+ * (images/vfs/MANIFEST) declares.
  * A PARTIAL shell — built by `./run.sh partial` so a developer can iterate on
  * a few packages without building the whole shell — carries the rootfs base
  * plus the packages they named. The composer asks this module, step by step,
@@ -112,7 +112,7 @@ export function requireProfileRequirementsDeclared(
       if (!shellPackages.has(pkg)) {
         throw new Error(
           `demo profile ${profileId} requires ${pkg}, which is not a shell package ` +
-            "(images/vfs/manifests/shell)",
+            "(images/vfs/MANIFEST)",
         );
       }
     }
