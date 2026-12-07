@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CaseProgress, ctsAttemptCeilingMs, ctsDeadlineConfig, waitForExitOrStall,
+import { CaseProgress, ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, MAX_TIMER_MS, waitForExitOrStall,
   CtsHostDeadlineError, withCtsHostDeadline, watchCtsPageLiveness } from "./cts-progress.mjs";
 
 const config = { startupMs: 100, caseMs: 1000 };
@@ -14,6 +14,20 @@ test("reads the startup and per-case limits from the environment and rejects non
   }
   assert.equal(ctsAttemptCeilingMs(3, config), 3100);
   assert.equal(ctsAttemptCeilingMs(0, config), 1100);
+});
+
+test("bounds a chunk's whole timeout to what a JavaScript timer can hold", () => {
+  assert.equal(MAX_TIMER_MS, 2 ** 31 - 1);
+  // Small: (ceiling + 60 s) per attempt, plus 120 s, as before.
+  assert.equal(ctsChunkTimeoutMs(3, config, 2), (3100 + 60_000) * 2 + 120_000);
+  // 100 cases at the default 600 s each, 60 attempts: 3,607,320,000 ms
+  // before the bound, which a timer would fire at once.
+  const defaults = ctsDeadlineConfig({});
+  assert.equal((ctsAttemptCeilingMs(100, defaults) + 60_000) * 60 + 120_000, 3_607_320_000);
+  assert.equal(ctsChunkTimeoutMs(100, defaults, 60), MAX_TIMER_MS);
+  for (const bad of [0, -1, 1.5, NaN]) {
+    assert.throws(() => ctsChunkTimeoutMs(1, config, bad), /KANDELO_CTS_MAX_ATTEMPTS/);
+  }
 });
 
 test("gives startup its own limit, then resets the deadline at every case line", () => {

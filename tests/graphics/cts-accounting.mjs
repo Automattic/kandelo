@@ -181,7 +181,7 @@ export function summarize(plan, resultsByEngine) {
       .reduce((sum, [, count]) => sum + count, 0);
     engines[engine] = { totals, families: familyCounts, crashedChunks, strictFailures };
   }
-  return { summary: { version: 1, suite: plan.suite, selector: plan.selector, chunkSize: plan.chunkSize,
+  return { summary: { version: 2, suite: plan.suite, selector: plan.selector, chunkSize: plan.chunkSize,
     inventorySha256: plan.inventorySha256, caseCount: plan.caseCount, chunkCount: plan.chunks.length,
     engines, accountingErrors: errors }, tsv: tsv.join("\n") + "\n" };
 }
