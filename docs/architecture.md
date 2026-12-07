@@ -4566,9 +4566,11 @@ they arrive, at most 64 KiB per background step (`kernel_background_step`),
 so a large file that arrives in one burst is still hashed in bounded steps
 and never inside a transfer call or a read. The kernel asks for steps with
 `host_kernel_wake`; the host runs one step per task on the Worker's
-immediate queue, between other work, while the kernel reports more. A
-restarted or forgotten transfer starts a new generation, and checking
-discards progress made on the old one. A resource becomes readable once checked; a read then compares the
+immediate queue, between other work, while the kernel reports more. Each
+resource keeps its own check, reset whenever its stored bytes are
+rewritten. Every other step goes to the oldest resource with work, and the
+rest go through resources in order of age, so a stream of new files cannot
+hold up an older one. A resource becomes readable once checked; a read then compares the
 recorded digest with the one its file declared, which hashes nothing, and
 copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
 the read fails with `EIO`, the kernel forgets them and every cached chunk,

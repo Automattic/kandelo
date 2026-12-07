@@ -2099,7 +2099,7 @@ pub extern "C" fn kernel_resolve_data(request: u32, bytes_ptr: *const u8, bytes_
 /// The host retries `request` from its first byte.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_resolve_restart(request: u32) -> i32 {
-    match crate::resolved::restart(&mut ImportResolutionPorts, request) {
+    match crate::resolved::restart(request) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
