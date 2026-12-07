@@ -1,4 +1,4 @@
-# Package-owned composition of the complete pinned upstream GLES2 and EGL
+# Package-owned composition of the complete pinned upstream GLES2, GLES3 and EGL
 # modules on the Rust GL driver. No test source lists, registration,
 # assertions, result policies or filters are replaced; only the root
 # composition, the platform port and the EGL/GLES libraries are Kandelo's.
@@ -13,9 +13,8 @@ set(DEQP_ANDROID_APP OFF)
 set(DEQP_ANDROID_EXE OFF)
 set(DEQP_SUPPORT_GLES1 OFF)
 set(DEQP_SUPPORT_VG OFF)
-# DEQP_SUPPORT_DRM selects upstream's Linux DRM helpers for Vulkan, which
-# neither module uses. The GBM platform below reaches /dev/dri through the
-# SDK's libgbm and libdrm, as any GBM program does.
+# Only Vulkan needs the Linux DRM helpers. The EGL platform reaches
+# /dev/dri through the SDK's libgbm and libdrm.
 set(DEQP_SUPPORT_DRM OFF)
 foreach(archive KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
   if(NOT ${archive})
@@ -69,4 +68,5 @@ add_library(tcutil-platform STATIC framework/platform/tcuKandeloSurfacelessPlatf
 target_link_libraries(tcutil-platform tcutil glutil eglutil ${DEQP_PLATFORM_LIBRARIES})
 add_subdirectory(modules/glshared)
 add_subdirectory(modules/gles2)
+add_subdirectory(modules/gles3)
 add_subdirectory(modules/egl)

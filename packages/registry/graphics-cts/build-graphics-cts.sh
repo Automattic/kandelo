@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dEQP-GLES2 and dEQP-EGL on the Rust GL driver: the pinned VK-GL-CTS
+# dEQP-GLES2, dEQP-GLES3 and dEQP-EGL on the Rust GL driver: the pinned VK-GL-CTS
 # source, its pin check and patches, a surfaceless/pbuffer and a GBM
 # platform, linked
 # against the SDK sysroot's libEGL.a and libGLESv2.a (the Rust driver), with
@@ -60,42 +60,47 @@ cmake -S "$src" -B "$build" \
     -DPNG_PNG_INCLUDE_DIR="$WASM_POSIX_DEP_LIBPNG_DIR/include/libpng16" \
     -DJSONCPP_LIBRARY="$WASM_POSIX_DEP_JSONCPP_DIR/lib/libjsoncpp.a" \
     -DJSONCPP_INCLUDE_DIR="$WASM_POSIX_DEP_JSONCPP_DIR/include"
-cmake --build "$build" --target deqp-gles2 deqp-egl --parallel "$build_jobs"
+cmake --build "$build" --target deqp-gles2 deqp-gles3 deqp-egl --parallel "$build_jobs"
 # Each linked program reaches the GPU only through the Rust driver: its one
 # kgpu import is kandelo.kgpu.v2's entry point, no import names GL or EGL,
 # and any other module is a registered program extension that is not a
 # kgpu version (scripts/check-kgpu-gl-imports.py, ruling H1).
-for program in "$build/modules/gles2/deqp-gles2.wasm" "$build/modules/egl/deqp-egl.wasm"; do
-    python3 "$repo_root/scripts/check-kgpu-gl-imports.py" "$program"
+for suite in egl gles2 gles3; do
+    python3 "$repo_root/scripts/check-kgpu-gl-imports.py" "$build/modules/$suite/deqp-$suite.wasm"
 done
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 source "$repo_root/scripts/install-local-binary.sh"
-# GLES2 exhausts the optional sink analysis work budget, so use the full
-# fork-reachable closure.
-"$repo_root/scripts/run-wasm-fork-instrument.sh" \
-    "$build/modules/gles2/deqp-gles2.wasm" --no-sinks -o "$work/deqp-gles2.wasm"
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-    install_local_binary graphics-cts "$work/deqp-gles2.wasm" deqp-gles2.wasm
+# Use the full fork-reachable closure for the large GLES executables.
+for suite in gles2 gles3; do
+    "$repo_root/scripts/run-wasm-fork-instrument.sh" \
+        "$build/modules/$suite/deqp-$suite.wasm" --no-sinks -o "$work/deqp-$suite.wasm"
+    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+        install_local_binary graphics-cts "$work/deqp-$suite.wasm" "deqp-$suite.wasm"
+done
 # EGL takes the installer's ordinary fork preparation.
 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
     install_local_binary graphics-cts "$build/modules/egl/deqp-egl.wasm" deqp-egl.wasm
 
-# Every upstream GLES2 asset, rooted at gles2/ for --deqp-archive-dir.
-python3 - "$src/data/gles2" "$work/deqp-data.zip" <<'PY'
+# Archive the module's own add_data_dir outputs. GLES3 installs its
+# GraphicsFuzz files from outside the ordinary data/gles3 source tree.
+for suite in gles2 gles3; do
+    data_archive=deqp-data.zip
+    if [[ "$suite" == gles3 ]]; then data_archive=deqp-gles3-data.zip; fi
+    python3 - "$build/modules/$suite/$suite" "$work/$data_archive" <<'PY'
 from pathlib import Path
 import sys
 import zipfile
-root = Path(sys.argv[1])
+root = Path(sys.argv[1]).resolve(strict=True)
 with zipfile.ZipFile(sys.argv[2], "x", compression=zipfile.ZIP_DEFLATED) as archive:
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise SystemExit(f"unexpected upstream data symlink: {path}")
         if path.is_file():
-            info = zipfile.ZipInfo("gles2/" + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
+            info = zipfile.ZipInfo(path.relative_to(root.parent).as_posix(), (1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, path.read_bytes())
 PY
-# The data output is not a program; its manifest disables fork preparation.
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
-    install_local_binary graphics-cts "$work/deqp-data.zip" deqp-data.zip
+    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        install_local_binary graphics-cts "$work/$data_archive" "$data_archive"
+done

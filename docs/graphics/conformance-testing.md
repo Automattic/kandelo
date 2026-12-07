@@ -1,7 +1,7 @@
 # Graphics conformance consumers
 
 The pinned upstream `graphics-cts` package supplies `deqp-egl`,
-`deqp-gles2` and their original data, linked against the Rust GL driver
+`deqp-gles2`, `deqp-gles3` and their original data, linked against the Rust GL driver
 (`crates/kandelo-gl`) through the SDK sysroot's `libEGL.a` and
 `libGLESv2.a`. Build it through the normal SDK and package resolver. See the
 [package README](../../packages/registry/graphics-cts/README.md) for its
@@ -14,6 +14,7 @@ accounting:
 ```sh
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 chromium functional.fbo
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl webkit all
+scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles3 firefox info
 ```
 
 The selector is `all` (the default), a top-level group, a family, a group
@@ -22,7 +23,7 @@ below a family, an exact case name or a comma-separated union; the names
 bounded GLES2 groups. Each chunk boots a kgpu display machine with a memory
 group, and the runner launches the package's grouped executable (its
 `shared_memory_from` output) on the memory-group backend; a launch that is
-not a group participant fails the run. GLES2 renders into hidden 512x512
+not a group participant fails the run. Each GLES suite renders into hidden 512x512
 GBM windows (`KANDELO_CTS_KGPU_SURFACE=pbuffer` selects surfaceless
 pbuffers, for comparison with Rust GPU slice 5). The runner runs in
 Firefox, WebKit and Chromium only: Node has no WebGL 2 renderer for the
@@ -34,6 +35,15 @@ Inventory enumeration is separate from test execution. Keep complete upstream
 case lists, raw QPA and source/artifact identities for broader runs. Results
 are recorded in [the kgpu conformance record](kgpu-conformance.md). Do not
 infer conformance from a successful build, an inventory or a demo.
+
+The GLES3 inventory comes from the pinned upstream module's native executable
+in `--deqp-runmode=txt-caselist` with the upstream null GL context. The fixture
+contains each `TEST: ` path in executable order, one per line including the
+final newline. Its uncompressed SHA256 is
+`11ffa20e3d9d1b6cbdc7538ac3faaefc19c850ad2e0374ea42c78b2c39abd248`.
+Compare the packaged guest's enumeration against this list when the driver
+can create an ES3 context. The browser runner always uses the packaged
+executable and the real kgpu renderer.
 
 The Rust GPU switch deleted the old stack's dEQP builds and their bounded
 Playwright consumer (`scripts/test-graphics-cts.sh`), the runner's

@@ -1,6 +1,6 @@
-# Upstream GLES2 and EGL CTS on the Rust GL driver
+# Upstream GLES2, GLES3 and EGL CTS on the Rust GL driver
 
-This test-support package builds the complete upstream `deqp-gles2` and
+This test-support package builds the complete upstream `deqp-gles2`, `deqp-gles3` and
 `deqp-egl` executables from a pinned VK-GL-CTS revision, linked to Kandelo's
 Rust EGL and OpenGL ES driver (`crates/kandelo-gl`) through the SDK
 sysroot's `libEGL` and `libGLESv2`. It is how Kandelo runs real dEQP (slice 3
@@ -60,12 +60,12 @@ No test is patched, filtered or given a replacement expectation.
   declared `libdrm` dependency's `libdrm.a` (so a libdrm revision re-keys
   the package),
   and the driver's weak GBM window hooks resolve against that libgbm. `DEQP_SUPPORT_DRM` stays off: it
-  selects upstream's Linux DRM helpers for Vulkan, which neither module
+  selects upstream's Linux DRM helpers for Vulkan, which none of the modules
   uses.
 - **Driver.** The driver is part of the SDK sysroot, built by
   `scripts/build-musl.sh`; this recipe runs no Cargo. A driver edit re-keys
   the sysroot, and through it every SDK package, this one included.
-- **Modules.** The GLES2 and EGL modules.
+- **Modules.** The complete GLES2, GLES3 and EGL modules.
 - **Import check.** After linking, the build runs
   `scripts/check-kgpu-gl-imports.py` on each executable, the check every
   GL program runs. It fails unless the one kgpu import is
@@ -76,14 +76,14 @@ No test is patched, filtered or given a replacement expectation.
 
 ## Outputs
 
-`deqp-gles2.wasm` (normal SDK link, ABI stamp and full fork-reachable
+`deqp-gles2.wasm` and `deqp-gles3.wasm` (normal SDK link, ABI stamp and full fork-reachable
 instrumentation via `--no-sinks`), `deqp-egl.wasm` (the installer's
-ordinary fork preparation) and
-`deqp-data.zip`
-(the upstream GLES2 data tree rooted at `gles2/`, fork instrumentation
-disabled). wasm32 only, like the driver (slice 2 ruling S3).
+ordinary fork preparation) and two data archives. `deqp-data.zip` holds the GLES2 assets.
+`deqp-gles3-data.zip` holds the GLES3 assets, including the GraphicsFuzz
+tests. Each archive contains the data tree installed by the upstream
+module and is rooted at its suite name. wasm32 only, like the driver (slice 2 ruling S3).
 
-`deqp-gles2-shared.zip` and `deqp-egl-shared.zip` (Rust GPU slice 6
+`deqp-gles2-shared.zip`, `deqp-gles3-shared.zip` and `deqp-egl-shared.zip` (Rust GPU slice 6
 ruling H8) are the executables' memory-group programs: `shared_memory_from`
 outputs, which the normal resolver derives from the instrumented
 executables with the SDK translator (`wasm32posix-shared-memory`), each a
@@ -105,6 +105,7 @@ Run a selection in a browser engine:
 ```sh
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 firefox info
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl firefox functional.color_clears
+scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles3 firefox info
 ```
 
 The runner builds a guest image the way the shell composer does
@@ -120,7 +121,7 @@ machine are a GBM surface's frames kgpu BOs the driver can render into
 participant (`getMemoryGroupUsage()`) fails the run as an infrastructure
 error; no case verdict comes from it.
 
-- GLES2 gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
+- Both GLES suites get `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
   --deqp-visibility=hidden --deqp-surface-type=window
   --deqp-gl-config-name=rgba8888d24s8ms0 --deqp-surface-width=512
   --deqp-surface-height=512`: hidden 512x512 GBM windows, the size of the
@@ -130,6 +131,9 @@ error; no case verdict comes from it.
   the surfaceless display, for comparison runs.
 - EGL gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
   --deqp-visibility=hidden`.
+
+The GLES3 runner requires an EGL ES3 config. On a driver that refuses
+the context, a planner result or package build produces no passing cases.
 
 Node has no WebGL 2 renderer, so the suite runs in browsers only
 (decision D4).

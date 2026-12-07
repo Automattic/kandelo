@@ -47,7 +47,7 @@ const BUILD_COMMAND = 'needs xtask bootstrap graphics-cts (developer-local; CI d
 
 describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
   it.skipIf(!packageBuilt())(`guest_image_has_packaged_alternative${packageBuilt() ? '' : ` (${BUILD_COMMAND})`}`, async () => {
-    for (const suite of ['egl', 'gles2'] as const) {
+    for (const suite of ['egl', 'gles2', 'gles3'] as const) {
       const guest = await buildCtsGuest(suite);
       const ordinary = new Uint8Array(readFileSync(resolveBinary(CTS_SUITES[suite].program)));
       const archive = new Uint8Array(readFileSync(resolveBinary(CTS_SUITES[suite].grouped)));
@@ -78,6 +78,14 @@ describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
     expect(() => assertCtsGroupParticipant(null)).toThrow(CtsInfrastructureError);
     expect(() => assertCtsGroupParticipant(usage(0))).toThrow(/not a memory-group participant/);
     expect(() => assertCtsGroupParticipant(usage(1))).not.toThrow();
+  });
+
+  it('launches the GLES3 program with the requested render surface', () => {
+    for (const surface of ['pbuffer', 'window'] as const) {
+      const args = ctsArguments('gles3', surface);
+      expect(args[0]).toBe('deqp-gles3');
+      expect(args.slice(1)).toEqual(ctsArguments('gles2', surface).slice(1));
+    }
   });
 
   it('gles2_on_display_machine', () => {

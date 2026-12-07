@@ -18,6 +18,15 @@ test("inventories match the pinned executable case lists", () => {
   assert.equal(upstream.revision, "a119e62de3bb38dae67f05abee8acd011e0c729c");
 });
 
+test("the GLES3 plan selects its packaged executable and accounts for the complete inventory", () => {
+  const cases = loadInventory("gles3");
+  const plan = buildPlan({ suite: "gles3", selector: "all", cases });
+  assert.deepEqual(plan.chunks.flatMap(chunk => chunk.cases), cases);
+  assert.deepEqual(selectCases("gles3", cases, "info.version"), ["dEQP-GLES3.info.version"]);
+  assert.match(CTS_SUITES.gles3.grouped, /graphics-cts\/deqp-gles3-shared\.zip$/);
+  assert.throws(() => selectCases("gles3", cases, "negative-api"), /GLES2 selector/);
+});
+
 test("rejects an altered inventory", () => {
   const text = inventories.egl.join("\n") + "\n";
   assert.throws(() => parseInventory("egl", text.replace("dEQP-EGL.info.vendor\n", "")), /SHA256/);

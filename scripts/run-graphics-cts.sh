@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run upstream dEQP-GLES2 or dEQP-EGL, chunked, in one browser engine, with
+# Run upstream dEQP-GLES2, dEQP-GLES3 or dEQP-EGL, chunked, in one browser engine, with
 # complete per-case accounting. One command per suite and host:
 #
-#   scripts/run-graphics-cts.sh <gles2|egl> <chromium|firefox|webkit> [selector] [--strict]
+#   scripts/run-graphics-cts.sh <gles2|gles3|egl> <chromium|firefox|webkit> [selector] [--strict]
 #
 # The graphics-cts package links the Rust driver (crates/kandelo-gl)
 # through the SDK sysroot's libEGL and libGLESv2. Each chunk runs on a kgpu
@@ -10,7 +10,7 @@
 # has no WebGL 2 renderer for the driver, so it is not a host. The runner
 # launches each executable with executionBackend "memory-group", so the
 # kernel runs the package's grouped output (its -shared.zip), and fails a
-# run whose process is not a group participant. GLES2 renders into hidden
+# run whose process is not a group participant. GLES renders into hidden
 # 512x512 GBM windows.
 #
 # selector: all (default), a top-level group (functional, info, ...), a
@@ -19,13 +19,13 @@
 # (negative-state, negative-api, color-clear), an exact case name, or a
 # comma-separated union. Environment:
 #   KANDELO_CTS_OUT          result directory (default .scratch/graphics-cts-runs/<suite>-<host>-<time>)
-#   KANDELO_CTS_CHUNK_SIZE   cases per chunk (default 100 GLES2, 50 EGL)
+#   KANDELO_CTS_CHUNK_SIZE   cases per chunk (default 100 GLES, 50 EGL)
 #   KANDELO_CTS_CHUNKS       comma-separated chunk IDs to rerun only those
 #   KANDELO_CTS_ATTEMPT_BASE_MS  time for the guest to reach its first case (default 60000)
 #   KANDELO_CTS_CASE_MS      time from one dEQP "Test case" line to the next (default 600000)
 #   KANDELO_CTS_MAX_ATTEMPTS resumes per chunk after attributed crashes (default 8)
 #   KANDELO_CTS_STRICT=1     same as --strict
-#   KANDELO_CTS_KGPU_SURFACE window (default) or pbuffer: GLES2's surfaces; pbuffer keeps
+#   KANDELO_CTS_KGPU_SURFACE window (default) or pbuffer: the GLES suites' surfaces; pbuffer keeps
 #                            Rust GPU slice 5's surfaceless pbuffers, for comparison
 # Writes plan.json, <host>/<chunk>.json, <host>/qpa/*.qpa, summary.json and
 # cases.tsv. Without --strict the exit status reports only runner failures;
@@ -33,7 +33,7 @@
 # status) also fails. NotSupported and Missing are never counted as Pass.
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-usage() { echo "usage: $0 <gles2|egl> <chromium|firefox|webkit> [selector] [--strict]" >&2; exit 2; }
+usage() { echo "usage: $0 <gles2|gles3|egl> <chromium|firefox|webkit> [selector] [--strict]" >&2; exit 2; }
 strict="${KANDELO_CTS_STRICT:-0}"
 positional=()
 while [[ $# -gt 0 ]]; do
@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#positional[@]} -ge 2 && ${#positional[@]} -le 3 ]] || usage
 suite="${positional[0]}" host="${positional[1]}" selector="${positional[2]:-all}"
-case "$suite" in gles2|egl) ;; *) usage ;; esac
+case "$suite" in gles2|gles3|egl) ;; *) usage ;; esac
 case "$host" in chromium|firefox|webkit) ;; *) usage ;; esac
 if [[ -n "${PWDEBUG:-}" && "${PWDEBUG}" != 0 ]]; then
     echo "Graphics CTS requires PWDEBUG unset or 0 to keep browser checks headless." >&2

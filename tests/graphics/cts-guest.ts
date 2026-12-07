@@ -10,14 +10,14 @@ import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../../host/src/vfs/zip";
 import { ensureDirRecursive, writeVfsBinary } from "../../host/src/vfs/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { CTS_DATA, CTS_SUITES } from "./cts-plan.mjs";
+import { CTS_SUITES } from "./cts-plan.mjs";
 
 export const CTS_CASELIST_PATH = "/tmp/caselist.txt";
 export const CTS_QPA_PATH = "/tmp/result.qpa";
 /** A chunk's QPA is read whole; larger logs are an infrastructure failure. */
 export const CTS_QPA_MAX_BYTES = 64 * 1024 * 1024;
 
-/** How dEQP-GLES2 renders (Rust GPU slice 6 Open
+/** How dEQP GLES suites render (Rust GPU slice 6 Open
  * decision 4): hidden GBM windows by default, or with
  * `KANDELO_CTS_KGPU_SURFACE=pbuffer` the slice 5 pbuffers, for comparison
  * runs. dEQP-EGL chooses its own surfaces per case. */
@@ -51,8 +51,10 @@ export function assertCtsGroupParticipant(
   }
 }
 
+type CtsSuite = keyof typeof CTS_SUITES;
+
 export type CtsGuest = {
-  suite: "gles2" | "egl";
+  suite: CtsSuite;
   image: Uint8Array;
   kernel: Uint8Array;
   /** The kgpu GPU worker's executor. */
@@ -75,7 +77,7 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
  * (packages/registry/graphics-cts/src/tcuKandeloSurfacelessPlatform.cpp).
  * The case list is one path per line, which dEQP accepts for
  * --deqp-caselist-file. */
-export function ctsArguments(suite: "gles2" | "egl", surface: CtsKgpuSurface = ctsKgpuSurface()): string[] {
+export function ctsArguments(suite: CtsSuite, surface: CtsKgpuSurface = ctsKgpuSurface()): string[] {
   const common = [`--deqp-caselist-file=${CTS_CASELIST_PATH}`, "--deqp-archive-dir=/cts",
     `--deqp-log-filename=${CTS_QPA_PATH}`];
   // graphics-cts's GBM display and window factories
@@ -89,7 +91,7 @@ export function ctsArguments(suite: "gles2" | "egl", surface: CtsKgpuSurface = c
     // which has pbuffers only, so every render context is a 512x512
     // pbuffer (upstream's offscreen default) of the driver's RGBA8888,
     // depth 24, stencil 8 config.
-    return ["deqp-gles2", ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
+    return [`deqp-${suite}`, ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
   }
   // Hidden GBM windows (slice 6 Open decision 4), so every rendering
   // case draws into the default framebuffer of a window, which the driver
@@ -98,7 +100,7 @@ export function ctsArguments(suite: "gles2" | "egl", surface: CtsKgpuSurface = c
   // native visual DRM_FORMAT_ARGB8888). The size is the slice 5 pbuffers',
   // so a difference from that record comes from the surface, not from a
   // smaller render target (the platform's default window is 256x256).
-  return ["deqp-gles2", ...common, ...gbm, "--deqp-surface-type=window", "--deqp-gl-config-name=rgba8888d24s8ms0",
+  return [`deqp-${suite}`, ...common, ...gbm, "--deqp-surface-type=window", "--deqp-gl-config-name=rgba8888d24s8ms0",
     "--deqp-surface-width=512", "--deqp-surface-height=512"];
 }
 
@@ -116,7 +118,7 @@ function groupedOutput(archive: Uint8Array): Uint8Array {
   return extractZipEntry(archive, entries[0]!);
 }
 
-export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
+export async function buildCtsGuest(suite: CtsSuite): Promise<CtsGuest> {
   const spec = CTS_SUITES[suite];
   const program = readFileSync(resolveBinary(spec.program));
   const kernel = readFileSync(resolveBinary("kernel.wasm"));
@@ -138,10 +140,10 @@ export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
   writeVfsBinary(image, variant, grouped, 0o755);
   const artifacts: Record<string, string> = { program: sha(program), kernel: sha(kernel),
     groupedProgram: sha(grouped), groupedArchive: sha(archive), gpuExecutor: sha(gpuExecutor) };
-  if (suite === "gles2") {
-    // The data archive is rooted at gles2/; dEQP reads it through the normal
+  if ("data" in spec) {
+    // The data archive is rooted at the suite name; dEQP reads it through the normal
     // VFS under --deqp-archive-dir.
-    const data = readFileSync(resolveBinary(CTS_DATA));
+    const data = readFileSync(resolveBinary(spec.data));
     artifacts.data = sha(data);
     const entries = parseZipCentralDirectory(data);
     if (entries.length >= 5000 || entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0) >= 8 * 1024 * 1024) {
@@ -150,7 +152,7 @@ export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
     const names = new Set<string>();
     for (const entry of entries) {
       const parts = entry.fileName.split("/");
-      if (parts[0] !== "gles2" || parts.some(part => part === ".." || part === ".")
+      if (parts[0] !== suite || parts.some(part => part === ".." || part === ".")
           || entry.fileName.includes("\\") || entry.isSymlink || names.has(entry.fileName)) {
         throw new Error(`Invalid CTS data archive member: ${entry.fileName}`);
       }

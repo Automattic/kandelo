@@ -1,0 +1,1 @@
+Graphics developers can select upstream dEQP-GLES3 cases with the browser CTS runner and see which cases produced a result. Running the assertions requires an ES 3.0 context.

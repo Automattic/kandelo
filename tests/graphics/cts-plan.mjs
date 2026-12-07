@@ -1,9 +1,8 @@
 /**
- * Upstream dEQP case selection and chunking for the full GLES2/EGL runners.
+ * Upstream dEQP case selection and chunking for the GLES and EGL runners.
  *
  * The expected cases come from the recorded executable inventories of the
- * pinned upstream revision (docs/graphics/cts-coverage-v1.md, "Inventory
- * identities"), stored gzipped in cts-inventory/ and verified against those
+ * pinned upstream revision (docs/graphics/conformance-testing.md), stored gzipped in cts-inventory/ and verified against those
  * SHA256 values. A case the executable does not run is therefore reported
  * as Missing rather than disappearing from the accounting.
  *
@@ -22,9 +21,21 @@ export const CTS_SUITES = Object.freeze({
     program: "programs/wasm32/graphics-cts/deqp-gles2.wasm",
     grouped: "programs/wasm32/graphics-cts/deqp-gles2-shared.zip",
     guestPath: "/bin/deqp-gles2",
+    data: "programs/wasm32/graphics-cts/data.zip",
     inventory: "cts-inventory/gles2-cases.txt.gz",
     cases: 19825,
     sha256: "d39ae3e3c1ab3595f747edc071d227ae2797498d99fbf77a25576314a46f876a",
+    defaultChunkSize: 100,
+  }),
+  gles3: Object.freeze({
+    root: "dEQP-GLES3",
+    program: "programs/wasm32/graphics-cts/deqp-gles3.wasm",
+    grouped: "programs/wasm32/graphics-cts/deqp-gles3-shared.zip",
+    guestPath: "/bin/deqp-gles3",
+    data: "programs/wasm32/graphics-cts/gles3-data.zip",
+    inventory: "cts-inventory/gles3-cases.txt.gz",
+    cases: 48336,
+    sha256: "11ffa20e3d9d1b6cbdc7538ac3faaefc19c850ad2e0374ea42c78b2c39abd248",
     defaultChunkSize: 100,
   }),
   egl: Object.freeze({
@@ -38,9 +49,6 @@ export const CTS_SUITES = Object.freeze({
     defaultChunkSize: 50,
   }),
 });
-
-/** The GLES2 data archive, rooted at gles2/ for --deqp-archive-dir. */
-export const CTS_DATA = "programs/wasm32/graphics-cts/data.zip";
 
 /** Hosts a run can use. The graphics-cts package links the Rust driver
  * (crates/kandelo-gl) through the SDK sysroot's libEGL and libGLESv2 and
@@ -70,7 +78,7 @@ const TOP_LEVEL = ["accuracy", "capability", "functional", "info", "performance"
 
 export function suiteSpec(suite) {
   const spec = CTS_SUITES[suite];
-  if (!spec) throw new Error(`Unknown CTS suite "${suite}" (expected gles2 or egl)`);
+  if (!spec) throw new Error(`Unknown CTS suite "${suite}" (expected gles2, gles3 or egl)`);
   return spec;
 }
 

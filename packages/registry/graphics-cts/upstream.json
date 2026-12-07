@@ -11,6 +11,9 @@
     "framework/delibs/debase/deDefs.h": "bc1e03b4afda3786ae8b2ac4b23c0aa8e1be94346ce7aaee5a7f15a8c31a7064",
     "framework/delibs/debase/deDefs.c": "b1fc5477277b08fc76716f02a0f7aa001350292b84de2c6924f07d37a4d54d7d",
     "framework/delibs/debase/deMath.c": "cf5356e2b81fc32f83e9da8cc9da4b767172c9acdb992222b68d255deb91e53f",
-    "framework/common/tcuInterval.hpp": "dbff0fe1b8cfb449c6129ed268047540f7ec1adfb5e73f946557a84b92c3e544"
+    "framework/common/tcuInterval.hpp": "dbff0fe1b8cfb449c6129ed268047540f7ec1adfb5e73f946557a84b92c3e544",
+    "modules/gles3/CMakeLists.txt": "f1de7c7583a8ccbb1577dcbf6c9636e5d913e4849b50045f07d442ef1653186b",
+    "modules/gles3/tes3TestPackage.cpp": "7aa20be0084995015d784892a70e39b14c97fac394b4ed1bb6ebb0a3cda0a9cc",
+    "modules/gles3/tes3TestPackageEntry.cpp": "20f1b3c3fb7232f59ec084083a198b2b21c89cd4894fcf36da942f1f8b379a99"
   }
 }
