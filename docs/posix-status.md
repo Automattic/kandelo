@@ -72,6 +72,20 @@ fork and in-flight `SCM_RIGHTS` references retain it. FIFO queue bytes remain
 volatile and are not checkpointed. Other pipe/socket buffers and registry
 metadata do not yet have this aggregate-memory admission.
 
+stdio read streams on regular files use a buffer of up to 63 KiB, sized
+to the file, and keep it across an `fseek` that lands inside the buffered
+bytes; see
+[stdio read buffering](sdk-guide.md#stdio-read-buffering). The stream
+caches its descriptor's offset, as glibc does, except while it is
+unbuffered or at end of file. XBD 2.5.1 requires the application to
+`fflush` or `fclose` a buffered seekable read stream before another
+handle to the same open file description becomes active. A program that
+skips that step, such as a fork child that
+reads the shared descriptor directly, can leave the parent's `ftell`
+and in-buffer `fseek` working from a stale offset. Pipes, terminals and
+devices keep the 1 KiB buffer, so a process that exits partway through
+shared input consumes no more of it than upstream musl does.
+
 | Function | Status | Notes |
 |----------|--------|-------|
 | `open()` | Partial | Served in the kernel for `/` (the in-kernel root filesystem built from the VFS image) and the scratch mounts (in-kernel tmpfs); host-delegated only under a host-mounted directory. O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_NONBLOCK, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW flags handled. umask applied to mode on O_CREAT. Size-changing O_TRUNC clears S_ISUID and S_ISGID on a metadata-backed regular file; creating a file or truncating an already-empty file preserves the requested/current mode. Named FIFOs use kernel-owned rendezvous state: blocking read/write-only opens reserve an fd and wait for a peer, nonblocking write-only open returns ENXIO without a reader, and O_RDWR opens both ends without waiting. O_PATH/O_SEARCH opens retain a FIFO for metadata and `*at()` use without creating an I/O endpoint. Signals, thread cancellation, exec, and process exit release incomplete-open reservations; a cancellation request remains pending while cancellation is disabled and the FIFO open continues blocking until a peer arrives or a signal interrupts it. Virtual device interception (`/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/full`, `/dev/fd/N`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`). |

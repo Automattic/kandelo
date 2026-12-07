@@ -161,6 +161,7 @@ const TEST_PROGRAMS = [
   "select_signal_test.c",
   "dsp_signal_test.c",
   "lseek_invalid_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
   "compiler_builtins_test.c",
   "environment_lifecycle_test.c",
@@ -229,6 +230,7 @@ const TEST_PROGRAMS = [
 /** Memory64 counterparts needed to prove pointer-width-neutral syscall input. */
 const WASM64_TEST_PROGRAMS = [...new Set([
   "lseek_invalid_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
   "compiler_builtins_test.c",
   ...readBrowserMemory64FixtureSources().map(source => basename(source)),

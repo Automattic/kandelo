@@ -565,6 +565,7 @@ host/test/staged-rootfs-image.test.ts	source-only
 host/test/startup-crt-contract.test.ts	source-only
 host/test/startup-metadata-capacity.test.ts	source-only
 host/test/stat-lease.test.ts	source-only
+host/test/stdio-read-buffer.test.ts	prepared-product
 host/test/storage-close-ledger.test.ts	source-only
 host/test/storage-memory-budget.test.ts	source-only
 host/test/subprocess-seam-guest.test.ts	prepared-product

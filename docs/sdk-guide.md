@@ -851,6 +851,27 @@ musl archive follows them. The SDK preserves user source, object, archive, and
 emitted by some Autoconf projects, equivalent to the automatically linked libc
 without pulling musl's syscall definitions ahead of Kandelo's glue overrides.
 
+### stdio read buffering
+
+Kandelo's musl reads a regular file opened read-only through a larger
+buffer than upstream musl. The stream starts with musl's 1 KiB `BUFSIZ`
+buffer. Once it has read more than that, it calls `fstat` and switches to
+a buffer sized to what is left of the file, up to 63 KiB. Each guest
+syscall is a round trip between workers, about 40 µs, so a program that
+reads a file a few bytes at a time would otherwise spend most of its time
+on 1 KiB refills. On a regular file, an `fseek` that lands inside the
+buffered bytes moves within the buffer. A seek outside them makes the next refill 4 KiB, and
+refills double from there while reading stays sequential. All of a
+process's allocated read buffers together stay within 1 MiB; a stream
+past that keeps upstream behavior. A file of 1–2 KiB costs one more
+syscall (the `fstat`) than with upstream musl. Pipes, terminals,
+devices, `r+`/`a+` streams and streams given a buffer with `setvbuf` keep
+upstream behavior. `BUFSIZ` and the `FILE` layout do not change.
+`libc/musl-overlay/src/internal/kandelo_stdio_impl.h` describes the
+policy, and
+[the 2026-12-06 measurement](measurements/2026-12-06-stdio-read-buffer.md)
+records the syscall counts behind it.
+
 ### Sysroot platform libraries
 
 `scripts/build-musl.sh` also builds Kandelo's platform graphics libraries
