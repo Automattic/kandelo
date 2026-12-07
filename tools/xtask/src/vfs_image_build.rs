@@ -1,0 +1,495 @@
+//! Native assembly of the base rootfs and its resolved package fragment.
+//! Both the browser image module and this tool use runtime-core's composition
+//! and export APIs so they produce the same filesystem and lazy records.
+
+use runtime_core::rootfs;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
+
+const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
+[--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
+[--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]";
+const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
+const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata<'a> {
+    version: u32,
+    kernel_abi: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    abi_snapshot_sha256: Option<&'a str>,
+    created_by: &'static str,
+}
+
+#[derive(Debug)]
+enum Content {
+    Directory,
+    File(Option<PathBuf>),
+    Lazy {
+        url: String,
+        size: u64,
+        digest: Option<[u8; 32]>,
+    },
+    Link(String),
+}
+
+struct Entry {
+    location: String,
+    path: String,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    content: Content,
+}
+
+fn canonical_path(path: &str) -> bool {
+    path == "/"
+        || path.strip_prefix('/').is_some_and(|rest| {
+            !rest.contains(['\\', '\0']) && rest.split('/').all(|p| !matches!(p, "" | "." | ".."))
+        })
+}
+
+fn digest(input: &str) -> Result<[u8; 32], String> {
+    if input.len() != 64
+        || !input
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("expected a 64-character lowercase SHA-256".into());
+    }
+    let mut digest = [0; 32];
+    for (out, bytes) in digest.iter_mut().zip(input.as_bytes().chunks_exact(2)) {
+        let pair = std::str::from_utf8(bytes).expect("validated ASCII hex");
+        *out = u8::from_str_radix(pair, 16).expect("validated ASCII hex");
+    }
+    Ok(digest)
+}
+
+fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
+    let mut fields = line
+        .split_whitespace()
+        .take_while(|word| !word.starts_with('#'))
+        .peekable();
+    let Some(path) = fields.next() else {
+        return Ok(None);
+    };
+    let result = (|| {
+        if matches!(path, "archive" | "lazy-archive") {
+            return Err(
+                "archive directives are not yet supported by the native rootfs builder".into(),
+            );
+        }
+        if !canonical_path(path) {
+            return Err(format!("{path:?} is not a canonical absolute POSIX path"));
+        }
+        let kind = fields.next().ok_or("expected a node type")?;
+        let mode = fields.next().ok_or("expected an octal mode")?;
+        if !mode.bytes().all(|digit| matches!(digit, b'0'..=b'7')) {
+            return Err(format!("invalid octal mode {mode:?}"));
+        }
+        let mode =
+            u32::from_str_radix(mode, 8).map_err(|_| format!("invalid octal mode {mode:?}"))?;
+        let mut owner = || {
+            if fields.peek().is_some_and(|field| !field.contains('=')) {
+                let field = fields.next().expect("peeked owner");
+                if !field.bytes().all(|digit| digit.is_ascii_digit()) {
+                    return Err(format!("invalid numeric owner {field:?}"));
+                }
+                field
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid numeric owner {field:?}"))
+            } else {
+                Ok(0)
+            }
+        };
+        let (uid, gid) = (owner()?, owner()?);
+        let mut extras = BTreeMap::new();
+        for field in fields {
+            let (key, value) = field.split_once('=').ok_or("expected key=value")?;
+            if key.is_empty() || value.is_empty() || extras.insert(key, value).is_some() {
+                return Err(format!("empty or duplicate field {field:?}"));
+            }
+        }
+        let content = match kind {
+            "d" => Content::Directory,
+            "f" => match extras.remove("lazy_url") {
+                Some(url) => {
+                    let size = extras
+                        .remove("lazy_size")
+                        .ok_or("lazy_url= requires lazy_size=")?;
+                    if !size.bytes().all(|digit| digit.is_ascii_digit()) {
+                        return Err("invalid lazy_size=".into());
+                    }
+                    let size = size.parse().map_err(|_| "invalid lazy_size=")?;
+                    let digest = extras.remove("lazy_sha256").map(digest).transpose()?;
+                    if mode & 0o6000 != 0 && digest.is_none() {
+                        return Err("a set-ID lazy file requires lazy_sha256=".into());
+                    }
+                    Content::Lazy {
+                        url: url.into(),
+                        size,
+                        digest,
+                    }
+                }
+                None => Content::File(extras.remove("src").map(PathBuf::from)),
+            },
+            "l" => Content::Link(
+                extras
+                    .remove("target")
+                    .ok_or("symlink requires target=")?
+                    .into(),
+            ),
+            _ => return Err(format!("unsupported node type {kind:?}")),
+        };
+        if let Some(key) = extras.keys().next() {
+            return Err(format!("unsupported field {key:?} for node type {kind:?}"));
+        }
+        if path == "/" && !matches!(content, Content::Directory) {
+            return Err("the root path must be a directory".into());
+        }
+        Ok((mode, uid, gid, content))
+    })();
+    let (mode, uid, gid, content) =
+        result.map_err(|error: String| format!("{location}: {error}"))?;
+    Ok(Some(Entry {
+        location,
+        path: path.into(),
+        mode,
+        uid,
+        gid,
+        content,
+    }))
+}
+
+fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    for path in paths {
+        let source = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+        for (index, line) in source.lines().enumerate() {
+            entries.extend(parse_entry(line, format!("{path} line {}", index + 1))?);
+        }
+    }
+    let mut paths = BTreeMap::<&str, &Entry>::new();
+    for entry in &entries {
+        if let Some(prior) = paths.insert(&entry.path, entry) {
+            return Err(format!(
+                "{}: duplicate path {:?}, declared at {}",
+                entry.location, entry.path, prior.location
+            ));
+        }
+    }
+    for entry in &entries {
+        for (index, _) in entry.path.match_indices('/').skip(1) {
+            let ancestor = &entry.path[..index];
+            if let Some(parent) = paths.get(ancestor)
+                && !matches!(parent.content, Content::Directory)
+            {
+                return Err(format!(
+                    "{}: {:?} descends through non-directory {ancestor:?} at {}",
+                    entry.location, entry.path, parent.location
+                ));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn build(
+    entries: &[Entry],
+    source_tree: &Path,
+    repo: &Path,
+    capacity: u64,
+    timestamp: u64,
+    metadata: &[u8],
+) -> Result<Vec<u8>, String> {
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    rootfs::reset();
+    let result = build_tree(entries, source_tree, repo, capacity, timestamp, metadata);
+    rootfs::reset();
+    result
+}
+
+fn build_tree(
+    entries: &[Entry],
+    source_tree: &Path,
+    repo: &Path,
+    capacity: u64,
+    timestamp: u64,
+    metadata: &[u8],
+) -> Result<Vec<u8>, String> {
+    rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
+    let mut dirs: Vec<_> = entries
+        .iter()
+        .filter(|e| matches!(e.content, Content::Directory) && e.path != "/")
+        .collect();
+    dirs.sort_by_key(|e| e.path.bytes().filter(|b| *b == b'/').count());
+    let check = |entry: &Entry, result: Result<(), Errno>| {
+        result.map_err(|error| format!("{}: {}: {error:?}", entry.location, entry.path))
+    };
+    for entry in dirs {
+        check(
+            entry,
+            rootfs::mkdir(entry.path.as_bytes(), entry.mode, entry.uid, entry.gid),
+        )?;
+    }
+    // Match the module bridge's standalone inode allocation. The filesystem
+    // may allocate parent directories between successive registrations.
+    let mut lazy_inode = 0x7fff_0000;
+    for entry in entries {
+        let path = entry.path.as_bytes();
+        match &entry.content {
+            Content::File(src) => {
+                let source = match src {
+                    Some(path) => repo.join(path),
+                    None => source_tree.join(&entry.path[1..]),
+                };
+                let bytes = fs::read(&source).map_err(|error| {
+                    format!("{}: {}: {error}", entry.location, source.display())
+                })?;
+                let result = rootfs::write_file_at(path, 0, &bytes, entry.mode, true, |_, _| {
+                    Err(Errno::EIO)
+                });
+                check(
+                    entry,
+                    result.and_then(|count| {
+                        if count == bytes.len() {
+                            Ok(())
+                        } else {
+                            Err(Errno::EIO)
+                        }
+                    }),
+                )?;
+                check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
+            }
+            Content::Lazy { url, size, digest } => {
+                check(
+                    entry,
+                    rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
+                )?;
+                lazy_inode += 1;
+                check(
+                    entry,
+                    rootfs::insert_lazy_file(
+                        path,
+                        0,
+                        b"",
+                        *size,
+                        entry.mode,
+                        0,
+                        0,
+                        lazy_inode,
+                        url.as_bytes(),
+                        digest.as_ref().map_or(&[], |d| d.as_slice()),
+                        url.as_bytes(),
+                    ),
+                )?;
+                check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
+                check(entry, rootfs::chmod(path, entry.mode))?;
+            }
+            _ => {}
+        }
+    }
+    for entry in entries {
+        if let Content::Link(target) = &entry.content {
+            check(
+                entry,
+                rootfs::symlink(
+                    target.as_bytes(),
+                    entry.path.as_bytes(),
+                    entry.uid,
+                    entry.gid,
+                ),
+            )?;
+        }
+    }
+
+    rootfs::set_image_options(capacity, Some(timestamp), metadata)
+        .map_err(|e| format!("set image options: {e:?}"))?;
+    let mut image = Vec::new();
+    let mut chunk = vec![0; 1 << 20];
+    loop {
+        let count = rootfs::export_container_read(image.len() as i64, &mut chunk, &mut |_, _| {
+            Err(Errno::EIO)
+        })
+        .map_err(|e| format!("export image: {e:?}"))?;
+        if count == 0 {
+            return Ok(image);
+        }
+        if image.len() as u64 + count as u64 > capacity {
+            return Err(format!(
+                "image does not fit its declared capacity of {capacity} bytes"
+            ));
+        }
+        image.extend_from_slice(&chunk[..count]);
+    }
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    if args == ["--help"] {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let [manifest, source_tree, rest @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    let mut manifests = vec![manifest.as_str()];
+    let mut repo = Path::new(".");
+    let mut output = None;
+    let mut sab_size = DEFAULT_SAB_SIZE;
+    let mut capacity = None;
+    let mut kernel_abi = None;
+    let mut snapshot = None;
+    let mut compress = false;
+    let mut seen = BTreeSet::new();
+    let mut rest = rest.iter().map(String::as_str);
+    while let Some(option) = rest.next() {
+        let key = if option == "-o" { "--output" } else { option };
+        if key != "--manifest-fragment" && !seen.insert(key) {
+            return Err(format!("duplicate option {key}"));
+        }
+        if key == "--compress" {
+            compress = true;
+            continue;
+        }
+        let value = rest
+            .next()
+            .ok_or_else(|| format!("{key} requires a value"))?;
+        match key {
+            "--manifest-fragment" => manifests.push(value),
+            "--repo-root" => repo = Path::new(value),
+            "--output" => output = Some(value),
+            "--sab-size" => sab_size = value.parse().map_err(|_| "invalid --sab-size")?,
+            "--max-size" => capacity = Some(value.parse().map_err(|_| "invalid --max-size")?),
+            "--kernel-abi" => kernel_abi = Some(value.parse().map_err(|_| "invalid --kernel-abi")?),
+            "--abi-snapshot-sha256" => {
+                digest(value)?;
+                snapshot = Some(value);
+            }
+            _ => return Err(format!("unknown option {option}")),
+        }
+    }
+    let output = output.ok_or("missing -o <output>")?;
+    let capacity = match capacity {
+        Some(value) => value,
+        None => sab_size
+            .checked_mul(4)
+            .ok_or("default capacity overflows")?,
+    };
+    if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
+        return Err("capacity must cover a positive --sab-size and fit in i64".into());
+    }
+    if snapshot.is_some() && kernel_abi.is_none() {
+        return Err("--abi-snapshot-sha256 requires --kernel-abi".into());
+    }
+    let metadata = kernel_abi
+        .map(|kernel_abi| {
+            serde_json::to_vec(&Metadata {
+                version: 1,
+                kernel_abi,
+                abi_snapshot_sha256: snapshot,
+                created_by: "mkrootfs build",
+            })
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    let epoch = match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(value) => value
+            .parse::<u64>()
+            .map_err(|_| "invalid SOURCE_DATE_EPOCH")?,
+        Err(std::env::VarError::NotPresent) => KANDELO_REFERENCE_EPOCH_SECONDS,
+        Err(error) => return Err(error.to_string()),
+    };
+    if epoch > MAX_TIMESTAMP_SECONDS {
+        return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
+    }
+    let entries = read_manifest(&manifests)?;
+    let image = build(
+        &entries,
+        Path::new(source_tree),
+        repo,
+        capacity,
+        epoch * 1000,
+        &metadata,
+    )?;
+    let bytes = if compress || output.ends_with(".zst") {
+        compress_image(&image).map_err(|error| format!("compress image: {error}"))?
+    } else {
+        image
+    };
+    fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
+}
+
+fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
+    // The existing mkrootfs encoder produces a streaming frame with a known
+    // source length. The bulk encoder can choose different compressed blocks.
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
+    encoder.set_pledged_src_size(Some(image.len() as u64))?;
+    encoder.write_all(image)?;
+    encoder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_resolved_lazy_file_with_url_fragment() {
+        let line = format!(
+            "/bin/tool f 4755 10 20 lazy_url=https://example.invalid/tool#v1 lazy_size=42 lazy_sha256={} # comment",
+            "01".repeat(32),
+        );
+        let entry = parse_entry(&line, "packages line 3".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!((entry.mode, entry.uid, entry.gid), (0o4755, 10, 20));
+        let Content::Lazy { url, size, digest } = entry.content else {
+            panic!("expected a deferred file");
+        };
+        assert_eq!(url, "https://example.invalid/tool#v1");
+        assert_eq!(size, 42);
+        assert_eq!(digest, Some([1; 32]));
+    }
+
+    #[test]
+    fn rejects_an_unverified_set_id_file() {
+        let Err(error) = parse_entry(
+            "/bin/tool f 4755 lazy_url=kandelo-lazy:programs/tool.wasm lazy_size=42",
+            "packages line 3".into(),
+        ) else {
+            panic!("expected an error for a set-ID file without a digest");
+        };
+        assert_eq!(
+            error,
+            "packages line 3: a set-ID lazy file requires lazy_sha256="
+        );
+    }
+
+    #[test]
+    fn checks_cross_fragment_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        let fragment = dir.path().join("fragment");
+        fs::write(&base, "/opt l 0777 target=/usr/share\n").unwrap();
+        let paths = [base.to_str().unwrap(), fragment.to_str().unwrap()];
+
+        fs::write(&fragment, "/opt d 0755\n").unwrap();
+        let Err(error) = read_manifest(&paths) else {
+            panic!("duplicate accepted")
+        };
+        assert!(error.contains("duplicate path"));
+        assert!(paths.iter().all(|path| error.contains(path)));
+
+        fs::write(&fragment, "/opt/tool f 0755\n").unwrap();
+        let Err(error) = read_manifest(&paths) else {
+            panic!("symlink ancestor accepted")
+        };
+        assert!(error.contains("descends through non-directory"));
+        assert!(paths.iter().all(|path| error.contains(path)));
+    }
+}
