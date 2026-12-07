@@ -61,7 +61,7 @@ REGRESSION_EXPECTED_FAIL=(
     # listed: they pass once t_memfill() is compiled correctly (see
     # -fno-builtin-malloc below).
     malloc-brk-fail
-    tls_get_new-dtv             # requires dlopen TLS (dynamic TLS not supported)
+    tls_get_new-dtv             # runner builds no _dso helper, so its dlopen finds no library
 )
 REGRESSION_FLAKY=(
     pthread_cond-smasher        # CI timing-sensitive pthread_cond stress test; can PASS or fail on slow runners
@@ -83,9 +83,16 @@ xfail_expected_reason() {
         functional/pthread_cancel) echo "timeout" ;;
         regression/malloc-brk-fail) echo "exit:malloc\(10000\) failed" ;;
         # Observed 2026-09-30: a Wasm trap in a thread worker ("null function
-        # or function signature mismatch"), not a dlopen error. That this
-        # trap IS the missing dynamic-TLS support is not yet verified; if
-        # the failure changes, re-check the rationale above.
+        # or function signature mismatch"). Cause, read from the test and
+        # this runner (not yet rerun after slice 7's loader changes): the
+        # runner skips *_dso.c helpers, so tls_get_new-dtv_dso.so is never
+        # built or installed; dlopen("tls_get_new-dtv_dso.so") is a bare
+        # name, searched in LD_LIBRARY_PATH and /lib:/usr/local/lib:/usr/lib
+        # (not the working directory), and fails; each thread's dlsym(NULL,
+        # "f") fails too, and calling the null f traps. Side-module TLS is
+        # now supported per thread, so building and installing the DSO
+        # should turn this into a real test of it. If the failure changes,
+        # re-check this.
         regression/tls_get_new-dtv) echo "exit:null function or function signature mismatch" ;;
         *) echo "" ;;
     esac
