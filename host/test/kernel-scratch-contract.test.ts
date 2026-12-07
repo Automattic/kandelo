@@ -1771,10 +1771,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "This replay-capable main activation receives reconstructed process imports and caller-owned process memory, never kernel memory.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset) : importObject)",
+    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The SDK process path receives ordinary process imports or the admitted group's guarded imports, never kernel memory.",
+    why: "The SDK process path receives ordinary process imports or the admitted group's guarded imports, never kernel memory. The group's imports are wrapped by the process's import-failure trap (importFailures), which carries no memory authority.",
   },
   {
     key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate(module, importObject)",
