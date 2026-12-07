@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const kwldemoBin = resolveBinary("programs/kwldemo.wasm");
 requireSession("cage");
@@ -70,9 +70,13 @@ describe("libkwl — toolkit window maps and routes input", () => {
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
+        // Grouped: a kgpu display machine gives dumb buffers (libkwl's
+        // buffers, cage's pixman output) only to memory-group processes.
         rootfsImage: await sessionRootfs("cage", [
-          { path: "/usr/bin/kwldemo", bytes: new Uint8Array(readFileSync(kwldemoBin!)), mode: 0o755 },
+          ...compositorFiles("cage"),
+          ...groupedProgram("/usr/bin/kwldemo", new Uint8Array(readFileSync(kwldemoBin!))),
         ]),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -84,7 +88,8 @@ describe("libkwl — toolkit window maps and routes input", () => {
         await host.init();
         host.setInputCanvasDims(CANVAS_W, CANVAS_H);
 
-        const cageExit = host.spawn(compositorBytes("cage"), ["cage", "--", "/usr/bin/kwldemo"], {
+        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/kwldemo"], {
+          executionBackend: "memory-group",
           env: WLROOTS_ENV,
         });
 

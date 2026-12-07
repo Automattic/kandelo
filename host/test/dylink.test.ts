@@ -124,7 +124,7 @@ function buildDylinkWat(
   const exportInfoBody = tlsExports.flatMap((exportName) => {
     const bytes = [...new TextEncoder().encode(exportName)];
     if (bytes.length >= 128) throw new Error("test TLS export name is too long");
-    return [bytes.length, ...bytes, 1]; // WASM_DYLINK_FLAG_TLS
+    return [bytes.length, ...bytes, 0x80, 0x02]; // WASM_SYMBOL_TLS (0x100), LEB128
   });
   const exportInfo = tlsExports.length > 0
     ? [3, 1 + exportInfoBody.length, tlsExports.length, ...exportInfoBody]

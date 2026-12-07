@@ -236,6 +236,19 @@ describe('normal grouped Worker initialization', () => {
     }, close: () => events.push('close') }, { pid: 100, memoryGroup: f.expected.receipt }, async () => runtime.detach(), () => {});
     expect(events).toEqual([{ type: 'memory_quiescent', pid: 100, memoryGroup: f.expected.receipt }, 'close']); f.close();
   });
+  it('unwinds a source access after the kernel stops its replica, and faults on another image', () => {
+    const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner);
+    const control = new DataView(runtime.memory.buffer, f.expected.replica, G.MEMORY_GROUP_REPLICA_BYTES);
+    control.setBigUint64(G.MEMORY_GROUP_REPLICA_SERIAL, f.expected.receipt.serial + 1n, true);
+    expect(() => runtime.source.readBytes(0, 1)).toThrow('belongs to a different image');
+    control.setBigUint64(G.MEMORY_GROUP_REPLICA_SERIAL, f.expected.receipt.serial, true);
+    // Rust's stop (RUN=0) can land inside any host import. It unwinds the
+    // Worker as a Wasm trap, which import classification counts as the stop.
+    Atomics.store(new Int32Array(runtime.memory.buffer, f.expected.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0, 0);
+    expect(runtime.stopRequested).toBe(true);
+    expect(() => runtime.source.readBytes(0, 1)).toThrow(WebAssembly.RuntimeError);
+    runtime.detach(); f.close();
+  });
   it.each([false, true])('handles stop winning during a retirement-marker read (stop=%s)', async stopped => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner);
     const failure = Error('marker storage revoked');

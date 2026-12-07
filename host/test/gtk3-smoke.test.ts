@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { localBinariesDir } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -73,8 +73,11 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
       const err = { value: "" };
       const diagnostics: unknown[] = [];
       const host = new NodeKernelHost({
+        // cage and its client run grouped: a kgpu display machine gives dumb
+        // buffers only to memory-group processes.
         rootfsImage: await sessionRootfs("cage", [
-          { path: "/usr/bin/gtk3_smoke", bytes: new Uint8Array(readFileSync(gtkSmokeBin)), mode: 0o755 },
+          ...compositorFiles("cage"),
+          ...groupedProgram("/usr/bin/gtk3_smoke", new Uint8Array(readFileSync(gtkSmokeBin))),
           {
             path: `${FONT_DIR}/Inconsolata-Regular.ttf`,
             bytes: new Uint8Array(readFileSync(INCONSOLATA)),
@@ -82,6 +85,7 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
           },
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
@@ -91,8 +95,9 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
       try {
         await host.init();
 
-        const cageExit = host.spawn(compositorBytes("cage"), ["cage", "--", "/usr/bin/gtk3_smoke"], {
+        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
           env: [...WLROOTS_ENV, "HOME=/root", "GDK_BACKEND=wayland"],
+          executionBackend: "memory-group",
         });
 
         await waitFor(out, "GTK3-SMOKE: init backend=GdkWaylandDisplay", 30_000, dump);

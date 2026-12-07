@@ -1,10 +1,14 @@
 import {expect,it} from "vitest";
 import {compileSdkFixture} from "./support/compile-sdk-fixture";
 import {runCentralizedProgram} from "./centralized-test-helper";
-it.each(["wasm32","wasm64"] as const)("retains and synchronizes inherited CPU mappings through the normal %s SDK",async arch=>{
+// A dumb buffer is display storage, which a kgpu display machine (every
+// machine since the Rust GPU switch) gives only to a grouped process, and
+// memory groups are memory32 only: wasm64 has no KMS display (architecture
+// Known gaps, "wasm32 only").
+it.each(["wasm32"] as const)("retains and synchronizes inherited CPU mappings through the normal %s SDK",async arch=>{
   const fixture=compileSdkFixture(new URL("./fixtures/dri-mapping-fork.c",import.meta.url),[],{arch,forkInstrument:true});
   try {
-    const result=await runCentralizedProgram({programPath:fixture.programPath,useDefaultRootfs:false,timeout:30000});
+    const result=await runCentralizedProgram({programPath:fixture.programPath,useDefaultRootfs:false,timeout:30000,grouped:true});
     expect(result.exitCode,result.stdout+result.stderr).toBe(0);
     expect(result.stderr).toBe("");
     expect(result.stdout.trim().split("\n")).toEqual([

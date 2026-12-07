@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -73,9 +73,12 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
+        // cage and its client run grouped: a kgpu display machine gives dumb
+        // buffers only to memory-group processes.
         rootfsImage: await sessionRootfs("cage", [
-          { path: "/usr/bin/foot", bytes: new Uint8Array(readFileSync(footBin!)), mode: 0o755 },
-          { path: "/bin/dash", bytes: new Uint8Array(readFileSync(dashBin!)), mode: 0o755 },
+          ...compositorFiles("cage"),
+          ...packageProgram("/usr/bin/foot", "programs/foot/foot"),
+          ...groupedProgram("/bin/dash", new Uint8Array(readFileSync(dashBin!))),
           {
             path: `${FONT_DIR}/Inconsolata-Regular.ttf`,
             bytes: new Uint8Array(readFileSync(INCONSOLATA)),
@@ -83,6 +86,7 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
           },
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -99,10 +103,10 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
         host.setInputCanvasDims(CANVAS_W, CANVAS_H);
 
         const start = Date.now();
-        const cageExit = host.spawn(
-          compositorBytes("cage"),
+        const { exit: cageExit } = await host.spawnFromVfs(
+          "/usr/bin/cage",
           ["cage", "--", "/usr/bin/foot", "--term=vt100", "--override=main.workers=0", "dash"],
-          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"] },
+          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"], executionBackend: "memory-group" },
         );
 
         // Keys reach foot only once cage has mapped its toplevel and
