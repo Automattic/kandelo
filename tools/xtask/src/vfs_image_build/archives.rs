@@ -248,6 +248,57 @@ impl PlannedArchive<'_> {
     pub(super) fn replacements(&self) -> &[String] {
         &self.spec.replaces
     }
+
+    pub(super) fn id(&self) -> Option<&str> {
+        self.spec.id.as_deref()
+    }
+
+    pub(super) fn verify_resident_replacements(
+        &self,
+        mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    ) -> Result<(), String> {
+        let replace = self.replacements();
+        let files: Vec<_> = self
+            .members
+            .iter()
+            .filter(|member| !member.is_dir())
+            .collect();
+        if self.spec.format != Format::LazyZip || files.len() != replace.len() || files.is_empty() {
+            return Err(format!(
+                "{}: archive must contain exactly its replacement files",
+                self.location
+            ));
+        }
+        let mut inodes = BTreeSet::new();
+        for member in files {
+            let path = &member.path;
+            let MemberContent::ZipFile(zip_entry) = &member.content else {
+                return Err(format!(
+                    "{}: replacement {path} must be a regular ZIP member",
+                    self.location
+                ));
+            };
+            if !replace.contains(path) {
+                return Err(format!(
+                    "{}: archive contains undeclared replacement {path}",
+                    self.location
+                ));
+            }
+            let bytes = zip::extract(&self.bytes, zip_entry)
+                .map_err(|error| format!("extract replacement {path}: {error:?}"))?;
+            let (stat, resident) = super::compose::read_resident(path, bytes.len(), &mut source)?;
+            if (stat.st_mode & 0o7777, stat.st_uid, stat.st_gid) != (0o644, 0, 0)
+                || resident != bytes
+                || !inodes.insert(stat.st_ino)
+            {
+                return Err(format!(
+                    "{}: base file {path} does not match the replacement archive",
+                    self.location
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn zip_member(spec: &Archive, entry: zip::ZipEntry) -> Result<Member, String> {

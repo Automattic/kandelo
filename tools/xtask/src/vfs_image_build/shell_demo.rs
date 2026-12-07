@@ -2,95 +2,16 @@
 //! The existing browser contract validates profile behavior. Preserve field
 //! order here because the serialized document is part of the disk artifact.
 
-use super::{compose::Selection, valid_name};
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
-    de::{MapAccess, Visitor},
+use super::{
+    compose::Selection,
+    ordered_json::{Object, Value},
+    valid_name,
 };
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::Path;
 
 const MAX_DEMO_BYTES: usize = 256 * 1024;
 const USAGE: &str = "usage: xtask vfs-image prepare-shell-demo <base.json> <profiles.json> <output.json> [--selection <selection.json>]";
-
-#[derive(Default)]
-struct Object(Vec<(String, Value)>);
-
-impl Object {
-    fn get(&self, key: &str) -> Option<&Value> {
-        self.0
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    }
-
-    fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.0
-            .iter_mut()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    }
-
-    fn insert(&mut self, key: String, value: Value) {
-        if let Some(existing) = self.get_mut(&key) {
-            *existing = value;
-        } else {
-            self.0.push((key, value));
-        }
-    }
-}
-
-impl PartialEq for Object {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
-            && self
-                .0
-                .iter()
-                .all(|(key, value)| other.get(key) == Some(value))
-    }
-}
-
-impl Serialize for Object {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.0.iter().map(|(key, value)| (key, value)))
-    }
-}
-
-impl<'de> Deserialize<'de> for Object {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OrderedFields;
-
-        impl<'de> Visitor<'de> for OrderedFields {
-            type Value = Object;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a demo JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut fields = Object::default();
-                while let Some((key, value)) = map.next_entry()? {
-                    fields.insert(key, value);
-                }
-                Ok(fields)
-            }
-        }
-
-        deserializer.deserialize_map(OrderedFields)
-    }
-}
-
-#[derive(Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
-enum Value {
-    Object(Object),
-    Array(Vec<Value>),
-    String(String),
-    Number(serde_json::Number),
-    Bool(bool),
-    Null,
-}
 
 fn load(path: &Path) -> Result<Object, String> {
     let bytes =
@@ -200,6 +121,14 @@ fn prepare(
     Ok(bytes)
 }
 
+pub(super) fn prepare_files(
+    base: &Path,
+    overlay: &Path,
+    selection: Option<&Selection>,
+) -> Result<Vec<u8>, String> {
+    prepare(load(base)?, load(overlay)?, selection)
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args == ["--help"] {
         println!("{USAGE}");
@@ -213,11 +142,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         [flag, path] if flag == "--selection" => Some(Selection::load(Path::new(path))?),
         _ => return Err(USAGE.into()),
     };
-    let bytes = prepare(
-        load(Path::new(base))?,
-        load(Path::new(overlay))?,
-        selection.as_ref(),
-    )?;
+    let bytes = prepare_files(Path::new(base), Path::new(overlay), selection.as_ref())?;
     std::fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
 }
 

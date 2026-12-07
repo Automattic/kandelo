@@ -87,9 +87,15 @@ pub(super) struct Inputs<'a> {
 pub(super) struct Export<'a> {
     pub(super) capacity: Option<u64>,
     pub(super) inode_capacity: Option<u32>,
-    pub(super) metadata: Option<&'a Path>,
+    pub(super) metadata: Metadata<'a>,
     pub(super) eager_budget: Option<(&'a Path, &'a Budget)>,
     pub(super) timestamp: u64,
+}
+
+pub(super) enum Metadata<'a> {
+    Inherited,
+    Json(&'a Path),
+    Shell(Option<&'a Selection>),
 }
 
 #[derive(Deserialize)]
@@ -99,32 +105,36 @@ struct AbiMetadata {
     abi_snapshot_sha256: Option<String>,
 }
 
-fn export_metadata(source: Option<&Path>) -> Result<Vec<u8>, String> {
+fn export_metadata(source: &Metadata<'_>) -> Result<Vec<u8>, String> {
     let read_error = |error| format!("read base image metadata: {error:?}");
     let mut inherited = vec![0; rootfs::copy_image_metadata(None).map_err(read_error)?];
     rootfs::copy_image_metadata(Some(&mut inherited)).map_err(read_error)?;
-    let Some(path) = source else {
-        return Ok(inherited);
+    let label;
+    let output = match source {
+        Metadata::Inherited => return Ok(inherited),
+        Metadata::Json(path) => {
+            label = path.display().to_string();
+            crate::local_build::read_stable_file(path, 1, 64 << 10, "output image metadata")?
+        }
+        Metadata::Shell(selection) => {
+            label = "shell".to_owned();
+            super::shell::image_metadata(&inherited, *selection)?
+        }
     };
-    let output = crate::local_build::read_stable_file(path, 1, 64 << 10, "output image metadata")?;
     if !output.trim_ascii_start().starts_with(b"{") {
-        return Err(format!(
-            "{}: image metadata must be a JSON object",
-            path.display()
-        ));
+        return Err(format!("{}: image metadata must be a JSON object", label));
     }
     let abi = serde_json::from_slice::<AbiMetadata>(&output)
-        .map_err(|error| format!("{}: invalid ABI metadata: {error}", path.display()))?;
+        .map_err(|error| format!("{}: invalid ABI metadata: {error}", label))?;
     if abi.kernel_abi != Some(wasm_posix_shared::ABI_VERSION) {
         return Err(format!(
             "{}: output metadata must declare kernel ABI {}",
-            path.display(),
+            label,
             wasm_posix_shared::ABI_VERSION
         ));
     }
     if let Some(snapshot) = &abi.abi_snapshot_sha256 {
-        super::digest(snapshot)
-            .map_err(|error| format!("{}: ABI snapshot: {error}", path.display()))?;
+        super::digest(snapshot).map_err(|error| format!("{}: ABI snapshot: {error}", label))?;
     }
     if !inherited.is_empty() {
         let base = serde_json::from_slice::<AbiMetadata>(&inherited)
@@ -132,14 +142,14 @@ fn export_metadata(source: Option<&Path>) -> Result<Vec<u8>, String> {
         if base.kernel_abi.is_some() && base.kernel_abi != abi.kernel_abi {
             return Err(format!(
                 "{}: output metadata changes inherited kernelAbi",
-                path.display()
+                label
             ));
         }
         if base.abi_snapshot_sha256.is_some() && base.abi_snapshot_sha256 != abi.abi_snapshot_sha256
         {
             return Err(format!(
                 "{}: output metadata changes inherited abiSnapshotSha256",
-                path.display()
+                label
             ));
         }
     }
@@ -242,22 +252,7 @@ pub(super) fn run(
     output: Export<'_>,
     selection: Option<&Path>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
-    let disk = read_disk(base)?;
     let selection = selection.map(Selection::load).transpose()?;
-    let handoffs = inputs
-        .resolver_handoffs
-        .then(ResolverInputs::load)
-        .transpose()?;
-    let declarations = inputs
-        .inherited_manifest
-        .map(|path| read_manifest(&[artifact::text_path(path)?]))
-        .transpose()?
-        .unwrap_or_default();
-    let inherited = declarations
-        .iter()
-        .map(|entry| (entry.path.as_str(), entry))
-        .collect();
-    let mut originals: BTreeMap<String, Entry> = BTreeMap::new();
     let mut stages = Vec::new();
     for manifest in manifests {
         let (path, section) = match manifest.rsplit_once('#') {
@@ -272,8 +267,35 @@ pub(super) fn run(
         if let Some(selection) = &selection {
             entries.retain(|entry| selection.includes(entry));
         }
+        stages.push(entries);
+    }
+    assemble(base, stages, inputs, output)
+}
+
+pub(super) fn assemble(
+    base: &Path,
+    mut stages: Vec<Vec<Entry>>,
+    inputs: Inputs<'_>,
+    output: Export<'_>,
+) -> Result<(Vec<u8>, Option<EagerContent>), String> {
+    let disk = read_disk(base)?;
+    let handoffs = inputs
+        .resolver_handoffs
+        .then(ResolverInputs::load)
+        .transpose()?;
+    let declarations = inputs
+        .inherited_manifest
+        .map(|path| read_manifest(&[artifact::text_path(path)?]))
+        .transpose()?
+        .unwrap_or_default();
+    let inherited = declarations
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    let mut originals: BTreeMap<String, Entry> = BTreeMap::new();
+    for entries in &mut stages {
         if inputs.resolver_artifacts {
-            for entry in &mut entries {
+            for entry in entries {
                 if let Some(original) = bind_artifact(entry, handoffs.as_ref(), &inherited)
                     .map_err(|error| format!("{}: {error}", entry.location))?
                 {
@@ -299,7 +321,6 @@ pub(super) fn run(
                 }
             }
         }
-        stages.push(entries);
     }
     if let Some(handoffs) = handoffs {
         stages.push(originals.into_values().collect());
@@ -335,7 +356,14 @@ fn compose(
         .or_else(rootfs::loaded_image_capacity_bytes)
         .filter(|capacity| *capacity != 0 && *capacity <= i64::MAX as u64)
         .ok_or("image capacity must be positive and fit in i64")?;
-    let metadata = export_metadata(output.metadata)?;
+    let metadata = export_metadata(&output.metadata)?;
+    let shell = matches!(output.metadata, Metadata::Shell(_));
+    let inherited_programs = if shell {
+        super::shell_checks::check_base(source)?;
+        Some(EagerContent::measure()?.wasm_programs(source)?)
+    } else {
+        None
+    };
     if let Some(inodes) = output.inode_capacity {
         rootfs::set_export_inode_capacity(inodes)
             .map_err(|error| format!("set image inode capacity: {error:?}"))?;
@@ -363,6 +391,9 @@ fn compose(
             }
         }
         let archives = archives::plan(stage, inputs.repo)?;
+        if shell {
+            super::shell_checks::check_stage(stage, &archives, inputs.repo, source)?;
+        }
         let reused = check_stage(stage, &archives, &mut installed, &inputs)?;
         apply_entries(
             stage,
@@ -373,6 +404,9 @@ fn compose(
         )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
     }
+    if shell {
+        super::shell_checks::check_result(source)?;
+    }
     let eager_content = output
         .eager_budget
         .map(|(path, budget)| {
@@ -381,8 +415,38 @@ fn compose(
             Ok::<_, String>(content)
         })
         .transpose()?;
+    if let Some(inherited) = inherited_programs {
+        let eager = eager_content
+            .as_ref()
+            .ok_or("shell export requires an eager-content budget")?;
+        let current = eager.wasm_programs(source)?;
+        super::shell_checks::check_eager_programs(&inherited, &current)?;
+    }
     let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
     Ok((bytes, eager_content))
+}
+
+pub(super) fn read_resident(
+    path: &str,
+    limit: usize,
+    source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(WasmStat, Vec<u8>), String> {
+    let stat = rootfs::lstat(path.as_bytes()).map_err(|error| format!("stat {path}: {error:?}"))?;
+    let deferred = rootfs::lazy_info(path.as_bytes())
+        .map_err(|error| format!("inspect {path}: {error:?}"))?
+        .0;
+    if deferred || stat.st_mode & mode::S_IFMT != mode::S_IFREG || stat.st_size > limit as u64 {
+        return Err(format!(
+            "{path} must be a resident regular file of at most {limit} bytes"
+        ));
+    }
+    let mut bytes = vec![0; stat.st_size as usize];
+    let read = rootfs::read_file_at(path.as_bytes(), 0, &mut bytes, source)
+        .map_err(|error| format!("read {path}: {error:?}"))?;
+    if read != bytes.len() {
+        return Err(format!("short read of {path}"));
+    }
+    Ok((stat, bytes))
 }
 
 fn resolve_groups(
@@ -392,20 +456,7 @@ fn resolve_groups(
     if !stage.iter().any(|entry| entry.group.is_some()) {
         return Ok(());
     }
-    const GROUP_FILE: &[u8] = b"/etc/group";
-    let stat = rootfs::lstat(GROUP_FILE).map_err(|error| format!("stat /etc/group: {error:?}"))?;
-    let deferred = rootfs::lazy_info(GROUP_FILE)
-        .map_err(|error| format!("inspect /etc/group: {error:?}"))?
-        .0;
-    if deferred || stat.st_mode & mode::S_IFMT != mode::S_IFREG || stat.st_size > 64 << 10 {
-        return Err("named groups require a resident regular /etc/group of at most 64 KiB".into());
-    }
-    let mut bytes = vec![0; stat.st_size as usize];
-    let read = rootfs::read_file_at(GROUP_FILE, 0, &mut bytes, source)
-        .map_err(|error| format!("read /etc/group: {error:?}"))?;
-    if read != bytes.len() {
-        return Err("short read of /etc/group".into());
-    }
+    let (_, bytes) = read_resident("/etc/group", 64 << 10, source)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "/etc/group is not UTF-8")?;
     for entry in stage {
         if let Some(name) = &entry.group {
@@ -763,7 +814,7 @@ mod tests {
                 Export {
                     capacity: None,
                     inode_capacity: None,
-                    metadata: None,
+                    metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
                 },
@@ -835,7 +886,7 @@ mod tests {
                 Export {
                     capacity: None,
                     inode_capacity: None,
-                    metadata: None,
+                    metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
                 },
@@ -927,7 +978,7 @@ mod tests {
                 Export {
                     capacity: None,
                     inode_capacity: Some(65_536),
-                    metadata: Some(&file),
+                    metadata: Metadata::Json(&file),
                     eager_budget: None,
                     timestamp,
                 },
@@ -1041,7 +1092,7 @@ mod tests {
                 Export {
                     capacity: None,
                     inode_capacity: None,
-                    metadata: None,
+                    metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
                 },
@@ -1136,7 +1187,7 @@ mod tests {
                 Export {
                     capacity: None,
                     inode_capacity: None,
-                    metadata: None,
+                    metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
                 },

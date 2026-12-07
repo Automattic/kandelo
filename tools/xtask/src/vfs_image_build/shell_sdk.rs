@@ -47,8 +47,8 @@ fn serialize(schema: &Schema, components: &BTreeMap<String, String>) -> Result<V
     Ok(bytes)
 }
 
-pub(super) fn prepare(
-    entries: &[Entry],
+pub(super) fn prepare<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
     selection: Option<&Selection>,
 ) -> Result<Option<Vec<u8>>, String> {
     let schema: Schema = serde_json::from_str(SCHEMA)

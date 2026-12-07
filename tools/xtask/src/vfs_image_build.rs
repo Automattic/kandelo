@@ -5,6 +5,7 @@
 use runtime_core::rootfs;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
@@ -15,9 +16,12 @@ mod archives;
 mod artifact;
 mod compose;
 mod eager_budget;
+mod ordered_json;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
 pub(crate) mod scummvm;
+pub(crate) mod shell;
+mod shell_checks;
 pub(crate) mod shell_demo;
 pub(crate) mod shell_sdk;
 
@@ -49,6 +53,7 @@ struct Metadata<'a> {
 enum Content {
     Directory,
     File(Option<PathBuf>),
+    Generated(Vec<u8>),
     Artifact {
         path: PathBuf,
         source_path: Option<PathBuf>,
@@ -140,7 +145,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
     };
     if matches!(path, "archive" | "lazy-archive") {
         return archives::Archive::parse(path == "lazy-archive", fields)
-            .map(|mut archive| {
+            .map(|archive| {
                 Some(Entry {
                     path: archive.base.clone(),
                     location: location.clone(),
@@ -149,7 +154,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     gid: archive.gid,
                     group: None,
                     package: archive.package.clone(),
-                    id: archive.id.take(),
+                    id: archive.id.clone(),
                     requires: Vec::new(),
                     replaces: archive.replaces.clone(),
                     materialize: false,
@@ -368,6 +373,41 @@ fn section_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
+fn section_heading(line: &str) -> Option<&str> {
+    let mut parts = line.split_whitespace();
+    if parts.next() != Some("#") || parts.next() != Some("@section") {
+        return None;
+    }
+    parts
+        .next()
+        .filter(|name| section_name(name) && parts.next().is_none())
+}
+
+fn read_sectioned_manifest(path: &Path) -> Result<Vec<(String, Vec<Entry>)>, String> {
+    let source =
+        fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut stages: Vec<(String, Vec<Entry>)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, line) in source.lines().enumerate() {
+        let location = format!("{} line {}", path.display(), index + 1);
+        if let Some(name) = section_heading(line) {
+            if !seen.insert(name) {
+                return Err(format!("{location}: duplicate section {name}"));
+            }
+            stages.push((name.into(), Vec::new()));
+        } else if let Some(entry) = parse_entry(line, location)? {
+            let (_, entries) = stages
+                .last_mut()
+                .ok_or_else(|| format!("{}: declaration outside a section", entry.location))?;
+            entries.push(entry);
+        }
+    }
+    if stages.is_empty() {
+        return Err(format!("{}: manifest has no sections", path.display()));
+    }
+    Ok(stages)
+}
+
 fn read_entries(path: &str, section: Option<&str>) -> Result<Vec<Entry>, String> {
     let source = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let mut entries = Vec::new();
@@ -375,19 +415,12 @@ fn read_entries(path: &str, section: Option<&str>) -> Result<Vec<Entry>, String>
     let mut found = selected;
     for (index, line) in source.lines().enumerate() {
         let location = format!("{path} line {}", index + 1);
-        if let Some(section) = section {
-            let mut parts = line.split_whitespace();
-            if parts.next() == Some("#")
-                && parts.next() == Some("@section")
-                && let Some(name) = parts.next().filter(|name| section_name(name))
-                && parts.next().is_none()
-            {
-                selected = name == section;
-                if selected && found {
-                    return Err(format!("{location}: duplicate section {section}"));
-                }
-                found |= selected;
+        if let (Some(section), Some(name)) = (section, section_heading(line)) {
+            selected = name == section;
+            if selected && found {
+                return Err(format!("{location}: duplicate section {section}"));
             }
+            found |= selected;
         }
         if selected {
             entries.extend(parse_entry(line, location)?);
@@ -504,15 +537,23 @@ fn apply_entries(
     };
     for entry in new_entries() {
         let path = entry.path.as_bytes();
-        let (source, lazy_url) = match &entry.content {
+        let read = |source: PathBuf| {
+            fs::read(&source)
+                .map(Cow::Owned)
+                .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))
+        };
+        let (bytes, lazy_url): (Cow<'_, [u8]>, _) = match &entry.content {
             Content::File(src) => (
-                match src {
+                read(match src {
                     Some(path) => repo.join(path),
                     None => source_tree.join(&entry.path[1..]),
-                },
+                })?,
                 None,
             ),
-            Content::Artifact { path, lazy_url, .. } => (repo.join(path), lazy_url.as_deref()),
+            Content::Artifact { path, lazy_url, .. } => {
+                (read(repo.join(path))?, lazy_url.as_deref())
+            }
+            Content::Generated(bytes) => (Cow::Borrowed(bytes), None),
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
@@ -528,12 +569,10 @@ fn apply_entries(
             }
             _ => continue,
         };
-        let bytes = fs::read(&source)
-            .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))?;
         if entry.materialize {
             compose::materialize(entry, &bytes)?;
         } else if let Some(url) = lazy_url {
-            let digest = Sha256::digest(&bytes).into();
+            let digest = Sha256::digest(bytes.as_ref()).into();
             check(
                 entry,
                 insert_standalone(entry, url, bytes.len() as u64, Some(&digest), lazy_inode),
@@ -773,7 +812,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             compose::Export {
                 capacity,
                 inode_capacity,
-                metadata: overlay_metadata,
+                metadata: overlay_metadata
+                    .map_or(compose::Metadata::Inherited, compose::Metadata::Json),
                 eager_budget,
                 timestamp: epoch * 1000,
             },

@@ -42,6 +42,10 @@ it routes work through these commands. Key subcommands:
   packages contain the complete SDK.
   `vfs-image prepare-shell-scummvm` checks the composed demo menu against the
   tracked freeware catalog and prints the launcher's TSV data.
+  `vfs-image build-shell -o <output> [--selection <json>]` assembles the shell
+  from the resolver's dependency directories and installs the manifest's
+  sections in file order. It generates the demo, SDK identity and game catalog
+  as part of the same composition.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.

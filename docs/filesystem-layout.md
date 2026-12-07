@@ -227,6 +227,10 @@ their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next
 section heading or the end of the file. The full manifest can still be read
 in order by tools that treat the headings as comments.
+The native shell builder applies the shell's sections in file order. The
+early eager archive section installs terminfo before the program overlays.
+The later eager archive section installs desktop device data alongside the
+data overlays.
 
 The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
 for its resident SDK, interpreters, and unpacking tools. It also reads the

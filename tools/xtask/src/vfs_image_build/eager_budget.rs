@@ -149,6 +149,28 @@ impl Budget {
 }
 
 impl EagerContent {
+    pub(super) fn wasm_programs(
+        &self,
+        mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    ) -> Result<BTreeSet<String>, String> {
+        let mut programs = BTreeSet::new();
+        let mut magic = [0; 4];
+        for (path, size) in &self.files {
+            if *size < magic.len() as u64 {
+                continue;
+            }
+            let read = rootfs::read_file_at(path.as_bytes(), 0, &mut magic, &mut source)
+                .map_err(|error| format!("read magic of {path}: {error:?}"))?;
+            if read != magic.len() {
+                return Err(format!("short read of {path}"));
+            }
+            if &magic == b"\0asm" {
+                programs.insert(path.clone());
+            }
+        }
+        Ok(programs)
+    }
+
     pub(super) fn measure() -> Result<Self, String> {
         fn children(dir: &str) -> Result<Vec<String>, Errno> {
             let handle = rootfs::opendir(dir.as_bytes())?;
