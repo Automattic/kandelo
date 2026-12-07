@@ -79,6 +79,67 @@ pub(super) struct Inputs<'a> {
     pub(super) resolver_artifacts: bool,
 }
 
+pub(super) struct Export<'a> {
+    pub(super) capacity: Option<u64>,
+    pub(super) inode_capacity: Option<u32>,
+    pub(super) metadata: Option<&'a Path>,
+    pub(super) timestamp: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AbiMetadata {
+    kernel_abi: Option<u32>,
+    abi_snapshot_sha256: Option<String>,
+}
+
+fn export_metadata(source: Option<&Path>) -> Result<Vec<u8>, String> {
+    let read_error = |error| format!("read base image metadata: {error:?}");
+    let mut inherited = vec![0; rootfs::copy_image_metadata(None).map_err(read_error)?];
+    rootfs::copy_image_metadata(Some(&mut inherited)).map_err(read_error)?;
+    let Some(path) = source else {
+        return Ok(inherited);
+    };
+    let output = crate::local_build::read_stable_file(path, 1, 64 << 10, "output image metadata")?;
+    if !output.trim_ascii_start().starts_with(b"{") {
+        return Err(format!(
+            "{}: image metadata must be a JSON object",
+            path.display()
+        ));
+    }
+    let abi = serde_json::from_slice::<AbiMetadata>(&output)
+        .map_err(|error| format!("{}: invalid ABI metadata: {error}", path.display()))?;
+    if abi.kernel_abi != Some(wasm_posix_shared::ABI_VERSION) {
+        return Err(format!(
+            "{}: output metadata must declare kernel ABI {}",
+            path.display(),
+            wasm_posix_shared::ABI_VERSION
+        ));
+    }
+    if let Some(snapshot) = &abi.abi_snapshot_sha256 {
+        super::digest(snapshot)
+            .map_err(|error| format!("{}: ABI snapshot: {error}", path.display()))?;
+    }
+    if !inherited.is_empty() {
+        let base = serde_json::from_slice::<AbiMetadata>(&inherited)
+            .map_err(|error| format!("invalid inherited image metadata: {error}"))?;
+        if base.kernel_abi.is_some() && base.kernel_abi != abi.kernel_abi {
+            return Err(format!(
+                "{}: output metadata changes inherited kernelAbi",
+                path.display()
+            ));
+        }
+        if base.abi_snapshot_sha256.is_some() && base.abi_snapshot_sha256 != abi.abi_snapshot_sha256
+        {
+            return Err(format!(
+                "{}: output metadata changes inherited abiSnapshotSha256",
+                path.display()
+            ));
+        }
+    }
+    Ok(output)
+}
+
 fn bind_artifact(entry: &mut Entry) -> Result<(), String> {
     let package = || {
         entry
@@ -104,8 +165,7 @@ pub(super) fn run(
     base: &Path,
     manifests: &[&str],
     inputs: Inputs<'_>,
-    capacity: Option<u64>,
-    timestamp: u64,
+    output: Export<'_>,
     selection: Option<&Path>,
 ) -> Result<Vec<u8>, String> {
     let disk = read_disk(base)?;
@@ -132,14 +192,7 @@ pub(super) fn run(
         stages.push(entries);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let result = compose(
-        &disk,
-        &stages,
-        inputs.source_tree,
-        inputs.repo,
-        capacity,
-        timestamp,
-    );
+    let result = compose(&disk, &stages, inputs.source_tree, inputs.repo, output);
     rootfs::reset();
     result
 }
@@ -149,8 +202,7 @@ fn compose(
     stages: &[Vec<Entry>],
     source_tree: &Path,
     repo: &Path,
-    capacity: Option<u64>,
-    timestamp: u64,
+    output: Export<'_>,
 ) -> Result<Vec<u8>, String> {
     let source = |request, out: &mut [u8]| {
         let ByteReq::Image { offset } = request else {
@@ -164,13 +216,16 @@ fn compose(
     };
     rootfs::load_image_for_composition(disk.len() as u64, source)
         .map_err(|error| format!("load base image: {error:?}"))?;
-    let capacity = capacity
+    let capacity = output
+        .capacity
         .or_else(rootfs::loaded_image_capacity_bytes)
         .filter(|capacity| *capacity != 0 && *capacity <= i64::MAX as u64)
         .ok_or("image capacity must be positive and fit in i64")?;
-    let metadata_error = |error| format!("read base image metadata: {error:?}");
-    let mut metadata = vec![0; rootfs::copy_image_metadata(None).map_err(metadata_error)?];
-    rootfs::copy_image_metadata(Some(&mut metadata)).map_err(metadata_error)?;
+    let metadata = export_metadata(output.metadata)?;
+    if let Some(inodes) = output.inode_capacity {
+        rootfs::set_export_inode_capacity(inodes)
+            .map_err(|error| format!("set image inode capacity: {error:?}"))?;
+    }
     let inherited_archives = rootfs::archive_payloads()
         .map_err(|error| format!("list base image archives: {error:?}"))?;
     let mut archive_id = inherited_archives
@@ -186,7 +241,7 @@ fn compose(
         apply_entries(stage, source_tree, repo, true, &mut lazy_inode)?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
     }
-    export_image(capacity, timestamp, &metadata, source)
+    export_image(capacity, output.timestamp, &metadata, source)
 }
 
 fn check_stage<'a>(
@@ -365,6 +420,7 @@ mod tests {
     use super::*;
     use crate::vfs_image_build::{build, compress_image, read_manifest};
     use crate::vfs_image_describe::describe_container;
+    use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
     use sha2::{Digest, Sha256};
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
 
@@ -401,8 +457,12 @@ mod tests {
                     repo,
                     resolver_artifacts: false,
                 },
-                None,
-                timestamp,
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: None,
+                    timestamp,
+                },
                 None,
             )
         };
@@ -451,6 +511,74 @@ mod tests {
             entry("/bin/runner").symlink_target.as_deref(),
             Some("program")
         );
+    }
+
+    #[test]
+    fn exports_exact_product_metadata_and_inode_capacity() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
+        let abi = wasm_posix_shared::ABI_VERSION;
+        let hash = format!("{:x}", Sha256::digest(b"fixture ABI snapshot"));
+        let base_metadata = format!(r#"{{"kernelAbi":{abi},"abiSnapshotSha256":"{hash}"}}"#);
+        let source = build(
+            &[],
+            repo,
+            repo,
+            64 << 20,
+            timestamp,
+            base_metadata.as_bytes(),
+        )
+        .unwrap();
+        let base = repo.join("base.raw");
+        fs::write(&base, source).unwrap();
+        let manifest = repo.join("overlay.kandelo-manifest");
+        fs::write(&manifest, "/etc d 0755").unwrap();
+        let file = repo.join("metadata.json");
+        let apply = || {
+            run(
+                &base,
+                &[manifest.to_str().unwrap()],
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: Some(65_536),
+                    metadata: Some(&file),
+                    timestamp,
+                },
+                None,
+            )
+        };
+        fs::write(&file, format!(r#"{{"kernelAbi":{abi}}}"#)).unwrap();
+        assert!(
+            apply()
+                .unwrap_err()
+                .contains("changes inherited abiSnapshotSha256")
+        );
+        fs::write(
+            &file,
+            format!(
+                r#"{{"kernelAbi":{},"abiSnapshotSha256":"{hash}"}}"#,
+                abi + 1
+            ),
+        )
+        .unwrap();
+        assert!(apply().unwrap_err().contains("must declare kernel ABI"));
+        let metadata = format!(
+            r#"{{"version":1,"kernelAbi":{abi},"abiSnapshotSha256":"{hash}","createdBy":"fixture product"}}"#
+        );
+        fs::write(&file, &metadata).unwrap();
+        let image = apply().unwrap();
+        let container = describe_container(&image, "product").unwrap().container;
+        assert_eq!(container.metadata.as_deref(), Some(metadata.as_str()));
+        let (offset, length) = kandelo_image_span(&image).unwrap();
+        let fs =
+            KandeloImageFs::mount(&image[offset as usize..(offset + length) as usize]).unwrap();
+        assert_eq!(fs.statfs().unwrap().f_files, 65_536);
     }
 
     #[test]
@@ -524,8 +652,12 @@ mod tests {
                     repo,
                     resolver_artifacts: false,
                 },
-                None,
-                KANDELO_REFERENCE_EPOCH_MILLIS,
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
                 Some(&selection),
             )
         };

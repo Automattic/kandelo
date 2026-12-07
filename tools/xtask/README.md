@@ -17,8 +17,10 @@ it routes work through these commands. Key subcommands:
   options. It accepts directories, resident files, standalone lazy files,
   symlinks, eager ZIPs, and deferred ZIP and Zstandard archives.
   With `--base <disk>`, it applies the manifest and each
-  `--manifest-fragment` in order, inheriting the base's metadata and capacity
-  unless given a new capacity. Use `file.kandelo-manifest#section` to select
+  `--manifest-fragment` in order. By default it inherits the base's metadata,
+  byte ceiling, and inode capacity. `--metadata-json` takes the product's exact
+  JSON bytes and checks the inherited ABI identity. `--max-size` and
+  `--inode-capacity` control the two capacities. Use `file.kandelo-manifest#section` to select
   one section headed by `# @section section`. `--selection` accepts the package
   list format from `xtask partial-image`. `--resolver-artifacts` reads package
   artifacts and archives from the owning package's resolver output directory.

@@ -21,6 +21,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
+Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
@@ -580,6 +581,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut snapshot = None;
     let mut base = None;
     let mut selection = None;
+    let mut overlay_metadata = None;
+    let mut inode_capacity = None;
     let mut resolver_artifacts = false;
     let mut compress = false;
     let mut seen = BTreeSet::new();
@@ -607,6 +610,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--manifest-fragment" => manifests.push(value),
             "--base" => base = Some(Path::new(value)),
             "--selection" => selection = Some(Path::new(value)),
+            "--metadata-json" => overlay_metadata = Some(Path::new(value)),
+            "--inode-capacity" => {
+                inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
+            }
             "--repo-root" => repo = Path::new(value),
             "--output" => output = Some(value),
             "--sab-size" => sab_size = value.parse().map_err(|_| "invalid --sab-size")?,
@@ -659,13 +666,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 repo,
                 resolver_artifacts,
             },
-            capacity,
-            epoch * 1000,
+            compose::Export {
+                capacity,
+                inode_capacity,
+                metadata: overlay_metadata,
+                timestamp: epoch * 1000,
+            },
             selection,
         )?
     } else {
-        if selection.is_some() || resolver_artifacts {
-            return Err("--selection and --resolver-artifacts require --base".into());
+        for flag in [
+            "--selection",
+            "--resolver-artifacts",
+            "--metadata-json",
+            "--inode-capacity",
+        ] {
+            if seen.contains(flag) {
+                return Err(format!("{flag} requires --base"));
+            }
         }
         let capacity = match capacity {
             Some(value) => value,
