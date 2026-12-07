@@ -871,6 +871,53 @@ WebGL 2. That stack replaced the earlier plan here to move GL authority
 out of the host bridge and into a GPU worker, and the Rust GPU switch
 deleted the bridge. The items below are what the switch left open.
 
+### Explore how to keep GL programs from having to trust one another
+
+**Tags:** security
+
+**The problem.** Every GL program on a machine can read and write the
+memory of every other GL program there, and of the compositor, the
+terminals and whatever they start. kgpu serves only memory-group
+programs, a machine has one memory group, and its members share one
+physical `WebAssembly.Memory`. Translation enforces program semantics; it
+is not a security boundary
+([shared memory groups](shared-memory-groups.md#purpose-and-trust),
+[kgpu security model](architecture.md#security-model)).
+
+Group admission also ignores guest credentials, so the exposure crosses
+guest user IDs. A member running as an ordinary user can change the
+memory of a root member, and a setuid program that joins the group can
+be tampered with by its peers. Guest processes run as uid 0 by default,
+so nothing separates them today, but as it stands a graphical machine
+can never separate its users, however its images are set up.
+
+**What to explore.** Find a way to make group membership grant no more
+than processes could already do to one another under POSIX credentials.
+These are starting points, not a decision:
+
+- **Remove the need.** Let programs outside a group use kgpu, with the
+  kernel copying their submissions in, so only programs that need shared
+  memory join a group.
+- **Tie admission to credentials,** as Linux's `ptrace` access check
+  does. A group would belong to one set of user and group IDs, a process
+  with different ones could not join, and exec of a setuid or setgid
+  program would leave the group or be refused.
+- **Narrow a group's scope.** One group per user or per session instead
+  of one per machine.
+- **Run desktops as an ordinary user.** Images would start the
+  compositor and GL programs without root and keep root for system
+  services, so a credential rule has something to separate.
+- **Device permissions.** A `render` or `video` group on `/dev/dri`, as
+  Linux uses, decides who may use the GPU, not who may read whose
+  memory, so on its own it would not close this gap.
+
+Weigh each candidate against POSIX semantics, compatibility with
+compositors and clients that share buffers (Sway, Foot and other wlroots
+clients), the cost of kernel copy-in for programs that draw a lot, and
+parity between Node.js and browser hosts. The result should state the
+trust boundary a group provides and test it, whichever approach, or
+combination, it turns out to be.
+
 ### Fix wrong-window input after Firefox releases pointer lock
 
 On Firefox, `kandelo-sfwbar.spec.ts` (the task-tooltip step) fails because
