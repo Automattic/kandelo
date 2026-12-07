@@ -1,0 +1,25 @@
+# Failures the linker decides (OpenGL ES 2.0.25 §2.10.3-§2.10.4,
+# GLSL ES 1.00.17 §4.2.4, §4.3.4, §4.3.5, §4.6.4, §11.4 and Appendix A
+# §7). Each line is `<case> | <fragment>`: the fragment occurs in the
+# program log's first error.
+
+# §4.3.5, L0008: a varying declared in both shaders has one type, used
+# or not.
+linkage.varying_type_mismatch_1 | the varying 'var' has type float in the vertex shader and vec2 in the fragment shader (§4.3.5, L0008)
+linkage.varying_type_mismatch_2 | the varying 'var' has type float in the vertex shader and vec2 in the fragment shader (§4.3.5, L0008)
+
+# §4.3.5, L0007: a varying the fragment shader uses is declared by the
+# vertex shader.
+linkage.varying_illegal_usage_1 | the fragment shader uses the varying 'var', which is not declared by the vertex shader (§4.3.5, L0007)
+
+# §4.2.4, §4.3.4, L0001: uniforms of one name have one type; structures
+# match by name, field names and field types.
+linkage.uniform_struct_type_conflict_1 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields
+linkage.uniform_struct_type_conflict_2 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields
+linkage.uniform_struct_type_conflict_3 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields
+
+# §4.2.4, §4.3.4, L0001: and one precision, field by field.
+linkage.uniform_struct_precision_conflict_1 | the uniform 'val' has a different precision in the vertex and fragment shaders
+linkage.uniform_struct_precision_conflict_2 | the uniform 'val' has a different precision in the vertex and fragment shaders
+linkage.uniform_struct_precision_conflict_3 | the uniform 'val' has a different precision in the vertex and fragment shaders
+linkage.uniform_struct_precision_conflict_4 | the uniform 'val' has a different precision in the vertex and fragment shaders
