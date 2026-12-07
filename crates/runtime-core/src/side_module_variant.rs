@@ -203,22 +203,23 @@ mod tests {
     }
 
     use wasm_posix_shared::program_extensions::{
-        memory_group_growth_v1 as growth, memory_group_v3 as group,
+        memory_group_cow_v1 as cow, memory_group_growth_v1 as growth, memory_group_v3 as group,
     };
 
     const SOURCE: [u8; 32] = [0x5a; 32];
 
     /// A grouped side-module variant as the translator shapes one: the
-    /// group's memory and growth imports, a `dylink.0` section, the grouped
-    /// declaration naming `SOURCE`, passive data, and an `__abi_version`
-    /// marker. `body` is the marker's body; `extra` adds module fields.
+    /// group's memory, growth and copy-on-write imports, a `dylink.0`
+    /// section, the grouped declaration naming `SOURCE`, passive data, and
+    /// an `__abi_version` marker. `body` is the marker's body; `extra` adds module fields.
     fn variant(dylink: bool, abi_body: &str, extra: &str) -> Vec<u8> {
         let source: String = SOURCE.iter().map(|byte| alloc::format!("{byte:02x}")).collect();
         let declaration = alloc::format!(
-            r#"{{"version":{},"layout":{},"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":{},"initialPages":4,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{source}","helpersSha256":"{}"}}"#,
+            r#"{{"version":{},"layout":{},"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":{},"kernelCopyOnWrite":{},"initialPages":4,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{source}","helpersSha256":"{}"}}"#,
             group::VERSION,
             group::LAYOUT,
             growth::VERSION,
+            cow::VERSION,
             "b".repeat(64),
         )
         .replace('"', "\\\"");
@@ -228,6 +229,7 @@ mod tests {
                 (@custom "{section}" "{declaration}")
                 (import "{gmodule}" "{gimport}" (memory 1 65536 shared))
                 (import "{growth_module}" "{growth_import}" (func (param i32) (result i32)))
+                (import "{cow_module}" "{cow_import}" (func (param i32) (result i32)))
                 {extra}
                 (func (export "__abi_version") (result i32) {abi_body}))"#,
             section = group::SECTION,
@@ -235,6 +237,8 @@ mod tests {
             gimport = group::IMPORT,
             growth_module = growth::MODULE,
             growth_import = growth::IMPORT,
+            cow_module = cow::MODULE,
+            cow_import = cow::IMPORT,
         ))
         .unwrap()
     }
