@@ -530,6 +530,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_of_small_resources_cannot_hold_up_older_ones() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        // The older resources sort last, and the small ones arrive in
+        // rising order, as a reader walking a tree in path order would
+        // request them: a rotation by URI would serve each new one first.
+        let (large, medium) = (uri("z-large"), uri("y-medium"));
+        let large_bytes: Vec<u8> = (0..STEP_BYTES * 8).map(|i| (i % 239) as u8).collect();
+        let medium_bytes: Vec<u8> = (0..STEP_BYTES * 2).map(|i| (i % 233) as u8).collect();
+        let resolve_whole = |host: &mut FakeHost, name: &[u8], bytes: &[u8]| {
+            assert_eq!(read(host, name, bytes.len() as u64, 0, &mut [0]), Err(Errno::EAGAIN));
+            let request = host.resolves.last().unwrap().0;
+            data(host, request, bytes).unwrap();
+            end(host, request, 0).unwrap();
+        };
+        resolve_whole(&mut host, &large, &large_bytes);
+        resolve_whole(&mut host, &medium, &medium_bytes);
+        for index in 0..16 {
+            resolve_whole(&mut host, &uri(&alloc::format!("a-{index:03}")), b"small");
+            assert_ne!(step(&mut host) & STEP_MORE, 0, "new small resources keep arriving");
+        }
+        // The oldest had every other step; the next oldest had turns in
+        // the rotation ahead of everything that arrived after it.
+        assert_eq!(arrival(&large), Some(Arrival { length: large_bytes.len() as u64, digest: Sha256::digest(&large_bytes).into() }));
+        assert_eq!(arrival(&medium), Some(Arrival { length: medium_bytes.len() as u64, digest: Sha256::digest(&medium_bytes).into() }));
+        assert_eq!(drain(&mut host), 10, "the small resources are each checked in one step");
+        assert!((0..16).all(|index| arrival(&uri(&alloc::format!("a-{index:03}"))).is_some()));
+    }
+
+    #[test]
     fn stored_bytes_are_checked_while_more_arrive() {
         let _serial = TEST_LOCK.lock();
         reset();
