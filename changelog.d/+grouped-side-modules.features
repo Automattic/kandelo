@@ -1,0 +1,1 @@
+**Programs in a memory group can `dlopen` shared libraries.** The loader loads each library's translated variant and gives every thread and fork child its own thread-local storage. A refused `dlopen` names the library and the reason, and names without a slash are searched on the library path.

@@ -68,11 +68,15 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  EXTENSION_REQUEST_KGPU_V2,
+  EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
   EXTENSION_REQUEST_PSYNC_V1,
   EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
+  OPEN_FLAGS,
+  KGPU2_OP_ARG_SIZES,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
@@ -89,6 +93,14 @@ import {
   WPK_FORK_BOUNDARIES_SECTION,
   WPK_FORK_RESUME_SINK_EXPORT,
   type ProcessForkMode,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
 } from "./generated/abi";
 import { assertDeclaredEnvImports } from "./env-imports";
 import {
@@ -160,11 +172,18 @@ import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
 import {
+  KGPU2_IMPORT,
+  KGPU2_INVALID_ARGUMENT,
+  KGPU2_MODULE,
   KLOG_IMPORT,
   KLOG_INVALID_ARGUMENT,
   KLOG_MODULE,
+  LOADER_ACTIVATION_FUNCTION_PREFIX,
+  LOADER_ACTIVATION_FUNCTIONS,
   LOADER_ADVANCE,
   LOADER_BIND_DATA,
+  LOADER_DATA,
+  LOADER_PROGRAM_EXPORTS,
   LOADER_BIND_DIRECT,
   LOADER_BIND_FUNCTION_POINTER,
   LOADER_BIND_WEAK,
@@ -174,6 +193,8 @@ import {
   LOADER_MAX_IMPORTS,
   LOADER_RETIRE,
   LOADER_MODULE,
+  LOADER_REASON,
+  LOADER_TLS_BASE,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -263,12 +284,21 @@ function processImportFailures(
   grouped: GroupedWorkerRuntime | undefined,
   didExit: () => boolean,
 ): ProcessImportFailures {
-  return new ProcessImportFailures((error) =>
-    grouped?.stopRequested === true
-    || (didExit() && isWasmUnreachableTrap(error))
-    || isExecRetirementTrap(error, memory, channelOffset)
-    || isExitedWorkerRetirement(memory, channelOffset)
-  );
+  const stopped = (): boolean => grouped?.stopRequested === true;
+  return new ProcessImportFailures((error) => {
+    if (stopped()) return true;
+    try {
+      return (didExit() && isWasmUnreachableTrap(error))
+        || isExecRetirementTrap(error, memory, channelOffset)
+        || isExitedWorkerRetirement(memory, channelOffset);
+    } catch (readError) {
+      // The group stop can land after the check above. The marker read then
+      // unwinds instead of reading the stopped address space, and the stop
+      // itself is the retirement.
+      if (stopped()) return true;
+      throw readError;
+    }
+  });
 }
 
 function isExitedWorkerRetirement(
@@ -720,6 +750,9 @@ interface DlopenReplayOptions {
   readonly memoryOwnership?: "copied" | "borrowed";
   /** The copied child continues the surviving Worker's staged calls. */
   readonly resumeLoaderTransactions?: boolean;
+  /** `"fresh"` gives this Worker's thread its own TLS block per
+   *  side module (see `DylinkReplayOptions.threadLocalStorage`). */
+  readonly threadLocalStorage?: "inherit" | "fresh";
 }
 
 export interface DlopenSupport {
@@ -732,6 +765,12 @@ export interface DlopenSupport {
     validatedState?: DylinkForkState,
     options?: DlopenReplayOptions,
   ) => void;
+  /** Unmap this Worker's own side-module TLS blocks before its thread
+   *  exits, through its still-open channel. Answers the failures. */
+  releaseThreadLocalStorage: () => unknown[];
+  /** In a fork child, after the arena restore: track the forking thread's
+   *  own side-module TLS blocks (`DynamicLinker.adoptForkingThreadTls`). */
+  adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
   readonly archive: DylinkForkArchive;
@@ -1251,6 +1290,24 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
+  // `kandelo.kgpu.v2`: the kernel owns the GPU device, so the import is
+  // request 605 on this worker's own channel, staged by the kernel through
+  // the request's InOut descriptor like klog's buffer. The size check here
+  // is not a policy decision (the kernel re-checks every op): it bounds what
+  // the host stages for an arg-sized descriptor to the op's struct (R11).
+  // The kernel decides which EAGAIN is final (a KGPU_SUBMIT_NONBLOCK
+  // submit); any other is re-executed by the host's retry after a drain.
+  const kgpu2Import = (arg: number | bigint, size: number, op: number): number => {
+    if (!Object.hasOwn(KGPU2_OP_ARG_SIZES, op) || KGPU2_OP_ARG_SIZES[op] !== size) {
+      return KGPU2_INVALID_ARGUMENT;
+    }
+    const { result, errno } = invokeChannelSyscall(EXTENSION_REQUEST_KGPU_V2, [
+      arg,
+      size,
+      op,
+    ]);
+    return errno !== 0 ? -errno : result;
+  };
   const psyncImport = (info: number | bigint, capacity: number, flags: number): number => {
     if (flags !== 0) return PSYNC_INVALID_ARGUMENT;
     if ((capacity >>> 0) < PSYNC_PACKET_BYTES) return PSYNC_BUFFER_TOO_SMALL;
@@ -1271,6 +1328,7 @@ export function buildDlopenImports(
   const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
+    [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
     [STAT_CACHE_MODULE]: {
       // Grouped address spaces use their normal syscall path for stat.
       [STAT_CACHE_IMPORT]: memory instanceof WebAssembly.Memory
@@ -1743,7 +1801,14 @@ export function buildDlopenImports(
     linkerAllocations.delete(allocation.address);
   };
 
-  const readDependencyFile = (path: string, maxBytes = 64 * 1024 * 1024): Uint8Array | null => {
+  /** Read a dependency file through the guest's own syscalls. `open`
+   *  overrides the open flags; `beforeClose` runs on the descriptor after
+   *  the last read, before it is closed (a failure there fails the read). */
+  const readDependencyFile = (
+    path: string,
+    maxBytes = 64 * 1024 * 1024,
+    open?: { flags: number; beforeClose: (fd: number) => void },
+  ): Uint8Array | null => {
     if (path.includes("\0")) {
       throw new Error("dlopen dependency path contains NUL");
     }
@@ -1756,7 +1821,7 @@ export function buildDlopenImports(
       openResult = invokeChannelSyscall(ABI_SYSCALLS.Openat, [
         -100,
         pathAddr,
-        0,
+        open?.flags ?? 0,
         0,
       ]);
     } catch (error) {
@@ -1825,6 +1890,7 @@ export function buildDlopenImports(
           readProcessBytes(memory, chunkAddr, read.result),
         );
       }
+      open?.beforeClose(fd);
     } catch (error) {
       failure = error;
     } finally {
@@ -1949,20 +2015,49 @@ export function buildDlopenImports(
     if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
     return processDataView(memory, address, guestRecordSize);
   };
+  // The imports a side module takes from its program: the loader binding
+  // rule `loader_v1::program_binding` (crates/program-abi), whose name
+  // lists are generated here. The build's export check calls the same rule,
+  // so a program that passes it binds every row this answers.
   const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
     const bindings: { name: string; kind: number }[] = [];
     for (const { module, name, kind } of imports) {
       if (module === "env" && kind === "function" &&
-          name !== "fork" && !name.startsWith("__wpk_fork_") &&
-          !SIDE_STACK_GUARD_IMPORTS.has(name)) {
+          !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
+          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
+          !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
         bindings.push({ name, kind: LOADER_BIND_DIRECT });
       } else if (module === "GOT.func" && kind === "global") {
         bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
-      } else if (module === "GOT.mem" && kind === "global" && name !== "__dso_handle") {
+      } else if (module === "GOT.mem" && kind === "global" &&
+                 !(LOADER_DATA as readonly string[]).includes(name)) {
         bindings.push({ name, kind: LOADER_BIND_DATA });
       }
     }
     return bindings;
+  };
+  const guestModulePath = (moduleName: string): string | undefined => {
+    if (!guestRecord(moduleName)) return undefined;
+    const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
+    const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
+    const view = processDataView(memory, field.offset, field.length);
+    const path = readGuestWord(view, guestPathOffset / ptrWidth);
+    const length = view.getUint32(guestRecordSize, true);
+    if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
+    const range = guestRange(path, length + 1, "guest mapping path");
+    const bytes = readProcessBytes(memory, range.offset, range.length);
+    if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
+    return decoder.decode(bytes.subarray(0, length));
+  };
+  // The reason the linker refused this Worker's last MAP or ADVANCE, kept
+  // for the guest's REASON request (libc's dlerror). A message names a
+  // guest mapping by its internal key; the guest reads the module's path.
+  let guestRefusal: string | undefined;
+  const recordGuestRefusal = (message: string | null | undefined): void => {
+    if (!message) return;
+    guestRefusal = message.replace(/\0kandelo\.loader\.v1\/\d+\/\d+/g, (key) => {
+      try { return guestModulePath(key) ?? key; } catch { return key; }
+    });
   };
   let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
@@ -1985,8 +2080,19 @@ export function buildDlopenImports(
         const output = guestRange(readField(2), readField(3), "guest module metadata");
         const bytes = readProcessBytes(memory, source.offset, source.length);
         const metadata = parseDylinkSection(bytes);
-        if (!metadata || metadata.tlsExports.size ||
-            metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
+        // A module that exports thread-local symbols loads: the host gives
+        // each thread its own block (DynamicLinker's per-thread TLS), so its
+        // own thread_local accesses are per thread. dlsym of such a symbol
+        // answers the calling thread's object through TLS_BASE (the guest
+        // index reports kind 3 and libc adds the symbol's offset to this
+        // thread's block). Only two uses stay refused: a GOT.mem import of
+        // a thread-local symbol (libc's bind_imports: a data binding has no
+        // per-thread base), and dlsym of the executable's own thread-local
+        // symbols. WHY not refused here: this check never fired until the
+        // dylink export-info TLS flag was read correctly (0x100, not 0x01),
+        // and refusing would reject every C++ module with an exported
+        // thread_local that loaded before.
+        if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
         if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
         const compiled = new WebAssembly.Module(bytes);
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
@@ -2027,7 +2133,35 @@ export function buildDlopenImports(
         inspected = { source: source.offset, bytes, module: compiled };
         return size;
       }
+      if (action === LOADER_REASON) {
+        const output = guestRange(readField(0), readField(1), "guest loader reason");
+        const reason = guestRefusal;
+        guestRefusal = undefined;
+        if (!reason || !output.length) return 0;
+        const text = encoder.encode(reason);
+        // Truncate at a UTF-8 boundary, leaving room for the NUL.
+        let length = Math.min(text.length, output.length - 1);
+        while (length > 0 && length < text.length && (text[length]! & 0xc0) === 0x80) length--;
+        const bytes = new Uint8Array(length + 1);
+        bytes.set(text.subarray(0, length));
+        writeProcessBytes(memory, output.offset, bytes);
+        return length;
+      }
       const linker = getLinker();
+      if (action === LOADER_TLS_BASE) {
+        // POSIX dlsym of a thread-local object names the calling thread's
+        // instance: this Worker's own instance of the module holds the
+        // thread's block base in its mutable __tls_base (the block the
+        // linker gave this thread, or the forking thread's in a fork child).
+        const library = loadedLibraries.get(guestMappingName(readField(0)));
+        const tlsBase = library?.instance.exports.__tls_base;
+        if (!library || library.loadState === "initializing" || !(tlsBase instanceof WebAssembly.Global))
+          return -ERRNO.ENOENT;
+        const base = Number(tlsBase.value);
+        if (!base) return -ERRNO.ENOENT;
+        writeGuestWord(request, 1, base);
+        return 0;
+      }
       if (action === LOADER_RETIRE) {
         const retired = linker.retireGuestMapping(guestMappingName(readField(0)));
         if (retired) notifyCommit(forkArchive.sync(linker.forkState()));
@@ -2047,8 +2181,10 @@ export function buildDlopenImports(
           readProcessBytes(memory, source.offset, source.length);
         linker.guestTableHighWater(readField(3));
         claimLoaderOwnership();
+        guestRefusal = undefined;
         transaction = linker.beginDlopenSync(name, bytes, false);
         if (transaction <= 0) {
+          recordGuestRefusal(linker.dlerror());
           releaseLoaderOwnershipIfIdle();
           return -22;
         }
@@ -2073,6 +2209,7 @@ export function buildDlopenImports(
       if (!mapped) {
         preparedGuestModule = undefined;
         linker.abortDlopenTransaction(transaction);
+        recordGuestRefusal(linker.dlerror());
       }
       ownedDlopenTransactions.delete(transaction);
       releaseLoaderOwnershipIfIdle();
@@ -2085,6 +2222,7 @@ export function buildDlopenImports(
       if (transaction && ownedDlopenTransactions.delete(transaction)) {
         preparedGuestModule = undefined;
         getLinker().abortDlopenTransaction(transaction, error);
+        recordGuestRefusal(getLinker().dlerror());
         releaseLoaderOwnershipIfIdle();
         notifyCommit(forkArchive.sync(getLinker().forkState()));
       }
@@ -2168,19 +2306,7 @@ export function buildDlopenImports(
         return compiled;
       },
       guestModuleGeneration: (moduleName) => guestRecord(moduleName)?.getUint32(guestGenerationOffset, true),
-      guestModulePath: (moduleName) => {
-        if (!guestRecord(moduleName)) return undefined;
-        const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
-        const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
-        const view = processDataView(memory, field.offset, field.length);
-        const path = readGuestWord(view, guestPathOffset / ptrWidth);
-        const length = view.getUint32(guestRecordSize, true);
-        if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
-        const range = guestRange(path, length + 1, "guest mapping path");
-        const bytes = readProcessBytes(memory, range.offset, range.length);
-        if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
-        return decoder.decode(bytes.subarray(0, length));
-      },
+      guestModulePath,
       guestModuleDependencies: (moduleName, expectedCount) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;
@@ -2291,12 +2417,48 @@ export function buildDlopenImports(
         replica: groupedSideModule.replica,
         growPrivate: (delta: number) => channel.growPrivate(delta),
         resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
-          const digest = Array.from(computeForkModuleTemplateIdSync(ordinary), (byte) =>
-            byte.toString(16).padStart(2, "0")).join("");
+          const source = computeForkModuleTemplateIdSync(ordinary);
+          const digest = Array.from(source, (byte) => byte.toString(16).padStart(2, "0")).join("");
           const path = sharedMemoryProgramPath(digest);
-          const bytes = readDependencyFile(path, 256 * 1024 * 1024);
-          if (!bytes) {
-            throw new Error(`${libraryName}: grouped variant ${path} is not installed`);
+          // The boundary comes first and the library last: libc's dlerror
+          // buffer holds 256 bytes, so a long path loses only its tail.
+          const refuse = (reason: string): Error => new Error(
+            `grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) `
+            + `at memory-group/${digest.slice(0, 12)}…: ${reason}: ${libraryName}`,
+          );
+          let admitted: Uint8Array | undefined;
+          let bytes: Uint8Array | null;
+          try {
+            // The kernel decides whether the file read is this library's
+            // variant (runtime_core::side_module_variant); this worker only
+            // reads it and checks it instantiates the bytes admitted.
+            bytes = readDependencyFile(path, 64 * 1024 * 1024, {
+              flags: OPEN_FLAGS.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_CLOEXEC,
+              beforeClose: (fd) => {
+                const buffer = allocateMemory(64, 1);
+                try {
+                  writeProcessBytes(memory, buffer, source);
+                  const { result, errno } = invokeChannelSyscall(
+                    EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1, [fd, buffer, buffer + 32]);
+                  const code = errno || (result < 0 ? -result : 0);
+                  if (code !== 0) throw refuse(`refused (errno ${code})`);
+                  admitted = readProcessBytes(memory, buffer + 32, 32);
+                } finally {
+                  deallocateMemory(buffer, 64);
+                }
+              },
+            });
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("grouped dlopen")) throw error;
+            // Keep the reason short: the path is already named by its address.
+            const message = error instanceof Error ? error.message : String(error);
+            const errno = /errno=(\d+)/.exec(message)?.[1];
+            throw refuse(errno === undefined ? message : `unreadable (errno ${errno})`);
+          }
+          if (!bytes) throw refuse("none installed");
+          const read = computeForkModuleTemplateIdSync(bytes);
+          if (!admitted || read.some((byte, index) => byte !== admitted![index])) {
+            throw refuse("changed while it was read");
           }
           return bytes;
         }),
@@ -2363,6 +2525,10 @@ export function buildDlopenImports(
       tableMutationPending = false;
     }
   };
+
+  const releaseThreadLocalStorage = (): unknown[] =>
+    linker === null ? [] : linker.releaseThreadLocalStorage();
+  const adoptForkingThreadTls = (): void => linker?.adoptForkingThreadTls();
 
   const resetForkChildLock = (): void => {
     requireOwnedMemory("reset the parent's dynamic-loader lock");
@@ -2721,6 +2887,8 @@ export function buildDlopenImports(
     extensionImports,
     readForkState,
     replayDlopens,
+    releaseThreadLocalStorage,
+    adoptForkingThreadTls,
     resetForkChildLock,
     archive: forkArchive,
     acquireArchiveWriter,
@@ -3007,12 +3175,16 @@ export function forkSaveBufferOverrun(
   return currentPos > bufferEnd ? currentPos - bufferEnd : 0;
 }
 
-// Host-private control slots below the process main channel's fork buffer.
+// Control slots below the process main channel's fork buffer, which this
+// loader owns (crates/shared process_memory::DLOPEN_*_OFFSET_*, generated).
 // Fork's memcpy carries the parent's dlopen archive into the child intact;
 // the child walks it to replay each module before wpk_fork rewind. These are
-// intentionally not relative to a pthread's rewind buffer.
-const DLOPEN_HEAD_OFFSET_WASM32 = 12;
-const DLOPEN_HEAD_OFFSET_WASM64 = 24;
+// intentionally not relative to a pthread's rewind buffer: a grouped child
+// forked from a pthread runs on that thread's channel, and the kernel copies
+// the process's words to it before launch
+// (Storage::adopt_fork_loader_control in runtime-core).
+const DLOPEN_HEAD_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32;
+const DLOPEN_HEAD_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64;
 // Atomic host-private reader/writer arbitration between process-main dlopen
 // and pthread fork. A negative value is the exclusive main-worker dlopen
 // writer; a positive value counts concurrent pthread forks from their
@@ -3020,19 +3192,19 @@ const DLOPEN_HEAD_OFFSET_WASM64 = 24;
 // This preserves Kandelo's existing concurrent-pthread-fork behavior while
 // preventing a new archive entry from racing any fork snapshot. A fork child
 // clears its copied value before replay because its memory is independent.
-const DLOPEN_LOCK_OFFSET_WASM32 = 20;
-const DLOPEN_LOCK_OFFSET_WASM64 = 40;
+const DLOPEN_LOCK_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32;
+const DLOPEN_LOCK_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64;
 // Positive identity of the Worker whose ordinary Wasm stack owns every live
 // staged loader transaction. Unlike the short archive writer, this lease spans
 // guest bootstrap/relocation/constructor calls. Same-owner fork is legal;
 // another pthread must wait because its child cannot inherit the owner's stack.
-const DLOPEN_OWNER_OFFSET_WASM32 = 24;
-const DLOPEN_OWNER_OFFSET_WASM64 = 36;
+const DLOPEN_OWNER_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32;
+const DLOPEN_OWNER_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64;
 // One fixed, naturally aligned u64 fence lets instrumented Wasm detect a
 // newer process table snapshot without crossing into JavaScript on the steady
 // state path. The archive header remains the authoritative validated value.
-const DLOPEN_GENERATION_OFFSET_WASM32 = 32;
-const DLOPEN_GENERATION_OFFSET_WASM64 = 48;
+const DLOPEN_GENERATION_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32;
+const DLOPEN_GENERATION_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64;
 const DLOPEN_MAX_CONTROL_OFFSET = Math.max(
   DLOPEN_HEAD_OFFSET_WASM32,
   DLOPEN_HEAD_OFFSET_WASM64,
@@ -3403,6 +3575,8 @@ export async function centralizedWorkerMain(
     }
     const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
     const module = prepared ?? await WebAssembly.compile(programBytes);
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
+    // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
     retainProgramBytes = wasmModuleImports(module)
       .some((entry) => entry.module === STACK_MODULE);
@@ -3750,6 +3924,7 @@ export async function centralizedWorkerMain(
       let decodedChildReferences: DecodedSegmentedForkReferenceTransaction | null =
         null;
       let childDylinkState: DylinkForkState | null = null;
+      let childDylinkReplayed = false;
       const referenceReplay = (): ProcessReferenceReplayImports =>
         earlyChildReferences ?? activationRegistry.currentReferences();
       const processContinuation = new ForkProcessContinuationCoordinator(
@@ -4175,8 +4350,13 @@ export async function centralizedWorkerMain(
         dlopen: dlopenSupport,
         newArena: newModuleStateArena,
         materializeModules: (snapshot) => {
+          // A module another thread loaded gets this thread's own TLS block.
+          // A fork child's inherited modules come first, through the
+          // explicit replay below, with the copied blocks.
           dlopenSupport.replayDlopens(snapshot, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage:
+              initData.isForkChild && !childDylinkReplayed ? "inherit" : "fresh",
           });
         },
         // The inherited fork arena restores a child process's complete
@@ -4218,6 +4398,8 @@ export async function centralizedWorkerMain(
           const activationModule = new WebAssembly.Module(
             library.moduleBytes as unknown as BufferSource,
           );
+          // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
+          // JavaScriptCore cannot reflect a module with an anyref table.
           registerWasmModuleReflection(
             activationModule,
             library.moduleBytes,
@@ -4472,8 +4654,10 @@ export async function centralizedWorkerMain(
           }
           dlopenSupport.replayDlopens(childDylinkState, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage: "inherit",
             resumeLoaderTransactions: !borrowedForkChild,
           });
+          childDylinkReplayed = true;
           // Ordinary children reconcile a copied archive under their private
           // lock. Borrowed children already replayed the validated snapshot;
           // taking either archive lock would mutate the suspended parent.
@@ -4530,6 +4714,10 @@ export async function centralizedWorkerMain(
         importedStatePlanner.clear();
         importedStatePlanner = null;
         forkResult = 0;
+        // The arena restored each instance's __tls_base as the forking
+        // thread had it; a vfork child borrows the parent's blocks and
+        // owns none.
+        if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
 
         // Child attach restores __tls_base/__stack_pointer for every
         // activation before any continuation frame can execute.
@@ -5721,6 +5909,25 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // The thread's loader, once it exists: its side-module TLS blocks are
+  // unmapped through this thread's channel before the thread exits.
+  // Maintainer-approved host-runtime exception (docs/agent-guidance/
+  // host-runtime.md): block ownership lives here, not in the kernel, until
+  // the kernel can retire an exited task's mappings in a shared-memory
+  // group; then the kernel frees a thread's blocks on any exit and this
+  // bookkeeping goes.
+  let threadDlopenForExit: DlopenSupport | null = null;
+  const releaseThreadTls = (): void => {
+    if (
+      isExecRetirementMarker(processDataView(memory), channelOffset)
+      || isExitedWorkerRetirement(memory, channelOffset)
+    ) {
+      return; // The kernel already retired the channel; the space goes with it.
+    }
+    for (const failure of threadDlopenForExit?.releaseThreadLocalStorage() ?? []) {
+      console.warn(`pid=${pid} tid=${tid}: side-module TLS release failed: ${String(failure)}`);
+    }
+  };
   const importFailures = processImportFailures(
     memory, channelOffset, grouped, () => kernelThreadExitStatus !== null,
   );
@@ -5796,6 +6003,8 @@ export async function centralizedThreadWorkerMain(
     const module = !grouped && initData.programModule
       ? initData.programModule
       : new WebAssembly.Module(programBytes!);
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
+    // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(
       module,
       programBytes ?? initData.programBytes,
@@ -6059,6 +6268,14 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
+    // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
+    // thread's channel: unmap its side-module TLS blocks first. A normal
+    // return does the same before sendThreadExit below.
+    const threadKernelExit = kernelImports.kernel_exit;
+    kernelImports.kernel_exit = (status: number): void => {
+      releaseThreadTls();
+      return threadKernelExit(status);
+    };
     if (hasForkInstrumentation) {
       kernelImports.kernel_fork = (rawMode: number): number => {
         if (!threadInstance || !threadProcessContinuation) return -38; // ENOSYS
@@ -6212,6 +6429,7 @@ export async function centralizedThreadWorkerMain(
       installedGroupedSideModule(grouped),
       importFailures,
     );
+    threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
         generationAddress: processGenerationAddress,
@@ -6219,7 +6437,8 @@ export async function centralizedThreadWorkerMain(
         dlopen: threadDlopenSupport,
         newArena: newThreadModuleStateArena,
         materializeModules: (snapshot) => {
-          threadDlopenSupport.replayDlopens(snapshot);
+          // Every module is another thread's to this one: its own TLS blocks.
+          threadDlopenSupport.replayDlopens(snapshot, { threadLocalStorage: "fresh" });
         },
         restoreSnapshots: true,
         label: `pid=${pid} tid=${tid}`,
@@ -6511,6 +6730,7 @@ export async function centralizedThreadWorkerMain(
     // parks this Worker forever; after slot reuse its stale atomic waiter can
     // steal the next pthread's first notify.
     if (kernelThreadExitStatus === null) {
+      releaseThreadTls();
       sendThreadExit(memory, channelOffset, result ?? 0, grouped?.wait32);
     }
 
