@@ -2450,11 +2450,15 @@ pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
     id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
 ) -> i32 {
     let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    let result = fence_all_mapped_files().and_then(|()| {
-        crate::rootfs::prepare_kifs_journal_checkpoint(
+    // A full log refuses the fence's writeback with EAGAIN, and only this
+    // checkpoint can empty it. Pages that could not be written stay dirty in
+    // their backings and reach the successor log after the handoff.
+    let result = match fence_all_mapped_files() {
+        Ok(()) | Err(Errno::EAGAIN) => crate::rootfs::prepare_kifs_journal_checkpoint(
             Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
-        )
-    });
+        ),
+        Err(error) => Err(error),
+    };
     match result { Ok(()) => 0, Err(error) => -(error as i32) }
 }
 

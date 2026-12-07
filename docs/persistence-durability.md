@@ -433,6 +433,18 @@ readers must refuse the new generation after publication. A rollback
 that needs the saved data requires an export compatible with its
 target reader.
 
+A full redo log refuses further writes with `EAGAIN` and asks for a
+rotation; the call that met it waits for the checkpoint and runs again.
+Shared file mappings follow the same rule. When their writeback meets a
+full log, the refused pages stay dirty in the kernel and are not recorded
+as lost. `munmap`, `MAP_FIXED`, `msync` and exec or spawn target
+preparation wait for the rotation and retry, as ordinary calls do. The
+rotation's own fence of mapped files does not wait for that writeback:
+it checkpoints the committed state, and the retained pages are written
+into the successor log by the retried call. Previously the fence's refused
+writeback cancelled every rotation, so one large mapped write could leave
+the volume refusing all later writes and execs.
+
 Boot replays the source under its exclusive lease. Rust copies the effective
 namespace into a separate positioned file and opens the result for a
 read-only comparison with the source. It checks inode numbers, contents,

@@ -4987,7 +4987,11 @@ impl SharedMappingTable {
         // descriptor `read` sees it.
         if backing.writes_through() {
             if let Err(error) = backing.flush_all(io) {
-                self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
+                // EAGAIN is a full journal awaiting its checkpoint: the
+                // refused pages stay dirty and nothing is lost yet.
+                if error != Errno::EAGAIN {
+                    self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
+                }
                 return Ok(PullOutcome::WritebackFailed(error));
             }
         }
@@ -5749,7 +5753,11 @@ impl SharedMappingTable {
                 .map(|backing| { let result = backing.flush_range(offset, len, io); backing.settle(); result })
                 .unwrap_or(Err(Errno::EIO));
             if let Err(error) = result {
-                self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
+                // A full journal (EAGAIN) keeps the pages dirty for the write
+                // after its checkpoint; only a refused write loses data.
+                if error != Errno::EAGAIN {
+                    self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
+                }
                 failure.get_or_insert(error);
             }
         }
@@ -6144,7 +6152,9 @@ impl SharedMappingTable {
                     // backing (see `release_file_backing_reference`), but this
                     // process's stores are no longer guaranteed to reach the
                     // file, so the loss is recorded rather than left silent.
-                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io).is_err() {
+                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io)
+                        .is_err_and(|error| error != Errno::EAGAIN)
+                    {
                         io.report_writeback_loss(pid, *addr, key, "write failed");
                     }
                 }
@@ -8287,6 +8297,33 @@ mod shared_mapping_tests {
             assert_eq!(io.files[&10], b"RETRY...".to_vec());
             assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
         }
+    }
+
+    #[test]
+    fn full_journal_writeback_keeps_dirty_pages_without_recording_a_loss() {
+        // EAGAIN from the writer is a full persistent journal awaiting its
+        // checkpoint. The explicit publication reports it for a retry, but the
+        // pages stay dirty and no mapping inherits a historical msync error.
+        let mut io = MockIo::new()
+            .with_process(1, 64)
+            .with_kernel_file(10, 1, 2, b"........".to_vec());
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        let stat = io.stat_of(10);
+        table.get_or_create_file_backing(&key, &stat, true, &mut io).unwrap().ref_count = 1;
+        table.insert_mapping(1, 0,
+            SharedMapping::file(3, 0, 8, true, true, key.clone(), IoBuffer::copy_from(b"........").unwrap(), 0));
+        io.poke(1, 0, b"FULLLOG.");
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, 8, &mut io), Err(Errno::EAGAIN));
+        assert!(io.losses.is_empty());
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 1);
+        assert!(!table.take_writeback_error(1, 0, 8));
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, 8, &mut io).unwrap();
+        assert_eq!(io.files[&10], b"FULLLOG.".to_vec());
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+        assert!(io.losses.is_empty());
     }
 
     #[test]
