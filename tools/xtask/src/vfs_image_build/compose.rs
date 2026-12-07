@@ -77,6 +77,7 @@ pub(super) struct Inputs<'a> {
     pub(super) source_tree: &'a Path,
     pub(super) repo: &'a Path,
     pub(super) resolver_artifacts: bool,
+    pub(super) reuse_inherited: bool,
 }
 
 pub(super) struct Export<'a> {
@@ -192,7 +193,7 @@ pub(super) fn run(
         stages.push(entries);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let result = compose(&disk, &stages, inputs.source_tree, inputs.repo, output);
+    let result = compose(&disk, &stages, inputs, output);
     rootfs::reset();
     result
 }
@@ -200,8 +201,7 @@ pub(super) fn run(
 fn compose(
     disk: &[u8],
     stages: &[Vec<Entry>],
-    source_tree: &Path,
-    repo: &Path,
+    inputs: Inputs<'_>,
     output: Export<'_>,
 ) -> Result<Vec<u8>, String> {
     let source = |request, out: &mut [u8]| {
@@ -236,9 +236,15 @@ fn compose(
     let mut lazy_inode = 0x7fff_0000;
     let mut installed = BTreeSet::new();
     for stage in stages {
-        let archives = archives::plan(stage, repo)?;
-        check_stage(stage, &archives, &mut installed)?;
-        apply_entries(stage, source_tree, repo, true, &mut lazy_inode)?;
+        let archives = archives::plan(stage, inputs.repo)?;
+        let reused = check_stage(stage, &archives, &mut installed, &inputs)?;
+        apply_entries(
+            stage,
+            inputs.source_tree,
+            inputs.repo,
+            Some(&reused),
+            &mut lazy_inode,
+        )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
     }
     export_image(capacity, output.timestamp, &metadata, source)
@@ -248,7 +254,8 @@ fn check_stage<'a>(
     stage: &'a [Entry],
     archives: &[archives::PlannedArchive<'a>],
     installed: &mut BTreeSet<String>,
-) -> Result<(), String> {
+    inputs: &Inputs<'_>,
+) -> Result<BTreeSet<String>, String> {
     let nodes: Vec<_> = stage
         .iter()
         .filter(|entry| !matches!(entry.content, Content::Archive(_)))
@@ -292,7 +299,7 @@ fn check_stage<'a>(
             (
                 node.path.as_str(),
                 matches!(node.content, Content::Directory),
-                node.materialize.then_some(*node),
+                Some(*node),
                 node.location.as_str(),
             )
         })
@@ -305,8 +312,9 @@ fn check_stage<'a>(
     let declared_paths: BTreeSet<_> = declared.iter().map(|(path, ..)| *path).collect();
     let mut materialized_inodes = BTreeSet::new();
     let mut to_unlink = Vec::new();
+    let mut reused = BTreeSet::new();
     let mut checked_parents = BTreeSet::new();
-    for (path, dir, materialize, location) in declared {
+    for (path, dir, node, location) in declared {
         // Check from the root down. lstat does not follow the final component,
         // but it could follow an intermediate symlink if we started at the leaf.
         for (end, _) in path.match_indices('/').skip(1) {
@@ -315,7 +323,7 @@ fn check_stage<'a>(
                 existing(parent, true, location)?;
             }
         }
-        if let Some(entry) = materialize {
+        if let Some(entry) = node.filter(|node| node.materialize) {
             let (target, stat) = inherited_deferred_target(entry)?;
             if installed.contains(path)
                 || installed.contains(&target)
@@ -330,13 +338,22 @@ fn check_stage<'a>(
             installed.insert(target);
             continue;
         }
-        if existing(path, dir, location)? && !dir {
-            if !replacements.contains(path) || installed.contains(path) {
+        if let Some(stat) = existing(path, dir, location)?
+            && !dir
+        {
+            if !installed.contains(path) && replacements.contains(path) {
+                to_unlink.push(path);
+            } else if !installed.contains(path)
+                && inputs.reuse_inherited
+                && let Some(node) = node
+                && matches_inherited(node, &stat, inputs.repo)?
+            {
+                reused.insert(path.into());
+            } else {
                 return Err(format!(
                     "{location}: overlay collides with existing {path:?}"
                 ));
             }
-            to_unlink.push(path);
         }
         if !dir {
             installed.insert(path.into());
@@ -345,7 +362,60 @@ fn check_stage<'a>(
     for path in to_unlink {
         rootfs::unlink(path.as_bytes()).map_err(|error| format!("replace {path:?}: {error:?}"))?;
     }
-    Ok(())
+    Ok(reused)
+}
+
+fn matches_inherited(entry: &Entry, stat: &WasmStat, repo: &Path) -> Result<bool, String> {
+    if (stat.st_mode & 0o7777, stat.st_uid, stat.st_gid) != (entry.mode, entry.uid, entry.gid) {
+        return Ok(false);
+    }
+    let path = entry.path.as_bytes();
+    let file_type = stat.st_mode & mode::S_IFMT;
+    let error = |error| {
+        format!(
+            "{}: inspect inherited {}: {error:?}",
+            entry.location, entry.path
+        )
+    };
+    if let Content::Link(target) = &entry.content {
+        if file_type != mode::S_IFLNK || stat.st_size != target.len() as u64 {
+            return Ok(false);
+        }
+        let mut inherited = vec![0; target.len()];
+        let read = rootfs::readlink(path, &mut inherited).map_err(error)?;
+        return Ok(read == inherited.len() && inherited == target.as_bytes());
+    }
+    if file_type != mode::S_IFREG {
+        return Ok(false);
+    }
+    let (deferred, _, size, archive) = rootfs::lazy_info(path).map_err(error)?;
+    if !deferred || archive != 0 {
+        return Ok(false);
+    }
+    let (expected_size, expected_digest) = match &entry.content {
+        Content::Lazy {
+            size,
+            digest: Some(digest),
+            ..
+        } => (*size, *digest),
+        Content::Artifact {
+            path,
+            lazy_url: Some(_),
+            ..
+        } => {
+            let source = repo.join(path);
+            let bytes = fs::read(&source)
+                .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))?;
+            (bytes.len() as u64, Sha256::digest(&bytes).into())
+        }
+        _ => return Ok(false),
+    };
+    // Shell declarations may use a different resolver address for the same
+    // bytes. Keep the inherited address when the file identity matches.
+    let (_, digest) = rootfs::deferred_source(path).map_err(error)?;
+    Ok(size == expected_size
+        && digest == expected_digest
+        && digest != runtime_core::sdef::DIGEST_NONE)
 }
 
 fn inherited_deferred_target(entry: &Entry) -> Result<(String, WasmStat), String> {
@@ -404,13 +474,13 @@ pub(super) fn materialize(entry: &Entry, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn existing(path: &str, directory: bool, location: &str) -> Result<bool, String> {
+fn existing(path: &str, directory: bool, location: &str) -> Result<Option<WasmStat>, String> {
     match rootfs::lstat(path.as_bytes()) {
-        Ok(stat) if (stat.st_mode & mode::S_IFMT == mode::S_IFDIR) == directory => Ok(true),
+        Ok(stat) if (stat.st_mode & mode::S_IFMT == mode::S_IFDIR) == directory => Ok(Some(stat)),
         Ok(_) => Err(format!(
             "{location}: overlay collides with the type of {path:?}"
         )),
-        Err(Errno::ENOENT) => Ok(false),
+        Err(Errno::ENOENT) => Ok(None),
         Err(error) => Err(format!("{location}: stat {path:?}: {error:?}")),
     }
 }
@@ -439,7 +509,7 @@ mod tests {
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
         rootfs::reset();
         rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        apply_entries(&entries, repo, repo, false, &mut 0x7fff_0000).unwrap();
+        apply_entries(&entries, repo, repo, None, &mut 0x7fff_0000).unwrap();
         rootfs::link(b"/bin/program", b"/bin/hardlink").unwrap();
         let disk = export_image(4 << 20, timestamp, b"", |_, _| Err(Errno::EIO)).unwrap();
         rootfs::reset();
@@ -456,6 +526,7 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    reuse_inherited: false,
                 },
                 Export {
                     capacity: None,
@@ -543,6 +614,7 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    reuse_inherited: false,
                 },
                 Export {
                     capacity: None,
@@ -651,6 +723,7 @@ mod tests {
                     source_tree: repo,
                     repo,
                     resolver_artifacts: false,
+                    reuse_inherited: false,
                 },
                 Export {
                     capacity: None,
@@ -703,6 +776,73 @@ mod tests {
             overlay(&[&symlink_ancestor])
                 .unwrap_err()
                 .contains("collides with the type of \"/bin/foreign\"")
+        );
+    }
+
+    #[test]
+    fn reuses_only_equivalent_inherited_entries() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
+        let program = b"shared program";
+        let hash = Sha256::digest(program);
+        let manifest = repo.join("base.kandelo-manifest");
+        fs::write(&manifest, format!(
+            "/bin d 0755\n/bin/program f 0755 lazy_url=original.wasm lazy_size={} lazy_sha256={hash:x}\n/bin/alias l 0777 target=/bin/program\n",
+            program.len(),
+        )).unwrap();
+        let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        let original = build(&entries, repo, repo, 8 << 20, timestamp, b"").unwrap();
+        let base = repo.join("base.raw");
+        fs::write(&base, &original).unwrap();
+        let overlay = repo.join("overlay.kandelo-manifest");
+        fs::write(repo.join("program.wasm"), program).unwrap();
+        let program_entry =
+            "/bin/program f 0755 artifact=program.wasm lazy_url=kandelo-lazy:program.wasm";
+        let alias = "/bin/alias l 0777 target=/bin/program";
+        fs::write(&overlay, format!("{program_entry}\n{alias}\n")).unwrap();
+        let overlay_path = overlay.to_str().unwrap();
+        let apply = |reuse_inherited, manifests: &[&str]| {
+            run(
+                &base,
+                manifests,
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                    reuse_inherited,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: None,
+                    timestamp,
+                },
+                None,
+            )
+        };
+        assert!(
+            apply(false, &[overlay_path])
+                .unwrap_err()
+                .contains("collides")
+        );
+        assert_eq!(apply(true, &[overlay_path]).unwrap(), original);
+        assert!(
+            apply(true, &[overlay_path, overlay_path])
+                .unwrap_err()
+                .contains("collides")
+        );
+        fs::write(repo.join("program.wasm"), vec![0; program.len()]).unwrap();
+        assert!(
+            apply(true, &[overlay_path])
+                .unwrap_err()
+                .contains("collides")
+        );
+        fs::write(&overlay, "/bin/alias l 0777 target=/bin/other").unwrap();
+        assert!(
+            apply(true, &[overlay_path])
+                .unwrap_err()
+                .contains("collides")
         );
     }
 

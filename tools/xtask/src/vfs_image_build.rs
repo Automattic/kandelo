@@ -22,6 +22,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
@@ -406,7 +407,7 @@ fn build_tree(
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
     // Match the image module's standalone inode allocation.
     let mut lazy_inode = 0x7fff_0000;
-    apply_entries(entries, source_tree, repo, false, &mut lazy_inode)?;
+    apply_entries(entries, source_tree, repo, None, &mut lazy_inode)?;
     archives::install(archives, &mut lazy_inode, &mut 0)?;
     export_image(capacity, timestamp, metadata, |_, _| Err(Errno::EIO))
 }
@@ -415,12 +416,12 @@ fn apply_entries(
     entries: &[Entry],
     source_tree: &Path,
     repo: &Path,
-    overlay: bool,
+    overlay: Option<&BTreeSet<String>>,
     lazy_inode: &mut u64,
 ) -> Result<(), String> {
     let mut dirs: Vec<_> = entries
         .iter()
-        .filter(|e| matches!(e.content, Content::Directory) && (overlay || e.path != "/"))
+        .filter(|e| matches!(e.content, Content::Directory) && (overlay.is_some() || e.path != "/"))
         .collect();
     dirs.sort_by_key(|e| e.path.bytes().filter(|b| *b == b'/').count());
     let check = |entry: &Entry, result: Result<(), Errno>| {
@@ -428,7 +429,7 @@ fn apply_entries(
     };
     for entry in dirs {
         let path = entry.path.as_bytes();
-        if overlay {
+        if overlay.is_some() {
             check(
                 entry,
                 rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
@@ -445,7 +446,12 @@ fn apply_entries(
         }
         check(entry, rootfs::mkdir(path, entry.mode, entry.uid, entry.gid))?;
     }
-    for entry in entries {
+    let new_entries = || {
+        entries
+            .iter()
+            .filter(|entry| !overlay.is_some_and(|paths| paths.contains(entry.path.as_str())))
+    };
+    for entry in new_entries() {
         let path = entry.path.as_bytes();
         let (source, lazy_url) = match &entry.content {
             Content::File(src) => (
@@ -482,7 +488,7 @@ fn apply_entries(
             )?;
         }
     }
-    for entry in entries {
+    for entry in new_entries() {
         if let Content::Link(target) = &entry.content {
             check(
                 entry,
@@ -584,6 +590,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut overlay_metadata = None;
     let mut inode_capacity = None;
     let mut resolver_artifacts = false;
+    let mut reuse_inherited = false;
     let mut compress = false;
     let mut seen = BTreeSet::new();
     let mut rest = rest.iter().map(String::as_str);
@@ -599,6 +606,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--resolver-artifacts" => {
                 resolver_artifacts = true;
+                continue;
+            }
+            "--reuse-inherited" => {
+                reuse_inherited = true;
                 continue;
             }
             _ => {}
@@ -665,6 +676,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 source_tree: Path::new(source_tree),
                 repo,
                 resolver_artifacts,
+                reuse_inherited,
             },
             compose::Export {
                 capacity,
@@ -680,6 +692,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--resolver-artifacts",
             "--metadata-json",
             "--inode-capacity",
+            "--reuse-inherited",
         ] {
             if seen.contains(flag) {
                 return Err(format!("{flag} requires --base"));

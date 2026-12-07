@@ -24,6 +24,9 @@ it routes work through these commands. Key subcommands:
   one section headed by `# @section section`. `--selection` accepts the package
   list format from `xtask partial-image`. `--resolver-artifacts` reads package
   artifacts and archives from the owning package's resolver output directory.
+  `--reuse-inherited` permits a declaration to keep a matching standalone lazy
+  file or symlink from the base. The builder checks mode, ownership, and the
+  digest and size or symlink target, and keeps the base's fetch address.
 - `test-failures <conformance|vitest|playwright> <report> <context.json>`
   — import failures and anomalies as JSON. See [failure evidence](../../tests/baselines/README.md).
 - `dump-abi` — regenerate `abi/snapshot.json` from authoritative sources.
