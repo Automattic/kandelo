@@ -301,8 +301,19 @@ export function buildRootfsResolution(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    for (const controller of transfers.values()) controller.abort(new Error("Deferred transport is closing"));
+    const open = [...transfers];
     transfers.clear();
+    for (const [request, controller] of open) {
+      controller.abort(new Error("Deferred transport is closing"));
+      // WHY: an aborted transfer reports nothing itself, and the kernel would
+      // keep answering EAGAIN for it. A reader waiting on it, such as an exec
+      // admitted before shutdown, would then hold the machine's graceful
+      // teardown until its own backstop expired. Ending it here gives that
+      // reader its terminal error, as any other failed transfer does.
+      try { kernel().resolveEnd(request, EIO); } catch (error) {
+        console.error("Deferred resolution could not be ended at close", error);
+      }
+    }
     settle();
   };
   return { resolution: { resolve, cancel, rejected }, whenSettles, dispose };

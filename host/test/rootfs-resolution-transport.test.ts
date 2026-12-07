@@ -197,6 +197,36 @@ describe("deferred resolution transport", () => {
     }
   });
 
+  it("ends every in-flight resolution in the kernel when the transport closes", async () => {
+    // A closing transport aborts its transfers. The kernel must hear that each
+    // one ended, or a reader waiting on it keeps getting EAGAIN until its own
+    // backstop expires, which outlasts a machine's graceful shutdown.
+    const ends: Array<[number, number]> = [];
+    const kernel: ResolutionKernel = {
+      resolveData: () => 0,
+      resolveRestart: () => 0,
+      resolveEnd: (request, status) => { ends.push([request, status]); return 0; },
+      backgroundStep: () => 0,
+      schedule: (work) => work(),
+    };
+    const { resolution, whenSettles, dispose } = buildRootfsResolution(
+      (_uri, _size, _reload, _sink, _progress, signal) => new Promise<number>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+      () => kernel,
+    );
+    expect(resolution.resolve(1, "stalled", 8, false)).toBe(0);
+    expect(resolution.resolve(2, "also-stalled", 8, false)).toBe(0);
+    resolution.cancel(2);
+    expect(whenSettles()).not.toBeNull();
+    dispose();
+    await Promise.resolve();
+    await Promise.resolve();
+    // The kernel cancelled request 2 itself, so only request 1 is ended here.
+    expect(ends).toEqual([[1, -5]]);
+    expect(whenSettles()).toBeNull();
+  });
+
   it.each(["inspection", "ranged inspection", "prepared exec"])("waits out a long in-flight fetch in a %s read despite wall-clock changes", async kind => {
     vi.useFakeTimers();
     let available = false;
