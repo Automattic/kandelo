@@ -1,32 +1,44 @@
+// GBM fronts produced by EGL keep their rendered pixels across swaps,
+// ring exhaustion and retirement. The fixture links the SDK sysroot's Rust
+// driver (wasm32 only) and runs grouped on a kgpu display machine, where
+// its GBM surface's frames are kgpu BOs (Rust GPU slice 8, plan K5).
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { assertFreshGpuExecutor } from "../../../host/test/support/kgpu-executor-fresh";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
-const fixtures = new Map<string, ReturnType<typeof compileSdkFixture>>();
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+let fixture: ReturnType<typeof compileSdkFixture>;
+let grouped: string;
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
-  for (const arch of ["wasm32", "wasm64"] as const) {
-    fixtures.set(arch, compileSdkFixture(new URL("../../../host/test/fixtures/gbm-rendered-ring.c", import.meta.url), ["-lEGL", "-lGLESv2", "-lgbm", "-ldrm"], { arch }));
-  }
+  assertFreshGpuExecutor(root);
+  fixture = compileSdkFixture(new URL("../../../host/test/fixtures/gbm-rendered-ring.c", import.meta.url),
+    ["-lEGL", "-lGLESv2", "-lgbm", "-ldrm"], { arch: "wasm32" });
+  grouped = `${fixture.programPath}.grouped.wasm`;
+  execFileSync(`${root}/sdk/bin/wasm32posix-shared-memory`, [fixture.programPath, "-o", grouped], { stdio: "pipe" });
 });
-test.afterAll(() => { for (const fixture of fixtures.values()) fixture.cleanup(); });
+test.afterAll(() => fixture?.cleanup());
 
-for (const arch of ["wasm32", "wasm64"] as const) {
-test(`normal ${arch} GBM guest retains rendered fronts across swaps and retirement`, async ({ page, baseURL, browser }) => {
+const arch = "wasm32";
+test("grouped GBM guest retains rendered fronts across swaps and retirement", async ({ page, baseURL, browser }) => {
   test.setTimeout(90_000);
-  const program = readFileSync(fixtures.get(arch)!.programPath);
+  const program = readFileSync(grouped);
   const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
+  const executorBytes = readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"));
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
   image.writeFile("/bin/probe", program, 0o755);
   const imageBytes = await image.saveImage();
   await page.route("**/__gbm_kernel", route => route.fulfill({ body: kernelBytes }));
   await page.route("**/__gbm_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
+  await page.route("**/__gbm_executor.wasm", route => route.fulfill({ body: executorBytes, contentType: "application/wasm" }));
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await installBrowserMemoryBoundaryProbe(page);
@@ -36,7 +48,11 @@ test(`normal ${arch} GBM guest retains rendered fronts across swaps and retireme
     const result = await page.evaluate(async url => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
+      // A kgpu display machine with a memory group and the GPU worker's
+      // executor; the sink end of the display stays idle.
+      const display = new MessageChannel();
       const kernel = new BrowserKernel({ kernelOwnedFs: true,
+        experimentalMemoryGroup: { maximumPages: 512 }, gpuExecutorUrl: "/__gbm_executor.wasm", displayPort: display.port1,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -46,7 +62,8 @@ test(`normal ${arch} GBM guest retains rendered fronts across swaps and retireme
         kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
       });
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+      const child = await kernel.spawnFromVfs("/bin/probe", ["probe"],
+        { uid: 1000, gid: 1000, executionBackend: "memory-group" });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);
       return { ...state, status };
@@ -69,4 +86,3 @@ test(`normal ${arch} GBM guest retains rendered fronts across swaps and retireme
   expect(errors).toEqual([]);
   expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
-}

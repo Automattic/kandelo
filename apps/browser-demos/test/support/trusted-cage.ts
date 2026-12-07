@@ -17,10 +17,18 @@ const footCommand = /^(?:\/\S*\/)?foot(?:\s|$)/;
 const shellCommand = /^(?:-?(?:\/\S*\/)?(?:bash|sh))(?:\s|$)/;
 const clientCommand = /\/usr\/libexec\/freeciv\/client\.wasm(?:\s|$)/;
 const serverCommand = /\/usr\/libexec\/freeciv\/server\.wasm(?:\s|$)/;
-const promptWidth = 180, promptHeight = 28;
-const prompt = cageFootPromptRows.flatMap(row => Array.from({ length: promptWidth }, (_, x) =>
+// The reference starts with blank rows above the glyphs. Foot draws its
+// first line 7 px below the output's top edge, and the Cage output
+// starts at the page's top edge, so a reference that kept those rows would
+// need to start above the screenshot and never match (slice 7 round 12:
+// the case failed on Firefox and WebKit alike). Only the glyph rows and
+// the blank rows below them are compared.
+const promptWidth = 180;
+const leadingBlankRows = cageFootPromptRows.findIndex(row => /[1-9a-f]/.test(row));
+const promptRows = cageFootPromptRows.slice(leadingBlankRows), promptHeight = promptRows.length;
+const prompt = promptRows.flatMap(row => Array.from({ length: promptWidth }, (_, x) =>
   (parseInt(row[x >> 2], 16) & (8 >> (x & 3))) !== 0));
-if (prompt.length !== promptWidth * promptHeight || !prompt.some(Boolean)) {
+if (leadingBlankRows < 0 || promptRows.length !== 28 - leadingBlankRows || prompt.length !== promptWidth * promptHeight) {
   throw new Error("Invalid Cage prompt reference");
 }
 function matchesPrompt(pixels: Pixels, x: number, y: number): boolean {
@@ -143,8 +151,9 @@ export class CageSession {
     }, { timeout: 30_000 }).toBe(true);
     this.record({ processesBefore: rows });
     await this.graphics();
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await this.page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     await this.waitForPrompt();
     await expect(this.surface).toHaveAttribute("data-kms-owner-pid", String(this.cage.pid));
   }

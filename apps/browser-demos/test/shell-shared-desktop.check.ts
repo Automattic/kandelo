@@ -54,6 +54,9 @@ test('normal shell image boots grouped Sway, accepts input and reloads ordinary 
   await info.attach('shell-shared-desktop', { body: await canvas.screenshot(), contentType: 'image/png' });
 });
 
+// Every computer is a kgpu display machine (the Rust GPU switch), so an
+// ordinary shell computer starts the Sway activity grouped, in the same
+// computer (slice 7 ruling U1's boundary, now gone).
 test('ordinary shell starts grouped Sway as an activity in the same computer', async ({ page }, info) => {
   test.setTimeout(360_000);
   const errors: string[] = [];
