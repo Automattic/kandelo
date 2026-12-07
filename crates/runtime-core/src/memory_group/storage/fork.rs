@@ -361,6 +361,13 @@ impl Storage {
     /// before the child is launched. Every word is translated first, so a
     /// refusal writes nothing. The child's Worker resets the lock and owner
     /// as for any fork child.
+    ///
+    /// The target words lie in the forking thread's fork-save control
+    /// prefix, which `prepare_private_fork` copies for the child, so they
+    /// are on private pages. The source words lie below the main channel's
+    /// save buffer, which fork may have left shared copy-on-write with the
+    /// parent: they are only read, so a frame in copy-on-write custody is
+    /// read where it is, without a break.
     pub(crate) fn adopt_fork_loader_control(
         &self,
         memory: &mut impl PhysicalMemory,
@@ -377,15 +384,22 @@ impl Storage {
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
         let extent = memory.atomic_load(root)?;
         let frames = memory.current_pages()?;
-        let physical = |address: u32| -> Result<u32, Errno> {
+        let physical = |address: u32, write: bool| -> Result<u32, Errno> {
             if address % 4 != 0 || address / PAGE >= extent {
                 return Err(Errno::EFAULT);
             }
             let entry = memory.atomic_load(root + layout::ROOT_HEADER_BYTES + address / PAGE * 4)?;
             let frame = entry >> 16;
             // A private page of this child only: never write through a
-            // shared object's frame.
-            if entry & 0xffff != 3 || !image.payload.contains(&frame) || frame >= frames {
+            // shared object's frame or a frame another image still reads. A
+            // read may use a frame in copy-on-write custody.
+            let held = if entry & 0xffff == 3 {
+                image.payload.contains(&frame)
+            } else {
+                !write && entry & 0xffff == 3 | COPY_ON_WRITE && frame < self.maximum_pages
+                    && self.cow_shares[frame as usize] != 0
+            };
+            if !held || frame >= frames {
                 return Err(Errno::EFAULT);
             }
             Ok(frame * PAGE + address % PAGE)
@@ -394,7 +408,7 @@ impl Storage {
         for (copy, distance) in copies.iter_mut().zip(WORDS) {
             let source = from.checked_sub(distance).ok_or(Errno::EFAULT)?;
             let target = to.checked_sub(distance).ok_or(Errno::EFAULT)?;
-            *copy = (physical(target)?, memory.atomic_load(physical(source)?)?);
+            *copy = (physical(target, true)?, memory.atomic_load(physical(source, false)?)?);
         }
         for (target, value) in copies {
             memory.atomic_store(target, value)?;
@@ -1176,7 +1190,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
             .unwrap();
         (storage, memory, parent, child, from, values)
     }
@@ -1207,6 +1221,48 @@ mod tests {
             .read(pte(&memory, original.root, 1) & 0xffff0000, &mut bytes)
             .unwrap();
         assert!(bytes.iter().all(|byte| *byte == 0xa5));
+    }
+
+    #[test]
+    fn loader_words_are_read_from_a_copy_on_write_page_and_written_to_a_private_one() {
+        use wasm_posix_shared::process_memory::{self as M, DLOPEN_CONTROL_WORDS_WASM32 as WORDS};
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        let root = storage.descriptor(parent).unwrap().root;
+        // The main channel's loader words, on page 0.
+        let from = 1024;
+        let values = [0x1111_0001, 0x2222_0002, 0x3333_0003, 0x4444_0004, 0x5555_0005];
+        let page0 = pte(&memory, root, 0) & 0xffff0000;
+        for (distance, value) in WORDS.iter().zip(values) {
+            memory.atomic_store(page0 + from - distance, value).unwrap();
+        }
+        // The forking task's channel on page 3: fork copies it and the
+        // fork-save page below it (page 2), and aliases pages 0 and 1.
+        let channel = 3 * PAGE;
+        let to = channel - M::FORK_SAVE_BUFFER_SIZE;
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), channel)])
+            .unwrap();
+        let table = storage.descriptor(child).unwrap().root;
+        assert_ne!(pte(&memory, table, 0) & COPY_ON_WRITE, 0);
+        assert_eq!(pte(&memory, table, 2) & COPY_ON_WRITE, 0);
+        storage
+            .adopt_fork_loader_control(&mut memory, child, from, to)
+            .unwrap();
+        let target = pte(&memory, table, 2) & 0xffff0000;
+        for (distance, value) in WORDS.iter().zip(values) {
+            assert_eq!(memory.atomic_load(target + (to - distance) % PAGE).unwrap(), value);
+        }
+        // Nothing broke: the source page is still shared with the parent.
+        assert_eq!(pte(&memory, table, 0) & 0xffff0000, page0);
+        assert_ne!(pte(&memory, table, 0) & COPY_ON_WRITE, 0);
+        // A copy-on-write page is never a target.
+        assert_eq!(
+            storage.adopt_fork_loader_control(&mut memory, child, to, from),
+            Err(Errno::EFAULT)
+        );
     }
 
     #[test]
