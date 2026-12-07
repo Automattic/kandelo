@@ -6,7 +6,7 @@
 # each script's --help. Those describe the maintainer's machine: libtool(1)
 # and libtoolize(1) end with the configuration the scripts were built for
 # (host x86_64-pc-linux-gnu, an ELF linker, the maintainer's Automake).
-# Kandelo's libtool is configured for wasm32-unknown-linux-musl, so this
+# Kandelo's libtool is configured for wasm32-unknown-kandelo, so this
 # recipe runs upstream's rule over Kandelo's scripts instead: each runs
 # inside Kandelo as the shell installs it, and help2man lays out what it
 # printed, with the names and options upstream's Makefile passes. The

@@ -176,7 +176,8 @@ export ZERO_AR_DATE=1
 
 echo "==> Configuring libzip from the upstream CMake graph..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
-    -DCMAKE_SYSTEM_NAME=Generic \
+    -DCMAKE_SYSTEM_NAME=Kandelo \
+    -DCMAKE_MODULE_PATH="$REPO_ROOT/sdk/cmake" \
     -DCMAKE_SYSTEM_PROCESSOR=wasm32 \
     -DCMAKE_C_COMPILER="$CC" \
     -DCMAKE_AR="$AR" \

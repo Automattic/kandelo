@@ -284,12 +284,8 @@ echo "==> libcxx resolved at $LIBCXX_PREFIX (projected into $SYSROOT)"
 # source dependency. MariaDB supports wasm32 and wasm64; the separate ncurses
 # program package currently supports wasm32 only. Keep this private, just as
 # the PCRE2 source build below, rather than using a host library or libc stubs.
-if [ "${WASM_POSIX_RESOLUTION_POLICY:-}" = "source-only-v1" ]; then
-    TERMINFO_SOURCE_DIR="$(kandelo_package_source_dependency_dir ncurses-source)"
-else
-    TERMINFO_SOURCE_DIR="${WASM_POSIX_DEP_NCURSES_SOURCE_SRC_DIR:-}"
-    [ -n "$TERMINFO_SOURCE_DIR" ] || TERMINFO_SOURCE_DIR="$(resolve_dep ncurses-source)"
-fi
+TERMINFO_SOURCE_DIR="$KANDELO_PACKAGE_WORK_DIR/terminfo-source"
+kandelo_package_stage_source_dependency ncurses-source "$TERMINFO_SOURCE_DIR" "$KANDELO_PACKAGE_WORK_DIR"
 [ -f "$TERMINFO_SOURCE_DIR/configure" ] || {
     echo "ERROR: ncurses-source is missing configure" >&2
     exit 1
@@ -303,7 +299,7 @@ mkdir -p "$TERMINFO_BUILD_DIR"
         AR="${WASM_ARCH}posix-ar" RANLIB="${WASM_ARCH}posix-ranlib" \
         CFLAGS=-O2 cf_cv_working_poll=yes cf_cv_ar_flags=-curvD \
         "$TERMINFO_SOURCE_DIR/configure" \
-        --host="$WASM_ARCH-unknown-none" \
+        --host="$("${WASM_ARCH}posix-configure" --print-host)" \
         --prefix="$TERMINFO_PREFIX" \
         --without-cxx --without-cxx-binding --without-ada --without-tests \
         --without-progs --without-manpages --without-shared --without-debug \

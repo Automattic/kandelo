@@ -26,7 +26,7 @@ sudo_configure() {
     export CFLAGS="-O2 -D_GNU_SOURCE $prefix_maps"
 
     "$source_dir/configure" \
-        --host=wasm32-unknown-none --prefix=/usr --sysconfdir=/etc \
+        --host="$(wasm32posix-configure --print-host)" --prefix=/usr --sysconfdir=/etc \
         --localstatedir=/var --runstatedir=/var/run --disable-nls \
         --without-pam --without-sendmail --without-interfaces \
         --disable-log-server --disable-log-client --disable-shared-libutil \

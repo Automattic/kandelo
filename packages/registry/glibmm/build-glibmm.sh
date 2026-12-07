@@ -95,7 +95,7 @@ echo "==> Configuring glibmm for wasm32..."
     CXXFLAGS="-O2 -fwasm-exceptions" \
     PKG_CONFIG_PATH="$PC_PATH" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

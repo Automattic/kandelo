@@ -6,6 +6,7 @@ revision    = 1
 # The source and build trees live under the resolver work root; the
 # resolver hashes these tracked inputs on a clean checkout.
 inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
   "packages/registry/fmt/build-fmt.sh",
   "packages/registry/fmt/src/include-cstdlib.patch",
   "scripts/package-build-roots.sh",

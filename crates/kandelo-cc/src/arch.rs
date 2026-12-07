@@ -13,6 +13,11 @@ impl WasmArch {
             WasmArch::Wasm64 => "wasm64",
         }
     }
+
+    /// Canonical GNU configure host for Kandelo.
+    pub fn kandelo_host_triple(self) -> String {
+        format!("{}-unknown-kandelo", self.as_str())
+    }
 }
 
 /// Which compiler driver an invocation names.

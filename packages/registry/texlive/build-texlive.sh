@@ -199,7 +199,7 @@ SITE
     # a different mechanism — TeX Live doesn't read it, so setting it
     # here had no effect on the recurse.)
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --build="$(cc -dumpmachine)" \
         --disable-all-pkgs \
         --enable-pdftex \

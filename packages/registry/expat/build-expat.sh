@@ -72,7 +72,7 @@ echo "==> Configuring expat for wasm32..."
     cd "$BUILD_DIR"
     CFLAGS="-O2" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

@@ -159,6 +159,7 @@ fn filter_removes_equivalent_wasm_target_aliases_supplied_by_configure_scripts()
         "--target=wasm32-linux-musl",
         "-target",
         "wasm32-unknown-linux-musl",
+        "--target=wasm32-unknown-kandelo",
         "--target=wasm32-unknown-unknown",
         "main.c",
     ]);
