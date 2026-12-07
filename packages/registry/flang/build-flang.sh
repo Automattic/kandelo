@@ -19,7 +19,7 @@ target=wasm32-unknown-unknown
 export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_GLUE_DIR="$repo/libc/glue"
 export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot flang "${WASM_POSIX_SYSROOT:-$repo/sysroot}" libcxx)"
-kandelo_package_stage_primary_source flang-browser-bundle "$source_dir" "$work"
+kandelo_package_stage_primary_source flang "$source_dir" "$work"
 for patch_file in "$script_dir"/patches/*.patch; do
     patch -p1 -d "$source_dir" < "$patch_file"
 done
@@ -88,11 +88,36 @@ SOURCE_DATE_EPOCH="$(kandelo_man_pages_date_epoch "$release_date")" \
     sphinx-build -q -b man -D version="${WASM_POSIX_DEP_VERSION%%.*}" \
     -D release="$WASM_POSIX_DEP_VERSION" "$work/man-source" "$work/man-output"
 
-bundle="$work/flang.zip"
-bash "$script_dir/stage-bundle.sh" "$guest_build/bin/flang.wasm" "$archive" \
-    "$guest_build/lib/libflang-complex-builtins.a" "$(dirname "$module")" \
-    "$source_dir/LICENSE.TXT" "$work/man-output/flang.1" "$bundle"
+# Install the compiler with its target runtime, intrinsic modules, manual
+# and license, laid out as they are under /usr in a guest. flang-browser-bundle
+# stages this output as the lazy flang.zip.
+out="${WASM_POSIX_DEP_OUT_DIR:?build-flang.sh runs through the package resolver}"
+runtime_dir="$out/lib/kandelo/fortran"
+rm -rf "$out/lib/kandelo/fortran" "$out/share/licenses/flang" "$out/share/man/man1/flang.1"
+mkdir -p "$runtime_dir/mod" "$out/share/licenses/flang" "$out/share/man/man1"
+cp "$source_dir/LICENSE.TXT" "$out/share/licenses/flang/LICENSE.TXT"
+cp "$work/man-output/flang.1" "$out/share/man/man1/flang.1"
+cp "$(dirname "$module")"/*.mod "$runtime_dir/mod/"
+cp "$archive" "$runtime_dir/libflang_rt.runtime.a"
+cp "$guest_build/lib/libflang-complex-builtins.a" "$runtime_dir/libflang-complex-builtins.a"
 
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+source "$repo/scripts/wasm-artifact-guards.sh"
+# bin/flang.wasm is LLVM's version symlink; install the file it names.
+flang="$work/flang.wasm"
+cp -L "$guest_build/bin/flang.wasm" "$flang"
+if ! wasm_imports_kernel_fork "$flang"; then
+    # The linker emits template-heavy function names. Keep the ABI metadata
+    # and code while discarding these diagnostics and the build-only facts.
+    stripped="$work/flang.stripped.wasm"
+    llvm-objcopy --remove-section=name --remove-section=kandelo.calltypes \
+        --remove-section=kandelo.calltypes.code-sha256 "$flang" "$stripped"
+    flang="$stripped"
+fi
+
+# `auto` fork-instruments the compiler when it imports fork or can map
+# modules, and checks the contract of an already instrumented one. The
+# guest Flang still imports fork, so it is instrumented here as before.
+export BINARYEN_CORES=1
+export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
-install_local_binary flang-browser-bundle "$bundle" flang.zip
+install_local_binary flang "$flang" flang.wasm
