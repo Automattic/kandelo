@@ -168,7 +168,7 @@ cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/lib/kandelo/wasm32posix/sysroot/in
 # --- lib/kandelo/wasm32posix/glue — the glue sources AND their headers. The SDK driver
 # compiles the glue into every executable it links (the same way it does on
 # the build machine), and channel_syscall.c #includes abi_constants.h (plus
-# gl_abi.h / syscall_imports.h), so the headers ship alongside the .c files.
+# syscall_imports.h), so the headers ship alongside the .c files.
 mkdir -p "$STAGING/lib/kandelo/wasm32posix/glue"
 cp -RL "$REPO_ROOT/libc/glue/." "$STAGING/lib/kandelo/wasm32posix/glue/"
 

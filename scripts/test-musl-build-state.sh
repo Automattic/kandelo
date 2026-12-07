@@ -56,16 +56,26 @@ fingerprint() {
     kandelo_musl_input_hash "$input_repo" "$1" \
         "$LLVM_BIN/clang" "$test_root/plugin"
 }
-initial="$(fingerprint wasm32posix)"
+# wasm64: the wasm32 fingerprint also folds in the GL driver's Cargo closure
+# key (xtask), which needs a real workspace; it is checked below.
+initial="$(fingerprint wasm64posix)"
 touch "$input_repo/libc/glue/fixture"
-[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'mtime invalidated source fingerprint'
+[ "$initial" = "$(fingerprint wasm64posix)" ] || fail 'mtime invalidated source fingerprint'
 mkdir -p "$input_repo/libc/musl/obj"
 printf 'unrelated build output\n' > "$input_repo/libc/musl/obj/fixture.o"
-[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'build output invalidated source fingerprint'
-[ "$initial" != "$(fingerprint wasm64posix)" ] || fail 'architectures share a fingerprint'
+[ "$initial" = "$(fingerprint wasm64posix)" ] || fail 'build output invalidated source fingerprint'
 printf 'changed glue\n' > "$input_repo/libc/glue/fixture"
-changed="$(fingerprint wasm32posix)"
+changed="$(fingerprint wasm64posix)"
 [ "$initial" != "$changed" ] || fail 'changed source bytes retained the fingerprint'
 printf 'changed plugin bytes\n' > "$test_root/plugin"
-[ "$changed" != "$(fingerprint wasm32posix)" ] || fail 'changed compiler plugin retained the fingerprint'
+[ "$changed" != "$(fingerprint wasm64posix)" ] || fail 'changed compiler plugin retained the fingerprint'
+# The wasm32 core carries the GL driver, so its fingerprint covers the
+# driver's closure key (Rust GPU slice 8, ruling F16). Over this checkout:
+# deterministic, and distinct from wasm64's.
+real_fingerprint() {
+    kandelo_musl_input_hash "$REPO_ROOT" "$1" "$LLVM_BIN/clang" "$test_root/plugin"
+}
+real32="$(real_fingerprint wasm32posix)"
+[ "$real32" = "$(real_fingerprint wasm32posix)" ] || fail 'the wasm32 fingerprint is not deterministic'
+[ "$real32" != "$(real_fingerprint wasm64posix)" ] || fail 'architectures share a fingerprint'
 echo 'test-musl-build-state: ok'

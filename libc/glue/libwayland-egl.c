@@ -39,7 +39,6 @@
 #include <drm/drm_fourcc.h>
 
 #include "wayland-egl-backend.h"
-#include "gl_abi.h"
 
 /* Per-window backend state, hung off wl_egl_window.driver_private (the mesa
  * contract). Both this file (producer) and libEGL (consumer, via the accessor
