@@ -19,7 +19,20 @@ const control = new Uint32Array(memory.buffer, replica, G.MEMORY_GROUP_REPLICA_B
 control[G.MEMORY_GROUP_REPLICA_RUN / 4] = 1;
 control[G.MEMORY_GROUP_REPLICA_ROOT / 4] = root;
 control[G.MEMORY_GROUP_REPLICA_MAGIC_OFFSET / 4] = G.MEMORY_GROUP_REPLICA_MAGIC;
-const e = (await WebAssembly.instantiate(await readFile(workerData), { [G.MEMORY_GROUP_MODULE]: { memory }, [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in fast-path fixture'); } } })).instance.exports;
+// The kernel's copy-on-write break, reduced to this fixture's one spare
+// frame: copy the shared frame into frame 9, point the entry at it with the
+// same rights and no bit 2, and answer the physical address.
+const breaks = [];
+const breakCopyOnWrite = address => {
+  breaks.push(address >>> 0);
+  const slot = pte + (address >>> 16), entry = words[slot];
+  bytes.copyWithin(9 * P, entry & -P, (entry & -P) + P);
+  words[slot] = 9 * P | entry & 3;
+  return 9 * P | address & (P - 1);
+};
+const e = (await WebAssembly.instantiate(await readFile(workerData), { [G.MEMORY_GROUP_MODULE]: { memory },
+  [G.MEMORY_GROUP_GROWTH_MODULE]: { [G.MEMORY_GROUP_GROWTH_IMPORT]: () => { throw Error('Unexpected kernel growth in fast-path fixture'); } },
+  [G.MEMORY_GROUP_COW_MODULE]: { [G.MEMORY_GROUP_COW_IMPORT]: breakCopyOnWrite } })).instance.exports;
 e.__vm_root.value = root; e.__vm_scratch.value = scratch; e.__vm_replica.value = replica; e.__vm_initialize(1);
 const checks = [];
 const check = (name, ok) => { if (!ok) throw Error(name); checks.push(name); };
@@ -101,4 +114,25 @@ Atomics.store(words, (replica + G.MEMORY_GROUP_REPLICA_RUN) / 4, 0);
 trap('a stopped replica traps at its next safe point', () => e.load32(8));
 Atomics.store(words, (replica + G.MEMORY_GROUP_REPLICA_RUN) / 4, 1);
 check('a restarted replica runs again', e.load32(P - 4) === 0x01020305);
+check('no access so far asked for a copy-on-write break', breaks.length === 0);
+
+// Copy-on-write (PTE bit 2): reads stay inline on the shared frame; a
+// store, an atomic read-modify-write and a notify take the outlined path,
+// which breaks the page first and then uses the private frame.
+words[pte] = 4 * P | 3 | 4;
+check('a load from a copy-on-write page reads the shared frame without a break',
+  e.load32(P - 4) === 0x01020305 && e.atomicLoad32(P - 4) === 0x01020305 && breaks.length === 0);
+e.store32(8, 0x77);
+check('a store to a copy-on-write page breaks it and writes the private frame',
+  breaks.length === 1 && breaks[0] === 8 && u32(9 * P + 8) === 0x77 && u32(4 * P + 8) === 0);
+check('a broken page then takes stores inline', (e.store32(12, 0x78), breaks.length === 1 && u32(9 * P + 12) === 0x78));
+words[pte] = 4 * P | 3 | 4;
+check('an atomic RMW on a copy-on-write page breaks it first',
+  e.atomicAdd32(P - 4, 1) === 0x01020305 && breaks.length === 2 && u32(10 * P - 4) === 0x01020306 && u32(5 * P - 4) === 0x01020305);
+words[pte] = 4 * P | 3 | 4;
+check('a byte store to a copy-on-write page breaks it first', (e.store8(16, 0x5b), breaks.length === 3 && bytes[9 * P + 16] === 0x5b && bytes[4 * P + 16] === 0));
+check('a notify on a private page needs no break', e.notify32(P + 8) === 0 && breaks.length === 3);
+words[pte + 2] = 7 * P | 1 | 4;
+check('a notify on a read-only copy-on-write page breaks it',
+  e.notify32(2 * P + 8) === 0 && breaks.length === 4 && breaks[3] === 2 * P + 8 && words[pte + 2] === (9 * P | 1));
 parentPort.postMessage({ passed: true, checks });
