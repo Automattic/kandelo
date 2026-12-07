@@ -83,7 +83,7 @@ async function readExitStatus(page: Page): Promise<string | null> {
   return page.locator('pre').textContent();
 }
 
-test('static ScummVM plays a game and quits cleanly through the normal Cage app', async ({ page }, info) => {
+test('ScummVM plays a game and quits cleanly through the normal Cage app', async ({ page }, info) => {
   test.setTimeout(300_000);
   const session = new CageSession(page, info);
   const consoleLog: string[] = [], kernelResponses: { url: string; sha256: string }[] = [], responseErrors: string[] = [];
@@ -128,10 +128,10 @@ test('static ScummVM plays a game and quits cleanly through the normal Cage app'
     const foot = await page.screenshot({ timeout: 10_000 });
     expect(sceneScore(foot, 'world')).toBeLessThan(0.95);
     expect(sceneScore(foot, 'title')).toBeLessThan(0.95);
-    await typePhysicalText(page, 'scummvm-static-play god-of-thunder; echo scummvm-exit-$? > /tmp/scummvm-exit');
+    await typePhysicalText(page, 'scummvm-play god-of-thunder; echo scummvm-exit-$? > /tmp/scummvm-exit');
     await page.keyboard.press('Enter');
     await expect.poll(async () => {
-      const process = (await session.processes()).find(process => /\/usr\/libexec\/scummvm-static(?:\s|$)/.test(process.command)
+      const process = (await session.processes()).find(process => /\/usr\/libexec\/scummvm(?:\s|$)/.test(process.command)
         && !process.command.includes('--add') && / got(?:\s|$)/.test(process.command));
       return gamePid = process?.pid ?? 0;
     }, { timeout: 180_000 }).toBeGreaterThan(0);

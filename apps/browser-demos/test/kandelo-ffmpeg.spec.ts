@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from "../playwright-test";
+import { modeBox } from "./support/kms-geometry";
 import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -11,6 +13,7 @@ import {
   VfsProductImageMissing,
 } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 /**
  * FFmpeg in browser machines: the shell image carries ffmpeg, ffprobe and
@@ -71,7 +74,7 @@ function distinctColors(canvas: Locator): Promise<number> {
  * canvas, whose pixels a page cannot read back, so the screenshot is decoded
  * in the page instead.
  */
-async function testsrcBarColours(page: Page, target: Locator): Promise<number> {
+async function testsrcBarColours(page: Page, target: Pick<Locator, "screenshot">): Promise<number> {
   const png = (await target.screenshot()).toString("base64");
   return page.evaluate(async (b64) => {
     const blob = await (await fetch(`data:image/png;base64,${b64}`)).blob();
@@ -108,7 +111,7 @@ async function testsrcBarColours(page: Page, target: Locator): Promise<number> {
  */
 async function testsrcTopRowRedBlue(
   page: Page,
-  target: Locator,
+  target: Pick<Locator, "screenshot">,
 ): Promise<{ red: number; blue: number }> {
   const png = (await target.screenshot()).toString("base64");
   return page.evaluate(async (b64) => {
@@ -205,6 +208,7 @@ test("ffmpeg draws into the framebuffer pane", async ({ page }) => {
 
 test("ffplay shows video in the KMS pane", async ({ page }) => {
   test.setTimeout(600_000);
+  await armReplayCapture(page);
   await openShellImageProfile(page, "ffplay");
   const canvas = displayCanvas(page);
   await expect(canvas).toBeVisible({ timeout: 300_000 });
@@ -212,12 +216,254 @@ test("ffplay shows video in the KMS pane", async ({ page }) => {
   // SDL's GLES2 renderer draws through WebGL. A failed renderer leaves the
   // pane on its placeholder, and a renderer whose draws WebGL rejects leaves
   // it black; only drawn video shows testsrc's colour bars.
-  await expect.poll(() => testsrcBarColours(page, canvas),
+  // J12: on a kgpu display machine (slice 7 Task 8) the canvas shows the
+  // display-sized frame with ffplay's mode letterboxed in it, so the
+  // checks read the mode's box at the published geometry, where they read
+  // the canvas when it was the mode.
+  // The surface controls name the GPU worker's presenter (J12: kgpu where
+  // they named the kernel worker's webgl2-gl).
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+  const mode = { screenshot: async () => page.screenshot({ clip: await modeBox(page, canvas) }) };
+  await expect.poll(() => testsrcBarColours(page, mode),
     { timeout: 240_000, intervals: [1_000, 2_000, 5_000] }).toBe(6);
-  const kmsOrder = await testsrcTopRowRedBlue(page, canvas);
+  const kmsOrder = await testsrcTopRowRedBlue(page, mode);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeGreaterThanOrEqual(0);
   expect(kmsOrder.red, JSON.stringify(kmsOrder)).toBeLessThan(kmsOrder.blue);
+  await markReplayCapture(page, "ffplay-test-pattern");
   await canvas.screenshot({ path: test.info().outputPath("ffplay.png") });
+});
+
+type PlaybackProbe = { now: number; frames: number[]; shows: number[]; sound: number[] };
+
+/**
+ * Times what a person sees and hears. A frame is timed when the display
+ * pane shows it: the pane rewrites `data-kms-geometry` in the task that
+ * shows each frame (onFrameShown), and a MutationObserver stamps each write.
+ * `frames` keeps only shown frames whose picture differs from the one before
+ * (9c review M1): the pane also rewrites the attribute for a settled display
+ * answer, and the presenter re-presents an unchanged frame for a visible
+ * cursor. The picture is hashed from a 64x36 reduction of the canvas, read
+ * in the task that showed the frame. `sound` is stamped every 50 ms while an
+ * analyser on the machine's PCM output carries a non-silent sample; the
+ * shared fixture keeps the speakers silent.
+ */
+async function installPlaybackProbe(page: Page): Promise<() => Promise<PlaybackProbe>> {
+  await page.addInitScript(() => {
+    const probe = { frames: [] as number[], shows: [] as number[], sound: [] as number[] };
+    (window as Window & { playback?: typeof probe }).playback = probe;
+    const reduced = new OffscreenCanvas(64, 36).getContext("2d", { willReadFrequently: true })!;
+    let lastPicture = -1;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.attributeName !== "data-kms-geometry") continue;
+        const at = performance.now();
+        probe.shows.push(at);
+        const canvas = (record.target as Element).querySelector("canvas.kmodeset-canvas") as HTMLCanvasElement | null;
+        if (!canvas || canvas.width === 0 || canvas.height === 0) continue;
+        reduced.drawImage(canvas, 0, 0, 64, 36);
+        const pixels = reduced.getImageData(0, 0, 64, 36).data;
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < pixels.length; i++) hash = Math.imul(hash ^ pixels[i]!, 0x01000193) >>> 0;
+        if (hash !== lastPicture) probe.frames.push(at);
+        lastPicture = hash;
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-kms-geometry"] });
+    const connect = AudioWorkletNode.prototype.connect;
+    Object.defineProperty(AudioWorkletNode.prototype, "connect", {
+      configurable: true,
+      value: function (this: AudioWorkletNode, ...args: unknown[]) {
+        const result = Reflect.apply(connect, this, args);
+        if (args[0] instanceof AudioDestinationNode) {
+          const analyser = this.context.createAnalyser();
+          this.connect(analyser);
+          const samples = new Float32Array(analyser.fftSize);
+          window.setInterval(() => {
+            analyser.getFloatTimeDomainData(samples);
+            if (samples.some((sample) => Math.abs(sample) > 0.001)) probe.sound.push(performance.now());
+          }, 50);
+        }
+        return result;
+      },
+    });
+  });
+  return () => page.evaluate(() => {
+    const { frames, shows, sound } = (window as Window & { playback?: { frames: number[]; shows: number[]; sound: number[] } }).playback!;
+    return { now: performance.now(), frames: [...frames], shows: [...shows], sound: [...sound] };
+  });
+}
+
+/** How many of `list`'s stamps fall in [from, to). */
+const stampsIn = (list: number[], from: number, to: number) => list.filter(at => at >= from && at < to).length;
+
+/**
+ * The ffplay profile (testsrc at 10 fps with a sine tone, ffplay -autoexit
+ * after 60 s) on its kgpu display, playing with sound: the display shows
+ * new pictures and the PCM output carries sound. Returns the probe reader
+ * and the display canvas, focused, so keys reach ffplay through the
+ * machine's evdev keyboard (slice 7 rounds 5-5b: SDL finds it through
+ * libudev).
+ */
+async function openPlayingFfplay(page: Page) {
+  const read = await installPlaybackProbe(page);
+  await openShellImageProfile(page, "ffplay");
+  const canvas = displayCanvas(page);
+  await expect(canvas).toBeVisible({ timeout: 300_000 });
+  await canvas.click(); // the audio-autoplay gesture
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+  await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
+    { timeout: 60_000 });
+  await expect.poll(async () => {
+    const { now, frames, sound } = await read();
+    return stampsIn(frames, now - 1_000, now) >= 5 && stampsIn(sound, now - 1_000, now) > 0;
+  }, { timeout: 120_000, message: "ffplay plays testsrc with its tone" }).toBe(true);
+  await canvas.focus();
+  return { read, canvas };
+}
+
+/**
+ * What the probe saw in the `ms` after a settling delay. Pausing or muting
+ * reaches the speakers only after the PCM already queued in /dev/dsp and
+ * the page's audio ring has played, so each check waits `settle` first.
+ */
+async function observe(page: Page, read: () => Promise<PlaybackProbe>, settle: number, ms: number) {
+  const from = (await read()).now + settle;
+  await page.waitForTimeout(settle + ms);
+  const { frames, sound } = await read();
+  return { pictures: stampsIn(frames, from, from + ms), sound: stampsIn(sound, from, from + ms) };
+}
+
+// Rust GPU slice 7 round 5 (C3): ffplay's own keys on the kgpu display.
+// A person presses p, m and q on the focused display; the keys travel page
+// -> kernel evdev -> SDL (libudev) -> ffplay. Each case boots the ffplay
+// profile, which needs no network.
+test("ffplay pauses and resumes on p from the kgpu display", async ({ page }) => {
+  test.setTimeout(600_000);
+  const { read } = await openPlayingFfplay(page);
+  await page.keyboard.press("p");
+  const paused = await observe(page, read, 1_000, 2_000);
+  expect(paused, "paused: no new pictures and no sound").toEqual({ pictures: 0, sound: 0 });
+  await page.keyboard.press("p");
+  await expect.poll(async () => {
+    const { now, frames, sound } = await read();
+    return stampsIn(frames, now - 1_000, now) >= 5 && stampsIn(sound, now - 1_000, now) > 0;
+  }, { timeout: 15_000, message: "playback resumes after the second p" }).toBe(true);
+});
+
+test("ffplay mutes and unmutes on m from the kgpu display", async ({ page }) => {
+  test.setTimeout(600_000);
+  const { read } = await openPlayingFfplay(page);
+  await page.keyboard.press("m");
+  const muted = await observe(page, read, 1_000, 2_000);
+  expect(muted.sound, `muted: no sound (${JSON.stringify(muted)})`).toBe(0);
+  // Muting keeps the video playing: 10 fps, so about 20 new pictures.
+  expect(muted.pictures, `muted: video keeps playing (${JSON.stringify(muted)})`).toBeGreaterThanOrEqual(10);
+  await page.keyboard.press("m");
+  await expect.poll(async () => {
+    const { now, sound } = await read();
+    return stampsIn(sound, now - 1_000, now) > 0;
+  }, { timeout: 15_000, message: "sound returns after the second m" }).toBe(true);
+});
+
+test("ffplay quits on q from the kgpu display", async ({ page }) => {
+  test.setTimeout(600_000);
+  const { canvas } = await openPlayingFfplay(page);
+  const pressed = Date.now();
+  await page.keyboard.press("q");
+  // When the display's program exits, the computer hands the view back to
+  // its terminal (as for the SDL2 playground's Escape).
+  await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
+    .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  await expect(canvas).toBeHidden();
+  // Well before -autoexit's 60 s: q ended it.
+  expect(Date.now() - pressed).toBeLessThan(30_000);
+});
+
+// Rust GPU slice 7 Task 8: a person plays the Big Buck Bunny clip. The
+// ffmpeg-video computer is a kgpu display machine; ffplay decodes the MP4,
+// draws each frame with SDL's GLES2 renderer on kandelo-gl and plays its
+// sound through /dev/dsp. For 60 s (6b-8 review I6): every 2 s window shows
+// at least 40 new frames (the clip is 24 fps, 48 per window), no two new
+// frames are more than 250 ms apart, and every 2 s window carries sound
+// (installPlaybackProbe times frames and sound). @slow: the clip is fetched
+// from GitHub through the proxy.
+// Perturbations; with either the case must fail:
+// - KANDELO_BBB_PERTURB=pause: a second terminal stops ffplay (SIGSTOP) for
+//   3 s about 20 s into the measurement.
+// - KANDELO_BBB_PERTURB=mute: ffplay's own m key mutes it for 3 s from
+//   19.5 s into the measurement, so the silence covers the 20-22 s window
+//   while the page's queued audio lags the key by up to 0.5 s.
+test("Big Buck Bunny plays with sound for 60 s on the kgpu display without a stall @slow", async ({ page }) => {
+  test.setTimeout(600_000);
+  const probe = await installPlaybackProbe(page);
+  await openShellImageProfile(page, "ffmpeg-video");
+  const canvas = displayCanvas(page);
+  await expect(canvas).toBeVisible({ timeout: 300_000 });
+  await canvas.click(); // the audio-autoplay gesture
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+  const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const presents = async () => Number(await surface.getAttribute("data-kms-present-count"));
+  await expect.poll(presents, { timeout: 300_000 }).toBeGreaterThan(30);
+  await expect(page.locator("[data-audio-state]").first()).toHaveAttribute("data-audio-state", "running",
+    { timeout: 60_000 });
+  await expect.poll(async () => (await probe()).sound.length, { timeout: 60_000 }).toBeGreaterThan(0);
+
+  const perturb = process.env.KANDELO_BBB_PERTURB;
+  if (perturb === "pause") {
+    // The display holds the pointer, so the dock's buttons are pressed
+    // through their click event.
+    const views = page.getByLabel("Computer views");
+    await views.getByRole("button", { name: "Terminal", exact: true }).dispatchEvent("click");
+    await page.getByRole("button", { name: "New terminal", exact: true }).dispatchEvent("click");
+    const active = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").first();
+    await expect.poll(() => active.evaluate(n => n.textContent ?? ""), { timeout: 60_000 })
+      .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+    await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen").first().click();
+    // ffplay is found by its command line (/proc/PID/comm reads empty in
+    // Kandelo today, a procfs gap recorded in the slice 7 round 4 report).
+    await page.keyboard.insertText("(sleep 24; for p in /proc/[0-9]*; do case \"$(tr '\\0' ' ' < $p/cmdline 2>/dev/null)\" in "
+      + "/usr/bin/ffplay*) kill -STOP ${p#/proc/}; sleep 3; kill -CONT ${p#/proc/};; esac; done) >/dev/null 2>&1 &");
+    await page.keyboard.press("Enter");
+    await views.getByRole("button", { name: "Graphics", exact: true }).dispatchEvent("click");
+    await expect(canvas).toBeVisible();
+  }
+  const start = (await probe()).now;
+  const loadBefore = loadavg().map(value => Math.round(value * 100) / 100);
+  if (perturb === "mute") {
+    await canvas.focus();
+    await page.waitForTimeout(Math.max(0, start + 19_500 - (await probe()).now));
+    await page.keyboard.press("m");
+    await page.waitForTimeout(3_000);
+    await page.keyboard.press("m");
+  }
+  await page.waitForTimeout(Math.max(0, start + 60_000 - (await probe()).now));
+  const { frames, shows, sound } = await probe();
+  const shown = frames.filter(at => at >= start && at < start + 60_000);
+  const windows = Array.from({ length: 30 }, (_, index) => {
+    const from = start + index * 2_000, to = from + 2_000;
+    return {
+      second: (index + 1) * 2,
+      // New pictures, and every shown frame (the latter for diagnosis).
+      frames: stampsIn(shown, from, to),
+      shows: stampsIn(shows, from, to),
+      sound: sound.some(at => at >= from && at < to),
+    };
+  });
+  const gaps = shown.slice(1).map((at, index) => at - shown[index]!);
+  const largestGap = Math.max(0, ...gaps);
+  // The machine's load at both ends, so a red run can be told apart from a
+  // defect without a rerun (9c review M8): another agent may be building.
+  const record = { windows, largestGap: Math.round(largestGap),
+    gapsOver100: gaps.filter(gap => gap > 100).map(Math.round),
+    loadavg: { before: loadBefore, after: loadavg().map(value => Math.round(value * 100) / 100) } };
+  console.log(`Big Buck Bunny 60 s: ${JSON.stringify(record)}`);
+  writeFileSync(test.info().outputPath("big-buck-bunny.json"), JSON.stringify({ record, frames: shown.map(at => Math.round(at - start)) }));
+  const stalls = windows.filter((row) => row.frames < 40 || !row.sound);
+  expect(stalls, JSON.stringify(record)).toEqual([]);
+  expect(largestGap, JSON.stringify(record)).toBeLessThanOrEqual(250);
+  await canvas.screenshot({ path: test.info().outputPath("big-buck-bunny.png") });
 });
 
 test.describe("in the Omarchy desktop", () => {
