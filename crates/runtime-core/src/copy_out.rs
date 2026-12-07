@@ -209,9 +209,10 @@ impl HostIO for CopyOutHost<'_> {
     fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno> { self.host.host_set_alarm(seconds) }
     fn host_set_posix_timer(&mut self, timer_id: i32, signo: i32, value_ms: i64, interval_ms: i64) -> Result<(), Errno> { self.host.host_set_posix_timer(timer_id, signo, value_ms, interval_ms) }
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno> { self.host.host_getrandom(buf) }
+    fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> { self.host.task_cpu_time(pid, tid) }
     fn host_utimensat(&mut self, dir: i64, name: &[u8], atime_sec: i64, atime_nsec: i64, mtime_sec: i64, mtime_nsec: i64, flags: u32) -> Result<(), Errno> { self.host.host_utimensat(dir, name, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags) }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> { self.host.host_net_connect(handle, addr, port) }
-    fn host_net_connect_from(&mut self, handle: i32, addr: &[u8], port: u16, source: [u8; 4], source_port: u16) -> Result<(), Errno> { self.host.host_net_connect_from(handle, addr, port, source, source_port) }
+    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred) -> Result<(), Errno> { self.host.host_net_connect(handle, addr, port, peer) }
+    fn host_net_connect_from(&mut self, handle: i32, addr: &[u8], port: u16, source: [u8; 4], source_port: u16, peer: crate::socket::PeerCred) -> Result<(), Errno> { self.host.host_net_connect_from(handle, addr, port, source, source_port, peer) }
     fn host_net_connect_status(&mut self, handle: i32) -> Result<(), Errno> { self.host.host_net_connect_status(handle) }
     fn host_net_send(&mut self, handle: i32, data: &[u8], flags: u32) -> Result<usize, Errno> { self.host.host_net_send(handle, data, flags) }
     fn host_net_recv(&mut self, handle: i32, len: u32, flags: u32, buf: &mut [u8]) -> Result<usize, Errno> { self.host.host_net_recv(handle, len, flags, buf) }
@@ -230,40 +231,13 @@ impl HostIO for CopyOutHost<'_> {
     fn bind_framebuffer(&mut self, pid: i32, addr: usize, len: usize, w: u32, h: u32, stride: u32, fmt: u32) { self.host.bind_framebuffer(pid, addr, len, w, h, stride, fmt) }
     fn unbind_framebuffer(&mut self, pid: i32) { self.host.unbind_framebuffer(pid) }
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]) { self.host.fb_write(pid, offset, bytes) }
-    fn gbm_bo_create(&mut self, pid: i32, bo_id: u32, size: u64, width: u32, height: u32, stride: u32) -> i32 { self.host.gbm_bo_create(pid, bo_id, size, width, height, stride) }
-    fn gbm_gpu_bo_create(&mut self, pid: i32, bo_id: u32, width: u32, height: u32, format: u32, usage: u32) -> i32 { self.host.gbm_gpu_bo_create(pid, bo_id, width, height, format, usage) }
-    fn gbm_bo_destroy(&mut self, pid: i32, bo_id: u32) -> i32 { self.host.gbm_bo_destroy(pid, bo_id) }
-    fn gbm_bo_bind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32 { self.host.gbm_bo_bind(pid, bo_id, addr, len, bo_offset) }
-    fn gbm_bo_bind_group(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64, object: &crate::memory::GroupSharedMapping) -> i32 { self.host.gbm_bo_bind_group(pid, bo_id, addr, len, bo_offset, object) }
-    fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 { self.host.gbm_bo_unbind(pid, bo_id, addr, len) }
-    fn gl_bind(&mut self, pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64) { self.host.gl_bind(pid, addr, len, session_id, display_file_id) }
-    fn gl_unbind(&mut self, pid: i32, session_id: u32) -> i32 { self.host.gl_unbind(pid, session_id) }
-    fn gl_create_context(&mut self, pid: i32, ctx_id: u32, attrs: &[u8], session_id: u32) -> i32 { self.host.gl_create_context(pid, ctx_id, attrs, session_id) }
-    fn gl_destroy_context(&mut self, pid: i32, ctx_id: u32) { self.host.gl_destroy_context(pid, ctx_id) }
-    fn gl_create_surface(&mut self, pid: i32, surface_id: u32, attrs: &mut [u8], session_id: u32) -> i32 { self.host.gl_create_surface(pid, surface_id, attrs, session_id) }
-    fn gl_update_surface(&mut self, pid: i32, surface_id: u32, attrs: &[u8], session_id: u32) -> i32 { self.host.gl_update_surface(pid, surface_id, attrs, session_id) }
-    fn gl_destroy_surface(&mut self, pid: i32, surface_id: u32, session_id: u32) { self.host.gl_destroy_surface(pid, surface_id, session_id) }
-    fn gl_make_current(&mut self, pid: i32, ctx_id: u32, draw_surface_id: u32, read_surface_id: u32, session_id: u32) -> i32 { self.host.gl_make_current(pid, ctx_id, draw_surface_id, read_surface_id, session_id) }
-    fn gl_submit(&mut self, pid: i32, offset: usize, length: usize, session_id: u32) -> i32 { self.host.gl_submit(pid, offset, length, session_id) }
-    fn gl_present(&mut self, pid: i32, session_id: u32) -> i32 { self.host.gl_present(pid, session_id) }
-    fn gl_query(&mut self, pid: i32, op: u32, input: &[u8], out: &mut [u8], session_id: u32) -> i32 { self.host.gl_query(pid, op, input, out, session_id) }
-    fn gl_bind_foreign_texture(&mut self, pid: i32, ctx_id: u32, bo_id: u32, gl_target: u32) -> i32 { self.host.gl_bind_foreign_texture(pid, ctx_id, bo_id, gl_target) }
-    fn gl_import_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32 { self.host.gl_import_image(pid, ctx_id, bo_id, width, height, format, pitch, offset) }
-    fn gl_import_planar_image(&mut self, pid: i32, ctx_id: u32, record: &[u8]) -> i32 { self.host.gl_import_planar_image(pid, ctx_id, record) }
-    fn gl_export_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, attrs: &mut [u8]) -> i32 { self.host.gl_export_image(pid, ctx_id, bo_id, attrs) }
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) { self.host.kms_set_master(pid, file_id, lease_id) }
     fn kms_drop_master(&mut self, pid: i32, file_id: u64, lease_id: u64) -> i32 { self.host.kms_drop_master(pid, file_id, lease_id) }
     fn proc_read_bytes(&mut self, pid: i32, addr: u64, dst: &mut [u8]) -> i32 { self.host.proc_read_bytes(pid, addr, dst) }
     fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> { self.host.proc_read_bytes_owned(pid, addr, len) }
     fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 { self.host.proc_validate_range(pid, addr, len, access) }
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo { self.host.kms_mode_info(connector_id) }
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) { self.host.kms_connector_mm(connector_id) }
-    fn kms_addfb(&mut self, pid: i32, fb_id: u32, bo_id: u32, width: u32, height: u32, pixel_format: u32, pitch: u32, offset: u32) -> i32 { self.host.kms_addfb(pid, fb_id, bo_id, width, height, pixel_format, pitch, offset) }
-    fn kms_rmfb(&mut self, pid: i32, fb_id: u32) -> i32 { self.host.kms_rmfb(pid, fb_id) }
-    fn kms_set_fb(&mut self, pid: i32, crtc_id: u32, fb_id: u32, viewport: [u32; 4]) { self.host.kms_set_fb(pid, crtc_id, fb_id, viewport) }
-    fn kms_set_gamma(&mut self, crtc_id: u32, lut: Option<&[u16]>) { self.host.kms_set_gamma(crtc_id, lut) }
+    fn kgpu_kick(&self) { self.host.kgpu_kick() }
     fn kms_cursor_supported(&mut self) -> bool { self.host.kms_cursor_supported() }
-    fn kms_cursor(&mut self, pid: i32, crtc_id: u32, flags: u32, bo_id: u32, width: u32, height: u32, x: i32, y: i32, hot_x: i32, hot_y: i32, fb_id: u32) { self.host.kms_cursor(pid, crtc_id, flags, bo_id, width, height, x, y, hot_x, hot_y, fb_id) }
 }
 
 #[cfg(test)]
@@ -298,7 +272,7 @@ mod tests {
     fn forwards_every_host_method() {
         let trait_methods = methods(include_str!("process.rs"), "pub trait HostIO {");
         let forwarded = methods(include_str!("copy_out.rs"), "impl HostIO for CopyOutHost<'_> {");
-        assert!(trait_methods.iter().any(|name| name == "proc_write_bytes") && trait_methods.len() > 90);
+        assert!(trait_methods.iter().any(|name| name == "proc_write_bytes") && trait_methods.len() > 70);
         assert_eq!(forwarded, trait_methods);
     }
 }
