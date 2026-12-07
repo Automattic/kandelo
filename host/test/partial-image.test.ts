@@ -139,17 +139,14 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
   });
 
   it("boots Bash and runs the named packages' programs", async () => {
-    const probes = manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!);
+    const probes = [
+      "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt",
+      ...manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!),
+    ];
     if (manifest!.selection.includes("flang-browser-bundle")) {
       probes.push(fortranSmokeProbe());
     }
-    const script = [
-      "set -eu",
-      'test "$OSTYPE" = kandelo',
-      "echo partial-boot-ok",
-      "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt",
-      ...probes,
-    ].join("\n");
+    const script = ["set -eu", 'test "$OSTYPE" = kandelo', "echo partial-boot-ok", ...probes].join("\n");
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];
