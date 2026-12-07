@@ -5,12 +5,6 @@ DRuntime and Phobos for `wasm32-unknown-kandelo-musl`, and DUB 1.43.0. It
 is not included in the standard shell or selected by automatic local builds,
 including `local-build --all`.
 
-Status: the recipe has not yet completed a build with DRuntime and Phobos
-built inside Kandelo. The guest step was measured separately, replaying the
-same LDC runtime commands with a guest `ldc2` on Node: about a minute,
-byte-identical across runs, with binary128 constants and Phobos math within
-1.3 units in the last place.
-
 Build it explicitly through the normal resolver, on any supported build
 machine (ARM64 macOS, x86_64 Linux or ARM64 Linux):
 
@@ -113,3 +107,14 @@ accept `d.zip`. They mount it at `/usr` as a lazy archive and run LDC and
 DUB in the guest: the binary128 compile-time check, then DUB fetching,
 building, testing and running a project. See
 [sdk/d/README.md](../../../sdk/d/README.md#dub-and-ldc-inside-a-guest).
+
+A build on ARM64 macOS (2026-12-06) passed both, and its Phobos real-number
+functions were within 1.3 units in the last place of correctly rounded
+binary128. No build has run on x86_64 or ARM64 Linux yet.
+
+The same guest `ldc2` rebuilds DRuntime and Phobos byte for byte. A
+different `ldc2` binary, such as the shipped one, emits the same values
+but can set the linker's retain flag on different data segments and choose
+different stack-slot offsets in a few functions. The first guest `ldc2`
+is compiled by the build-machine LDC, so the archives in `d.zip` are not
+expected to be byte-identical across build machine types.
