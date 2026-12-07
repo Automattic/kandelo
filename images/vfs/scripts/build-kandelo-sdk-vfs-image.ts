@@ -227,7 +227,9 @@ export async function buildKandeloSdkVfsImage(
   for (const tool of ["cc", "c++", "ar", "ranlib", "nm", "strip", "configure", "pkg-config"]) {
     symlink(fs, "kandelo-cc", `/usr/bin/wasm32posix-${tool}`);
   }
-  for (const name of ["cc", "c89", "c99", "c++"]) symlink(fs, "kandelo-cc", `/usr/bin/${name}`);
+  for (const name of ["cc", "c89", "c99", "c++", "clang", "clang++"]) {
+    symlink(fs, "kandelo-cc", `/usr/bin/${name}`);
+  }
   writeVfsBinary(
     fs,
     "/usr/lib/kandelo/wasm32posix/config.site",
