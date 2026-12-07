@@ -123,6 +123,15 @@ pub mod extension_requests {
     /// or `EFAULT` (no read rights) in the errno word.
     pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 607;
 
+    /// Guest-owned asynchronous signal safepoint completion.
+    pub const SIGNAL_SAFEPOINT_V1: u32 = 608;
+
+    /// Aligned word in the reserved channel spill page, outside the data
+    /// area. Only the kernel's publication owner writes this word.
+    pub const SIGNAL_WORK_OFFSET: usize =
+        crate::program_extensions::signal_safepoint_v1::WORK_OFFSET as usize;
+    const _: () = assert!(SIGNAL_WORK_OFFSET == crate::channel::MIN_CHANNEL_SIZE);
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2539,7 +2548,8 @@ pub mod abi {
     ///    (`KGPU_SUBMIT_NONBLOCK`).
     /// 51: break grouped copy-on-write pages through extension request
     ///     `MEMORY_GROUP_BREAK_COW_V1` (607).
-    pub const HOST_ADAPTER_VERSION: u32 = 51;
+    /// 52: transport asynchronous signal safepoints and real timer wakeups.
+    pub const HOST_ADAPTER_VERSION: u32 = 52;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2760,6 +2770,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_configure"),
         HostAdapterKernelExport::optional("kernel_memory_group_create"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
+        HostAdapterKernelExport::required("kernel_note_job_stop_task_held"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
         HostAdapterKernelExport::optional("kernel_memory_group_remove"),
         HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
@@ -2786,6 +2797,9 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_pick_tcp_listener_target"),
         HostAdapterKernelExport::required("kernel_pipe_has_readers"),
         HostAdapterKernelExport::required("kernel_posix_timer_fire"),
+        HostAdapterKernelExport::required("kernel_real_timer_wake"),
+        HostAdapterKernelExport::required("kernel_signal_work_on_attach"),
+        HostAdapterKernelExport::required("kernel_signal_safepoint_admit_image"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
         HostAdapterKernelExport::required("kernel_process_metadata_begin"),

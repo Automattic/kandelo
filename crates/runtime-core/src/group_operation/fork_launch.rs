@@ -1442,7 +1442,7 @@ mod tests {
         fn host_fsync(h: i64) -> Result<(), Errno>;
         fn host_fchmod(h: i64, m: u32) -> Result<(), Errno>;
         fn host_fchown(h: i64, u: u32, g: u32) -> Result<(), Errno>;
-        fn host_set_alarm(s: u32) -> Result<(), Errno>;
+        fn host_set_alarm(s: u64) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
         fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
@@ -1478,7 +1478,7 @@ mod tests {
         fn host_fsync(h: i64) -> Result<(), Errno>;
         fn host_fchmod(h: i64, m: u32) -> Result<(), Errno>;
         fn host_fchown(h: i64, u: u32, g: u32) -> Result<(), Errno>;
-        fn host_set_alarm(s: u32) -> Result<(), Errno>;
+        fn host_set_alarm(s: u64) -> Result<(), Errno>;
         fn host_set_posix_timer(t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno>;
         fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
         fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;

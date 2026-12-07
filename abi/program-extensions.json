@@ -459,6 +459,20 @@
     },
     {
       "kind": "function",
+      "module": "kandelo.signal-safepoint.v1",
+      "name": "__kandelo_signal_safepoint_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "workOffset": 65608
+    },
+    {
+      "kind": "function",
       "module": "kandelo.memory-group-growth.v1",
       "name": "__kandelo_memory_group_grow_v1",
       "params": [
@@ -508,6 +522,7 @@
         "REPLAY_PENDING": 0,
         "REPLICA_ACK": 8,
         "REPLICA_BYTES": 64,
+        "REPLICA_CHECKPOINT_IDLE": 48,
         "REPLICA_FORK_REPLAY": 44,
         "REPLICA_GENERATION": 24,
         "REPLICA_GROUP": 40,

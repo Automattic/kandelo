@@ -307,6 +307,7 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         crate::extension_requests::GROUPED_SIDE_MODULE_V1,
         [desc!(1, In, fixed!(32), required), desc!(2, Out, fixed!(32), required)]
     ),
+    entry!(crate::extension_requests::SIGNAL_SAFEPOINT_V1, []),
 ];
 
 /// These requests park explicitly in the kernel. Retry-shaped errors are

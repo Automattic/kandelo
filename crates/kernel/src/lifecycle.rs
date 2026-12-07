@@ -398,7 +398,7 @@ mod tests {
         fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> {
+        fn host_set_alarm(&mut self, _: u64) -> Result<(), Errno> {
             Ok(())
         }
         fn host_set_posix_timer(&mut self, _: i32, _: i32, _: i64, _: i64) -> Result<(), Errno> {

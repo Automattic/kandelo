@@ -106,7 +106,7 @@ impl HostIO for PairHost {
     fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
         panic!("chown")
     }
-    fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
+    fn host_set_alarm(&mut self, _seconds: u64) -> Result<(), Errno> {
         panic!("alarm")
     }
     fn host_set_posix_timer(

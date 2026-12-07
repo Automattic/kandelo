@@ -120,6 +120,18 @@ impl Storage {
         }
         Ok(())
     }
+    pub(crate) fn write_signal_work(
+        &self,
+        memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission,
+        channel: u32,
+        work: bool,
+    ) -> Result<(), Errno> {
+        let [target] = self.completion_targets(
+            memory, admission, channel, [wasm_posix_shared::extension_requests::SIGNAL_WORK_OFFSET],
+        )?;
+        memory.atomic_store(target, u32::from(work))
+    }
     pub(crate) fn publish_completion(
         &self,
         memory: &mut impl PhysicalMemory,
@@ -166,6 +178,25 @@ impl Storage {
 mod tests {
     use super::*;
     use super::super::lifecycle_tests::running;
+
+    #[test]
+    fn signal_work_word_uses_the_private_spill_page() {
+        let (_groups, storage, mut memory, admission) = running();
+        let offset = wasm_posix_shared::extension_requests::SIGNAL_WORK_OFFSET as u32;
+        let physical = storage.completion_address(&memory, admission, offset).unwrap();
+        assert_ne!(physical, offset);
+        let untranslated = memory.atomic_load(offset).unwrap();
+
+        storage.write_signal_work(&mut memory, admission, 0, true).unwrap();
+        assert_eq!(memory.atomic_load(physical).unwrap(), 1);
+        assert_eq!(memory.atomic_load(offset).unwrap(), untranslated);
+        storage.write_signal_work(&mut memory, admission, 0, false).unwrap();
+        assert_eq!(memory.atomic_load(physical).unwrap(), 0);
+        assert_eq!(
+            storage.write_signal_work(&mut memory, admission, PAGE, true),
+            Err(Errno::EFAULT),
+        );
+    }
 
     #[test]
     fn signal_fields_share_a_page_translation_only_within_one_publication() {

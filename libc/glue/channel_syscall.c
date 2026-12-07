@@ -47,6 +47,7 @@
 #include <bits/kandelo_syscall_marshal.h>
 #include <bits/kandelo_thread_syscalls.h>
 #include "abi_constants.h"
+#include "kandelo-signal-safepoint.h"
 #include "kandelo-stat-cache.h"
 
 #ifdef __cplusplus
@@ -1141,6 +1142,23 @@ void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
     __deliver_pending_signal(get_channel_base(), &delivered, &window);
 }
 
+extern int KANDELO_SIGNAL_SAFEPOINT_IMPORT(uintptr_t, uint32_t, uint32_t)
+    __attribute__((import_module(KANDELO_SIGNAL_SAFEPOINT_MODULE),
+                   import_name("__kandelo_signal_safepoint_v1")));
+
+/* A compiler-inserted call can return through fork replay. Keep the runtime
+ * import entirely inside the transport phase, before invoking guest code. */
+void __kandelo_signal_safepoint(void)
+{
+    int saved_errno = errno;
+    int result = KANDELO_SIGNAL_SAFEPOINT_IMPORT(0, 0, 0);
+    errno = saved_errno;
+    if (result != 0)
+        __builtin_trap();
+    int delivered;
+    __deliver_pending_signal(get_channel_base(), &delivered, 0);
+}
+
 /* ================================================================== */
 /* Phase 2 opaque transport: guest self-marshalled channel record.     */
 /*                                                                     */
@@ -1887,10 +1905,14 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                 (const void *)(act + 16),
                 sizeof(sigaction_in_wire.mask)
             );
-            if (handler > UINT32_MAX || flags > UINT32_MAX)
+            /* musl assigns the signed int sa_flags to an unsigned long.
+             * On wasm64 SA_RESETHAND therefore arrives sign-extended. */
+            const uint32_t flags_word = (uint32_t)flags;
+            if (handler > UINT32_MAX ||
+                (flags != flags_word && flags != (uint64_t)(int64_t)(int32_t)flags_word))
                 return -EINVAL;
             sigaction_in_wire.handler = (uint32_t)handler;
-            sigaction_in_wire.flags = (uint32_t)flags;
+            sigaction_in_wire.flags = flags_word;
             a2 = (long long)(uintptr_t)&sigaction_in_wire;
         }
         if (a3 != 0) {

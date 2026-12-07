@@ -10584,43 +10584,84 @@ pub fn sys_execveat(
     Err(Errno::ENOSYS)
 }
 
-/// Schedule a SIGALRM signal after `seconds` seconds.
-/// Returns the number of seconds remaining from a previously scheduled alarm, or 0.
-/// If `seconds` is 0, any pending alarm is cancelled.
-pub fn sys_alarm(proc: &mut Process, host: &mut dyn HostIO, seconds: u32) -> Result<u32, Errno> {
+const ALARM_NS_PER_SEC: u64 = 1_000_000_000;
+const ALARM_NS_PER_MS: u64 = 1_000_000;
+
+fn alarm_now(host: &mut dyn HostIO) -> Result<u64, Errno> {
     let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
-    let now_ns = (sec as u64)
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(nsec as u64);
-
-    // Compute remaining seconds from previous alarm (rounded up)
-    let remaining = if proc.alarm_deadline_ns > now_ns {
-        ((proc.alarm_deadline_ns - now_ns + 999_999_999) / 1_000_000_000) as u32
-    } else {
-        0
-    };
-
-    // Set new deadline
-    if seconds > 0 {
-        proc.alarm_deadline_ns = now_ns + (seconds as u64) * 1_000_000_000;
-    } else {
-        proc.alarm_deadline_ns = 0;
-    }
-
-    // Tell host to schedule/cancel timer
-    host.host_set_alarm(seconds)?;
-
-    Ok(remaining)
+    alarm_time_ns(sec, nsec, ALARM_NS_PER_SEC)
 }
 
-/// setitimer -- set an interval timer.
-///
-/// ITIMER_REAL (0): delivers SIGALRM based on wall clock time, using the existing
-/// host_set_alarm mechanism. Stores interval for repeating timers.
-/// ITIMER_VIRTUAL (1) / ITIMER_PROF (2): no-op (no CPU time tracking in Wasm).
-///
-/// `new_value` is (interval_sec, interval_usec, value_sec, value_usec).
-/// Returns the old timer value as (interval_sec, interval_usec, value_sec, value_usec).
+fn alarm_time_ns(sec: i64, fraction: i64, units_per_sec: u64) -> Result<u64, Errno> {
+    if sec < 0 || fraction < 0 || fraction as u64 >= units_per_sec {
+        return Err(Errno::EINVAL);
+    }
+    (sec as u64)
+        .checked_mul(ALARM_NS_PER_SEC)
+        .and_then(|nsec| nsec.checked_add(fraction as u64 * (ALARM_NS_PER_SEC / units_per_sec)))
+        .ok_or(Errno::EOVERFLOW)
+}
+
+fn arm_real_timer(
+    proc: &mut Process, host: &mut dyn HostIO, now_ns: u64, value_ns: u64, interval_ns: u64,
+) -> Result<(), Errno> {
+    let (deadline, interval) = if value_ns == 0 {
+        (0, 0)
+    } else {
+        (now_ns.checked_add(value_ns).ok_or(Errno::EOVERFLOW)?, interval_ns)
+    };
+    host.host_set_alarm(value_ns.div_ceil(ALARM_NS_PER_MS))?;
+    proc.alarm_deadline_ns = deadline;
+    proc.alarm_interval_ns = interval;
+    Ok(())
+}
+
+/// Replace the process's real interval timer with a one-shot alarm.
+pub fn sys_alarm(proc: &mut Process, host: &mut dyn HostIO, seconds: u32) -> Result<u32, Errno> {
+    let now_ns = alarm_now(host)?;
+    let remaining = proc.alarm_deadline_ns.saturating_sub(now_ns).div_ceil(ALARM_NS_PER_SEC);
+    arm_real_timer(proc, host, now_ns, u64::from(seconds) * ALARM_NS_PER_SEC, 0)?;
+    Ok(u32::try_from(remaining).unwrap_or(u32::MAX))
+}
+
+/// Advance an expired real timer to its next deadline. The adapter reports
+/// a wakeup, which may be early or late. Return whether to generate SIGALRM
+/// and the delay in milliseconds until the next wakeup (zero to disarm).
+pub fn advance_real_timer(proc: &mut Process, host: &mut dyn HostIO) -> Result<(bool, u64), Errno> {
+    let deadline = proc.alarm_deadline_ns;
+    if deadline == 0 {
+        return Ok((false, 0));
+    }
+    let now_ns = match alarm_now(host) {
+        Ok(now) => now,
+        Err(error) => {
+            // The adapter has consumed this wakeup. Retire the timer if its
+            // clock is unavailable so a later cleanup sees it as disarmed.
+            proc.alarm_deadline_ns = 0;
+            proc.alarm_interval_ns = 0;
+            return Err(error);
+        }
+    };
+    if now_ns < deadline {
+        return Ok((false, (deadline - now_ns).div_ceil(ALARM_NS_PER_MS)));
+    }
+
+    let interval = proc.alarm_interval_ns;
+    if interval != 0 {
+        let delay = interval - (now_ns - deadline) % interval;
+        if let Some(next) = now_ns.checked_add(delay) {
+            proc.alarm_deadline_ns = next;
+            return Ok((true, delay.div_ceil(ALARM_NS_PER_MS)));
+        }
+    }
+
+    proc.alarm_deadline_ns = 0;
+    proc.alarm_interval_ns = 0;
+    Ok((true, 0))
+}
+
+/// Set an interval timer and return its previous state. Both states use
+/// (interval_sec, interval_usec, value_sec, value_usec).
 pub fn sys_setitimer(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -10630,86 +10671,44 @@ pub fn sys_setitimer(
     new_value_sec: i64,
     new_value_usec: i64,
 ) -> Result<(i64, i64, i64, i64), Errno> {
-    // First, get old value (same as getitimer)
-    let old = sys_getitimer(proc, host, which)?;
-
-    match which {
-        0 => {
-            // ITIMER_REAL
-            let interval_ns =
-                (new_interval_sec as u64) * 1_000_000_000 + (new_interval_usec as u64) * 1_000;
-            let value_ns = (new_value_sec as u64) * 1_000_000_000 + (new_value_usec as u64) * 1_000;
-
-            proc.alarm_interval_ns = interval_ns;
-
-            if value_ns > 0 {
-                let (sec, nsec) =
-                    host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
-                let now_ns = (sec as u64)
-                    .wrapping_mul(1_000_000_000)
-                    .wrapping_add(nsec as u64);
-                proc.alarm_deadline_ns = now_ns + value_ns;
-
-                // Convert to whole seconds for host_set_alarm (round up)
-                let alarm_secs = ((value_ns + 999_999_999) / 1_000_000_000) as u32;
-                let alarm_secs = if alarm_secs == 0 { 1 } else { alarm_secs };
-                host.host_set_alarm(alarm_secs)?;
-            } else {
-                proc.alarm_deadline_ns = 0;
-                proc.alarm_interval_ns = 0;
-                host.host_set_alarm(0)?;
-            }
-
-            Ok(old)
-        }
-        1 | 2 => {
-            // ITIMER_VIRTUAL / ITIMER_PROF: no-op
-            Ok(old)
-        }
-        _ => Err(Errno::EINVAL),
+    if which > 2 {
+        return Err(Errno::EINVAL);
     }
+    let interval = alarm_time_ns(new_interval_sec, new_interval_usec, 1_000_000)?;
+    let value = alarm_time_ns(new_value_sec, new_value_usec, 1_000_000)?;
+    if which != 0 {
+        return Ok((0, 0, 0, 0));
+    }
+    let now = if value == 0 && proc.alarm_deadline_ns == 0 { 0 } else { alarm_now(host)? };
+    let old = real_timer_value(proc, now);
+    arm_real_timer(proc, host, now, value, interval)?;
+    Ok(old)
 }
 
-/// getitimer -- get the current value of an interval timer.
-///
-/// Returns (interval_sec, interval_usec, value_sec, value_usec).
+/// Read the current value of an interval timer.
 pub fn sys_getitimer(
     proc: &mut Process,
     host: &mut dyn HostIO,
     which: u32,
 ) -> Result<(i64, i64, i64, i64), Errno> {
     match which {
-        0 => {
-            // ITIMER_REAL
-            let interval_sec = (proc.alarm_interval_ns / 1_000_000_000) as i64;
-            let interval_usec = ((proc.alarm_interval_ns % 1_000_000_000) / 1_000) as i64;
-
-            if proc.alarm_deadline_ns == 0 {
-                return Ok((interval_sec, interval_usec, 0, 0));
-            }
-
-            let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
-            let now_ns = (sec as u64)
-                .wrapping_mul(1_000_000_000)
-                .wrapping_add(nsec as u64);
-
-            let remaining_ns = if proc.alarm_deadline_ns > now_ns {
-                proc.alarm_deadline_ns - now_ns
-            } else {
-                0
-            };
-
-            let value_sec = (remaining_ns / 1_000_000_000) as i64;
-            let value_usec = ((remaining_ns % 1_000_000_000) / 1_000) as i64;
-
-            Ok((interval_sec, interval_usec, value_sec, value_usec))
-        }
-        1 | 2 => {
-            // ITIMER_VIRTUAL / ITIMER_PROF: always zero
-            Ok((0, 0, 0, 0))
-        }
+        0 if proc.alarm_deadline_ns == 0 => Ok((0, 0, 0, 0)),
+        0 => Ok(real_timer_value(proc, alarm_now(host)?)),
+        // CPU timer clocks require CPU accounting.
+        1 | 2 => Ok((0, 0, 0, 0)),
         _ => Err(Errno::EINVAL),
     }
+}
+
+fn real_timer_value(proc: &Process, now_ns: u64) -> (i64, i64, i64, i64) {
+    let interval = proc.alarm_interval_ns;
+    let value = proc.alarm_deadline_ns.saturating_sub(now_ns);
+    (
+        (interval / ALARM_NS_PER_SEC) as i64,
+        (interval % ALARM_NS_PER_SEC / 1_000) as i64,
+        (value / ALARM_NS_PER_SEC) as i64,
+        (value % ALARM_NS_PER_SEC / 1_000) as i64,
+    )
 }
 
 /// rt_sigtimedwait -- wait for a signal from a specified set.
@@ -25760,7 +25759,7 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
+        fn host_set_alarm(&mut self, _seconds: u64) -> Result<(), Errno> {
             Ok(())
         }
 
@@ -43316,7 +43315,7 @@ impl HostIO for TrackingHostIO {
         fn host_fchown(&mut self, _handle: i64, _uid: u32, _gid: u32) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
+        fn host_set_alarm(&mut self, _seconds: u64) -> Result<(), Errno> {
             Ok(())
         }
         fn host_set_posix_timer(
@@ -44479,7 +44478,7 @@ impl HostIO for NetMock {
             fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
+            fn host_set_alarm(&mut self, _s: u64) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_set_posix_timer(
@@ -44628,6 +44627,47 @@ impl HostIO for NetMock {
         assert_eq!(proc.alarm_interval_ns, 1_000_000_000);
         // Deadline should be now_ns + 2.5s
         assert_eq!(proc.alarm_deadline_ns, now_ns + 2_500_000_000);
+    }
+
+    #[test]
+    fn real_timer_rearms_on_its_original_phase_after_a_late_wake() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.monotonic_time = Some((10, 0));
+        sys_setitimer(&mut proc, &mut host, 0, 0, 20_000, 0, 15_000).unwrap();
+
+        host.monotonic_time = Some((10, 10_001_000));
+        assert_eq!(advance_real_timer(&mut proc, &mut host), Ok((false, 5)));
+        assert_eq!(proc.alarm_deadline_ns, 10_015_000_000);
+
+        host.monotonic_time = Some((10, 58_000_000));
+        assert_eq!(advance_real_timer(&mut proc, &mut host), Ok((true, 17)));
+        assert_eq!(proc.alarm_deadline_ns, 10_075_000_000);
+        assert_eq!(sys_getitimer(&mut proc, &mut host, 0), Ok((0, 20_000, 0, 17_000)));
+
+        assert_eq!(sys_alarm(&mut proc, &mut host, 1), Ok(1));
+        assert_eq!(proc.alarm_interval_ns, 0);
+        host.monotonic_time = Some((11, 58_000_000));
+        assert_eq!(advance_real_timer(&mut proc, &mut host), Ok((true, 0)));
+        assert_eq!(advance_real_timer(&mut proc, &mut host), Ok((false, 0)));
+        assert_eq!(sys_getitimer(&mut proc, &mut host, 0), Ok((0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn invalid_real_timer_preserves_the_armed_deadline() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.monotonic_time = Some((1, 0));
+        sys_setitimer(&mut proc, &mut host, 0, 0, 50_000, 0, 100_000).unwrap();
+        assert_eq!(
+            sys_setitimer(&mut proc, &mut host, 0, 0, 1_000_000, 0, 0),
+            Err(Errno::EINVAL),
+        );
+        assert_eq!(
+            sys_setitimer(&mut proc, &mut host, 0, 0, 0, i64::MAX, 0),
+            Err(Errno::EOVERFLOW),
+        );
+        assert_eq!(sys_getitimer(&mut proc, &mut host, 0), Ok((0, 50_000, 0, 100_000)));
     }
 
     #[test]
@@ -50818,7 +50858,7 @@ impl HostIO for SymlinkMock {
             fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
+            fn host_set_alarm(&mut self, _s: u64) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_set_posix_timer(
@@ -51024,7 +51064,7 @@ impl HostIO for LoopMock {
             fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
+            fn host_set_alarm(&mut self, _s: u64) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_set_posix_timer(
@@ -51227,7 +51267,7 @@ impl HostIO for RelSymlinkMock {
             fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
+            fn host_set_alarm(&mut self, _s: u64) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_set_posix_timer(
@@ -60067,6 +60107,32 @@ impl HostIO for RelSymlinkMock {
             .unwrap();
         assert!(!proc.psync_admitted);
         assert!(proc.psync_head(pid).is_none());
+    }
+
+    #[test]
+    fn exec_admits_signal_safepoints_for_the_committed_image() {
+        let image = wat::parse_str(r#"(module
+            (import "kandelo.signal-safepoint.v1" "__kandelo_signal_safepoint_v1"
+                (func (param i32 i32 i32) (result i32)))
+            (memory 1))"#).unwrap();
+        let mut proc = Process::new(77);
+        let pid = proc.pid;
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        host.freeze_exec_handles = true;
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/safepoint", &image);
+        assert!(!proc.signal_safepoints_enabled());
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert_eq!(proc.exec_generation, 1);
+        assert!(proc.signal_safepoints_enabled());
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/plain", WASM32_IMAGE);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert_eq!(proc.exec_generation, 2);
+        assert!(!proc.signal_safepoints_enabled());
     }
 
     #[test]

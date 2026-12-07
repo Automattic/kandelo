@@ -111,6 +111,7 @@ pub mod scratch_alloc;
 pub mod sdef;
 pub mod seal;
 pub mod signal;
+pub mod signal_work;
 pub mod socket;
 pub mod spawn;
 pub mod syscalls;

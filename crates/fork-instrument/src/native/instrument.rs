@@ -84,6 +84,15 @@ fn instrument_inner(
     debug: Option<(crate::debug_info::Limits, bool)>,
     side_storage: Option<&dyn SpoolStorage>,
 ) -> Result<Artifact> {
+    let signal_polls = if side_storage.is_none() {
+        super::signal_polls::prepare(input, limits)?
+    } else {
+        None
+    };
+    if signal_polls.is_some() && debug.is_some_and(|(_, required)| required) {
+        bail!("signal poll lowering does not yet produce source maps");
+    }
+    let input = signal_polls.as_ref().map_or(input, MappedArtifact::bytes);
     let local = crate::streaming::local_continuation::prepare(input, limits)?;
     if local.is_some() && debug.is_some_and(|(_, required)| required) {
         bail!("guest-local continuation lowering does not yet produce source maps");
