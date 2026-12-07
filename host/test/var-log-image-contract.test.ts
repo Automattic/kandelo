@@ -17,13 +17,14 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readProductManifest } from "../../images/vfs/scripts/product-manifest";
 import { findRepoRoot } from "../src/binary-resolver";
 
 const root = findRepoRoot();
 
 describe("/var/log is provided by the image", () => {
-  it("is declared by the canonical rootfs MANIFEST", () => {
-    const manifest = readFileSync(join(root, "MANIFEST"), "utf8");
+  it("is declared by the canonical rootfs manifest", () => {
+    const manifest = readFileSync(join(root, "rootfs.kandelo-manifest"), "utf8");
     expect(manifest).toMatch(/^\/var\/log\s+d\s+0755\s+0\s+0\b/m);
   });
 
@@ -44,15 +45,26 @@ describe("/var/log is provided by the image", () => {
     "wordpress-preinstall.ts":
       "boots the image build-wp/build-lamp already built with addDinitInit",
   };
-  const creates = /addDinitInit\(|ensureDirRecursive\(\s*fs,\s*"\/var\/log"\s*\)/;
+  const creates = /addDinit(?:Init|Manifest)\(|ensureDirRecursive\(\s*fs,\s*"\/var\/log"\s*\)/;
 
   const mentioning = readdirSync(scripts)
     .filter((name) => name.endsWith(".ts"))
     .filter((name) => readFileSync(join(scripts, name), "utf8").includes("/var/log"));
 
-  it("finds the image builders that write beneath /var/log", () => {
-    expect(mentioning).toContain("build-nginx-php-vfs-image.ts");
-    expect(mentioning).toContain("build-ruby-todo-vfs-image.ts");
+  it("installs /var/log through the Nginx PHP image's dinit layer", () => {
+    expect(readFileSync(join(scripts, "build-nginx-php-vfs-image.ts"), "utf8"))
+      .toContain('addDinitManifest(fs, "nginx-php#services"');
+    expect(readProductManifest("dinit#runtime")).toContainEqual(
+      expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
+    );
+  });
+
+  it("installs /var/log through the Ruby Todo image's base section", () => {
+    expect(readFileSync(join(scripts, "build-ruby-todo-vfs-image.ts"), "utf8"))
+      .toContain('installProductManifest(fs, "ruby-todo#base"');
+    expect(readProductManifest("ruby-todo#base")).toContainEqual(
+      expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
+    );
   });
 
   for (const name of mentioning.filter((n) => !(n in notRoots))) {

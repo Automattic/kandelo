@@ -1,12 +1,22 @@
 script_path = "packages/registry/kandelo-build-image/build-kandelo-build-image.sh"
 inputs = [
+  "images/vfs/manifests/build-image.kandelo-manifest",
+  "images/vfs/manifests/shell",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "images/vfs/lib/init/shell-program-manifests.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
+  "tools/mkrootfs/src/lazy-file.ts",
   "images/vfs/scripts/filesystem-layout.ts",
   "scripts/check-image-layout.ts",
 
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
   "images/vfs/scripts/build-kandelo-build-image.ts",
-  "images/vfs/lib/init/shell-binaries.ts",
-  "images/vfs/lib/init/dev-tools.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
+
   "images/vfs/scripts/vfs-image-helpers.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/vfs-image-filesystem.ts",
@@ -17,7 +27,7 @@ inputs = [
   "scripts/generate-rootfs-package-manifest.mjs",
   "package.json",
   "package-lock.json",
-  "MANIFEST",
+  "rootfs.kandelo-manifest",
   "images/rootfs",
   "tools/mkrootfs/bin/mkrootfs.mjs",
   "tools/mkrootfs/package.json",
@@ -29,6 +39,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/tar.ts",
   "host/src/vfs/types.ts",
@@ -51,6 +67,7 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

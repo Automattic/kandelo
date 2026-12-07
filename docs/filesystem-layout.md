@@ -141,3 +141,83 @@ does not resolve arbitrary symlinks in custom images.
 SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.
 
 A library side module that programs open by name at run time is installed in `/usr/lib` under the name the library declares in `[[side_modules]]`, which is its upstream soname (`/usr/lib/libudev.so.1`, which SDL opens), with its grouped variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`; both are lazy files, fetched on first read. An image carries one when a package that its programs are built from lists the library in `runtime_libraries` (see "Run-time side modules" in [package management](package-management.md)). `dlopen` finds it there through the default library search path.
+
+## Image content manifests
+
+An image manifest is a whitespace-delimited file with one declaration per
+line. Kandelo's source image manifests use the `.kandelo-manifest` extension.
+Blank lines and comments beginning with `#` after whitespace are ignored.
+Guest paths are canonical absolute POSIX paths. The following lines declare
+a directory, a file, a symlink and two devices.
+
+```text
+/path d 0755 0 0
+/path f 0644 src=repo/path/to/file
+/path l 0777 target=/other/path
+/path c 0600 major=1 minor=3
+/path b 0600 major=8 minor=0
+```
+
+Modes are octal. Decimal UID and GID are optional and default to zero.
+A regular file without `src=` or `artifact=` comes from the source tree at
+its guest path. `src=` on a file names a repository-relative source.
+`artifact=` names a built output that the builder resolves using its
+`package=` owner. `artifact_src=` can specify a canonical path inside the
+producer's staged output when it differs from the artifact name. Product
+overlays can use `artifact=` on a directory to install a staged tree at that
+guest path. They validate expanded tree members against the fragment before
+writing them. For example, a recipe can bind `runtime` to a staged directory.
+
+```text
+/usr/share/tool d 0755 artifact=runtime artifact_src=share/tool package=tool
+```
+
+```text
+/usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
+/usr/bin/tool-alias l 0777 target=/usr/bin/tool package=tool
+archive url=programs/tool-data.zip base=/usr fmode=0644 dmode=0755 package=tool
+lazy-archive url=kandelo-lazy:programs/wasm32/tool.zip base=/usr required=bin/tool,share/tool/help.txt package=tool
+```
+
+`lazy_url=` records the address fetched at runtime. With `artifact=`, the
+builder calculates the size and SHA-256 from the artifact. Generated
+fragments may carry `lazy_size=` and `lazy_sha256=` in place of `artifact=`
+when the resolver has already calculated them. Keep aliases as ordinary
+symlink lines with the same package owner as the program.
+
+`archive` expands its ZIP at build time. It defaults to file mode 0644 and
+directory mode 0755. `fmode_policy=preserve-executable` adds the trusted Unix
+execute bits to `fmode=`, and `fmode_policy=preserve` keeps the ZIP's file
+mode. `lazy-archive` indexes the built ZIP and records its exact byte size
+and SHA-256 for verified first-use loading on Node.js and in the browser.
+ZIP modes are preserved by default for deferred archives. Use `fmode=`,
+`dmode=`, `uid=`, or `gid=` to override the defaults for newly installed
+members. Both forms accept `base=` as the mount prefix, which defaults to
+`/`. The comma-separated `required=` list is mandatory for a lazy archive.
+Each name must identify a regular member that the image can open lazily.
+`format=zstd` declares a standalone compressed file with one required member
+and a `.zst` address. The builder looks up a lazy archive by `src=` when
+specified, or by its address with the `kandelo-lazy:` prefix removed.
+
+The mkrootfs CLI accepts repeatable `--manifest-fragment` arguments in
+declaration order. It checks duplicate node paths and collisions across
+fragment boundaries, including conflicts with archive members and descendants
+of files or symlinks. An explicit file with `src=` may override an eager
+archive file, with an audit message. Shared directories can be supplied by
+several archives. For an overlay on an existing image, supported shell
+entries use `replaces=` to name inherited paths they supersede. Those paths
+must belong to the replacement entry. `id=` gives an entry a stable name for
+builder lookups, and `package=` controls whether the same entry is installed
+in a partial shell. A node can also specify `requires=package-a,package-b`
+when it needs those packages as well as its owner.
+
+Each image groups its declarations in one manifest. Shared layers can have
+their own manifests. A builder can select an install stage with a
+`# @section name` heading. Entries in that section extend to the next
+section heading or the end of the file. The full manifest can still be read
+in order by tools that treat the headings as comments.
+
+The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
+for its resident SDK, interpreters, and unpacking tools. It also reads the
+shell's LLVM and developer-tool sections and installs their artifacts
+resident so package builds can boot offline.

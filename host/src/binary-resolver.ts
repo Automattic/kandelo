@@ -3928,7 +3928,7 @@ export function tryResolveBinary(relPath: string): string | null {
 
 /**
  * The image builder's `lazy_url_prefix` for resolver-served lazy assets
- * (`images/rootfs/PACKAGES.toml`). The prefix drift test in
+ * (`images/rootfs/packages.kandelo-manifest`). The prefix drift test in
  * `host/test/binary-resolver.test.ts` keeps producer and consumer aligned.
  */
 export const LAZY_BINARIES_URL_PREFIX = "binaries/";
@@ -3985,7 +3985,7 @@ function literalLazyAssetPath(url: string): string {
  * Absolute path serving an image-relative lazy asset URL on this host.
  *
  * VFS images name lazy assets by their deployment URL — `binaries/<relPath>`,
- * from the image builder's `lazy_url_prefix` (`images/rootfs/PACKAGES.toml`).
+ * from the image builder's `lazy_url_prefix` (`images/rootfs/packages.kandelo-manifest`).
  * A deployed site really serves that path; a source checkout serves it
  * through the resolver tiers, the same ordered
  * `source-only-v1` → `local-binaries` → `binaries` lookup that selected the

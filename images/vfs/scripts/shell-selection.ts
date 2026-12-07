@@ -2,7 +2,7 @@
  * Which of the shell's packages an image carries.
  *
  * The canonical shell carries every package its dependency contract
- * (packages/registry/shell/source-rootfs-shell-dependencies.json) declares.
+ * (images/vfs/manifests/shell) declares.
  * A PARTIAL shell — built by `./run.sh partial` so a developer can iterate on
  * a few packages without building the whole shell — carries the rootfs base
  * plus the packages they named. The composer asks this module, step by step,
@@ -14,9 +14,11 @@
  * must stay exactly as strict as before. Canonical mode is never inferred
  * from a list that might be missing something.
  */
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { readLockedPackageManifestDependencies } from "../../../scripts/source-rootfs-shell-dependency-contract.mjs";
+import {
+  readLockedPackageManifestDependencies,
+  readShellDependencies,
+} from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import {
   resolveDemoRequires,
   validateKandeloDemoConfig,
@@ -91,23 +93,9 @@ export function filterDemoConfigForSelection(
   return { config: filtered, included, excluded };
 }
 
-const SHELL_DEPENDENCY_CONTRACT = fileURLToPath(
-  new URL(
-    "../../../packages/registry/shell/source-rootfs-shell-dependencies.json",
-    import.meta.url,
-  ),
-);
-
-/** Every package name the shell's dependency contract declares. */
-export function readShellContractPackageNames(
-  path = SHELL_DEPENDENCY_CONTRACT,
-): ReadonlySet<string> {
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-  const dependencies = (value as { dependencies?: unknown }).dependencies;
-  if (!Array.isArray(dependencies)) {
-    throw new Error(`invalid source-rootfs shell dependency contract: ${path}`);
-  }
-  return new Set(dependencies.map((entry: { name: string }) => entry.name));
+/** Every direct package in the validated shell recipe. */
+export function readShellContractPackageNames(): ReadonlySet<string> {
+  return new Set(readShellDependencies().map(({ name }: { name: string }) => name));
 }
 
 /**
@@ -124,7 +112,7 @@ export function requireProfileRequirementsDeclared(
       if (!shellPackages.has(pkg)) {
         throw new Error(
           `demo profile ${profileId} requires ${pkg}, which is not a shell package ` +
-            "(packages/registry/shell/source-rootfs-shell-dependencies.json)",
+            "(images/vfs/manifests/shell)",
         );
       }
     }

@@ -8,9 +8,9 @@
  * The guest toolchain archive (kandelo-sdk.zip) is expanded under /usr, where
  * the shell would otherwise mount it lazily. The LLVM binary tools come from
  * the clang package's outputs (<clang-dir>), at the paths the shell gives
- * them (LLVM_BINARY_TOOL_SPECS). Perl (perl.zip), Python (python.zip) and the
- * build tools (images/vfs/lib/init/dev-tools.ts) come from their packages' outputs,
- * found through the resolver's WASM_POSIX_DEP_<NAME>_DIR variables.
+ * them. The MANIFEST fragments declare the guest paths and owner packages
+ * for the interpreters, unpacking utilities and build tools. The resolver's
+ * WASM_POSIX_DEP_<NAME>_DIR variables locate those packages' outputs.
  *
  * WHY eager rather than lazy: a lazy archive member is cached in the kernel's
  * linear memory when first read, together with the whole archive, and the
@@ -29,16 +29,12 @@ import { ABI_VERSION } from "../../../host/src/generated/abi";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { ensureDir, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
-import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../lib/init/dev-tools";
-import {
-  displaceBasePlaceholders,
-  LLVM_BINARY_TOOL_SPECS,
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-  type VfsBinarySpec,
-} from "../lib/init/shell-binaries";
+import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
+import { DEV_TOOL_ARCHIVE_SPECS } from "../lib/init/shell-archive-manifests";
+import { DEV_TOOL_BINARY_SPECS, displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
+import { installManifestNodes } from "./install-manifest-nodes";
 import { saveImage } from "./vfs-image-helpers";
 
 /** Where the toolchain archive's entries land, as in the shell image. */
@@ -77,6 +73,10 @@ export function installGuestToolchain(fs: KandeloImageFs, sdkZip: Uint8Array): v
  * between archives; a file may not replace one already in the image.
  */
 export function expandArchiveUnderUsr(fs: KandeloImageFs, zip: Uint8Array, label: string): void {
+  expandArchive(fs, zip, label, GUEST_TOOLCHAIN_PREFIX);
+}
+
+function expandArchive(fs: KandeloImageFs, zip: Uint8Array, label: string, prefix: string): void {
   const entries = parseZipCentralDirectory(zip);
 
   // Directories first, so every member's parent exists before it is written.
@@ -86,9 +86,9 @@ export function expandArchiveUnderUsr(fs: KandeloImageFs, zip: Uint8Array, label
   for (const entry of ordered) {
     const relative = entry.fileName.replace(/\/$/, "");
     if (relative === "" || relative.split("/").some((part) => part === ".." || part === ".")) {
-      throw new Error(`${label} entry escapes ${GUEST_TOOLCHAIN_PREFIX}: ${entry.fileName}`);
+      throw new Error(`${label} entry escapes ${prefix}: ${entry.fileName}`);
     }
-    const path = `${GUEST_TOOLCHAIN_PREFIX}${relative}`;
+    const path = `${prefix}${relative}`;
     const parent = path.slice(0, path.lastIndexOf("/"));
     for (let at = parent.indexOf("/", 1); at !== -1; at = parent.indexOf("/", at + 1)) {
       ensureDir(fs, parent.slice(0, at));
@@ -123,20 +123,19 @@ export function installLlvmBinaryTools(fs: KandeloImageFs, clangDir: string): vo
   installBinarySpecs(fs, LLVM_BINARY_TOOL_SPECS, () => clangDir);
 }
 
-/**
- * The shell's archive tools, which the rootfs does not carry: unpacking a
- * source tarball and gettext's autopoint both need them.
- */
-export const BUILD_IMAGE_ARCHIVE_TOOL_IDS = ["tar", "gzip", "bzip2", "xz"] as const;
-
-/** The archive tools, at the shell's paths, from their packages' outputs. */
+/** Install the resident source-unpacking tools from their exact package outputs. */
 export function installArchiveTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
-  const ids: readonly string[] = BUILD_IMAGE_ARCHIVE_TOOL_IDS;
-  const specs = SHELL_LAZY_BINARY_SPECS.filter((spec) => ids.includes(spec.id));
-  if (specs.length !== ids.length) {
-    throw new Error(`the shell no longer installs every archive tool: ${ids.join(", ")}`);
+  const entries = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.kandelo-manifest", import.meta.url)), "archive-tools");
+  validateManifestEntries(entries);
+  for (const entry of entries) {
+    if (entry.kind !== "node" || !entry.package || (entry.type !== "f" && entry.type !== "l")) {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned file or symlink`);
+    }
+    if (exists(fs, entry.path)) {
+      throw new Error(`${entry.path} is already in the image; refusing to replace it`);
+    }
   }
-  installBinarySpecs(fs, specs, dependencyDir);
+  installManifestNodes(fs, entries, undefined, (artifact, owner) => join(dependencyDir(owner), artifact));
 }
 
 /** The resolver's directory for a declared dependency (WASM_POSIX_DEP_<NAME>_DIR). */
@@ -148,7 +147,7 @@ export function dependencyDirFromEnv(name: string): string {
 }
 
 /**
- * Write the GNU build tools resident (images/vfs/lib/init/dev-tools.ts):
+ * Write the GNU build tools resident (images/vfs/manifests/shell/shell.kandelo-manifest):
  * each package's ZIPs expanded under /usr and its programs at their paths.
  */
 export function installDevTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
@@ -201,19 +200,19 @@ async function main(argv: string[]): Promise<void> {
   if (baseAbi !== ABI_VERSION) {
     throw new Error(`rootfs was built for kernel ABI ${baseAbi}, this tree is ABI ${ABI_VERSION}`);
   }
-  installGuestToolchain(fs, new Uint8Array(readFileSync(sdkZipPath)));
-  // Perl, which Autoconf, Automake, help2man and texi2any run.
-  expandArchiveUnderUsr(
-    fs,
-    new Uint8Array(readFileSync(join(dependencyDirFromEnv("perl-browser-bundle"), "perl.zip"))),
-    "perl archive",
-  );
-  // Python, which Meson runs.
-  expandArchiveUnderUsr(
-    fs,
-    new Uint8Array(readFileSync(join(dependencyDirFromEnv("python-browser-bundle"), "python.zip"))),
-    "python archive",
-  );
+  requireNothingDeferred(fs);
+  const archives = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.kandelo-manifest", import.meta.url)), "archives");
+  validateManifestEntries(archives);
+  for (const entry of archives) {
+    if (entry.kind !== "archive" || !entry.package || entry.fmodePolicy !== "preserve") {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned eager archive that preserves modes`);
+    }
+    const source = entry.package === "kandelo-sdk-browser-bundle"
+      ? sdkZipPath
+      : join(dependencyDirFromEnv(entry.package), basename(entry.url));
+    const prefix = entry.base === "/" ? "/" : `${entry.base}/`;
+    expandArchive(fs, new Uint8Array(readFileSync(source)), entry.url, prefix);
+  }
   installLlvmBinaryTools(fs, clangDir);
   installArchiveTools(fs, dependencyDirFromEnv);
   installDevTools(fs, dependencyDirFromEnv);
@@ -223,7 +222,7 @@ async function main(argv: string[]): Promise<void> {
       kernelAbi: ABI_VERSION,
       createdBy: "build-kandelo-build-image",
     },
-    // No materializeAll: installGuestToolchain already refused a base with
+    // No materializeAll: requireNothingDeferred already refused a base with
     // deferred files, so every byte is resident in the tree being saved.
     normalizeTimestampsMs: Number(epoch) * 1000,
   });

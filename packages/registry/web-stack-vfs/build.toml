@@ -1,5 +1,13 @@
 script_path = "packages/registry/web-stack-vfs/build.sh"
 inputs = [
+  "images/vfs/manifests/products/web-stack.kandelo-manifest",
+  "images/vfs/manifests/products/service-activities.kandelo-manifest",
+  "images/vfs/manifests/products/web-stack",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
+  "images/vfs/manifests/products/dinit",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
   "host/src/native-artifact-identity.ts",
   "packages/registry/web-stack-vfs",
   "images/vfs/scripts",

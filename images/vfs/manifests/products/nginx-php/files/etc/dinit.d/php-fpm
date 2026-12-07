@@ -1,0 +1,5 @@
+type = process
+command = /usr/sbin/php-fpm --nodaemonize --fpm-config /etc/php-fpm.conf -c /etc/php.ini
+env-file = /etc/dinit.d/env
+restart = false
+logfile = /var/log/php-fpm.log

@@ -2,56 +2,13 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { readShellContents } from "../../../images/vfs/lib/init/shell-manifest-files.ts";
+import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
 
-const validRoles = new Set([
-  "base-image",
-  "eager-program",
-  "eager-file",
-  "lazy-file",
-  "lazy-archive",
-]);
 const packageNamePattern = /^[a-z0-9][a-z0-9._-]*$/;
 const packageVersionPattern = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
-
-export function readSourceRootfsShellDependencyContract(path) {
-  const value = JSON.parse(readFileSync(path, "utf8"));
-  if (
-    !isRecord(value) ||
-    value.schema !== 1 ||
-    JSON.stringify(Object.keys(value).sort()) !==
-      JSON.stringify(["dependencies", "schema"]) ||
-    !Array.isArray(value.dependencies) ||
-    value.dependencies.length === 0
-  ) {
-    throw new Error(`invalid source-rootfs shell dependency contract: ${path}`);
-  }
-  const dependencies = value.dependencies.map((entry, index) => {
-    if (
-      !isRecord(entry) ||
-      JSON.stringify(Object.keys(entry).sort()) !==
-        JSON.stringify(["name", "role", "version"]) ||
-      typeof entry.name !== "string" ||
-      !packageNamePattern.test(entry.name) ||
-      typeof entry.version !== "string" ||
-      !packageVersionPattern.test(entry.version) ||
-      typeof entry.role !== "string" ||
-      !validRoles.has(entry.role)
-    ) {
-      throw new Error(
-        `invalid source-rootfs shell dependency ${index}: ${path}`,
-      );
-    }
-    return { name: entry.name, version: entry.version, role: entry.role };
-  });
-  const names = dependencies.map(({ name }) => name);
-  if (new Set(names).size !== names.length) {
-    throw new Error(
-      `source-rootfs shell dependency names must be unique: ${path}`,
-    );
-  }
-  return { schema: 1, dependencies };
-}
 
 export function readLockedPackageManifestDependencies(path) {
   const source = readFileSync(path, "utf8");
@@ -121,68 +78,56 @@ export function readLockedPackageManifestDependencies(path) {
   return dependencies;
 }
 
-export function validateSourceRootfsShellPackageManifest(contract, path) {
-  const actual = readLockedPackageManifestDependencies(path);
-  const expectedByName = new Map(
-    contract.dependencies.map(({ name, version }) => [name, version]),
-  );
-  const actualByName = new Map(
-    actual.map(({ name, version }) => [name, version]),
-  );
-  const missing = [...expectedByName.keys()].filter(
-    (name) => !actualByName.has(name),
-  );
-  const extra = [...actualByName.keys()].filter(
-    (name) => !expectedByName.has(name),
-  );
-  const mismatched = [...expectedByName].flatMap(([name, expectedVersion]) => {
-    const actualVersion = actualByName.get(name);
-    return actualVersion !== undefined && actualVersion !== expectedVersion
-      ? [`${name}: expected ${expectedVersion}, got ${actualVersion}`]
-      : [];
-  });
-  if (missing.length > 0 || extra.length > 0 || mismatched.length > 0) {
-    const details = [];
-    if (missing.length > 0) details.push(`missing: ${missing.join(", ")}`);
-    if (extra.length > 0) details.push(`extra: ${extra.join(", ")}`);
-    if (mismatched.length > 0)
-      details.push(`version drift: ${mismatched.join(", ")}`);
-    throw new Error(
-      `source-rootfs shell package dependencies differ from the authoritative JSON contract (${details.join("; ")}): ${path}`,
-    );
+export const shellPackageManifest = fileURLToPath(new URL("./package.toml", import.meta.url));
+const rootfsContents = fileURLToPath(new URL("../../../images/rootfs/packages.kandelo-manifest", import.meta.url));
+
+/** Check that every package used by the image comes from its locked build graph. */
+export function readShellDependencies(path = shellPackageManifest) {
+  const entries = readShellContents();
+  validateManifestEntries(entries);
+  const baseNodes = new Map(loadManifestFiles([rootfsContents]).flatMap(entry =>
+    entry.kind === "node" ? [[entry.path, entry]] : []));
+  const required = new Set(["rootfs"]);
+  const inherited = new Set();
+  for (const entry of entries) {
+    if (entry.kind === "node") for (const name of entry.requires ?? []) required.add(name);
+    if (!entry.package || entry.package === "shell") continue;
+    const base = entry.kind === "node" ? baseNodes.get(entry.path) : undefined;
+    if (base?.package === entry.package && entry.kind === "node" &&
+        ((entry.type === "f" && entry.lazyUrl && base.lazyUrl) ||
+         (entry.type === "l" && entry.target === base.target))) {
+      inherited.add(entry.package);
+    } else {
+      required.add(entry.package);
+    }
   }
-  return actual;
+
+  const deps = readLockedPackageManifestDependencies(path);
+  const actual = new Set(deps.map(({ name }) => name));
+  const missing = [...required].filter(name => !actual.has(name));
+  const extra = [...actual].filter(name => !required.has(name) && !inherited.has(name));
+  if (missing.length || extra.length) {
+    const details = [
+      ...(missing.length ? [`missing: ${missing.join(", ")}`] : []),
+      ...(extra.length ? [`extra: ${extra.join(", ")}`] : []),
+    ];
+    throw new Error(`shell package dependencies differ from the image MANIFEST (${details.join("; ")}): ${path}`);
+  }
+  return deps;
 }
 
-export function resolverOwnedSourceRootfsShellDependencies(contract) {
-  return contract.dependencies.filter(
-    ({ role }) =>
-      role === "lazy-file" || role === "lazy-archive" || role === "eager-file",
-  );
-}
-
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export function readShellResolverDependencies(path = shellPackageManifest) {
+  // The caller imports rootfs and replaces Bash in place through separately
+  // verified inputs. All other packages are exposed through the artifact resolver.
+  return readShellDependencies(path).filter(({ name }) => name !== "rootfs" && name !== "bash");
 }
 
 if (
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  if (
-    process.argv.length !== 5 ||
-    process.argv[2] !== "--print-resolver-owned"
-  ) {
-    throw new Error(
-      "usage: source-rootfs-shell-dependency-contract.mjs " +
-        "--print-resolver-owned <contract.json> <package.toml>",
-    );
+  if (process.argv.length !== 3 || process.argv[2] !== "--print-resolver-owned") {
+    throw new Error("usage: source-rootfs-shell-dependency-contract.mjs --print-resolver-owned");
   }
-  const contract = readSourceRootfsShellDependencyContract(
-    resolve(process.argv[3]),
-  );
-  validateSourceRootfsShellPackageManifest(contract, resolve(process.argv[4]));
-  for (const { name } of resolverOwnedSourceRootfsShellDependencies(contract)) {
-    console.log(name);
-  }
+  for (const { name } of readShellResolverDependencies()) console.log(name);
 }

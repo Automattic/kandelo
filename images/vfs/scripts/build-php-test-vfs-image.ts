@@ -1,3 +1,4 @@
+import { installProductManifest, readProductManifest } from "./product-manifest";
 /**
  * Build a VFS image for running php-src PHPT runtime tests in the browser.
  *
@@ -196,9 +197,10 @@ function copySupportFiles(
   fs: KandeloImageFs,
   sourceRoot: string,
   dir: string,
+  mount: string,
 ): number {
   const relDir = relative(sourceRoot, dir);
-  const destDir = relDir ? `/var/lib/kandelo-tests/php/${relDir}` : "/var/lib/kandelo-tests/php";
+  const destDir = relDir ? `${mount}/${relDir}` : mount;
   ensureDirRecursive(fs, destDir);
   let count = 0;
   for (const entry of readdirSync(dir)) {
@@ -344,31 +346,27 @@ export async function buildPhpTestVfsImage(
     if (fs.exportCapacityBytes() < maximumBytes) {
       fs.setImageCapacity(maximumBytes);
     }
-    ensureDirRecursive(fs, "/usr/bin");
-    ensureDirRecursive(fs, "/usr/sbin");
-    ensureDirRecursive(fs, "/usr/lib/php/extensions");
-    ensureDirRecursive(fs, "/var/lib/kandelo-tests/php");
-
-    writeVfsBinary(fs, "/usr/bin/php", inputs.php);
+    installProductManifest(fs, "php-test#base", { php: inputs.php });
     if (inputs.phpFpm !== undefined) {
-      writeVfsBinary(fs, "/usr/sbin/php-fpm", inputs.phpFpm);
+      installProductManifest(fs, "php-test#fpm", { "php-fpm": inputs.phpFpm });
+    }
+    const directories = readProductManifest("php-test#base");
+    const extensions = directories.find(entry => entry.id === "extensions");
+    const phpt = directories.find(entry => entry.id === "phpt");
+    if (extensions?.kind !== "node" || extensions.type !== "d" ||
+        phpt?.kind !== "node" || phpt.type !== "d") {
+      throw new Error("PHP test manifest must declare extension and test mounts");
     }
     for (const [name, bytes] of Object.entries(inputs.extensions).sort()) {
       writeVfsBinary(
         fs,
-        `/usr/lib/php/extensions/${name}`,
+        `${extensions.path}/${name}`,
         bytes,
         0o755,
       );
     }
     if (inputs.icuData !== undefined) {
-      ensureDirRecursive(fs, "/usr/lib/php");
-      writeVfsBinary(
-        fs,
-        "/usr/lib/php/icu.dat",
-        inputs.icuData,
-        0o644,
-      );
+      installProductManifest(fs, "php-test#icu", { "icu-data": inputs.icuData });
     }
 
     const phptDirs = collectPhptDirs(phpSrc);
@@ -377,7 +375,7 @@ export async function buildPhpTestVfsImage(
     let fileCount = 0;
     for (const dir of phptDirs) {
       const rel = relative(phpSrc, dir);
-      const dest = rel ? `/var/lib/kandelo-tests/php/${rel}` : "/var/lib/kandelo-tests/php";
+      const dest = rel ? `${phpt.path}/${rel}` : phpt.path;
       ensureDirRecursive(fs, dirname(dest));
       fileCount += walkAndWrite(fs, dir, dest, {
         exclude: (childRel) => shouldExclude(phpSrc, rel ? `${rel}/${childRel}` : childRel),
@@ -388,7 +386,7 @@ export async function buildPhpTestVfsImage(
     if (supportDirs.length > 0) {
       console.log(`  Writing ${supportDirs.length} PHPT support directories...`);
       for (const dir of supportDirs) {
-        fileCount += copySupportFiles(fs, phpSrc, dir);
+        fileCount += copySupportFiles(fs, phpSrc, dir, phpt.path);
       }
     }
     console.log(`    ${fileCount} files`);

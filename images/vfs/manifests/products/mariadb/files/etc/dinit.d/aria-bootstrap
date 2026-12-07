@@ -1,0 +1,5 @@
+type = scripted
+command = /bin/sh /etc/mariadb/aria-bootstrap.sh
+env-file = /etc/dinit.d/env
+restart = false
+logfile = /var/log/aria-bootstrap.log

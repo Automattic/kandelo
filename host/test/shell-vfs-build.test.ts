@@ -26,7 +26,7 @@ import {
   SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
 } from "../../web-libs/kandelo-session/src/vfs-capacity";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { populateShellRuntimeLayout } from "../src/shell-runtime-layout";
+import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
 
 const MiB = 1024 * 1024;
 const O_RDONLY = 0x0000;

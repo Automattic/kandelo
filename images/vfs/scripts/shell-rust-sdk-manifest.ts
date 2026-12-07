@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
-import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS, type ShellLazyArchiveResolver } from "./shell-lazy-archives";
 import { ensureDirRecursive, writeVfsFile } from "./vfs-image-helpers";
 

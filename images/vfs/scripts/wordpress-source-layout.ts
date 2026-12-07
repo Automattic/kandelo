@@ -1,6 +1,6 @@
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { ensureSourceExtract } from "./source-extract-helper";
-import { walkAndWrite } from "./vfs-image-helpers";
+import { installProductManifest } from "./product-manifest";
 
 /**
  * `packages/registry/wordpress/setup.sh` creates this host-only alias so the
@@ -59,8 +59,8 @@ export function copyWordPressCoreSource(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return walkAndWrite(fs, sourceDir, WORDPRESS_CORE_GUEST_PATH, {
-    exclude: isExcludedWordPressCoreSourceEntry,
+  return installProductManifest(fs, "wordpress-source#core", {
+    "wordpress-source": { root: sourceDir, exclude: isExcludedWordPressCoreSourceEntry },
   });
 }
 
@@ -73,10 +73,7 @@ export function materializeWordPressSqlitePlugin(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return walkAndWrite(
-    fs,
-    sourceDir,
-    WORDPRESS_SQLITE_PLUGIN_GUEST_PATH,
-    { exclude: (relativePath) => relativePath.endsWith(".db") },
-  );
+  return installProductManifest(fs, "wordpress-source#sqlite", {
+    "sqlite-source": { root: sourceDir, exclude: (relativePath) => relativePath.endsWith(".db") },
+  });
 }

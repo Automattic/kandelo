@@ -1,5 +1,19 @@
 script_path = "images/vfs/scripts/build-nginx-vfs-image.sh"
 inputs = [
+  "images/vfs/manifests/products/nginx.kandelo-manifest",
+  "images/vfs/manifests/products/nginx",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
+  "images/vfs/manifests/products/dinit",
+  "images/vfs/scripts/product-manifest.ts",
+  "images/vfs/manifests/shell",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "images/vfs/lib/init/shell-program-manifests.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
+  "tools/mkrootfs/src/lazy-file.ts",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
@@ -24,8 +38,7 @@ inputs = [
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
-  "images/vfs/lib/init/shell-binaries.ts",
-  "images/vfs/lib/init/dev-tools.ts",
+
   "images/rootfs/etc/services",
   # The builder reads the shared resolver and VFS format transitively. Track
   # those ownership boundaries without making unrelated host changes rebuild
@@ -36,15 +49,21 @@ inputs = [
   "host/src/file-offset.ts",
   "host/src/generated/abi.ts",
   "host/src/pathconf.ts",
-  "host/src/shell-runtime-layout.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs",
   "host/src/networking/byte-range-fetch.ts",
   "web-libs/kandelo-session/src/demo-config.ts",
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",
   "images/vfs/scripts/shell-runtime-layout.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
   # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
   # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and
@@ -55,6 +74,7 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
   "images/vfs/scripts/shell-rust-sdk-manifest.ts",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"

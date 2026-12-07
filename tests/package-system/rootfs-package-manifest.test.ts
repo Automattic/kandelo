@@ -1,3 +1,4 @@
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -116,7 +117,7 @@ function makeOriginalRootfsFixture(install = "lazy") {
   saveInputs();
   const packages = join(scratch, "PACKAGES.toml");
   writeFileSync(packages, `default_install = "${install}"\nlazy_url_prefix = "binaries/"\n[[packages]]\nname = "fixture"\n[[packages.outputs]]\nbinary = "${binaryRel}"\npath = "/usr/bin/fixture"\n`);
-  const out = join(scratch, "original.MANIFEST");
+  const out = join(scratch, "original.kandelo-manifest");
   const args = ["--packages", packages, "--binaries-dir", selectedRoot, "--original-inputs", inputs, "--out", out];
   const env = { WASM_POSIX_DEP_NAME: "rootfs", WASM_POSIX_DEPS_REGISTRY: join(scratch, "absent-registry") };
   return { scratch, selectedRoot, original, program, executable, originalFile, originalRel, digest, metadata,
@@ -265,29 +266,16 @@ describe("rootfs retained original programs", () => {
 
 describe("generate-rootfs-package-manifest artifact provenance", () => {
   it("keeps login eager while sudo implementations remain lazy", () => {
-    const packages = readFileSync(
-      join(repoRoot, "images", "rootfs", "PACKAGES.toml"),
-      "utf8",
-    );
-    const loginBlock = packages.match(
-      /\[\[packages\]\]\s*name = "login"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-    const sudoLiteBlock = packages.match(
-      /\[\[packages\]\]\s*name = "sudo-lite"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-    const sudoBlock = packages.match(
-      /\[\[packages\]\]\s*name = "sudo"[\s\S]*?(?=\[\[packages\]\]|$)/,
-    )?.[0];
-
-    expect(loginBlock).toContain('install = "eager"');
-    expect(loginBlock).toContain('path = "/bin/login"');
-    expect(loginBlock).toContain('mode = "4755"');
-    expect(sudoLiteBlock).not.toContain('install = "eager"');
-    expect(sudoLiteBlock).toContain('path = "/usr/bin/sudo-lite"');
-    expect(sudoLiteBlock).toContain('mode = "4755"');
-    expect(sudoBlock).not.toContain('install = "eager"');
-    expect(sudoBlock).toContain('path = "/usr/bin/sudo"');
-    expect(sudoBlock).toContain('mode = "4755"');
+    const packages = parseManifest(readFileSync(join(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
+    const nodes = packages.filter(entry => entry.kind === "node");
+    const login = nodes.find(entry => entry.path === "/bin/login");
+    expect(login).toMatchObject({ package: "login", mode: 0o4755 });
+    expect(login?.lazyUrl).toBeUndefined();
+    for (const path of ["/usr/bin/sudo", "/usr/bin/sudo-lite"]) {
+      expect(nodes.find(entry => entry.path === path)).toMatchObject({
+        mode: 0o4755, lazyUrl: expect.stringMatching(/^binaries\//),
+      });
+    }
   });
 
   it("owns the experimental auto-login policy in the rootfs image", () => {
@@ -321,7 +309,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       uid: 0,
       gid: 0,
     });
-    expect(readFileSync(join(repoRoot, "MANIFEST"), "utf8")).toContain(
+    expect(readFileSync(join(repoRoot, "rootfs.kandelo-manifest"), "utf8")).toContain(
       `${EXPERIMENTAL_TERMINAL_SESSION_PATH} f 0644 0 0`,
     );
   });
@@ -373,7 +361,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         schema: 1,
       }),
     );
-    const out = join(scratch, "resolved.MANIFEST");
+    const out = join(scratch, "resolved.kandelo-manifest");
 
     const result = runGenerator([
       "--packages", packages,
@@ -403,7 +391,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const extra = runGenerator([
       "--packages", packages,
       "--resolved-output-map", resolved,
-      "--out", join(scratch, "extra.MANIFEST"),
+      "--out", join(scratch, "extra.kandelo-manifest"),
     ]);
     expect(extra.status).toBe(1);
     expect(extra.stderr).toContain("unconsumed resolved package output");
@@ -434,7 +422,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       ].join("\n"),
     );
     const stageRoot = join(scratch, "resolver-stage");
-    const out = join(scratch, "resolver.MANIFEST");
+    const out = join(scratch, "resolver.kandelo-manifest");
 
     const result = runGenerator(
       [
@@ -499,7 +487,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--stage-resolver-binaries",
       join(scratch, "missing-env-stage"),
       "--out",
-      join(scratch, "missing-env.MANIFEST"),
+      join(scratch, "missing-env.kandelo-manifest"),
     ]);
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("WASM_POSIX_DEP_FIXTURE_DIR is required");
@@ -513,7 +501,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         occupiedStage,
         "--out",
-        join(scratch, "occupied.MANIFEST"),
+        join(scratch, "occupied.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -549,7 +537,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -586,7 +574,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: linkedRoot },
     );
@@ -623,7 +611,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--stage-resolver-binaries",
         join(scratch, "resolver-stage"),
         "--out",
-        join(scratch, "resolver.MANIFEST"),
+        join(scratch, "resolver.kandelo-manifest"),
       ],
       { WASM_POSIX_DEP_FIXTURE_DIR: dependencyRoot },
     );
@@ -724,7 +712,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const result = spawnSync("bash", [wrapper], { cwd: repoRoot, encoding: "utf8", env });
     expect(result.status, result.stderr).toBe(0);
     expect(deferredInImage(join(output, "rootfs.kandelo-disk"), "/usr/bin/fixture")).toBe(true);
-    expect(readFileSync(join(work, "rootfs-packages.MANIFEST"), "utf8")).toContain("/usr/bin/fixture");
+    expect(readFileSync(join(work, "rootfs-packages.kandelo-manifest"), "utf8")).toContain("/usr/bin/fixture");
   }, 30_000);
 
   it("uses only the explicitly selected artifact tree", () => {
@@ -762,7 +750,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       ].join("\n"),
     );
 
-    const selectedOut = join(scratch, "selected.MANIFEST");
+    const selectedOut = join(scratch, "selected.kandelo-manifest");
     const selected = runGenerator([
       "--packages",
       packages,
@@ -825,7 +813,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "",
       ].join("\n"),
     );
-    const out = join(scratch, "eager-default.MANIFEST");
+    const out = join(scratch, "eager-default.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -861,7 +849,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const scratch = makeScratch();
     const packages = join(scratch, "PACKAGES.toml");
     writeFileSync(packages, "");
-    const out = join(scratch, "invalid-default.MANIFEST");
+    const out = join(scratch, "invalid-default.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -881,7 +869,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
   it("keeps no-argument package builds canonical despite ambient release mode", () => {
     const { scratch, binaryRel, commonEnv } = makeRootfsBuildFixture();
-    const canonicalManifest = join(scratch, "canonical.MANIFEST");
+    const canonicalManifest = join(scratch, "canonical.kandelo-manifest");
     const canonicalImage = join(scratch, "canonical.vfs");
 
     const canonical = spawnSync(
@@ -910,7 +898,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
   it("makes only an explicit direct build eager despite ambient package mode", () => {
     const { scratch, binary, commonEnv } = makeRootfsBuildFixture();
-    const eagerManifest = join(scratch, "eager.MANIFEST");
+    const eagerManifest = join(scratch, "eager.kandelo-manifest");
     const eagerImage = join(scratch, "eager.vfs");
     const eager = spawnSync(
       "bash",
@@ -994,7 +982,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--binaries-dir",
       relative(repoRoot, selectedRoot),
       "--out",
-      join(scratch, "missing.MANIFEST"),
+      join(scratch, "missing.kandelo-manifest"),
     ]);
 
     expect(result.status).toBe(1);
@@ -1036,7 +1024,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       "--binaries-dir",
       relative(repoRoot, selectedRoot),
       "--out",
-      join(scratch, "noncanonical.MANIFEST"),
+      join(scratch, "noncanonical.kandelo-manifest"),
     ]);
 
     expect(result.status).toBe(1);
@@ -1070,7 +1058,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
           "",
         ].join("\n"),
       );
-      const out = join(scratch, "encoded.MANIFEST");
+      const out = join(scratch, "encoded.kandelo-manifest");
 
       const result = runGenerator([
         "--packages",
@@ -1116,7 +1104,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "",
       ].join("\n"),
     );
-    const out = join(scratch, "symlink.MANIFEST");
+    const out = join(scratch, "symlink.kandelo-manifest");
 
     const result = runGenerator([
       "--packages",
@@ -1169,7 +1157,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
         "--binaries-dir",
         relative(repoRoot, selectedRoot),
         "--out",
-        join(scratch, "invalid.MANIFEST"),
+        join(scratch, "invalid.kandelo-manifest"),
       ]);
 
       expect(result.status).toBe(1);
@@ -1263,7 +1251,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     resolverRoot.write("local-binaries", eagerRel, "stale eager");
     resolverRoot.write("binaries", lazyRel, "fetched");
     const packages = writeFixturePackages(scratch, lazyRel, eagerRel);
-    const out = join(scratch, "resolved.MANIFEST");
+    const out = join(scratch, "resolved.kandelo-manifest");
 
     const result = runGenerator(["--packages", packages, "--out", out], resolverRoot.env);
 
@@ -1291,7 +1279,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     const scratch = makeScratch();
     const resolverRoot = makeResolverRoot();
     const packages = writeFixturePackages(scratch, "share/fixture/missing.dat", "share/fixture/also-missing.dat");
-    const out = join(scratch, "missing.MANIFEST");
+    const out = join(scratch, "missing.kandelo-manifest");
 
     const result = runGenerator(["--packages", packages, "--out", out], resolverRoot.env);
 
@@ -1320,7 +1308,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
       ...process.env,
       ...resolverRoot.env,
       ROOTFS_PACKAGES_CONFIG: packages,
-      ROOTFS_PACKAGE_MANIFEST: join(scratch, "rootfs-packages.MANIFEST"),
+      ROOTFS_PACKAGE_MANIFEST: join(scratch, "rootfs-packages.kandelo-manifest"),
       ROOTFS_OUT: join(scratch, "rootfs.vfs"),
       ROOTFS_SKIP_PACKAGE_RESOLVE: "1",
       ROOTFS_SEALED_BUILD: "1",

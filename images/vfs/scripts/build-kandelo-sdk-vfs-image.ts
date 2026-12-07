@@ -1,3 +1,4 @@
+import { installProductManifest } from "./product-manifest";
 /**
  * Build the Kandelo SDK VFS from explicit inputs.
  *
@@ -9,33 +10,20 @@
  */
 import {
   existsSync,
-  lstatSync,
   readFileSync,
   readdirSync,
-  readlinkSync,
-  statSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import {
-  ensureDirRecursive,
   exactVfsImageMetadata,
   saveImage,
-  symlink,
   type ExactVfsImageAbi,
-  writeVfsBinary,
-  writeVfsFile,
 } from "./vfs-image-helpers";
 
 const REPO_ROOT = new URL("../../..", import.meta.url).pathname;
-
-export interface KandeloSdkLicenseInput {
-  hostPath: string;
-  guestPath: string;
-}
 
 export interface KandeloSdkVfsInputs {
   /** A sysroot staged by images/vfs/scripts/stage-sdk-sysroot.sh. */
@@ -47,64 +35,12 @@ export interface KandeloSdkVfsInputs {
   wasmOptPath: string;
   configSitePath: string;
   clangResourceDirectory: string;
-  licenseFiles: readonly KandeloSdkLicenseInput[];
+  muslCopyrightPath: string;
   outputPath: string;
   /** The libcxx package output: lib/libc++.a, lib/libc++abi.a, include/c++/v1. */
   libcxxDirectory: string;
   targetAbi?: ExactVfsImageAbi;
   maximumBytes?: number;
-}
-
-function copyTree(
-  fs: VfsImageFilesystem,
-  hostRoot: string,
-  vfsRoot: string,
-  fileMode = 0o644,
-  opts: { preserveSymlinks?: boolean } = {},
-): number {
-  let count = 0;
-  ensureDirRecursive(fs, vfsRoot);
-  function walk(hostDir: string): void {
-    for (const name of readdirSync(hostDir).sort()) {
-      const hostPath = join(hostDir, name);
-      const rel = relative(hostRoot, hostPath);
-      const vfsPath = `${vfsRoot}/${rel}`.replace(/\/+/g, "/");
-      const st = lstatSync(hostPath);
-      if (st.isSymbolicLink()) {
-        if (opts.preserveSymlinks ?? true) {
-          symlink(fs, readlinkSync(hostPath), vfsPath);
-          count++;
-          continue;
-        }
-        const targetStat = statSync(hostPath);
-        if (targetStat.isDirectory()) {
-          ensureDirRecursive(fs, vfsPath);
-          walk(hostPath);
-        } else if (targetStat.isFile()) {
-          writeVfsBinary(
-            fs,
-            vfsPath,
-            new Uint8Array(readFileSync(hostPath)),
-            targetStat.mode & 0o111 ? 0o755 : fileMode,
-          );
-          count++;
-        }
-      } else if (st.isDirectory()) {
-        ensureDirRecursive(fs, vfsPath);
-        walk(hostPath);
-      } else if (st.isFile()) {
-        writeVfsBinary(
-          fs,
-          vfsPath,
-          new Uint8Array(readFileSync(hostPath)),
-          st.mode & 0o111 ? 0o755 : fileMode,
-        );
-        count++;
-      }
-    }
-  }
-  walk(hostRoot);
-  return count;
 }
 
 /** The guest clang's version, from the `clang` package recipe. */
@@ -187,79 +123,31 @@ export async function buildKandeloSdkVfsImage(
   for (const name of glueSources) {
     requireInput(join(inputs.glueDirectory, name), `${name} glue source`);
   }
-  for (const license of inputs.licenseFiles) {
-    requireInput(license.hostPath, `license ${license.guestPath}`);
-  }
+  requireInput(inputs.muslCopyrightPath, "musl copyright");
   const maximumBytes = inputs.maximumBytes ?? 256 * 1024 * 1024;
   const fs = KandeloImageFs.create();
   // The declared capacity the product's publication gate checks the artifact
   // against. The SharedArrayBuffer it used to come from was never anything but
   // the old constructor's first argument.
   fs.setImageCapacity(maximumBytes);
-  for (const dir of [
-    "/usr", "/usr/bin", "/usr/lib", "/usr/lib/llvm", "/usr/lib/llvm/bin",
-    "/usr/lib/llvm/lib", "/usr/lib/llvm/lib/clang", "/usr/lib/kandelo/wasm32posix", "/home", "/home/maker",
-  ]) ensureDirRecursive(fs, dir);
-  fs.chown("/home/maker", 1000, 1000);
-
-  copyTree(fs, inputs.sysrootDirectory, "/usr/lib/kandelo/wasm32posix/sysroot");
-  for (const name of LIBCXX_ARCHIVES) {
-    writeVfsBinary(
-      fs,
-      `/usr/lib/kandelo/wasm32posix/sysroot/lib/${name}`,
-      new Uint8Array(readFileSync(join(inputs.libcxxDirectory, "lib", name))),
-      0o644,
-    );
-  }
-  copyTree(
-    fs,
-    join(inputs.libcxxDirectory, LIBCXX_HEADERS),
-    "/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1",
-    0o644,
-    { preserveSymlinks: false },
-  );
-  // The driver compiles this glue into every executable it links, as it
-  // does on the build machine.
-  copyTree(fs, inputs.glueDirectory, "/usr/lib/kandelo/wasm32posix/glue");
-  // One driver program under every SDK tool name; the name selects the tool.
-  writeVfsBinary(fs, "/usr/bin/kandelo-cc", new Uint8Array(readFileSync(inputs.driverPath)), 0o755);
-  writeVfsBinary(fs, "/usr/bin/wasm-opt", new Uint8Array(readFileSync(inputs.wasmOptPath)), 0o755);
-  for (const tool of ["cc", "c++", "ar", "ranlib", "nm", "strip", "configure", "pkg-config"]) {
-    symlink(fs, "kandelo-cc", `/usr/bin/wasm32posix-${tool}`);
-  }
-  for (const name of ["cc", "c89", "c99", "c++", "clang", "clang++"]) {
-    symlink(fs, "kandelo-cc", `/usr/bin/${name}`);
-  }
-  writeVfsBinary(
-    fs,
-    "/usr/lib/kandelo/wasm32posix/config.site",
-    new Uint8Array(readFileSync(inputs.configSitePath)),
-    0o644,
-  );
-  copyTree(
-    fs,
-    inputs.clangResourceDirectory,
-    // The guest clang's resource directory: ../lib/clang/<major> from
-    // /usr/lib/llvm/bin/clang, for the packages/registry/clang version.
-    `/usr/lib/llvm/lib/clang/${guestClangVersion().split(".")[0]}`,
-    0o644,
-    { preserveSymlinks: false },
-  );
-  for (const license of inputs.licenseFiles) {
-    ensureDirRecursive(fs, dirname(license.guestPath));
-    writeVfsBinary(
-      fs,
-      license.guestPath,
-      new Uint8Array(readFileSync(license.hostPath)),
-      0o644,
-    );
-  }
-  writeVfsFile(
-    fs,
-    "/home/maker/hello.c",
-    "#include <stdio.h>\n\nint main(void) {\n    puts(\"hello from Kandelo clang\");\n    return 0;\n}\n",
-  );
-  fs.chown("/home/maker/hello.c", 1000, 1000);
+  installProductManifest(fs, "kandelo-sdk#base", {
+    sysroot: { root: inputs.sysrootDirectory, sort: true, preserveExecutable: true, preserveSymlinks: true },
+    libcxx: { root: inputs.libcxxDirectory, sort: true, preserveExecutable: true, dereferenceSymlinks: true },
+    glue: { root: inputs.glueDirectory, sort: true, preserveExecutable: true, preserveSymlinks: true },
+    driver: inputs.driverPath,
+    "wasm-opt": inputs.wasmOptPath,
+    "config-site": inputs.configSitePath,
+  });
+  installProductManifest(fs, "kandelo-sdk#clang-resources", {
+    "resource-headers": {
+      root: inputs.clangResourceDirectory,
+      sort: true,
+      preserveExecutable: true,
+      dereferenceSymlinks: true,
+      mountSubdirectory: guestClangVersion().split(".")[0],
+    },
+  });
+  installProductManifest(fs, "kandelo-sdk#files", { "musl-copyright": inputs.muslCopyrightPath });
   await saveImage(fs, inputs.outputPath, inputs.targetAbi === undefined
     ? {}
     : {
@@ -315,17 +203,9 @@ async function main(): Promise<void> {
     wasmOptPath: requiredEnv("KANDELO_SDK_WASM_OPT"),
     configSitePath: join(REPO_ROOT, "sdk", "config.site"),
     clangResourceDirectory: hostClangResourceDir(),
-    licenseFiles: [
-      { hostPath: join(REPO_ROOT, "LICENSE"), guestPath: "/usr/share/licenses/kandelo/LICENSE" },
-      { hostPath: join(REPO_ROOT, "COPYING.runtime"), guestPath: "/usr/share/licenses/kandelo/COPYING.runtime" },
-      {
-        hostPath: existsSync(join(REPO_ROOT, "libc", "musl", "COPYRIGHT"))
-          ? join(REPO_ROOT, "libc", "musl", "COPYRIGHT")
-          : join(sdkLicenseRoot, "MUSL-COPYRIGHT"),
-        guestPath: "/usr/share/licenses/musl/COPYRIGHT",
-      },
-      { hostPath: join(sdkLicenseRoot, "LLVM-LICENSE.TXT"), guestPath: "/usr/share/licenses/llvm/LICENSE.TXT" },
-    ],
+    muslCopyrightPath: existsSync(join(REPO_ROOT, "libc", "musl", "COPYRIGHT"))
+      ? join(REPO_ROOT, "libc", "musl", "COPYRIGHT")
+      : join(sdkLicenseRoot, "MUSL-COPYRIGHT"),
     outputPath: process.env.KANDELO_SDK_VFS_OUT ??
       join(REPO_ROOT, "apps", "browser-demos", "public", "kandelo-sdk.kandelo-disk"),
     maximumBytes: Number.parseInt(process.env.KANDELO_SDK_VFS_MB ?? "256", 10) * 1024 * 1024,

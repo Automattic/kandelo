@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+mail_dir="${SMTP_CAPTURE_DIR:-/var/mail/smtp-capture}"
+tmp_dir="$mail_dir/tmp"
+new_dir="$mail_dir/new"
+mkdir -p "$tmp_dir" "$new_dir"
+
+stamp="$(date +%Y%m%d%H%M%S 2>/dev/null || printf '00000000000000')"
+seq=0
+name="$stamp.$$.$seq.eml"
+tmp_file="$tmp_dir/$name"
+while [ -e "$tmp_file" ]; do
+  seq=$((seq + 1))
+  name="$stamp.$$.$seq.eml"
+  tmp_file="$tmp_dir/$name"
+done
+
+from="${1:-}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+{
+  printf 'X-SMTP-Envelope-From: %s\r\n' "$from"
+  for rcpt in "$@"; do
+    printf 'X-SMTP-Envelope-To: %s\r\n' "$rcpt"
+  done
+  printf '\r\n'
+  cat
+} > "$tmp_file"
+
+mv "$tmp_file" "$new_dir/$name"

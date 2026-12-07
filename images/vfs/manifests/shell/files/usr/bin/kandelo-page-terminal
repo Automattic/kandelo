@@ -1,0 +1,49 @@
+#!/bin/sh
+# kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE
+#
+# Ask the page showing this machine to open a terminal and type COMMAND-LINE
+# at its prompt, as the user would, so the command is visible and can be run
+# again from that terminal's history. COMMAND-LINE is one shell command line,
+# used as written. --display: the command draws on a display, so the page
+# stops whatever holds the display and shows it. The display is the
+# framebuffer unless it is kms: a kgpu program draws on the KMS display, and
+# on a kgpu display machine the page runs it in the memory group it needs.
+#
+# The request is a Kandelo exchange output of type
+# application/x-kandelo-terminal-command. Publishing it fails, and so does
+# this command (exit 1), when nothing outside the machine takes outputs; a
+# page that does not open terminals keeps it as an ordinary output.
+usage() {
+    echo "usage: kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE" >&2
+    exit 2
+}
+display=""
+title=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --display|--display=framebuffer) display=framebuffer; shift ;;
+        --display=kms) display=kms; shift ;;
+        --title) [ $# -ge 2 ] || usage; title=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+done
+[ $# -eq 1 ] && [ -n "$1" ] || usage
+command=$1
+[ -n "$title" ] || title=$command
+
+json_string() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+}
+file=$(mktemp "${KANDELO_WORK:-${TMPDIR:-/tmp}}/terminal-request.XXXXXX") || exit 1
+{
+    printf '{"version":1,"command":%s,"title":%s' "$(json_string "$command")" "$(json_string "$title")"
+    [ -z "$display" ] || printf ',"display":"%s"' "$display"
+    printf '}\n'
+} > "$file" || { rm -f "$file"; exit 1; }
+kandelo-publish --mime application/x-kandelo-terminal-command \
+    --name "terminal-${file##*.}.json" "$file" >/dev/null
+rc=$?
+rm -f "$file"
+exit $rc

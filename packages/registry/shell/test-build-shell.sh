@@ -6,7 +6,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SHELL_BUILDER="$SCRIPT_DIR/build-shell.sh"
 BUILD_TOML="$SCRIPT_DIR/build.toml"
 PACKAGE_TOML="$SCRIPT_DIR/package.toml"
-CONTRACT="$SCRIPT_DIR/source-rootfs-shell-dependencies.json"
 CONTRACT_READER="$SCRIPT_DIR/source-rootfs-shell-dependency-contract.mjs"
 TMP_ROOT="$(mktemp -d)"
 
@@ -42,17 +41,16 @@ grep -Eq '^publication_state[[:space:]]*=[[:space:]]*"pending"$' \
 
 for canonical_input in \
     packages/registry/shell/build-shell.sh \
-    packages/registry/shell/source-rootfs-shell-dependencies.json \
+    images/vfs/manifests/shell \
     packages/registry/shell/source-rootfs-shell-demo-profiles.json \
     packages/registry/shell/source-rootfs-shell-dependency-contract.mjs \
     images/vfs/scripts/build-source-rootfs-shell-image.ts \
     images/vfs/scripts/source-rootfs-shell-overlay.ts \
     images/vfs/scripts/package-session-files.ts \
-    scripts/package-runtime-file.ts \
     web-libs/kandelo-session/src/package-sessions.ts \
     images/vfs/scripts/shell-lazy-archives.ts \
     images/vfs/scripts/vfs-image-helpers.ts \
-    images/vfs/lib/init/shell-binaries.ts \
+    images/vfs/lib/init/shell-manifest-files.ts \
     host/src/binary-resolver.ts \
     host/src/file-offset.ts \
     host/src/vfs/vfs-image-transport.ts \
@@ -85,7 +83,7 @@ grep -Eq '\bcurl\b|\bwget\b' "$SHELL_BUILDER" &&
 # dependency additions need no fixed-count update. Capture its status before
 # mapfile; a failing command inside process substitution would be ignored.
 declared_dependency_names="$(
-    node "$CONTRACT_READER" --print-resolver-owned "$CONTRACT" "$PACKAGE_TOML"
+    node "$CONTRACT_READER" --print-resolver-owned
 )"
 [ -n "$declared_dependency_names" ] ||
     fail "canonical contract must expose resolver-owned dependencies"
@@ -240,13 +238,10 @@ grep -Fq -- \
     "--demo-profile-overlay $SCRIPT_DIR/source-rootfs-shell-demo-profiles.json" \
     "$FAKE_LOG" || fail "wrapper omitted canonical demo profile overlay"
 
-grep -Fq -- \
-    "--xkeyboard-config $TMP_ROOT/parallel-one/dependencies/desktop-data/xkeyboard-config.zip" \
-    "$FAKE_LOG" || fail "wrapper omitted xkeyboard-config dependency output"
-
-make_fixture missing-xkeyboard-config
-rm "$TMP_ROOT/missing-xkeyboard-config/dependencies/desktop-data/xkeyboard-config.zip"
-expect_failure "xkeyboard-config dependency output" run_fixture missing-xkeyboard-config
+make_fixture missing-desktop-data
+rmdir_path="$TMP_ROOT/missing-desktop-data/dependencies/desktop-data"
+mv "$rmdir_path" "$rmdir_path.absent"
+expect_failure "WASM_POSIX_DEP_DESKTOP_DATA_DIR must be a real directory" run_fixture missing-desktop-data
 
 make_fixture failed
 expect_failure "simulated source shell build failure" run_fixture failed 1

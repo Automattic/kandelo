@@ -1,0 +1,39 @@
+# @section bootstrap-scripts
+/etc/mariadb/aria-bootstrap.sh f 0644 src=images/vfs/manifests/products/mariadb/files/etc/mariadb/aria-bootstrap.sh
+/etc/mariadb/innodb-bootstrap.sh f 0644 src=images/vfs/manifests/products/mariadb/files/etc/mariadb/innodb-bootstrap.sh
+
+# @section bootstrap
+/etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=mariadb-vfs
+
+# @section commands
+/bin/dash f 0755 artifact=dash package=dash
+/usr/sbin d 0755
+/bin/coreutils f 0755 artifact=coreutils package=coreutils
+
+# @section layout
+/tmp d 0755
+/home d 0755
+/dev d 0755
+/etc d 0755
+/bin d 0755
+/usr d 0755
+/usr/bin d 0755
+/usr/local d 0755
+/usr/local/bin d 0755
+/usr/share d 0755
+/root d 0755
+/usr/sbin d 0755
+/var/lib/mysql d 0755
+/var/lib/mysql/mysql d 0755
+/var/tmp/mysql d 0755
+/var/lib/mysql/test d 0755
+
+# @section server
+/usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
+/etc/mariadb d 0755
+
+# @section services
+/etc/dinit.d/aria-bootstrap f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/aria-bootstrap
+/etc/dinit.d/aria-mariadb f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/aria-mariadb
+/etc/dinit.d/innodb-bootstrap f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/innodb-bootstrap
+/etc/dinit.d/innodb-mariadb f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/innodb-mariadb

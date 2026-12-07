@@ -1,7 +1,8 @@
+import { installProductManifest } from "./product-manifest";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsFile } from "./vfs-image-helpers";
 import { addSyslogService, renderService } from "./dinit-image-helpers";
-import { COMPUTER_SERVICES_PATH, parseComputerServices } from "../../../web-libs/kandelo-session/src/computer-services";
+import { parseComputerServices } from "../../../web-libs/kandelo-session/src/computer-services";
 import type { DemoGuideConfig } from "../../../web-libs/kandelo-session/src/demo-config";
 
 export interface ServiceActivity {
@@ -19,15 +20,16 @@ export function installServiceActivities(fs: KandeloImageFs, activities: readonl
   }
   const targets = activities.map(activity => activity.target).join(" ");
   const ports = activities.map(activity => `  ${activity.target}) port=${activity.port} ;;`).join("\n");
-  for (const path of ["/sbin", "/usr/bin", "/usr/libexec", "/etc/kandelo", "/run/kandelo-services"]) ensureDirRecursive(fs, path);
-  fs.chmod("/run/kandelo-services", 0o700);
+  installProductManifest(fs, "service-activities#layout");
   const services = parseComputerServices(JSON.stringify({ version: 1, services: activities.map(activity => ({
     id: activity.target, title: activity.title ?? activity.target, port: activity.port,
     ...(activity.shortcuts ? { shortcuts: activity.shortcuts } : {}),
   })) }));
-  writeVfsFile(fs, COMPUTER_SERVICES_PATH, JSON.stringify({ version: 1, services }));
-  fs.writeFile("/usr/bin/kandelo-service", control, 0o4755);
-  fs.chmod("/usr/bin/kandelo-service", 0o4755);
+  const encode = new TextEncoder();
+  installProductManifest(fs, "service-activities#control", {
+    services: encode.encode(JSON.stringify({ version: 1, services })),
+    control,
+  });
   // The syslog daemon is infrastructure, not an activity: it has no port and
   // no page, and it must be running before the activity it collects messages
   // from. `machine` is what kandelo-init always starts, so waiting for it here
@@ -56,12 +58,8 @@ export function installServiceActivities(fs: KandeloImageFs, activities: readonl
       }
     }
   }
-  writeVfsFile(
-    fs,
-    "/etc/dinit.d/machine",
-    `type = internal\nrestart = false\n${syslogService ? `waits-for = ${syslogService.name}\n` : ""}`,
-  );
-  writeVfsFile(fs, "/usr/libexec/kandelo-service", `#!/bin/sh
+  const machine = `type = internal\nrestart = false\n${syslogService ? `waits-for = ${syslogService.name}\n` : ""}`;
+  const helper = `#!/bin/sh
 set -eu
 action=\${1:-}
 target=\${2:-}
@@ -149,8 +147,8 @@ case "$action" in
     fi
     ;;
 esac
-`, 0o755);
-  writeVfsFile(fs, "/sbin/kandelo-init", `#!/bin/sh
+`;
+  const init = `#!/bin/sh
 set -eu
 target=\${1:-}
 case "$target" in
@@ -174,7 +172,12 @@ esac
 target=$enabled
 ${preflight}
 exec /sbin/dinit --container -p /run/kandelo-services/dinitctl machine "$enabled"
-`, 0o755);
+`;
+  installProductManifest(fs, "service-activities#scripts", {
+    machine: encode.encode(machine),
+    helper: encode.encode(helper),
+    init: encode.encode(init),
+  });
 }
 
 export function copyImageTree(source: KandeloImageFs, destination: KandeloImageFs, sourcePath: string, destinationPath = sourcePath): void {

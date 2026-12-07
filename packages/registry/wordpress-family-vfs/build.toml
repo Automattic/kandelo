@@ -1,5 +1,14 @@
 script_path = "packages/registry/wordpress-family-vfs/build.sh"
 inputs = [
+  "images/vfs/manifests/products/wordpress-family.kandelo-manifest",
+  "images/vfs/manifests/products/service-activities.kandelo-manifest",
+  "images/vfs/manifests/products/wordpress-family",
+  "images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
+  "images/vfs/manifests/products/dinit",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
   "host/src/native-artifact-identity.ts",
   "packages/registry/wordpress-family-vfs",
   "images/vfs/scripts",

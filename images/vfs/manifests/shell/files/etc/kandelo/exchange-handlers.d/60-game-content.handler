@@ -1,0 +1,4 @@
+# Inspect ZIP, DOS, ScummVM and console ROM contents before choosing a runtime.
+kind any
+max-bytes 536870912
+run /usr/libexec/kandelo/game-import

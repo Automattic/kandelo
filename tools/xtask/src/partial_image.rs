@@ -26,7 +26,7 @@ use crate::build_deps::Registry;
 pub(crate) const PARTIAL_DIR: &str = "local-binaries/partial";
 pub(crate) const MANIFEST_NAME: &str = "partial.json";
 
-const SHELL_CONTRACT: &str = "packages/registry/shell/source-rootfs-shell-dependencies.json";
+const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
 const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
@@ -114,37 +114,10 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Request, String> {
     Ok(Request { image, packages, with_tests, jobs })
 }
 
-/// The shell contract's package names, and which of them the composer reads
-/// from a resolver directory.
-pub(crate) struct ShellContract {
-    pub names: BTreeSet<String>,
-    pub resolver_owned: BTreeSet<String>,
-}
-
-pub(crate) fn read_shell_contract(repo: &Path) -> Result<ShellContract, String> {
-    let path = repo.join(SHELL_CONTRACT);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    let dependencies = value
-        .get("dependencies")
-        .and_then(|deps| deps.as_array())
-        .ok_or_else(|| format!("{} has no dependencies list", path.display()))?;
-    let mut names = BTreeSet::new();
-    let mut resolver_owned = BTreeSet::new();
-    for dependency in dependencies {
-        let name = dependency
-            .get("name")
-            .and_then(|name| name.as_str())
-            .ok_or_else(|| format!("{} has a dependency without a name", path.display()))?;
-        let role = dependency.get("role").and_then(|role| role.as_str()).unwrap_or("");
-        names.insert(name.to_string());
-        if matches!(role, "lazy-file" | "lazy-archive" | "eager-file") {
-            resolver_owned.insert(name.to_string());
-        }
-    }
-    Ok(ShellContract { names, resolver_owned })
+/// Direct packages in the canonical shell recipe. The build validates this
+/// graph against the ownership fields in the shell MANIFEST fragments.
+fn read_shell_packages(registry: &Registry) -> Result<BTreeSet<String>, String> {
+    Ok(registry.load("shell")?.depends_on.iter().map(|dep| dep.name.clone()).collect())
 }
 
 /// Every package a partial shell carries before anything is named.
@@ -160,12 +133,12 @@ pub(crate) fn base_packages(registry: &Registry) -> Result<BTreeSet<String>, Str
 /// packages exactly as the shell does, so the shell must say how.
 pub(crate) fn check_named_packages(
     named: &[String],
-    contract: &ShellContract,
+    shell_packages: &BTreeSet<String>,
     base: &BTreeSet<String>,
 ) -> Result<(), String> {
     let unknown: Vec<&String> = named
         .iter()
-        .filter(|name| !contract.names.contains(*name) && !base.contains(*name))
+        .filter(|name| !shell_packages.contains(*name) && !base.contains(*name))
         .collect();
     if unknown.is_empty() {
         return Ok(());
@@ -173,12 +146,8 @@ pub(crate) fn check_named_packages(
     Err(format!(
         "not in the canonical shell: {}.\n\
          A partial image installs a package the way the shell does, so add it to the shell first:\n\
-         \x20 1. {SHELL_CONTRACT}: a dependency entry with its role\n\
-         \x20    (lazy-file, lazy-archive or eager-file)\n\
-         \x20 2. {SHELL_MANIFEST}: the same name@version in depends_on\n\
-         \x20 3. the composer table that installs its files: SHELL_LAZY_BINARY_SPECS in\n\
-         \x20    images/vfs/lib/init/shell-binaries.ts (programs) or SHELL_LAZY_ARCHIVE_SPECS\n\
-         \x20    in images/vfs/scripts/shell-lazy-archives.ts (archives)",
+         \x20 1. Declare its files and their package= owner in {SHELL_CONTENTS}.\n\
+         \x20 2. Lock the dependency in {SHELL_MANIFEST}",
         unknown.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ")
     ))
 }
@@ -317,7 +286,7 @@ pub(crate) fn overlay_shell_manifests(
 /// resolver (and its own cache key).
 fn write_overlay(
     repo: &Path,
-    contract: &ShellContract,
+    shell_packages: &BTreeSet<String>,
     selection: &BTreeSet<String>,
 ) -> Result<PathBuf, String> {
     let root = repo.join(OVERLAY_ROOT);
@@ -331,7 +300,7 @@ fn write_overlay(
     // the rootfs closure comes with `rootfs`.
     let direct: BTreeSet<String> = selection
         .iter()
-        .filter(|name| contract.names.contains(*name))
+        .filter(|name| shell_packages.contains(*name))
         .cloned()
         .collect();
     let depends_on = shell_dependency_specs(&read(SHELL_MANIFEST)?, &direct)?;
@@ -458,9 +427,9 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     let request = parse_args(&args)?;
     let repo = crate::repo_root();
     let registry = Registry::from_env(&repo);
-    let contract = read_shell_contract(&repo)?;
+    let shell_packages = read_shell_packages(&registry)?;
     let base = base_packages(&registry)?;
-    check_named_packages(&request.packages, &contract, &base)?;
+    check_named_packages(&request.packages, &shell_packages, &base)?;
 
     let mut selection: BTreeSet<String> = base.clone();
     selection.extend(request.packages.iter().cloned());
@@ -494,7 +463,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     std::fs::create_dir_all(&out_dir)
         .map_err(|error| format!("create {}: {error}", out_dir.display()))?;
     clear_previous(&out_dir)?;
-    let overlay = write_overlay(&repo, &contract, &selection)?;
+    let overlay = write_overlay(&repo, &shell_packages, &selection)?;
     xtask_with_overlay(&repo, &overlay, &[
         "build-deps", "program-index", "--source-repo-root", &repo.display().to_string(),
         &overlay.display().to_string(), &overlay.join("program-packages.json").display().to_string(),
@@ -642,11 +611,8 @@ mod tests {
         list.iter().map(|arg| arg.to_string()).collect()
     }
 
-    fn contract() -> ShellContract {
-        ShellContract {
-            names: ["fbdoom", "tmux", "ncurses"].iter().map(|name| name.to_string()).collect(),
-            resolver_owned: ["fbdoom", "tmux", "ncurses"].iter().map(|name| name.to_string()).collect(),
-        }
+    fn shell_packages() -> BTreeSet<String> {
+        ["fbdoom", "tmux", "ncurses"].into_iter().map(str::to_string).collect()
     }
 
     #[test]
@@ -675,26 +641,24 @@ mod tests {
     #[test]
     fn refuses_a_package_the_shell_does_not_carry() {
         let base: BTreeSet<String> = ["coreutils".to_string()].into();
-        let error = check_named_packages(&args(&["tmux", "brand-new"]), &contract(), &base).unwrap_err();
+        let error = check_named_packages(&args(&["tmux", "brand-new"]), &shell_packages(), &base).unwrap_err();
         assert!(error.contains("not in the canonical shell: brand-new"), "{error}");
-        assert!(error.contains(SHELL_CONTRACT), "{error}");
+        assert!(error.contains(SHELL_CONTENTS), "{error}");
         assert!(error.contains(SHELL_MANIFEST), "{error}");
-        assert!(error.contains("SHELL_LAZY_BINARY_SPECS"), "{error}");
     }
 
     #[test]
     fn accepts_a_base_package_by_name() {
         let base: BTreeSet<String> = ["coreutils".to_string()].into();
-        assert!(check_named_packages(&args(&["coreutils", "tmux"]), &contract(), &base).is_ok());
+        assert!(check_named_packages(&args(&["coreutils", "tmux"]), &shell_packages(), &base).is_ok());
     }
 
     #[test]
     fn reads_the_real_shell_contract() {
         let repo = crate::repo_root();
-        let contract = read_shell_contract(&repo).unwrap();
-        assert!(contract.names.contains("rootfs"));
-        assert!(!contract.resolver_owned.contains("rootfs"));
-        assert!(contract.resolver_owned.contains("fbdoom"));
+        let packages = read_shell_packages(&Registry::from_env(&repo)).unwrap();
+        assert!(packages.contains("rootfs"));
+        assert!(packages.contains("fbdoom"));
     }
 
     #[test]

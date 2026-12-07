@@ -34,7 +34,7 @@ import {
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
   SUPERVISE_FUNCTION,
 } from "../../images/vfs/scripts/build-source-rootfs-shell-image";
-import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
 import {
   NCURSES_TERMINFO_RUNTIME_FILE,
@@ -68,8 +68,7 @@ import {
 import { playwrightPort } from "../playwright-run";
 import { partialShellSelection } from "../../images/vfs/scripts/shell-selection";
 import {
-  readSourceRootfsShellDependencyContract,
-  validateSourceRootfsShellPackageManifest,
+  readShellDependencies,
 } from "../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
 import {
   assertSourceRootfsShellImage,
@@ -91,10 +90,7 @@ beforeAll(() => {
 const repoRoot = resolve(import.meta.dirname, "..", "..");
 const canonicalPackageRoot = join(repoRoot, "packages/registry/shell");
 const canonicalPackageManifest = join(canonicalPackageRoot, "package.toml");
-const canonicalDependencyContract = join(
-  repoRoot,
-  "packages/registry/shell/source-rootfs-shell-dependencies.json",
-);
+
 const canonicalEagerBudget = join(canonicalPackageRoot, "eager-budget.json");
 const roots: string[] = [];
 const MiB = 1024 * 1024;
@@ -166,7 +162,7 @@ async function writeRootfs(
     new Uint8Array(readFileSync(join(repoRoot, "images/rootfs/etc/group"))),
     0o644,
   );
-  // Every Kandelo rootfs also binds bash as /bin/sh (images/rootfs/PACKAGES.toml
+  // Every Kandelo rootfs also binds bash as /bin/sh (images/rootfs/packages.kandelo-manifest
   // `aliases`), and the shell image builder asserts all four names.
   fs.symlink("/bin/bash", "/bin/sh");
   writeVfsBinary(
@@ -376,6 +372,9 @@ function fixturePaths(root: string) {
             ...(spec.id === "node-native" ? {
               "bin/node": [new TextEncoder().encode("spidermonkey-node"), { os: 3, attrs: 0o120777 << 16 }],
             } : {}),
+            ...(spec.id === "man" ? {
+              "bin/man": [new TextEncoder().encode("mandoc"), { os: 3, attrs: 0o120777 << 16 }],
+            } : {}),
             ...(spec.id === "npm" ? {
               "bin/npm": [new TextEncoder().encode("../lib/npm/bin/npm-cli.js"), { os: 3, attrs: 0o120777 << 16 }],
             } : {}),
@@ -431,6 +430,12 @@ function fixturePaths(root: string) {
     desktopDataPath,
     libinputQuirksPath,
     xkeyboardConfigPath,
+    archiveOverrides: {
+      "espeak-ng-data": espeakNgDataPath,
+      "desktop-data": desktopDataPath,
+      "libinput-quirks": libinputQuirksPath,
+      "xkeyboard-config": xkeyboardConfigPath,
+    },
     demoConfigPath,
     demoProfileOverlayPath,
     // The real budget: fixture content is far below it, so only the tests
@@ -553,18 +558,7 @@ describe("canonical source-rootfs shell", () => {
       "utf8",
     );
 
-    const contract = readSourceRootfsShellDependencyContract(
-      canonicalDependencyContract,
-    );
-    expect(
-      validateSourceRootfsShellPackageManifest(
-        contract,
-        canonicalPackageManifest,
-      ).sort((a, b) => a.name.localeCompare(b.name)),
-    ).toEqual(
-      contract.dependencies.map(({ name, version }) => ({ name, version }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    );
+    expect(readShellDependencies(canonicalPackageManifest).some(dep => dep.name === "tmux")).toBe(true);
     expect(manifest.match(/^name = "[^"]+"$/gm)).toEqual([
       'name = "shell"',
       'name = "shell"',
@@ -586,8 +580,9 @@ describe("canonical source-rootfs shell", () => {
       "images/vfs/scripts/image-eager-budget.ts",
       "images/vfs/scripts/source-rootfs-shell-overlay.ts",
       "images/vfs/scripts/shell-lazy-archives.ts",
-      "images/vfs/lib/init/shell-binaries.ts",
-      "images/vfs/lib/init/dev-tools.ts",
+      "images/vfs/lib/init/shell-manifest-files.ts",
+      "images/vfs/manifests/shell",
+
       "web-libs/kandelo-session/src/experimental-terminal-session.ts",
       "web-libs/kandelo-session/src/demo-config.ts",
     ]) {
@@ -615,12 +610,9 @@ describe("canonical source-rootfs shell", () => {
     expect(composer).not.toMatch(/https?:\/\//);
   });
 
-  it("fails closed when the bridge manifest drifts from its JSON dependency authority", () => {
+  it("fails closed when the locked build graph drifts from MANIFEST ownership", () => {
     const root = tempRoot();
     const source = readFileSync(canonicalPackageManifest, "utf8");
-    const contract = readSourceRootfsShellDependencyContract(
-      canonicalDependencyContract,
-    );
     const cases = [
       {
         label: "missing",
@@ -636,11 +628,6 @@ describe("canonical source-rootfs shell", () => {
         error: "dependency names must be unique",
       },
       {
-        label: "version-drift",
-        source: source.replace('"nano@8.0"', '"nano@8.1"'),
-        error: "version drift: nano: expected 8.0, got 8.1",
-      },
-      {
         label: "extra",
         source: source.replace(
           '  "nano@8.0",\n',
@@ -654,7 +641,7 @@ describe("canonical source-rootfs shell", () => {
       const manifest = join(root, `${fixture.label}.toml`);
       writeFileSync(manifest, fixture.source);
       expect(
-        () => validateSourceRootfsShellPackageManifest(contract, manifest),
+        () => readShellDependencies(manifest),
         fixture.label,
       ).toThrow(fixture.error);
     }
@@ -740,6 +727,18 @@ describe("canonical source-rootfs shell", () => {
     // The ScummVM computer runs the plugin engine, which draws on its kgpu
     // display machine (slice 7 Task 9).
     expect(config.profiles!.scummvm?.init?.shellCommand).toBe("/usr/bin/scummvm");
+    expect(() => fs.lstat("/usr/bin/scummvm-static")).toThrow(/ENOENT/);
+    const deferred = fs.lazyEntries().files;
+    for (const name of [
+      "drascula.dat", "lure.dat", "queen.tbl", "sky.cpt", "got.gfx",
+      "got.aud", "macgui.dat", "classicmacfonts.dat",
+    ]) {
+      const path = `/usr/share/scummvm/${name}`;
+      expect(deferred.find(file => file.path === path)).toMatchObject({
+        uri: `kandelo-lazy:programs/scummvm/share/scummvm/${name}`,
+      });
+      expect(fs.stat(path).mode & 0o777).toBe(0o644);
+    }
     expect(config.profiles!.cage).toBeUndefined();
     expect(config.profiles!.sway?.runtime?.executionBackend).toBe("memory-group");
     expect(config.profiles!.labwc).toBeUndefined();
@@ -1826,8 +1825,6 @@ for name in GH_TOKEN GITHUB_TOKEN NODE_OPTIONS NODE_PATH HTTP_PROXY HTTPS_PROXY;
 done
 if [[ "\${1:-}" == */packages/registry/shell/source-rootfs-shell-dependency-contract.mjs ]]; then
   [ "\${2:-}" = --print-resolver-owned ]
-  [ "\${3:-}" = ${JSON.stringify(canonicalDependencyContract)} ]
-  [ "\${4:-}" = ${JSON.stringify(canonicalPackageManifest)} ]
   printf '%s\\n' ${SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES.map(
     (dependency) => `'${dependency}'`,
   ).join(" ")}
@@ -1899,20 +1896,12 @@ printf '%s\\n' "source-rootfs-shell" >"$out"
     ]) {
       expect(invocation).not.toContain(lazyProgram);
     }
-    expect(invocation).toContain(
-      `--espeak-ng-data ${espeakNgDir}/espeak-ng-data.zip`,
-    );
+
     expect(invocation).not.toContain("--wldesktop");
     expect(invocation).not.toContain("--omarchydesktop");
-    expect(invocation).toContain(
-      `--desktop-data ${desktopDataDir}/kandelo-desktop-data.zip`,
-    );
-    expect(invocation).toContain(
-      `--libinput-quirks ${desktopDataDir}/libinput-quirks.zip`,
-    );
-    expect(invocation).toContain(
-      `--xkeyboard-config ${desktopDataDir}/xkeyboard-config.zip`,
-    );
+
+
+
     expect(invocation).toContain(
       `--demo-profile-overlay ${join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json")}`,
     );
@@ -1970,7 +1959,7 @@ describe("producer-owned shared-memory image outputs", () => {
       const malformed = zipSync({ "wrong.wasm": sdkFixture.grouped });
       const badPath = join(tempRoot(), "malformed.zip");
       writeFileSync(badPath, malformed);
-      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("archive");
+      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("must contain exactly one regular member program.wasm");
       expect(() => installSharedMemoryOutputs(fs, [output, { ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("Conflicting");
     } finally { fs.reset(); }
   });

@@ -364,10 +364,8 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
   the docs recipe checks that the program recipe still passes them
   (`foot-docs`, `dbus-docs`, `ncurses-docs`).
 
-Ship a page only for a command the image installs: `aliases` in
-`images/rootfs/PACKAGES.toml` and `vfsPath`/`symlinks` in
-`SHELL_LAZY_BINARY_SPECS` are the authorities. A page for a command that
-is not there promises behavior the platform lacks. Name pages explicitly
+Ship pages for commands declared in `images/rootfs/packages.kandelo-manifest`
+or the relevant section of the shell manifest. Name pages explicitly
 rather than globbing, because tarballs carry translations, changelogs that
 end in `.1`, and pages for tools that are not built. A file listing does
 not identify installable troff source: `less` keeps it in `less.nro` and
@@ -413,15 +411,12 @@ reference time; `fbdoom-docs` is a typical example.
   `install_local_binary`. Honor the normal resolver work/output roots,
   verified-source, dependency and build-input contracts. Do not copy the
   reference packages' old ABI values or source metadata.
-- For the shell, add the docs package to `packages/registry/shell/package.toml`
-  `depends_on` and `source-rootfs-shell-dependencies.json` with role
-  `lazy-archive`. Add a `SHELL_LAZY_ARCHIVE_SPECS` entry in
-  `images/vfs/scripts/shell-lazy-archives.ts` whose `dependency` names the
-  docs package, whose `resolverPath` identifies its declared ZIP, whose
-  `mountPrefix` is `/usr/`, and whose `requiredMember` names a shipped page.
-  This records the lazy references during image composition; no browser
-  registration is needed. An existing runtime bundle may carry the pages
-  instead if it already owns those paths; avoid registering them twice.
+- For the shell, lock the docs dependency in
+  `packages/registry/shell/package.toml` and declare its ZIP in
+  `images/vfs/manifests/shell/shell.kandelo-manifest`. Use `lazy-archive` with
+  `package=` set to the producer, `base=/usr`, and `required=` naming a
+  shipped page. An existing runtime bundle may carry the pages when it owns
+  those paths.
   Then add the docs package to `man-index`'s `depends_on` (see "The man-page
   index" below).
 - Select the docs package explicitly when testing a partial image; selecting
@@ -1134,11 +1129,9 @@ mkdir -p "$BUILD_DIR"
 ### 4. Verify locally
 
 Try the package in a machine first, without building the whole shell.
-Once the package is in the canonical shell's contract (its role in
-`packages/registry/shell/source-rootfs-shell-dependencies.json`, the same
-`name@version` in `packages/registry/shell/package.toml`, and its entry in
-`SHELL_LAZY_BINARY_SPECS` or `SHELL_LAZY_ARCHIVE_SPECS`), compose a partial
-shell carrying the rootfs base and only your package:
+Once the canonical shell declares its owned files and locks the dependency
+in `packages/registry/shell/package.toml`, compose a partial shell carrying
+the rootfs base and your selected package.
 
 ```bash
 ./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk

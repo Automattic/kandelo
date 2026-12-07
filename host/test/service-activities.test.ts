@@ -16,7 +16,7 @@ describe("image-owned service activities", () => {
     ensureDirRecursive(fs, "/etc/dinit.d");
     writeVfsFile(fs, "/etc/dinit.d/web-php", "type = internal\n");
     // The daemon requires the image's own config; a real product inherits it
-    // from the rootfs, which declares it in MANIFEST.
+    // from the rootfs, which declares it in rootfs.kandelo-manifest.
     writeVfsFile(fs, "/etc/syslog.conf", "*.info\t\t\t-/var/log/messages\n");
     installServiceActivities(
       fs,

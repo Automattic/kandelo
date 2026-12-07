@@ -1,6 +1,5 @@
+import { installProductManifest } from "./product-manifest";
 import { installImageSessions } from "./image-session-files";
-import { writeTrackedDemoConfig } from "./tracked-demo-config";
-import { EXPERIMENTAL_TERMINAL_SESSION_PATH } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
 /**
  * Build a fully-bootable VFS image for the Redis demo. dinit, the first user process,
  * brings up redis-server on port 6379 and a PHP voting board on port 8080.
@@ -10,16 +9,10 @@ import { EXPERIMENTAL_TERMINAL_SESSION_PATH } from "../../../web-libs/kandelo-se
  *
  * Usage: npx tsx images/vfs/scripts/build-redis-vfs-image.ts [output]
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
-import {
-  ensureDir,
-  ensureDirRecursive,
-  writeVfsBinary,
-  writeVfsFile,
-} from "../../../host/src/vfs/image-helpers";
 import { resolveBinary, findRepoRoot } from "../../../host/src/binary-resolver";
 import {
   exactVfsImageMetadata,
@@ -27,7 +20,7 @@ import {
   type ExactVfsImageAbi,
 } from "./vfs-image-helpers";
 import {
-  addDinitInit,
+  addDinitManifest,
   type DinitBinaryInputs,
 } from "./dinit-image-helpers";
 
@@ -43,20 +36,6 @@ export interface RedisVfsImageBuildInputs {
   targetAbi?: ExactVfsImageAbi;
 }
 
-function installAdminTree(fs: KandeloImageFs, source: string, destination: string): void {
-  ensureDirRecursive(fs, destination);
-  for (const entry of readdirSync(source, { withFileTypes: true }).sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-  )) {
-    const from = join(source, entry.name);
-    const to = `${destination}/${entry.name}`;
-    if (entry.isSymbolicLink()) throw new Error(`Unexpected phpCacheAdmin symlink: ${from}`);
-    if (entry.isDirectory()) installAdminTree(fs, from, to);
-    else if (entry.isFile()) writeVfsBinary(fs, to, new Uint8Array(readFileSync(from)), 0o644);
-    else throw new Error(`Unexpected phpCacheAdmin source entry: ${from}`);
-  }
-}
-
 export async function buildRedisVfsImage(
   inputs: RedisVfsImageBuildInputs,
 ): Promise<void> {
@@ -66,49 +45,16 @@ export async function buildRedisVfsImage(
   // was never anything but the old constructor's first argument.
   fs.setImageCapacity(128 * 1024 * 1024);
 
-  for (const dir of ["/tmp", "/home", "/dev", "/etc", "/run", "/var", "/var/lib/redis"]) {
-    ensureDirRecursive(fs, dir);
-  }
-  fs.chmod("/tmp", 0o1777);
-  fs.chmod("/var/lib/redis", 0o777);
-  ensureDirRecursive(fs, "/usr/bin");
-  ensureDirRecursive(fs, "/usr/sbin");
-
-  writeVfsBinary(fs, "/usr/sbin/redis-server", inputs.redis);
-  writeVfsBinary(fs, "/usr/bin/php", inputs.php);
-  ensureDirRecursive(fs, "/usr/lib/php");
-  writeVfsBinary(fs, "/usr/lib/php/phar.so", inputs.phar);
-  ensureDirRecursive(fs, "/srv/www/redis-board");
-  for (const name of ["router.php", "index.html"]) {
-    writeVfsFile(fs, `/srv/www/redis-board/${name}`, readFileSync(join(
-      findRepoRoot(), "packages/registry/redis-vfs/app", name,
-    ), "utf8"));
-  }
-  const adminPath = "/srv/www/redis-board/admin";
-  // Install only upstream runtime files. Tests, development tooling and the
-  // remote PHP-server endpoint are not part of this Redis-only application.
-  for (const name of ["assets", "src", "templates"]) {
-    installAdminTree(fs, join(inputs.phpCacheAdminSource, name), `${adminPath}/${name}`);
-  }
-  for (const name of ["index.php", "config.dist.php", "predis.phar", "twig.phar", "LICENSE", "README.md"]) {
-    writeVfsBinary(fs, `${adminPath}/${name}`, new Uint8Array(readFileSync(join(inputs.phpCacheAdminSource, name))), 0o644);
-  }
-  writeVfsFile(fs, `${adminPath}/config.php`, readFileSync(join(
-    findRepoRoot(), "packages/registry/redis-vfs/app/admin-config.php",
-  ), "utf8"));
-  ensureDirRecursive(fs, "/usr/share/licenses/phpcacheadmin");
-  writeVfsFile(fs, "/usr/share/licenses/phpcacheadmin/THIRD-PARTY-NOTICES.txt", readFileSync(join(
-    findRepoRoot(), "packages/registry/redis-vfs/app/THIRD-PARTY-NOTICES.txt",
-  ), "utf8"));
+  installProductManifest(fs, "redis#base", {
+    "redis-server": inputs.redis,
+    php: inputs.php,
+    phar: inputs.phar,
+    "admin-source": { root: inputs.phpCacheAdminSource, sort: true },
+  });
 
   if (inputs.redisCli) {
-    writeVfsBinary(fs, "/usr/bin/redis-cli", inputs.redisCli);
-    ensureDirRecursive(fs, "/etc/kandelo");
-    writeVfsBinary(fs, EXPERIMENTAL_TERMINAL_SESSION_PATH, new TextEncoder().encode(JSON.stringify({
-      kind: "kandelo-experimental-terminal-session", version: 1,
-      initial: { path: "/usr/bin/redis-cli", argv: ["redis-cli"], uid: 1000, gid: 1000 },
-    })), 0o644);
-    writeTrackedDemoConfig(fs, "packages/registry/redis-vfs/redis-demo.json");
+    installProductManifest(fs, "redis#terminal", { "redis-cli": inputs.redisCli });
+    installProductManifest(fs, "redis#demo");
     installImageSessions(fs, "redis-vfs");
   }
 
@@ -116,27 +62,7 @@ export async function buildRedisVfsImage(
   // Persistence disabled (--save "" --appendonly no) since the in-kernel
   // VFS doesn't survive page reload anyway. --io-threads 1 keeps the
   // process count manageable for the browser's worker budget.
-  addDinitInit(fs, [
-    {
-      name: "redis",
-      type: "process",
-      command:
-        // This temporary service is shared over explicitly joined Kandelo
-        // virtual networks; it has no physical-network listening socket.
-        "/usr/sbin/redis-server --port 6379 --bind 0.0.0.0 --protected-mode no " +
-        "--save \"\" --appendonly no --io-threads 1 --dir /var/lib/redis",
-      restart: true,
-      restartDelay: 2,
-    },
-    {
-      name: "redis-board",
-      type: "process",
-      command: "/usr/bin/php -n -d extension=/usr/lib/php/phar.so -d session.save_path=/tmp -S 0.0.0.0:8080 -t /srv/www/redis-board /srv/www/redis-board/router.php",
-      dependsOn: ["redis"],
-      logfile: "/var/log/redis-board.log",
-      restart: false,
-    },
-  ], { binaries: inputs.dinit, services: inputs.services });
+  addDinitManifest(fs, "redis#services", { binaries: inputs.dinit, services: inputs.services });
 
   await saveImage(fs, inputs.outputPath, inputs.targetAbi === undefined
     ? {}

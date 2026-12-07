@@ -1,4 +1,9 @@
-import { SCUMMVM_PLAY_CATALOG, scummvmPlayScript } from "./scummvm-play-script";
+import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest.ts";
+import { installManifestNodes } from "./install-manifest-nodes";
+import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
+import { SHELL_EAGER_ARCHIVES } from "../lib/init/shell-archive-manifests";
+import { scummvmPlayScript } from "./scummvm-play-script";
 
 export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
@@ -36,19 +41,15 @@ import {
   serializeImage,
   sourceDateEpochMilliseconds,
   writeVfsBinary,
-  writeVfsFile,
 } from "./vfs-image-helpers";
-import {
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-} from "../lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
 import {
   NETHACK_PLAYGROUND,
   SHELL_CA_BUNDLE,
   SHELL_LAZY_ARCHIVE_SPECS,
   SHELL_LAZY_DATA_ARCHIVE_SPECS,
   registerDeclaredShellLazyArchive,
+  installEagerDataArchive,
   type ShellLazyArchiveResolver,
 } from "./shell-lazy-archives";
 import {
@@ -83,37 +84,12 @@ const SYMBOLIC_LINK_MODE = 0o120000;
 const FILE_TYPE_MASK = 0o170000;
 const EXECUTE_BITS = 0o111;
 
-// WHY: the SDL2 GLSL playground's shader presets are repository-owned source
-// text, not a resolver-published package artifact — same status as the demo
-// config JSON above. Read directly from the tracked programs/ tree rather
-// than through a resolver dependency.
-const SDL2_PRESET_ROOT = fileURLToPath(
-  new URL("../../../programs/sdl2/presets", import.meta.url),
-);
-const SDL2_SHADER_PRESETS: ReadonlyArray<{
-  guestPath: string;
-  sourcePath: string;
-}> = [
-  { guestPath: "image/plasma.frag", sourcePath: "image/plasma.frag" },
-  { guestPath: "image/audio_bars.frag", sourcePath: "image/audio_bars.frag" },
-  { guestPath: "image/tunnelwisp.frag", sourcePath: "image/tunnelwisp.frag" },
-  { guestPath: "sound/tunnelwisp.frag", sourcePath: "sound/tunnelwisp.frag" },
-  { guestPath: "sound/sine.frag", sourcePath: "sound/sine.frag" },
-  { guestPath: "sound/fm_bell.frag", sourcePath: "sound/fm_bell.frag" },
-  { guestPath: "sound/noise_sweep.frag", sourcePath: "sound/noise_sweep.frag" },
-  { guestPath: "sound/chord.frag", sourcePath: "sound/chord.frag" },
-];
-
 export interface SourceRootfsShellInputs {
   rootfsPath: string;
   caBundlePath: string;
   bashPath: string;
-  /** Data-only desktop archives, required when desktop-data is selected. */
-  desktopDataPath?: string;
-  libinputQuirksPath?: string;
-  xkeyboardConfigPath?: string;
-  /** Required when espeak-ng is selected. */
-  espeakNgDataPath?: string;
+  /** Caller-supplied artifact paths keyed by manifest id. */
+  archiveOverrides?: Readonly<Record<string, string>>;
   demoConfigPath: string;
   demoProfileOverlayPath?: string;
   /** The checked-in eager-content budget (packages/registry/shell/eager-budget.json). */
@@ -142,10 +118,14 @@ function requiredInput(path: string | undefined, label: string): string {
 
 // Every image binds bash as /bin/sh (docs/package-management.md); check
 // the sh aliases, not only the bash names, so a regression cannot pass.
-const REQUIRED_BASH_ALIASES = [
-  "/bin/bash",
-  "/bin/sh",
-] as const;
+const bashEntry = (() => {
+  const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
+  if (entry?.kind !== "node" || !entry.artifact) {
+    throw new Error("the eager-files section of shell.kandelo-manifest must declare the Bash artifact");
+  }
+  return entry;
+})();
+const REQUIRED_BASH_ALIASES = [bashEntry.path, "/bin/sh"] as const;
 
 /**
  * The only Wasm programs this composer may write eagerly, together with every
@@ -157,69 +137,14 @@ const REQUIRED_BASH_ALIASES = [
  * time — 2.4 MB of compressed image had grown to 4.1 MB this way. Adding to
  * this set needs that boot-path argument, not convenience.
  */
-const EAGER_SHELL_PROGRAMS: ReadonlySet<string> = new Set([
-  "/bin/bash",
-]);
+const EAGER_SHELL_PROGRAMS: ReadonlySet<string> = new Set([bashEntry.path]);
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d] as const;
 export const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES = [
-  ...readSourceRootfsShellResolverDependencies(),
+  ...readShellResolverDependencies().map(({ name }: { name: string }) => name),
 ] as const;
 const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET = new Set<string>(
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
 );
-
-interface SourceRootfsShellDependencyContract {
-  schema: 1;
-  dependencies: Array<{
-    name: string;
-    version: string;
-    role: "base-image" | "eager-program" | "eager-file" | "lazy-file" | "lazy-archive";
-  }>;
-}
-
-function readSourceRootfsShellResolverDependencies(
-  path = fileURLToPath(
-    new URL(
-      "../../../packages/registry/shell/source-rootfs-shell-dependencies.json",
-      import.meta.url,
-    ),
-  ),
-): string[] {
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("schema" in value) ||
-    value.schema !== 1 ||
-    !("dependencies" in value) ||
-    !Array.isArray(value.dependencies)
-  ) {
-    throw new Error(`invalid source-rootfs shell dependency contract: ${path}`);
-  }
-  const contract = value as SourceRootfsShellDependencyContract;
-  const dependencies = contract.dependencies
-    // The roles this composer's resolver may be asked for. `eager-program` is
-    // excluded deliberately: that role means the base image already carries
-    // the program, and resolving one would be a provenance error the bridge
-    // suite tests for by name ("does not resolve a resident base-owned
-    // program as an undeclared dependency"). A program this composer resolves
-    // and writes eagerly itself is `eager-file`, as ncurses' terminfo is.
-    .filter(
-      ({ role }) =>
-        role === "lazy-file" || role === "lazy-archive" || role === "eager-file",
-    )
-    .map(({ name }) => name);
-  if (
-    dependencies.length === 0 ||
-    dependencies.some((name) => !/^[a-z0-9][a-z0-9._-]*$/.test(name)) ||
-    new Set(dependencies).size !== dependencies.length
-  ) {
-    throw new Error(
-      `source-rootfs shell resolver dependencies are invalid: ${path}`,
-    );
-  }
-  return dependencies;
-}
 
 function requireRegularInput(path: string, label: string): void {
   const stat = lstatSync(path);
@@ -233,46 +158,7 @@ function readRegularInput(path: string, label: string): Uint8Array {
   return new Uint8Array(readFileSync(path));
 }
 
-/**
- * Unpack a package's data zip under `root`, as ordinary files (0644).
- *
- * Used for the small libinput device-quirk database kept available at boot.
- * Optional speech and desktop data use lazy archives instead.
- */
-function unpackDataZip(fs: KandeloImageFs, root: string, zipBytes: Uint8Array): void {
-  ensureDirRecursive(fs, root);
-  for (const entry of parseZipCentralDirectory(zipBytes)) {
-    if (entry.isDirectory) continue;
-    const target = `${root}/${entry.fileName}`;
-    ensureDirRecursive(fs, target.slice(0, target.lastIndexOf("/")));
-    writeVfsBinary(fs, target, extractZipEntry(zipBytes, entry), 0o644);
-  }
-}
 
-/**
- * Bake the SDL2 GLSL playground's shader presets into the image.
- *
- * The playground's source-resolution chain is
- *   1. /home/shaders/<mode>/current.frag       (user-editable)
- *   2. /usr/share/shaders/<mode>/<preset>.frag (preset, baked here)
- *   3. built-in fallback compiled into main.c
- * tunnelwisp is the boot default for both modes; the others are loadable
- * through the editor's Ctrl+L preset browser.
- */
-function writeSdl2ShaderPresets(fs: KandeloImageFs): void {
-  ensureDirRecursive(fs, "/usr/share/shaders/image");
-  ensureDirRecursive(fs, "/usr/share/shaders/sound");
-  for (const preset of SDL2_SHADER_PRESETS) {
-    const source = decodeUtf8(
-      readRegularInput(
-        join(SDL2_PRESET_ROOT, preset.sourcePath),
-        `sdl2 shader preset ${preset.sourcePath}`,
-      ),
-      `sdl2 shader preset ${preset.sourcePath}`,
-    );
-    writeVfsFile(fs, `/usr/share/shaders/${preset.guestPath}`, source);
-  }
-}
 
 function decodeUtf8(bytes: Uint8Array, label: string): string {
   try {
@@ -410,115 +296,6 @@ export const SUPERVISE_FUNCTION = `supervise() {
 `;
 
 /**
- * kandelo-page-terminal, written eagerly to /usr/bin/kandelo-page-terminal: asks the
- * page showing the machine to open a terminal with a command typed at its
- * prompt (web-libs/kandelo-session/src/terminal-request.ts). The ROM exchange
- * handler uses it so a dropped game is a visible, repeatable command.
- */
-const KANDELO_PAGE_TERMINAL_SCRIPT = `#!/bin/sh
-# kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE
-#
-# Ask the page showing this machine to open a terminal and type COMMAND-LINE
-# at its prompt, as the user would, so the command is visible and can be run
-# again from that terminal's history. COMMAND-LINE is one shell command line,
-# used as written. --display: the command draws on a display, so the page
-# stops whatever holds the display and shows it. The display is the
-# framebuffer unless it is kms: a kgpu program draws on the KMS display, and
-# on a kgpu display machine the page runs it in the memory group it needs.
-#
-# The request is a Kandelo exchange output of type
-# application/x-kandelo-terminal-command. Publishing it fails, and so does
-# this command (exit 1), when nothing outside the machine takes outputs; a
-# page that does not open terminals keeps it as an ordinary output.
-usage() {
-    echo "usage: kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE" >&2
-    exit 2
-}
-display=""
-title=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --display|--display=framebuffer) display=framebuffer; shift ;;
-        --display=kms) display=kms; shift ;;
-        --title) [ $# -ge 2 ] || usage; title=$2; shift 2 ;;
-        --) shift; break ;;
-        -*) usage ;;
-        *) break ;;
-    esac
-done
-[ $# -eq 1 ] && [ -n "$1" ] || usage
-command=$1
-[ -n "$title" ] || title=$command
-
-json_string() {
-    printf '"%s"' "$(printf '%s' "$1" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')"
-}
-file=$(mktemp "\${KANDELO_WORK:-\${TMPDIR:-/tmp}}/terminal-request.XXXXXX") || exit 1
-{
-    printf '{"version":1,"command":%s,"title":%s' "$(json_string "$command")" "$(json_string "$title")"
-    [ -z "$display" ] || printf ',"display":"%s"' "$display"
-    printf '}\\n'
-} > "$file" || { rm -f "$file"; exit 1; }
-kandelo-publish --mime application/x-kandelo-terminal-command \\
-    --name "terminal-\${file##*.}.json" "$file" >/dev/null
-rc=$?
-rm -f "$file"
-exit $rc
-`;
-
-/**
- * The image's exchange rules (in /etc): the game machines' and the ROM rule.
- * Each rule's handler is a lazy file its owner package ships (fetched when a
- * matching drop first arrives; kxchgd waits for a handler without a time
- * limit), while the rule itself is eager because kxchgd reads every rule
- * when it starts.
- */
-const GAME_EXCHANGE_RULES: ReadonlyArray<{
-  name: string;
-  handler: string;
-  rule: string;
-  /** The packages the rule needs; a partial shell without them omits it. */
-  owners: readonly string[];
-}> = [
-  {
-    name: "50-doom-wad.handler",
-    handler: "/usr/libexec/kandelo/doom-load-wad",
-    owners: ["fbdoom"],
-    rule: "# A WAD for DOOM: it restarts with it.\nmatch extension .wad\nkind file\nmax-bytes 33554432\nrun /usr/libexec/kandelo/doom-load-wad\n",
-  },
-  {
-    name: "50-quake-pak.handler",
-    handler: "/usr/libexec/kandelo/quake-load-pak",
-    owners: ["tyrquake"],
-    rule: "# A pak0.pak for Quake: it restarts with it.\nmatch extension .pak\nkind file\nmax-bytes 33554432\nrun /usr/libexec/kandelo/quake-load-pak\n",
-  },
-  {
-    name: "60-game-content.handler",
-    handler: "/usr/libexec/kandelo/game-import",
-    // The importer is a Python program.
-    owners: ["game-import", "python-browser-bundle"],
-    rule: "# Inspect ZIP, DOS, ScummVM and console ROM contents before choosing a runtime.\nkind any\nmax-bytes 536870912\nrun /usr/libexec/kandelo/game-import\n",
-  },
-  {
-    // Sorted after the game machines' rules and before the 99-save
-    // catch-all: it takes every drop, plays one holding a ROM, and hands
-    // anything else to exchange-save as the catch-all would.
-    name: "90-retro-rom.handler",
-    handler: "/usr/libexec/kandelo/retro-load-rom",
-    owners: ["retro-emulators"],
-    rule: [
-      "# A drop holding a NES, SNES, Mega Drive, Master System or Game Gear",
-      "# ROM, whatever it is named: kept in ~/roms and played. Anything",
-      "# else is saved to ~/Downloads, as the 99-save catch-all would.",
-      "kind any",
-      "max-bytes 16777216",
-      "run /usr/libexec/kandelo/retro-load-rom",
-      "",
-    ].join("\n"),
-  },
-];
-
-/**
  * The ScummVM demo's launch wrapper, written eagerly to /usr/bin/scummvm.
  * It execs the lazy engine at /usr/libexec/scummvm (an absolute path, so PATH
  * cannot recurse into this wrapper) after two pieces of setup:
@@ -571,7 +348,6 @@ start_engine() {
 supervise /run/user/1000/${program}-launch.pid "$@"
 `;
 }
-const SCUMMVM_LAUNCH_SCRIPT = scummvmLaunchScript("scummvm");
 
 /**
  * The freeware games the ScummVM machine can fetch: one tracked data file,
@@ -1417,7 +1193,7 @@ export function strictResolverFromDependencyEnvironment(
     const artifact = resolverPath.startsWith(packagePrefix)
       ? join(root, resolverPath.slice(packagePrefix.length))
       : join(root, basename(resolverPath));
-    readRegularInput(artifact, `${dependency} dependency output`);
+    requireRegularInput(artifact, `${dependency} dependency output`);
     return artifact;
   };
 }
@@ -1707,32 +1483,11 @@ export async function buildSourceRootfsShellImage(
 
   const bash = readRegularInput(inputs.bashPath, "bash dependency");
   const caBundle = readRegularInput(inputs.caBundlePath, "rootfs CA bundle dependency");
-  const desktop = includes("desktop-data")
-    ? {
-      dataPath: requiredInput(inputs.desktopDataPath, "the desktop data archive"),
-      xkeyboardConfigPath: requiredInput(inputs.xkeyboardConfigPath, "the xkeyboard-config archive"),
-      libinputQuirks: readRegularInput(
-        requiredInput(inputs.libinputQuirksPath, "the libinput quirks archive"),
-        "libinput quirks dependency",
-      ),
-    }
-    : null;
-  if (desktop !== null) {
-    requireRegularInput(desktop.dataPath, "desktop data dependency");
-    requireRegularInput(desktop.xkeyboardConfigPath, "xkeyboard-config dependency");
-  }
-  const espeakNgDataPath = includes("espeak-ng")
-    ? requiredInput(inputs.espeakNgDataPath, "the espeak-ng data archive")
-    : null;
-  if (espeakNgDataPath !== null) {
-    requireRegularInput(espeakNgDataPath, "espeak-ng data dependency");
-  }
-
   // WHY: Bash remains the ordinary account shell and is therefore eager after
   // login. Opening its canonical alias follows a symlink when present,
   // truncating the one lazy inode while preserving both its
   // hard-link ledger and the rootfs's symlink topology.
-  writeVfsBinary(fs, REQUIRED_BASH_ALIASES[0], bash, 0o755);
+  writeVfsBinary(fs, bashEntry.path, bash, bashEntry.mode);
   requireMaterializedBashIdentity(fs, sourceBash, bash);
   requirePreservedLazyState(unrelatedLazyBefore, fs, "Bash materialization");
 
@@ -1755,66 +1510,37 @@ export async function buildSourceRootfsShellImage(
   // Register the exact package ZIPs at their compiled-in guest paths: normal
   // open/read triggers a verified first-use fetch on both Node and browser.
   removeEagerShellCaBundle(fs, caBundle);
-  const dataArchivePaths: Record<string, string | null> = {
-    // A partial shell must not resolve an omitted package merely to build
-    // the archive table; cursor and keymap bytes remain first-use lazy.
-    "cursor-theme": includes("bibata-cursor-theme")
-      ? inputs.resolveArtifact("programs/wasm32/bibata-cursor-theme.zip", "bibata-cursor-theme")
-      : null,
-    "ca-certificates": inputs.caBundlePath,
-    "desktop-data": desktop?.dataPath ?? null,
-    "espeak-ng-data": espeakNgDataPath,
-    // libxkbcommon and GTK use the compiled-in /usr/share/X11/xkb root.
-    "xkeyboard-config": desktop?.xkeyboardConfigPath ?? null,
-  };
+  const dataOverrides: Readonly<Record<string, string>> = { ...inputs.archiveOverrides, "ca-certificates": inputs.caBundlePath };
   for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
     if (!includes(spec.dependency)) continue;
-    registerDeclaredShellLazyArchive(
-      fs,
-      spec,
-      () => requiredInput(dataArchivePaths[spec.id] ?? undefined, `the ${spec.id} archive`),
-    );
+    registerDeclaredShellLazyArchive(fs, spec, (artifact, owner) =>
+      dataOverrides[spec.id] ?? inputs.resolveArtifact(artifact, owner));
   }
   // wlcompositor's statically linked libinput reads its device quirks from
   // LIBINPUT_QUIRKS_DIR, compiled in as /usr/share/libinput.
-  if (desktop !== null) unpackDataZip(fs, "/usr/share/libinput", desktop.libinputQuirks);
+  for (const archive of SHELL_EAGER_ARCHIVES) {
+    if (archive.id === "terminfo" || !includes(archive.package)) continue;
+    const path = inputs.archiveOverrides?.[archive.id] ?? inputs.resolveArtifact(archive.url, archive.package);
+    installEagerDataArchive(fs, archive, path);
+  }
   // The DOOM and Quake engines, their launch wrappers (/usr/bin/fbdoom,
   // /usr/bin/doom-launch, /usr/bin/quake) and their exchange handlers are lazy
   // files the fbdoom and tyrquake packages ship (SHELL_LAZY_BINARY_SPECS).
   // The verified shareware archive is static data. The unprivileged wrapper
   // extracts its playable data into /var/games/quake, never into /usr.
-  ensureDirRecursive(fs, "/usr/share");
-  if (includes("tyrquake")) ensureDirRecursive(fs, "/usr/share/quake");
-  // ScummVM: the engine, its plugins and its GUI data are lazy; only the launch
-  // wrapper, scummvm-play and its catalog are eager. Game data is either the
-  // user's own upload or a freeware game scummvm-play fetches; both land in
-  // /var/games/scummvm; the image account owns that mutable game directory.
-  for (const program of ["scummvm"] as const) {
-    if (!includes(program)) continue;
-    writeVfsBinary(
-      fs,
-      `/usr/bin/${program}`,
-      new TextEncoder().encode(scummvmLaunchScript(program)),
-      0o755,
-    );
-    writeVfsBinary(
-      fs,
-      `/usr/bin/${program}-play`,
-      new TextEncoder().encode(scummvmPlayScript(program)),
-      0o755,
-    );
-    ensureDirRecursive(fs, "/usr/share/scummvm-play");
-    writeVfsBinary(
-      fs,
-      SCUMMVM_PLAY_CATALOG,
-      new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)),
-      0o644,
-    );
-    ensureDirRecursive(fs, "/var/games/scummvm");
+  const gameData = readShellManifestFragment("game-data");
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "quake"), includes);
+  // ScummVM's engine, plugins and data are lazy. Its launchers and freeware
+  // catalog are available before the engine is fetched.
+  if (includes("scummvm")) {
+    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes, artifact => {
+      const script = artifact === "launch" ? scummvmLaunchScript("scummvm") : scummvmPlayScript("scummvm");
+      return new TextEncoder().encode(script);
+    });
+    installManifestNodes(fs, readShellManifestFragment("scummvm-data"), undefined, () =>
+      new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)));
   }
-  // DOOM: the machine command supervises fbdoom; a WAD sent to the machine
-  // lands in /var/games/doom, owned by the unprivileged handler account.
-  if (includes("fbdoom")) ensureDirRecursive(fs, "/usr/share/doom");
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "doom"), includes);
   // The emulators, their starter ROMs, the retro-run launcher and the ROM
   // exchange handler are lazy files the retro-emulators package ships; the
   // game importer (game-play, game-import, game-import.py) is the
@@ -1822,10 +1548,10 @@ export async function buildSourceRootfsShellImage(
   // The page publisher belongs to the base shell, while kandelo-terminal is
   // SFWBar's native Foot launcher. Sharing a path overwrites that lazy file
   // canonically and makes independent partial images claim an unselected app.
-  writeVfsBinary(fs, "/usr/bin/kandelo-page-terminal", new TextEncoder().encode(KANDELO_PAGE_TERMINAL_SCRIPT), 0o755);
+  installManifestNodes(fs, readShellManifestFragment("page-terminal"));
   // The image's Kandelo exchange handlers and their rules. The rules
   // go in the image's rule directory, which the base rootfs declares
-  // (images/rootfs/MANIFEST) with the ownership kxchgd checks; creating it
+  // (rootfs.kandelo-manifest) with the ownership kxchgd checks; creating it
   // here would hide a base that lacks it. Rule files are root-owned and not
   // group- or world-writable, as kxchgd requires.
   const rulesDir = "/etc/kandelo/exchange-handlers.d";
@@ -1833,7 +1559,7 @@ export async function buildSourceRootfsShellImage(
   try {
     rulesStat = fs.stat(rulesDir);
   } catch (error) {
-    throw new Error(`source rootfs is missing ${rulesDir} (images/rootfs/MANIFEST)`, { cause: error });
+    throw new Error(`source rootfs is missing ${rulesDir} (rootfs.kandelo-manifest)`, { cause: error });
   }
   if ((rulesStat.mode & FILE_TYPE_MASK) !== DIRECTORY_MODE) {
     throw new Error(`${rulesDir} must be a directory`);
@@ -1853,10 +1579,15 @@ export async function buildSourceRootfsShellImage(
     }
   }
   ensureDirRecursive(fs, "/usr/libexec/kandelo");
-  for (const { name, handler, rule, owners } of GAME_EXCHANGE_RULES) {
-    if (!owners.every(includes)) continue;
-    // A rule whose handler no selected package installed would hand every
-    // matching drop to a missing program.
+  const exchangeRules = readShellManifestFragment("exchange-rules").filter((entry): entry is ManifestNode =>
+    entry.kind === "node" && entry.package !== undefined && includes(entry.package) &&
+    (entry.requires ?? []).every(includes));
+  for (const entry of exchangeRules) {
+    if (!entry.src) throw new Error(`Exchange rule is missing its source: ${entry.path}`);
+    const rule = readFileSync(fileURLToPath(new URL(`../../../${entry.src}`, import.meta.url)), "utf8");
+    const handler = /^run (\/[^\s]+)$/m.exec(rule)?.[1];
+    const name = basename(entry.path);
+    if (!handler) throw new Error(`Exchange rule ${name} needs an absolute handler path`);
     let handlerStat;
     try {
       handlerStat = fs.stat(handler);
@@ -1866,25 +1597,11 @@ export async function buildSourceRootfsShellImage(
     if ((handlerStat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE || (handlerStat.mode & EXECUTE_BITS) === 0) {
       throw new Error(`exchange rule ${name} runs ${handler}, which is not an executable file`);
     }
-    writeVfsBinary(fs, `${rulesDir}/${name}`, new TextEncoder().encode(rule), 0o644);
   }
-  // Create the id1 game dir too: the pak handler writes
-  // /var/games/quake/id1/pak0.pak directly, and that path must work even
-  // offline when no quake106.zip was staged and the wrapper's own
-  // `mkdir -p id1` never ran.
-  if (includes("tyrquake")) ensureDirRecursive(fs, "/var/games/quake/id1");
-  if (includes("fbdoom")) ensureDirRecursive(fs, "/var/games/doom");
-  for (const [path, owner] of [
-    ["/var/games/quake", "tyrquake"],
-    ["/var/games/quake/id1", "tyrquake"],
-    ["/var/games/doom", "fbdoom"],
-    ["/var/games/scummvm", "scummvm"],
-  ] as const) {
-    if (!includes(owner)) continue;
-    fs.chown(path, 1000, 1000);
-    fs.chmod(path, 0o755);
-  }
-  if (includes("sdl2-demo")) writeSdl2ShaderPresets(fs);
+  installManifestNodes(fs, exchangeRules);
+  // The Quake exchange handler writes pak0.pak directly into id1.
+  installManifestNodes(fs, readShellManifestFragment("game-state"), includes);
+  installManifestNodes(fs, readShellManifestFragment("sdl2-presets"), includes);
   // WHY: the package shell must not promise optional programs it does not own.
   // Bind its extra profiles to executable bytes so a metadata-only edit cannot
   // advertise a demo that boots successfully but never launches its workload.
@@ -1990,17 +1707,8 @@ const REQUIRED_FLAGS = [
   "--demo-config",
   "--demo-profile-overlay",
   "--eager-budget",
-  "--dependency-contract",
   "--out",
 ] as const;
-
-/** Inputs only a selection that includes their package needs. */
-const SELECTED_INPUT_FLAGS: ReadonlyArray<{ flag: string; pkg: string }> = [
-  { flag: "--desktop-data", pkg: "desktop-data" },
-  { flag: "--libinput-quirks", pkg: "desktop-data" },
-  { flag: "--xkeyboard-config", pkg: "desktop-data" },
-  { flag: "--espeak-ng-data", pkg: "espeak-ng" },
-];
 
 /**
  * Read `--selection <file>`: `{"schema": 1, "packages": [...]}`, every
@@ -2024,7 +1732,6 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
   const values = new Map<string, string>();
   const allowed = new Set<string>([
     ...REQUIRED_FLAGS,
-    ...SELECTED_INPUT_FLAGS.map(({ flag }) => flag),
     "--selection",
   ]);
   for (let index = 0; index < argv.length; index += 2) {
@@ -2040,13 +1747,8 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
       throw new Error(
         "usage: build-source-rootfs-shell-image.ts " +
           "--rootfs <rootfs.kandelo-disk> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
-          "--desktop-data <kandelo-desktop-data.zip> " +
-          "--libinput-quirks <libinput-quirks.zip> " +
-          "--xkeyboard-config <xkeyboard-config.zip> " +
-          "--espeak-ng-data <espeak-ng-data.zip> " +
           "--demo-config <demo.json> --demo-profile-overlay <profiles.json> " +
           "--eager-budget <eager-budget.json> " +
-          "--dependency-contract <dependencies.json> " +
           "[--selection <selection.json>] " +
           "--out <shell.kandelo-disk>",
       );
@@ -2064,27 +1766,10 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
       throw new Error(`source-rootfs shell composer is missing a required input: ${flag}`);
     }
   }
-  for (const { flag, pkg } of SELECTED_INPUT_FLAGS) {
-    const needed = selectionIncludes(selection, pkg);
-    if (needed !== values.has(flag)) {
-      throw new Error(
-        needed
-          ? `source-rootfs shell composer is missing a required input: ${flag}`
-          : `${flag} belongs to ${pkg}, which this shell does not select`,
-      );
-    }
-  }
-  const contractDependencies = readSourceRootfsShellResolverDependencies(
-    values.get("--dependency-contract")!,
-  );
   return {
     rootfsPath: values.get("--rootfs")!,
     caBundlePath: values.get("--ca-bundle")!,
     bashPath: values.get("--bash")!,
-    desktopDataPath: values.get("--desktop-data"),
-    libinputQuirksPath: values.get("--libinput-quirks"),
-    xkeyboardConfigPath: values.get("--xkeyboard-config"),
-    espeakNgDataPath: values.get("--espeak-ng-data"),
     demoConfigPath: values.get("--demo-config")!,
     demoProfileOverlayPath: values.get("--demo-profile-overlay")!,
     eagerBudgetPath: values.get("--eager-budget")!,
@@ -2094,7 +1779,7 @@ function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
     // that reached for anything else fails here instead of pulling it in.
     resolveArtifact: strictResolverFromDependencyEnvironment(
       process.env,
-      new Set(contractDependencies.filter((name) => selectionIncludes(selection, name))),
+      new Set(SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES.filter(name => selectionIncludes(selection, name))),
     ),
   };
 }

@@ -1,0 +1,610 @@
+# @section eager-files
+# Materialize bash in place to preserve the base image's inode and aliases.
+/bin/bash f 0755 artifact=programs/wasm32/bash/bash.wasm package=bash id=bash
+
+# @section eager-archives
+# Terminfo is needed by every terminal application. The compositor reads
+# libinput's small device-quirk database at startup.
+archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve required=share/terminfo/x/xterm-256color package=ncurses id=terminfo
+archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput fmode=0644 package=desktop-data id=libinput-quirks
+
+# @section programs
+# Deferred programs, helpers and individual data files.
+/usr/bin/linux-run f 0755 artifact=programs/wasm32/linux-run.wasm lazy_url=kandelo-lazy:programs/wasm32/linux-run.wasm package=linux-run id=linux-run
+/usr/bin/llvm-cov f 0755 artifact=programs/wasm32/rust-coverage-tools/llvm-cov.wasm lazy_url=kandelo-lazy:programs/wasm32/rust-coverage-tools/llvm-cov.wasm package=rust-coverage-tools id=llvm-cov
+/usr/bin/llvm-profdata f 0755 artifact=programs/wasm32/rust-coverage-tools/llvm-profdata.wasm lazy_url=kandelo-lazy:programs/wasm32/rust-coverage-tools/llvm-profdata.wasm package=rust-coverage-tools id=llvm-profdata
+/usr/libexec/cargo f 0755 artifact=programs/wasm32/cargo.wasm lazy_url=kandelo-lazy:programs/wasm32/cargo.wasm package=cargo id=cargo
+/usr/libexec/rustc f 0755 artifact=programs/wasm32/rustc/rustc.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustc.wasm package=rustc id=rustc
+/usr/libexec/rustdoc f 0755 artifact=programs/wasm32/rustc/rustdoc.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustdoc.wasm package=rustc id=rustdoc
+/usr/bin/rustfmt f 0755 artifact=programs/wasm32/rustc/rustfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustfmt.wasm package=rustc id=rustfmt
+/usr/bin/cargo-fmt f 0755 artifact=programs/wasm32/rustc/cargo-fmt.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/cargo-fmt.wasm package=rustc id=cargo-fmt
+/usr/bin/cargo-fmt.wasm l 0777 target=/usr/bin/cargo-fmt package=rustc
+/usr/bin/cargo-clippy f 0755 artifact=programs/wasm32/rustc/cargo-clippy.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/cargo-clippy.wasm package=rustc id=cargo-clippy
+/usr/bin/cargo-clippy.wasm l 0777 target=/usr/bin/cargo-clippy package=rustc
+/usr/libexec/clippy-driver f 0755 artifact=programs/wasm32/rustc/clippy-driver.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/clippy-driver.wasm package=rustc id=clippy-driver
+/usr/bin/kandelo-rustc f 0755 artifact=programs/wasm32/kandelo-rustc.wasm lazy_url=kandelo-lazy:programs/wasm32/kandelo-rustc.wasm package=kandelo-rustc id=kandelo-rustc
+/usr/bin/rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/wasm32posix-rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/rustdoc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/clippy-driver l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/cargo l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
+/usr/bin/redis-cli f 0755 artifact=programs/redis/redis-cli.wasm lazy_url=kandelo-lazy:programs/redis/redis-cli.wasm package=redis id=redis-cli
+/usr/bin/mariadb f 0755 artifact=programs/mariadb/mariadb.wasm lazy_url=kandelo-lazy:programs/mariadb/mariadb.wasm package=mariadb id=mariadb
+/usr/bin/mysql l 0777 target=/usr/bin/mariadb package=mariadb
+/bin/coreutils f 0755 artifact=programs/coreutils/coreutils.wasm lazy_url=kandelo-lazy:programs/coreutils/coreutils.wasm package=coreutils id=coreutils
+/usr/bin/arch l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/b2sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/base32 l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/base64 l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/basename l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/basenc l 0777 target=/bin/coreutils package=coreutils
+/bin/cat l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/chcon l 0777 target=/bin/coreutils package=coreutils
+/bin/chgrp l 0777 target=/bin/coreutils package=coreutils
+/bin/chmod l 0777 target=/bin/coreutils package=coreutils
+/bin/chown l 0777 target=/bin/coreutils package=coreutils
+/usr/sbin/chroot l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/cksum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/comm l 0777 target=/bin/coreutils package=coreutils
+/bin/cp l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/csplit l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/cut l 0777 target=/bin/coreutils package=coreutils
+/bin/date l 0777 target=/bin/coreutils package=coreutils
+/bin/dd l 0777 target=/bin/coreutils package=coreutils
+/bin/df l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/dir l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/dircolors l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/dirname l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/du l 0777 target=/bin/coreutils package=coreutils
+/bin/echo l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/env l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/expand l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/expr l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/factor l 0777 target=/bin/coreutils package=coreutils
+/bin/false l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/fmt l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/fold l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/groups l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/head l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/hostid l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/id l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/install l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/join l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/link l 0777 target=/bin/coreutils package=coreutils
+/bin/ln l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/logname l 0777 target=/bin/coreutils package=coreutils
+/bin/ls l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/md5sum l 0777 target=/bin/coreutils package=coreutils
+/bin/mkdir l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/mkfifo l 0777 target=/bin/coreutils package=coreutils
+/bin/mknod l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/mktemp l 0777 target=/bin/coreutils package=coreutils
+/bin/mv l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/nice l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/nl l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/nohup l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/nproc l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/numfmt l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/od l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/paste l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/pathchk l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/pr l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/printenv l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/printf l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/ptx l 0777 target=/bin/coreutils package=coreutils
+/bin/pwd l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/readlink l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/realpath l 0777 target=/bin/coreutils package=coreutils
+/bin/rm l 0777 target=/bin/coreutils package=coreutils
+/bin/rmdir l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/runcon l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/seq l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sha1sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sha224sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sha256sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sha384sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sha512sum l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/shred l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/shuf l 0777 target=/bin/coreutils package=coreutils
+/bin/sleep l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sort l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/split l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/stat l 0777 target=/bin/coreutils package=coreutils
+/bin/stty l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/sum l 0777 target=/bin/coreutils package=coreutils
+/bin/sync l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tac l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tail l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tee l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/test l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/timeout l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/touch l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tr l 0777 target=/bin/coreutils package=coreutils
+/bin/true l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/truncate l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tsort l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/tty l 0777 target=/bin/coreutils package=coreutils
+/bin/uname l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/unexpand l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/uniq l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/unlink l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/vdir l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/wc l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/whoami l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/yes l 0777 target=/bin/coreutils package=coreutils
+/usr/bin/[ l 0777 target=/bin/coreutils package=coreutils
+/bin/grep f 0755 artifact=programs/grep/grep.wasm lazy_url=kandelo-lazy:programs/grep/grep.wasm package=grep id=grep
+/bin/egrep l 0777 target=/bin/grep package=grep
+/bin/fgrep l 0777 target=/bin/grep package=grep
+/bin/sed f 0755 artifact=programs/sed/sed.wasm lazy_url=kandelo-lazy:programs/sed/sed.wasm package=sed id=sed
+/usr/bin/bc f 0755 artifact=programs/bc.wasm lazy_url=kandelo-lazy:programs/bc.wasm package=bc id=bc
+/usr/bin/file f 0755 artifact=programs/file/file.wasm lazy_url=kandelo-lazy:programs/file/file.wasm package=file id=file
+/usr/bin/less f 0755 artifact=programs/less.wasm lazy_url=kandelo-lazy:programs/less.wasm package=less id=less
+/usr/bin/m4 f 0755 artifact=programs/m4.wasm lazy_url=kandelo-lazy:programs/m4.wasm package=m4 id=m4
+/usr/bin/make f 0755 artifact=programs/make.wasm lazy_url=kandelo-lazy:programs/make.wasm package=make id=make
+/bin/tar f 0755 artifact=programs/tar.wasm lazy_url=kandelo-lazy:programs/tar.wasm package=tar id=tar
+/usr/bin/curl f 0755 artifact=programs/curl/curl.wasm lazy_url=kandelo-lazy:programs/curl/curl.wasm package=curl id=curl
+/usr/bin/nc f 0755 artifact=programs/netcat/nc.wasm lazy_url=kandelo-lazy:programs/netcat/nc.wasm package=netcat id=netcat
+/usr/bin/netcat l 0777 target=/usr/bin/nc package=netcat
+/usr/bin/wget f 0755 artifact=programs/wget.wasm lazy_url=kandelo-lazy:programs/wget.wasm package=wget id=wget
+/usr/bin/git f 0755 artifact=programs/git/git.wasm lazy_url=kandelo-lazy:programs/git/git.wasm package=git id=git
+/usr/bin/jq f 0755 artifact=programs/jq.wasm lazy_url=kandelo-lazy:programs/jq.wasm package=jq id=jq
+/usr/share/man/mandoc.db f 0644 artifact=programs/man-index.db lazy_url=kandelo-lazy:programs/man-index.db package=man-index id=man-index
+/usr/bin/wasm-fork-instrument f 0755 artifact=programs/wasm-fork-instrument.wasm lazy_url=kandelo-lazy:programs/wasm-fork-instrument.wasm package=wasm-fork-instrument id=wasm-fork-instrument
+/usr/bin/php f 0755 artifact=programs/php/php.wasm lazy_url=kandelo-lazy:programs/php/php.wasm package=php id=php
+/usr/lib/php/extensions/gd.so f 0644 artifact=programs/php/gd.so lazy_url=kandelo-lazy:programs/php/gd.so package=php id=php-gd
+/usr/bin/ffmpeg f 0755 artifact=programs/ffmpeg/ffmpeg.wasm lazy_url=kandelo-lazy:programs/ffmpeg/ffmpeg.wasm package=ffmpeg id=ffmpeg
+/usr/bin/ffprobe f 0755 artifact=programs/ffmpeg/ffprobe.wasm lazy_url=kandelo-lazy:programs/ffmpeg/ffprobe.wasm package=ffmpeg id=ffprobe
+/usr/bin/ffplay f 0755 artifact=programs/ffmpeg/ffplay.wasm lazy_url=kandelo-lazy:programs/ffmpeg/ffplay.wasm package=ffmpeg id=ffplay
+/usr/bin/git-remote-http f 0755 artifact=programs/git/git-remote-http.wasm lazy_url=kandelo-lazy:programs/git/git-remote-http.wasm package=git id=git-remote-http
+/usr/bin/git-remote-https l 0777 target=/usr/bin/git-remote-http package=git
+/usr/bin/git-remote-ftp l 0777 target=/usr/bin/git-remote-http package=git
+/usr/bin/git-remote-ftps l 0777 target=/usr/bin/git-remote-http package=git
+/bin/gzip f 0755 artifact=programs/gzip.wasm lazy_url=kandelo-lazy:programs/gzip.wasm package=gzip id=gzip
+/bin/gunzip l 0777 target=/bin/gzip package=gzip
+/bin/zcat l 0777 target=/bin/gzip package=gzip
+/usr/bin/bzip2 f 0755 artifact=programs/bzip2.wasm lazy_url=kandelo-lazy:programs/bzip2.wasm package=bzip2 id=bzip2
+/usr/bin/bunzip2 l 0777 target=/usr/bin/bzip2 package=bzip2
+/usr/bin/bzcat l 0777 target=/usr/bin/bzip2 package=bzip2
+/usr/bin/xz f 0755 artifact=programs/xz.wasm lazy_url=kandelo-lazy:programs/xz.wasm package=xz id=xz
+/usr/bin/unxz l 0777 target=/usr/bin/xz package=xz
+/usr/bin/xzcat l 0777 target=/usr/bin/xz package=xz
+/usr/bin/lzma l 0777 target=/usr/bin/xz package=xz
+/usr/bin/unlzma l 0777 target=/usr/bin/xz package=xz
+/usr/bin/lzcat l 0777 target=/usr/bin/xz package=xz
+/usr/bin/zstd f 0755 artifact=programs/zstd.wasm lazy_url=kandelo-lazy:programs/zstd.wasm package=zstd id=zstd
+/usr/bin/unzstd l 0777 target=/usr/bin/zstd package=zstd
+/usr/bin/zstdcat l 0777 target=/usr/bin/zstd package=zstd
+/usr/bin/zip f 0755 artifact=programs/zip.wasm lazy_url=kandelo-lazy:programs/zip.wasm package=zip id=zip
+/usr/bin/unzip f 0755 artifact=programs/unzip/unzip.wasm lazy_url=kandelo-lazy:programs/unzip/unzip.wasm package=unzip id=unzip
+/usr/bin/zipinfo l 0777 target=/usr/bin/unzip package=unzip
+/usr/bin/funzip l 0777 target=/usr/bin/unzip package=unzip
+/usr/bin/lsof f 0755 artifact=programs/lsof.wasm lazy_url=kandelo-lazy:programs/lsof.wasm package=lsof id=lsof
+/usr/bin/nano f 0755 artifact=programs/nano.wasm lazy_url=kandelo-lazy:programs/nano.wasm package=nano id=nano
+/usr/bin/tmux f 0755 artifact=programs/tmux.wasm lazy_url=kandelo-lazy:programs/tmux.wasm package=tmux id=tmux
+/usr/bin/termchat f 0755 artifact=programs/termchat/termchat.wasm lazy_url=kandelo-lazy:programs/termchat/termchat.wasm package=termchat id=termchat
+/usr/bin/tree f 0755 artifact=programs/zigcli/tree.wasm lazy_url=kandelo-lazy:programs/zigcli/tree.wasm package=zigcli id=tree
+/usr/bin/loc f 0755 artifact=programs/zigcli/loc.wasm lazy_url=kandelo-lazy:programs/zigcli/loc.wasm package=zigcli id=loc
+/usr/bin/hexdump f 0755 artifact=programs/zigcli/hexdump.wasm lazy_url=kandelo-lazy:programs/zigcli/hexdump.wasm package=zigcli id=hexdump
+/usr/bin/foot f 0755 artifact=programs/foot/foot.wasm lazy_url=kandelo-lazy:programs/foot/foot.wasm package=foot id=foot
+/usr/bin/love f 0755 artifact=programs/love/love.wasm lazy_url=kandelo-lazy:programs/love/love.wasm package=love id=love
+/usr/bin/cage f 0755 artifact=programs/cage/cage.wasm lazy_url=kandelo-lazy:programs/cage/cage.wasm package=cage id=cage
+/usr/bin/sway f 0755 artifact=programs/sway/sway.wasm lazy_url=kandelo-lazy:programs/sway/sway.wasm package=sway id=sway
+/usr/bin/swaybar f 0755 artifact=programs/sway/swaybar.wasm lazy_url=kandelo-lazy:programs/sway/swaybar.wasm package=sway id=swaybar
+/usr/bin/swaynag f 0755 artifact=programs/sway/swaynag.wasm lazy_url=kandelo-lazy:programs/sway/swaynag.wasm package=sway id=swaynag
+/usr/bin/swaymsg f 0755 artifact=programs/sway/swaymsg.wasm lazy_url=kandelo-lazy:programs/sway/swaymsg.wasm package=sway id=swaymsg
+/usr/share/backgrounds/sway/Sway_Wallpaper_Blue_1920x1080.png f 0644 artifact=programs/sway/Sway_Wallpaper_Blue_1920x1080.png lazy_url=kandelo-lazy:programs/sway/Sway_Wallpaper_Blue_1920x1080.png package=sway id=sway-wallpaper
+/usr/bin/swaybg f 0755 artifact=programs/swaybg/swaybg.wasm lazy_url=kandelo-lazy:programs/swaybg/swaybg.wasm package=swaybg id=swaybg
+/usr/bin/sfwbar f 0755 artifact=programs/sfwbar/sfwbar.wasm lazy_url=kandelo-lazy:programs/sfwbar/sfwbar.wasm package=sfwbar id=sfwbar
+/usr/bin/kandelo-sfwbar f 0755 artifact=programs/sfwbar/kandelo-sfwbar lazy_url=kandelo-lazy:programs/sfwbar/kandelo-sfwbar package=sfwbar id=kandelo-sfwbar
+/etc/xdg/sfwbar/sfwbar.config f 0644 artifact=programs/sfwbar/sfwbar.config lazy_url=kandelo-lazy:programs/sfwbar/sfwbar.config package=sfwbar id=sfwbar-config
+/etc/xdg/sfwbar/sway.config f 0644 artifact=programs/sfwbar/sway.config lazy_url=kandelo-lazy:programs/sfwbar/sway.config package=sfwbar id=sfwbar-sway-config
+/etc/xdg/sfwbar/winops.widget f 0644 artifact=programs/sfwbar/winops.widget lazy_url=kandelo-lazy:programs/sfwbar/winops.widget package=sfwbar id=sfwbar-winops
+/usr/bin/kandelo-terminal f 0755 artifact=programs/sfwbar/kandelo-terminal lazy_url=kandelo-lazy:programs/sfwbar/kandelo-terminal package=sfwbar id=kandelo-terminal
+/usr/share/applications/kandelo-terminal.desktop f 0644 artifact=programs/sfwbar/kandelo-terminal.desktop lazy_url=kandelo-lazy:programs/sfwbar/kandelo-terminal.desktop package=sfwbar id=sfwbar-terminal-desktop
+/usr/share/applications/scummvm.desktop f 0644 artifact=programs/sfwbar/scummvm.desktop lazy_url=kandelo-lazy:programs/sfwbar/scummvm.desktop package=sfwbar id=sfwbar-scummvm-desktop
+/etc/sway/config f 0644 artifact=programs/sway/sway.conf lazy_url=kandelo-lazy:programs/sway/sway.conf package=sway id=sway-config
+/usr/bin/dosbox-pure f 0755 artifact=programs/dosbox-pure/dosbox-pure.wasm lazy_url=kandelo-lazy:programs/dosbox-pure/dosbox-pure.wasm package=dosbox-pure id=dosbox-pure
+/usr/bin/dos-play f 0755 artifact=programs/dosbox-pure/bin/dos-play lazy_url=kandelo-lazy:programs/dosbox-pure/bin/dos-play package=dosbox-pure id=dos-play
+/usr/share/dos-play/games.tsv f 0644 artifact=programs/dosbox-pure/share/dos-play/games.tsv lazy_url=kandelo-lazy:programs/dosbox-pure/share/dos-play/games.tsv package=dosbox-pure id=dos-play-games.tsv
+/usr/share/dos-play/DOSDEF-UNLICENSE.txt f 0644 artifact=programs/dosbox-pure/share/dos-play/DOSDEF-UNLICENSE.txt lazy_url=kandelo-lazy:programs/dosbox-pure/share/dos-play/DOSDEF-UNLICENSE.txt package=dosbox-pure id=dos-play-DOSDEF-UNLICENSE.txt
+/usr/bin/game-play f 0755 artifact=programs/game-import/game-play lazy_url=kandelo-lazy:programs/game-import/game-play package=game-import id=game-play
+/usr/libexec/kandelo/game-import f 0755 artifact=programs/game-import/game-import lazy_url=kandelo-lazy:programs/game-import/game-import package=game-import id=game-import
+/usr/libexec/kandelo/game-import.py f 0644 artifact=programs/game-import/game-import.py lazy_url=kandelo-lazy:programs/game-import/game-import.py package=game-import id=game-import-py
+/usr/libexec/scummvm f 0755 artifact=programs/scummvm/scummvm.wasm lazy_url=kandelo-lazy:programs/scummvm/scummvm.wasm package=scummvm id=scummvm
+/usr/share/scummvm/scummremastered.zip f 0644 artifact=programs/scummvm/share/scummvm/scummremastered.zip lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/scummremastered.zip package=scummvm id=scummvm-theme-remastered
+/usr/share/scummvm/scummmodern.zip f 0644 artifact=programs/scummvm/share/scummvm/scummmodern.zip lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/scummmodern.zip package=scummvm id=scummvm-theme-modern
+/usr/share/scummvm/scummclassic.zip f 0644 artifact=programs/scummvm/share/scummvm/scummclassic.zip lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/scummclassic.zip package=scummvm id=scummvm-theme-classic
+/usr/share/scummvm/gui-icons.dat f 0644 artifact=programs/scummvm/share/scummvm/gui-icons.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/gui-icons.dat package=scummvm id=scummvm-gui-icons
+/usr/share/scummvm/fonts.dat f 0644 artifact=programs/scummvm/share/scummvm/fonts.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/fonts.dat package=scummvm id=scummvm-fonts
+/usr/share/scummvm/drascula.dat f 0644 artifact=programs/scummvm/share/scummvm/drascula.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/drascula.dat package=scummvm id=scummvm-engine-data-drascula.dat
+/usr/share/scummvm/lure.dat f 0644 artifact=programs/scummvm/share/scummvm/lure.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/lure.dat package=scummvm id=scummvm-engine-data-lure.dat
+/usr/share/scummvm/queen.tbl f 0644 artifact=programs/scummvm/share/scummvm/queen.tbl lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/queen.tbl package=scummvm id=scummvm-engine-data-queen.tbl
+/usr/share/scummvm/sky.cpt f 0644 artifact=programs/scummvm/share/scummvm/sky.cpt lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/sky.cpt package=scummvm id=scummvm-engine-data-sky.cpt
+/usr/share/scummvm/got.gfx f 0644 artifact=programs/scummvm/share/scummvm/got.gfx lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/got.gfx package=scummvm id=scummvm-engine-data-got.gfx
+/usr/share/scummvm/got.aud f 0644 artifact=programs/scummvm/share/scummvm/got.aud lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/got.aud package=scummvm id=scummvm-engine-data-got.aud
+/usr/share/scummvm/macgui.dat f 0644 artifact=programs/scummvm/share/scummvm/macgui.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/macgui.dat package=scummvm id=scummvm-engine-data-macgui.dat
+/usr/share/scummvm/classicmacfonts.dat f 0644 artifact=programs/scummvm/share/scummvm/classicmacfonts.dat lazy_url=kandelo-lazy:programs/scummvm/share/scummvm/classicmacfonts.dat package=scummvm id=scummvm-engine-data-classicmacfonts.dat
+/usr/lib/scummvm/libscumm.so f 0644 artifact=programs/scummvm/lib/scummvm/libscumm.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libscumm.so package=scummvm id=scummvm-engine-scumm
+/usr/lib/scummvm/libsky.so f 0644 artifact=programs/scummvm/lib/scummvm/libsky.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libsky.so package=scummvm id=scummvm-engine-sky
+/usr/lib/scummvm/libdrascula.so f 0644 artifact=programs/scummvm/lib/scummvm/libdrascula.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libdrascula.so package=scummvm id=scummvm-engine-drascula
+/usr/lib/scummvm/libdreamweb.so f 0644 artifact=programs/scummvm/lib/scummvm/libdreamweb.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libdreamweb.so package=scummvm id=scummvm-engine-dreamweb
+/usr/lib/scummvm/libqueen.so f 0644 artifact=programs/scummvm/lib/scummvm/libqueen.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libqueen.so package=scummvm id=scummvm-engine-queen
+/usr/lib/scummvm/libgot.so f 0644 artifact=programs/scummvm/lib/scummvm/libgot.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libgot.so package=scummvm id=scummvm-engine-got
+/usr/lib/scummvm/libgriffon.so f 0644 artifact=programs/scummvm/lib/scummvm/libgriffon.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libgriffon.so package=scummvm id=scummvm-engine-griffon
+/usr/lib/scummvm/liblure.so f 0644 artifact=programs/scummvm/lib/scummvm/liblure.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/liblure.so package=scummvm id=scummvm-engine-lure
+/usr/lib/scummvm/libadl.so f 0644 artifact=programs/scummvm/lib/scummvm/libadl.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libadl.so package=scummvm id=scummvm-engine-adl
+/usr/lib/scummvm/libparallaction.so f 0644 artifact=programs/scummvm/lib/scummvm/libparallaction.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libparallaction.so package=scummvm id=scummvm-engine-parallaction
+/usr/lib/scummvm/libcge.so f 0644 artifact=programs/scummvm/lib/scummvm/libcge.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libcge.so package=scummvm id=scummvm-engine-cge
+/usr/lib/scummvm/libcge2.so f 0644 artifact=programs/scummvm/lib/scummvm/libcge2.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libcge2.so package=scummvm id=scummvm-engine-cge2
+/usr/lib/scummvm/libsludge.so f 0644 artifact=programs/scummvm/lib/scummvm/libsludge.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libsludge.so package=scummvm id=scummvm-engine-sludge
+/usr/lib/scummvm/libwage.so f 0644 artifact=programs/scummvm/lib/scummvm/libwage.so lazy_url=kandelo-lazy:programs/scummvm/lib/scummvm/libwage.so package=scummvm id=scummvm-engine-wage
+/usr/bin/fceumm f 0755 artifact=programs/retro-emulators/fceumm.wasm lazy_url=kandelo-lazy:programs/retro-emulators/fceumm.wasm package=retro-emulators id=fceumm
+/usr/bin/retro-nes l 0777 target=/usr/bin/fceumm package=retro-emulators
+/usr/bin/genesis-plus-gx f 0755 artifact=programs/retro-emulators/genesis-plus-gx.wasm lazy_url=kandelo-lazy:programs/retro-emulators/genesis-plus-gx.wasm package=retro-emulators id=genesis-plus-gx
+/usr/bin/retro-genesis l 0777 target=/usr/bin/genesis-plus-gx package=retro-emulators
+/usr/bin/snes9x f 0755 artifact=programs/retro-emulators/snes9x.wasm lazy_url=kandelo-lazy:programs/retro-emulators/snes9x.wasm package=retro-emulators id=snes9x
+/usr/bin/retro-snes l 0777 target=/usr/bin/snes9x package=retro-emulators
+/usr/bin/retro-run f 0755 artifact=programs/retro-emulators/bin/retro-run lazy_url=kandelo-lazy:programs/retro-emulators/bin/retro-run package=retro-emulators id=retro-run
+/usr/libexec/kandelo/retro-load-rom f 0755 artifact=programs/retro-emulators/libexec/retro-load-rom lazy_url=kandelo-lazy:programs/retro-emulators/libexec/retro-load-rom package=retro-emulators id=retro-load-rom
+/usr/share/retro-emulators/roms/240pee.nes f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pee.nes lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pee.nes package=retro-emulators id=retro-emulators-rom-nes
+/usr/share/retro-emulators/roms/240pSuite-md-1.21.bin f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pSuite-md-1.21.bin lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pSuite-md-1.21.bin package=retro-emulators id=retro-emulators-rom-md
+/usr/share/retro-emulators/roms/240pSuite-snes-1.03.sfc f 0644 artifact=programs/retro-emulators/share/retro-emulators/roms/240pSuite-snes-1.03.sfc lazy_url=kandelo-lazy:programs/retro-emulators/share/retro-emulators/roms/240pSuite-snes-1.03.sfc package=retro-emulators id=retro-emulators-rom-snes
+/usr/bin/sdl2 f 0755 artifact=programs/sdl2-demo/sdl2.wasm lazy_url=kandelo-lazy:programs/sdl2-demo/sdl2.wasm package=sdl2-demo id=sdl2
+/usr/libexec/fbdoom f 0755 artifact=programs/fbdoom/fbdoom.wasm lazy_url=kandelo-lazy:programs/fbdoom/fbdoom.wasm package=fbdoom id=fbdoom
+/usr/bin/fbdoom f 0755 artifact=programs/fbdoom/fbdoom-wrapper lazy_url=kandelo-lazy:programs/fbdoom/fbdoom-wrapper package=fbdoom id=fbdoom-wrapper
+/usr/bin/doom-launch f 0755 artifact=programs/fbdoom/doom-launch lazy_url=kandelo-lazy:programs/fbdoom/doom-launch package=fbdoom id=doom-launch
+/usr/bin/doom-activity f 0755 artifact=programs/fbdoom/doom-activity lazy_url=kandelo-lazy:programs/fbdoom/doom-activity package=fbdoom id=doom-activity
+/usr/libexec/kandelo/doom-load-wad f 0755 artifact=programs/fbdoom/doom-load-wad lazy_url=kandelo-lazy:programs/fbdoom/doom-load-wad package=fbdoom id=doom-load-wad
+/usr/bin/modeset f 0755 artifact=programs/modeset/modeset.wasm lazy_url=kandelo-lazy:programs/modeset/modeset.wasm package=modeset id=modeset
+/usr/bin/espeak-ng f 0755 artifact=programs/espeak-ng/espeak-ng.wasm lazy_url=kandelo-lazy:programs/espeak-ng/espeak-ng.wasm package=espeak-ng id=espeak-ng
+/usr/bin/sqlite3 f 0755 artifact=programs/sqlite3.wasm lazy_url=kandelo-lazy:programs/sqlite3.wasm package=sqlite-cli id=sqlite-cli
+/usr/bin/lha f 0755 artifact=programs/lha.wasm lazy_url=kandelo-lazy:programs/lha.wasm package=lhasa id=lhasa
+/usr/libexec/quake f 0755 artifact=programs/tyrquake/quake.wasm lazy_url=kandelo-lazy:programs/tyrquake/quake.wasm package=tyrquake id=tyrquake
+/usr/bin/quake f 0755 artifact=programs/tyrquake/quake-launch lazy_url=kandelo-lazy:programs/tyrquake/quake-launch package=tyrquake id=quake-launch
+/usr/bin/quake-data f 0755 artifact=programs/tyrquake/quake-data lazy_url=kandelo-lazy:programs/tyrquake/quake-data package=tyrquake id=quake-data
+/usr/bin/quake-activity f 0755 artifact=programs/tyrquake/quake-activity lazy_url=kandelo-lazy:programs/tyrquake/quake-activity package=tyrquake id=quake-activity
+/usr/libexec/kandelo/quake-load-pak f 0755 artifact=programs/tyrquake/quake-load-pak lazy_url=kandelo-lazy:programs/tyrquake/quake-load-pak package=tyrquake id=quake-load-pak
+/usr/bin/elinks f 0755 artifact=programs/elinks.wasm lazy_url=kandelo-lazy:programs/elinks.wasm package=elinks id=elinks
+/usr/bin/dmesg f 0755 artifact=programs/toybox/dmesg.wasm lazy_url=kandelo-lazy:programs/toybox/dmesg.wasm package=toybox id=dmesg
+/usr/bin/logger f 0755 artifact=programs/toybox/logger.wasm lazy_url=kandelo-lazy:programs/toybox/logger.wasm package=toybox id=logger
+/usr/sbin/syslogd f 0755 artifact=programs/sysklogd/syslogd.wasm lazy_url=kandelo-lazy:programs/sysklogd/syslogd.wasm package=sysklogd id=syslogd
+
+# @section llvm-programs
+# LLVM binary tools shared with the resident build image.
+/usr/bin/llvm-ar f 0755 artifact=programs/wasm32/clang/llvm-ar.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-ar.wasm package=clang id=llvm-ar replaces=/usr/bin/ar
+/usr/bin/ar l 0777 target=/usr/bin/llvm-ar package=clang
+/usr/bin/llvm-ranlib l 0777 target=/usr/bin/llvm-ar package=clang
+/usr/bin/ranlib l 0777 target=/usr/bin/llvm-ar package=clang
+/usr/bin/llvm-nm f 0755 artifact=programs/wasm32/clang/llvm-nm.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-nm.wasm package=clang id=llvm-nm replaces=/usr/bin/nm
+/usr/bin/nm l 0777 target=/usr/bin/llvm-nm package=clang
+/usr/bin/llvm-objcopy f 0755 artifact=programs/wasm32/clang/llvm-objcopy.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-objcopy.wasm package=clang id=llvm-objcopy replaces=/usr/bin/strip
+/usr/bin/objcopy l 0777 target=/usr/bin/llvm-objcopy package=clang
+/usr/bin/llvm-strip l 0777 target=/usr/bin/llvm-objcopy package=clang
+/usr/bin/strip l 0777 target=/usr/bin/llvm-objcopy package=clang
+/usr/bin/llvm-strings f 0755 artifact=programs/wasm32/clang/llvm-strings.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-strings.wasm package=clang id=llvm-strings replaces=/usr/bin/strings
+/usr/bin/strings l 0777 target=/usr/bin/llvm-strings package=clang
+/usr/bin/llvm-objdump f 0755 artifact=programs/wasm32/clang/llvm-objdump.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-objdump.wasm package=clang id=llvm-objdump
+/usr/bin/objdump l 0777 target=/usr/bin/llvm-objdump package=clang
+/usr/bin/llvm-readobj f 0755 artifact=programs/wasm32/clang/llvm-readobj.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-readobj.wasm package=clang id=llvm-readobj
+/usr/bin/llvm-readelf l 0777 target=/usr/bin/llvm-readobj package=clang
+/usr/bin/llvm-size f 0755 artifact=programs/wasm32/clang/llvm-size.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-size.wasm package=clang id=llvm-size
+/usr/bin/size l 0777 target=/usr/bin/llvm-size package=clang
+/usr/bin/llvm-cxxfilt f 0755 artifact=programs/wasm32/clang/llvm-cxxfilt.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-cxxfilt.wasm package=clang id=llvm-cxxfilt
+/usr/bin/c++filt l 0777 target=/usr/bin/llvm-cxxfilt package=clang
+/usr/bin/llvm-symbolizer f 0755 artifact=programs/wasm32/clang/llvm-symbolizer.wasm lazy_url=kandelo-lazy:programs/wasm32/clang/llvm-symbolizer.wasm package=clang id=llvm-symbolizer
+/usr/bin/llvm-addr2line l 0777 target=/usr/bin/llvm-symbolizer package=clang
+/usr/bin/addr2line l 0777 target=/usr/bin/llvm-symbolizer package=clang
+
+# @section dev-programs
+# Build tools shared with the resident build image.
+/usr/bin/pkgconf f 0755 artifact=programs/wasm32/pkgconf/pkgconf.wasm lazy_url=kandelo-lazy:programs/wasm32/pkgconf/pkgconf.wasm package=pkgconf id=pkgconf
+/usr/bin/pkg-config l 0777 target=/usr/bin/pkgconf package=pkgconf
+/usr/bin/bison f 0755 artifact=programs/wasm32/bison/bison.wasm lazy_url=kandelo-lazy:programs/wasm32/bison/bison.wasm package=bison id=bison
+/usr/bin/gperf f 0755 artifact=programs/wasm32/gperf.wasm lazy_url=kandelo-lazy:programs/wasm32/gperf.wasm package=gperf id=gperf
+/usr/bin/ninja f 0755 artifact=programs/wasm32/ninja.wasm lazy_url=kandelo-lazy:programs/wasm32/ninja.wasm package=ninja id=ninja
+/usr/bin/install-info f 0755 artifact=programs/wasm32/texinfo/install-info.wasm lazy_url=kandelo-lazy:programs/wasm32/texinfo/install-info.wasm package=texinfo id=install-info
+/usr/bin/envsubst f 0755 artifact=programs/wasm32/gettext/envsubst.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/envsubst.wasm package=gettext id=envsubst
+/usr/bin/gettext f 0755 artifact=programs/wasm32/gettext/gettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/gettext.wasm package=gettext id=gettext replaces=/usr/bin/gettext
+/usr/bin/ngettext f 0755 artifact=programs/wasm32/gettext/ngettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/ngettext.wasm package=gettext id=ngettext replaces=/usr/bin/ngettext
+/usr/bin/printf_gettext f 0755 artifact=programs/wasm32/gettext/printf_gettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/printf_gettext.wasm package=gettext id=printf_gettext
+/usr/bin/printf_ngettext f 0755 artifact=programs/wasm32/gettext/printf_ngettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/printf_ngettext.wasm package=gettext id=printf_ngettext
+/usr/bin/msgattrib f 0755 artifact=programs/wasm32/gettext/msgattrib.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgattrib.wasm package=gettext id=msgattrib
+/usr/bin/msgcat f 0755 artifact=programs/wasm32/gettext/msgcat.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcat.wasm package=gettext id=msgcat
+/usr/bin/msgcmp f 0755 artifact=programs/wasm32/gettext/msgcmp.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcmp.wasm package=gettext id=msgcmp
+/usr/bin/msgcomm f 0755 artifact=programs/wasm32/gettext/msgcomm.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgcomm.wasm package=gettext id=msgcomm
+/usr/bin/msgconv f 0755 artifact=programs/wasm32/gettext/msgconv.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgconv.wasm package=gettext id=msgconv
+/usr/bin/msgen f 0755 artifact=programs/wasm32/gettext/msgen.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgen.wasm package=gettext id=msgen
+/usr/bin/msgexec f 0755 artifact=programs/wasm32/gettext/msgexec.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgexec.wasm package=gettext id=msgexec
+/usr/bin/msgfilter f 0755 artifact=programs/wasm32/gettext/msgfilter.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgfilter.wasm package=gettext id=msgfilter
+/usr/bin/msgfmt f 0755 artifact=programs/wasm32/gettext/msgfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgfmt.wasm package=gettext id=msgfmt replaces=/usr/bin/msgfmt
+/usr/bin/msggrep f 0755 artifact=programs/wasm32/gettext/msggrep.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msggrep.wasm package=gettext id=msggrep
+/usr/bin/msginit f 0755 artifact=programs/wasm32/gettext/msginit.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msginit.wasm package=gettext id=msginit
+/usr/bin/msgmerge f 0755 artifact=programs/wasm32/gettext/msgmerge.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgmerge.wasm package=gettext id=msgmerge
+/usr/bin/msgpre f 0755 artifact=programs/wasm32/gettext/msgpre.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgpre.wasm package=gettext id=msgpre
+/usr/bin/msgunfmt f 0755 artifact=programs/wasm32/gettext/msgunfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msgunfmt.wasm package=gettext id=msgunfmt
+/usr/bin/msguniq f 0755 artifact=programs/wasm32/gettext/msguniq.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/msguniq.wasm package=gettext id=msguniq
+/usr/bin/recode-sr-latin f 0755 artifact=programs/wasm32/gettext/recode-sr-latin.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/recode-sr-latin.wasm package=gettext id=recode-sr-latin
+/usr/bin/xgettext f 0755 artifact=programs/wasm32/gettext/xgettext.wasm lazy_url=kandelo-lazy:programs/wasm32/gettext/xgettext.wasm package=gettext id=xgettext replaces=/usr/bin/xgettext
+/usr/bin/cmake f 0755 artifact=programs/wasm32/cmake/cmake.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/cmake.wasm package=cmake id=cmake
+/usr/bin/ctest f 0755 artifact=programs/wasm32/cmake/ctest.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/ctest.wasm package=cmake id=ctest
+/usr/bin/cpack f 0755 artifact=programs/wasm32/cmake/cpack.wasm lazy_url=kandelo-lazy:programs/wasm32/cmake/cpack.wasm package=cmake id=cpack
+
+# @section wasm-tools
+# The WebAssembly toolkit follows the other tools in registration order.
+/usr/bin/wasm-tools f 0755 artifact=programs/wasm32/wasm-tools.wasm lazy_url=kandelo-lazy:programs/wasm32/wasm-tools.wasm package=wasm-tools id=wasm-tools
+
+# @section archives
+# Deferred programs, runtimes, SDKs and manuals, in image registration order.
+lazy-archive url=kandelo-lazy:programs/wasm32/rust-docs.zip base=/usr required=share/man/man1/rustc.1 package=rust-docs id=rust-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/rust-profiler-runtime.zip base=/usr required=lib/rustlib/wasm32-unknown-kandelo-std/lib/libprofiler_builtins.rlib package=rust-profiler-runtime-bundle id=rust-profiler-runtime
+lazy-archive url=kandelo-lazy:programs/wasm32/rustc/rust-std.zip base=/usr required=lib/rustlib/wasm32-unknown-kandelo-std/target.json package=rustc id=rust-std
+lazy-archive url=kandelo-lazy:programs/wasm32/harper.zip base=/usr required=bin/harper-cli package=harper-browser-bundle id=harper
+lazy-archive url=kandelo-lazy:programs/wasm32/composer.zip base=/usr required=bin/composer package=composer id=composer
+lazy-archive url=kandelo-lazy:programs/wasm32/freeciv-browser-bundle/freeciv.zip base=/usr required=bin/freeciv-play package=freeciv-browser-bundle id=freeciv
+lazy-archive url=kandelo-lazy:programs/love/share/love-examples.zip base=/usr required=share/love/examples/main.lua package=love id=love-examples
+lazy-archive url=kandelo-lazy:programs/wasm32/vim.zip base=/usr required=bin/vim package=vim-browser-bundle id=vim
+lazy-archive url=kandelo-lazy:programs/wasm32/nethack.zip base=/usr required=bin/nethack package=nethack-browser-bundle id=nethack
+lazy-archive url=kandelo-lazy:programs/wasm32/ruby.zip base=/usr required=bin/ruby package=ruby-browser-bundle id=ruby
+lazy-archive url=kandelo-lazy:programs/wasm32/python-browser-bundle/python.zip base=/usr required=bin/python3 package=python-browser-bundle id=python
+lazy-archive url=kandelo-lazy:programs/wasm32/node-browser-bundle/spidermonkey-node.wasm.zst base=/usr required=bin/spidermonkey-node package=node-browser-bundle id=node format=zstd
+lazy-archive url=kandelo-lazy:programs/wasm32/node-browser-bundle/node-native.zip base=/usr required=lib/libnode-amaro.so package=node-browser-bundle id=node-native
+lazy-archive url=kandelo-lazy:programs/wasm32/node-browser-bundle/npm.zip base=/usr required=lib/npm/bin/npm-cli.js package=node-browser-bundle id=npm
+lazy-archive url=kandelo-lazy:programs/wasm32/perl.zip base=/usr required=bin/perl package=perl-browser-bundle id=perl
+lazy-archive url=kandelo-lazy:programs/wasm32/man.zip base=/usr required=bin/mandoc package=mandoc-browser-bundle id=man replaces=/usr/bin/man
+lazy-archive url=kandelo-lazy:programs/wasm32/coreutils-docs.zip base=/usr required=share/man/man1/ls.1 package=coreutils-docs id=coreutils-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/lsof-docs.zip base=/usr required=share/man/man8/lsof.8 package=lsof-docs id=lsof-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/proc-docs.zip base=/usr required=share/man/man5/proc.5 package=proc-docs id=proc-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/attr-docs.zip base=/usr required=share/man/man1/getfattr.1 package=attr-docs id=attr-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/autoconf-docs.zip base=/usr required=share/man/man1/autoconf.1 package=autoconf-docs id=autoconf-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/automake-docs.zip base=/usr required=share/man/man1/automake-1.20.1 package=automake-docs id=automake-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/bash-docs.zip base=/usr required=share/man/man1/bash.1 package=bash-docs id=bash-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/bc-docs.zip base=/usr required=share/man/man1/bc.1 package=bc-docs id=bc-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/binaryen-docs.zip base=/usr required=share/man/man1/wasm-opt.1 package=binaryen-docs id=binaryen-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/bison-docs.zip base=/usr required=share/man/man1/bison.1 package=bison-docs id=bison-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/byacc-docs.zip base=/usr required=share/man/man1/yacc.1 package=byacc-docs id=byacc-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/bzip2-docs.zip base=/usr required=share/man/man1/bzip2.1 package=bzip2-docs id=bzip2-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/cage-docs.zip base=/usr required=share/man/man1/cage.1 package=cage-docs id=cage-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/clang-docs.zip base=/usr required=share/man/man1/llvm-ar.1 package=clang-docs id=clang-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/cmake-docs.zip base=/usr required=share/man/man1/cmake.1 package=cmake-docs id=cmake-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/composer-docs.zip base=/usr required=share/man/man1/composer.1 package=composer-docs id=composer-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/cpython-docs.zip base=/usr required=share/man/man1/python3.1 package=cpython-docs id=cpython-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/curl-docs.zip base=/usr required=share/man/man1/curl.1 package=curl-docs id=curl-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/diffutils-docs.zip base=/usr required=share/man/man1/diff.1 package=diffutils-docs id=diffutils-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/dosbox-pure-docs.zip base=/usr required=share/man/man1/dos-play.1 package=dosbox-pure-docs id=dosbox-pure-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/elinks-docs.zip base=/usr required=share/man/man1/elinks.1 package=elinks-docs id=elinks-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/espeak-ng-docs.zip base=/usr required=share/man/man1/espeak-ng.1 package=espeak-ng-docs id=espeak-ng-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/fbdoom-docs.zip base=/usr required=share/man/man1/fbdoom.1 package=fbdoom-docs id=fbdoom-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/ffmpeg-docs.zip base=/usr required=share/man/man1/ffmpeg.1 package=ffmpeg-docs id=ffmpeg-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/file-docs.zip base=/usr required=share/man/man1/file.1 package=file-docs id=file-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/findutils-docs.zip base=/usr required=share/man/man1/find.1 package=findutils-docs id=findutils-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/flex-docs.zip base=/usr required=share/man/man1/flex.1 package=flex-docs id=flex-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/foot-docs.zip base=/usr required=share/man/man1/foot.1 package=foot-docs id=foot-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/freeciv-docs.zip base=/usr required=share/man/man6/freeciv-server.6 package=freeciv-docs id=freeciv-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/freeciv-play-docs.zip base=/usr required=share/man/man1/freeciv-play.1 package=freeciv-play-docs id=freeciv-play-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/game-import-docs.zip base=/usr required=share/man/man1/game-play.1 package=game-import-docs id=game-import-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/gawk-docs.zip base=/usr required=share/man/man1/gawk.1 package=gawk-docs id=gawk-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/gettext-docs.zip base=/usr required=share/man/man1/msgfmt.1 package=gettext-docs id=gettext-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/git-docs.zip base=/usr required=share/man/man1/git.1 package=git-docs id=git-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/gperf-docs.zip base=/usr required=share/man/man1/gperf.1 package=gperf-docs id=gperf-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/grep-docs.zip base=/usr required=share/man/man1/grep.1 package=grep-docs id=grep-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/gzip-docs.zip base=/usr required=share/man/man1/gzip.1 package=gzip-docs id=gzip-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/harper-docs.zip base=/usr required=share/man/man1/harper-cli.1 package=harper-docs id=harper-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/help2man-docs.zip base=/usr required=share/man/man1/help2man.1 package=help2man-docs id=help2man-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/jq-docs.zip base=/usr required=share/man/man1/jq.1 package=jq-docs id=jq-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-cc-docs.zip base=/usr required=share/man/man1/kandelo-cc.1 package=kandelo-cc-docs id=kandelo-cc-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-desktop-docs.zip base=/usr required=share/man/man1/kandelo-terminal.1 package=kandelo-desktop-docs id=kandelo-desktop-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-exchange-docs.zip base=/usr required=share/man/man1/kandelo-exchange.1 package=kandelo-exchange-docs id=kandelo-exchange-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/less-docs.zip base=/usr required=share/man/man1/less.1 package=less-docs id=less-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/lhasa-docs.zip base=/usr required=share/man/man1/lha.1 package=lhasa-docs id=lhasa-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/linux-run-docs.zip base=/usr required=share/man/man1/linux-run.1 package=linux-run-docs id=linux-run-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/libtool-docs.zip base=/usr required=share/man/man1/libtool.1 package=libtool-docs id=libtool-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/login-docs.zip base=/usr required=share/man/man1/login.1 package=login-docs id=login-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/love-docs.zip base=/usr required=share/man/man6/love.6 package=love-docs id=love-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/m4-docs.zip base=/usr required=share/man/man1/m4.1 package=m4-docs id=m4-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/make-docs.zip base=/usr required=share/man/man1/make.1 package=make-docs id=make-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/mandoc-docs.zip base=/usr required=share/man/man1/man.1 package=mandoc-docs id=mandoc-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/mariadb-docs.zip base=/usr required=share/man/man1/mysql.1 package=mariadb-docs id=mariadb-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/meson-docs.zip base=/usr required=share/man/man1/meson.1 package=meson-docs id=meson-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/modeset-docs.zip base=/usr required=share/man/man1/modeset.1 package=modeset-docs id=modeset-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/nano-docs.zip base=/usr required=share/man/man1/nano.1 package=nano-docs id=nano-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/ncurses-docs.zip base=/usr required=share/man/man1/tput.1 package=ncurses-docs id=ncurses-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/netcat-docs.zip base=/usr required=share/man/man1/netcat.1 package=netcat-docs id=netcat-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/nethack-docs.zip base=/usr required=share/man/man6/nethack.6 package=nethack-docs id=nethack-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/ninja-docs.zip base=/usr required=share/man/man1/ninja.1 package=ninja-docs id=ninja-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/node-docs.zip base=/usr required=share/man/man1/node.1 package=node-docs id=node-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/npm-docs.zip base=/usr required=share/man/man1/npm.1 package=npm-docs id=npm-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/patch-docs.zip base=/usr required=share/man/man1/patch.1 package=patch-docs id=patch-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/perl-docs.zip base=/usr required=share/man/man1/perl.1 package=perl-docs id=perl-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/php-docs.zip base=/usr required=share/man/man1/php.1 package=php-docs id=php-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/pkgconf-docs.zip base=/usr required=share/man/man1/pkgconf.1 package=pkgconf-docs id=pkgconf-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/redis-docs.zip base=/usr required=share/man/man1/redis-cli.1 package=redis-docs id=redis-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/retro-emulators-docs.zip base=/usr required=share/man/man1/retro-run.1 package=retro-emulators-docs id=retro-emulators-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/ruby-docs.zip base=/usr required=share/man/man1/ruby.1 package=ruby-docs id=ruby-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/rubygems-docs.zip base=/usr required=share/man/man1/gem.1 package=rubygems-docs id=rubygems-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/rust-coverage-tools-docs.zip base=/usr required=share/man/man1/llvm-cov.1 package=rust-coverage-tools-docs id=rust-coverage-tools-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/rust-tools-docs.zip base=/usr required=share/man/man1/rustfmt.1 package=rust-tools-docs id=rust-tools-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/scummvm-docs.zip base=/usr required=share/man/man6/scummvm.6 package=scummvm-docs id=scummvm-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sdl2-demo-docs.zip base=/usr required=share/man/man1/sdl2.1 package=sdl2-demo-docs id=sdl2-demo-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sed-docs.zip base=/usr required=share/man/man1/sed.1 package=sed-docs id=sed-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sfwbar-docs.zip base=/usr required=share/man/man1/sfwbar.1 package=sfwbar-docs id=sfwbar-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sqlite-cli-docs.zip base=/usr required=share/man/man1/sqlite3.1 package=sqlite-cli-docs id=sqlite-cli-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sudo-docs.zip base=/usr required=share/man/man8/sudo.8 package=sudo-docs id=sudo-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sudo-lite-docs.zip base=/usr required=share/man/man8/sudo-lite.8 package=sudo-lite-docs id=sudo-lite-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sway-docs.zip base=/usr required=share/man/man1/sway.1 package=sway-docs id=sway-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/swaybar-docs.zip base=/usr required=share/man/man1/swaybar.1 package=swaybar-docs id=swaybar-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/swaybg-docs.zip base=/usr required=share/man/man1/swaybg.1 package=swaybg-docs id=swaybg-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/sysklogd-docs.zip base=/usr required=share/man/man8/syslogd.8 package=sysklogd-docs id=sysklogd-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/tar-docs.zip base=/usr required=share/man/man1/tar.1 package=tar-docs id=tar-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/termchat-docs.zip base=/usr required=share/man/man1/termchat.1 package=termchat-docs id=termchat-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/texinfo-docs.zip base=/usr required=share/man/man1/makeinfo.1 package=texinfo-docs id=texinfo-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/tmux-docs.zip base=/usr required=share/man/man1/tmux.1 package=tmux-docs id=tmux-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/toybox-docs.zip base=/usr required=share/man/man1/dmesg.1 package=toybox-docs id=toybox-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/tyrquake-docs.zip base=/usr required=share/man/man1/quake.1 package=tyrquake-docs id=tyrquake-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/unzip-docs.zip base=/usr required=share/man/man1/unzip.1 package=unzip-docs id=unzip-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/vim-docs.zip base=/usr required=share/man/man1/vim.1 package=vim-docs id=vim-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/wasm-fork-instrument-docs.zip base=/usr required=share/man/man1/wasm-fork-instrument.1 package=wasm-fork-instrument-docs id=wasm-fork-instrument-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/wasm-tools-docs.zip base=/usr required=share/man/man1/wasm-tools.1 package=wasm-tools-docs id=wasm-tools-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/wget-docs.zip base=/usr required=share/man/man1/wget.1 package=wget-docs id=wget-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/xz-docs.zip base=/usr required=share/man/man1/xz.1 package=xz-docs id=xz-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/zigcli-docs.zip base=/usr required=share/man/man1/tree.1 package=zigcli-docs id=zigcli-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/zip-docs.zip base=/usr required=share/man/man1/zip.1 package=zip-docs id=zip-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/zstd-docs.zip base=/usr required=share/man/man1/zstd.1 package=zstd-docs id=zstd-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-sdk.zip base=/usr required=bin/kandelo-cc package=kandelo-sdk-browser-bundle id=kandelo-sdk
+lazy-archive url=kandelo-lazy:programs/wasm32/go.zip base=/usr required=lib/go/bin/go package=go-toolchain id=go
+
+# @section dev-archives
+# Build-tool bundles shared with the resident build image.
+lazy-archive url=kandelo-lazy:programs/wasm32/autoconf.zip base=/usr required=bin/autoconf package=autoconf id=autoconf
+lazy-archive url=kandelo-lazy:programs/wasm32/automake.zip base=/usr required=bin/automake package=automake id=automake
+lazy-archive url=kandelo-lazy:programs/wasm32/libtool.zip base=/usr required=bin/libtoolize package=libtool id=libtool
+lazy-archive url=kandelo-lazy:programs/wasm32/autoconf-archive.zip base=/usr required=share/aclocal/ax_check_compile_flag.m4 package=autoconf-archive id=autoconf-archive
+lazy-archive url=kandelo-lazy:programs/wasm32/help2man.zip base=/usr required=bin/help2man package=help2man id=help2man
+lazy-archive url=kandelo-lazy:programs/wasm32/texinfo/texinfo.zip base=/usr required=bin/texi2any package=texinfo id=texinfo
+lazy-archive url=kandelo-lazy:programs/wasm32/gettext/gettext-data.zip base=/usr required=bin/autopoint package=gettext id=gettext-data
+lazy-archive url=kandelo-lazy:programs/wasm32/pkgconf/pkgconf-data.zip base=/usr required=share/aclocal/pkg.m4 package=pkgconf id=pkgconf-data
+lazy-archive url=kandelo-lazy:programs/wasm32/bison/bison-data.zip base=/usr required=share/bison/m4sugar/m4sugar.m4 package=bison id=bison-data
+lazy-archive url=kandelo-lazy:programs/wasm32/meson.zip base=/usr required=bin/meson package=meson id=meson
+lazy-archive url=kandelo-lazy:programs/wasm32/cmake/cmake-data.zip base=/usr required=share/cmake-4.5/Modules/Platform/Kandelo.cmake package=cmake id=cmake-data
+
+# @section archive-links
+# Aliases installed after their archive members.
+/usr/bin/vi l 0777 target=/usr/bin/vim package=vim-browser-bundle
+
+# @section data
+# Deferred data registered after the imported rootfs and shell overlay.
+lazy-archive url=kandelo-lazy:programs/wasm32/bibata-cursor-theme.zip base=/usr/share required=icons/default/index.theme package=bibata-cursor-theme id=cursor-theme
+lazy-archive url=kandelo-lazy:programs/ca-certificates.zip base=/ required=etc/ssl/cert.pem,etc/ssl/certs/ca-certificates.crt package=ca-certificates id=ca-certificates replaces=/etc/ssl/cert.pem,/etc/ssl/certs/ca-certificates.crt
+lazy-archive url=kandelo-lazy:programs/espeak-ng/espeak-ng-data.zip base=/usr/share/espeak-ng-data required=phondata package=espeak-ng id=espeak-ng-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/desktop-data.zip src=programs/desktop-data/kandelo-desktop-data.zip base=/usr/share/kandelo required=sway/config package=desktop-data id=desktop-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/usr/share/X11/xkb required=rules/evdev package=desktop-data id=xkeyboard-config
+
+# @section game-data
+/usr/share/quake d 0755 package=tyrquake id=quake
+/usr/share/doom d 0755 package=fbdoom id=doom
+
+# @section game-state
+/var/games/quake d 0755 1000 1000 package=tyrquake
+/var/games/quake/id1 d 0755 1000 1000 package=tyrquake
+/var/games/doom d 0755 1000 1000 package=fbdoom
+
+# @section exchange-rules
+/etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
+/etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake
+/etc/kandelo/exchange-handlers.d/60-game-content.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/60-game-content.handler package=game-import requires=python-browser-bundle
+/etc/kandelo/exchange-handlers.d/90-retro-rom.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/90-retro-rom.handler package=retro-emulators
+
+# @section scummvm-launchers
+/usr/bin/scummvm f 0755 artifact=launch package=scummvm
+/usr/bin/scummvm-play f 0755 artifact=play package=scummvm
+
+# @section scummvm-data
+/usr/share/scummvm-play d 0755
+/usr/share/scummvm-play/games.tsv f 0644 artifact=catalog package=shell
+/var/games/scummvm d 0755 1000 1000
+
+# @section nethack-state
+# The tables use the rootfs games GID. The composer resolves it from /etc/group.
+# perm must exist because NetHack hard-links it to lock the playground.
+/var/games/nethack d 2775 0 60 package=nethack-browser-bundle
+/var/games/nethack/save d 2775 0 60 package=nethack-browser-bundle
+/var/games/nethack/perm f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/record f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/logfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/xlogfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+
+# @section runtime-layout
+/bin d 0755 0 0
+/usr d 0755 0 0
+/usr/bin d 0755 0 0
+/usr/local d 0755 0 0
+/usr/local/bin d 0755 0 0
+/usr/share d 0755 0 0
+/usr/share/misc d 0755 0 0
+/usr/share/file d 0755 0 0
+/etc d 0755 0 0
+/root d 0700 0 0
+/tmp d 01777 0 0
+/home d 0755 0 0
+/home/maker d 0755 1000 1000
+/home/projects d 0755 1000 1000
+/dev d 0755 0 0
+/sbin d 0755 0 0
+/lib d 0755 0 0
+/usr/sbin d 0755 0 0
+/usr/lib d 0755 0 0
+/usr/libexec d 0755 0 0
+/srv d 0755 0 0
+/run d 0755 0 0
+/run/lock d 0755 0 0
+/run/user d 0755 0 0
+/run/user/1000 d 0700 1000 1000
+/var d 0755 0 0
+/var/lib d 0755 0 0
+/var/log d 0755 0 0
+/var/cache d 0755 0 0
+/var/tmp d 01777 0 0
+/media d 0755 0 0
+/mnt d 0755 0 0
+/opt d 0755 0 0
+/usr/local/sbin d 0755 0 0
+/usr/local/lib d 0755 0 0
+/usr/local/share d 0755 0 0
+/var/run l 0777 0 0 target=/run
+/var/lock l 0777 0 0 target=/run/lock
+/etc/gitconfig f 0644 0 0 src=images/vfs/manifests/shell/files/etc/gitconfig
+/usr/bin/kandelo-preview f 0755 0 0 src=images/vfs/manifests/shell/files/usr/bin/kandelo-preview
+/etc/elinks d 0755 0 0
+/etc/elinks/elinks.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/elinks/elinks.conf
+/etc/profile f 0644 0 0 replaces=/etc/profile src=images/vfs/manifests/shell/files/etc/profile
+
+# @section profiles
+/etc/profile.d d 0755 0 0
+/etc/profile.d/linux-run.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/linux-run.sh package=linux-run
+/etc/profile.d/00-kandelo-shell.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/00-kandelo-shell.sh
+/etc/profile.d/node.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/node.sh package=node-browser-bundle
+/etc/profile.d/man.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/man.sh package=mandoc-browser-bundle
+/etc/profile.d/rust.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/rust.sh package=kandelo-rustc
+
+# @section page-terminal
+# The ROM exchange handler asks the browser to open a terminal through this command.
+/usr/bin/kandelo-page-terminal f 0755 src=images/vfs/manifests/shell/files/usr/bin/kandelo-page-terminal
+
+# @section sdl2-presets
+# Repository-owned shader presets used by the SDL2 playground.
+/usr/share/shaders/image d 0755 package=sdl2-demo
+/usr/share/shaders/sound d 0755 package=sdl2-demo
+/usr/share/shaders/image/plasma.frag f 0644 src=programs/sdl2/presets/image/plasma.frag package=sdl2-demo
+/usr/share/shaders/image/audio_bars.frag f 0644 src=programs/sdl2/presets/image/audio_bars.frag package=sdl2-demo
+/usr/share/shaders/image/tunnelwisp.frag f 0644 src=programs/sdl2/presets/image/tunnelwisp.frag package=sdl2-demo
+/usr/share/shaders/sound/tunnelwisp.frag f 0644 src=programs/sdl2/presets/sound/tunnelwisp.frag package=sdl2-demo
+/usr/share/shaders/sound/sine.frag f 0644 src=programs/sdl2/presets/sound/sine.frag package=sdl2-demo
+/usr/share/shaders/sound/fm_bell.frag f 0644 src=programs/sdl2/presets/sound/fm_bell.frag package=sdl2-demo
+/usr/share/shaders/sound/noise_sweep.frag f 0644 src=programs/sdl2/presets/sound/noise_sweep.frag package=sdl2-demo
+/usr/share/shaders/sound/chord.frag f 0644 src=programs/sdl2/presets/sound/chord.frag package=sdl2-demo
+
+# @section init
+# Run the optional syslog daemon before entering the ordinary login.
+/sbin/kandelo-shell-init f 0755 src=images/vfs/manifests/shell/files/sbin/kandelo-shell-init
+
+# @section sessions
+# Activity procedures installed with their owning packages.
+/usr/share/kandelo/sessions/fbdoom.json f 0644 artifact=programs/fbdoom/sessions.json package=fbdoom
+/usr/share/kandelo/sessions/termchat.json f 0644 artifact=programs/termchat/sessions.json package=termchat
+/usr/share/kandelo/sessions/tyrquake.json f 0644 artifact=programs/tyrquake/sessions.json package=tyrquake
+/usr/share/kandelo/sessions/freeciv-browser-bundle.json f 0644 artifact=programs/freeciv-browser-bundle/sessions.json package=freeciv-browser-bundle
+/usr/share/kandelo/sessions/netcat.json f 0644 artifact=programs/netcat/sessions.json package=netcat
+/usr/share/kandelo/sessions/python-browser-bundle.json f 0644 artifact=programs/python-browser-bundle/sessions.json package=python-browser-bundle
+/usr/share/kandelo/sessions/php.json f 0644 artifact=programs/php/sessions.json package=php
+
+# @section session-clients
+# Client-only activity descriptions for machines built from other images.
+/usr/share/kandelo/session-clients/nginx-vfs.json f 0644 src=packages/registry/nginx-vfs/sessions.json id=nginx-vfs
+/usr/share/kandelo/session-clients/nginx-php-vfs.json f 0644 src=packages/registry/nginx-php-vfs/sessions.json id=nginx-php-vfs
+/usr/share/kandelo/session-clients/nginx-python-vfs.json f 0644 src=packages/registry/nginx-python-vfs/sessions.json id=nginx-python-vfs
+/usr/share/kandelo/session-clients/wordpress.json f 0644 src=packages/registry/wordpress/sessions.json id=wordpress
+/usr/share/kandelo/session-clients/lamp.json f 0644 src=packages/registry/lamp/sessions.json id=lamp
+/usr/share/kandelo/session-clients/ruby-todo-vfs.json f 0644 src=packages/registry/ruby-todo-vfs/sessions.json id=ruby-todo-vfs
+/usr/share/kandelo/session-clients/redis-vfs.json f 0644 src=packages/registry/redis-vfs/sessions.json id=redis-vfs
+/usr/share/kandelo/session-clients/web-stack-vfs.json f 0644 src=packages/registry/web-stack-vfs/sessions.json id=web-stack-vfs
+/usr/share/kandelo/session-clients/wordpress-family-vfs.json f 0644 src=packages/registry/wordpress-family-vfs/sessions.json id=wordpress-family-vfs

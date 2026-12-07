@@ -1,0 +1,5 @@
+type = process
+command = /usr/sbin/nginx -p /etc/nginx -c nginx.conf
+env-file = /etc/dinit.d/env
+restart = true
+restart-delay = 2

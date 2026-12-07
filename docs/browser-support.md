@@ -366,7 +366,7 @@ pipe pair.
   The kernel does not create it at boot: persistence is enabled after the image
   loads, and its recovery expects the loaded tree to be unmodified, so a
   boot-time `mkdir` would have to be a separate, journaled step on every host.
-  Instead the producers provide it: the canonical rootfs `MANIFEST` declares
+  Instead the producers provide it: the canonical rootfs `rootfs.kandelo-manifest` declares
   it, `addDinitInit` (every dinit-based image) creates it, and the Ruby to-do
   builder creates it directly. `host/test/var-log-image-contract.test.ts` and
   `host/test/dinit-image-helpers.test.ts` pin that. An image built by other

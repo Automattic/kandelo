@@ -10,6 +10,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const packages = discoverVfsImagePackages();
@@ -233,9 +234,15 @@ describe("package build input import closure", () => {
       );
       expect(revision).toBeGreaterThanOrEqual(minimumRevision);
       expect(builder).toContain("coreutils: Uint8Array;");
-      expect(builder).toContain(
-        'writeVfsBinary(fs, "/bin/coreutils", inputs.coreutils)',
+      const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
+      const entries = loadManifestFile(
+        join(repoRoot, "images/vfs/manifests/products", `${image}.kandelo-manifest`), "commands",
       );
+      expect(entries).toContainEqual(expect.objectContaining({
+        kind: "node", type: "f", path: "/bin/coreutils", mode: 0o755,
+        package: "coreutils", artifact: "coreutils",
+      }));
+      expect(builder).toContain(`installProductManifest(fs, "${image}#commands", { dash: inputs.dash, coreutils: inputs.coreutils })`);
       expect(builder).toContain(
         "const coreutilsRoot = process.env.WASM_POSIX_DEP_COREUTILS_DIR;",
       );

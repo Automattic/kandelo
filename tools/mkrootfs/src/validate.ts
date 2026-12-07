@@ -84,10 +84,22 @@ export function validateManifestEntries(entries: ManifestEntry[]): void {
     const prior = seen.get(e.path);
     if (prior) {
       throw new Error(
-        `duplicate manifest path "${e.path}" — declared on line ${prior.lineNumber} and line ${e.lineNumber}`,
+        `duplicate manifest path "${e.path}" — declared on ${manifestLocation(prior)} and ${manifestLocation(e)}`,
       );
     }
     seen.set(e.path, e);
+  }
+  for (const node of seen.values()) {
+    for (const ancestor of ancestorPaths(node.path)) {
+      if (ancestor === node.path) continue;
+      const parent = seen.get(ancestor);
+      if (parent && parent.type !== "d") {
+        throw new Error(
+          `manifest path "${node.path}" (${manifestLocation(node)}) descends through ` +
+          `manifest ${nodeTypeName(parent)} "${ancestor}" (${manifestLocation(parent)})`,
+        );
+      }
+    }
   }
 }
 
@@ -122,6 +134,7 @@ export function validateAndPlanArchives(
   for (const { archive, zipEntries } of bundles) {
     const base = archiveBasePrefix(archive);
     const members = zipEntries.map((entry) => planMember(archive, base, entry));
+    requireArchiveMembers(archive, zipEntries, archive.url);
     membersByArchive.set(archive, members);
     skipByArchive.set(archive, new Set());
 
@@ -174,17 +187,17 @@ export function validateAndPlanArchives(
     if (!explicit) continue;
     if (member.kind === "directory" && explicit.type === "d") continue;
 
-    if (member.kind !== "directory" && explicit.type === "f") {
+    if (member.archive.kind === "archive" && member.kind !== "directory" && explicit.type === "f") {
       if (!explicit.src) {
         throw new Error(
-          `path "${member.vfsPath}" is declared as an implicit file (manifest line ${explicit.lineNumber}) and also shipped by archive "${member.archive.url}" (manifest line ${member.archive.lineNumber}); add src= to the manifest entry to make the override intent explicit, or remove the manifest entry to take the archive's content`,
+          `path "${member.vfsPath}" is declared as an implicit file (manifest line ${explicit.lineNumber}) and also shipped by archive "${member.archive.url}" (${manifestLocation(member.archive)}); add src= to the manifest entry to make the override intent explicit, or remove the manifest entry to take the archive's content`,
         );
       }
       // Explicit src= override: the manifest wins. Skip during extraction
       // and surface as a warning so users can audit.
       skip.add(member.vfsPath);
       warnings.push(
-        `override: "${member.vfsPath}" — manifest line ${explicit.lineNumber} (src=${explicit.src}) overrides archive "${member.archive.url}" (manifest line ${member.archive.lineNumber})`,
+        `override: "${member.vfsPath}" — manifest line ${explicit.lineNumber} (src=${explicit.src}) overrides archive "${member.archive.url}" (${manifestLocation(member.archive)})`,
       );
       continue;
     }
@@ -208,6 +221,16 @@ export function validateAndPlanArchives(
   }
 
   return { membersByArchive, skipByArchive, warnings };
+}
+
+export function requireArchiveMembers(archive: ManifestArchive, entries: ZipEntry[], context: string): void {
+  for (const member of archive.requiredMembers ?? []) {
+    const matches = entries.filter(entry =>
+      entry.fileName === member && !entry.isDirectory && !entry.isSymlink);
+    if (matches.length !== 1) {
+      throw new Error(`${context} must contain exactly one regular member ${member}; found ${matches.length}`);
+    }
+  }
 }
 
 function planMember(
@@ -269,6 +292,7 @@ function archiveFileMode(
   archive: ManifestArchive,
   entry: ZipEntry,
 ): number {
+  if (archive.fmodePolicy === "preserve" || archive.fmode === undefined) return entry.mode & 0o7777;
   if (archive.fmodePolicy === "fixed") return archive.fmode;
 
   // Only a Unix central-directory entry carries authoritative POSIX mode
@@ -279,7 +303,7 @@ function archiveFileMode(
 }
 
 function describeMember(member: PlannedArchiveMember): string {
-  return `"${member.archive.url}" (manifest line ${member.archive.lineNumber}, member ${JSON.stringify(member.entry.fileName)})`;
+  return `"${member.archive.url}" (${manifestLocation(member.archive)}, member ${JSON.stringify(member.entry.fileName)})`;
 }
 
 function nodeTypeName(node: ManifestNode): string {
@@ -321,4 +345,8 @@ function validateCanonicalAbsoluteVfsPath(
   if (!valid) {
     throw new Error(`${context} is not a canonical absolute POSIX path`);
   }
+}
+
+function manifestLocation(entry: ManifestEntry): string {
+  return entry.source ? `${entry.source} line ${entry.lineNumber}` : `line ${entry.lineNumber}`;
 }

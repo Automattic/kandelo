@@ -1,3 +1,4 @@
+import { installProductManifest } from "./product-manifest";
 import { installImageSessions } from "./image-session-files";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 /**
@@ -23,35 +24,26 @@ import { pathToFileURL } from "node:url";
 import { resolveBinary, findRepoRoot } from "../../../host/src/binary-resolver";
 import {
   writeVfsFile,
-  writeVfsBinary,
-  ensureDirRecursive,
 } from "./vfs-image-helpers";
 import {
-  addDinitInit,
-  addPathReadinessService,
+  addDinitManifest,
   type DinitBinaryInputs,
-  type DinitService,
 } from "./dinit-image-helpers";
 import { ensureSourceExtract } from "./source-extract-helper";
 import { prewarmOpcache } from "./opcache-prewarm";
-import { writeTrackedDemoConfig } from "./tracked-demo-config";
 import {
   WORDPRESS_CONFIG_INIT_SCRIPT,
   WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
-  WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN_PATH,
   patchWordPressMysqliPersistentSource,
   renderWordPressConfig,
   wordpressConfigTemplate,
 } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
 import {
   populateSmtpCaptureConfig,
-  smtpCaptureService,
   wordpressSmtpCaptureMuPlugin,
 } from "./smtp-capture-helpers";
 import {
-  WORDPRESS_SECRETS_SERVICE,
   populateWordPressFirstBootSecrets,
-  wordpressFirstBootSecretsService,
 } from "./wordpress-first-boot";
 import { MYSQL_BENCHMARK_PHP } from "../../../apps/browser-demos/lib/init/mysql-benchmark";
 import {
@@ -78,23 +70,13 @@ const BROWSER_DIR = join(REPO_ROOT, "apps", "browser-demos");
 // build-mariadb-vfs-image.ts does.
 const MARIADB_LEGACY_INSTALL = join(REPO_ROOT, "packages", "registry", "mariadb", "mariadb-install");
 const OUT_FILE = join(BROWSER_DIR, "public", "lamp.kandelo-disk");
-const PHP_FPM_WORKERS = 6;
-const MARIADB_SOCKET_PATH = "/run/mysqld/mysql.sock";
 const LAMP_IMAGE_MAX_BYTES = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES;
-const MARIADB_ARIA_LOG_FILE_SIZE = 16 * 1024 * 1024;
-const MARIADB_ARIA_PAGECACHE_SIZE = 1024 * 1024;
-const MARIADB_INNODB_LOG_FILE_SIZE = 16 * 1024 * 1024;
-const MARIADB_INNODB_LOG_BUFFER_SIZE = 1024 * 1024;
-const MARIADB_INNODB_BUFFER_POOL_SIZE = 8 * 1024 * 1024;
 
 function populateMariadb(
   fs: VfsImageFilesystem,
   mariadbd: Uint8Array,
   systemTablesDirectory: string,
 ): void {
-  ensureDirRecursive(fs, "/usr/sbin");
-  writeVfsBinary(fs, "/usr/sbin/mariadbd", mariadbd);
-  ensureDirRecursive(fs, "/etc/mariadb");
   const systemTablesSql = readFileSync(
     join(systemTablesDirectory, "mysql_system_tables.sql"),
     "utf-8",
@@ -104,282 +86,12 @@ function populateMariadb(
     "utf-8",
   );
   const bootstrapSql = `use mysql;\n${systemTablesSql}\n${systemDataSql}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`;
-  writeVfsFile(fs, "/etc/mariadb/bootstrap.sql", bootstrapSql);
-}
-
-function populateNginxConfig(fs: VfsImageFilesystem): void {
-  for (const dir of [
-    "/etc/nginx", "/srv/www/html", "/var/log/nginx",
-    "/tmp/nginx_client_temp", "/tmp/nginx_fastcgi_temp", "/tmp/nginx_proxy_temp",
-  ]) ensureDirRecursive(fs, dir);
-
-  const fastcgiParams = `fastcgi_pass 127.0.0.1:9000;
-            fastcgi_param SCRIPT_FILENAME /srv/www/fpm-router.php;
-            fastcgi_param DOCUMENT_ROOT $document_root;
-            fastcgi_param DOCUMENT_URI $document_uri;
-            fastcgi_param QUERY_STRING $query_string;
-            fastcgi_param REQUEST_METHOD $request_method;
-            fastcgi_param CONTENT_TYPE $content_type;
-            fastcgi_param CONTENT_LENGTH $content_length;
-            fastcgi_param REQUEST_URI $request_uri;
-            fastcgi_param SERVER_PROTOCOL $server_protocol;
-            fastcgi_param SERVER_PORT $server_port;
-            fastcgi_param SERVER_NAME $server_name;
-            fastcgi_param HTTP_HOST $http_host;
-            fastcgi_param REDIRECT_STATUS 200;`;
-
-  const nginxConf = `user root;
-daemon off;
-master_process on;
-worker_processes 2;
-error_log stderr info;
-pid /run/nginx.pid;
-
-events {
-    worker_connections 64;
-    use poll;
-}
-
-http {
-    client_body_temp_path /tmp/nginx_client_temp;
-    fastcgi_temp_path     /tmp/nginx_fastcgi_temp;
-    proxy_temp_path       /tmp/nginx_proxy_temp;
-    types {
-        text/html  html htm;
-        text/css   css;
-        text/javascript js;
-        application/json json;
-        image/png  png;
-        image/svg+xml svg;
-    }
-    default_type application/octet-stream;
-
-    # WordPress install.php on this stack legitimately runs longer than
-    # nginx's 60s default (bcrypt + ~100 SQL round-trips against the
-    # wasm-emulated MariaDB → mysql client → kernel-pipe loopback —
-    # each round-trip is several ms even on a warm cache). Without the
-    # bump, the user sees a 504 Gateway Time-out from nginx and the
-    # demo appears hung. 600s is generous; the request itself takes
-    # tens of seconds at most on real hardware.
-    fastcgi_read_timeout 600;
-    fastcgi_send_timeout 600;
-    proxy_read_timeout 600;
-
-    server {
-        listen 8080;
-        server_name localhost;
-        root /srv/www/html;
-        index index.html;
-
-        location /wp-includes/css/ { }
-        location /wp-includes/js/ { }
-        location /wp-includes/fonts/ { }
-        location /wp-includes/images/ { }
-        location /wp-admin/css/ { }
-        location /wp-admin/js/ { }
-        location /wp-admin/images/ { }
-        location /wp-content/ {
-            try_files $uri @fpm;
-        }
-        location @fpm {
-            ${fastcgiParams}
-        }
-        location / {
-            ${fastcgiParams}
-        }
-    }
-}
-`;
-  writeVfsFile(fs, "/etc/nginx/nginx.conf", nginxConf);
-}
-
-function populatePhpFpmConfig(
-  fs: VfsImageFilesystem,
-): void {
-  ensureDirRecursive(fs, "/etc/php-fpm.d");
-  ensureDirRecursive(fs, "/var/log");
-
-  const phpFpmConf = `[global]
-daemonize = no
-error_log = /dev/stderr
-log_level = notice
-
-[www]
-user = nobody
-group = nobody
-listen = 127.0.0.1:9000
-pm = static
-pm.max_children = ${PHP_FPM_WORKERS}
-clear_env = no
-slowlog = /dev/null
-request_slowlog_trace_depth = 0
-`;
-  writeVfsFile(fs, "/etc/php-fpm.conf", phpFpmConf);
-
-  // opcache: file-cache backend, populated at build time by
-  // prewarmOpcache (see end of main()). See build-wp-vfs-image.ts for
-  // the rationale — same WordPress codebase, same win.
-  ensureDirRecursive(fs, "/usr/lib/php/extensions");
-  const phpIni = `curl.cainfo=/etc/ssl/certs/ca-certificates.crt
-openssl.cafile=/etc/ssl/certs/ca-certificates.crt
-mysqli.default_socket=${MARIADB_SOCKET_PATH}
-pdo_mysql.default_socket=${MARIADB_SOCKET_PATH}
-
-[opcache]
-opcache.enable=1
-; Terminal commands run as maker; FPM owns the server cache.
-opcache.enable_cli=0
-opcache.file_cache=/var/cache/opcache
-opcache.file_cache_only=1
-opcache.validate_timestamps=0
-opcache.blacklist_filename=/etc/php-opcache-blacklist.txt
-`;
-  writeVfsFile(fs, "/etc/php.ini", phpIni);
-  writeVfsFile(
-    fs,
-    "/etc/php-opcache-blacklist.txt",
-    "/srv/www/html/wp-includes/SimplePie/autoloader.php\n",
-  );
-
-  const fpmRouter = `<?php
-$uri = urldecode(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH));
-$docRoot = $_SERVER['DOCUMENT_ROOT'];
-$file = $docRoot . $uri;
-
-$staticTypes = [
-    'css' => 'text/css', 'js' => 'text/javascript', 'json' => 'application/json',
-    'png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg',
-    'gif' => 'image/gif', 'svg' => 'image/svg+xml', 'ico' => 'image/x-icon',
-    'woff' => 'font/woff', 'woff2' => 'font/woff2', 'ttf' => 'font/ttf',
-    'map' => 'application/json', 'xml' => 'application/xml', 'txt' => 'text/plain',
-];
-
-if (is_dir($file)) {
-    $idx = rtrim($file, '/') . '/index.php';
-    if (is_file($idx)) {
-        $file = $idx;
-        $uri = rtrim($uri, '/') . '/index.php';
-    }
-}
-
-if ($uri !== '/' && is_file($file)) {
-    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-    if (isset($staticTypes[$ext])) {
-        header('Content-Type: ' . $staticTypes[$ext]);
-        header('Content-Length: ' . filesize($file));
-        readfile($file);
-        exit;
-    }
-    if ($ext === 'php') {
-        chdir(dirname($file));
-        include $file;
-        exit;
-    }
-}
-
-chdir($docRoot);
-include $docRoot . '/index.php';
-`;
-  ensureDirRecursive(fs, "/srv/www");
-  writeVfsFile(fs, "/srv/www/fpm-router.php", fpmRouter);
-}
-
-const MARIADB_BOOTSTRAP_SCRIPT = `# mariadbd --bootstrap doesn't exit at stdin EOF in our wasm port.
-# Background it, watch for the canonical "bootstrap done" marker (the
-# \`wordpress\` database directory created by the LAST statement in
-# bootstrap.sql), then kill mariadbd. Falls back to a 60s safety cap
-# if the marker never lands. The shell remains the direct parent and waits
-# after terminating mariadbd; the kernel's synthetic PID 1 has no reaper
-# worker, while dinit is a separate ordinary user process.
-#
-# Polling the marker shaves ~30-50s off boot vs the previous fixed
-# 60s sleep — that sleep was the dominant boot-time cost, since the
-# rest of dinit's chain runs concurrently with bootstrap.
-/usr/sbin/mariadbd --no-defaults --user=mysql --datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql \\
-    --default-storage-engine=Aria --skip-grant-tables \\
-    --aria-log-file-size=${MARIADB_ARIA_LOG_FILE_SIZE} \\
-    --aria-pagecache-buffer-size=${MARIADB_ARIA_PAGECACHE_SIZE} \\
-    --innodb-log-file-size=${MARIADB_INNODB_LOG_FILE_SIZE} \\
-    --innodb-log-buffer-size=${MARIADB_INNODB_LOG_BUFFER_SIZE} \\
-    --innodb-buffer-pool-size=${MARIADB_INNODB_BUFFER_POOL_SIZE} \\
-    --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 \\
-    --bootstrap --skip-networking --log-warnings=0 \\
-    --log-error=/var/log/mysql/bootstrap.log < /etc/mariadb/bootstrap.sql &
-PID=$!
-i=0
-while [ $i -lt 60 ]; do
-    if [ -d /var/lib/mysql/wordpress ]; then
-        # Marker present — give mariadbd a moment to flush its writes,
-        # then tear it down. The persistent mariadb daemon will start
-        # fresh on the populated /var/lib/mysql and serve normal requests.
-        # In build-time preinstall this is the source of the runtime /var/lib/mysql
-        # image, so prefer the old conservative bootstrap delay over
-        # fast-but-dirty crash recovery on the next daemon start.
-        sleep 60
-        break
-    fi
-    sleep 1
-    i=$((i + 1))
-done
-kill -TERM $PID 2>/dev/null
-sleep 1
-kill -KILL $PID 2>/dev/null
-wait $PID 2>/dev/null || true
-exit 0
-`;
-
-function buildServices(fs: VfsImageFilesystem): DinitService[] {
-  const mariadbReady = addPathReadinessService(fs, {
-    name: "mariadb-ready",
-    path: MARIADB_SOCKET_PATH,
-    dependsOn: ["mariadb"],
-    label: "MariaDB",
+  installProductManifest(fs, "lamp#mariadb", {
+    mariadbd,
+    "bootstrap-sql": new TextEncoder().encode(bootstrapSql),
   });
-
-  return [
-    {
-      name: "mariadb",
-      type: "process",
-      command: "/usr/sbin/mariadbd --no-defaults --user=mysql " +
-        "--datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql --default-storage-engine=Aria " +
-        `--aria-log-file-size=${MARIADB_ARIA_LOG_FILE_SIZE} ` +
-        `--aria-pagecache-buffer-size=${MARIADB_ARIA_PAGECACHE_SIZE} ` +
-        `--innodb-log-file-size=${MARIADB_INNODB_LOG_FILE_SIZE} ` +
-        `--innodb-log-buffer-size=${MARIADB_INNODB_LOG_BUFFER_SIZE} ` +
-        `--innodb-buffer-pool-size=${MARIADB_INNODB_BUFFER_POOL_SIZE} ` +
-        "--skip-grant-tables --key-buffer-size=1048576 --table-open-cache=10 " +
-        "--sort-buffer-size=262144 --bind-address=0.0.0.0 --port=3306 " +
-        `--socket=${MARIADB_SOCKET_PATH} --max-connections=10 ` +
-        "--log-error=/var/log/mysql/error.log",
-      logfile: "/var/log/mariadb.log",
-      restart: false,
-    },
-    {
-      name: "wp-config-init",
-      type: "internal",
-      restart: false,
-    },
-    smtpCaptureService(),
-    wordpressFirstBootSecretsService(),
-    mariadbReady,
-    {
-      name: "php-fpm",
-      type: "process",
-      command: "/usr/sbin/php-fpm -y /etc/php-fpm.conf -c /etc/php.ini --nodaemonize",
-      dependsOn: ["mariadb-ready", "wp-config-init", "smtp-capture", WORDPRESS_SECRETS_SERVICE],
-      logfile: "/var/log/php-fpm.log",
-      restart: false,
-    },
-    {
-      name: "nginx",
-      type: "process",
-      command: "/usr/sbin/nginx -c /etc/nginx/nginx.conf",
-      dependsOn: ["php-fpm"],
-      logfile: "/var/log/nginx.log",
-      restart: false,
-    },
-  ];
 }
+
 
 const decoder = new TextDecoder();
 
@@ -444,54 +156,40 @@ export async function buildLampVfsImage(
         LAMP_IMAGE_MAX_BYTES,
       );
   prepareMariadbWritableDirectories(fs);
-  writeVfsFile(fs, "/etc/my.cnf", `[client]\nsocket=${MARIADB_SOCKET_PATH}\n`);
-
-  console.log("Writing nginx + php-fpm + msmtpd binaries...");
-  ensureDirRecursive(fs, "/usr/sbin");
-  writeVfsBinary(fs, "/usr/sbin/nginx", inputs.nginx);
-  writeVfsBinary(fs, "/usr/sbin/php-fpm", inputs.phpFpm);
-  writeVfsBinary(fs, "/usr/sbin/msmtpd", inputs.msmtpd);
+  installProductManifest(fs, "lamp#binaries", {
+    nginx: inputs.nginx,
+    "php-fpm": inputs.phpFpm,
+    msmtpd: inputs.msmtpd,
+  });
 
   console.log("Writing MariaDB binary + bootstrap SQL...");
   populateMariadb(fs, inputs.mariadbd, inputs.mariadbSystemTablesDirectory);
 
-  populateNginxConfig(fs);
-  populatePhpFpmConfig(fs);
+  installProductManifest(fs, "lamp#config");
   populateSmtpCaptureConfig(fs);
   populateWordPressFirstBootSecrets(fs);
 
   // Build-time MariaDB bootstrap script + default wp-config. The browser host
   // overwrites wp-config.php with the current page prefix/protocol before dinit starts.
-  writeVfsFile(fs, "/etc/mariadb/bootstrap.sh", MARIADB_BOOTSTRAP_SCRIPT);
-  writeVfsFile(fs, "/etc/wp-config-template.php", wordpressConfigTemplate("mariadb"));
-  writeVfsFile(fs, "/etc/wp-config-init.sh", WORDPRESS_CONFIG_INIT_SCRIPT);
-  ensureDirRecursive(fs, "/srv/www/html");
-  writeVfsFile(fs, "/srv/www/html/wp-config.php", renderWordPressConfig("mariadb", "/app", "http"));
-  writeVfsFile(fs, "/srv/www/html/kandelo-mysql-bench.php", MYSQL_BENCHMARK_PHP);
-
-  // WordPress-specific dirs + mu-plugin
-  ensureDirRecursive(fs, "/srv/www/html/wp-content/mu-plugins");
-  writeVfsFile(
-    fs,
-    "/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php",
-    wordpressSmtpCaptureMuPlugin(),
-  );
-  writeVfsFile(
-    fs,
-    WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN_PATH,
-    WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN,
-  );
+  installProductManifest(fs, "lamp#bootstrap");
+  installProductManifest(fs, "lamp#app-config", {
+    "wp-template": new TextEncoder().encode(wordpressConfigTemplate("mariadb")),
+    "wp-init": new TextEncoder().encode(WORDPRESS_CONFIG_INIT_SCRIPT),
+    "wp-config": new TextEncoder().encode(renderWordPressConfig("mariadb", "/app", "http")),
+    "mysql-benchmark": new TextEncoder().encode(MYSQL_BENCHMARK_PHP),
+    "smtp-plugin": new TextEncoder().encode(wordpressSmtpCaptureMuPlugin()),
+    "admin-email-plugin": new TextEncoder().encode(WORDPRESS_DEMO_ADMIN_EMAIL_MU_PLUGIN),
+  });
 
   console.log("Writing WordPress core files...");
   const wpCount = copyWordPressCoreSource(fs, inputs.wordpressDirectory);
-  ensureDirRecursive(fs, "/srv/www/html/wp-content/uploads");
-  fs.chown("/srv/www/html/wp-content/uploads", 65534, 65534);
-  fs.chmod("/srv/www/html/wp-content/uploads", 0o775);
+  installProductManifest(fs, "lamp#uploads");
   patchWordPressPersistentMysqli(fs);
   console.log(`  WordPress core: ${wpCount} files`);
 
   // Service tree
-  addDinitInit(fs, buildServices(fs), { binaries: inputs.dinit });
+  installProductManifest(fs, "lamp#readiness");
+  addDinitManifest(fs, "lamp#services", { binaries: inputs.dinit });
 
   await preinstallWordPressMariaDb(fs, inputs.buildPrograms);
 
@@ -506,7 +204,7 @@ export async function buildLampVfsImage(
       "/srv/www/html/wp-includes/SimplePie/autoloader.php",
     ],
   });
-  writeTrackedDemoConfig(fs, "packages/registry/wordpress/lamp-demo.json");
+  installProductManifest(fs, "lamp#demo");
 
   installImageSessions(fs, "lamp");
   await saveShellDerivedVfsImage(fs, inputs.outputPath);

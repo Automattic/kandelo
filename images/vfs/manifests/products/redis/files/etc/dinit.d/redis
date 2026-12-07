@@ -1,0 +1,5 @@
+type = process
+command = /usr/sbin/redis-server --port 6379 --bind 0.0.0.0 --protected-mode no --save "" --appendonly no --io-threads 1 --dir /var/lib/redis
+env-file = /etc/dinit.d/env
+restart = true
+restart-delay = 2

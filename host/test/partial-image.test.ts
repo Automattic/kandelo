@@ -52,6 +52,8 @@ function fortranSmokeProbe(): string {
 /** A program each package installs, to prove it runs from the image. */
 const PROBES: Record<string, string> = {
   tmux: "tmux -V",
+  "vim-browser-bundle": "vim --version | head -n 1",
+  "kandelo-sdk-browser-bundle": "cc --version",
   less: "less --version | head -n 1",
   fbdoom: "test -x /usr/bin/fbdoom && test -x /usr/bin/doom-launch && echo fbdoom-wrapper-ok",
   cargo: "cargo --version",
@@ -137,7 +139,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
   });
 
   it("boots Bash and runs the named packages' programs", async () => {
-    const probes = manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!);
+    const probes = [
+      "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt",
+      ...manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!),
+    ];
     if (manifest!.selection.includes("flang-browser-bundle")) {
       probes.push(fortranSmokeProbe());
     }
@@ -187,6 +192,16 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       });
       expect(await ordinary.exit, `stdout=${stdout}\nstderr=${stderr}\nlazy=${lazy.join("\n")}`).toBe(0);
       expect(stdout).toContain("partial-boot-ok");
+      expect(stdout).toContain("-----BEGIN CERTIFICATE-----");
+      expect(lazy.some(event => event.startsWith("complete ") && event.includes("ca-certificates.zip"))).toBe(true);
+      if (manifest!.packages.includes("vim-browser-bundle")) {
+        expect(stdout).toContain("VIM - Vi IMproved");
+        expect(lazy.some(event => event.startsWith("complete ") && event.includes("vim.zip"))).toBe(true);
+      }
+      if (manifest!.packages.includes("kandelo-sdk-browser-bundle")) {
+        expect(stdout).toMatch(/clang version/i);
+        expect(lazy.some(event => event.startsWith("complete ") && event.includes("kandelo-sdk.zip"))).toBe(true);
+      }
       if (manifest!.selection.includes("flang-browser-bundle")) {
         expect(stdout).toMatch(/^fortran-spike-ok 42$/m);
         expect(lazy.some((event) => event.includes("flang.zip"))).toBe(true);

@@ -1,10 +1,20 @@
 script_path = "packages/registry/shell/build-shell.sh"
 inputs = [
+  "images/vfs/manifests/shell",
+  "packages/registry/rootfs/package.toml",
+  "images/rootfs/packages.kandelo-manifest",
+  "images/vfs/lib/init/shell-archive-manifests.ts",
+  "images/vfs/lib/init/shell-program-manifests.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "tools/mkrootfs/src/lazy-archive.ts",
+  "tools/mkrootfs/src/lazy-file.ts",
   "images/vfs/scripts/shared-memory-outputs.ts",
+  "images/vfs/scripts/runtime-side-modules.ts",
   "images/vfs/scripts/read-build-inputs.ts",
   "host/src/shared-memory-program.ts",
-  "packages/registry/rootfs/package.toml",
-  "scripts/source-rootfs-shell-dependency-contract.mjs",
   "images/vfs/scripts/shell-rust-sdk-manifest.ts",
   "images/vfs/scripts/rust-sdk-manifest.py",
   "sdk/guest-rust/src/sdk-components.json",
@@ -13,7 +23,6 @@ inputs = [
   "host/src/native-artifact-identity.ts",
   "packages/registry/web-stack-vfs/sessions.json",
   "packages/registry/wordpress-family-vfs/sessions.json",
-  "images/vfs/scripts/image-session-files.ts",
   "packages/registry/nginx-vfs/sessions.json",
   "packages/registry/nginx-php-vfs/sessions.json",
   "packages/registry/nginx-python-vfs/sessions.json",
@@ -22,7 +31,6 @@ inputs = [
   "packages/registry/ruby-todo-vfs/sessions.json",
   "packages/registry/redis-vfs/sessions.json",
   "packages/registry/shell/build-shell.sh",
-  "packages/registry/shell/source-rootfs-shell-dependencies.json",
   "packages/registry/shell/source-rootfs-shell-demo-profiles.json",
   "packages/registry/shell/source-rootfs-shell-dependency-contract.mjs",
   "packages/registry/shell/source-rootfs-shell-demo.json",
@@ -36,16 +44,15 @@ inputs = [
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
   "images/vfs/scripts/package-session-files.ts",
-  "scripts/package-runtime-file.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "cargo:xtask",
   "images/vfs/scripts/shell-lazy-archives.ts",
   "images/vfs/scripts/shell-runtime-layout.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
-  "images/vfs/lib/init/shell-binaries.ts",
-  "images/vfs/lib/init/dev-tools.ts",
+
   "package.json",
   "package-lock.json",
   "host/src/constants.ts",
@@ -54,9 +61,14 @@ inputs = [
   "host/src/file-offset.ts",
   "host/src/generated/abi.ts",
   "host/src/pathconf.ts",
-  "host/src/shell-runtime-layout.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/tar.ts",
@@ -84,10 +96,11 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision = 126
+revision = 127
 # WHY: source-package composition changes the product bytes. Keep ordinary
 # resolution closed until this exact revision is rebuilt and admitted.
 publication_state = "pending"

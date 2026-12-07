@@ -1,0 +1,5 @@
+# A pak0.pak for Quake: it restarts with it.
+match extension .pak
+kind file
+max-bytes 33554432
+run /usr/libexec/kandelo/quake-load-pak

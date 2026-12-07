@@ -71,7 +71,7 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
 
     VFS="$out_real/rootfs.kandelo-disk"
     ROOTFS_OUT="$VFS" \
-        ROOTFS_PACKAGE_MANIFEST="$work_real/rootfs-packages.MANIFEST" \
+        ROOTFS_PACKAGE_MANIFEST="$work_real/rootfs-packages.kandelo-manifest" \
         ROOTFS_BINARIES_DIR="$work_real/rootfs-binaries" \
         ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
         ROOTFS_STAGE_RESOLVER_BINARIES=1 \

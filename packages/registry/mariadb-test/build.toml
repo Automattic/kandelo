@@ -1,10 +1,22 @@
 script_path = "packages/registry/mariadb-test/build-mariadb-test.sh"
 inputs = [
+  "images/vfs/manifests/products/mariadb-test.kandelo-manifest",
+  "images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
+  "images/vfs/manifests/products/mariadb-test",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
+  "images/vfs/manifests/products/dinit",
+  "web-libs/kandelo-session/src/demo-config.ts",
+  "tools/mkrootfs/src/validate.ts",
+  "images/vfs/scripts/tracked-demo-config.ts",
+  "images/vfs/scripts/install-manifest-nodes.ts",
+  "images/vfs/scripts/product-manifest.ts",
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
-  "images/vfs/lib/init/shell-binaries.ts",
-  "images/vfs/lib/init/dev-tools.ts",
+  "images/vfs/lib/init/shell-manifest-files.ts",
+  "images/vfs/manifests/shell/shell.kandelo-manifest",
+  "tools/mkrootfs/src/manifest-files.ts",
+  "tools/mkrootfs/src/manifest.ts",
 
   "host/src/native-artifact-identity.ts",
   "packages/registry/mariadb-test/build-mariadb-test.sh",
@@ -26,6 +38,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/tar.ts",
@@ -49,6 +67,7 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "8c53383229fab78f97b098c3207a655159c03041"

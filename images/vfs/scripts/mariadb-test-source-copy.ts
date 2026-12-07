@@ -1,3 +1,4 @@
+import { readProductManifest } from "./product-manifest";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import {
   lstatSync,
@@ -51,16 +52,30 @@ function adjustLegacyInnoDbFixture(source: Uint8Array): Uint8Array {
   return new TextEncoder().encode(text.replace(expected, () => assertion));
 }
 
-function copyRequiredFixtureTree(
-  fs: VfsImageFilesystem,
-  mysqlTestDir: string,
-  name: "include" | "std_data",
-): void {
-  const source = join(mysqlTestDir, name);
-  const count = walkAndWrite(fs, source, `/var/lib/kandelo-tests/mariadb/${name}`);
-  if (count === 0) {
-    throw new Error(`Required MariaDB test fixture tree is empty: ${source}`);
+const fixtureMounts = readProductManifest("mariadb-test#fixtures").map(entry => {
+  if (entry.kind !== "node" || entry.type !== "d" || !entry.artifactSource) {
+    throw new Error("MariaDB test manifest needs staged fixture directories");
   }
+  return { path: entry.path, source: entry.artifactSource, id: entry.id };
+});
+const testMount = fixtureMounts.find(entry => entry.id === "tests");
+if (!testMount) throw new Error("MariaDB test manifest is missing the test mount");
+const testRoot = testMount.path;
+const testSource = testMount.source;
+
+export function curatedMariaDbTestNames(): string[] {
+  return readProductManifest("mariadb-test#curated").map(entry => {
+    if (entry.kind !== "node" || entry.type !== "f" || !entry.artifactSource ||
+        !entry.artifactSource.startsWith(`${testSource}/`)) {
+      throw new Error("MariaDB curated test manifest needs staged test files");
+    }
+    const name = entry.artifactSource.slice(testSource.length + 1);
+    if (!/^[A-Za-z0-9_-]+\.test$/.test(name) || entry.path !== `${testRoot}/${name}` ||
+        entry.mode !== 0o644 || entry.uid !== 0 || entry.gid !== 0) {
+      throw new Error(`Invalid MariaDB curated test declaration: ${entry.path}`);
+    }
+    return name.slice(0, -".test".length);
+  });
 }
 
 /**
@@ -75,7 +90,7 @@ export function copyMariaDbTestSources(
   mysqlTestDir: string,
   options: MariaDbTestSourceCopyOptions,
 ): number {
-  const mainDir = join(mysqlTestDir, "main");
+  const mainDir = join(mysqlTestDir, testSource);
   const testFiles = options.includeAll
     ? readdirSync(mainDir).filter((name) => name.endsWith(".test")).sort()
     : options.curatedTests.map((name) => `${name}.test`);
@@ -86,18 +101,23 @@ export function copyMariaDbTestSources(
     throw new Error("MariaDB test source selection contains duplicate entries");
   }
 
-  ensureDirRecursive(fs, "/var/lib/kandelo-tests/mariadb/main");
+  ensureDirRecursive(fs, testRoot);
   for (const fileName of testFiles) {
     const source = requireRegularTestSource(join(mainDir, fileName));
     writeVfsBinary(
       fs,
-      `/var/lib/kandelo-tests/mariadb/main/${fileName}`,
+      `${testRoot}/${fileName}`,
       fileName === "bad_frm_crash_5029.test" ? adjustLegacyInnoDbFixture(source) : source,
       0o644,
     );
   }
 
-  copyRequiredFixtureTree(fs, mysqlTestDir, "include");
-  copyRequiredFixtureTree(fs, mysqlTestDir, "std_data");
+  for (const mount of fixtureMounts) {
+    if (mount === testMount) continue;
+    const source = join(mysqlTestDir, mount.source);
+    if (walkAndWrite(fs, source, mount.path) === 0) {
+      throw new Error(`Required MariaDB test fixture tree is empty: ${source}`);
+    }
+  }
   return testFiles.length;
 }

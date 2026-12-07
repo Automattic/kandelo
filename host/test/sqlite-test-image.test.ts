@@ -39,3 +39,23 @@ it("serializes the SQLite test work tree under /var with canonical tool paths", 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("rejects a staged member colliding with a declared SQLite alias", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-sqlite-collision-"));
+  try {
+    const source = join(directory, "source");
+    const tcl = join(directory, "tcl");
+    mkdirSync(join(source, "test"), { recursive: true });
+    mkdirSync(tcl);
+    writeFileSync(join(source, "testfixture"), "unexpected staged testfixture");
+    writeFileSync(join(tcl, "init.tcl"), "# Tcl runtime fixture\n");
+    const program = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    await expect(buildSqliteTestVfsImage({
+      sqlite3: program, testfixture: program, bash: program,
+      sqliteSourceDirectory: source, tclLibraryDirectory: tcl,
+      outputPath: join(directory, "sqlite-test.kandelo-disk"),
+    })).rejects.toThrow(/duplicate manifest path.*sqlite\/testfixture/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

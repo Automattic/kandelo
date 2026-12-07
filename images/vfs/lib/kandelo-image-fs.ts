@@ -1060,6 +1060,9 @@ export class KandeloImageFs {
     entries: ZipEntry[];
     mountPrefix: string;
     symlinkTargets?: Map<string, string>;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
     integrity?: { sha256: string; bytes: number };
   }): number {
     this.refreshArchiveIds();
@@ -1115,9 +1118,9 @@ export class KandeloImageFs {
     // then itself with its own mode.
     for (const { entry, vfsPath } of planned) {
       if (!entry.isDirectory) continue;
-      this.ensureDirRecursive(vfsPath);
+      this.ensureDirRecursive(vfsPath, args.directoryMode, args.uid, args.gid);
       try {
-        this.mkdir(vfsPath, entry.mode & 0o7777);
+        this.mkdirWithOwner(vfsPath, args.directoryMode ?? (entry.mode & 0o7777), args.uid ?? 0, args.gid ?? 0);
       } catch (error) {
         // An archive may name a directory its own members already implied.
         if ((error as { errno?: number }).errno !== ERRNO.EEXIST) throw error;
@@ -1126,13 +1129,13 @@ export class KandeloImageFs {
     for (const { entry, vfsPath, archivePath } of planned) {
       if (entry.isDirectory) continue;
       // The file's own path: its parents are exactly the directories it needs.
-      this.ensureDirRecursive(vfsPath);
+      this.ensureDirRecursive(vfsPath, args.directoryMode, args.uid, args.gid);
       if (entry.isSymlink) {
         const target = args.symlinkTargets?.get(entry.fileName);
         if (target === undefined) {
           throw new Error(`lazy archive symlink target missing: ${entry.fileName}`);
         }
-        this.symlink(target, vfsPath, 0, 0);
+        this.symlink(target, vfsPath, args.uid ?? 0, args.gid ?? 0);
         continue;
       }
       this.registerArchiveMember({
@@ -1141,6 +1144,8 @@ export class KandeloImageFs {
         sourcePath: archivePath,
         size: entry.uncompressedSize,
         mode: entry.mode & 0o7777,
+        uid: args.uid,
+        gid: args.gid,
         ino: this.nextStandaloneIno(),
         archiveBytes,
         archiveDescriptor: descriptor,
@@ -1157,13 +1162,16 @@ export class KandeloImageFs {
     url: string;
     size: number;
     mode: number;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
     integrity: { sha256: string; bytes: number };
   }): number {
     if (!args.url.endsWith(".zst")) {
       throw new Error("A standalone Zstandard asset must have a .zst address");
     }
     const archiveDigest = sha256HexToBytes(args.integrity.sha256);
-    this.ensureDirRecursive(args.path);
+    this.ensureDirRecursive(args.path, args.directoryMode, args.uid, args.gid);
     this.refreshArchiveIds();
     const archiveId = ++this.lastArchiveId;
     this.registerArchiveMember({
@@ -1172,6 +1180,8 @@ export class KandeloImageFs {
       sourcePath: args.path.slice(1),
       size: args.size,
       mode: args.mode,
+      uid: args.uid,
+      gid: args.gid,
       ino: this.nextStandaloneIno(),
       archiveBytes: args.integrity.bytes,
       archiveUri: args.url,
