@@ -5123,9 +5123,13 @@ fn stable_directory_identity(path: &Path, label: &str) -> Result<StableDirectory
 }
 
 fn read_stable_regular_file(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, String> {
+    read_stable_file(path, 1, limit, label)
+}
+
+pub(crate) fn read_stable_file(path: &Path, minimum: usize, limit: usize, label: &str) -> Result<Vec<u8>, String> {
     #[cfg(not(unix))]
     {
-        let _ = (path, limit, label);
+        let _ = (path, minimum, limit, label);
         Err("stable graph authority reads require Unix no-follow semantics".to_string())
     }
     #[cfg(unix)]
@@ -5165,15 +5169,15 @@ fn read_stable_regular_file(path: &Path, limit: usize, label: &str) -> Result<Ve
                 path.display()
             ));
         }
-        if initial_metadata.len() == 0 || initial_metadata.len() > limit as u64 {
+        if initial_metadata.len() < minimum as u64 || initial_metadata.len() > limit as u64 {
             return Err(format!(
-                "{label} {} must contain 1 through {limit} bytes",
+                "{label} {} must contain {minimum} through {limit} bytes",
                 path.display()
             ));
         }
         let initial = stable_file_identity(&initial_metadata);
         let mut bytes = Vec::with_capacity(initial.length as usize);
-        file.read_to_end(&mut bytes)
+        (&mut file).take((limit as u64).saturating_add(1)).read_to_end(&mut bytes)
             .map_err(|error| format!("cannot read {label} {}: {error}", path.display()))?;
         let after = stable_file_identity(&file.metadata().map_err(|error| {
             format!(

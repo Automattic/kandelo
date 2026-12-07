@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
 mod archives;
+pub(crate) mod rootfs_packages;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -35,6 +36,7 @@ enum Content {
     File(Option<PathBuf>),
     Artifact {
         path: PathBuf,
+        source_path: Option<PathBuf>,
         lazy_url: Option<String>,
     },
     Lazy {
@@ -52,6 +54,7 @@ struct Entry {
     mode: u32,
     uid: u32,
     gid: u32,
+    package: Option<String>,
     content: Content,
 }
 
@@ -95,6 +98,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     mode: 0,
                     uid: archive.uid,
                     gid: archive.gid,
+                    package: None,
                     content: Content::Archive(archive),
                 })
             })
@@ -149,6 +153,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             "d" => Content::Directory,
             "f" if extras.contains_key("artifact") => Content::Artifact {
                 path: extras.remove("artifact").expect("checked artifact=").into(),
+                source_path: extras.remove("artifact_src").map(PathBuf::from),
                 lazy_url: extras.remove("lazy_url").map(String::from),
             },
             "f" => match extras.remove("lazy_url") {
@@ -186,9 +191,9 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         if path == "/" && !matches!(content, Content::Directory) {
             return Err("the root path must be a directory".into());
         }
-        Ok((mode, uid, gid, content))
+        Ok((mode, uid, gid, package, content))
     })();
-    let (mode, uid, gid, content) =
+    let (mode, uid, gid, package, content) =
         result.map_err(|error: String| format!("{location}: {error}"))?;
     Ok(Some(Entry {
         location,
@@ -196,6 +201,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         mode,
         uid,
         gid,
+        package: package.map(String::from),
         content,
     }))
 }
@@ -288,7 +294,7 @@ fn build_tree(
                 },
                 None,
             ),
-            Content::Artifact { path, lazy_url } => (repo.join(path), lazy_url.as_deref()),
+            Content::Artifact { path, lazy_url, .. } => (repo.join(path), lazy_url.as_deref()),
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,

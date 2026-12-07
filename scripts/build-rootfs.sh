@@ -113,8 +113,26 @@ elif [ -n "${ROOTFS_RESOLVED_OUTPUT_MAP:-}" ]; then
     resolver_mode=0
 fi
 
+native_builder=()
+if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        native_builder=("$WASM_POSIX_XTASK_BIN" vfs-image)
+    else
+        # Direct invocations of the package wrapper may supply staged
+        # dependencies without running inside the resolver.
+        HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
+        [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
+        native_builder=(cargo run --quiet -p xtask --target "$HOST_TARGET" -- vfs-image)
+    fi
+fi
+
 generate_package_fragment() {
-    node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    if [ "${#native_builder[@]}" -gt 0 ] && [[ "$ROOTFS_PACKAGES" != *.toml ]] && [ -z "$rootfs_default_install" ]; then
+        "${native_builder[@]}" prepare-rootfs "$ROOTFS_PACKAGES" "$ROOTFS_BINARIES_DIR" "$PKG_MANIFEST"
+        echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs"
+    else
+        node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    fi
 }
 
 # The exact input set for host/wasm/rootfs.kandelo-disk.
@@ -149,6 +167,7 @@ rootfs_input_hash() {
         "$ROOTFS_SOURCE_TREE_PATH" \
         tools/mkrootfs/src \
         tools/xtask/src/vfs_image_build.rs \
+        tools/xtask/src/vfs_image_build \
         Cargo.lock \
         images/vfs/lib/kandelo-image-fs.ts \
         images/vfs/scripts/program-originals.ts \
@@ -193,18 +212,7 @@ fi
 # Resolver-owned package builds must be read-only with respect to the source
 # checkout. Their CI callers install the repository's locked JavaScript
 # dependencies before invoking the package resolver.
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
-    echo "==> Assembling rootfs with xtask vfs-image build"
-    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
-        builder=("$WASM_POSIX_XTASK_BIN" vfs-image)
-    else
-        # Direct invocations of the package wrapper can supply staged
-        # dependencies without running inside the resolver.
-        HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-        [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
-        builder=(cargo run --quiet -p xtask --target "$HOST_TARGET" -- vfs-image)
-    fi
-elif [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
+if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     for tool in \
         node_modules/tsx/dist/cli.mjs \
         node_modules/fflate \
@@ -264,7 +272,10 @@ generate_package_fragment
 ROOTFS_INPUT_HASH="$(rootfs_input_hash)"
 
 echo "==> Building $OUT from $ROOTFS_MANIFEST_PATH + images/rootfs/ + packages..."
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
+if [ "${#native_builder[@]}" -gt 0 ] && [ "$ROOTFS_MANIFEST_PATH" = rootfs.kandelo-manifest ]; then
+    echo "==> Assembling rootfs with xtask vfs-image build"
+    builder=("${native_builder[@]}")
+elif [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     # WHY: the wrapper uses npx, which is allowed to install missing tools.
     # Package builds instead execute the already-installed lockfile version so
     # an undeclared network fetch can never become build authority.

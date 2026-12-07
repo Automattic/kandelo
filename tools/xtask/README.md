@@ -11,7 +11,8 @@ it routes work through these commands. Key subcommands:
   unused cache generations, or check artifact freshness.
 - `vfs` — inspect the canonical VFS product catalog and consumer selections.
 - `vfs-image` — inspect, compare, and round-trip disks. The rootfs package
-  recipe invokes `vfs-image build` to assemble its source tree and
+  recipe uses `vfs-image prepare-rootfs` to stage exact dependency outputs.
+  It invokes `vfs-image build` to assemble its source tree and
   an already resolved package fragment. Run `vfs-image build --help` for
   options. It accepts directories, resident files, standalone lazy files,
   symlinks, eager ZIPs, and deferred ZIP and Zstandard archives.

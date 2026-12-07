@@ -214,6 +214,36 @@ describe("rootfs retained original programs", () => {
     expect(Buffer.from(entry.digest).toString("hex")).toBe(value.digest);
   }, 60_000);
 
+  it("builds a sealed flat package fragment and disk with the native tools", () => {
+    const value = makeOriginalRootfsFixture();
+    const packages = join(value.scratch, "packages.kandelo-manifest");
+    const artifact = "programs/wasm32/fixture.wasm";
+    writeFileSync(packages, `/usr/bin/fixture f 0755 artifact=${artifact} package=fixture lazy_url=binaries/${artifact}\n`);
+    const build = (native: boolean) => {
+      const variant = native ? "native" : "legacy";
+      const disk = join(value.scratch, variant + ".vfs");
+      const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
+        cwd: repoRoot, encoding: "utf8", env: {
+          ...process.env, ...value.env,
+          ROOTFS_PACKAGES_CONFIG: packages,
+          ROOTFS_BINARIES_DIR: native ? join(value.scratch, "staged") : value.selectedRoot,
+          ROOTFS_ORIGINAL_INPUTS: value.inputs,
+          ROOTFS_PACKAGE_MANIFEST: join(value.scratch, variant + ".kandelo-manifest"),
+          ROOTFS_STAGE_RESOLVER_BINARIES: native ? "1" : "0",
+          WASM_POSIX_DEP_FIXTURE_DIR: dirname(value.executable),
+          ROOTFS_OUT: disk, ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      if (native) {
+        expect(result.stdout).toContain("Prepared rootfs package fragment with xtask vfs-image prepare-rootfs");
+        expect(result.stdout).toContain("Assembling rootfs with xtask vfs-image build");
+      }
+      return sha256(readFileSync(disk));
+    };
+    expect(build(true)).toBe(build(false));
+  }, 60_000);
+
   it("carries exact dependency bindings through private resolver staging", () => {
     const value = makeOriginalRootfsFixture();
     const stage = join(value.scratch, "staged");
