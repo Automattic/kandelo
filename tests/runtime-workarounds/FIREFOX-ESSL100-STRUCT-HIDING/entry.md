@@ -1,5 +1,9 @@
 # Firefox ES100 structure-type hiding
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 ## Defect
 
 The ES100 frontend in Playwright Firefox155.0 on macOS rejects a local

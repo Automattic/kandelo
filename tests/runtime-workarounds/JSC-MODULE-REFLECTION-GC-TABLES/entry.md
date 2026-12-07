@@ -1,0 +1,171 @@
+# JSC-MODULE-REFLECTION-GC-TABLES
+
+Status: confirmed on Playwright WebKit 26.5 (`webkit-2336`) in a page and
+on macOS 27.2.1's system JavaScriptCore 22625.2.8.11.9 (the framework
+Safari 27.2 loads) in its `jsc` shell. Playwright WebKit 26.6 and 27.2 do
+not reproduce it. A Safari page has not been run.
+
+## Defect
+
+JavaScriptCore compiles a module that imports a table whose element type is
+`anyref` (0x6e) or `exnref` (0x69), and then
+`WebAssembly.Module.imports(module)` throws:
+
+    TypeError: WebAssembly.Module.imports unable to produce import descriptors for the given module
+
+`WebAssembly.Module.exports(module)` throws the matching TypeError
+("unable to produce export descriptors") for a module that exports such a
+table. Tables of `funcref` and `externref`, and tag imports, reflect
+correctly.
+
+The WebAssembly JS API defines `imports()` and `exports()` for every
+compiled module: each returns one descriptor per import or export, carrying
+`module` (imports only), `name` and `kind`. The element type of a table is
+not part of that answer, so a module the engine has compiled must reflect.
+
+The affected builds add a `type` member to each descriptor (from the JS API
+type-reflection proposal), for example
+`{"module":"env","name":"x","kind":"table","type":{"minimum":1,"element":"funcref"}}`.
+The builds that do not throw return no `type` member at all. Every
+observation so far fits the throw coming from producing that member for an
+element type it cannot name, but WebKit's source has not been read to
+confirm it.
+
+## Why Kandelo is affected
+
+Every fork-instrumented program imports the table
+`env.__wpk_fork_ref_gc_transit`, whose element type is `anyref`
+(`WPK_FORK_REQUIRED_TABLE_IMPORTS` in `crates/program-abi/src/lib.rs`).
+`bash` is one such program. The host reads a program's imports to decide how
+to run it: the process worker builds its import object and fork state from
+them, and the kernel worker checks them for the stat cache and psync. On an
+affected engine each of those reads would throw, so no fork-using program
+could start.
+
+## Workaround and its cost
+
+`host/src/wasm-module-reflection.ts` keeps a `WeakMap` from each
+`WebAssembly.Module` Kandelo compiles to import and export descriptors
+parsed from the exact bytes it compiled (`readWasmImportDescriptors` and
+`readWasmExportDescriptors` in `host/src/constants.ts`). `wasmModuleImports`
+and `wasmModuleExports` answer from that map and fall back to the native API
+only for a module without registered bytes. Introduced in 8bc2046b88
+("Host: Reflect ABI 43 modules from admitted bytes"); the kernel worker's
+compile cache registers its modules from c384bcc6a4.
+
+Tagged sites:
+
+- `host/src/wasm-module-reflection.ts`: the registry and its readers.
+- `host/src/wasm-module-cache.ts`: `#compileBytes` registers each module
+  the kernel worker compiles.
+- `host/src/worker-main.ts`: the process worker registers the program
+  module, each archived `dlopen` activation and each thread's module.
+- `host/src/dylink.ts`: side modules register their compiled bytes.
+- `host/src/fork-module-state.ts`: reads fork imports through the registry.
+
+Cost: one extra parse of the import and export sections per compiled
+module, a copy of the bytes when they arrive as a `Uint8Array` view, and a
+small frozen descriptor array per live module. A module an embedder
+compiles without registering its bytes still uses the native API, so on an
+affected engine reflecting it throws as before.
+
+## Evidence
+
+All runs on 2026-12-07, macOS 27.2.1 (26B131), arm64.
+
+**`repro/repro.html` through `driver.mjs`.** The older Playwright releases
+were run with an unmodified copy of this tree's `driver.mjs` whose
+`apps/browser-demos/node_modules` resolved to another local install of that
+Playwright release.
+
+| Target | Playwright | Build | Version | Verdict |
+|---|---|---|---|---|
+| webkit | 1.62.1 | `webkit-2336` | 26.5 | reproduced, 3 of 3 |
+| webkit | 1.63.0 | `webkit-2359` | 26.6 | not-reproduced, 1 of 1 |
+| webkit | 1.65.2 | `webkit-2388` | 27.2 | not-reproduced, 1 of 1 |
+| chromium (control) | 1.65.2 | `chromium` channel | 159.0.8154.6 | not-reproduced, 1 of 1 |
+| firefox (control) | 1.65.2 | | 159.0 | not-reproduced, 1 of 1 |
+
+**`repro/probe.js` in JavaScript shells.**
+
+| Shell | Verdict |
+|---|---|
+| macOS 27.2.1 system `jsc` (`/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc`, JavaScriptCore 22625.2.8.11.9) | reproduced |
+| `jsc` of Playwright `webkit-2311` (26.5) | reproduced |
+| `jsc` of Playwright `webkit-2336` (26.5) | reproduced |
+| `jsc` of Playwright `webkit-2359` (26.6) | not-reproduced |
+| `jsc` of Playwright `webkit-2388` (27.2) | not-reproduced |
+| Bun 1.4.4 (JavaScriptCore, WebKit `d6375c72`) | not-reproduced |
+| Node.js 24.22.1 (control) | not-reproduced |
+
+The Playwright shells run in place with `DYLD_FRAMEWORK_PATH` set to the
+build directory. Safari 27.2 reports bundle version 22625.2.8.11.9, the
+same as the system framework, which is why the system shell result is
+recorded as `safari` 27.2. Safari itself, Safari Technology Preview and iOS
+were not run.
+
+Earlier, in Kandelo: 8bc2046b88 recorded that WebKit compiled fork
+artifacts while `WebAssembly.Module.imports()` failed on them. Its
+Playwright test (`apps/browser-demos/test/wasm-module-reflection.spec.ts`)
+captures the native error but asserts only the registered reflection. A
+first probe on the system `jsc` showed the same throw for a fork-instrumented
+`bash.wasm`, and none for a module whose only import is a tag.
+
+## Why this is not a Kandelo defect
+
+The reproduction is four pairs of hand-encoded modules of at most 21 bytes,
+each with one table import or one table export and nothing else. The page
+contains no Kandelo code and needs no Kandelo build. Every module compiles
+on every engine tested, and the funcref and externref controls reflect on
+every engine, so the probe reaches the reflection call. The expected
+answer follows from the JS API alone, and Chromium, Firefox, Node.js, Bun
+and the newer WebKit builds give it.
+
+## Draft upstream report
+
+Not filed; reporting is human-only.
+
+- **Title:** WebAssembly.Module.imports()/exports() throw for a module with
+  an anyref or exnref table
+- **Product / component:** WebKit / JavaScriptCore
+- **Summary:** A module that imports a table of `anyref` or `exnref`
+  compiles, but `WebAssembly.Module.imports()` throws "TypeError:
+  WebAssembly.Module.imports unable to produce import descriptors for the
+  given module". Exporting such a table makes `WebAssembly.Module.exports()`
+  throw the matching error. Tables of funcref and externref reflect, with a
+  `type` member. The JS API requires one descriptor per import or export.
+- **Steps:** open `repro.html` from the attached `repro/` directory (any
+  static server), or run `jsc probe.js`. It prints each module's result
+  and `reproduced` or `not-reproduced`. Minimal case:
+
+  ```js
+  const bytes = new Uint8Array([0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,
+    0x02,0x0b,0x01,0x03,0x65,0x6e,0x76,0x01,0x78,0x01,0x6e,0x00,0x01]);
+  // (module (import "env" "x" (table 1 anyref)))
+  WebAssembly.Module.imports(new WebAssembly.Module(bytes));
+  ```
+
+- **Expected:** `[{module: "env", name: "x", kind: "table", ...}]`.
+- **Actual:** TypeError.
+- **Versions:** reproduces on macOS 27.2.1's system JavaScriptCore
+  22625.2.8.11.9 (the Safari 27.2 framework) and Playwright WebKit 26.5
+  (`webkit-2311`, `webkit-2336`). Does not reproduce on Playwright WebKit
+  26.6 (`webkit-2359`) or 27.2 (`webkit-2388`), which suggests WebKit's
+  development branch has already changed this. A report may only be needed
+  if the fix is not on its way to a Safari release.
+
+## Removal criteria
+
+The exit condition is that Safari's system JavaScriptCore stops throwing:
+`jsc probe.js` with the system shell, and `repro.html` in Safari, report
+`not-reproduced` on every Safari and iOS Safari release Kandelo supports.
+Record that as a `safari` observation with `reproduced = false` and set the
+status to `fixed-upstream`.
+
+Then the registry in `host/src/wasm-module-reflection.ts` has no recorded
+reason to exist: `wasmModuleImports` and `wasmModuleExports` can call the
+native API directly, and the `registerWasmModuleReflection` calls at the
+tagged sites can go. The registry also gives every engine the same
+descriptor order from the same parser; keeping it for that reason is the
+maintainer's decision, and if kept, its comments must give that reason and
+drop this tag.

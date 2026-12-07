@@ -1,9 +1,10 @@
 id = "FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM"
 kind = "bug"
-status = "confirmed"
+status = "retired"
 runtimes = ["firefox"]
 summary = "Vertex-stage gl_DepthRange reads another uniform when both stages use it"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
 
 [[repro]]
 kind = "browser-page"

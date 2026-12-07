@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>JSC Wasm OR-chain miscompile</title>
+<pre id="out">running...</pre>
+<script type="module">
+// A five-parameter WebAssembly function that evaluates one boolean
+// expression (repro.wat is the same module in text form):
+//
+//   f(d, a, b, c, e) = !( !(a | b | (c != 1) | (d != 0)) & (e == 0) )
+//
+// written as an `if` that sets a local. For a = 1 the OR is non-zero, so
+// f must return 1 whatever d is. The page calls f(d, 1, 0, 1, 0) with
+// d = 0, 1, 2, 3 in turn and compares every result with the same
+// expression computed in JavaScript. On an affected engine the function
+// starts returning 0 for d = 0 once it has been called often enough to be
+// recompiled by the optimizing tier.
+const bytes = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,       // magic, version 1
+  0x01, 0x0a, 0x01,                                     // type section, 1 type
+  0x60, 0x05, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, //   (i32 x5) -> i32
+  0x03, 0x02, 0x01, 0x00,                               // function section: f has type 0
+  0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00,             // export "f" = function 0
+  0x0a, 0x26, 0x01, 0x24,                               // code section, 1 body of 36 bytes
+  0x01, 0x01, 0x7f,                                     //   local $r i32 (local 5)
+  0x20, 0x01,                                           //   local.get $a
+  0x20, 0x02,                                           //   local.get $b
+  0x72,                                                 //   i32.or
+  0x20, 0x03, 0x41, 0x01, 0x47,                         //   local.get $c, i32.const 1, i32.ne
+  0x20, 0x00, 0x41, 0x00, 0x47,                         //   local.get $d, i32.const 0, i32.ne
+  0x72,                                                 //   i32.or
+  0x72,                                                 //   i32.or
+  0x45,                                                 //   i32.eqz
+  0x20, 0x04, 0x45,                                     //   local.get $e, i32.eqz
+  0x71,                                                 //   i32.and
+  0x45,                                                 //   i32.eqz
+  0x04, 0x40,                                           //   if
+  0x41, 0x01, 0x21, 0x05,                               //     i32.const 1, local.set $r
+  0x0b,                                                 //   end
+  0x20, 0x05,                                           //   local.get $r
+  0x0b,                                                 // end
+]);
+
+const reference = (d, a, b, c, e) => +!(!(a | b | (c !== 1) | (d !== 0)) & (e === 0));
+const CALLS = 2_000_000;
+
+function report(verdict, details) {
+  document.getElementById('out').textContent = `${verdict}: ${details}`;
+  window.__reproVerdict = { verdict, details };
+}
+
+try {
+  const { instance } = await WebAssembly.instantiate(bytes);
+  const f = instance.exports.f;
+  // Sanity checks: the expression can be 0 and 1, and the module computes
+  // both before any tier-up. Without these the loop below could not tell
+  // a wrong answer from a broken test.
+  const probes = [[0, 1, 0, 1, 0], [0, 0, 0, 1, 0], [1, 0, 0, 1, 0], [0, 0, 0, 1, 1]];
+  const bad = probes.filter((p) => f(...p) !== reference(...p));
+  if (reference(0, 0, 0, 1, 0) !== 0 || reference(0, 1, 0, 1, 0) !== 1 || bad.length) {
+    report('inconclusive', `sanity check failed: ${JSON.stringify(bad)}`);
+  } else {
+    let first = -1, wrong = 0, i = 0;
+    for (; i < CALLS; i++) {
+      const d = i & 3;
+      if (f(d, 1, 0, 1, 0) !== reference(d, 1, 0, 1, 0)) {
+        wrong++;
+        if (first < 0) first = i;
+        if (wrong >= 1000) { i++; break; }
+      }
+    }
+    const tail = probes.filter((p) => f(...p) !== reference(...p));
+    if (wrong > 0) {
+      report('reproduced', `f(0, 1, 0, 1, 0) returned 0 instead of 1: ${wrong} wrong of ${i} calls, first at call ${first}; wrong probes afterwards: ${JSON.stringify(tail)}`);
+    } else {
+      report('not-reproduced', `all ${i} calls returned the expected value; wrong probes afterwards: ${JSON.stringify(tail)}`);
+    }
+  }
+} catch (error) {
+  report('inconclusive', `error: ${error && error.message || error}`);
+}
+</script>

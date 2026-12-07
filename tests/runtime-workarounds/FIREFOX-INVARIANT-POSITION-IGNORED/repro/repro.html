@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>invariant gl_Position under a depth EQUAL test</title>
+<pre id="result">Running</pre>
+<script>
+// Standalone WebGL 2 with GLSL ES 3.00 shaders. No Kandelo code.
+//
+// GLSL ES 3.00.6 section 4.6.1: two vertex shaders that both declare
+// `invariant gl_Position` and compute it with the same expression from the
+// same inputs must give the same value, whatever else each shader
+// computes. Modeled on dEQP-GLES2.functional.shaders.invariance.
+// highp.common_subexpression_1: shader A also writes an unrelated output
+// built from shared subexpressions; shader B does not. A draws red with
+// depth func ALWAYS, then B draws the same triangles green with EQUAL. Any
+// red pixel left means B's window z differed from A's: variance.
+//
+// control: B against itself (the same program text twice): never variant.
+// test:    A, then B.
+try {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const gl = canvas.getContext('webgl2', { antialias: false, depth: true, preserveDrawingBuffer: true });
+  if (!gl) throw Error('WebGL2 unavailable');
+  const head = '#version 300 es\ninvariant gl_Position;\nlayout(location=0) in highp vec4 a_input;\n'
+    + 'out mediump vec4 v_unrelated;\nvoid main() {\n';
+  const A = head
+    + '  highp vec4 a = 1e20 * a_input.zzxx + a_input.xzxy - 1e20 * a_input.zzxx;\n'
+    + '  highp vec4 b = 1e20 * a_input.zzxx;\n'
+    + '  highp vec4 c = b - 1e20 * a_input.zzxx + a_input.xzxy;\n'
+    + '  highp vec4 d = (1e9 * a_input.yzxx) * (1e9 * a_input.yzzw) * (1.1 * 1e-9 * a_input.yzxx) * (1e-9 * a_input.xzzy);\n'
+    + '  highp vec4 e = ((1e9 * a_input.yzxx) * (1.1 * 1e-9 * a_input.yzxx)) * ((1e-9 * a_input.xzzy) * (1e9 * a_input.yzzw));\n'
+    + '  v_unrelated = a + b + c + d + e;\n'
+    + '  gl_Position = a_input + fract(c) + e;\n}\n';
+  const B = head
+    + '  highp vec4 b = 1e20 * a_input.zzxx;\n'
+    + '  highp vec4 c = b - 1e20 * a_input.zzxx + a_input.xzxy;\n'
+    + '  highp vec4 e = ((1e9 * a_input.yzxx) * (1.1 * 1e-9 * a_input.yzxx)) * ((1e-9 * a_input.xzzy) * (1e9 * a_input.yzzw));\n'
+    + '  v_unrelated = vec4(0.0);\n'
+    + '  gl_Position = a_input + fract(c) + e;\n}\n';
+  const F = '#version 300 es\nprecision mediump float;\nuniform mediump vec4 u_color;\nin mediump vec4 v_unrelated;\n'
+    + 'out highp vec4 o;\nvoid main() { o = vec4(u_color.r, u_color.g, dot(v_unrelated, vec4(1.0)), u_color.a); }\n';
+  const link = (vs) => {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, F]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+    return p;
+  };
+  // 72 random triangles, x/y/z in [-1, 1], w in [0.2, 1] (a fixed LCG).
+  let seed = 123;
+  const rnd = (lo, hi) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return lo + (hi - lo) * (seed / 4294967296); };
+  const data = new Float32Array(72 * 3 * 4);
+  for (let i = 0; i < 72 * 3; i++) data.set([rnd(-1, 1), rnd(-1, 1), rnd(-1, 1), rnd(0.2, 1)], i * 4);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+  gl.viewport(0, 0, size, size);
+  const run = (first, second) => {
+    gl.clearColor(0, 0, 0, 1); gl.clearDepth(1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    for (const [p, color, func] of [[first, [1, 0, 0, 1], gl.ALWAYS], [second, [0, 1, 0, 1], gl.EQUAL]]) {
+      gl.useProgram(p);
+      gl.uniform4fv(gl.getUniformLocation(p, 'u_color'), color);
+      gl.depthFunc(func);
+      gl.drawArrays(gl.TRIANGLES, 0, 72 * 3);
+    }
+    const pixels = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let red = 0, green = 0;
+    for (let i = 0; i < pixels.length; i += 4) { if (pixels[i] !== 0) red++; if (pixels[i + 1] === 255) green++; }
+    return { red, green, error: gl.getError() };
+  };
+  const a = link(A), b = link(B), b2 = link(B);
+  const control = run(b, b2), test = run(a, b);
+  const verdict = control.error || test.error || control.red !== 0 || control.green === 0 ? 'inconclusive'
+    : test.red === 0 ? 'not-reproduced' : 'reproduced';
+  const details = { control, test, renderer: gl.getParameter(gl.RENDERER), vendor: gl.getParameter(gl.VENDOR),
+    note: 'test.red > 0: pixels where B\'s window z differed from A\'s despite invariant gl_Position' };
+  window.__reproVerdict = { verdict, details: JSON.stringify(details) };
+  document.querySelector('#result').textContent = JSON.stringify(window.__reproVerdict, null, 2);
+} catch (error) {
+  window.__reproVerdict = { verdict: 'inconclusive', details: JSON.stringify({ error: String(error) }) };
+}
+</script>

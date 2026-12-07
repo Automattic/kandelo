@@ -1,5 +1,9 @@
 # FIREFOX-SAMPLER-ARRAY-DISPATCH-LINK-CRASH
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 ## Behavior and scope
 
 On macOS, Firefox 153.0 closes while linking a WebGL 2 program whose GLSL
