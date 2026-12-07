@@ -151,6 +151,7 @@ note = 'literal #string'
 
   it("checks the published artifacts behind the browser's virtual modules", () => {
     expect(virtualModuleDemands().map((demand) => demand.binary).sort()).toEqual([
+      "kandelo_gpu_executor32.wasm",
       "kandelo_image_module32.wasm",
       "kandelo_image_module_positioned32.wasm",
       "kernel.wasm",

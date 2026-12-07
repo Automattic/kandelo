@@ -19,9 +19,17 @@ binaries="$TMPDIR/source/binaries"
 cache_key="$(printf 'a%.0s' {1..64})"
 dash_generation="$external/programs/dash-0.5.12-rev0-wasm32-$cache_key"
 sed_generation="$external/programs/sed-4.9-rev0-wasm32-$cache_key"
+# A library's side module links into its generation in the library
+# namespace, which the transported cache carries too.
+udev_generation="$external/libs/libudev-zero-1.0.5-rev3-wasm32-abi56-$cache_key"
 mkdir -p \
   "$dash_generation/bin" "$dash_generation/share/dash" \
-  "$sed_generation/bin" "$binaries/programs/wasm32/sed"
+  "$sed_generation/bin" "$binaries/programs/wasm32/sed" \
+  "$udev_generation/lib" "$binaries/programs/wasm32/libudev-zero/lib"
+printf 'udev side module\n' >"$udev_generation/lib/libudev.so"
+chmod 0600 "$udev_generation/lib/libudev.so"
+ln -s "$udev_generation/lib/libudev.so" \
+  "$binaries/programs/wasm32/libudev-zero/lib/libudev.so"
 printf 'dash artifact\n' >"$dash_generation/bin/dash.wasm"
 printf 'dash supporting data\n' >"$dash_generation/share/dash/runtime.txt"
 printf 'sed artifact\n' >"$sed_generation/bin/sed.wasm"
@@ -49,6 +57,16 @@ for member in dash.wasm sed/sed.wasm; do
     *) fail "$member does not resolve inside the transported cache" ;;
   esac
 done
+udev="$binaries/programs/wasm32/libudev-zero/lib/libudev.so"
+case "$(readlink "$udev")" in
+  /*) fail "the library side module retained an absolute cache link" ;;
+esac
+case "$(realpath "$udev")" in
+  "$portable_cache"/libs/"$(basename "$udev_generation")"/lib/libudev.so) ;;
+  *) fail "the library side module does not resolve inside the transported library cache" ;;
+esac
+[ "$(cat "$udev")" = "udev side module" ] ||
+  fail "the library side module was not transported"
 [ "$(file_mode "$binaries")" = "555" ] ||
   fail "materialized binaries root is not traversable by the Formula identity"
 [ "$(file_mode "$(realpath "$binaries/programs/wasm32/dash.wasm")")" = "444" ] ||
