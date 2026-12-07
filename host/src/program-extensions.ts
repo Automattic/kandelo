@@ -15,6 +15,8 @@ import {
   PSYNC_IMPORT,
   PSYNC_MODULE,
   RESERVED_MODULE_PREFIX,
+  SIGNAL_SAFEPOINT_IMPORT,
+  SIGNAL_SAFEPOINT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
   STACK2_IMPORT,
@@ -54,6 +56,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
   [CLOCK_MODULE, CLOCK_IMPORT],
   [MEMGROUP_MODULE, MEMGROUP_IMPORT],
+  [SIGNAL_SAFEPOINT_MODULE, SIGNAL_SAFEPOINT_IMPORT],
 ]);
 const FORK_TABLES_SIGNATURES: ReadonlyMap<string, (typeof FORK_TABLES_FUNCTIONS)[number]> =
   new Map(FORK_TABLES_FUNCTIONS.map((entry) => [entry.name, entry]));
@@ -105,6 +108,11 @@ export function isProgramExtensionImportName(name: string): boolean {
 export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
   return wasmModuleImports(module).some((entry) =>
     entry.module === PSYNC_MODULE && entry.name === PSYNC_IMPORT && entry.kind === "function");
+}
+
+export function moduleDeclaresSignalSafepoint(module: WebAssembly.Module): boolean {
+  return WebAssembly.Module.imports(module).some((entry) =>
+    entry.module === SIGNAL_SAFEPOINT_MODULE && entry.name === SIGNAL_SAFEPOINT_IMPORT && entry.kind === "function");
 }
 
 export function describeProgramExtensionFailures(

@@ -740,6 +740,24 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::takePtyReadiness?.()",
   ),
+  // Safepoint admission, stop acknowledgment, resume preflight and real
+  // timer wakes take scalar identities within a live kernel entry. The
+  // dequeue that copies a caught handler record still uses its scratch lease.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#initializeOrdinarySignalWork::kernel-export-direct-use::initial(channel.pid, tid, generation)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::admitSafepoints(pid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#armRealTimerWake::kernel-export-direct-use::wake(pid)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#noteJobStopTaskHeld::kernel-export-direct-use::acknowledge(pid, tid, generation)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.resumeStoppedProcess::kernel-export-direct-use::preflight(pid, tid)",
+  ),
   // kernel_signal_dequeue_has_work is (i32,i32)->i32: a pid and tid in, a boolean
   // out, within the existing kernel entry. It accepts no pointer and borrows no
   // kernel memory; the dequeue it guards still goes through KernelScratchLease.

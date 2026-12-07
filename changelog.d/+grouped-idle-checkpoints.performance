@@ -1,0 +1,4 @@
+**Spend less time checking for a pause in grouped Wasm loops.** The SDK
+checks one kernel-owned word and calls the full checkpoint when work is
+pending. An isolated CPU-bound loop improved in Firefox, WebKit, Chrome,
+and Node.js.

@@ -1,17 +1,23 @@
 //! Opt-in memory32 address translation for trusted process groups.
 use anyhow::{Context, Result, bail, ensure};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 use wasm_encoder::{
     self as enc, Encode, Instruction as I, ValType as V,
     reencode::{self, Reencode},
 };
 use wasmparser::{self as p, Operator as O, Parser, Payload};
 
+mod polls;
+use polls::{FromCheckpoint, Leaf};
+
 use sha2::{Digest, Sha256};
 
 use wasm_posix_program_abi::program_extensions::{
     GROUPED_KERNEL_IMPORTS, memory_group_cow_v1 as cow, memory_group_growth_v1 as growth,
-    memory_group_v3 as layout,
+    memory_group_v3 as layout, signal_safepoint_v1,
 };
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
@@ -38,6 +44,7 @@ struct Shape {
     imported_functions: u32,
     function_imports: Vec<(String, String)>,
     globals: u32,
+    channel_base: Option<u32>,
     exports: BTreeMap<String, (p::ExternalKind, u32)>,
     initial: u64,
     maximum: u64,
@@ -71,7 +78,14 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
                             s.function_imports
                                 .push((import.module.into(), import.name.into()));
                         }
-                        p::TypeRef::Global(_) => s.globals += 1,
+                        p::TypeRef::Global(global) => {
+                            if import.module == "env" && import.name == "__channel_base"
+                                && global.content_type == p::ValType::I32 && !global.mutable
+                            {
+                                s.channel_base = Some(s.globals);
+                            }
+                            s.globals += 1;
+                        }
                         p::TypeRef::Memory(m) => {
                             ensure!(
                                 !m.memory64 && m.page_size_log2.is_none(),
@@ -329,18 +343,65 @@ fn operation_key(op: O<'_>) -> Result<Vec<u8>> {
         .encode(&mut bytes);
     Ok(bytes)
 }
-fn collect_wrappers(source: &[u8]) -> Result<(Vec<AccessWrapper>, BTreeMap<Vec<u8>, u32>)> {
+struct SourceCalls<'a> {
+    wrappers: Vec<AccessWrapper>,
+    wrapper_indices: BTreeMap<Vec<u8>, u32>,
+    // The ordinal gives each used leaf a stable index after the appended helpers.
+    poll_free_leaves: BTreeMap<u32, (u32, Leaf<'a>)>,
+    has_signal_polls: bool,
+}
+
+fn take_signal_poll_load<'a>(
+    op: &O<'a>,
+    ops: &mut p::OperatorsReader<'a>,
+    channel_base: Option<u32>,
+) -> std::result::Result<Option<O<'a>>, p::BinaryReaderError> {
+    if !matches!(op, O::GlobalGet { global_index } if Some(*global_index) == channel_base)
+        || ops.eof()
+    {
+        return Ok(None);
+    }
+    if matches!(ops.clone().read()?, O::I32AtomicLoad { memarg }
+        if memarg.memory == 0 && memarg.align == 2
+            && memarg.offset == u64::from(signal_safepoint_v1::WORK_OFFSET))
+    {
+        return ops.read().map(Some);
+    }
+    Ok(None)
+}
+
+fn collect_source_calls<'a>(
+    source: &'a [u8],
+    shape: &Shape,
+    signal_channel_base: Option<u32>,
+) -> Result<SourceCalls<'a>> {
+    let leaves = polls::find_leaves(source, shape)?;
+    let mut used_leaves = BTreeSet::new();
     let mut wrappers = Vec::new();
-    let mut indices = BTreeMap::new();
+    let mut wrapper_indices = BTreeMap::new();
+    let mut has_signal_polls = false;
     for payload in Parser::new(0).parse_all(source) {
         if let Payload::CodeSectionEntry(body) = payload? {
+            let mut checkpoint = FromCheckpoint::at_entry();
             let mut ops = body.get_operators_reader()?;
             while !ops.eof() {
                 let op = ops.read()?;
+                if let Some(load) = take_signal_poll_load(&op, &mut ops, signal_channel_base)? {
+                    has_signal_polls = true;
+                    checkpoint.advance(&load);
+                    continue;
+                }
+                if let O::Call { function_index } = op
+                    && let Some(leaf) = leaves.get(&function_index)
+                    && checkpoint.covers(leaf.cost)
+                {
+                    used_leaves.insert(function_index);
+                }
+                checkpoint.advance(&op);
                 if let Some(access) = access(&op) {
                     let access = access?;
                     let key = operation_key(op.clone())?;
-                    if indices.contains_key(&key) {
+                    if wrapper_indices.contains_key(&key) {
                         continue;
                     }
                     let mut instruction = Vec::new();
@@ -348,7 +409,7 @@ fn collect_wrappers(source: &[u8]) -> Result<(Vec<AccessWrapper>, BTreeMap<Vec<u
                         .instruction(op)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
                         .encode(&mut instruction);
-                    indices.insert(key, wrappers.len() as u32);
+                    wrapper_indices.insert(key, wrappers.len() as u32);
                     wrappers.push(AccessWrapper {
                         access,
                         instruction,
@@ -357,7 +418,18 @@ fn collect_wrappers(source: &[u8]) -> Result<(Vec<AccessWrapper>, BTreeMap<Vec<u
             }
         }
     }
-    Ok((wrappers, indices))
+    let poll_free_leaves = leaves
+        .into_iter()
+        .filter(|(index, _)| used_leaves.contains(index))
+        .enumerate()
+        .map(|(ordinal, (index, leaf))| (index, (ordinal as u32, leaf)))
+        .collect();
+    Ok(SourceCalls {
+        wrappers,
+        wrapper_indices,
+        poll_free_leaves,
+        has_signal_polls,
+    })
 }
 struct Helper<'a> {
     bytes: &'a [u8],
@@ -397,8 +469,11 @@ struct Rewrite<'a> {
     counts: BTreeMap<String, u64>,
     wrappers: Vec<AccessWrapper>,
     wrapper_indices: BTreeMap<Vec<u8>, u32>,
+    poll_free_leaves: BTreeMap<u32, (u32, Leaf<'a>)>,
     stop_polls: usize,
+    elided_entry_polls: usize,
     side_module: bool,
+    signal_channel_base: Option<u32>,
 }
 impl Rewrite<'_> {
     fn stop_poll(&mut self, function: &mut enc::Function) {
@@ -407,6 +482,20 @@ impl Rewrite<'_> {
         // physical address temporaries never survive this call.
         function.instruction(&I::Call(self.poll()));
         self.stop_polls += 1;
+    }
+    fn loop_stop_poll(&mut self, function: &mut enc::Function) {
+        // Keep the full entry checkpoint so a loop starts with a bound
+        // replica. Older kernels leave the idle word zero and take the call.
+        function.instruction(&I::GlobalGet(self.replica()));
+        function.instruction(&I::I32AtomicLoad(enc::MemArg {
+            offset: u64::from(layout::REPLICA_CHECKPOINT_IDLE),
+            align: 2,
+            memory_index: 0,
+        }));
+        function.instruction(&I::I32Eqz);
+        function.instruction(&I::If(enc::BlockType::Empty));
+        self.stop_poll(function);
+        function.instruction(&I::End);
     }
     fn source_function_index(&self, index: u32) -> u32 {
         if index < self.source.imported_functions {
@@ -441,6 +530,9 @@ impl Rewrite<'_> {
         }));
         f.instruction(&I::GlobalSet(self.extent()));
     }
+    fn signal_word(&self) -> u32 {
+        self.extent() + 1
+    }
     fn data_init(&self, segment: u32) -> u32 {
         self.helper.function_base + self.helper.shape.functions.len() as u32 + segment
     }
@@ -471,6 +563,9 @@ impl Rewrite<'_> {
     }
     fn wrapper_type(&self, wrapper: usize) -> u32 {
         self.helper.type_base + self.helper.shape.types.len() as u32 + 2 + wrapper as u32
+    }
+    fn poll_free_leaf_base(&self) -> u32 {
+        self.outlined_access(self.wrappers.len())
     }
     fn helper_function(&self, name: &str) -> u32 {
         self.helper.function_base + self.helper.shape.exports[name].1
@@ -522,6 +617,9 @@ impl Rewrite<'_> {
         fs.function(self.poll_type());
         for i in 0..self.wrappers.len() {
             fs.function(self.wrapper_type(i));
+        }
+        for &index in self.poll_free_leaves.keys() {
+            fs.function(self.source.functions[index as usize]);
         }
         self.functions_done = true;
     }
@@ -773,8 +871,8 @@ impl Rewrite<'_> {
         f
     }
     fn add_globals(&mut self, gs: &mut enc::GlobalSection) {
-        // Root, scratch and replica (exported), then the private extent.
-        for _ in 0..4 {
+        // Three exported binding globals, a cached extent, and an optional signal word.
+        for _ in 0..(4 + u32::from(self.signal_channel_base.is_some())) {
             gs.global(
                 enc::GlobalType {
                     val_type: V::I32,
@@ -882,6 +980,31 @@ impl Rewrite<'_> {
             f.instruction(&I::End);
         }
         f.instruction(&I::End);
+        if let Some(channel_base) = self.signal_channel_base {
+            // The exact task's channel is part of its reserved private
+            // control range. This instance keeps the translated word for
+            // its whole lifetime, including attaches of copied fork images.
+            f.instruction(&I::GlobalGet(channel_base));
+            f.instruction(&I::I32Const((u32::MAX - signal_safepoint_v1::WORK_OFFSET) as i32));
+            f.instruction(&I::I32GtU);
+            f.instruction(&I::If(enc::BlockType::Empty));
+            f.instruction(&I::Unreachable);
+            f.instruction(&I::End);
+            f.instruction(&I::GlobalGet(channel_base));
+            f.instruction(&I::I32Const(signal_safepoint_v1::WORK_OFFSET as i32));
+            f.instruction(&I::I32Add);
+            f.instruction(&I::I32Const(4));
+            f.instruction(&I::I32Const(1));
+            f.instruction(&I::GlobalGet(self.root()));
+            f.instruction(&I::Call(self.helper_function("vm_span")));
+            f.instruction(&I::LocalTee(2));
+            f.instruction(&I::I32Eqz);
+            f.instruction(&I::If(enc::BlockType::Empty));
+            f.instruction(&I::Unreachable);
+            f.instruction(&I::End);
+            f.instruction(&I::LocalGet(2));
+            f.instruction(&I::GlobalSet(self.signal_word()));
+        }
         // Native instantiation drops active segments before running start.
         // Attached replicas also drop them, without replaying data or start.
         for &(segment, _, _) in &self.source.active {
@@ -1152,6 +1275,9 @@ impl Reencode for Rewrite<'_> {
         for wrapper in &self.wrappers {
             cs.function(&self.outlined_access_path(wrapper));
         }
+        for (_, leaf) in self.poll_free_leaves.values() {
+            cs.raw(leaf.body.as_bytes());
+        }
         Ok(())
     }
     fn parse_function_body(
@@ -1166,12 +1292,37 @@ impl Reencode for Rewrite<'_> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut f = enc::Function::new(locals);
         self.stop_poll(&mut f);
+        let mut checkpoint = FromCheckpoint::at_entry();
         let mut ops = body.get_operators_reader()?;
         while !ops.eof() {
             let op = ops.read()?;
+            if let Some(load) = take_signal_poll_load(&op, &mut ops, self.signal_channel_base)? {
+                checkpoint.advance(&load);
+                f.instruction(&I::GlobalGet(self.signal_word()));
+                f.instruction(&I::I32AtomicLoad(enc::MemArg {
+                    offset: 0,
+                    align: 2,
+                    memory_index: 0,
+                }));
+                *self.counts.entry("I32AtomicLoad".into()).or_default() += 1;
+                continue;
+            }
+            let covered_leaf = if let O::Call { function_index } = op {
+                self.poll_free_leaves
+                    .get(&function_index)
+                    .filter(|(_, leaf)| checkpoint.covers(leaf.cost))
+            } else {
+                None
+            };
+            checkpoint.advance(&op);
+            if let Some((ordinal, _)) = covered_leaf {
+                f.instruction(&I::Call(self.poll_free_leaf_base() + ordinal));
+                self.elided_entry_polls += 1;
+                continue;
+            }
             if matches!(op, O::Loop { .. }) {
                 f.instruction(&self.instruction(op)?);
-                self.stop_poll(&mut f);
+                self.loop_stop_poll(&mut f);
                 continue;
             }
             if let Some(a) = access(&op) {
@@ -1346,7 +1497,19 @@ fn translate_kind(
     check_compiled_helper_layout(helpers, &helper_shape)?;
     let initial = shape.initial;
     let maximum = shape.maximum;
-    let (wrappers, wrapper_indices) = collect_wrappers(source)?;
+    let signal_channel_base = if !side_module && shape.function_imports.iter().any(|(module, name)| {
+        module == signal_safepoint_v1::MODULE && name == signal_safepoint_v1::IMPORT
+    }) {
+        shape.channel_base
+    } else {
+        None
+    };
+    let SourceCalls {
+        wrappers,
+        wrapper_indices,
+        poll_free_leaves,
+        has_signal_polls,
+    } = collect_source_calls(source, &shape, signal_channel_base)?;
     let mut stripped = enc::Module::new();
     for payload in Parser::new(0).parse_all(source) {
         let payload = payload?;
@@ -1391,6 +1554,7 @@ fn translate_kind(
         shape: helper_shape,
     };
     let mut rewrite = Rewrite {
+        signal_channel_base: signal_channel_base.filter(|_| has_signal_polls),
         source: shape,
         helper,
         types_done: false,
@@ -1401,17 +1565,22 @@ fn translate_kind(
         counts: BTreeMap::new(),
         wrappers,
         wrapper_indices,
+        poll_free_leaves,
         stop_polls: 0,
+        elided_entry_polls: 0,
         side_module,
     };
     let mut module = enc::Module::new();
     rewrite
         .parse_core_module(&mut module, Parser::new(0), &stripped.finish())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,"kernelCopyOnWrite":cow::VERSION,
+    let mut report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,"kernelCopyOnWrite":cow::VERSION,
         "initialPages":initial,"maximumPages":maximum,"accessProfile":"outlined","accessWrappers":rewrite.wrappers.len(),
         "rewritten":rewrite.counts,"stopPolls":rewrite.stop_polls,
         "sourceSha256":format!("{:x}",Sha256::digest(source)),"helpersSha256":format!("{:x}",Sha256::digest(helpers))});
+    if rewrite.elided_entry_polls != 0 {
+        report["elidedEntryPolls"] = serde_json::json!(rewrite.elided_entry_polls);
+    }
     module.section(&enc::CustomSection {
         name: Cow::Borrowed(ARTIFACT_SECTION),
         data: Cow::Owned(serde_json::to_vec(&report)?),

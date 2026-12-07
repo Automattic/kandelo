@@ -1,0 +1,4 @@
+**Skip duplicate pause checks in grouped Wasm loops.** The grouped SDK can
+reuse a recent checkpoint for a direct call to a short integer-only function.
+In a loop built to exercise this pattern, iteration time fell on Node.js,
+Chromium, Firefox, and WebKit.

@@ -76,6 +76,7 @@ import {
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
   EXTENSION_REQUEST_PSYNC_V1,
+  EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1,
   EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
   OPEN_FLAGS,
@@ -218,6 +219,8 @@ import {
   PSYNC_REQUEST_OFFSET,
   PSYNC_VERSION,
   PSYNC_VERSION_OFFSET,
+  SIGNAL_SAFEPOINT_IMPORT,
+  SIGNAL_SAFEPOINT_MODULE,
   STACK_FAULT_IMPORT,
   STACK_FAULT_MODULE,
   STACK_IMPORT,
@@ -1410,6 +1413,14 @@ export function buildDlopenImports(
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
     [CLOCK_MODULE]: { [CLOCK_IMPORT]: makeWorkerRealtimeClockImport(memory, ptrWidth, realtimeClock) },
+    [SIGNAL_SAFEPOINT_MODULE]: {
+      [SIGNAL_SAFEPOINT_IMPORT]: (reservedAddress: number | bigint, reserved1: number, reserved2: number) => {
+        const { errno } = invokeChannelSyscall(EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1, [
+          reservedAddress, reserved1, reserved2,
+        ], false);
+        return -errno;
+      },
+    },
     [STACK_FAULT_MODULE]: {
       [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
         // This caller has a stackless signal trampoline ready to consume the

@@ -278,7 +278,7 @@ unsafe extern "C" {
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
     fn host_fchown(handle: i64, uid: u32, gid: u32) -> i32;
-    fn host_set_alarm(seconds: u32) -> i32;
+    fn host_set_alarm(delay_ms: u64) -> i32;
     fn host_set_posix_timer(
         timer_id: i32,
         signo: i32,
@@ -387,6 +387,7 @@ unsafe extern "C" {
     fn host_kms_set_master(pid: i32, file_id: u64, lease_id: u64);
     fn host_kms_drop_master(pid: i32, file_id: u64, lease_id: u64) -> i32;
     fn host_proc_write_bytes(pid: i32, addr: u64, src_ptr: *const u8, len: u32) -> i32;
+    fn host_proc_publish_signal_work(pid: u32, tid: u32, generation: u64, work: u32, hold_for_stop: u32) -> i32;
     /// Publish a parked request's decided result into the channel at
     /// `channel_addr` of process `pid`: write `ret` and `errno`, store
     /// COMPLETE, and wake the waiting task -- what a host does when it
@@ -993,8 +994,8 @@ impl HostIO for WasmHostIO {
         i32_to_result(result)
     }
 
-    fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno> {
-        let result = unsafe { host_set_alarm(seconds) };
+    fn host_set_alarm(&mut self, delay_ms: u64) -> Result<(), Errno> {
+        let result = unsafe { host_set_alarm(delay_ms) };
         i32_to_result(result)
     }
 
@@ -1282,6 +1283,11 @@ impl HostIO for WasmHostIO {
         // boundary compare a mapping it could otherwise have skipped.
         crate::memory::note_kernel_process_write(pid as u32, addr, src.len() as u64);
         unsafe { host_proc_write_bytes(pid, addr, src.as_ptr(), src.len() as u32) }
+    }
+
+    fn publish_ordinary_signal_work(&mut self, pid: u32, tid: u32, generation: u64, work: bool, hold_for_stop: bool) -> Result<bool, Errno> {
+        let result = unsafe { host_proc_publish_signal_work(pid, tid, generation, u32::from(work), u32::from(hold_for_stop)) };
+        i32_to_result(result).map(|()| result == 1)
     }
 
     fn proc_read_bytes(&mut self, pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
@@ -1616,6 +1622,7 @@ fn gkl_acquire() {
 fn gkl_release() {
     if unsafe { *GKL_DEPTH.0.get() } == 1 {
         apply_pending_process_exits();
+        apply_signal_work();
         // Private metadata drops enqueue already admitted close effects. No
         // process/MM borrow survives this outer-scope boundary or host call.
         if let Err(error) = runtime_core::private_mapping::drain_releases(&mut WasmHostIO) {
@@ -1641,6 +1648,13 @@ fn apply_pending_process_exits() {
     }
     let signaled = unsafe { &mut *ORPHANED_GROUP_SIGNALS.0.get() };
     *signaled = signaled.saturating_add(application.signaled.len() as u32);
+}
+
+fn apply_signal_work() {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Err(error) = runtime_core::signal_work::publish_dirty(table, &mut WasmHostIO) {
+        panic!("signal work publication failed: {error:?}");
+    }
 }
 
 /// RAII guard retained for direct-export compatibility.
@@ -3744,6 +3758,17 @@ pub extern "C" fn kernel_psync_admit_image(pid: u32) -> i32 {
     proc.admit_psync().map_or_else(|error| -(error as i32), |()| 0)
 }
 
+/// Record the required extension for a fresh host-supplied executable.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_signal_safepoint_admit_image(pid: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(process) = table.get_mut(pid).filter(|process| process.is_live_explicit_tid(pid)) else {
+        return -(Errno::ESRCH as i32);
+    };
+    process.admit_signal_safepoints().map_or_else(|error| -(error as i32), |()| 0)
+}
+
 /// `brk(0)` returns a value above the program's data section and stack
 /// region. Returns 0 on success, -ESRCH if pid not found.
 #[unsafe(no_mangle)]
@@ -5510,6 +5535,26 @@ pub extern "C" fn kernel_thread_has_deliverable(pid: u32, tid: u32) -> i32 {
     }
 }
 
+/// Initial word for an exact ordinary channel that is about to be published.
+/// ENOENT denotes an image without admitted signal safepoints.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_signal_work_on_attach(pid: u32, tid: u32, generation: u64) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.signal_work_on_attach(pid, tid, generation) {
+        Ok(Some(work)) => i32::from(work),
+        Ok(None) => -(Errno::ENOENT as i32),
+        Err(error) => -(error as i32),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_note_job_stop_task_held(pid: u32, tid: u32, generation: u64) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.note_ordinary_job_stop_task_held(pid, tid, generation)
+        .map_or_else(|error| -(error as i32), i32::from)
+}
+
 /// Generate one process-directed signal from a host-owned asynchronous event.
 ///
 /// WHY: alarm expiry and child lifecycle notification occur after the guest
@@ -5540,6 +5585,16 @@ pub extern "C" fn kernel_generate_host_signal(pid: u32, signum: u32) -> i32 {
         return 0;
     }
 
+    generate_process_event_signal(proc, advisory_locks, signum);
+    0
+}
+
+fn generate_process_event_signal(
+    proc: &mut Process,
+    advisory_locks: &mut crate::lock::AdvisoryLockManager,
+    signum: u32,
+) {
+    let pid = proc.pid;
     let sender_uid = proc.real_uid();
     proc.raise_signal_with_metadata(signum, 0, 0, pid, sender_uid);
     if let Some(target_tid) = proc.pick_thread_for_shared_signal(signum) {
@@ -5551,7 +5606,6 @@ pub extern "C" fn kernel_generate_host_signal(pid: u32, signum: u32) -> i32 {
             target_tid,
         );
     }
-    0
 }
 
 /// Get the CWD for a specific process.
@@ -5832,6 +5886,22 @@ fn process_name_bytes(proc: &crate::process::Process) -> &[u8] {
     } else {
         b"[kernel]"
     }
+}
+
+/// Apply default signal actions for a resumed ordinary task without a
+/// pending completion. Keep caught signals queued for the guest safepoint.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_signal_resume_preflight(pid: u32, tid: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if table.memory_group_task(pid, tid).ok().flatten().is_some() {
+        return -(Errno::EOPNOTSUPP as i32);
+    }
+    let Some((proc, locks)) = table.task_and_advisory_locks(pid, tid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    crate::signal::deliver_pending_signals_for_tid_with_locks(proc, locks, &mut WasmHostIO, tid)
+        .map_or_else(|error| -(error as i32), |()| 0)
 }
 
 /// Dequeue one pending Handler signal for an exact live task.
@@ -7730,6 +7800,21 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // (`runtime_core::side_module_variant`), issued by the process worker.
         wasm_posix_shared::extension_requests::GROUPED_SIDE_MODULE_V1 => {
             kernel_admit_side_module_variant(a1 as i32, channel_const_ptr!(1, u8), channel_mut_ptr!(2, u8))
+        }
+        // The channel completion owner applies default actions and prepares
+        // a caught signal for this task using the ordinary delivery rules.
+        wasm_posix_shared::extension_requests::SIGNAL_SAFEPOINT_V1 => {
+            if *args != [0; 6] {
+                return -(Errno::EINVAL as i32);
+            }
+            let (_gkl, process) = unsafe { get_process() };
+            if process.vfork_child {
+                return -(Errno::EOPNOTSUPP as i32);
+            }
+            if !process.signal_safepoints_enabled() {
+                return -(Errno::ENOSYS as i32);
+            }
+            0
         }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
@@ -15938,6 +16023,31 @@ pub fn kernel_alarm(seconds: u32) -> i32 {
     result
 }
 
+/// Report a host wakeup for the real interval timer. The low bit indicates
+/// whether SIGALRM was generated and the remaining bits carry the delay in
+/// milliseconds until the next wakeup. A negative result is an errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_real_timer_wake(pid: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some((proc, locks)) = table.process_and_advisory_locks(pid) else {
+        return -(Errno::ESRCH as i64);
+    };
+    if !proc.is_live_explicit_tid(pid) {
+        return -(Errno::ESRCH as i64);
+    }
+    match syscalls::advance_real_timer(proc, &mut WasmHostIO) {
+        Ok((expired, delay_ms)) => {
+            if expired {
+                generate_process_event_signal(proc, locks, wasm_posix_shared::signal::SIGALRM);
+            }
+            // A nanosecond deadline rounded to milliseconds fits in 45 bits.
+            (delay_ms as i64) * 2 + i64::from(expired)
+        }
+        Err(error) => -(error as i64),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // setitimer / getitimer
 // ---------------------------------------------------------------------------
@@ -18903,6 +19013,7 @@ fn settle_wakeup_sources() {
     if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
+    apply_signal_work();
 }
 
 /// Recheck retained epoll descriptions before expiring guest deadlines.

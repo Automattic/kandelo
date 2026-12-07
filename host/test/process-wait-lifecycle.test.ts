@@ -14,6 +14,7 @@ import {
   CH_SYSCALL,
   CH_TOTAL_SIZE,
   CHANNEL_STATUS_COMPLETE,
+  CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
@@ -766,6 +767,30 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(relistenChannel).toHaveBeenCalledWith(first);
     expect(relistenChannel).toHaveBeenCalledWith(second);
   });
+
+  it.each([{ width: 4, bits: 32 }, { width: 8, bits: 64 }] as const)(
+    "keeps caught signals queued on an idle task in a wasm$bits kernel",
+    async ({ width }) => {
+      const memory = createSharedMemory();
+      const preflight = vi.fn(() => 0);
+      const dequeue = vi.fn(() => 0);
+      const worker = createWorkerHarness({
+        kernel_signal_resume_preflight: preflight,
+        kernel_dequeue_signal: dequeue,
+      }, width);
+      const channel = registerMainChannel(worker, createChannel(42, memory));
+      channel.signalSafepoints = true;
+      worker.stoppedPids = new Set([42]);
+
+      expect(worker.testAuthority.resumeStoppedProcessForTest(42)).toBe(true);
+      await drainLifecycleGate();
+
+      expect(preflight).toHaveBeenCalledExactlyOnceWith(42, 42);
+      expect(dequeue).not.toHaveBeenCalled();
+      expect(readStatus(channel)).toBe(CHANNEL_STATUS_IDLE);
+      expect(new DataView(memory.buffer).getUint32(CH_SIG_SIGNUM, true)).toBe(0);
+    },
+  );
 
   it("delivers a caught SIGCONT before publishing the parked stop boundary", async () => {
     const kernelMemory = new WebAssembly.Memory({

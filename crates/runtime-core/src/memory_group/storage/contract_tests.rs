@@ -100,6 +100,53 @@ fn epoch_exhaustion_refuses_without_wrapping_or_requesting_another_checkpoint() 
 }
 
 #[test]
+fn checkpoint_idle_word_tracks_each_member_through_pause_resume_and_stop() {
+    let (mut groups, mut storage, mut memory, root) = image(32);
+    let thread = groups.prepare_thread(root, 101).unwrap();
+    storage.prepare_thread(&mut memory, thread).unwrap();
+    groups.start(thread).unwrap();
+    storage.publish(thread).unwrap();
+    let root_words = storage.descriptor(root).unwrap();
+    let thread_words = storage.descriptor(thread).unwrap();
+    let idle = |memory: &Memory, replica| {
+        memory
+            .atomic_load(replica + layout::REPLICA_CHECKPOINT_IDLE)
+            .unwrap()
+    };
+    let both_idle = |memory: &Memory, expected| {
+        assert_eq!(idle(memory, root_words.replica), expected);
+        assert_eq!(idle(memory, thread_words.replica), expected);
+    };
+    both_idle(&memory, 1);
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    both_idle(&memory, 0);
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    both_idle(&memory, 1);
+
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    storage.request_stop(&mut memory, thread).unwrap();
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    assert_eq!(idle(&memory, root_words.replica), 1);
+    assert_eq!(idle(&memory, thread_words.replica), 0);
+
+    storage.revoke_source(&mut memory, root).unwrap();
+    both_idle(&memory, 0);
+}
+
+#[test]
+fn resuming_a_revoked_source_does_not_reenable_idle() {
+    let (_groups, mut storage, mut memory, root) = image(32);
+    let descriptor = storage.descriptor(root).unwrap();
+    let epoch = storage.begin_image_pause(&mut memory, root).unwrap();
+    storage.revoke_source(&mut memory, root).unwrap();
+    storage.resume_image(&mut memory, root, epoch).unwrap();
+    assert_eq!(
+        memory.atomic_load(descriptor.replica + layout::REPLICA_CHECKPOINT_IDLE),
+        Ok(0),
+    );
+}
+
+#[test]
 fn a_partially_written_barrier_contains_every_member_without_returning_storage() {
     let (mut groups, mut storage, mut memory, root) = image(32);
     let thread = groups.prepare_thread(root, 101).unwrap();
@@ -121,6 +168,10 @@ fn a_partially_written_barrier_contains_every_member_without_returning_storage()
     assert_eq!(snapshot[4], 2);
     assert_eq!(snapshot[5], before);
     for descriptor in descriptors {
+        assert_eq!(
+            memory.atomic_load(descriptor.replica + layout::REPLICA_CHECKPOINT_IDLE),
+            Ok(0),
+        );
         assert_eq!(
             memory
                 .atomic_load(descriptor.replica + layout::REPLICA_RUN)

@@ -645,6 +645,14 @@ pub mod clock_v1 {
     ];
 }
 
+/// Complete a guest-owned signal poll after the guest reaches a safepoint.
+pub mod signal_safepoint_v1 {
+    pub const MODULE: &str = "kandelo.signal-safepoint.v1";
+    pub const IMPORT: &str = "__kandelo_signal_safepoint_v1";
+    /// The aligned poll word follows the ABI-56 channel's data area.
+    pub const WORK_OFFSET: u32 = 65_608;
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -658,6 +666,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
+    (signal_safepoint_v1::MODULE, signal_safepoint_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

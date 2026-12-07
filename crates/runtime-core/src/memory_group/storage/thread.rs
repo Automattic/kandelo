@@ -30,6 +30,7 @@ impl Storage {
         }
         let key = member.image;
         let (_, _, control) = self.control(memory, admission)?;
+        memory.atomic_store(control + layout::REPLICA_CHECKPOINT_IDLE, 0)?;
         memory.atomic_store(control + layout::REPLICA_RUN, 0)?;
         self.replicas.get_mut(&admission.record().serial).unwrap().exposure = Exposure::Stopped;
         self.release_control_storage(memory, admission, address, length, true, release_control)?;
