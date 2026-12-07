@@ -1,0 +1,1 @@
+**CPU-heavy code in a memory group runs about twice as fast.** Grouped memory accesses that stay within one page are now resolved inline. A LÖVE game's Lua, Box2D and Vorbis work now takes 2.5–4.5 times its ordinary time instead of 4.3–10.5 times.
