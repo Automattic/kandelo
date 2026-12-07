@@ -259,7 +259,7 @@ pack_workspace() {
         "$source_root" \
         "$prepared_rootfs" \
         "$private/rootfs-packages.toml" \
-        "$private/rootfs-packages.MANIFEST"
+        "$private/rootfs-packages.kandelo-manifest"
     [ "$(validate_source_checkout "$source_root")" = "$source_identity" ] ||
         fail "source identity changed while preparing the test rootfs"
     local -a destinations=()

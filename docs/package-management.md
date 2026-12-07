@@ -327,14 +327,14 @@ package rebuild unless they are package build inputs.
 
 ### Current package-backed root and shell images
 
-The base rootfs composes the repository's `MANIFEST` and
-`images/rootfs/PACKAGES.MANIFEST`. The rootfs generator resolves the latter's
+The base rootfs composes the repository's `rootfs.kandelo-manifest` and
+`images/rootfs/packages.kandelo-manifest`. The rootfs generator resolves the latter's
 declared artifacts and writes a build-local fragment with their exact lazy
 addresses, sizes, and digests. The shell extends the resolved rootfs artifact
 and preserves its kernel ABI.
 
 The shell's ordered sections live in
-`images/vfs/manifests/shell/shell.MANIFEST`. Use
+`images/vfs/manifests/shell/shell.kandelo-manifest`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
 `lazy-archive` with `required=` for a deferred bundle. Deferred bundle
@@ -1237,7 +1237,7 @@ a second `sh` resolver output; guest images own their explicit `/bin/sh`
 symlink. That symlink always targets bash: every Kandelo image installs
 `/bin/bash` and links `/bin/sh` to it, and bash
 honors POSIX mode when invoked as `sh`. The base rootfs declares the binding
-as a symlink in `images/rootfs/PACKAGES.MANIFEST`, and images composed on it
+as a symlink in `images/rootfs/packages.kandelo-manifest`, and images composed on it
 (the source-rootfs shell image) inherit it and assert that `/bin/bash`
 and `/bin/sh` both resolve to the image's
 bash; images built from scratch (the MariaDB, MariaDB-test and SQLite-test
@@ -2028,7 +2028,7 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `images/vfs/manifests/shell/shell.MANIFEST`).
+  `images/vfs/manifests/shell/shell.kandelo-manifest`).
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime

@@ -25,7 +25,7 @@ function usage() {
     "Usage: node scripts/generate-rootfs-package-manifest.mjs [options]",
     "",
     "Options:",
-    "  --packages <path>  package fragment (default: images/rootfs/PACKAGES.MANIFEST)",
+    "  --packages <path>  package fragment (default: images/rootfs/packages.kandelo-manifest)",
     "  --print-packages   list the packages that own entries in the fragment",
     "  --binaries-dir <path>",
     "                     resolve outputs only from this artifact tree",
@@ -51,7 +51,7 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  let packages = "images/rootfs/PACKAGES.MANIFEST";
+  let packages = "images/rootfs/packages.kandelo-manifest";
   let printPackages = false;
   let binariesDir;
   let stageResolverBinaries;

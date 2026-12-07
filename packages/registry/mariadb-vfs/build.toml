@@ -1,9 +1,9 @@
 script_path = "packages/registry/mariadb-vfs/build-mariadb-vfs.sh"
 inputs = [
-  "images/vfs/manifests/products/mariadb-writable.MANIFEST",
-  "images/vfs/manifests/products/mariadb.MANIFEST",
+  "images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
+  "images/vfs/manifests/products/mariadb.kandelo-manifest",
   "images/vfs/manifests/products/mariadb",
-  "images/vfs/manifests/products/dinit.MANIFEST",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
   "web-libs/kandelo-session/src/demo-config.ts",
   "tools/mkrootfs/src/validate.ts",
@@ -14,7 +14,7 @@ inputs = [
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",
-  "images/vfs/manifests/shell/shell.MANIFEST",
+  "images/vfs/manifests/shell/shell.kandelo-manifest",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
 

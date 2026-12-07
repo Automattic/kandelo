@@ -79,7 +79,7 @@ export function readLockedPackageManifestDependencies(path) {
 }
 
 export const shellPackageManifest = fileURLToPath(new URL("./package.toml", import.meta.url));
-const rootfsContents = fileURLToPath(new URL("../../../images/rootfs/PACKAGES.MANIFEST", import.meta.url));
+const rootfsContents = fileURLToPath(new URL("../../../images/rootfs/packages.kandelo-manifest", import.meta.url));
 
 /** Check that every package used by the image comes from its locked build graph. */
 export function readShellDependencies(path = shellPackageManifest) {

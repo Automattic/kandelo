@@ -118,7 +118,7 @@ function requiredInput(path: string | undefined, label: string): string {
 const bashEntry = (() => {
   const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
   if (entry?.kind !== "node" || !entry.artifact) {
-    throw new Error("shell eager-files.MANIFEST must declare the Bash artifact");
+    throw new Error("the eager-files section of shell.kandelo-manifest must declare the Bash artifact");
   }
   return entry;
 })();
@@ -1504,7 +1504,7 @@ export async function buildSourceRootfsShellImage(
   installManifestNodes(fs, readShellManifestFragment("page-terminal"));
   // The image's Kandelo exchange handlers and their rules. The rules
   // go in the image's rule directory, which the base rootfs declares
-  // (images/rootfs/MANIFEST) with the ownership kxchgd checks; creating it
+  // (rootfs.kandelo-manifest) with the ownership kxchgd checks; creating it
   // here would hide a base that lacks it. Rule files are root-owned and not
   // group- or world-writable, as kxchgd requires.
   const rulesDir = "/etc/kandelo/exchange-handlers.d";
@@ -1512,7 +1512,7 @@ export async function buildSourceRootfsShellImage(
   try {
     rulesStat = fs.stat(rulesDir);
   } catch (error) {
-    throw new Error(`source rootfs is missing ${rulesDir} (images/rootfs/MANIFEST)`, { cause: error });
+    throw new Error(`source rootfs is missing ${rulesDir} (rootfs.kandelo-manifest)`, { cause: error });
   }
   if ((rulesStat.mode & FILE_TYPE_MASK) !== DIRECTORY_MODE) {
     throw new Error(`${rulesDir} must be a directory`);

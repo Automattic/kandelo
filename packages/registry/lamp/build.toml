@@ -1,12 +1,12 @@
 script_path = "packages/registry/lamp/build-lamp.sh"
 inputs = [
-  "images/vfs/manifests/products/wordpress-source.MANIFEST",
-  "images/vfs/manifests/products/smtp-capture.MANIFEST",
+  "images/vfs/manifests/products/wordpress-source.kandelo-manifest",
+  "images/vfs/manifests/products/smtp-capture.kandelo-manifest",
   "images/vfs/manifests/products/smtp-capture",
-  "images/vfs/manifests/products/mariadb-writable.MANIFEST",
-  "images/vfs/manifests/products/lamp.MANIFEST",
+  "images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
+  "images/vfs/manifests/products/lamp.kandelo-manifest",
   "images/vfs/manifests/products/lamp",
-  "images/vfs/manifests/products/dinit.MANIFEST",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
   "images/vfs/scripts/product-manifest.ts",
   "images/vfs/manifests/shell",

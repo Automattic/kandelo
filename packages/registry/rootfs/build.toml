@@ -15,7 +15,7 @@ inputs = [
   "host/src/vfs/vfs-asset-group-reference.ts",
   "package.json",
   "package-lock.json",
-  "MANIFEST",
+  "rootfs.kandelo-manifest",
   "images/rootfs",
   "tools/mkrootfs/bin/mkrootfs.mjs",
   "tools/mkrootfs/package.json",

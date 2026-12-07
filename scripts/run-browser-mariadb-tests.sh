@@ -68,7 +68,7 @@ while [ $# -gt 0 ]; do
         --help|-h)
             echo "Usage: $0 [OPTIONS] [test1 test2 ...]"
             echo ""
-            echo "Without test names, runs the curated set declared in mariadb-test-curated.MANIFEST."
+            echo "Without test names, runs the curated set declared in the curated section of mariadb-test.kandelo-manifest."
             echo ""
             echo "Environment:"
             echo "  TEST_TIMEOUT    Per-test timeout in ms (default: 60000)"

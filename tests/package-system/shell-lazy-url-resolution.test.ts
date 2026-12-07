@@ -24,7 +24,7 @@ function member(resolverPath: string): string {
 }
 
 function rootfsLazyAddresses(): string[] {
-  const mapping = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+  const mapping = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
   return parseManifest(mapping).flatMap(entry =>
     entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
 }

@@ -14,7 +14,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 describe("Kandelo FHS image layout", () => {
   it("gives the base manifest and lazy composer the same single coreutils paths", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+    const manifest = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
     const installed = parseManifest(manifest).flatMap(entry =>
       entry.kind === "node" && entry.package === "coreutils" ? [entry.path] : []);
     const expected = ["/bin/coreutils", ...COREUTILS_ALIASES];
@@ -38,7 +38,7 @@ describe("Kandelo FHS image layout", () => {
   });
 
   it("keeps installed FHS recovery tools in /bin", () => {
-    const manifest = readFileSync(new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8");
+    const manifest = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
     for (const command of ["more", "ed"]) {
       expect(manifest).toMatch(new RegExp(`^/bin/${command} f `, "m"));
       expect(manifest).not.toMatch(new RegExp(`^/usr/bin/${command} `, "m"));

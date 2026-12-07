@@ -141,7 +141,8 @@ SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-
 
 ## Image content manifests
 
-A MANIFEST is a whitespace-delimited file with one declaration per line.
+An image manifest is a whitespace-delimited file with one declaration per
+line. Kandelo's source image manifests use the `.kandelo-manifest` extension.
 Blank lines and comments beginning with `#` after whitespace are ignored.
 Guest paths are canonical absolute POSIX paths. The following lines declare
 a directory, a file, a symlink and two devices.
@@ -207,13 +208,13 @@ builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
-Each image groups its declarations in one MANIFEST. Shared layers can have
-their own MANIFEST files. A builder can select an install stage with a
+Each image groups its declarations in one manifest. Shared layers can have
+their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next
-section heading or the end of the file. The full MANIFEST can still be read
+section heading or the end of the file. The full manifest can still be read
 in order by tools that treat the headings as comments.
 
-The package-build image uses `images/vfs/manifests/build-image.MANIFEST`
+The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
 for its resident SDK, interpreters, and unpacking tools. It also reads the
 shell's LLVM and developer-tool sections and installs their artifacts
 resident so package builds can boot offline.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ship the `gettext` package's upstream manual pages as gettext-docs.zip,
 # a lazy archive mounted at /usr/. Only pages for commands the image
-# installs are shipped: the 22 programs in images/vfs/manifests/shell/shell.MANIFEST
+# installs are shipped: the 22 programs in images/vfs/manifests/shell/shell.kandelo-manifest
 # and the autopoint, gettextize and po-fetch scripts in gettext-data.
 # spit is not installed, and the section 3 pages describe GNU libintl,
 # which Kandelo does not ship (musl provides the gettext functions).

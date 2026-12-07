@@ -27,7 +27,7 @@ type ProductArtifact = Uint8Array | string | ProductTree;
 
 export function readProductManifest(fragment: string) {
   const [name, section] = fragment.split("#");
-  const path = fileURLToPath(new URL(`../manifests/products/${name}.MANIFEST`, import.meta.url));
+  const path = fileURLToPath(new URL(`../manifests/products/${name}.kandelo-manifest`, import.meta.url));
   const entries = loadManifestFile(path, section);
   validateManifestEntries(entries);
   return entries;

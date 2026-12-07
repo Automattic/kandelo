@@ -129,7 +129,7 @@ export async function buildPerlVfsImage(
 ): Promise<void> {
   // Deduplication map: VFS path -> file data. Later sources override earlier.
   const entries = loadManifestFiles([
-    fileURLToPath(new URL("../manifests/perl.MANIFEST", import.meta.url)),
+    fileURLToPath(new URL("../manifests/perl.kandelo-manifest", import.meta.url)),
   ]);
   validateManifestEntries(entries);
   const program = entries.find(entry => entry.kind === "node" && entry.type === "f");

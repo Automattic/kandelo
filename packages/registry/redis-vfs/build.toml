@@ -1,8 +1,8 @@
 script_path = "images/vfs/scripts/build-redis-vfs-image.sh"
 inputs = [
-  "images/vfs/manifests/products/redis.MANIFEST",
+  "images/vfs/manifests/products/redis.kandelo-manifest",
   "images/vfs/manifests/products/redis",
-  "images/vfs/manifests/products/dinit.MANIFEST",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
   "tools/mkrootfs/src/validate.ts",
   "tools/mkrootfs/src/manifest-files.ts",

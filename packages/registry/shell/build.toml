@@ -2,7 +2,7 @@ script_path = "packages/registry/shell/build-shell.sh"
 inputs = [
   "images/vfs/manifests/shell",
   "packages/registry/rootfs/package.toml",
-  "images/rootfs/PACKAGES.MANIFEST",
+  "images/rootfs/packages.kandelo-manifest",
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",

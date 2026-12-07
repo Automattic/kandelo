@@ -46,7 +46,7 @@ export interface MountSpec {
   readonly?: boolean;
   /** Ignore set-ID mode bits. Omission preserves normal set-ID semantics. */
   nosuid?: boolean;
-  /** Directory mode for scratch mount roots. Mirrors MANIFEST for defaults. */
+  /** Directory mode for scratch mount roots. Mirrors rootfs.kandelo-manifest for defaults. */
   mode?: number;
   /** Virtual owner for scratch mount roots. Defaults to root. */
   uid?: number;
@@ -58,7 +58,7 @@ export interface MountSpec {
 
 /**
  * Canonical mount layout. Mirrors the top-level system directories declared
- * in `MANIFEST`: `/` is the writable rootfs image; `/tmp` and `/run` are
+ * in `rootfs.kandelo-manifest`: `/` is the writable rootfs image; `/tmp` and `/run` are
  * scratch mounts. Homes, `/srv`, `/var/log` and `/var/tmp` belong to the root
  * image and its persistent overlay when configured. `/var/run` links to /run.
  */

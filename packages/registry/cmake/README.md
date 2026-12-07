@@ -6,7 +6,7 @@ at run time: `share/cmake-4.5` (Modules, Templates, ...), CMake's
 `share/aclocal/cmake.m4` and the license files under `share/doc/cmake-4.5`.
 The shell installs the programs as lazy files and the archive as a lazy
 archive at `/usr/`; the build image holds them resident
-(`images/vfs/manifests/shell/shell.MANIFEST`). Their manual pages are `cmake-docs`.
+(`images/vfs/manifests/shell/shell.kandelo-manifest`). Their manual pages are `cmake-docs`.
 
 ## Platform identity
 

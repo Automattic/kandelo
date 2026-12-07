@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { loadManifestFile } from "../../../../tools/mkrootfs/src/manifest-files.ts";
 
-const shellPath = fileURLToPath(new URL("../../manifests/shell/shell.MANIFEST", import.meta.url));
-const layeredPath = fileURLToPath(new URL("../../manifests/shell/layered-shell.MANIFEST", import.meta.url));
+const shellPath = fileURLToPath(new URL("../../manifests/shell/shell.kandelo-manifest", import.meta.url));
+const layeredPath = fileURLToPath(new URL("../../manifests/shell/layered-shell.kandelo-manifest", import.meta.url));
 
 export function readShellManifestFragment(section: string) {
   const path = section.startsWith("layered-") ? layeredPath : shellPath;

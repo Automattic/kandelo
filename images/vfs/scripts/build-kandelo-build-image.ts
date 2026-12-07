@@ -125,7 +125,7 @@ export function installLlvmBinaryTools(fs: KandeloImageFs, clangDir: string): vo
 
 /** Install the resident source-unpacking tools from their exact package outputs. */
 export function installArchiveTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
-  const entries = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.MANIFEST", import.meta.url)), "archive-tools");
+  const entries = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.kandelo-manifest", import.meta.url)), "archive-tools");
   validateManifestEntries(entries);
   for (const entry of entries) {
     if (entry.kind !== "node" || !entry.package || (entry.type !== "f" && entry.type !== "l")) {
@@ -147,7 +147,7 @@ export function dependencyDirFromEnv(name: string): string {
 }
 
 /**
- * Write the GNU build tools resident (images/vfs/manifests/shell/shell.MANIFEST):
+ * Write the GNU build tools resident (images/vfs/manifests/shell/shell.kandelo-manifest):
  * each package's ZIPs expanded under /usr and its programs at their paths.
  */
 export function installDevTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
@@ -201,7 +201,7 @@ async function main(argv: string[]): Promise<void> {
     throw new Error(`rootfs was built for kernel ABI ${baseAbi}, this tree is ABI ${ABI_VERSION}`);
   }
   requireNothingDeferred(fs);
-  const archives = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.MANIFEST", import.meta.url)), "archives");
+  const archives = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.kandelo-manifest", import.meta.url)), "archives");
   validateManifestEntries(archives);
   for (const entry of archives) {
     if (entry.kind !== "archive" || !entry.package || entry.fmodePolicy !== "preserve") {

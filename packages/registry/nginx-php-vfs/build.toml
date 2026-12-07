@@ -1,8 +1,8 @@
 script_path = "images/vfs/scripts/build-nginx-php-vfs-image.sh"
 inputs = [
-  "images/vfs/manifests/products/nginx-php.MANIFEST",
+  "images/vfs/manifests/products/nginx-php.kandelo-manifest",
   "images/vfs/manifests/products/nginx-php",
-  "images/vfs/manifests/products/dinit.MANIFEST",
+  "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
   "images/vfs/scripts/product-manifest.ts",
   "images/vfs/manifests/shell",

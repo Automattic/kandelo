@@ -16,7 +16,7 @@ if [ "$#" -ne 0 ]; then
     esac
 fi
 
-# Build the canonical rootfs.kandelo-disk image from the top-level MANIFEST +
+# Build the canonical rootfs.kandelo-disk image from the top-level rootfs.kandelo-manifest +
 # images/rootfs/ source tree, using the mkrootfs CLI under tools/mkrootfs/.
 # Output defaults to the compressed host/wasm/rootfs.kandelo-disk artifact.
 # Set ROOTFS_OUT to select another output path.
@@ -57,7 +57,7 @@ fi
 # otherwise a caller that overrides one of these while still writing to the
 # default $ROOTFS_OUT would get a false "up to date" skip against a
 # rootfs.kandelo-disk built from different inputs.
-ROOTFS_MANIFEST_PATH="${ROOTFS_MANIFEST:-MANIFEST}"
+ROOTFS_MANIFEST_PATH="${ROOTFS_MANIFEST:-rootfs.kandelo-manifest}"
 ROOTFS_SOURCE_TREE_PATH="${ROOTFS_SOURCE_TREE:-images/rootfs}"
 if [ -n "${ROOTFS_ABI_VERSION:-}" ]; then
     ABI_VERSION="$ROOTFS_ABI_VERSION"
@@ -80,10 +80,10 @@ if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ] &&
     exit 2
 fi
 
-PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.MANIFEST}"
+PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.kandelo-manifest}"
 ROOTFS_SAB_SIZE="${ROOTFS_SAB_SIZE:-16777216}"
 ROOTFS_MAX_SIZE="${ROOTFS_MAX_SIZE:-536870912}"
-ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/PACKAGES.MANIFEST}"
+ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/packages.kandelo-manifest}"
 ROOTFS_BUILD_REPO_ROOT="${ROOTFS_REPO_ROOT:-$REPO_ROOT}"
 
 generator_args=(
@@ -252,7 +252,7 @@ echo "==> Generating rootfs package manifest from $ROOTFS_PACKAGES..."
 generate_package_fragment
 ROOTFS_INPUT_HASH="$(rootfs_input_hash)"
 
-echo "==> Building $OUT from MANIFEST + images/rootfs/ + packages..."
+echo "==> Building $OUT from $ROOTFS_MANIFEST_PATH + images/rootfs/ + packages..."
 if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     # WHY: the wrapper uses npx, which is allowed to install missing tools.
     # Package builds instead execute the already-installed lockfile version so

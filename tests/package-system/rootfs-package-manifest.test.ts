@@ -266,7 +266,7 @@ describe("rootfs retained original programs", () => {
 
 describe("generate-rootfs-package-manifest artifact provenance", () => {
   it("keeps login eager while sudo implementations remain lazy", () => {
-    const packages = parseManifest(readFileSync(join(repoRoot, "images/rootfs/PACKAGES.MANIFEST"), "utf8"));
+    const packages = parseManifest(readFileSync(join(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
     const nodes = packages.filter(entry => entry.kind === "node");
     const login = nodes.find(entry => entry.path === "/bin/login");
     expect(login).toMatchObject({ package: "login", mode: 0o4755 });
@@ -309,7 +309,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
       uid: 0,
       gid: 0,
     });
-    expect(readFileSync(join(repoRoot, "MANIFEST"), "utf8")).toContain(
+    expect(readFileSync(join(repoRoot, "rootfs.kandelo-manifest"), "utf8")).toContain(
       `${EXPERIMENTAL_TERMINAL_SESSION_PATH} f 0644 0 0`,
     );
   });
@@ -712,7 +712,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     const result = spawnSync("bash", [wrapper], { cwd: repoRoot, encoding: "utf8", env });
     expect(result.status, result.stderr).toBe(0);
     expect(deferredInImage(join(output, "rootfs.kandelo-disk"), "/usr/bin/fixture")).toBe(true);
-    expect(readFileSync(join(work, "rootfs-packages.MANIFEST"), "utf8")).toContain("/usr/bin/fixture");
+    expect(readFileSync(join(work, "rootfs-packages.kandelo-manifest"), "utf8")).toContain("/usr/bin/fixture");
   }, 30_000);
 
   it("uses only the explicitly selected artifact tree", () => {
@@ -1308,7 +1308,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
       ...process.env,
       ...resolverRoot.env,
       ROOTFS_PACKAGES_CONFIG: packages,
-      ROOTFS_PACKAGE_MANIFEST: join(scratch, "rootfs-packages.MANIFEST"),
+      ROOTFS_PACKAGE_MANIFEST: join(scratch, "rootfs-packages.kandelo-manifest"),
       ROOTFS_OUT: join(scratch, "rootfs.vfs"),
       ROOTFS_SKIP_PACKAGE_RESOLVE: "1",
       ROOTFS_SEALED_BUILD: "1",

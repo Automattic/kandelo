@@ -1,6 +1,6 @@
 script_path = "packages/registry/kandelo-build-image/build-kandelo-build-image.sh"
 inputs = [
-  "images/vfs/manifests/build-image.MANIFEST",
+  "images/vfs/manifests/build-image.kandelo-manifest",
   "images/vfs/manifests/shell",
   "images/vfs/lib/init/shell-archive-manifests.ts",
   "images/vfs/lib/init/shell-program-manifests.ts",
@@ -27,7 +27,7 @@ inputs = [
   "scripts/generate-rootfs-package-manifest.mjs",
   "package.json",
   "package-lock.json",
-  "MANIFEST",
+  "rootfs.kandelo-manifest",
   "images/rootfs",
   "tools/mkrootfs/bin/mkrootfs.mjs",
   "tools/mkrootfs/package.json",

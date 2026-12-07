@@ -1,6 +1,6 @@
 script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 inputs = [
-  "images/vfs/manifests/products/ruby-todo.MANIFEST",
+  "images/vfs/manifests/products/ruby-todo.kandelo-manifest",
   "images/vfs/manifests/products/ruby-todo",
   "tools/mkrootfs/src/validate.ts",
   "images/vfs/scripts/extract-deterministic-zip.py",
@@ -20,7 +20,7 @@ inputs = [
   # gains an import.
   "images/vfs/scripts",
   "images/vfs/lib/init/shell-manifest-files.ts",
-  "images/vfs/manifests/shell/shell.MANIFEST",
+  "images/vfs/manifests/shell/shell.kandelo-manifest",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
   "images/vfs/ruby-todo-app",

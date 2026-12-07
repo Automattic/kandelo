@@ -435,7 +435,7 @@ export interface SyslogServiceOptions {
  * every activity.
  *
  * Configuration is NOT written here. `/etc/syslog.conf` comes from the image
- * (the rootfs declares it in `MANIFEST`), and that is deliberately the only
+ * (the rootfs declares it in `rootfs.kandelo-manifest`), and that is deliberately the only
  * copy: rotation is set there, a user can read and change it inside the
  * machine, and two generators for one file would drift. This refuses an image
  * that has no config rather than quietly supplying a second one, because a
@@ -453,7 +453,7 @@ export function addSyslogService(
   if (residentRegularFile(fs, "/etc/syslog.conf") === "missing") {
     throw new Error(
       "an image that supervises syslogd must carry /etc/syslog.conf; the" +
-        " rootfs declares it in MANIFEST",
+        " rootfs declares it in rootfs.kandelo-manifest",
     );
   }
 

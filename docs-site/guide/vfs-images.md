@@ -67,7 +67,7 @@ From the repo root:
 
 ```bash
 abi=$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' crates/program-abi/src/lib.rs)
-node tools/mkrootfs/bin/mkrootfs.mjs build MANIFEST images/rootfs \
+node tools/mkrootfs/bin/mkrootfs.mjs build rootfs.kandelo-manifest images/rootfs \
   -o ./rootfs.kandelo-disk \
   --compress \
   --kernel-abi "$abi"

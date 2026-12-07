@@ -58,7 +58,7 @@ const existingPackageUtilities = new Set([
   "awk", "cmp", "diff", "find", "lex", "logger", "patch", "tabs", "tput", "xargs", "yacc",
 ]);
 
-const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/PACKAGES.MANIFEST"), "utf8"));
+const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
 const nodes = entries.filter(entry => entry.kind === "node");
 
 describe("rootfs package composition", () => {

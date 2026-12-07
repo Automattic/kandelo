@@ -1487,7 +1487,7 @@ describe("image-relative lazy asset paths", () => {
 
   it("matches the image builder's lazy_url_prefix", () => {
     const manifest = readFileSync(
-      new URL("../../images/rootfs/PACKAGES.MANIFEST", import.meta.url), "utf8",
+      new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8",
     );
     const lazy = parseManifest(manifest).flatMap(entry =>
       entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);

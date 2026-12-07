@@ -33,7 +33,7 @@ EAGER_ROOTFS="$WORK_DIR/rootfs-eager.kandelo-disk"
 (
     cd "$REPO_ROOT"
     ROOTFS_OUT="$EAGER_ROOTFS" \
-        ROOTFS_PACKAGE_MANIFEST="$WORK_DIR/rootfs-packages.MANIFEST" \
+        ROOTFS_PACKAGE_MANIFEST="$WORK_DIR/rootfs-packages.kandelo-manifest" \
         ROOTFS_BINARIES_DIR="$WORK_DIR/rootfs-binaries" \
         ROOTFS_SKIP_PACKAGE_RESOLVE=1 \
         ROOTFS_STAGE_RESOLVER_BINARIES=1 \
