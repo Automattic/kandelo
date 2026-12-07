@@ -16,6 +16,9 @@ use wasm_posix_program_abi::program_extensions::{
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
 pub const EXTENSION_IMPORT: &str = layout::IMPORT;
+/// Page-table-entry bit 2: `fork()` left the page's frame shared with another
+/// image (`COPY_ON_WRITE` in helpers.c and the kernel's storage).
+const COPY_ON_WRITE: u32 = 4;
 
 type E = reencode::Error<anyhow::Error>;
 type R<T> = std::result::Result<T, E>;
@@ -595,11 +598,18 @@ impl Rewrite<'_> {
             align: 2,
             memory_index: 0,
         }));
-        // Refuse a missing right or a missing frame (entry < PAGE).
+        // Refuse a missing right or a missing frame (entry < PAGE), and leave
+        // a write-class access to a copy-on-write page (PTE bit 2) to the
+        // outlined path, which asks the kernel to break it. This is the
+        // helper's `refused` test with constant rights: bits 0-1 must be
+        // granted, and for a store, an atomic read-modify-write, a wait or
+        // a notify (rights bit 1 or bit 2), bit 2 must be clear.
+        let required = a.rights & 3;
+        let copy_on_write = (a.rights | a.rights << 1) & COPY_ON_WRITE;
         f.instruction(&I::LocalTee(entry));
-        f.instruction(&I::I32Const(a.rights as i32));
+        f.instruction(&I::I32Const((required | copy_on_write) as i32));
         f.instruction(&I::I32And);
-        f.instruction(&I::I32Const(a.rights as i32));
+        f.instruction(&I::I32Const(required as i32));
         f.instruction(&I::I32Ne);
         f.instruction(&I::BrIf(0));
         f.instruction(&I::LocalGet(entry));

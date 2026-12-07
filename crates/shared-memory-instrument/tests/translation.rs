@@ -262,6 +262,7 @@ fn inline_single_page_path_keeps_every_helper_check() {
         (func(export "store64")(param i32 i64) local.get 0 local.get 1 i64.store)
         (func(export "atomicLoad32")(param i32)(result i32) local.get 0 i32.atomic.load)
         (func(export "atomicAdd32")(param i32 i32)(result i32) local.get 0 local.get 1 i32.atomic.rmw.add)
+        (func(export "notify32")(param i32)(result i32) local.get 0 i32.const 0 memory.atomic.notify)
     "#,
     );
     let (bytes, _) = translate(&source, &helper, &digest()).unwrap();
@@ -285,7 +286,7 @@ fn inline_single_page_path_keeps_every_helper_check() {
     );
     let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(result["passed"], true);
-    assert_eq!(result["checks"].as_array().unwrap().len(), 31);
+    assert_eq!(result["checks"].as_array().unwrap().len(), 39);
 }
 #[test]
 fn bounded_copy_matches_snapshot_oracle_for_all_small_alias_mappings() {
