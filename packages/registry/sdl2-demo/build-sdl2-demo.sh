@@ -27,18 +27,36 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
 fi
 
 # The resolver builds the sdl2 library first (depends_on) and hands its
-# staged prefix over; libgbm / libdrm / libEGL / libGLESv2 are sysroot
-# libraries scripts/build-musl.sh installs.
+# staged prefix over; libgbm and libdrm are sysroot libraries
+# scripts/build-musl.sh installs, and so are libEGL and libGLESv2 (the
+# Rust GL driver).
 SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the staged sdl2 prefix (resolve sdl2-demo through cargo xtask build-deps)}"
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so this program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). It links SDL without sdl2.pc, which carries the same flags.
+# The list is checked here, in this shell: a failure inside the process
+# substitution below would not stop the build, and mapfile would succeed
+# with no flags.
+RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
+if [ ! -r "$RUNTIME_LIBRARY_IMPORTS" ]; then
+    echo "cannot read the run-time library import list $RUNTIME_LIBRARY_IMPORTS" >&2
+    exit 1
+fi
+mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
+    "$RUNTIME_LIBRARY_IMPORTS")
 
 source "$REPO_ROOT/sdk/activate.sh"
+# The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
+# -lEGL -lGLESv2 link reaches only it. The build links against this
+# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# cache key does not cover.
 export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
 
 if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libGLESv2.a" ]; then
-    echo "ERROR: DRI/EGL/GLES sysroot libraries are missing." >&2
+   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+    echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
 fi
@@ -98,10 +116,16 @@ wasm32posix-cc \
     "$SDL2_DEMO_DIR/sound_shader.c" \
     -L"$SDL2_PREFIX/lib" \
     -lSDL2 \
+    "${RUNTIME_EXPORT_FLAGS[@]}" \
     $SDL2_WAYLAND_LIBS \
     $PKG_LIBS \
     -lm \
     -o "$OUT_BIN"
+
+# The program reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_BIN"
 
 cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/install-local-binary.sh"

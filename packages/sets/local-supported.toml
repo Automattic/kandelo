@@ -648,10 +648,6 @@ name = "libevent"
 class = "platform"
 
 [[packages]]
-name = "graphics-cts-egl"
-class = "test-support"
-
-[[packages]]
 name = "graphics-cts"
 class = "test-support"
 
@@ -989,10 +985,6 @@ class = "browser-product"
 
 [[packages]]
 name = "scummvm"
-class = "user-software"
-
-[[packages]]
-name = "scummvm-static"
 class = "user-software"
 
 [[packages]]
@@ -1447,12 +1439,8 @@ class = "test-support"
 name = "wlr-protocols"
 class = "test-support"
 
-# The host suite exercises a real decorated labwc session.
-[[packages]]
-name = "labwc"
-class = "test-support"
-
-# Labwc links this renderer for its SVG icon handling.
+# An SVG renderer with its own package test (labwc, now excluded, linked
+# it for icons).
 [[packages]]
 name = "librsvg"
 class = "test-support"
@@ -1470,6 +1458,10 @@ reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain
 [[exclusions]]
 name = "dbus-docs"
 reason = "retired desktop demo or its exclusive dependency; Cage and Sway remain supported"
+
+[[exclusions]]
+name = "labwc"
+reason = "kept as source but not relinked against the Rust GL driver (Rust GPU switch, maintainer ruling M4); its smokes and specs stay skipped"
 
 [[exclusions]]
 name = "labwc-docs"

@@ -36,9 +36,8 @@ void renderer_set_screen_size(int w, int h);
  * uniform locations; on a real failure (compile/link status==0 with a
  * non-empty info log) it deletes the broken program, leaves the last
  * good handle in place, stashes the failing source line for
- * renderer_last_error_line(), and returns 1. Empty-info-log failures —
- * the headless-GL stub that NodeKernelHost emits because host_gl_query
- * returns -1 — return 0 (warned but not "real"). */
+ * renderer_last_error_line(), and returns 1. Empty-info-log failures
+ * return 0 (warned but not "real"). */
 int  renderer_recompile_user_shader(const char *user_src);
 
 /* Draws the user image-shader over the [vp_x, vp_x+vp_w] × [vp_y,
