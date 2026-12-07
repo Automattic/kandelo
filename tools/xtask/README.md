@@ -10,8 +10,8 @@ it routes work through these commands. Key subcommands:
 - `clean`, `cache-gc`, `verify-fresh` — remove selected build outputs, collect
   unused cache generations, or check artifact freshness.
 - `vfs` — inspect the canonical VFS product catalog and consumer selections.
-- `vfs-image` — inspect, compare, and round-trip disks. The experimental
-  `vfs-image build` command assembles the base rootfs from its source tree and
+- `vfs-image` — inspect, compare, and round-trip disks. The rootfs package
+  recipe invokes `vfs-image build` to assemble its source tree and
   an already resolved package fragment. Run `vfs-image build --help` for
   options. The native command currently accepts directories, resident files,
   resolved standalone lazy files, and links.

@@ -711,6 +711,7 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
 
     const result = spawnSync("bash", [wrapper], { cwd: repoRoot, encoding: "utf8", env });
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("Assembling rootfs with xtask vfs-image build");
     expect(deferredInImage(join(output, "rootfs.kandelo-disk"), "/usr/bin/fixture")).toBe(true);
     expect(readFileSync(join(work, "rootfs-packages.kandelo-manifest"), "utf8")).toContain("/usr/bin/fixture");
   }, 30_000);

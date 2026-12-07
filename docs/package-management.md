@@ -330,8 +330,10 @@ package rebuild unless they are package build inputs.
 The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 `images/rootfs/packages.kandelo-manifest`. The rootfs generator resolves the latter's
 declared artifacts and writes a build-local fragment with their exact lazy
-addresses, sizes, and digests. The shell extends the resolved rootfs artifact
-and preserves its kernel ABI.
+addresses, sizes, and digests. The package recipe passes both files to
+`xtask vfs-image build`, using the resolver's own executable. Standalone
+`mkrootfs` builds can use custom manifests. The shell extends the resolved
+rootfs artifact and preserves its kernel ABI.
 
 The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use

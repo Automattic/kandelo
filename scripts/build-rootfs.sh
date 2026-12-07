@@ -17,13 +17,11 @@ if [ "$#" -ne 0 ]; then
 fi
 
 # Build the canonical rootfs.kandelo-disk image from the top-level rootfs.kandelo-manifest +
-# images/rootfs/ source tree, using the mkrootfs CLI under tools/mkrootfs/.
+# images/rootfs/ source tree. Resolver-owned builds use the native image builder.
 # Output defaults to the compressed host/wasm/rootfs.kandelo-disk artifact.
 # Set ROOTFS_OUT to select another output path.
 #
-# This is a Node.js/TypeScript invocation, not a wasm cross-compile,
-# so it does not need scripts/dev-shell.sh — only `node` and `npx`
-# from PATH (npx pulls tsx via the host package's devDeps).
+# Standalone builds use the mkrootfs CLI, which also accepts custom manifests.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -150,6 +148,8 @@ rootfs_input_hash() {
         "$ROOTFS_MANIFEST_PATH" \
         "$ROOTFS_SOURCE_TREE_PATH" \
         tools/mkrootfs/src \
+        tools/xtask/src/vfs_image_build.rs \
+        Cargo.lock \
         images/vfs/lib/kandelo-image-fs.ts \
         images/vfs/scripts/program-originals.ts \
         images/vfs/scripts/dependency-original-inputs.ts \
@@ -193,7 +193,18 @@ fi
 # Resolver-owned package builds must be read-only with respect to the source
 # checkout. Their CI callers install the repository's locked JavaScript
 # dependencies before invoking the package resolver.
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
+if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
+    echo "==> Assembling rootfs with xtask vfs-image build"
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        builder=("$WASM_POSIX_XTASK_BIN" vfs-image)
+    else
+        # Direct invocations of the package wrapper can supply staged
+        # dependencies without running inside the resolver.
+        HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
+        [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
+        builder=(cargo run --quiet -p xtask --target "$HOST_TARGET" -- vfs-image)
+    fi
+elif [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     for tool in \
         node_modules/tsx/dist/cli.mjs \
         node_modules/fflate \
@@ -259,9 +270,9 @@ if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     # an undeclared network fetch can never become build authority.
     ROOTFS_TSX_TMP="$(mktemp -d /tmp/kandelo-rootfs.XXXXXX)"
     trap 'rm -rf -- "$ROOTFS_TSX_TMP"' EXIT
-    mkrootfs=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
+    builder=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
 else
-    mkrootfs=(node tools/mkrootfs/bin/mkrootfs.mjs)
+    builder=(node tools/mkrootfs/bin/mkrootfs.mjs)
 fi
 metadata_args=(--kernel-abi "$ABI_VERSION")
 if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ]; then
@@ -270,7 +281,7 @@ fi
 case "$OUT" in
     *.kandelo-disk) metadata_args+=(--compress) ;;
 esac
-"${mkrootfs[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
+"${builder[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
     -o "$OUT" \
     --repo-root "$ROOTFS_BUILD_REPO_ROOT" \
     --manifest-fragment "$PKG_MANIFEST" \
