@@ -80,7 +80,8 @@ example under `/opt/zig`. The guest also needs the C/C++ SDK with
 The optional [`zig-browser-bundle`](../../packages/registry/zig-browser-bundle/README.md)
 package runs this script through the package resolver. Its `zig.zip` is
 rooted for a lazy mount at `/usr`, giving `/usr/bin/zig` and `/usr/lib/zig`.
-No Kandelo image includes it yet.
+No canonical Kandelo image includes it; a partial shell carries it as an
+[optional package](../../docs/package-management.md#partial-images).
 
 Zig emits LLVM bitcode in the guest and uses the SDK's Clang to lower it to
 relocatable Wasm objects. The SDK archives `compiler_rt` and performs the

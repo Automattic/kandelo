@@ -30,8 +30,16 @@ target. This compiler is built without LLVM and cannot compile C objects;
 `zig cc` reports that Aro does not support that yet. Zig delegates object lowering and the final link
 to the guest C/C++ SDK (`kandelo-sdk-browser-bundle`), which must also be
 mounted at `/usr`. It prepares executables for fork with the guest
-`wasm-fork-instrument`. The standard shell carries both.
+`wasm-fork-instrument`.
+
+The package is declared in `packages/registry/shell/optional-packages.json`,
+so a partial shell can carry it with the SDK and instrumenter it needs. The
+canonical shell does not:
+
+```sh
+./run.sh partial shell zig-browser-bundle kandelo-sdk-browser-bundle wasm-fork-instrument
+```
 
 [`sdk/zig/README.md`](../../../sdk/zig/README.md#compiling-zig-programs-inside-kandelo)
-describes the compiler's behavior and its smoke test, which can run
-against this archive. Adding the archive to a shell image is separate work.
+describes the compiler's behavior and its smoke test, which can also run
+against this archive.
