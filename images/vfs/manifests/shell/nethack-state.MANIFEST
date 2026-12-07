@@ -1,8 +1,0 @@
-# The tables use the rootfs games GID. The composer resolves it from /etc/group.
-# perm must exist because NetHack hard-links it to lock the playground.
-/var/games/nethack d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/save d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/perm f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/record f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/logfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/xlogfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty

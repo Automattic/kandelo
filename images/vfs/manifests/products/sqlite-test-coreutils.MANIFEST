@@ -1,2 +1,0 @@
-/usr/sbin d 0755
-/bin/coreutils f 0755 artifact=coreutils package=coreutils

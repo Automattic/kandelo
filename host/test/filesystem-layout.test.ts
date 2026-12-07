@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../../images/vfs/scripts/filesystem-layout";
-import { COREUTILS_ALIASES } from "../../images/vfs/lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../../images/vfs/lib/init/shell-manifest-files";
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
 import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
 import { ensureDirRecursive, symlink, writeVfsFile } from "../src/vfs/image-helpers";

@@ -29,10 +29,10 @@ import { ABI_VERSION } from "../../../host/src/generated/abi";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { ensureDir, writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
-import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
+import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files.ts";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
-import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../lib/init/dev-tools";
-import { displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
+import { DEV_TOOL_ARCHIVE_SPECS } from "../lib/init/shell-archive-manifests";
+import { DEV_TOOL_BINARY_SPECS, displaceBasePlaceholders, LLVM_BINARY_TOOL_SPECS, shellLazySpecDependency, shellLazySpecDisplaces, type VfsBinarySpec } from "../lib/init/shell-program-manifests";
 import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { saveImage } from "./vfs-image-helpers";
@@ -125,9 +125,7 @@ export function installLlvmBinaryTools(fs: KandeloImageFs, clangDir: string): vo
 
 /** Install the resident source-unpacking tools from their exact package outputs. */
 export function installArchiveTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
-  const entries = loadManifestFiles([
-    fileURLToPath(new URL("../manifests/build-archive-tools.MANIFEST", import.meta.url)),
-  ]);
+  const entries = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.MANIFEST", import.meta.url)), "archive-tools");
   validateManifestEntries(entries);
   for (const entry of entries) {
     if (entry.kind !== "node" || !entry.package || (entry.type !== "f" && entry.type !== "l")) {
@@ -149,7 +147,7 @@ export function dependencyDirFromEnv(name: string): string {
 }
 
 /**
- * Write the GNU build tools resident (images/vfs/lib/init/dev-tools.ts):
+ * Write the GNU build tools resident (images/vfs/manifests/shell/shell.MANIFEST):
  * each package's ZIPs expanded under /usr and its programs at their paths.
  */
 export function installDevTools(fs: KandeloImageFs, dependencyDir: (name: string) => string): void {
@@ -203,7 +201,7 @@ async function main(argv: string[]): Promise<void> {
     throw new Error(`rootfs was built for kernel ABI ${baseAbi}, this tree is ABI ${ABI_VERSION}`);
   }
   requireNothingDeferred(fs);
-  const archives = loadManifestFiles([fileURLToPath(new URL("../manifests/build-archives.MANIFEST", import.meta.url))]);
+  const archives = loadManifestFile(fileURLToPath(new URL("../manifests/build-image.MANIFEST", import.meta.url)), "archives");
   validateManifestEntries(archives);
   for (const entry of archives) {
     if (entry.kind !== "archive" || !entry.package || entry.fmodePolicy !== "preserve") {

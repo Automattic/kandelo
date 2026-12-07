@@ -52,7 +52,7 @@ function adjustLegacyInnoDbFixture(source: Uint8Array): Uint8Array {
   return new TextEncoder().encode(text.replace(expected, () => assertion));
 }
 
-const fixtureMounts = readProductManifest("mariadb-test-fixtures").map(entry => {
+const fixtureMounts = readProductManifest("mariadb-test#fixtures").map(entry => {
   if (entry.kind !== "node" || entry.type !== "d" || !entry.artifactSource) {
     throw new Error("MariaDB test manifest needs staged fixture directories");
   }
@@ -64,7 +64,7 @@ const testRoot = testMount.path;
 const testSource = testMount.source;
 
 export function curatedMariaDbTestNames(): string[] {
-  return readProductManifest("mariadb-test-curated").map(entry => {
+  return readProductManifest("mariadb-test#curated").map(entry => {
     if (entry.kind !== "node" || entry.type !== "f" || !entry.artifactSource ||
         !entry.artifactSource.startsWith(`${testSource}/`)) {
       throw new Error("MariaDB curated test manifest needs staged test files");

@@ -397,7 +397,7 @@ reference time; `fbdoom-docs` is a typical example.
   reference packages' old ABI values or source metadata.
 - For the shell, lock the docs dependency in
   `packages/registry/shell/package.toml` and declare its ZIP in
-  `images/vfs/manifests/shell/archives.MANIFEST`. Use `lazy-archive` with
+  `images/vfs/manifests/shell/shell.MANIFEST`. Use `lazy-archive` with
   `package=` set to the producer, `base=/usr`, and `required=` naming a
   shipped page. An existing runtime bundle may carry the pages when it owns
   those paths.

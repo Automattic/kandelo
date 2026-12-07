@@ -346,11 +346,11 @@ export async function buildPhpTestVfsImage(
     if (fs.exportCapacityBytes() < maximumBytes) {
       fs.setImageCapacity(maximumBytes);
     }
-    installProductManifest(fs, "php-test", { php: inputs.php });
+    installProductManifest(fs, "php-test#base", { php: inputs.php });
     if (inputs.phpFpm !== undefined) {
-      installProductManifest(fs, "php-test-fpm", { "php-fpm": inputs.phpFpm });
+      installProductManifest(fs, "php-test#fpm", { "php-fpm": inputs.phpFpm });
     }
-    const directories = readProductManifest("php-test");
+    const directories = readProductManifest("php-test#base");
     const extensions = directories.find(entry => entry.id === "extensions");
     const phpt = directories.find(entry => entry.id === "phpt");
     if (extensions?.kind !== "node" || extensions.type !== "d" ||
@@ -366,7 +366,7 @@ export async function buildPhpTestVfsImage(
       );
     }
     if (inputs.icuData !== undefined) {
-      installProductManifest(fs, "php-test-icu", { "icu-data": inputs.icuData });
+      installProductManifest(fs, "php-test#icu", { "icu-data": inputs.icuData });
     }
 
     const phptDirs = collectPhptDirs(phpSrc);

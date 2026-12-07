@@ -1,2 +1,0 @@
-/etc/kandelo d 0755
-/etc/kandelo/demo.json f 0644 src=packages/registry/wordpress/wordpress-demo.json

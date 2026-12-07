@@ -1,2 +1,0 @@
-# Aliases installed after their archive members.
-/usr/bin/vi l 0777 target=/usr/bin/vim package=vim-browser-bundle

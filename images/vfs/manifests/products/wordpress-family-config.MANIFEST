@@ -1,5 +1,0 @@
-/var/lib/wordpress-sites/sqlite/wp-content/db.php l 0777 target=/etc/wordpress/sqlite-db.php
-/etc/kandelo/wordpress-backends f 0644 src=images/vfs/manifests/products/wordpress-family/files/etc/kandelo/wordpress-backends
-/etc/wp-config-template.php f 0644 artifact=wp-template package=wordpress-family-vfs
-/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress-family-vfs
-/usr/bin/kandelo-wordpress-select f 0755 src=images/vfs/manifests/products/wordpress-family/files/usr/bin/kandelo-wordpress-select

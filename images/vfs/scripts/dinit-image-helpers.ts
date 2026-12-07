@@ -55,7 +55,7 @@ function resolveDinitBinaries(): { dinit: string; dinitctl: string } {
   return { dinit, dinitctl };
 }
 
-const DINIT_GUEST_BINARIES = readProductManifest("dinit-binaries").map(entry => {
+const DINIT_GUEST_BINARIES = readProductManifest("dinit#binaries").map(entry => {
   if (entry.kind !== "node" || entry.type !== "f") throw new Error("Expected a Dinit binary");
   return entry.path;
 });
@@ -145,7 +145,7 @@ function installDinitBinariesUnlessInherited(
     ) {
       throw new Error("exact Dinit inputs must contain both nonempty binaries");
     }
-    installProductManifest(fs, "dinit-binaries", { ...binaries });
+    installProductManifest(fs, "dinit#binaries", { ...binaries });
     return;
   }
 
@@ -154,7 +154,7 @@ function installDinitBinariesUnlessInherited(
   // replace its provenance and duplicate always-resident bytes. Keep the
   // source/registry fallback only while the old shell contains neither file.
   const { dinit, dinitctl } = resolveDinitBinaries();
-  installProductManifest(fs, "dinit-binaries", { dinit, dinitctl });
+  installProductManifest(fs, "dinit#binaries", { dinit, dinitctl });
 }
 
 /**
@@ -214,7 +214,7 @@ export interface DinitService {
 export const DINIT_SERVICE_ENV_PATH = "/etc/dinit.d/env";
 
 /** The baseline env every dinit service gets via {@link DINIT_SERVICE_ENV_PATH}. */
-const dinitEnvironment = readProductManifest("dinit-runtime").find(entry =>
+const dinitEnvironment = readProductManifest("dinit#runtime").find(entry =>
   entry.kind === "node" && entry.path === DINIT_SERVICE_ENV_PATH);
 if (dinitEnvironment?.kind !== "node" || !dinitEnvironment.src) {
   throw new Error("Dinit MANIFEST is missing its service environment");
@@ -278,7 +278,7 @@ export function addDinitBaseSystemFiles(
   preserveExistingServices = false,
   exactServices?: Uint8Array,
 ): void {
-  const accounts = readProductManifest("dinit-accounts");
+  const accounts = readProductManifest("dinit#accounts");
   installManifestNodes(fs, accounts.filter(entry =>
     entry.kind !== "node" || entry.type === "d" || entry.path === "/etc/hosts" ||
     residentRegularFile(fs, entry.path) === "missing"));
@@ -286,7 +286,7 @@ export function addDinitBaseSystemFiles(
     if (!(exactServices instanceof Uint8Array) || exactServices.byteLength === 0) {
       throw new Error("exact /etc/services input must be nonempty");
     }
-    installProductManifest(fs, "dinit-services", { services: exactServices });
+    installProductManifest(fs, "dinit#services", { services: exactServices });
     return;
   }
   if (preserveExistingServices) {
@@ -297,7 +297,7 @@ export function addDinitBaseSystemFiles(
     }
     return;
   }
-  installProductManifest(fs, "dinit-services", {
+  installProductManifest(fs, "dinit#services", {
     services: join(REPO_ROOT, "images", "rootfs", "etc", "services"),
   });
 }
@@ -459,7 +459,7 @@ export function addSyslogService(
 
   // /usr/sbin: a service daemon, not boot or recovery administration. dinit
   // itself is the /sbin case; see docs/filesystem-layout.md.
-  installProductManifest(fs, "dinit-syslog", { syslogd: opts.binary });
+  installProductManifest(fs, "dinit#syslog", { syslogd: opts.binary });
   fs.chmod("/var/log", 0o755);
 
   return {
@@ -487,7 +487,7 @@ export function addDinitInit(
     opts.services,
   );
 
-  installProductManifest(fs, "dinit-runtime");
+  installProductManifest(fs, "dinit#runtime");
   // The init runtime restores these modes even when the directories came from its base.
   fs.chmod("/var/log", 0o755);
   fs.chmod("/run", 0o755);

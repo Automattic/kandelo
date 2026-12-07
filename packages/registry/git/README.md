@@ -11,5 +11,5 @@ build installs it in git's private helper directory, `libexec/git-core`, not
 on `PATH`, and gives it no page and no `--help`. Upstream documents remote
 helpers as a group in `gitremote-helpers(7)`, which `git-docs` ships.
 
-Kandelo installs it in `/usr/bin` (`images/vfs/manifests/shell/programs.MANIFEST`),
+Kandelo installs it in `/usr/bin` (`images/vfs/manifests/shell/shell.MANIFEST`),
 which is why it looks like a command without a page.

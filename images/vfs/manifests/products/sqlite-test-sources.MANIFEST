@@ -1,5 +1,0 @@
-/usr/lib/tcl8.6 d 0755 artifact=tcl-runtime package=tcl
-/var/lib/kandelo-tests/sqlite d 0755 artifact=sqlite-source package=sqlite
-/var/lib/kandelo-tests/sqlite/testfixture l 0777 target=/usr/bin/testfixture
-/var/lib/kandelo-tests/sqlite/testfixture.wasm l 0777 target=/usr/bin/testfixture
-/var/lib/kandelo-tests/sqlite/sqlite3 l 0777 target=/usr/bin/sqlite3

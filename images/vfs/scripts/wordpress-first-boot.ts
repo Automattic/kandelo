@@ -210,7 +210,7 @@ add_action( 'init', static function () {
  * PHP-FPM's nobody workers read it, no one else can.
  */
 export function populateWordPressFirstBootSecrets(fs: VfsImageFilesystem): void {
-  installProductManifest(fs, "wordpress-first-boot", {
+  installProductManifest(fs, "wordpress-source#first-boot", {
     "admin-rehash": new TextEncoder().encode(wordpressAdminRehashMuPlugin(
       WORDPRESS_DEFAULT_ADMIN_USER,
       WORDPRESS_DEFAULT_ADMIN_PASSWORD,

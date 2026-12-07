@@ -1,3 +1,0 @@
-/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/boot
-/etc/dinit.d/mariadb-bootstrap f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/mariadb-bootstrap
-/etc/dinit.d/mariadb f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/mariadb

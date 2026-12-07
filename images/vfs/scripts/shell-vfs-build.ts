@@ -1,5 +1,4 @@
 import { lazyFileReference, registerManifestLazyFile } from "../../../tools/mkrootfs/src/lazy-file.ts";
-import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { installManifestNodes } from "./install-manifest-nodes";
 /**
  * Shared VFS-image populator for the Shell environment.
@@ -25,7 +24,7 @@ import {
   resolveDirectProgramPackageArtifact,
   type ResolvedDirectProgramPackageArtifact,
 } from "../../../host/src/binary-resolver";
-import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES, readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
 import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
 import {

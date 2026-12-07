@@ -1,8 +1,0 @@
-/etc/wp-config-template.php f 0644 artifact=wp-template package=lamp
-/etc/wp-config-init.sh f 0644 artifact=wp-init package=lamp
-/srv/www/html d 0755
-/srv/www/html/wp-config.php f 0644 artifact=wp-config package=lamp
-/srv/www/html/kandelo-mysql-bench.php f 0644 artifact=mysql-benchmark package=lamp
-/srv/www/html/wp-content/mu-plugins d 0755
-/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php f 0644 artifact=smtp-plugin package=lamp
-/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php f 0644 artifact=admin-email-plugin package=lamp

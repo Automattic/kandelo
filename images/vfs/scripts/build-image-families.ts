@@ -48,35 +48,35 @@ function serviceDeclarations(packageName: string) {
 
 export async function buildWebStackImage(output: string): Promise<void> {
   const fs = load("nginx-php-vfs", "nginx-php-vfs.kandelo-disk");
-  copyProductEntries(fs, fs, "web-stack-php");
+  copyProductEntries(fs, fs, "web-stack#php");
   rewrite(fs, "/etc/dinit.d/web-php", [["/etc/nginx/nginx.conf", "/etc/nginx/php.conf"]]);
   {
     const source = load("nginx-vfs", "nginx-vfs.kandelo-disk");
-    copyProductEntries(fs, source, "web-stack-static");
+    copyProductEntries(fs, source, "web-stack#static");
     rewrite(fs, "/etc/nginx/static.conf", [["/srv/www/html", "/srv/www/static"]]);
-    installProductManifest(fs, "web-static");
+    installProductManifest(fs, "web-stack#static-service");
   }
   {
     const source = load("nginx-python-vfs", "nginx-python-vfs.kandelo-disk");
-    copyProductEntries(fs, source, "web-stack-python");
+    copyProductEntries(fs, source, "web-stack#python");
     rewrite(fs, "/etc/dinit.d/web-python", [["/etc/nginx/nginx.conf", "/etc/nginx/python.conf"]]);
   }
   {
     const source = load("ruby-todo-vfs", "ruby-todo-vfs.kandelo-disk");
-    copyProductEntries(fs, source, "web-stack-ruby");
-    installProductManifest(fs, "web-ruby");
+    copyProductEntries(fs, source, "web-stack#ruby");
+    installProductManifest(fs, "web-stack#ruby-service");
   }
   {
     const source = load("redis-vfs", "redis-vfs.kandelo-disk");
-    copyProductEntries(fs, source, "web-stack-redis");
+    copyProductEntries(fs, source, "web-stack#redis");
     rewrite(fs, "/etc/dinit.d/redis", [['--save "" --appendonly no', '--save "" --appendonly yes']]);
-    installProductManifest(fs, "web-stack-redis-data");
+    installProductManifest(fs, "web-stack#redis-data");
   }
   fs.unlink("/etc/dinit.d/nginx");
   fs.unlink("/usr/share/kandelo/sessions/nginx-php-vfs.json");
   installImageSessions(fs, "web-stack-vfs");
   installServiceActivities(fs, serviceDeclarations("web-stack-vfs"), new Uint8Array(readFileSync(resolveVfsArtifact("programs/service-activity-control.wasm", "service-activity-tools"))), "", syslogdBytes());
-  installProductManifest(fs, "web-stack-demo");
+  installProductManifest(fs, "web-stack#demo");
   await saveShellDerivedVfsImage(fs, output);
 }
 
@@ -88,12 +88,12 @@ function syslogdBytes(): Uint8Array {
 export async function buildWordPressFamilyImage(output: string): Promise<void> {
   const fs = load("lamp", "lamp.kandelo-disk");
   const sqlite = load("wordpress", "wordpress.kandelo-disk");
-  copyProductEntries(fs, sqlite, "wordpress-family-plugin");
-  copyProductEntries(fs, sqlite, "wordpress-family-db-file");
+  copyProductEntries(fs, sqlite, "wordpress-family#plugin");
+  copyProductEntries(fs, sqlite, "wordpress-family#db-file");
   rewrite(fs, "/etc/wordpress/sqlite-db.php", [["{SQLITE_IMPLEMENTATION_FOLDER_PATH}", "/srv/www/html/wp-content/plugins/sqlite-database-integration"]]);
-  installProductManifest(fs, "wordpress-family-sites");
-  copyProductEntries(fs, sqlite, "wordpress-family-sqlite-data");
-  installProductManifest(fs, "wordpress-family-config", {
+  installProductManifest(fs, "wordpress-family#sites");
+  copyProductEntries(fs, sqlite, "wordpress-family#sqlite-data");
+  installProductManifest(fs, "wordpress-family#config", {
     "wp-template": new TextEncoder().encode(wordpressConfigTemplate("selectable")),
     "wp-config": new TextEncoder().encode(renderWordPressConfig("selectable", "/app", "http")),
   });
@@ -133,7 +133,7 @@ if (strpos($uri, '/wp-content/') === 0) {
     }
 }`,
   ]]);
-  copyProductEntries(fs, fs, "wordpress-family-router");
+  copyProductEntries(fs, fs, "wordpress-family#router");
   fs.unlink("/srv/www/fpm-router.php");
   const baseNginx = new TextDecoder().decode(fs.readFile("/etc/nginx/nginx.conf"));
   const fpm = baseNginx.match(/location @fpm \{([\s\S]*?)\n        \}/);
@@ -145,7 +145,7 @@ if (strpos($uri, '/wp-content/') === 0) {
         }`).replaceAll("/srv/www/fpm-router.php", "/srv/www/wordpress-family-router.php").replaceAll("fastcgi_param REQUEST_URI $request_uri;", `fastcgi_param REQUEST_URI $request_uri;\n            fastcgi_param KANDELO_WORDPRESS_BACKEND ${backend};`);
     nginxConfigs[backend] = encode.encode(config);
   }
-  installProductManifest(fs, "wordpress-family-nginx", nginxConfigs);
+  installProductManifest(fs, "wordpress-family#nginx", nginxConfigs);
   const blacklist = new TextDecoder().decode(fs.readFile("/etc/php-opcache-blacklist.txt"));
   writeVfsFile(fs, "/etc/php-opcache-blacklist.txt", `${blacklist}\n/srv/www/html/wp-config.php\n/srv/www/wordpress-family-router.php\n`);
   rewrite(fs, "/etc/dinit.d/php-fpm", [["depends-on = mariadb-ready\n", ""]]);
@@ -153,14 +153,14 @@ if (strpos($uri, '/wp-content/') === 0) {
   const siteService = (backend: "sqlite" | "mariadb") =>
     encode.encode(nginx.replaceAll("/etc/nginx/nginx.conf", `/etc/nginx/wordpress-${backend}.conf`) +
       (backend === "mariadb" ? "depends-on = mariadb-ready\n" : ""));
-  installProductManifest(fs, "wordpress-family-services", {
+  installProductManifest(fs, "wordpress-family#services", {
     sqlite: siteService("sqlite"), mariadb: siteService("mariadb"),
   });
   fs.unlink("/etc/dinit.d/nginx");
   fs.unlink("/usr/share/kandelo/sessions/lamp.json");
   installImageSessions(fs, "wordpress-family-vfs");
   installServiceActivities(fs, serviceDeclarations("wordpress-family-vfs"), new Uint8Array(readFileSync(resolveVfsArtifact("programs/service-activity-control.wasm", "service-activity-tools"))), 'backend=${target#wordpress-}; /usr/bin/kandelo-wordpress-select "$backend"', syslogdBytes());
-  installProductManifest(fs, "wordpress-family-demo");
+  installProductManifest(fs, "wordpress-family#demo");
   await saveShellDerivedVfsImage(fs, output);
 }
 

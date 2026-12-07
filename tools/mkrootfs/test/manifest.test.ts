@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { parseManifest } from "../src/manifest.ts";
+import { parseManifest, parseManifestSection } from "../src/manifest.ts";
+
+it("selects an install section without changing source line numbers", () => {
+  const manifest = "# @section files\n/etc/test d 0755\n# @section links\n/bin/test l 0777 target=/usr/bin/test\n";
+  expect(parseManifestSection(manifest, "links", "image.MANIFEST")).toEqual([
+    expect.objectContaining({ path: "/bin/test", lineNumber: 4 }),
+  ]);
+  expect(parseManifest(manifest)).toHaveLength(2);
+  expect(() => parseManifestSection(manifest, "missing", "image.MANIFEST")).toThrow("missing section missing");
+  expect(() => parseManifestSection(manifest + "# @section links\n", "links", "image.MANIFEST"))
+    .toThrow("duplicate section links");
+});
 
 describe("manifest parser — directories, files, symlinks, devices", () => {
   describe("directories", () => {

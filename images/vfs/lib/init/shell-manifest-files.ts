@@ -1,19 +1,18 @@
 import { fileURLToPath } from "node:url";
-import { loadManifestFiles } from "../../../../tools/mkrootfs/src/manifest-files.ts";
+import { loadManifestFile } from "../../../../tools/mkrootfs/src/manifest-files.ts";
 
-const fragments = [
-  "eager-files", "eager-archives", "programs", "llvm-programs", "dev-programs",
-  "wasm-tools", "archives", "dev-archives", "archive-links", "data",
-  "game-data", "game-state", "exchange-rules", "scummvm-launchers", "scummvm-data", "nethack-state",
-  "runtime-layout", "profiles", "page-terminal", "sdl2-presets", "init", "sessions", "session-clients",
-] as const;
+const shellPath = fileURLToPath(new URL("../../manifests/shell/shell.MANIFEST", import.meta.url));
+const layeredPath = fileURLToPath(new URL("../../manifests/shell/layered-shell.MANIFEST", import.meta.url));
 
-export function readShellManifestFragment(name: typeof fragments[number] | "layered-base" | "layered-eager" | "layered-magic") {
-  return loadManifestFiles([
-    fileURLToPath(new URL(`../../manifests/shell/${name}.MANIFEST`, import.meta.url)),
-  ]);
+export function readShellManifestFragment(section: string) {
+  const path = section.startsWith("layered-") ? layeredPath : shellPath;
+  return loadManifestFile(path, section);
 }
 
 export function readShellContents() {
-  return fragments.flatMap(readShellManifestFragment);
+  return loadManifestFile(shellPath);
 }
+
+/** Reuse the shell's multicall paths in images that ship eager coreutils. */
+export const COREUTILS_ALIASES = readShellManifestFragment("programs").flatMap(entry =>
+  entry.kind === "node" && entry.type === "l" && entry.target === "/bin/coreutils" ? [entry.path] : []);

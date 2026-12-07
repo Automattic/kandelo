@@ -1,2 +1,0 @@
-/usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
-/etc/mariadb d 0755

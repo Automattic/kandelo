@@ -54,7 +54,7 @@ describe("kandelo-build-image package", () => {
       "gzip@1.13",
       "bzip2@1.0.8",
       "xz@5.6.2",
-      // The GNU build tools, one entry per images/vfs/lib/init/dev-tools.ts package.
+      // The GNU build tools, one entry per images/vfs/manifests/shell/shell.MANIFEST package.
       "autoconf@2.73",
       "automake@1.20",
       "libtool@2.6.2",

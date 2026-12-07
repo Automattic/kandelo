@@ -1,3 +1,0 @@
-/usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
-/etc/mariadb d 0755
-/etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=lamp

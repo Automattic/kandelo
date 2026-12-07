@@ -1,2 +1,0 @@
-/etc/mariadb/aria-bootstrap.sh f 0644 src=images/vfs/manifests/products/mariadb/files/etc/mariadb/aria-bootstrap.sh
-/etc/mariadb/innodb-bootstrap.sh f 0644 src=images/vfs/manifests/products/mariadb/files/etc/mariadb/innodb-bootstrap.sh

@@ -1,9 +1,6 @@
 script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 inputs = [
   "images/vfs/manifests/products/ruby-todo.MANIFEST",
-  "images/vfs/manifests/products/ruby-todo-vfs-sessions.MANIFEST",
-  "images/vfs/manifests/products/ruby-todo-terminal.MANIFEST",
-  "images/vfs/manifests/products/ruby-todo-demo.MANIFEST",
   "images/vfs/manifests/products/ruby-todo",
   "tools/mkrootfs/src/validate.ts",
   "images/vfs/scripts/extract-deterministic-zip.py",
@@ -22,9 +19,8 @@ inputs = [
   # Track the tree rather than a per-file list that rots each time a builder
   # gains an import.
   "images/vfs/scripts",
-  "images/vfs/lib/init/shell-binaries.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",
-  "images/vfs/manifests/shell/programs.MANIFEST",
+  "images/vfs/manifests/shell/shell.MANIFEST",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
   "images/vfs/ruby-todo-app",

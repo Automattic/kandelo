@@ -10,7 +10,7 @@ import { readProductManifest } from "./product-manifest";
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
 export function installImageSessions(fs: KandeloImageFs, name: string): void {
-  const entries = readProductManifest(`${name}-sessions`);
+  const entries = readProductManifest(`${name.replace(/-vfs$/, "")}#sessions`);
   for (const entry of entries) {
     if (entry.kind === "node" && entry.type === "d") continue;
     if (entry.kind !== "node" || entry.type !== "f" || !entry.src || entry.package !== name) {

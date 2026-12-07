@@ -59,7 +59,7 @@ export function copyWordPressCoreSource(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return installProductManifest(fs, "wordpress-core", {
+  return installProductManifest(fs, "wordpress-source#core", {
     "wordpress-source": { root: sourceDir, exclude: isExcludedWordPressCoreSourceEntry },
   });
 }
@@ -73,7 +73,7 @@ export function materializeWordPressSqlitePlugin(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return installProductManifest(fs, "wordpress-sqlite", {
+  return installProductManifest(fs, "wordpress-source#sqlite", {
     "sqlite-source": { root: sourceDir, exclude: (relativePath) => relativePath.endsWith(".db") },
   });
 }

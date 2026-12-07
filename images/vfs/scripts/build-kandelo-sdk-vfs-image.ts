@@ -130,7 +130,7 @@ export async function buildKandeloSdkVfsImage(
   // against. The SharedArrayBuffer it used to come from was never anything but
   // the old constructor's first argument.
   fs.setImageCapacity(maximumBytes);
-  installProductManifest(fs, "kandelo-sdk", {
+  installProductManifest(fs, "kandelo-sdk#base", {
     sysroot: { root: inputs.sysrootDirectory, sort: true, preserveExecutable: true, preserveSymlinks: true },
     libcxx: { root: inputs.libcxxDirectory, sort: true, preserveExecutable: true, dereferenceSymlinks: true },
     glue: { root: inputs.glueDirectory, sort: true, preserveExecutable: true, preserveSymlinks: true },
@@ -138,7 +138,7 @@ export async function buildKandeloSdkVfsImage(
     "wasm-opt": inputs.wasmOptPath,
     "config-site": inputs.configSitePath,
   });
-  installProductManifest(fs, "sdk-clang-resources", {
+  installProductManifest(fs, "kandelo-sdk#clang-resources", {
     "resource-headers": {
       root: inputs.clangResourceDirectory,
       sort: true,
@@ -147,7 +147,7 @@ export async function buildKandeloSdkVfsImage(
       mountSubdirectory: guestClangVersion().split(".")[0],
     },
   });
-  installProductManifest(fs, "sdk-files", { "musl-copyright": inputs.muslCopyrightPath });
+  installProductManifest(fs, "kandelo-sdk#files", { "musl-copyright": inputs.muslCopyrightPath });
   await saveImage(fs, inputs.outputPath, inputs.targetAbi === undefined
     ? {}
     : {

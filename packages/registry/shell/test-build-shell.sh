@@ -50,7 +50,7 @@ for canonical_input in \
     web-libs/kandelo-session/src/package-sessions.ts \
     images/vfs/scripts/shell-lazy-archives.ts \
     images/vfs/scripts/vfs-image-helpers.ts \
-    images/vfs/lib/init/shell-binaries.ts \
+    images/vfs/lib/init/shell-manifest-files.ts \
     host/src/binary-resolver.ts \
     host/src/file-offset.ts \
     host/src/vfs/vfs-image-transport.ts \

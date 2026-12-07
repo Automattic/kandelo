@@ -1,5 +1,5 @@
 import { installProductManifest } from "./product-manifest";
-import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../lib/init/shell-manifest-files";
 /**
  * Build a fully-bootable VFS image for the MariaDB mysql-test browser
  * runner. dinit, the first user process, brings up the test-server tree:
@@ -99,28 +99,28 @@ export async function buildMariadbTestVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(256 * 1024 * 1024);
 
-  installProductManifest(fs, "mariadb-test-layout");
+  installProductManifest(fs, "mariadb-test#layout");
   prepareMariadbWritableDirectories(fs);
 
-  installProductManifest(fs, "mariadb-test-tmp");
+  installProductManifest(fs, "mariadb-test#tmp");
 
   // bash as /bin/sh, plus coreutils, for the bootstrap wrapper script (sh,
   // sleep, kill). Every Kandelo image binds /bin/sh to bash; dash stays an
   // ordinary command at its own name.
   installBashAsPosixShell(fs, inputs.bash);
-  installProductManifest(fs, "mariadb-test-commands", { dash: inputs.dash, coreutils: inputs.coreutils });
+  installProductManifest(fs, "mariadb-test#commands", { dash: inputs.dash, coreutils: inputs.coreutils });
   for (const path of COREUTILS_ALIASES) {
     symlink(fs, "/bin/coreutils", path);
   }
 
-  installProductManifest(fs, "mariadb-test-server", { mariadbd: inputs.mariadbd, mysqltest: inputs.mysqltest });
+  installProductManifest(fs, "mariadb-test#server", { mariadbd: inputs.mariadbd, mysqltest: inputs.mysqltest });
 
   const systemTables = readFileSync(systemTablesPath, "utf-8");
   const systemData = readFileSync(systemDataPath, "utf-8");
   const bootstrapSql = `use mysql;\n${systemTables}\n${systemData}\nCREATE DATABASE IF NOT EXISTS test;\n`;
-  installProductManifest(fs, "mariadb-test-bootstrap", { "bootstrap-sql": new TextEncoder().encode(bootstrapSql) });
+  installProductManifest(fs, "mariadb-test#bootstrap", { "bootstrap-sql": new TextEncoder().encode(bootstrapSql) });
 
-  installProductManifest(fs, "mariadb-test-bootstrap-scripts");
+  installProductManifest(fs, "mariadb-test#bootstrap-scripts");
 
   console.log(
     inputs.includeAll
@@ -134,11 +134,11 @@ export async function buildMariadbTestVfsImage(
   console.log(`    ${testCount} test files`);
 
   // Setup and reset SQL test files (run by the page after server-ready)
-  installProductManifest(fs, "mariadb-test-sql");
+  installProductManifest(fs, "mariadb-test#sql");
 
   // dinit service tree. The canonical product boot contract selects the
   // mariadb leaf so container mode keeps the database tree running.
-  addDinitManifest(fs, "mariadb-test-services", {
+  addDinitManifest(fs, "mariadb-test#services", {
     binaries: inputs.dinit,
     services: inputs.services,
   });

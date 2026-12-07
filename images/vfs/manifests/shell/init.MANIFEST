@@ -1,2 +1,0 @@
-# Run the optional syslog daemon before entering the ordinary login.
-/sbin/kandelo-shell-init f 0755 src=images/vfs/manifests/shell/files/sbin/kandelo-shell-init

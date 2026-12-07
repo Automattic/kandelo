@@ -1,3 +1,0 @@
-/var/games/quake d 0755 1000 1000 package=tyrquake
-/var/games/quake/id1 d 0755 1000 1000 package=tyrquake
-/var/games/doom d 0755 1000 1000 package=fbdoom

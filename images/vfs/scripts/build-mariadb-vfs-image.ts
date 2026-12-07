@@ -1,5 +1,5 @@
 import { installProductManifest } from "./product-manifest";
-import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../lib/init/shell-manifest-files";
 /**
  * Build a fully-bootable VFS image for the MariaDB browser demo.
  * dinit, the first user process, brings up the selected engine's service tree:
@@ -74,7 +74,7 @@ export async function buildMariadbVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(256 * 1024 * 1024);
 
-  installProductManifest(fs, "mariadb-layout");
+  installProductManifest(fs, "mariadb#layout");
   prepareMariadbWritableDirectories(fs);
 
   // Bake bash as /bin/sh -- the same POSIX shell every Kandelo image binds
@@ -82,12 +82,12 @@ export async function buildMariadbVfsImage(
   // available without ambient browser assets. dash stays an ordinary command
   // at its own name; it does not claim /bin/sh.
   installBashAsPosixShell(fs, inputs.bash);
-  installProductManifest(fs, "mariadb-commands", { dash: inputs.dash, coreutils: inputs.coreutils });
+  installProductManifest(fs, "mariadb#commands", { dash: inputs.dash, coreutils: inputs.coreutils });
   for (const path of COREUTILS_ALIASES) {
     symlink(fs, "/bin/coreutils", path);
   }
 
-  installProductManifest(fs, "mariadb-server", { mariadbd: inputs.mariadbd });
+  installProductManifest(fs, "mariadb#server", { mariadbd: inputs.mariadbd });
 
   const systemTables = readFileSync(
     join(inputs.systemTablesDirectory, "mysql_system_tables.sql"),
@@ -98,13 +98,13 @@ export async function buildMariadbVfsImage(
     "utf-8",
   );
   const bootstrapSql = `use mysql;\n${systemTables}\n${systemData}\nCREATE DATABASE IF NOT EXISTS test;\n`;
-  installProductManifest(fs, "mariadb-bootstrap", { "bootstrap-sql": new TextEncoder().encode(bootstrapSql) });
+  installProductManifest(fs, "mariadb#bootstrap", { "bootstrap-sql": new TextEncoder().encode(bootstrapSql) });
 
-  installProductManifest(fs, "mariadb-bootstrap-scripts");
+  installProductManifest(fs, "mariadb#bootstrap-scripts");
 
   // Bake both engine trees, no implicit boot — page selects which engine
   // to start by passing `<engine>-mariadb` as dinit's positional argv.
-  addDinitManifest(fs, "mariadb-services", {
+  addDinitManifest(fs, "mariadb#services", {
     binaries: inputs.dinit,
     services: inputs.services,
   });

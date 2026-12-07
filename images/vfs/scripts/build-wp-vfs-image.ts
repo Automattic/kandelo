@@ -92,12 +92,12 @@ export async function buildWordPressVfsImage(
       );
 
   console.log("Populating WordPress service configs...");
-  installProductManifest(fs, "wp-config");
+  installProductManifest(fs, "wordpress#config");
   populateSmtpCaptureConfig(fs);
   populateWordPressFirstBootSecrets(fs);
 
   console.log("Writing nginx + php-fpm + msmtpd binaries...");
-  installProductManifest(fs, "wp-binaries", {
+  installProductManifest(fs, "wordpress#binaries", {
     nginx: inputs.nginx,
     "php-fpm": inputs.phpFpm,
     msmtpd: inputs.msmtpd,
@@ -105,7 +105,7 @@ export async function buildWordPressVfsImage(
 
   // Template + default wp-config. The browser host overwrites wp-config.php
   // with the current page prefix/protocol before dinit starts.
-  installProductManifest(fs, "wp-app-config", {
+  installProductManifest(fs, "wordpress#app-config", {
     "wp-template": new TextEncoder().encode(wordpressConfigTemplate("sqlite")),
     "wp-init": new TextEncoder().encode(WORDPRESS_CONFIG_INIT_SCRIPT),
     "wp-config": new TextEncoder().encode(renderWordPressConfig("sqlite", "/app", "http")),
@@ -126,7 +126,7 @@ export async function buildWordPressVfsImage(
   );
   console.log(`  SQLite plugin: ${sqliteCount} files`);
   wpCount += sqliteCount;
-  installProductManifest(fs, "wp-drop-in", {
+  installProductManifest(fs, "wordpress#drop-in", {
     "sqlite-source": { root: inputs.sqliteDirectory },
   });
   wpCount += 1;
@@ -134,7 +134,7 @@ export async function buildWordPressVfsImage(
   // dinit + service tree. nginx → php-fpm → wp-config-init/smtp-capture
   // dependencies ensure wp-config.php is finalized and SMTP is listening
   // before any FastCGI request.
-  addDinitManifest(fs, "wp-services", { binaries: inputs.dinit });
+  addDinitManifest(fs, "wordpress#services", { binaries: inputs.dinit });
 
   await preinstallWordPressSqlite(fs, inputs.buildPrograms);
 
@@ -152,7 +152,7 @@ export async function buildWordPressVfsImage(
       "/srv/www/html/wp-includes/SimplePie/autoloader.php",
     ],
   });
-  installProductManifest(fs, "wordpress-demo");
+  installProductManifest(fs, "wordpress#demo");
 
   // Save image
   installImageSessions(fs, "wordpress");

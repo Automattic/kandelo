@@ -1,8 +1,0 @@
-/usr/share/licenses/kandelo d 0755
-/usr/share/licenses/kandelo/LICENSE f 0644 src=LICENSE
-/usr/share/licenses/kandelo/COPYING.runtime f 0644 src=COPYING.runtime
-/usr/share/licenses/musl d 0755
-/usr/share/licenses/musl/COPYRIGHT f 0644 artifact=musl-copyright package=musl
-/usr/share/licenses/llvm d 0755
-/usr/share/licenses/llvm/LICENSE.TXT f 0644 src=sdk/kandelo/licenses/LLVM-LICENSE.TXT
-/home/maker/hello.c f 0644 1000 1000 src=images/vfs/manifests/products/kandelo-sdk/files/home/maker/hello.c

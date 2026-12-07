@@ -48,11 +48,11 @@ export async function buildNginxVfsImage(
         inputs.shellImage,
         NGINX_IMAGE_MAX_BYTES,
       );
-  installProductManifest(fs, "nginx", { nginx: inputs.nginx });
+  installProductManifest(fs, "nginx#base", { nginx: inputs.nginx });
 
   // dinit + service tree
-  addDinitManifest(fs, "nginx-services", { binaries: inputs.dinit });
-  installProductManifest(fs, "nginx-demo");
+  addDinitManifest(fs, "nginx#services", { binaries: inputs.dinit });
+  installProductManifest(fs, "nginx#demo");
 
   installImageSessions(fs, "nginx-vfs");
   await saveShellDerivedVfsImage(fs, inputs.outputPath);

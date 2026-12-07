@@ -1,3 +1,22 @@
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 src=packages/registry/redis-vfs/redis-demo.json
+
+# @section services
+/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/boot
+/etc/dinit.d/redis f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/redis
+/etc/dinit.d/redis-board f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/redis-board
+
+# @section terminal
+/usr/bin/redis-cli f 0755 artifact=redis-cli package=redis
+/etc/kandelo d 0755
+/etc/kandelo/experimental-terminal-session.json f 0644 src=images/vfs/manifests/products/redis/files/etc/kandelo/experimental-terminal-session.json
+
+# @section sessions
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/redis-vfs.json f 0644 src=packages/registry/redis-vfs/sessions.json package=redis-vfs
+
+# @section base
 # Only the upstream runtime files used by the Redis board.
 /tmp d 1777
 /home d 0755

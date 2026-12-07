@@ -1,5 +1,5 @@
 import { installProductManifest } from "./product-manifest";
-import { COREUTILS_ALIASES } from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES } from "../lib/init/shell-manifest-files";
 /** Build the SQLite upstream Tcl test VFS from explicit or legacy inputs. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -51,7 +51,7 @@ export async function buildSqliteTestVfsImage(
   // against. The SharedArrayBuffer it used to come from was never anything but
   // the old constructor's first argument.
   fs.setImageCapacity(512 * 1024 * 1024);
-  installProductManifest(fs, "sqlite-test", { sqlite3: inputs.sqlite3, testfixture: inputs.testfixture });
+  installProductManifest(fs, "sqlite-test#base", { sqlite3: inputs.sqlite3, testfixture: inputs.testfixture });
   // bash is /bin/sh in every Kandelo image; dash, when present, stays an
   // ordinary command at its own name and does not claim /bin/sh. An image
   // without bash would have no /bin/sh at all, so bash is required.
@@ -59,18 +59,18 @@ export async function buildSqliteTestVfsImage(
   installBashAsPosixShell(fs, inputs.bash);
   if (inputs.dash !== undefined) {
     if (inputs.dash.byteLength === 0) throw new Error("SQLite staged dash is empty");
-    installProductManifest(fs, "sqlite-test-dash", { dash: inputs.dash });
+    installProductManifest(fs, "sqlite-test#dash", { dash: inputs.dash });
   }
   if (inputs.coreutils !== undefined) {
     if (inputs.coreutils.byteLength === 0) {
       throw new Error("SQLite staged coreutils is empty");
     }
-    installProductManifest(fs, "sqlite-test-coreutils", { coreutils: inputs.coreutils });
+    installProductManifest(fs, "sqlite-test#coreutils", { coreutils: inputs.coreutils });
     for (const path of COREUTILS_ALIASES) {
       symlink(fs, "/bin/coreutils", path);
     }
   }
-  installProductManifest(fs, "sqlite-test-sources", {
+  installProductManifest(fs, "sqlite-test#sources", {
     "tcl-runtime": { root: inputs.tclLibraryDirectory },
     "sqlite-source": {
       root: inputs.sqliteSourceDirectory,

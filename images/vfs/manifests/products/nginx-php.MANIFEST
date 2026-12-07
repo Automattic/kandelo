@@ -1,3 +1,17 @@
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 src=packages/registry/nginx/nginx-php-demo.json
+
+# @section services
+/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/boot
+/etc/dinit.d/php-fpm f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/php-fpm
+/etc/dinit.d/nginx f 0644 src=images/vfs/manifests/products/nginx-php/files/etc/dinit.d/nginx
+
+# @section sessions
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/nginx-php-vfs.json f 0644 src=packages/registry/nginx-php-vfs/sessions.json package=nginx-php-vfs
+
+# @section base
 /tmp d 1777
 /usr/sbin d 0755
 /run d 0755

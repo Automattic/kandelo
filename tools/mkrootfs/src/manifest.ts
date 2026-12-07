@@ -58,6 +58,8 @@
 // preceded by whitespace, so values like `url=./x.zip#frag` are
 // preserved. Leading/trailing whitespace on each line is stripped.
 // Blank lines are skipped.
+// Image composers can select a stage headed by "# @section <name>".
+// Parsing a whole manifest treats these headings as comments.
 
 export type NodeType = "d" | "f" | "l" | "c" | "b";
 export type ArchiveFileModePolicy = "fixed" | "preserve-executable" | "preserve";
@@ -133,6 +135,23 @@ export function parseManifest(text: string, sourcePath?: string): ManifestEntry[
     entries.push(parseNode(tokens, lineNumber, sourcePath));
   }
   return entries;
+}
+
+/** Read one named install stage while retaining the manifest's line numbers. */
+export function parseManifestSection(text: string, section: string, sourcePath: string): ManifestEntry[] {
+  let selected = false;
+  let found = false;
+  const lines = text.split("\n").map((line, index) => {
+    const heading = /^\s*#\s+@section\s+([\w-]+)\s*$/.exec(line);
+    if (heading) {
+      selected = heading[1] === section;
+      if (selected && found) throw err(index + 1, sourcePath, `duplicate section ${section}`);
+      found ||= selected;
+    }
+    return selected ? line : "";
+  });
+  if (!found) throw new Error(`${sourcePath}: missing section ${section}`);
+  return parseManifest(lines.join("\n"), sourcePath);
 }
 
 function parseArchive(

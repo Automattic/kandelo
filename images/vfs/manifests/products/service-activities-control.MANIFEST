@@ -1,2 +1,0 @@
-/etc/kandelo/services.json f 0644 artifact=services package=service-activity-tools
-/usr/bin/kandelo-service f 4755 artifact=control package=service-activity-tools

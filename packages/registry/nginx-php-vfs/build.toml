@@ -1,15 +1,8 @@
 script_path = "images/vfs/scripts/build-nginx-php-vfs-image.sh"
 inputs = [
   "images/vfs/manifests/products/nginx-php.MANIFEST",
-  "images/vfs/manifests/products/nginx-php-vfs-sessions.MANIFEST",
-  "images/vfs/manifests/products/nginx-php-services.MANIFEST",
-  "images/vfs/manifests/products/nginx-php-demo.MANIFEST",
   "images/vfs/manifests/products/nginx-php",
-  "images/vfs/manifests/products/dinit-syslog.MANIFEST",
-  "images/vfs/manifests/products/dinit-services.MANIFEST",
-  "images/vfs/manifests/products/dinit-runtime.MANIFEST",
-  "images/vfs/manifests/products/dinit-binaries.MANIFEST",
-  "images/vfs/manifests/products/dinit-accounts.MANIFEST",
+  "images/vfs/manifests/products/dinit.MANIFEST",
   "images/vfs/manifests/products/dinit",
   "images/vfs/scripts/product-manifest.ts",
   "images/vfs/manifests/shell",
@@ -47,8 +40,7 @@ inputs = [
   "images/vfs/scripts/package-session-files.ts",
   "scripts/package-runtime-file.ts",
   "images/vfs/scripts/vfs-image-helpers.ts",
-  "images/vfs/lib/init/shell-binaries.ts",
-  "images/vfs/lib/init/dev-tools.ts",
+
   "images/rootfs/etc/services",
   # Opcache prewarming boots the shared host runtime, and the image builder
   # reaches shared VFS modules transitively. Track both as one source tree so

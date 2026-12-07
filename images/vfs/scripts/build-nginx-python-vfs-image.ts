@@ -74,21 +74,21 @@ export async function buildNginxPythonVfsImage(
       )
     : await loadShellBaseFileSystem(SHELL_DERIVED_VFS_PROFILE_MAX_BYTES);
 
-  installProductManifest(fs, "nginx-python-base", { python: inputs.python, nginx: inputs.nginx });
+  installProductManifest(fs, "nginx-python#base", { python: inputs.python, nginx: inputs.nginx });
   // Exclude local bytecode before prewarming the staged runtime and app.
   const excludeBytecode = (path: string) =>
     path.split("/").includes("__pycache__") || /\.py[co]$/.test(path);
-  installProductManifest(fs, "nginx-python-runtime", {
+  installProductManifest(fs, "nginx-python#runtime", {
     "python-runtime": { root: inputs.runtimeRoot, sort: true, exclude: excludeBytecode },
     "notes-app": { root: APP_DIR, sort: true, exclude: excludeBytecode },
   });
 
   // dinit: nginx depends on notes-app so the WSGI port is up first.
-  addDinitManifest(fs, "nginx-python-services", { binaries: inputs.dinit });
+  addDinitManifest(fs, "nginx-python#services", { binaries: inputs.dinit });
 
-  installProductManifest(fs, "nginx-python-env");
+  installProductManifest(fs, "nginx-python#env");
 
-  installProductManifest(fs, "nginx-python-demo");
+  installProductManifest(fs, "nginx-python#demo");
 
   // Prewarm CPython bytecode: precompile the stdlib and the app to .pyc so
   // the browser loads bytecode via marshal instead of compiling from source

@@ -1,2 +1,0 @@
-/sbin/dinit f 0755 artifact=dinit package=dinit
-/sbin/dinitctl f 0755 artifact=dinitctl package=dinit

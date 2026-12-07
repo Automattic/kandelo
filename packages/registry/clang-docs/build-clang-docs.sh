@@ -7,7 +7,7 @@
 # scripts/llvm-command-guide-man-pages.sh runs the same command over the
 # package's own LLVM source, dated with the release's date. The shell
 # also installs these tools under their traditional names (ar, nm,
-# strip, ...; images/vfs/lib/init/shell-binaries.ts), so each of those
+# strip, ...; the LLVM section of the shell MANIFEST), so each of those
 # is a link to the page of the tool it runs. clang and wasm-ld are not
 # in the shell and get no page here.
 set -euo pipefail

@@ -333,7 +333,8 @@ declared artifacts and writes a build-local fragment with their exact lazy
 addresses, sizes, and digests. The shell extends the resolved rootfs artifact
 and preserves its kernel ABI.
 
-The shell's ordered fragments live in `images/vfs/manifests/shell/`. Use
+The shell's ordered sections live in
+`images/vfs/manifests/shell/shell.MANIFEST`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
 `lazy-archive` with `required=` for a deferred bundle. Deferred bundle
@@ -344,7 +345,7 @@ against the same MANIFEST ownership fields used to select partial contents.
 See [image content manifests](filesystem-layout.md#image-content-manifests)
 for the grammar and fragment collision rules.
 
-Service, SDK, and test-image overlays have ordered fragments under
+Service, SDK, and test-image overlays have image manifests under
 `images/vfs/manifests/products/`. These declare the guest paths for tracked
 configurations, built programs, staged runtime trees, aliases, and generated
 files. Recipe code supplies exact build inputs and generates state such as
@@ -2024,7 +2025,7 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `images/vfs/manifests/shell/llvm-programs.MANIFEST`).
+  `images/vfs/manifests/shell/shell.MANIFEST`).
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime

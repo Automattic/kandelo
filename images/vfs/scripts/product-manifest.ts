@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
-import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files";
+import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files";
 import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate";
 import { installManifestNodes } from "./install-manifest-nodes";
@@ -26,9 +26,9 @@ interface ProductTree {
 type ProductArtifact = Uint8Array | string | ProductTree;
 
 export function readProductManifest(fragment: string) {
-  const entries = loadManifestFiles([
-    fileURLToPath(new URL(`../manifests/products/${fragment}.MANIFEST`, import.meta.url)),
-  ]);
+  const [name, section] = fragment.split("#");
+  const path = fileURLToPath(new URL(`../manifests/products/${name}.MANIFEST`, import.meta.url));
+  const entries = loadManifestFile(path, section);
   validateManifestEntries(entries);
   return entries;
 }

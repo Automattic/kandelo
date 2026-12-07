@@ -1,4 +1,0 @@
-/usr/sbin d 0755
-/usr/sbin/nginx f 0755 artifact=nginx package=nginx
-/usr/sbin/php-fpm f 0755 artifact=php-fpm package=php
-/usr/sbin/msmtpd f 0755 artifact=msmtpd package=msmtpd

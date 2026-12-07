@@ -1,3 +1,0 @@
-/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/boot
-/etc/dinit.d/redis f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/redis
-/etc/dinit.d/redis-board f 0644 src=images/vfs/manifests/products/redis/files/etc/dinit.d/redis-board

@@ -1,3 +1,11 @@
+# @section fpm
+/usr/sbin/php-fpm f 0755 artifact=php-fpm package=php
+
+# @section icu
+/usr/lib/php d 0755
+/usr/lib/php/icu.dat f 0644 artifact=icu-data package=php
+
+# @section base
 /usr/bin d 0755
 /usr/sbin d 0755
 /usr/lib/php/extensions d 0755 id=extensions

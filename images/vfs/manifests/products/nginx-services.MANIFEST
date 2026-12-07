@@ -1,2 +1,0 @@
-/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/nginx/files/etc/dinit.d/boot
-/etc/dinit.d/nginx f 0644 src=images/vfs/manifests/products/nginx/files/etc/dinit.d/nginx

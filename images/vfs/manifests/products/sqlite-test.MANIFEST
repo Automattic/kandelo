@@ -1,3 +1,18 @@
+# @section coreutils
+/usr/sbin d 0755
+/bin/coreutils f 0755 artifact=coreutils package=coreutils
+
+# @section dash
+/bin/dash f 0755 artifact=dash package=dash
+
+# @section sources
+/usr/lib/tcl8.6 d 0755 artifact=tcl-runtime package=tcl
+/var/lib/kandelo-tests/sqlite d 0755 artifact=sqlite-source package=sqlite
+/var/lib/kandelo-tests/sqlite/testfixture l 0777 target=/usr/bin/testfixture
+/var/lib/kandelo-tests/sqlite/testfixture.wasm l 0777 target=/usr/bin/testfixture
+/var/lib/kandelo-tests/sqlite/sqlite3 l 0777 target=/usr/bin/sqlite3
+
+# @section base
 /tmp d 1777
 /home d 0755
 /root d 0755

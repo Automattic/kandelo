@@ -66,7 +66,7 @@ export async function buildRubyTodoVfsImage(
   // to the tree, so this is a recorded number, not reserved bytes.
   fs.setImageCapacity(IMAGE_MAX_BYTES);
 
-  installProductManifest(fs, "ruby-todo", {
+  installProductManifest(fs, "ruby-todo#base", {
     ruby: inputs.ruby,
     "ruby-runtime": { root: inputs.rubyRuntimeDir },
     "todo-app": { root: inputs.appDir },
@@ -74,9 +74,9 @@ export async function buildRubyTodoVfsImage(
   // The Ruby server boots directly and still needs the base account databases.
   addDinitBaseSystemFiles(fs, false, inputs.services);
 
-  installProductManifest(fs, "ruby-todo-terminal");
+  installProductManifest(fs, "ruby-todo#terminal");
 
-  installProductManifest(fs, "ruby-todo-demo");
+  installProductManifest(fs, "ruby-todo#demo");
 
   installImageSessions(fs, "ruby-todo-vfs");
   await saveImage(fs, inputs.outputPath, {

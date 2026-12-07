@@ -45,7 +45,7 @@ export async function buildRedisVfsImage(
   // was never anything but the old constructor's first argument.
   fs.setImageCapacity(128 * 1024 * 1024);
 
-  installProductManifest(fs, "redis", {
+  installProductManifest(fs, "redis#base", {
     "redis-server": inputs.redis,
     php: inputs.php,
     phar: inputs.phar,
@@ -53,8 +53,8 @@ export async function buildRedisVfsImage(
   });
 
   if (inputs.redisCli) {
-    installProductManifest(fs, "redis-terminal", { "redis-cli": inputs.redisCli });
-    installProductManifest(fs, "redis-demo");
+    installProductManifest(fs, "redis#terminal", { "redis-cli": inputs.redisCli });
+    installProductManifest(fs, "redis#demo");
     installImageSessions(fs, "redis-vfs");
   }
 
@@ -62,7 +62,7 @@ export async function buildRedisVfsImage(
   // Persistence disabled (--save "" --appendonly no) since the in-kernel
   // VFS doesn't survive page reload anyway. --io-threads 1 keeps the
   // process count manageable for the browser's worker budget.
-  addDinitManifest(fs, "redis-services", { binaries: inputs.dinit, services: inputs.services });
+  addDinitManifest(fs, "redis#services", { binaries: inputs.dinit, services: inputs.services });
 
   await saveImage(fs, inputs.outputPath, inputs.targetAbi === undefined
     ? {}

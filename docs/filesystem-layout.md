@@ -207,7 +207,13 @@ builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
-The package-build image uses `images/vfs/manifests/build-archives.MANIFEST`
-and `build-archive-tools.MANIFEST` for its resident SDK, interpreters, and
-unpacking tools. It also reads the shell's LLVM and developer-tool fragments
-and installs their artifacts resident so package builds can boot offline.
+Each image groups its declarations in one MANIFEST. Shared layers can have
+their own MANIFEST files. A builder can select an install stage with a
+`# @section name` heading. Entries in that section extend to the next
+section heading or the end of the file. The full MANIFEST can still be read
+in order by tools that treat the headings as comments.
+
+The package-build image uses `images/vfs/manifests/build-image.MANIFEST`
+for its resident SDK, interpreters, and unpacking tools. It also reads the
+shell's LLVM and developer-tool sections and installs their artifacts
+resident so package builds can boot offline.

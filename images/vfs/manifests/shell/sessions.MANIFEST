@@ -1,8 +1,0 @@
-# Activity procedures installed with their owning packages.
-/usr/share/kandelo/sessions/fbdoom.json f 0644 artifact=programs/fbdoom/sessions.json package=fbdoom
-/usr/share/kandelo/sessions/termchat.json f 0644 artifact=programs/termchat/sessions.json package=termchat
-/usr/share/kandelo/sessions/tyrquake.json f 0644 artifact=programs/tyrquake/sessions.json package=tyrquake
-/usr/share/kandelo/sessions/freeciv-browser-bundle.json f 0644 artifact=programs/freeciv-browser-bundle/sessions.json package=freeciv-browser-bundle
-/usr/share/kandelo/sessions/netcat.json f 0644 artifact=programs/netcat/sessions.json package=netcat
-/usr/share/kandelo/sessions/python-browser-bundle.json f 0644 artifact=programs/python-browser-bundle/sessions.json package=python-browser-bundle
-/usr/share/kandelo/sessions/php.json f 0644 artifact=programs/php/sessions.json package=php

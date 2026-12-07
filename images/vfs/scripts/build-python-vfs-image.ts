@@ -67,12 +67,12 @@ export async function buildPythonVfsImage(
   // against. The SharedArrayBuffer it used to come from was never anything but
   // the old constructor's first argument.
   fs.setImageCapacity(VFS_BYTES);
-  installProductManifest(fs, "python-base", { python: inputs.python });
-  installProductManifest(fs, "python-runtime", {
+  installProductManifest(fs, "python#base", { python: inputs.python });
+  installProductManifest(fs, "python#runtime", {
     "python-runtime": { root: inputs.runtimeRoot, sort: true },
   });
 
-  installProductManifest(fs, "python-demo");
+  installProductManifest(fs, "python#demo");
 
   await saveImage(fs, inputs.outputPath, {
     normalizeTimestampsMs: REPRODUCIBLE_TIMESTAMP_MS,

@@ -1,7 +1,0 @@
-/srv/www/redis-board d 0755 artifact=component-image artifact_src=srv/www/redis-board package=redis-vfs
-/usr/lib/php/phar.so f 0644 artifact=component-image artifact_src=usr/lib/php/phar.so package=redis-vfs
-/usr/share/licenses/phpcacheadmin d 0755 artifact=component-image artifact_src=usr/share/licenses/phpcacheadmin package=redis-vfs
-/usr/sbin/redis-server f 0644 artifact=component-image artifact_src=usr/sbin/redis-server package=redis-vfs
-/usr/bin/redis-cli f 0644 artifact=component-image artifact_src=usr/bin/redis-cli package=redis-vfs
-/etc/dinit.d/redis f 0644 artifact=component-image artifact_src=etc/dinit.d/redis package=redis-vfs
-/etc/dinit.d/web-redis f 0644 artifact=component-image artifact_src=etc/dinit.d/redis-board package=redis-vfs

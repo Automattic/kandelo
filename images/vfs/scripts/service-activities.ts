@@ -20,13 +20,13 @@ export function installServiceActivities(fs: KandeloImageFs, activities: readonl
   }
   const targets = activities.map(activity => activity.target).join(" ");
   const ports = activities.map(activity => `  ${activity.target}) port=${activity.port} ;;`).join("\n");
-  installProductManifest(fs, "service-activities-layout");
+  installProductManifest(fs, "service-activities#layout");
   const services = parseComputerServices(JSON.stringify({ version: 1, services: activities.map(activity => ({
     id: activity.target, title: activity.title ?? activity.target, port: activity.port,
     ...(activity.shortcuts ? { shortcuts: activity.shortcuts } : {}),
   })) }));
   const encode = new TextEncoder();
-  installProductManifest(fs, "service-activities-control", {
+  installProductManifest(fs, "service-activities#control", {
     services: encode.encode(JSON.stringify({ version: 1, services })),
     control,
   });
@@ -173,7 +173,7 @@ target=$enabled
 ${preflight}
 exec /sbin/dinit --container -p /run/kandelo-services/dinitctl machine "$enabled"
 `;
-  installProductManifest(fs, "service-activities-scripts", {
+  installProductManifest(fs, "service-activities#scripts", {
     machine: encode.encode(machine),
     helper: encode.encode(helper),
     init: encode.encode(init),

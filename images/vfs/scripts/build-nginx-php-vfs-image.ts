@@ -83,7 +83,7 @@ export async function buildNginxPhpVfsImage(
         inputs.shellImage,
         NGINX_PHP_IMAGE_MAX_BYTES,
       );
-  installProductManifest(fs, "nginx-php", {
+  installProductManifest(fs, "nginx-php#base", {
     nginx: inputs.nginx,
     "php-fpm": inputs.phpFpm,
     adminer: inputs.adminer,
@@ -101,8 +101,8 @@ export async function buildNginxPhpVfsImage(
 
   // dinit + service tree. nginx depends on php-fpm so the FastCGI port
   // is up by the time nginx accepts its first request.
-  addDinitManifest(fs, "nginx-php-services", { binaries: inputs.dinit });
-  installProductManifest(fs, "nginx-php-demo");
+  addDinitManifest(fs, "nginx-php#services", { binaries: inputs.dinit });
+  installProductManifest(fs, "nginx-php#demo");
 
   installImageSessions(fs, "nginx-php-vfs");
   await saveShellDerivedVfsImage(fs, inputs.outputPath);

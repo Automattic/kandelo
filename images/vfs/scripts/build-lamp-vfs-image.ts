@@ -86,7 +86,7 @@ function populateMariadb(
     "utf-8",
   );
   const bootstrapSql = `use mysql;\n${systemTablesSql}\n${systemDataSql}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`;
-  installProductManifest(fs, "lamp-mariadb", {
+  installProductManifest(fs, "lamp#mariadb", {
     mariadbd,
     "bootstrap-sql": new TextEncoder().encode(bootstrapSql),
   });
@@ -156,7 +156,7 @@ export async function buildLampVfsImage(
         LAMP_IMAGE_MAX_BYTES,
       );
   prepareMariadbWritableDirectories(fs);
-  installProductManifest(fs, "lamp-binaries", {
+  installProductManifest(fs, "lamp#binaries", {
     nginx: inputs.nginx,
     "php-fpm": inputs.phpFpm,
     msmtpd: inputs.msmtpd,
@@ -165,14 +165,14 @@ export async function buildLampVfsImage(
   console.log("Writing MariaDB binary + bootstrap SQL...");
   populateMariadb(fs, inputs.mariadbd, inputs.mariadbSystemTablesDirectory);
 
-  installProductManifest(fs, "lamp-config");
+  installProductManifest(fs, "lamp#config");
   populateSmtpCaptureConfig(fs);
   populateWordPressFirstBootSecrets(fs);
 
   // Build-time MariaDB bootstrap script + default wp-config. The browser host
   // overwrites wp-config.php with the current page prefix/protocol before dinit starts.
-  installProductManifest(fs, "lamp-bootstrap");
-  installProductManifest(fs, "lamp-app-config", {
+  installProductManifest(fs, "lamp#bootstrap");
+  installProductManifest(fs, "lamp#app-config", {
     "wp-template": new TextEncoder().encode(wordpressConfigTemplate("mariadb")),
     "wp-init": new TextEncoder().encode(WORDPRESS_CONFIG_INIT_SCRIPT),
     "wp-config": new TextEncoder().encode(renderWordPressConfig("mariadb", "/app", "http")),
@@ -183,13 +183,13 @@ export async function buildLampVfsImage(
 
   console.log("Writing WordPress core files...");
   const wpCount = copyWordPressCoreSource(fs, inputs.wordpressDirectory);
-  installProductManifest(fs, "lamp-uploads");
+  installProductManifest(fs, "lamp#uploads");
   patchWordPressPersistentMysqli(fs);
   console.log(`  WordPress core: ${wpCount} files`);
 
   // Service tree
-  installProductManifest(fs, "lamp-readiness");
-  addDinitManifest(fs, "lamp-services", { binaries: inputs.dinit });
+  installProductManifest(fs, "lamp#readiness");
+  addDinitManifest(fs, "lamp#services", { binaries: inputs.dinit });
 
   await preinstallWordPressMariaDb(fs, inputs.buildPrograms);
 
@@ -204,7 +204,7 @@ export async function buildLampVfsImage(
       "/srv/www/html/wp-includes/SimplePie/autoloader.php",
     ],
   });
-  installProductManifest(fs, "lamp-demo");
+  installProductManifest(fs, "lamp#demo");
 
   installImageSessions(fs, "lamp");
   await saveShellDerivedVfsImage(fs, inputs.outputPath);

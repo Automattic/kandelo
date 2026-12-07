@@ -1,5 +1,0 @@
-/sbin d 0755
-/usr/bin d 0755
-/usr/libexec d 0755
-/etc/kandelo d 0755
-/run/kandelo-services d 0700

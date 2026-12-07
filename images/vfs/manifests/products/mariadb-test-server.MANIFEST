@@ -1,3 +1,0 @@
-/usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
-/usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb
-/etc/mariadb d 0755

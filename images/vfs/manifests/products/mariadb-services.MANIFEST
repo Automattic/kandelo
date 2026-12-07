@@ -1,4 +1,0 @@
-/etc/dinit.d/aria-bootstrap f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/aria-bootstrap
-/etc/dinit.d/aria-mariadb f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/aria-mariadb
-/etc/dinit.d/innodb-bootstrap f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/innodb-bootstrap
-/etc/dinit.d/innodb-mariadb f 0644 src=images/vfs/manifests/products/mariadb/files/etc/dinit.d/innodb-mariadb
