@@ -31,14 +31,20 @@ class ImportTests(unittest.TestCase):
         command = "scummvm 'Imported game'"
         with patch.object(game.subprocess, 'run') as run:
             run.return_value.returncode = 0
-            self.assertTrue(game.request_terminal(command, True))
+            self.assertTrue(game.request_terminal(command, 'framebuffer'))
             run.assert_called_once_with([
                 '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
-                '--display', command,
+                '--display=framebuffer', command,
+            ])
+            run.reset_mock()
+            self.assertTrue(game.request_terminal(command, 'kms'))
+            run.assert_called_once_with([
+                '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
+                '--display=kms', command,
             ])
             run.reset_mock()
             run.return_value.returncode = 1
-            self.assertFalse(game.request_terminal(command, False))
+            self.assertFalse(game.request_terminal(command, None))
             run.assert_called_once_with([
                 '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
                 command,
@@ -155,8 +161,12 @@ class ImportTests(unittest.TestCase):
             (metadata / 'scummvm.ini').write_text('[known-game]\ngameid=known\npath=' + str(root) + '\ndescription=Known title\n')
             return game.subprocess.CompletedProcess(argv, 0, '', '')
         choices = game.detect(root, metadata, run, available=lambda _path: True)
+        # ScummVM links the kgpu driver: its terminal asks for the KMS
+        # display, which starts it grouped.
         self.assertEqual([c['argv'][0] for c in choices],
                          ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
+        self.assertEqual([c['display'] for c in choices], ['framebuffer', 'framebuffer', 'kms'])
+        self.assertEqual(calls[1][0], '/usr/libexec/scummvm')
         self.assertIn('--identify', calls[0])
         self.assertIn('--recursive', calls[1])
         self.assertEqual(choices[-1]['argv'][-1], 'known-game')
@@ -189,21 +199,79 @@ class ImportTests(unittest.TestCase):
         argv = ['/usr/bin/dos-play', "/home/player/game's $(touch bad)/play.exe"]
         self.assertEqual(game.shlex.split(game.command_for({'argv': argv})), ['dos-play', argv[1]])
         source = self.archive([('PLAY.EXE', mz())])
-        choices = [{'label': 'DOS', 'argv': argv, 'choice': False},
-                   {'label': 'ROM', 'argv': ['retro-run', '/a'], 'choice': False}]
+        choices = [{'label': 'DOS', 'argv': argv, 'choice': False, 'display': 'framebuffer'},
+                   {'label': 'ROM', 'argv': ['retro-run', '/a'], 'choice': False, 'display': 'framebuffer'}]
+        scumm = {'label': 'ScummVM: x', 'argv': ['/usr/bin/scummvm', 'x'], 'choice': False, 'display': 'kms'}
         with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'):
             with patch.object(game, 'detect', return_value=choices), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
-                self.assertFalse(request.call_args.args[1])
+                self.assertIsNone(request.call_args.args[1])
                 self.assertTrue(request.call_args.args[0].startswith('game-play '))
             with patch.object(game, 'detect', return_value=choices[:1]), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
-                self.assertTrue(request.call_args.args[1])
+                self.assertEqual(request.call_args.args[1], 'framebuffer')
                 self.assertEqual(game.shlex.split(request.call_args.args[0]), ['dos-play', argv[1]])
+            # ScummVM's terminal asks for the KMS display, which a display
+            # machine starts grouped.
+            with patch.object(game, 'detect', return_value=[scumm]), patch.object(game, 'request_terminal', return_value=True) as request:
+                self.assertEqual(game.main(['exchange', str(source)]), 0)
+                self.assertEqual(request.call_args.args, ('scummvm x', 'kms'))
 
     def test_missing_page_terminal_is_a_refusal_not_a_crash(self):
         with patch.object(game.subprocess, 'run', side_effect=FileNotFoundError):
-            self.assertFalse(game.request_terminal('dos-play /a', True))
+            self.assertFalse(game.request_terminal('dos-play /a', 'framebuffer'))
+
+    def test_scumm_drop_on_any_machine_starts_grouped(self):
+        # Every computer is a kgpu display machine (the Rust GPU switch): a
+        # SCUMM game dropped anywhere asks the page for a KMS terminal,
+        # which starts ScummVM in a memory group.
+        root, metadata = self.root / 'files', self.root / 'metadata'
+        root.mkdir(); metadata.mkdir()
+        (root / 'QUEEN.1C').write_bytes(b'scumm data')
+        def run(argv, **kwargs):
+            # The staged import's own config and game path, as the engine
+            # would record them.
+            config = next(arg.split('=', 1)[1] for arg in argv if arg.startswith('--config='))
+            path = next(arg.split('=', 1)[1] for arg in argv if arg.startswith('--path='))
+            Path(config).write_text('[queen]\ngameid=queen\npath=' + path + '\n')
+            return game.subprocess.CompletedProcess(argv, 0, '', '')
+        # The real detection, with every engine installed and the engine's
+        # probe faked.
+        detect = game.detect
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'detect', side_effect=lambda r, m: detect(r, m, run, available=lambda _path: True)), \
+                patch.object(game, 'request_terminal', return_value=True) as request:
+            self.assertEqual(game.main(['play', str(root)]), 0)
+        command, display = request.call_args.args
+        self.assertTrue(command.startswith('scummvm --config='), command)
+        self.assertTrue(command.endswith(' queen'), command)
+        self.assertEqual(display, 'kms')
+
+    def test_mixed_drop_opens_the_picker(self):
+        rom = {'label': 'ROM (nes): a.nes', 'argv': ['/usr/bin/retro-run', '/a.nes'], 'choice': False,
+               'display': 'framebuffer'}
+        scumm = {'label': 'ScummVM: Queen', 'argv': ['/usr/bin/scummvm', 'queen'], 'choice': False,
+                 'display': 'kms'}
+        # A ROM beside a SCUMM game opens the picker, not the raw-ROM
+        # loader, so neither is silently dropped.
+        source = self.archive([('a.nes', b'NES\x1a' + bytes(32))])
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'), \
+                patch.object(game, 'detect', return_value=[rom, scumm]), \
+                patch.object(game.os, 'execv', side_effect=AssertionError('no direct loader')), \
+                patch.object(game, 'request_terminal', return_value=True) as request:
+            self.assertEqual(game.main(['exchange', str(source)]), 0)
+            self.assertIsNone(request.call_args.args[1])
+            self.assertTrue(request.call_args.args[0].startswith('game-play '))
+
+    def test_scumm_drop_on_display_machine_uses_plugin_engine(self):
+        root, metadata = self.root / 'files', self.root / 'metadata'
+        root.mkdir(); metadata.mkdir()
+        def run(argv, **kwargs):
+            (metadata / 'scummvm.ini').write_text('[queen]\ngameid=queen\npath=' + str(root) + '\n')
+            return game.subprocess.CompletedProcess(argv, 0, '', '')
+        choices = game.detect(root, metadata, run, available=lambda _path: True)
+        self.assertEqual([(c['argv'][0], c['argv'][-1], c['display']) for c in choices],
+                         [('/usr/bin/scummvm', 'queen', 'kms')])
 
     def test_directory_detection_reuses_one_metadata_directory(self):
         games = self.root / 'games'

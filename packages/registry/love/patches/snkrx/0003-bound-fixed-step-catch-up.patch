@@ -1,0 +1,46 @@
+# Purpose: engine/init.lua's fixed-step loop runs at most four updates
+# before each draw. A backlog longer than that is dropped, so the game
+# slows down instead of catching up.
+#
+# Reason: the loop adds each frame's elapsed time to an accumulator and
+# runs `update(fixed_dt)` until the accumulator falls below one step,
+# with no bound. Once one update costs about a frame, every frame is
+# spent catching up and almost nothing is drawn: the fixed-timestep
+# "spiral of death". Where the arena's update (Lua and Box2D) runs
+# slower than native, the arena drew 0.4-10 frames/s, and 17 frames/s
+# in Firefox after the translator fast path (December 2026).
+#
+# Justification: bounding the catch-up is the standard fix for a fixed
+# timestep and is upstream behaviour any slow machine benefits from; it
+# names and detects no platform. A machine that keeps up runs one
+# update per frame and never reaches the bound, so its behaviour is
+# unchanged. The SNKRX browser spec (kandelo-love-snkrx.spec.ts)
+# records the arena's draws and fixed updates per second.
+#
+# Exit: drop when upstream bounds the catch-up, or when SNKRX's arena
+# update runs well under a frame on every supported browser so the
+# bound is never reached.
+diff --git a/engine/init.lua b/engine/init.lua
+--- a/engine/init.lua
++++ b/engine/init.lua
+@@ -118,6 +118,7 @@ function engine_run(config)
+   else fixed_dt = 1/60 end
+ 
+   local accumulator = fixed_dt
++  local max_updates_per_frame = 4
+   local dt = 0
+   frame, time = 0, 0
+ 
+@@ -158,6 +159,12 @@ function engine_run(config)
+ 
+     steam.runCallbacks()
+     accumulator = accumulator + dt
++    -- Run at most a few fixed updates before each draw. When an update
++    -- costs about a frame, an unbounded catch-up spends every frame
++    -- updating and draws almost nothing; bounded, a slow machine plays
++    -- in slow motion and keeps drawing. A machine that keeps up never
++    -- builds this backlog.
++    if accumulator > max_updates_per_frame*fixed_dt then accumulator = max_updates_per_frame*fixed_dt end
+     while accumulator >= fixed_dt do
+       frame = frame + 1
+       input:update(fixed_dt)

@@ -41,6 +41,21 @@ LIBXKBCOMMON_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?WASM_POSIX_DEP_LIBXKBCOM
 # resolver stages for us; libgbm is a sysroot library scripts/
 # build-dri-stubs.sh builds, so it is read from the sysroot directly.
 LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?WASM_POSIX_DEP_LIBDRM_DIR must name the staged libdrm prefix (resolve sdl2 through cargo xtask build-deps)}"
+# SDL finds its input devices through libudev (src/core/linux/SDL_udev.c):
+# it enumerates the kernel's /sys/class/input devices and watches the
+# uevent netlink socket for hotplug. SDL has no static udev binding: it
+# compiles against libudev.h and opens libudev.so.1 at run time with
+# SDL_LoadObject. libudev-zero provides both, the header here and the side
+# module an image installs as /usr/lib/libudev.so.1 (sdl2's
+# runtime_libraries). Without udev, SDL's evdev input reads only the
+# devices SDL_EVDEV_DEVICES lists, and a program whose launcher sets none
+# (ffplay) gets no keys.
+LIBUDEV_PREFIX="${WASM_POSIX_DEP_LIBUDEV_ZERO_DIR:?WASM_POSIX_DEP_LIBUDEV_ZERO_DIR must name the staged libudev-zero prefix (resolve sdl2 through cargo xtask build-deps)}"
+# libudev.so takes its libc from the program that loads it, so every SDL
+# program must export the functions it imports. The resolver hands the
+# derived list of the libraries in runtime_libraries; sdl2.pc turns it into
+# link flags below.
+RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS must list what libudev.so imports (resolve sdl2 through cargo xtask build-deps)}"
 
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
@@ -94,6 +109,12 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0010-kandelo-disable-dynamic-api.
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0011-match-test-timeout-timer-callback.patch"
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0012-keep-direct-kms-absolute-pointer-focused.patch"
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-shutdown.patch"
+# Upstream's fix for Wayland_DestroyWindow on a window with no data, which a
+# failed GL renderer start reaches (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0014-wayland-destroy-window-without-window-data.patch"
+# libudev's unref functions return their object; SDL2 calls them through
+# void-returning pointers, which a Wasm indirect call refuses (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0015-udev-unref-return-types.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
@@ -102,7 +123,7 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-sh
 #               wayland-egl wayland-cursor egl 'xkbcommon >= 0.5.0'
 # The wayland-* .pc files ship in libwayland's prefix, xkbcommon.pc in
 # libxkbcommon's. egl.pc has no owning resolver package (our libEGL is the
-# sysroot stub from scripts/build-gles-stubs.sh), so we synthesize a
+# sysroot's Rust GL driver from scripts/build-musl.sh), so we synthesize a
 # minimal one here purely to satisfy the --exists gate — SDL compiles
 # against its own bundled khronos EGL headers (src/video/khronos), and
 # the wayland backend links libEGL.a explicitly at client-link time
@@ -160,8 +181,9 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
 # SDL_LoadObject itself is real (--enable-loadso, backed by dlopen):
 # programs such as ScummVM load their own plugins through it. The SDK
 # links its dynamic loader into any program that calls dlopen, with or
-# without -ldl. The dynamic API is off (patch 0010), so a program gets the
-# loader only when it calls SDL_LoadObject.
+# without -ldl. The dynamic API is off (patch 0010). SDL's udev support
+# (--enable-libudev) opens libudev.so.1 through SDL_LoadObject, so every
+# SDL video program links the loader: the measured cost is in the README.
 #
 # --disable-video-vulkan: Kandelo has no Vulkan driver or loader. With
 # Vulkan on, the KMSDRM and Wayland backends each carry a
@@ -217,7 +239,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --disable-sensor \
         --disable-power \
         --enable-loadso \
-        --disable-libudev \
+        --enable-libudev \
         --disable-dbus \
         --disable-ime \
         --disable-ibus \
@@ -226,7 +248,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         CC="$CC" CXX="$CXX" AR="$AR" RANLIB="$RANLIB" \
         NM="$NM" STRIP="$STRIP" \
         CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1 -DSDL_DSP_INTERRUPTIBLE_PLAYBACK=1" \
-        CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
+        CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm -I$LIBUDEV_PREFIX/include" \
         LDFLAGS="-L$LIBDRM_PREFIX/lib -L$WASM_POSIX_SYSROOT/lib" \
         ac_cv_func_sysctlbyname=no \
         ac_cv_func_elf_aux_info=no \
@@ -278,8 +300,20 @@ rm -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc.bak"
 # holds for libffi: configure's Libs names the static Wayland archives, but
 # libwayland-client marshals every request through ffi_call, and nothing
 # else would tell a consumer to link it.
+#
+# Exported for libudev: SDL opens libudev.so.1 at run time, and a side
+# module's libc imports resolve only against the loading program's exports.
+# A static program links only the libc members it calls, so each function
+# libudev.so imports gets -Wl,-u (link it) and -Wl,--export (export it).
+# Without them dlopen fails ("unresolved side module binding: <name>"), and
+# SDL starts no evdev input at all: no keys, no mouse.
 sdl2_pc="$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
-awk '
+RUNTIME_EXPORT_FLAGS="$(sed 's/.*/-Wl,-u,& -Wl,--export=&/' "$RUNTIME_LIBRARY_IMPORTS" | paste -sd ' ' -)"
+if [ -z "$RUNTIME_EXPORT_FLAGS" ]; then
+    echo "ERROR: $RUNTIME_LIBRARY_IMPORTS lists no symbol; libudev.so imports libc" >&2
+    exit 1
+fi
+awk -v exports="$RUNTIME_EXPORT_FLAGS" '
     /^Libs:/ {
         line = "Libs:"
         has_egl = 0
@@ -295,6 +329,7 @@ awk '
         if (!has_ffi)  line = line " -lffi"
         if (!has_egl)  line = line " -lEGL"
         if (!has_gles) line = line " -lGLESv2"
+        line = line " " exports
         print line
         next
     }
@@ -312,6 +347,12 @@ for flag in -lSDL2 -ldrm -lgbm -lwayland-client -lxkbcommon -lffi -lEGL -lGLESv2
         exit 1
     }
 done
+while IFS= read -r symbol; do
+    grep -q -- " -Wl,--export=$symbol\( \|\$\)" "$sdl2_pc" || {
+        echo "ERROR: sdl2.pc does not export $symbol, which libudev.so imports" >&2
+        exit 1
+    }
+done < "$RUNTIME_LIBRARY_IMPORTS"
 rm -rf "$INSTALL_DIR/bin" "$INSTALL_DIR/share" "$INSTALL_DIR/lib/cmake"
 rm -f "$INSTALL_DIR/lib/"*.la
 
@@ -323,7 +364,7 @@ test -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
 # library that links but cannot open a window. Fail the build instead.
 for feature in SDL_VIDEO_DRIVER_KMSDRM SDL_VIDEO_DRIVER_WAYLAND \
     SDL_VIDEO_OPENGL_ES2 SDL_VIDEO_OPENGL_EGL SDL_INPUT_LINUXEV \
-    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2; do
+    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2 HAVE_LIBUDEV_H; do
     grep -q "^#define $feature 1" "$INSTALL_DIR/include/SDL2/SDL_config.h" || {
         echo "ERROR: configure did not enable $feature" >&2
         exit 1
@@ -335,4 +376,4 @@ if grep -q "^#define SDL_RENDER_DISABLED 1" "$INSTALL_DIR/include/SDL2/SDL_confi
     echo "ERROR: SDL's render subsystem is disabled" >&2
     exit 1
 fi
-echo "==> SDL2 static package complete (KMSDRM + Wayland video, evdev input, OSS audio)"
+echo "==> SDL2 static package complete (KMSDRM + Wayland video, udev + evdev input, OSS audio)"

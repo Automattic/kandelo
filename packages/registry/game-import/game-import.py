@@ -13,6 +13,14 @@ import tempfile
 import zipfile
 import zlib
 
+# ScummVM links the kgpu driver, so it draws on the KMS display in a
+# memory group; naming kms in the terminal request is what makes the page
+# start it grouped (Rust GPU slice 6 ruling H6, slice 7 Task 9). Every
+# computer is a kgpu display machine (the Rust GPU switch), so a SCUMM game
+# starts wherever it is dropped.
+SCUMMVM = 'scummvm'
+SCUMMVM_DISPLAY = 'kms'
+
 MAX_ENTRIES = 1024
 MAX_DEPTH = 16
 MAX_BYTES = 512 * 1024 * 1024
@@ -229,27 +237,30 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         dos = dos_kind(path, head, path.stat().st_size)
         if dos and has_dos:
             candidates.append({'label': f'{dos}: {path.relative_to(root)}',
-                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?')})
+                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?'),
+                               'display': 'framebuffer'})
         if has_rom and might_be_rom(head):
             result = run(['/usr/bin/retro-run', '--identify', str(path)], capture_output=True, text=True, timeout=120)
             if result.returncode == 0:
                 candidates.append({'label': f'ROM ({result.stdout.strip()}): {path.relative_to(root)}',
-                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False})
+                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False,
+                                   'display': 'framebuffer'})
             elif result.returncode != 1:
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    if not available('/usr/libexec/scummvm') or not available('/usr/bin/scummvm'):
+    if not (available('/usr/libexec/' + SCUMMVM) and available('/usr/bin/' + SCUMMVM)):
         return candidates
     config = metadata / 'scummvm.ini'
     # Detection is a non-graphical engine command. The interactive wrapper
     # publishes a running-game PID file, which a probe must not replace.
-    result = run(['/usr/libexec/scummvm', '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
+    result = run(['/usr/libexec/' + SCUMMVM, '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
                  capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise ImportRejected('ScummVM detection failed: ' + result.stderr[-500:])
     parser = configparser.ConfigParser(interpolation=None, strict=True)
     parser.read(config, encoding='utf-8')
+    games = []
     for target in parser.sections():
         section = parser[target]
         if target == 'scummvm' or 'gameid' not in section or 'path' not in section:
@@ -257,9 +268,10 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         resolved = Path(section['path']).resolve()
         if not resolved.is_relative_to(root.resolve()):
             raise ImportRejected('ScummVM target escapes the imported game directory')
-        candidates.append({'label': 'ScummVM: ' + section.get('description', target),
-                           'argv': ['/usr/bin/scummvm', '--config=' + str(config), target], 'choice': False})
-    return candidates
+        games.append({'label': 'ScummVM: ' + section.get('description', target),
+                      'argv': ['/usr/bin/' + SCUMMVM, '--config=' + str(config), target], 'choice': False,
+                      'display': SCUMMVM_DISPLAY})
+    return candidates + games
 
 
 def stage_import(source, parent):
@@ -351,11 +363,14 @@ def command_for(candidate):
 
 
 def request_terminal(command, display):
+    """Ask the page for a terminal running `command`. `display` is None for
+    a plain terminal, or the display the command draws on: 'framebuffer'
+    or 'kms'."""
     # This requests the page's terminal; the optional desktop helper launches
     # Foot and interprets different arguments, so it cannot share this command.
     argv = ['/usr/bin/kandelo-page-terminal', '--title', 'Imported games']
-    if display:
-        argv.append('--display')
+    if display is not None:
+        argv.append('--display=' + display)
     try:
         return subprocess.run([*argv, command]).returncode == 0
     except FileNotFoundError:
@@ -412,7 +427,7 @@ def main(argv):
             command = command_for(candidates[0]) if direct else 'game-play ' + shlex.quote(str(root))
             # A picker needs a visible terminal before it owns a display.
             # Only the selected game requests replacement of a display owner.
-            if not request_terminal(command, direct):
+            if not request_terminal(command, candidates[0]['display'] if direct else None):
                 # The Node host has no page to open a terminal. Retain the
                 # import and report the repeatable command instead of guessing
                 # a runtime or starting an invisible interactive picker.
@@ -425,7 +440,7 @@ def main(argv):
         selected = choose(candidates)
         if selected:
             print('Starting ' + selected['label'], flush=True)
-            if request_terminal(command_for(selected), True):
+            if request_terminal(command_for(selected), selected['display']):
                 return 0
             os.execv(selected['argv'][0], selected['argv'])
         return 0

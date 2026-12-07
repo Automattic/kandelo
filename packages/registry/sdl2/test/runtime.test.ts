@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");
 
 let temp = "";
+let udevLibrary = new Uint8Array();
 
 // Build and fork-instrument both guests before the tests. Linking the SDL2
 // dependency closure takes minutes on a loaded machine.
@@ -22,15 +24,21 @@ beforeAll(() => {
   const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
   const prefix = xtask ? [] : ["run", "-p", "xtask", "--target", hostTarget, "--quiet", "--"];
   const paths = new Map<string, string>();
-  for (const name of ["sdl2", "libwayland", "libxkbcommon", "libffi", "libdrm"]) {
+  for (const name of ["sdl2", "libwayland", "libxkbcommon", "libffi", "libdrm", "libudev-zero"]) {
     paths.set(name, execFileSync(command, [...prefix, "build-deps", "resolve", name, "--arch", "wasm32"],
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n").at(-1)!);
   }
+  // SDL opens libudev.so.1 to find its input devices, and the side module
+  // takes its libc from the program: export what its installed list names
+  // (docs/package-management.md, "Run-time side modules").
+  udevLibrary = new Uint8Array(readFileSync(join(paths.get("libudev-zero")!, "lib/libudev.so")));
+  const udevExports = readFileSync(join(paths.get("libudev-zero")!, "lib/libudev-imports.txt"), "utf8")
+    .split("\n").filter(Boolean).flatMap(symbol => [`-Wl,-u,${symbol}`, `-Wl,--export=${symbol}`]);
   function buildGuest(name: string, extraFlags: string[] = []) {
     const wasm = join(temp, name + ".wasm");
     execFileSync(join(root, "sdk/bin/wasm32posix-cc"), [
       "-O2", `-I${paths.get("sdl2")}/include`, join(here, name + ".c"),
-      ...[...paths.values()].map(path => `-L${path}/lib`), ...extraFlags,
+      ...[...paths.values()].map(path => `-L${path}/lib`), ...extraFlags, ...udevExports,
       "-lSDL2", "-lwayland-client", "-lwayland-egl", "-lwayland-cursor", "-lxkbcommon", "-lffi", "-lgbm", "-ldrm", "-lEGL", "-lGLESv2", "-lm", "-o", `${wasm}.linked`,
     ], { cwd: root, stdio: "inherit" });
     execFileSync("bash", [join(root, "scripts/run-wasm-fork-instrument.sh"), `${wasm}.linked`, "-o", wasm],
@@ -47,7 +55,11 @@ afterAll(() => {
 it("evdev preserves text, event order, overflow recovery, and inclusive pointer bounds", async () => {
   let output = "";
   const record = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
-  const host = new NodeKernelHost({ onStdout: record, onStderr: record });
+  // The root image carries libudev.so.1 where SDL's dlopen searches.
+  const image = KandeloImageFs.create();
+  for (const dir of ["/usr", "/usr/lib", "/tmp"]) image.mkdir(dir, dir === "/tmp" ? 0o1777 : 0o755);
+  image.writeFile("/usr/lib/libudev.so.1", udevLibrary, 0o755);
+  const host = new NodeKernelHost({ onStdout: record, onStderr: record, rootfsImage: await image.saveImage() });
   try {
     await host.init();
     let pid = 0;

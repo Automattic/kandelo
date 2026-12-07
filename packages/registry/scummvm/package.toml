@@ -14,7 +14,9 @@
 kind = "program"
 name = "scummvm"
 version = "2026.3.0"
-kernel_abi = 44
+kernel_abi = 56
+# The engine's -lEGL -lGLESv2 reach the SDK sysroot's Rust GL driver (Rust
+# GPU slice 8, ruling F16; the plugin build since slice 7 Task 9).
 depends_on = [
   "sdl2@2.32.10",
   "libdrm@2.4.134",
@@ -77,9 +79,25 @@ version_constraint = ">=6.0"
 probe = { args = ["--version"], version_regex = "(\\d+\\.\\d+(?:\\.\\d+)?)" }
 install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
 
+# scripts/check-kgpu-gl-imports.py checks the linked engine.
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
 [[outputs]]
 name = "scummvm"
 wasm = "scummvm.wasm"
+
+# Normal derived output; the ordinary executable remains available. The
+# engine plugins below get grouped variants through the same derivation
+# (docs/shared-memory-groups.md, "Side modules").
+[[outputs]]
+name = "scummvm-shared"
+wasm = "scummvm-shared.zip"
+shared_memory_from = "scummvm"
+fork_instrumentation = "disabled"
 
 # The GUI data ScummVM reads from /usr/share/scummvm at startup. Without it
 # the launcher falls back to its compiled-in skin: no theme, no game icons,
@@ -107,6 +125,42 @@ guest_path = "/usr/share/scummvm/gui-icons.dat"
 [[runtime_files]]
 artifact = "share/scummvm/fonts.dat"
 guest_path = "/usr/share/scummvm/fonts.dat"
+
+# The engine data files the packaged engines read at startup
+# (dists/engine-data in the source): without its file an engine stops at
+# "Unable to locate the '<file>' engine data file". WAGE's Macintosh GUI
+# reads macgui.dat and classicmacfonts.dat.
+[[runtime_files]]
+artifact = "share/scummvm/drascula.dat"
+guest_path = "/usr/share/scummvm/drascula.dat"
+
+[[runtime_files]]
+artifact = "share/scummvm/lure.dat"
+guest_path = "/usr/share/scummvm/lure.dat"
+
+[[runtime_files]]
+artifact = "share/scummvm/queen.tbl"
+guest_path = "/usr/share/scummvm/queen.tbl"
+
+[[runtime_files]]
+artifact = "share/scummvm/sky.cpt"
+guest_path = "/usr/share/scummvm/sky.cpt"
+
+[[runtime_files]]
+artifact = "share/scummvm/got.gfx"
+guest_path = "/usr/share/scummvm/got.gfx"
+
+[[runtime_files]]
+artifact = "share/scummvm/got.aud"
+guest_path = "/usr/share/scummvm/got.aud"
+
+[[runtime_files]]
+artifact = "share/scummvm/macgui.dat"
+guest_path = "/usr/share/scummvm/macgui.dat"
+
+[[runtime_files]]
+artifact = "share/scummvm/classicmacfonts.dat"
+guest_path = "/usr/share/scummvm/classicmacfonts.dat"
 
 # Engine plugins. Each engine is a side module the program dlopen()s from
 # /usr/lib/scummvm (ScummVM's PLUGIN_DIRECTORY for --prefix=/usr) only when

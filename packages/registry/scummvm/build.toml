@@ -7,7 +7,11 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "sdk/activate.sh",
+  # The GL import check and the registry it reads (Rust GPU slice 6,
+  # ruling H1). The driver reaches the key through the SDK sysroot.
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 8
+revision = 12

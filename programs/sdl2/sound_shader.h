@@ -9,17 +9,15 @@
  * evaluates mainSound, and encodes the result as RGBA8 (L → r,g and
  * R → b,a, 16-bit split). Rendering the whole FBO once therefore
  * produces SOUND_SHADER_FRAMES stereo frames in a single dispatch; we
- * then glReadPixels the FBO back (in <=64 KB row-bands, the kernel's
- * MAX_QUERY_OUT_LEN cap) and decode RGBA8 → S16. The decoded buffer is
+ * then glReadPixels the FBO back (in <=64 KB row-bands) and decode
+ * RGBA8 → S16. The decoded buffer is
  * handed to audio.c, which loops it as the playback source.
  *
  * GL ownership note: like renderer.c this module talks GLES2 directly.
  * It keeps its own program / FBO / VBO so the image-shader pipeline in
- * renderer.c is untouched. Under the headless Node GL stub glReadPixels
- * is a no-op (host_gl_query returns -1), so the decoded buffer stays
- * silent and sound_shader_render reports 0 frames — audio.c then falls
- * back to the chip synth. Real audio only materializes on the browser
- * host with a live WebGL context.
+ * renderer.c is untouched. When the render cannot run (no program, no
+ * PCM buffer, a failed allocation), sound_shader_render reports 0 frames
+ * and audio.c falls back to the chip synth.
  */
 #pragma once
 
@@ -36,8 +34,8 @@
  * t=0 is clean rather than an abrupt mid-phrase cut.
  *
  * The decoded S16 stereo buffer is SOUND_SHADER_FRAMES*2*2 bytes ≈ 54 MiB,
- * malloc'd once at init (not static BSS). Each tile's readback is still
- * chunked into <=64 KB row-bands for the kernel's MAX_QUERY_OUT_LEN cap. */
+ * malloc'd once at init (not static BSS). Each tile's readback is
+ * chunked into <=64 KB row-bands. */
 #define SOUND_SHADER_TEX_W      1024
 #define SOUND_SHADER_TEX_H      1024
 #define SOUND_SHADER_TILES      13
