@@ -14,6 +14,7 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 mod archives;
 mod artifact;
 mod compose;
+mod eager_budget;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
 pub(crate) mod shell_demo;
@@ -24,6 +25,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.\n\
@@ -603,6 +605,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut inherited_manifest = None;
     let mut overlay_metadata = None;
     let mut inode_capacity = None;
+    let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
     let mut resolver_handoffs = false;
     let mut reuse_inherited = false;
@@ -642,6 +645,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--selection" => selection = Some(Path::new(value)),
             "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
             "--metadata-json" => overlay_metadata = Some(Path::new(value)),
+            "--eager-budget" => eager_budget_path = Some(Path::new(value)),
             "--inode-capacity" => {
                 inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
             }
@@ -658,6 +662,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let output = output.ok_or("missing -o <output>")?;
+    let compress = compress || output.ends_with(".zst");
+    let eager_budget = eager_budget_path
+        .map(|path| {
+            if base.is_none() || !compress {
+                return Err("--eager-budget requires --base and a compressed output".to_owned());
+            }
+            eager_budget::Budget::load(path).map(|budget| (path, budget))
+        })
+        .transpose()?;
+    let eager_budget = eager_budget.as_ref().map(|(path, budget)| (*path, budget));
     if resolver_handoffs && !resolver_artifacts {
         return Err("--resolver-handoffs requires --resolver-artifacts".into());
     }
@@ -691,7 +705,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let image = if let Some(base) = base {
+    let (image, eager_content) = if let Some(base) = base {
         if kernel_abi.is_some() || seen.contains("--sab-size") {
             return Err(
                 "--base inherits ABI metadata and uses --max-size to override capacity".into(),
@@ -712,6 +726,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 capacity,
                 inode_capacity,
                 metadata: overlay_metadata,
+                eager_budget,
                 timestamp: epoch * 1000,
             },
             selection,
@@ -738,20 +753,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             return Err("capacity must cover a positive --sab-size and fit in i64".into());
         }
         let entries = read_manifest(&manifests)?;
-        build(
-            &entries,
-            Path::new(source_tree),
-            repo,
-            capacity,
-            epoch * 1000,
-            &metadata,
-        )?
+        (
+            build(
+                &entries,
+                Path::new(source_tree),
+                repo,
+                capacity,
+                epoch * 1000,
+                &metadata,
+            )?,
+            None,
+        )
     };
-    let bytes = if compress || output.ends_with(".zst") {
+    let bytes = if compress {
         compress_image(&image).map_err(|error| format!("compress image: {error}"))?
     } else {
         image
     };
+    if let (Some((path, budget)), Some(content)) = (eager_budget, eager_content) {
+        budget.check(path, &content, Some(bytes.len() as u64))?;
+    }
     fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
 }
 

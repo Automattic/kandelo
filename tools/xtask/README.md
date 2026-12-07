@@ -31,6 +31,8 @@ it routes work through these commands. Key subcommands:
   whose owning packages are reached through the base image.
   New resident files in overlays create missing parent directories with the
   default root ownership and mode 0755.
+  `--eager-budget` checks the overlay's resident regular files once per inode
+  and the delivered compressed size before writing the image.
   `--resolver-handoffs` adds the validated original-program companions,
   runtime side modules and shared-memory archives named by the resolver.
   `vfs-image prepare-shell-demo`

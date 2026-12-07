@@ -1,3 +1,4 @@
+use super::eager_budget::{Budget, EagerContent};
 use super::{
     Content, Entry, apply_entries, archives, artifact, export_image, read_entries, read_manifest,
     resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
@@ -87,6 +88,7 @@ pub(super) struct Export<'a> {
     pub(super) capacity: Option<u64>,
     pub(super) inode_capacity: Option<u32>,
     pub(super) metadata: Option<&'a Path>,
+    pub(super) eager_budget: Option<(&'a Path, &'a Budget)>,
     pub(super) timestamp: u64,
 }
 
@@ -239,7 +241,7 @@ pub(super) fn run(
     inputs: Inputs<'_>,
     output: Export<'_>,
     selection: Option<&Path>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let disk = read_disk(base)?;
     let selection = selection.map(Selection::load).transpose()?;
     let handoffs = inputs
@@ -315,7 +317,7 @@ fn compose(
     stages: &[Vec<Entry>],
     inputs: Inputs<'_>,
     output: Export<'_>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let source = |request, out: &mut [u8]| {
         let ByteReq::Image { offset } = request else {
             return Err(Errno::EIO);
@@ -359,7 +361,16 @@ fn compose(
         )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
     }
-    export_image(capacity, output.timestamp, &metadata, source)
+    let eager_content = output
+        .eager_budget
+        .map(|(path, budget)| {
+            let content = EagerContent::measure()?;
+            budget.check(path, &content, None)?;
+            Ok::<_, String>(content)
+        })
+        .transpose()?;
+    let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
+    Ok((bytes, eager_content))
 }
 
 fn check_stage<'a>(
@@ -658,10 +669,12 @@ mod tests {
                     capacity: None,
                     inode_capacity: None,
                     metadata: None,
+                    eager_budget: None,
                     timestamp,
                 },
                 None,
             )
+            .map(|(image, _)| image)
         };
         fs::write(repo.join("program"), vec![0; content.len()]).unwrap();
         assert!(apply().unwrap_err().contains("size or SHA-256"));
@@ -748,10 +761,12 @@ mod tests {
                     capacity: None,
                     inode_capacity: Some(65_536),
                     metadata: Some(&file),
+                    eager_budget: None,
                     timestamp,
                 },
                 None,
             )
+            .map(|(image, _)| image)
         };
         fs::write(&file, format!(r#"{{"kernelAbi":{abi}}}"#)).unwrap();
         assert!(
@@ -860,10 +875,12 @@ mod tests {
                     capacity: None,
                     inode_capacity: None,
                     metadata: None,
+                    eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
                 },
                 Some(&selection),
             )
+            .map(|(image, _)| image)
         };
         let image = overlay(&[&programs, &archives]).unwrap();
         let out = describe_container(&image, "overlay image").unwrap();
@@ -953,10 +970,12 @@ mod tests {
                     capacity: None,
                     inode_capacity: None,
                     metadata: None,
+                    eager_budget: None,
                     timestamp,
                 },
                 None,
             )
+            .map(|(image, _)| image)
         };
         assert!(
             apply(false, &[overlay_path])
