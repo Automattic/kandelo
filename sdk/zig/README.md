@@ -77,8 +77,10 @@ example under `/opt/zig`. The guest also needs the C/C++ SDK with
 `wasm32posix-cc --print-kandelo-sdk` support, `wasm32posix-ar`, and the guest
 `wasm-fork-instrument` on `PATH`.
 
-The optional [`zig-browser-bundle`](../../packages/registry/zig-browser-bundle/README.md)
-package runs this script through the package resolver. Its `zig.zip` is
+The optional [`zig`](../../packages/registry/zig/README.md) package runs
+this script through the package resolver, and
+[`zig-browser-bundle`](../../packages/registry/zig-browser-bundle/README.md)
+stages its output. Its `zig.zip` is
 rooted for a lazy mount at `/usr`, giving `/usr/bin/zig` and `/usr/lib/zig`.
 No canonical Kandelo image includes it; a partial shell carries it as an
 [optional package](../../docs/package-management.md#partial-images).
