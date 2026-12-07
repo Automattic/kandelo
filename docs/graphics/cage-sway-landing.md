@@ -12,6 +12,12 @@ GLES 2.0 and advertised EGL 1.5/extensions conformance continue in
 [follow-up PR #1594](https://github.com/Automattic/kandelo/pull/1594),
 tracked by the [graphics baseline](compatibility-v1.md).
 
+Since the Rust GPU switch, Cage and Sway render through the Rust GL driver
+(kgpu) and run grouped on kgpu display machines (Rust GPU slice 7). The
+GL operation table and host bridge this landing relied on are gone, so
+the epoch below is a record of that landing; the current versions are in
+[ABI versioning](../abi-versioning.md).
+
 ## Contract being landed
 
 - Normal wasm32 package builds, declared dependencies and VFS images
@@ -48,17 +54,19 @@ reports in the baseline ledger. Long build/suite runs use
 
 1. Build the normal product graph with `./run.sh setup` or the same
    bootstrap graph through the normally built release xtask. Explicitly
-   build the optional CTS package with `xtask bootstrap graphics-cts-egl
+   build the optional CTS package with `xtask bootstrap graphics-cts
    --jobs 4`, rebuild programs with `bash scripts/build-programs.sh`,
    and run `bash scripts/check-abi-version.sh`. Use the xtask freshness
    check; do not substitute copied artifacts.
-2. Run native graphics checks and `host/vitest.graphics.config.ts`, plus
-   normal guest-backed cage/sway, foot, DRM/KMS, mapping, GBM file-owner
-   and render-ring tests. Both guest widths remain required where the
-   fixtures support them; compositor packages currently build wasm32.
-3. Run `test/wlroots-rendered-session.spec.ts` and the inherited DRM,
-   scanout-format, native-window, render-ring, mapping/file-owner and
-   pinned EGL CTS browser fixtures in Chromium, Firefox and WebKit.
+2. Run the native graphics checks (`cargo test -p kandelo-gl -p
+   kandelo-gpu-executor -p kgpu-stream -p runtime-core`) and the Node
+   `kgpu-*` and `dri-*` suites, plus the grouped cage/sway, foot, DRM/KMS,
+   mapping, GBM file-owner and render-ring tests. GL and the compositors
+   are wasm32 only; DRM tests keep both guest widths where the fixtures
+   support them.
+3. Run `test/kgpu-desktop.spec.ts`, the `kgpu-*` specs and the
+   render-ring, mapping/file-owner and dEQP-EGL browser runs in Chromium,
+   Firefox and WebKit.
    Rendered pixels, input, accepted modesets/flips and clean retirement
    are required observations; startup output alone does not establish
    this contract.

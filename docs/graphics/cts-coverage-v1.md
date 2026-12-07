@@ -1,17 +1,19 @@
 # Upstream graphics coverage map, version 1
 
-This map guides the complete implementation pass. It links actual upstream
-case families to the baseline IDs in [the compatibility ledger](compatibility-v1.md).
+This map was written for the old GL stack's implementation pass, which the
+Rust GPU switch replaced; the Rust driver's results per family are in
+[kgpu conformance](kgpu-conformance.md). The case inventory below still
+describes the pinned upstream suites. The map links upstream case families
+to the baseline IDs in [the compatibility record](compatibility-v1.md).
 Inventory membership is not execution, passing conformance or an applicability
 decision. No new suite is executed to produce this map. Implementation coverage
 and validation results remain separate in the ledger.
 
 The source pin is `a119e62de3bb38dae67f05abee8acd011e0c729c` from
 [Khronos VK-GL-CTS](https://github.com/KhronosGroup/VK-GL-CTS/tree/a119e62de3bb38dae67f05abee8acd011e0c729c).
-The normal `graphics-cts` package builds original `deqp-egl`, `deqp-gles2`
-and their data archive. The earlier `graphics-cts-egl` package is a separate
-adapted subset preserving selected upstream assertions; it must not be confused
-with the complete upstream executables.
+The `graphics-cts` package builds original `deqp-egl`, `deqp-gles2` and
+their data archive, linked against the Rust driver. The old stack's adapted
+dEQP-EGL subset package was deleted by the Rust GPU switch.
 
 An API family is not complete merely because a C symbol exists or a focused
 failure-injection test passes. Review the relevant specification, all mapped

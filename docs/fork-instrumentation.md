@@ -1406,7 +1406,11 @@ positive `__tls_base`. Replay restores only that mutable global using the
 process pointer type. It does not call `__wasm_init_tls`: the child memory copy
 already contains live TLS, and reinitialization would overwrite C++ landing-pad
 and application `thread_local` state. TLS-relative exports relocate from that
-base, while `__tls_size` and `__tls_align` remain scalar constants.
+base, while `__tls_size` and `__tls_align` remain scalar constants. A
+pthread Worker, or the process Worker materializing a module another thread
+loaded, does not replay that base: it gets a block of its own
+(`threadLocalStorage: "fresh"`, [architecture](architecture.md)), and its
+TLS-relative exports relocate from that block.
 
 Every participating module owns an independent linked continuation. Side and
 main nodes may occupy several mappings and may contain a frame larger than one

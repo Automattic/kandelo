@@ -252,11 +252,16 @@ A profile may also declare:
 
 - `identity` — `title`, `summary`, `accent` (`#rrggbb`), `glyph` (1–4
   characters), and optionally `packages`.
-- `runtime` — `features` (`framebuffer`, `kms`, `kms-gl-scanout`,
-  `evdev-input`) and `requests` (`memoryPages`, `maxWorkers`), which the
-  host clamps to its own policy. `kms-gl-scanout` presents the KMS display
-  through a WebGL2 scanout presenter, so it requires `kms`; an image that
-  declares it without `kms` is rejected.
+- `runtime` — `features` (`framebuffer`, `kms`, `evdev-input`,
+  `clipboard`) and `requests` (`memoryPages`, `maxWorkers`), which the host
+  clamps to its own policy. Every machine's KMS display is drawn by its GPU
+  worker, for programs linked with the kgpu GL driver, which serves only
+  memory-group processes. So `kms` requires `executionBackend:
+  "memory-group"`, and a `kms` profile boots only where the deployment
+  serves the GPU executor and enables a memory group. The Rust GPU switch
+  retired two display features, `kgpu-display` and the earlier GL scanout
+  feature; an image that still declares either is rejected, with a message
+  that names the retired feature.
 - `init` — what this machine runs, in exactly one of three shapes:
   `{ "target": "<dinit service>" }` for a bare service name matching
   `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid" }` to
