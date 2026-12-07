@@ -211,6 +211,11 @@ builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
+With `materialize=in-place`, a file overlay makes an inherited standalone
+lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
+builder checks the inherited size, SHA-256, mode, and ownership. It writes
+through a symlink at the declared path and preserves the inode and its aliases.
+
 Each image groups its declarations in one manifest. Shared layers can have
 their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next

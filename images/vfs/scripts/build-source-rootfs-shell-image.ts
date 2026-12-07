@@ -120,8 +120,8 @@ function requiredInput(path: string | undefined, label: string): string {
 // the sh aliases, not only the bash names, so a regression cannot pass.
 const bashEntry = (() => {
   const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
-  if (entry?.kind !== "node" || !entry.artifact) {
-    throw new Error("the eager-files section of shell.kandelo-manifest must declare the Bash artifact");
+  if (entry?.kind !== "node" || !entry.artifact || !entry.materialize) {
+    throw new Error("the eager-files section of shell.kandelo-manifest must materialize the Bash artifact in place");
   }
   return entry;
 })();

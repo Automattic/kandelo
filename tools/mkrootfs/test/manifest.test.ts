@@ -118,6 +118,28 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
   });
 
+  describe("in-place materialization", () => {
+    it("parses an eager overlay with an explicit artifact", () => {
+      expect(parseManifest("/bin/tool f 0755 artifact=tool.wasm package=tool materialize=in-place"))
+        .toMatchObject([{ path: "/bin/tool", artifact: "tool.wasm", materialize: "in-place" }]);
+    });
+
+    it.each([
+      "/bin/tool f 0755",
+      "/bin/tool f 0755 artifact=tool lazy_url=kandelo-lazy:tool",
+      "/bin/tool f 0755 src=tool replaces=/bin/tool",
+      "/bin/tool l 0777 target=/bin/other",
+    ])("rejects materialization on %s", (entry) => {
+      expect(() => parseManifest(`${entry} materialize=in-place`))
+        .toThrow(/requires an eager src= or artifact= file without replaces=/);
+    });
+
+    it("rejects unknown materialization values", () => {
+      expect(() => parseManifest("/bin/tool f 0755 src=tool materialize=copy"))
+        .toThrow(/expected materialize=in-place/);
+    });
+  });
+
   describe("symlinks", () => {
     it("parses a symlink with target=", () => {
       expect(parseManifest("/etc/localtime  l  0777  0  0  target=/usr/share/zoneinfo/UTC\n")).toEqual([

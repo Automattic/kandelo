@@ -4,11 +4,12 @@ use super::{
 };
 use runtime_core::rootfs::{self, ByteReq};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, mode};
+use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
 #[derive(Deserialize)]
 struct Selection {
@@ -230,23 +231,27 @@ fn check_stage<'a>(
         }
     }
 
-    let declared = nodes
+    let declared: Vec<_> = nodes
         .iter()
         .map(|node| {
             (
                 node.path.as_str(),
                 matches!(node.content, Content::Directory),
+                node.materialize.then_some(*node),
                 node.location.as_str(),
             )
         })
         .chain(archives.iter().flat_map(|archive| {
             archive
                 .paths()
-                .map(|(path, dir)| (path, dir, archive.location()))
-        }));
+                .map(|(path, dir)| (path, dir, None, archive.location()))
+        }))
+        .collect();
+    let declared_paths: BTreeSet<_> = declared.iter().map(|(path, ..)| *path).collect();
+    let mut materialized_inodes = BTreeSet::new();
     let mut to_unlink = Vec::new();
     let mut checked_parents = BTreeSet::new();
-    for (path, dir, location) in declared {
+    for (path, dir, materialize, location) in declared {
         // Check from the root down. lstat does not follow the final component,
         // but it could follow an intermediate symlink if we started at the leaf.
         for (end, _) in path.match_indices('/').skip(1) {
@@ -254,6 +259,21 @@ fn check_stage<'a>(
             if checked_parents.insert(parent) {
                 existing(parent, true, location)?;
             }
+        }
+        if let Some(entry) = materialize {
+            let (target, stat) = inherited_deferred_target(entry)?;
+            if installed.contains(path)
+                || installed.contains(&target)
+                || (target != path && declared_paths.contains(target.as_str()))
+                || !materialized_inodes.insert(stat.st_ino)
+            {
+                return Err(format!(
+                    "{location}: materialization collides with another declaration of {target:?}"
+                ));
+            }
+            installed.insert(path.into());
+            installed.insert(target);
+            continue;
         }
         if existing(path, dir, location)? && !dir {
             if !replacements.contains(path) || installed.contains(path) {
@@ -269,6 +289,62 @@ fn check_stage<'a>(
     }
     for path in to_unlink {
         rootfs::unlink(path.as_bytes()).map_err(|error| format!("replace {path:?}: {error:?}"))?;
+    }
+    Ok(())
+}
+
+fn inherited_deferred_target(entry: &Entry) -> Result<(String, WasmStat), String> {
+    let error = |error| {
+        format!(
+            "{}: {} requires an inherited standalone lazy file: {error:?}",
+            entry.location, entry.path
+        )
+    };
+    let target = rootfs::resolve_read_symlinks(entry.path.as_bytes()).map_err(error)?;
+    let target = String::from_utf8(target)
+        .map_err(|_| format!("{}: resolved path is not UTF-8", entry.location))?;
+    let stat = rootfs::lstat(target.as_bytes()).map_err(error)?;
+    let (deferred, _, _, archive) = rootfs::lazy_info(target.as_bytes()).map_err(error)?;
+    if !deferred || archive != 0 || stat.st_mode & mode::S_IFMT != mode::S_IFREG {
+        return Err(format!(
+            "{}: {} requires an inherited standalone lazy file",
+            entry.location, entry.path
+        ));
+    }
+    Ok((target, stat))
+}
+
+pub(super) fn materialize(entry: &Entry, bytes: &[u8]) -> Result<(), String> {
+    let (target, before) = inherited_deferred_target(entry)?;
+    let path = target.as_bytes();
+    let error = |error| format!("{}: materialize {}: {error:?}", entry.location, entry.path);
+    let (_, expected_hash) = rootfs::deferred_source(path).map_err(error)?;
+    let hash: [u8; 32] = Sha256::digest(bytes).into();
+    if before.st_size != bytes.len() as u64 || expected_hash != hash {
+        return Err(format!(
+            "{}: {} source differs from the inherited lazy file's size or SHA-256",
+            entry.location, entry.path
+        ));
+    }
+    if (before.st_mode & 0o7777, before.st_uid, before.st_gid) != (entry.mode, entry.uid, entry.gid)
+    {
+        return Err(format!(
+            "{}: {} mode or owner differs from the inherited lazy file",
+            entry.location, entry.path
+        ));
+    }
+    let written = rootfs::write_file_at(path, 0, bytes, entry.mode, true, |_, _| Err(Errno::EIO))
+        .map_err(error)?;
+    let after = rootfs::lstat(path).map_err(error)?;
+    let (deferred, _, _, _) = rootfs::lazy_info(path).map_err(error)?;
+    if written != bytes.len()
+        || deferred
+        || (after.st_ino, after.st_nlink) != (before.st_ino, before.st_nlink)
+    {
+        return Err(format!(
+            "{}: {} did not materialize in its inherited inode",
+            entry.location, entry.path
+        ));
     }
     Ok(())
 }
@@ -291,6 +367,91 @@ mod tests {
     use crate::vfs_image_describe::describe_container;
     use sha2::{Digest, Sha256};
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+
+    #[test]
+    fn materializes_a_verified_lazy_inode_through_its_alias() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
+        let content = b"the exact deferred program";
+        let hash = Sha256::digest(content);
+        let manifest = repo.join("base.kandelo-manifest");
+        fs::write(&manifest, format!(
+            "/bin d 0755\n/bin/program f 0755 12 34 lazy_url=kandelo-lazy:program lazy_size={} lazy_sha256={hash:x}\n/bin/runner l 0777 target=program\n",
+            content.len()
+        )).unwrap();
+        let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        rootfs::reset();
+        rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        apply_entries(&entries, repo, repo, false, &mut 0x7fff_0000).unwrap();
+        rootfs::link(b"/bin/program", b"/bin/hardlink").unwrap();
+        let disk = export_image(4 << 20, timestamp, b"", |_, _| Err(Errno::EIO)).unwrap();
+        rootfs::reset();
+        let base = repo.join("base.raw");
+        fs::write(&base, disk).unwrap();
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let materialize = "/bin/runner f 0755 12 34 src=program materialize=in-place";
+        fs::write(&overlay, materialize).unwrap();
+        let apply = || {
+            run(
+                &base,
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                },
+                None,
+                timestamp,
+                None,
+            )
+        };
+        fs::write(repo.join("program"), vec![0; content.len()]).unwrap();
+        assert!(apply().unwrap_err().contains("size or SHA-256"));
+        fs::write(repo.join("program"), content).unwrap();
+
+        fs::write(
+            &overlay,
+            format!("{materialize}\n/bin/program f 0755 src=program replaces=/bin/program\n"),
+        )
+        .unwrap();
+        assert!(apply().unwrap_err().contains("materialization collides"));
+        fs::write(
+            &overlay,
+            format!("{materialize}\n/bin/hardlink f 0755 12 34 src=program materialize=in-place\n"),
+        )
+        .unwrap();
+        assert!(apply().unwrap_err().contains("materialization collides"));
+        fs::write(&overlay, materialize).unwrap();
+        assert!(
+            read_manifest(&[overlay.to_str().unwrap()])
+                .err()
+                .unwrap()
+                .contains("requires an imported base image")
+        );
+        let bytes = apply().unwrap();
+        let image = describe_container(&bytes, "materialized image").unwrap();
+        assert!(image.deferred.is_empty());
+        let entry = |path| {
+            image
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+        };
+        let program = entry("/bin/program");
+        assert_eq!(program.mode & 0o7777, 0o755);
+        assert_eq!((program.uid, program.gid, program.nlink), (12, 34, 2));
+        assert_eq!(program.ino, entry("/bin/hardlink").ino);
+        assert_eq!(
+            program.content_sha256.as_deref(),
+            Some(format!("{hash:x}").as_str())
+        );
+        assert_eq!(
+            entry("/bin/runner").symlink_target.as_deref(),
+            Some("program")
+        );
+    }
 
     #[test]
     fn composes_sections_with_existing_partial_selection() {

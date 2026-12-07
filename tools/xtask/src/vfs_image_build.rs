@@ -62,6 +62,7 @@ struct Entry {
     package: Option<String>,
     requires: Vec<String>,
     replaces: Vec<String>,
+    materialize: bool,
     content: Content,
 }
 
@@ -131,6 +132,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     package: archive.package.clone(),
                     requires: Vec::new(),
                     replaces: archive.replaces.clone(),
+                    materialize: false,
                     content: Content::Archive(archive),
                 })
             })
@@ -197,6 +199,11 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             .map(parse_replacements)
             .transpose()?
             .unwrap_or_default();
+        let materialize = match extras.remove("materialize") {
+            None => false,
+            Some("in-place") => true,
+            Some(_) => return Err("expected materialize=in-place".into()),
+        };
         let content = match kind {
             "d" => Content::Directory,
             "f" if extras.contains_key("artifact") => Content::Artifact {
@@ -239,9 +246,30 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         if path == "/" && !matches!(content, Content::Directory) {
             return Err("the root path must be a directory".into());
         }
-        Ok((mode, uid, gid, package, requires, replaces, content))
+        if materialize
+            && (!replaces.is_empty()
+                || !matches!(
+                    content,
+                    Content::File(Some(_)) | Content::Artifact { lazy_url: None, .. }
+                ))
+        {
+            return Err(
+                "materialize=in-place requires an eager src= or artifact= file without replaces="
+                    .into(),
+            );
+        }
+        Ok((
+            mode,
+            uid,
+            gid,
+            package,
+            requires,
+            replaces,
+            materialize,
+            content,
+        ))
     })();
-    let (mode, uid, gid, package, requires, replaces, content) =
+    let (mode, uid, gid, package, requires, replaces, materialize, content) =
         result.map_err(|error: String| format!("{location}: {error}"))?;
     Ok(Some(Entry {
         location,
@@ -252,6 +280,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         package: package.map(String::from),
         requires,
         replaces,
+        materialize,
         content,
     }))
 }
@@ -261,9 +290,17 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
     for path in paths {
         entries.extend(read_entries(path, None)?);
     }
-    if let Some(entry) = entries.iter().find(|entry| !entry.replaces.is_empty()) {
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.materialize || !entry.replaces.is_empty())
+    {
+        let field = if entry.materialize {
+            "materialize="
+        } else {
+            "replaces="
+        };
         return Err(format!(
-            "{}: replaces= requires an imported base image",
+            "{}: {field} requires an imported base image",
             entry.location
         ));
     }
@@ -429,7 +466,9 @@ fn apply_entries(
         };
         let bytes = fs::read(&source)
             .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))?;
-        if let Some(url) = lazy_url {
+        if entry.materialize {
+            compose::materialize(entry, &bytes)?;
+        } else if let Some(url) = lazy_url {
             let digest = Sha256::digest(&bytes).into();
             check(
                 entry,

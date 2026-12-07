@@ -372,6 +372,8 @@ effect. The image-owned experimental terminal declaration starts
 `login -p -f maker` once and then uses `login -p` after logout.
 
 The browser shell embeds Bash because the default login immediately runs it.
+Its manifest uses `materialize=in-place` to keep the inherited Bash inode and
+its `/bin/sh` alias.
 Optional eSpeak voice data and desktop assets are verified lazy ZIP archives
 at `/usr/share/espeak-ng-data` and `/usr/share/kandelo`; ordinary file reads
 fetch the complete archive on first use and inflate members as needed. The

@@ -22,6 +22,9 @@ export function installManifestNodes(
       throw new Error(`${entry.source} line ${entry.lineNumber}: expected a static node`);
     }
     if (entry.requires && !entry.requires.every(includes)) continue;
+    if (entry.materialize) {
+      throw new Error(`${entry.source} line ${entry.lineNumber}: static overlay cannot materialize an inherited lazy file`);
+    }
     const { path, uid, gid, mode } = entry;
     if (entry.type === "d") {
       ensureDirRecursive(fs, path);

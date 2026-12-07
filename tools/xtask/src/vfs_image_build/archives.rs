@@ -365,7 +365,7 @@ pub(super) fn plan<'a>(
             if let Some(node) = nodes.get(path) {
                 match (&node.content, directory, &archive.spec.format) {
                     (Content::Directory, true, _) => {}
-                    (Content::File(Some(source)), false, Format::EagerZip) => {
+                    (Content::File(Some(source)), false, Format::EagerZip) if !node.materialize => {
                         member.skip = true;
                         eprintln!(
                             "vfs-image: warning: {} src={} overrides archive member {path:?} from {}",

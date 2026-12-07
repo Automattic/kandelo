@@ -19,6 +19,8 @@
 // requires=<package>[,<package>...] guards a node in package-selected overlays.
 // replaces=<path>[,<path>...] identifies inherited paths an overlay replaces.
 // Replacements apply to the imported base, never to another fragment.
+// materialize=in-place installs an eager source into a matching inherited
+// standalone lazy inode, keeping its mode, ownership, and aliases.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -81,6 +83,7 @@ export interface ManifestNode {
   package?: string;
   id?: string;
   replaces?: string[];
+  materialize?: "in-place";
   lazyUrl?: string;
   lazySize?: number;
   /**
@@ -322,6 +325,10 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
     switch (key) {
       case "id": node.id = parseName(key, value, lineNumber, sourcePath); break;
       case "replaces": node.replaces = parseReplacements(value, lineNumber, sourcePath); break;
+      case "materialize":
+        if (value !== "in-place") throw err(lineNumber, sourcePath, "expected materialize=in-place");
+        node.materialize = value;
+        break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "requires":
         node.requires = value.split(",").map(name => parseName(key, name, lineNumber, sourcePath));
@@ -357,6 +364,10 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   }
   if (node.src === "") {
     throw err(lineNumber, sourcePath, `"${node.path}" has empty src=`);
+  }
+  if (node.materialize && (node.type !== "f" || (!node.src && !node.artifact) ||
+      node.lazyUrl !== undefined || node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces)) {
+    throw err(lineNumber, sourcePath, "materialize=in-place requires an eager src= or artifact= file without replaces=");
   }
   if (node.requires && !node.package) {
     throw err(lineNumber, sourcePath, "requires= needs an owning package=");

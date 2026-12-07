@@ -1,6 +1,6 @@
 # @section eager-files
 # Materialize bash in place to preserve the base image's inode and aliases.
-/bin/bash f 0755 artifact=programs/wasm32/bash/bash.wasm package=bash id=bash
+/bin/bash f 0755 artifact=programs/wasm32/bash/bash.wasm materialize=in-place package=bash id=bash
 
 # @section eager-archives
 # Terminfo is needed by every terminal application. The compositor reads
