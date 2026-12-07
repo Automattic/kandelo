@@ -274,7 +274,7 @@ describe.skipIf(!available)(
         // A ".so" page: automake(1) is automake-1.20(1).
         ["1 automake", /Generate\s+Makefile\.in\s+files\s+for\s+configure/],
         // Captured inside Kandelo, so it names Kandelo's configuration.
-        ["1 libtool", /wasm32-unknown-linux-musl/],
+        ["1 libtool", /wasm32-unknown-kandelo/],
         ["1 pkg-config", /pkgconf/],
         ["1 msgfmt", /compile\s+message\s+catalog\s+to\s+binary\s+format/],
         ["1 makeinfo", /translate\s+Texinfo\s+documents/],

@@ -19,8 +19,8 @@ depends_on = [
 # help2man from what each prints running inside Kandelo. Upstream's pages
 # are help2man output too, but from the maintainer's x86_64 Linux build:
 # libtool(1) and libtoolize(1) print the configuration they were built
-# for, which on Kandelo is wasm32-unknown-linux-musl with no dynamic
-# linker. The recipe is this repository's, so the source is the
+# for, which on Kandelo is wasm32-unknown-kandelo with the module-only
+# loader. The recipe is this repository's, so the source is the
 # in-repository sentinel, as for composer-docs.
 [source]
 url = "https://github.com/Automattic/kandelo"

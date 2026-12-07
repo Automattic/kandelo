@@ -75,11 +75,11 @@ wasm64posix-TOOL, which targets wasm64.
          do nothing and exit 0: for Wasm, the linker and wasm-opt decide
          what a module keeps.
   wasm32posix-configure
-         run ./configure with --host=wasm32-unknown-linux-musl
+         run ./configure with --host=wasm32-unknown-kandelo
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
-         cache (unless already set). The host triple selects musl
-         behavior in Autoconf; it does not claim a Linux kernel.
+         cache (unless already set). --print-host prints the GNU host
+         for the selected architecture without running configure.
   wasm32posix-pkg-config
          run pkg-config on the Kandelo sysroot's .pc files and the
          Kandelo package directories in PKG_CONFIG_PATH.

@@ -7,17 +7,6 @@ use crate::flags::join;
 use crate::toolchain::{find_llvm_dir, find_sysroot, sdk_config_site};
 use std::process::Command;
 
-/// GNU build-system identity for Kandelo's musl userland.
-///
-/// Deliberately separate from the LLVM target triple: config.sub requires a
-/// Linux kernel component for a musl tuple, while LLVM does not support that
-/// tuple for Wasm code generation. The value lets Autoconf and gnulib select
-/// musl ABI and libc behavior; it does not claim that Kandelo has a Linux
-/// kernel or define __linux__ for compiled programs.
-pub fn autoconf_host_triple(arch: WasmArch) -> String {
-    format!("{}-unknown-linux-musl", arch.as_str())
-}
-
 fn run_with_env(program: &str, args: &[String], env: &[(String, String)]) -> i32 {
     match Command::new(program)
         .args(args)
@@ -68,15 +57,17 @@ pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {
 }
 
 pub fn configure_args(user_args: &[String], arch: WasmArch) -> Vec<String> {
-    let mut args = vec![
-        format!("--host={}", autoconf_host_triple(arch)),
-        "--prefix=/usr".to_string(),
-    ];
-    args.extend(user_args.iter().cloned());
+    let host = arch.kandelo_host_triple();
+    let mut args = vec![format!("--host={host}"), "--prefix=/usr".to_string()];
+    args.extend_from_slice(user_args);
     args
 }
 
 pub fn configure(arch: WasmArch, user_args: &[String]) -> Result<i32> {
+    if user_args == ["--print-host"] {
+        println!("{}", arch.kandelo_host_triple());
+        return Ok(0);
+    }
     Ok(run_with_env(
         "./configure",
         &configure_args(user_args, arch),

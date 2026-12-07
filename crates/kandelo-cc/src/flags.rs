@@ -659,6 +659,7 @@ const WARN_FLAGS: &[&str] = &["-dynamiclib"];
 
 fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
     value == target_triple(arch)
+        || value == arch.kandelo_host_triple()
         || value == format!("{}-unknown-linux-musl", arch.as_str())
         || value == format!("{}-linux-musl", arch.as_str())
 }

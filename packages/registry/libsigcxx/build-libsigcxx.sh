@@ -82,7 +82,7 @@ echo "==> Configuring libsigc++ for wasm32..."
     CFLAGS="-O2" \
     CXXFLAGS="-O2 -fwasm-exceptions" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

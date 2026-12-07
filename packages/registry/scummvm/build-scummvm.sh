@@ -15,9 +15,8 @@
 #
 # Patches:
 #   0001-kandelo-host-triple.patch
-#       configure host case `wasm32posix` → _host_os=linux, so the
-#       generic POSIX/SDL backend builds instead of the Emscripten
-#       port that every `wasm32-*` triple selects.
+#       The Kandelo host selects the generic POSIX/SDL backend and
+#       dynamic plugin rules. Upstream's wasm32 case selects Emscripten.
 #   0002-kandelo-opengl-default-graphics-manager.patch
 #       -DKANDELO: the OpenGL graphics manager as default (SDL_Render
 #       is compiled out of Kandelo's SDL2, so SurfaceSDL cannot
@@ -242,7 +241,7 @@ echo "==> Configuring ScummVM (static engines=$STATIC_ENGINES, GLES2, SDL2 backe
     PKG_CONFIG_PATH= \
     PKG_CONFIG_LIBDIR="$FREETYPE_PREFIX/lib/pkgconfig:$LIBPNG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
     ./configure \
-        --host=wasm32posix \
+        --host="$(wasm32posix-configure --print-host)" \
         --backend=sdl \
         --with-sdl-prefix="$SDL_SHIM_PREFIX" \
         --disable-all-engines \

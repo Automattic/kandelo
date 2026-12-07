@@ -189,7 +189,6 @@ function hostOperatingSystemSiteFact(overrides: Record<string, string> = {}): st
 }
 
 describe('config.site operating-system identity', () => {
-  // gnulib would otherwise derive "GNU/Linux" from the linux-musl host tuple.
   it('names Kandelo as the operating system for gnulib host-os', () => {
     expect(hostOperatingSystemSiteFact()).toBe('Kandelo');
   });
