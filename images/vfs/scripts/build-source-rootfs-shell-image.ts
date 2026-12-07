@@ -3,6 +3,7 @@ import { SCUMMVM_PLAY_CATALOG, scummvmPlayScript } from "./scummvm-play-script";
 export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
 import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
+import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from './runtime-side-modules';
 /** Compose the canonical browser shell from resolver-owned package outputs. */
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -121,6 +122,8 @@ export interface SourceRootfsShellInputs {
   resolveArtifact: ShellLazyArchiveResolver;
   resolveOriginal?: ProgramOriginalResolver;
   sharedMemoryOutputs?: readonly SharedMemoryOutput[];
+  /** Library side modules the image's programs load (runtime-side-modules.ts). */
+  runtimeSideModules?: readonly RuntimeSideModule[];
   sourceDateEpoch?: string;
   /**
    * Which shell packages the image carries. Absent is the canonical shell
@@ -312,9 +315,12 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/dos-play",
     command: "/usr/bin/dos-play keen1",
   },
+  // The four standalone GL computers are grouped kgpu display machines
+  // (Rust GPU slice 6 rulings H3 and H6): their programs link kandelo-gl.
   freeciv: {
     executable: "/usr/bin/freeciv-play",
     command: "/usr/bin/freeciv-play",
+    executionBackend: "memory-group",
   },
   love: {
     executable: "/usr/bin/love",
@@ -327,14 +333,18 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   modeset: {
     executable: "/usr/bin/modeset",
     command: "/usr/bin/modeset",
+    executionBackend: "memory-group",
   },
   quake: {
     executable: "/usr/bin/quake",
     command: "/usr/bin/quake",
   },
+  // ScummVM runs grouped on kgpu; its engine plugins load through their
+  // grouped variants (slice 7 Task 9).
   scummvm: {
     executable: "/usr/bin/scummvm",
     command: "/usr/bin/scummvm",
+    executionBackend: "memory-group",
   },
   "ffmpeg-fbdev": {
     executable: "/usr/bin/ffmpeg",
@@ -406,27 +416,30 @@ export const SUPERVISE_FUNCTION = `supervise() {
  * handler uses it so a dropped game is a visible, repeatable command.
  */
 const KANDELO_PAGE_TERMINAL_SCRIPT = `#!/bin/sh
-# kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE
+# kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE
 #
 # Ask the page showing this machine to open a terminal and type COMMAND-LINE
 # at its prompt, as the user would, so the command is visible and can be run
 # again from that terminal's history. COMMAND-LINE is one shell command line,
-# used as written. --display: the command draws on the framebuffer, so the
-# page stops whatever holds the display and shows it.
+# used as written. --display: the command draws on a display, so the page
+# stops whatever holds the display and shows it. The display is the
+# framebuffer unless it is kms: a kgpu program draws on the KMS display, and
+# on a kgpu display machine the page runs it in the memory group it needs.
 #
 # The request is a Kandelo exchange output of type
 # application/x-kandelo-terminal-command. Publishing it fails, and so does
 # this command (exit 1), when nothing outside the machine takes outputs; a
 # page that does not open terminals keeps it as an ordinary output.
 usage() {
-    echo "usage: kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE" >&2
+    echo "usage: kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE" >&2
     exit 2
 }
 display=""
 title=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --display) display=1; shift ;;
+        --display|--display=framebuffer) display=framebuffer; shift ;;
+        --display=kms) display=kms; shift ;;
         --title) [ $# -ge 2 ] || usage; title=$2; shift 2 ;;
         --) shift; break ;;
         -*) usage ;;
@@ -443,7 +456,7 @@ json_string() {
 file=$(mktemp "\${KANDELO_WORK:-\${TMPDIR:-/tmp}}/terminal-request.XXXXXX") || exit 1
 {
     printf '{"version":1,"command":%s,"title":%s' "$(json_string "$command")" "$(json_string "$title")"
-    [ -z "$display" ] || printf ',"display":"framebuffer"'
+    [ -z "$display" ] || printf ',"display":"%s"' "$display"
     printf '}\\n'
 } > "$file" || { rm -f "$file"; exit 1; }
 kandelo-publish --mime application/x-kandelo-terminal-command \\
@@ -514,10 +527,9 @@ const GAME_EXCHANGE_RULES: ReadonlyArray<{
  *   compositor's socket at $XDG_RUNTIME_DIR/wayland-0, e.g. from Omarchy's
  *   launcher or a terminal on that desktop) SDL picks its Wayland backend and
  *   ScummVM opens as a window. On a bare display (the ScummVM machine) the
- *   video driver is pinned to KMSDRM, and because Kandelo has no libudev,
- *   SDL's evdev layer only finds the kernel's input devices when
- *   SDL_EVDEV_DEVICES lists them (class 2 = keyboard, 1 = mouse). Audio is
- *   OSS either way.
+ *   video driver is pinned to KMSDRM, and SDL finds the kernel's keyboard
+ *   and pointer through libudev (/usr/lib/libudev.so.1, which the sdl2
+ *   package's runtime_libraries installs). Audio is OSS either way.
  * - The config lives in the user's home, because ScummVM rewrites it whenever
  *   the user adds a game or changes an option. The first launch seeds it so
  *   the launcher's "Add Game" browser opens in the upload directory.
@@ -538,7 +550,7 @@ const GAME_EXCHANGE_RULES: ReadonlyArray<{
  * which the engine does not ignore (SDL turns it into a normal quit), and
  * waits for it, so the shell prompt returns only once the display is free.
  */
-function scummvmLaunchScript(program: "scummvm" | "scummvm-static"): string {
+function scummvmLaunchScript(program: "scummvm"): string {
   return `#!/bin/sh
 set -e
 GAMES=/var/games/scummvm
@@ -549,7 +561,6 @@ fi
 export SDL_AUDIODRIVER=dsp
 if [ -z "\${XDG_RUNTIME_DIR:-}" ] || [ ! -S "$XDG_RUNTIME_DIR/\${WAYLAND_DISPLAY:-wayland-0}" ]; then
     export SDL_VIDEODRIVER=kmsdrm
-    export SDL_EVDEV_DEVICES=2:/dev/input/event0,1:/dev/input/event1
 fi
 set +e
 ${SUPERVISE_FUNCTION}
@@ -795,7 +806,7 @@ export function composeSourceRootfsDemoConfig(
   }
   for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
     if ("executionBackend" in expected && resolveDemoRuntime(overlay, id).executionBackend !== expected.executionBackend) {
-      throw new Error(`source-rootfs desktop profile ${id} must request the memory-group backend`);
+      throw new Error(`source-rootfs profile ${id} must request the memory-group backend`);
     }
   }
   const composedProfiles = { ...baseProfiles };
@@ -826,6 +837,26 @@ export function composeSourceRootfsDemoConfig(
     profiles: composedProfiles,
   };
   validateKandeloDemoConfig(composed);
+  // The other direction: a profile that draws on the KMS display must be
+  // pinned too, so a later edit that drops its feature is caught (Task 9
+  // review M7). Adding a KMS computer means adding it to the list.
+  const pinned = new Set<string>(SOURCE_ROOTFS_KMS_PROFILES);
+  for (const id of Object.keys(composed.profiles ?? {})) {
+    if (resolveDemoRuntime(composed, id).features.includes("kms") && !pinned.has(id)) {
+      throw new Error(`source-rootfs profile ${id} draws on the KMS display but is not in `
+        + `SOURCE_ROOTFS_KMS_PROFILES; pin it there`);
+    }
+  }
+  for (const id of SOURCE_ROOTFS_KMS_PROFILES) {
+    if (composed.profiles?.[id] === undefined) {
+      throw new Error(`source-rootfs demo config has no ${id} profile, a KMS computer`);
+    }
+    const runtime = resolveDemoRuntime(composed, id);
+    if (!runtime.features.includes("kms") || runtime.executionBackend !== "memory-group") {
+      throw new Error(`source-rootfs profile ${id} must draw on the KMS display grouped `
+        + `(the kms feature and the memory-group backend)`);
+    }
+  }
   const bytes = new TextEncoder().encode(
     `${JSON.stringify(composed, null, 2)}\n`,
   );
@@ -836,6 +867,27 @@ export function composeSourceRootfsDemoConfig(
   }
   return bytes;
 }
+
+/**
+ * The shell image's KMS computers (Rust GPU slice 6 rulings H3, H6; slice 7
+ * J2 and J6): their programs link the kgpu driver, which serves only
+ * memory-group processes, so composition refuses a profile here that does
+ * not draw on the KMS display or does not launch grouped (Task 4 review
+ * m6). Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
+ * profile is in the package-owned base, the others in the image overlay;
+ * both are checked.
+ *
+ * WHY a list and not the profiles' own `kms` feature: the pin exists to
+ * catch a profile that lost that feature, which a set derived from it would
+ * silently drop. Composition also refuses a `kms` profile missing from the
+ * list, so a new KMS computer cannot skip the pin. Nor can it come from the
+ * packages: the ffmpeg-fbdev profile requires the ffmpeg package, which
+ * links the kgpu driver for ffplay, yet runs ffmpeg on /dev/fb0 as an
+ * ordinary machine.
+ */
+export const SOURCE_ROOTFS_KMS_PROFILES = [
+  "freeciv", "modeset", "scummvm", "sdl2", "love", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
+] as const;
 
 /**
  * The composed demo config filtered to `selection`, as the bytes to bake.
@@ -1737,7 +1789,7 @@ export async function buildSourceRootfsShellImage(
   // wrapper, scummvm-play and its catalog are eager. Game data is either the
   // user's own upload or a freeware game scummvm-play fetches; both land in
   // /var/games/scummvm; the image account owns that mutable game directory.
-  for (const program of ["scummvm", "scummvm-static"] as const) {
+  for (const program of ["scummvm"] as const) {
     if (!includes(program)) continue;
     writeVfsBinary(
       fs,
@@ -1826,7 +1878,7 @@ export async function buildSourceRootfsShellImage(
     ["/var/games/quake", "tyrquake"],
     ["/var/games/quake/id1", "tyrquake"],
     ["/var/games/doom", "fbdoom"],
-    ["/var/games/scummvm", includes("scummvm") ? "scummvm" : "scummvm-static"],
+    ["/var/games/scummvm", "scummvm"],
   ] as const) {
     if (!includes(owner)) continue;
     fs.chown(path, 1000, 1000);
@@ -1841,6 +1893,9 @@ export async function buildSourceRootfsShellImage(
   ensureDirRecursive(fs, "/etc/kandelo");
   writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);
 
+  // Library side modules that the image's programs dlopen by name (SDL's
+  // libudev.so.1), with their grouped variants, from the resolver handoff.
+  installRuntimeSideModules(fs, inputs.runtimeSideModules ?? runtimeSideModulesFromEnvironment(process.env));
   // WHY: this composer serializes directly for its size gate; enforce the
   // same layout contract as saveImage before publishing deferred archives.
   assertKandeloFilesystemLayout(fs);
