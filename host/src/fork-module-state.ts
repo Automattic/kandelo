@@ -1088,10 +1088,11 @@ class ImportIdentityResolver {
 
   constructor(module: WebAssembly.Module, context: string) {
     this.#context = context;
-    // WHY the registered reflection: WebKit compiles fork artifacts whose
-    // imports include an anyref table and exception references, but its
-    // WebAssembly.Module.imports() throws on them. wasmModuleImports answers
-    // from the admitted bytes (see wasm-module-reflection.ts).
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] WHY the
+    // registered reflection: JavaScriptCore compiles fork artifacts, whose
+    // imports include an anyref table, but its WebAssembly.Module.imports()
+    // throws on them. wasmModuleImports answers from the admitted bytes
+    // (see wasm-module-reflection.ts).
     wasmModuleImports(module).forEach((declaration, ordinal) => {
       if (declaration.kind !== "global" && declaration.kind !== "table") return;
       const key = `${declaration.kind}\u0000${declaration.module}\u0000${declaration.name}`;

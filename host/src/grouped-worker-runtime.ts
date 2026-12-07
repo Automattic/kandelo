@@ -53,12 +53,21 @@ export class GroupedWorkerRuntime {
     const backing = memoryField.value as WebAssembly.Memory, task = { ...expected.receipt };
     const decoded = decodeProcessMemoryDescriptor(envelope, { ...expected, assertLive: () => {
       expected.assertLive();
+      const run = Atomics.load(new Int32Array(backing.buffer, expected.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0);
+      // RUN=0 is Rust's cooperative stop of this replica (process exit, exec
+      // or kill). It can land at any instant of a host import, for example
+      // while a sibling thread follows its exit-retirement marker into
+      // kernel_exit. Unwind exactly as vm_checkpoint does on the same word:
+      // the stop is the kernel's answer, not a protocol fault, and nothing
+      // may read this address space after it. Storage stays reserved until
+      // this Worker's quiescence fence. Identity mismatches still fail.
+      if (run === 0) return trapProcessWorker();
       const control = new DataView(backing.buffer, expected.replica, G.MEMORY_GROUP_REPLICA_BYTES);
-      if (Atomics.load(new Int32Array(backing.buffer, expected.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0) !== 1
+      if (run !== 1
           || control.getBigUint64(G.MEMORY_GROUP_REPLICA_SERIAL, true) !== task.serial
           || control.getBigUint64(G.MEMORY_GROUP_REPLICA_GENERATION, true) !== task.generation
           || control.getUint32(G.MEMORY_GROUP_REPLICA_ROOT, true) !== expected.root) {
-        fail('Grouped Worker source is stopped or belongs to a different image');
+        fail('Grouped Worker source belongs to a different image');
       }
     } });
     if (!(decoded.source instanceof GroupProcessAddressSpace) || decoded.descriptor.kind === 'linear') {

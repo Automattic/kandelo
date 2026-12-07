@@ -1,25 +1,8 @@
 import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-resources";
-import {prepareScalarState} from "./webgl/scalar-state.js";
-import {validProgramJournalRequest,validProgramJournalBarrierRequest} from "./webgl/program-journal-query.js";
-import { QOP_GET_ERROR } from "./webgl/ops.js";
-import { withNativeBatch } from "./webgl/native-batch.js";
 import type { HostDiagnostic } from "./host-diagnostic.js";
-import { interruptUniformUpload } from "./webgl/uniform-upload.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
 import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
-import { cpuImageKey, PLANAR_IMAGE_RECORD_BYTES, planarImageKey, planarImageRecord, type PlanarPlaneStorage } from "./webgl/cpu-image-storage.js";
-import { drawGpuScanout, readGpuScanout, scanoutNeedsReduction, type GpuScanoutStorage } from "./webgl/kms-scanout.js";
-import { KmsColorStage } from "./webgl/kms-color-stage.js";
-import { captureNativeGlErrors } from "./webgl/errors.js";
-import { observeRendererLoss, rendererLossCount, rendererLost, rendererResetScope, RENDERER_LOST } from "./webgl/renderer-loss.js";
-import { contextWriteEpoch } from "./webgl/context-writes.js";
-import type { HostScanout } from "./dri/kms-registry.js";
-import { KMS_CURSOR_PROTOCOL_VERSION } from "./dri/kms-cursor-protocol.js";
-import { prepareSurfaceCreation, validSurfaceCreation, GL_SURFACE_WIRE_BYTES } from "./webgl/surface-create.js";
-import { querySurfaceCapabilities, surfaceCapabilityRenderer, validSurfaceCapabilitiesLength } from "./webgl/surface-capabilities.js";
-import { QOP_ERROR_DRAIN_RECEIPT, GL_ERROR_DRAIN_RECEIPT_BYTES, QOP_PROGRAM_JOURNAL_BARRIER, QOP_PROGRAM_JOURNAL, QOP_PROGRAM_CAPTURE, QOP_CONTEXT_RESET_SCOPE, QOP_SURFACE_CAPABILITIES, QOP_FINISH, QOP_FLUSH, QOP_SERVER_WAIT, QOP_EXPORT_FENCE, QOP_RELEASE_FENCE } from "./webgl/ops.js";
-import { validProgramCaptureRequest } from "./webgl/program-capture-query.js";
 /**
  * WasmPosixKernel — Loads the kernel Wasm module and provides host
  * import functions that bridge Wasm syscalls to the PlatformIO backend.
@@ -41,7 +24,6 @@ import { validProgramCaptureRequest } from "./webgl/program-capture-query.js";
  * IMPORTANT: Wasm i64 values appear as BigInt in JavaScript.
  */
 
-import { releaseSurfaceResources, prepareBorrowedSurfaceTarget } from "./webgl/surface-resources.js";
 import type {
   AppendOutcome,
   HostFileOffset,
@@ -57,21 +39,7 @@ import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { isHostAppendContractError } from "./append-contract";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
-import { GbmBoRegistry, GbmMappingFault } from "./dri/registry";
 import { KmsRegistry } from "./dri/kms-registry";
-import { GlContextRegistry, type GlBinding } from "./webgl/registry";
-import type { GlSurfaceResources } from "./webgl/surface-resources.js";
-import { prepareDrawableTransition, applyCurrentDrawable, resolveDrawableSurfaces, validCurrentDrawable } from "./webgl/current";
-import { getCanvasWebGl2Context } from "./webgl/canvas-context";
-import { decodeAndDispatch, validateCommandBuffer } from "./webgl/bridge";
-import { runGlQuery } from "./webgl/query";
-import { isFenceQuery, validFenceQuery, prepareFenceQuery, runServerWait, runExportFence, type PreparedFenceQuery } from "./webgl/fence-query";
-import type { GlFenceLease } from "./webgl/fences";
-import { queryOperationKind } from "./webgl/operation-stream";
-import { SubmitFrame, SubmitQueue } from "./webgl/submit-queue";
-import { GlMuxer } from "./webgl/muxer";
-import { drainSubmitQueue, glSubmitExecuting } from "./webgl/submit-drain";
-import { configureGlAudit, glAuditEntry, glAuditOn, isGlAuditEntryName } from "./webgl/native-audit";
 import { resolveIoctlContract } from "./ioctl-contract";
 import {
   KERNEL_SCRATCH_FD_PAIR_BYTES,
@@ -84,7 +52,6 @@ import {
   STRUCT_SIZE_WASM_STAT,
   STRUCT_SIZE_WASM_STATFS,
   STATFS_FLAGS,
-  STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
   WASM_DIRENT_INO_OFFSET,
   WASM_DIRENT_NAME_LENGTH_OFFSET,
   WASM_DIRENT_TYPE_OFFSET,
@@ -97,21 +64,10 @@ import {
 } from "./generated/abi";
 import { DriCleanupFault } from "./dri/cleanup-fault.js";
 import { isKernelExportFailure } from "./kernel-entry-gate.js";
-import { copyGbmFront, readGbmFront, packGbmFront, validGbmFrontCopy, validGbmFrontRead } from "./webgl/gbm-front-copy";
-import { exportedImageScanout, exportImageStorage, GL_IMAGE_EXPORT_BYTES, registerExportedSource, registerImageSource, WPK_IMAGE_SOURCE_TARGET } from "./webgl/image-storage";
-import { hasNativeRepair, NativeGlFault, nativeGlFault, repairNativeState, retireNativeRetirement, rethrowNativeGlFault, setNativeGlFaultReporter } from "./webgl/native-recovery";
-import { setGlDiagnosticReporter } from "./webgl/diagnostics.js";
-import { allocateMultisampleTarget, resolveSurfaceMultisample } from "./webgl/multisample";
-import { bindForeignTexture, bindGpuForeignTexture, gpuSourceStorage } from "./webgl/foreign-texture";
-import { imageWriteAudit, noteStorageWrite, storageWrites } from "./webgl/image-writes";
-import {
-  blitPresentTarget,
-  ensurePresentTarget,
-} from "./webgl/present-target";
-import { buildVirtualConnectorMode, connectorModeSize } from "./dri/kms-registry";
 import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
 import {
   allocateKernelScratchRegion,
+  checkedKernelExportPointer,
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
@@ -132,35 +88,7 @@ interface WasmPosixKernelRuntimeAccess {
   readonly instance: () => WebAssembly.Instance | null;
   readonly memory: () => WebAssembly.Memory | null;
   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
-}
-
-interface KernelGraphicsAccess {
-  readonly withGraphicsState: <T>(gl: WebGL2RenderingContext, work: () => T) => T;
-  /** `commits`: the CRTC's kernel commit count, part of what a reused
-   *  direct presentation must match. */
-  readonly gpuScanout: (fb: HostScanout, canvas: OffscreenCanvas, allowDirect: boolean, crtcId: number,
-    commits?: number) => { direct: true } | { direct: false; pixels: Uint8Array<ArrayBuffer> } | null;
-  /** Re-present a GL-owned CRTC's last window frame if its color stage or
-   *  the cursor it blends changed since that frame was shown. */
-  readonly presentCrtcOutput: (crtcId: number) => void;
-  /** A dark CRTC (`KmsRegistry.isDark`): clear the native WebGL2 output it
-   *  was last shown through (a GL session that owns the canvas, or direct
-   *  GPU scanout) to black. Returns whether a context was cleared. */
-  readonly blankCrtcOutput: (crtcId: number) => boolean;
-}
-const kernelGraphicsAccess = new WeakMap<WasmPosixKernel, KernelGraphicsAccess>();
-
-/** A CRTC's last accepted direct GPU presentation and what it depended on. */
-type DirectPresentation = {
-  canvas: OffscreenCanvas; storage: GpuScanoutStorage; bo: number; fbId: number; commits: number | undefined;
-  stage: string | null; x: number; y: number; width: number; height: number; loss: number; epoch: number;
-};
-
-/** Native graphics operations expose no Instance, Memory or kernel gate. */
-export function getKernelGraphicsAccess(kernel: WasmPosixKernel): KernelGraphicsAccess {
-  const access = intrinsicApply(intrinsicWeakMapGet, kernelGraphicsAccess, [kernel]) as KernelGraphicsAccess | undefined;
-  if (!access) throw new Error("Unknown graphics device runtime");
-  return access;
+  readonly soleGroupMemory: () => WebAssembly.Memory | null;
 }
 
 // Package-private authority used by kernel-worker.ts. It is intentionally not
@@ -265,7 +193,6 @@ const intrinsicReflectConstruct = Reflect.construct;
 const intrinsicObjectCreate = Object.create;
 const intrinsicObjectDefineProperty = Object.defineProperty;
 const intrinsicObjectFreeze = Object.freeze;
-const intrinsicObjectKeys = Object.keys;
 const intrinsicWasmCompile = WebAssembly.compile;
 const intrinsicWasmInstantiate = WebAssembly.instantiate;
 const intrinsicWasmMemoryBuffer = Object.getOwnPropertyDescriptor(
@@ -821,18 +748,26 @@ const WASM_STATFS_SIZE = STRUCT_SIZE_WASM_STATFS;
 /** Size of the WasmDirent struct: d_ino(u64) + d_type(u32) + d_namlen(u32). */
 const WASM_DIRENT_SIZE = STRUCT_SIZE_WASM_DIRENT;
 
-/**
- * A KMS display as the embedder reports it: its size in device pixels, and
- * optionally its physical size in millimetres. A browser derives the physical
- * size from the CSS box (CSS defines 96 px per inch), so a client computing
- * DPI from it gets the page's device-pixel ratio — the scale a HiDPI screen
- * needs. Absent means unknown (a host with no display).
- */
+/** A KMS display size in pixels: the size a presenter draws at, or the
+ *  connector's preferred mode as the kernel derived it. */
 export interface KmsDisplaySize {
   width: number;
   height: number;
-  mmWidth?: number;
-  mmHeight?: number;
+}
+
+/** A display reported as a reference grid (CSS pixels over the image's
+ *  scale) rather than device pixels, with the image's declared maximum
+ *  mode. See `CentralizedKernelWorker.setKmsDisplaySize`. */
+export interface KmsDisplayGrid {
+  maximum?: { width: number; height: number };
+}
+
+/** What a display report resolves with: the connector's preferred mode as
+ *  the kernel derived it, and the size presenters draw at (absent until a
+ *  visible size has been reported). */
+export interface KmsDisplayReportResult {
+  mode: KmsDisplaySize;
+  display?: KmsDisplaySize;
 }
 
 export interface KernelCallbacks {
@@ -846,11 +781,9 @@ export interface KernelCallbacks {
   onStdout?: (data: Uint8Array) => void;
   onStderr?: (data: Uint8Array) => void;
   /**
-   * Resolve the wasm `Memory` for `pid`. The GL bridge reads cmdbuf bytes
-   * directly out of the process's Memory SAB on `host_gl_submit` and
-   * `host_gl_query`, so the embedder must thread its per-pid memory map
-   * through this callback. Returning `undefined` is interpreted as "the
-   * process is gone" and turns the GL call into a silent no-op.
+   * Resolve the wasm `Memory` for `pid`, the source of process-copy and
+   * wait-completion imports when `getProcessAddressSpace` is absent.
+   * Returning `undefined` means "the process is gone".
    */
   getProcessMemory?: (pid: number) => WebAssembly.Memory | undefined;
   /** Exact current source for process-copy and wait-completion imports. Native
@@ -891,64 +824,12 @@ export interface KernelCallbacks {
     target: object,
   ) => void;
   /**
-   * Resolve the KMS scanout canvas for `crtcId`, if one is registered.
-   * Used by `host_gl_create_context` to auto-attach the canvas to the
-   * DRM-master pid's GL binding so user programs that drive the modeset
-   * stack (drmModeSetCrtc + eglCreateContext) don't have to call
-   * `gl.attachCanvas` separately. Returning `undefined` keeps the
-   * legacy "embedder must call attachCanvas manually" path alive.
+   * The kernel's kgpu outbox went from empty to non-empty
+   * (`host_kgpu_kick`). Called synchronously from inside the kernel entry
+   * that queued the record, so it must not re-enter the kernel: it only
+   * schedules a later entry that drains the outbox until it is empty.
    */
-  getKmsCanvas?: (crtcId: number) => OffscreenCanvas | HTMLCanvasElement | undefined;
-  /**
-   * List the CRTC ids for which the embedder has registered a scanout
-   * canvas. `host_gl_create_context` uses this to auto-attach when a
-   * DRM-master pid creates its GL context *before* it has bound an FB
-   * with `drmModeSetCrtc` — the ordering SDL2's KMSDRM backend uses
-   * (it defers the first `drmModeSetCrtc` to the first `SwapWindow`,
-   * after `eglCreateContext` and all shader compiles). Without this,
-   * such a pid's context is built with no canvas and every GLES call
-   * silently no-ops. Returning `[]` (or omitting the callback) keeps
-   * the FB-binding-first behavior.
-   */
-  getKmsCrtcIds?: () => number[];
-  /**
-   * Notify the embedder that GL has claimed the canvas for `crtcId`.
-   * The KMS vblank pump uses this to skip the CPU `putImageData` blit
-   * for canvases now painted directly by WebGL2. Idempotent.
-   */
-  markKmsCanvasGlOwned?: (crtcId: number) => void;
-  /** A canvas-backed GL frame has actually been presented on this CRTC. */
-  onKmsGlPresented?: (crtcId: number) => void;
-  onKmsCanvasUpdated?: (crtcId: number) => void;
-  /**
-   * Inverse of `markKmsCanvasGlOwned`: the GL session that claimed the
-   * canvas is gone (context destroyed or renderD128 session terminated),
-   * so the pump presenter should resume in its pre-claim mode. Fired on
-   * a GPU compositor's runtime degrade to its CPU path. Idempotent.
-   */
-  markKmsCanvasGlReleased?: (crtcId: number) => void;
-  /**
-   * Embedder-reported display size (device pixels) for the KMS scanout,
-   * if one has been registered via `setKmsDisplaySize`. Used by
-   * `host_kms_mode_info` to advertise a connector mode matching the
-   * display's aspect ratio, so mode-picking clients fill the pane
-   * without letterboxing. `undefined` → the 1920x1080 default.
-   */
-  getKmsDisplaySize?: () => KmsDisplaySize | undefined;
-  /**
-   * A program has pointed a CRTC at a framebuffer (SETCRTC or PAGE_FLIP).
-   * From here on its page flips retire at vblank, so the host must be
-   * ticking kernel_vblank even with no canvas attached (a Node host, a
-   * headless test). The worker starts its vblank pump on this signal rather
-   * than running it on every kernel, most of which never touch KMS.
-   */
-  onKmsScanoutActive?: () => void;
-  /**
-   * A SETCRTC/PAGE_FLIP latched `fbId` onto `crtcId`; `width`/`height`
-   * are that framebuffer's dimensions. This is scanout state only: the
-   * absolute pointer device retains its fixed range across modesets.
-   */
-  onKmsScanoutFb?: (crtcId: number, width: number, height: number) => void;
+  onKgpuKick?: () => void;
 }
 
 export class WasmPosixKernel {
@@ -1068,546 +949,13 @@ export class WasmPosixKernel {
    * Node) read this on each frame.
    */
   readonly framebuffers = new FramebufferRegistry();
-  /**
-   * Live GBM buffer objects on `/dev/dri/renderD128` reported by the
-   * kernel via `host_gbm_bo_*`. Pixel storage for the v1 CpuShared
-   * tier lives in the process's wasm Memory at the bind range;
-   * consumers read pixels by projecting that range onto the process
-   * Memory SAB (same model as the mmap-based framebuffer binding).
-   */
-  // A mapping fault (a lost final writeback of a kernel-unmapped range, a
-  // mapping that cannot detach) is a fatal host fault.
-  readonly bos = new GbmBoRegistry({ onFault: fault => this.callbacks.onHostFault?.(fault) });
-  readonly kms = new KmsRegistry(this.bos, (bo, width, height) => this.gpuCursor(bo, width, height));
-  /**
-   * Live `/dev/dri/renderD128` GLES sessions. The kernel reports
-   * binds/unbinds via `host_gl_*`; the bridge in `webgl/bridge.ts`
-   * decodes the cmdbuf TLV stream against a per-pid `WebGL2RenderingContext`
-   * once the embedder has attached a canvas.
-   */
-  readonly gl = new GlContextRegistry();
-  /**
-   * Worker-side submit lanes. The compositor (current DRM_MASTER on
-   * card0) jumps ahead of clients; clients round-robin. Drain runs
-   * synchronously inside `host_gl_submit`. Frames own their validated bytes;
-   * deferred execution still requires context/surface lifetime and ordering.
-   *
-   * Muxers keyed by `WebGL2RenderingContext` so pids sharing a canvas
-   * share a muxer; `WeakMap` drops the muxer when the context is GC'd.
-   */
-  private gl_submit_queue = new SubmitQueue(
-    binding => this.#isMasterGlBinding(binding),
-    binding => binding.gl ? this.gl.retainSubmitExecution(binding, this.glMuxerFor(binding.gl)) : null,
-  );
-  private gl_muxers = new WeakMap<WebGL2RenderingContext, GlMuxer>();
-  // Physical GPU resource ownership is device-wide, independent of DRM master
-  // and of the first process that happens to create an EGL context.
-  #deviceGl: WebGL2RenderingContext | null = null;
-  // GL fences on a separate native context that the kernel exported as
-  // sync_files, by kernel export id. Each lease pins its native fence until
-  // the kernel releases the export (its last sync_file/syncobj reference).
-  #exportedFences = new Map<number, GlFenceLease>();
-
-  /** Exported separate-context GL fences the host retains for the kernel. */
-  exportedFenceCount(): number { return this.#exportedFences.size; }
-
-  /** The kernel dropped its last reference to export `id`. An id this host
-   * never retained is a kernel/host protocol fault. */
-  releaseExportedFence(id: number): void {
-    const lease = this.#exportedFences.get(id);
-    if (!lease) throw new Error(`kernel released unknown GL fence export ${id}`);
-    this.#exportedFences.delete(id);
-    this.gl_muxers.get(lease.context)?.captureCurrentErrors();
-    lease.release();
-  }
-
-  /** Observe export `id`'s native status for a kernel waiter: true when
-   * signaled, false while pending, "lost" when its context was lost (the
-   * fence can then never signal; the kernel completes it with an error). A
-   * failed observation on a live context is a host fault. */
-  pollExportedFence(id: number): boolean | "lost" {
-    const lease = this.#exportedFences.get(id);
-    if (!lease) throw new Error(`kernel polled unknown GL fence export ${id}`);
-    if (lease.context.isContextLost()) return "lost";
-    this.gl_muxers.get(lease.context)?.captureCurrentErrors();
-    const signaled = lease.poll(null);
-    if (signaled === null) {
-      if (lease.context.isContextLost()) return "lost";
-      throw new Error(`GL fence export ${id} status could not be observed`);
-    }
-    return signaled;
-  }
-
-  private prepareForeignRetirements(b: GlBinding): boolean {
-    if (b.gl) {
-      const muxer = this.gl_muxers.get(b.gl);
-      const repair = hasNativeRepair(b.gl);
-      // A retirement's guard can own the renderer without owning this muxer.
-      // Revoke its selection before any cleanup or pending inverse can run.
-      if (repair) muxer?.invalidateCurrent();
-      try {
-        // Refuse before cleanup if the selected peer's flags cannot be read,
-        // including when invalidation above retained that unread ownership.
-        // Without a pending repair or retirement, repairNativeState issues no
-        // native call, so nothing could absorb the selected owner's flags:
-        // they stay native and owned until a switch, query or cleanup
-        // captures them. WHY: every submit and query passes here, and a
-        // capture is a synchronous renderer round trip.
-        if (repair) muxer?.captureCurrentErrors();
-        if (!repairNativeState(b.gl)) { muxer?.invalidateCurrent(); return false; }
-      } catch (caught) { muxer?.invalidateCurrent(); rethrowNativeGlFault(caught); return false; }
-    }
-    return true;
-  }
-
-  private glMuxerFor(gl: WebGL2RenderingContext): GlMuxer {
-    let muxer = this.gl_muxers.get(gl);
-    if (!muxer) {
-      muxer = new GlMuxer(gl);
-      this.gl_muxers.set(gl, muxer);
-    }
-    return muxer;
-  }
-
-  private drainGlSubmits(maxFrames=Infinity):number {
-    return drainSubmitQueue(this.gl_submit_queue,
-      binding=>binding.gl ? this.glMuxerFor(binding.gl) : null,
-      (binding,offset,length)=>{
-        const capture=(gl:WebGL2RenderingContext)=>this.gl_muxers.get(gl)?.captureCurrentErrors();
-        return decodeAndDispatch(binding,offset,length,{
-          before:()=>{
-            if(!this.gl.cpuImages.prepare(binding,this.bos,capture))return false;
-            this.gl.cpuImages.begin(binding);return true;
-          },
-          after:()=>this.gl.cpuImages.publish(binding,this.bos,capture),
-        });
-      },maxFrames);
-  }
-
-
-  private withGraphicsState<T>(gl: WebGL2RenderingContext, work: () => T): T {
-    const muxer = this.glMuxerFor(gl);
-    // Generic native work may write constants absent every guest shadow.
-    if (!muxer.prepareRetirement(true) || !repairNativeState(gl))
-      throw new Error("Native graphics state is not ready for device presentation");
-    try {
-      const result = work();
-      const errors: number[] = [];
-      captureNativeGlErrors(gl, { errors });
-      if (errors.length) throw new Error(`Device graphics operation failed: ${errors.join(",")}`);
-      return result;
-    } finally { muxer.invalidateCurrent(); }
-  }
-
-  /** GPU-tier storage of a YUV plane's bo: a GBM GPU buffer, or an exported
-   * GLES image read through its scanout framebuffer. */
-  #planarPlaneStorage(bo: number): PlanarPlaneStorage | undefined {
-    const gpu = this.gl.gpuBo(bo);
-    if (gpu) return { gl: gpu.gl, native: gpu.tex, read: gpu.fbo, w: gpu.w, h: gpu.h, internalFormat: gpu.internalFormat };
-    const exported = this.gl.exportedImage(bo);
-    if (!exported) return undefined;
-    const scanout = this.scanoutStorage(bo);
-    // Every format a plane can have (R8, RG8) is readable; a missing reader
-    // is a renderer that failed or was lost, not a CPU-tier plane.
-    if (!scanout) throw new Error(`Exported image of bo ${bo} has no reader`);
-    return { gl: exported.gl, native: exported.native, read: scanout.fbo, w: exported.width, h: exported.height,
-      internalFormat: exported.format };
-  }
-
-  /** A private native pass converting a YUV image (yuv-gpu-convert.ts),
-   * entered from inside `b`'s command stream: the outgoing owner's errors are
-   * captured first, the guest context is replayed in full afterwards, and
-   * `b` is selected again before its next command. The pass runs host code
-   * on validated objects, so a native error in it is a fatal host fault. */
-  #planarConversionPass(b: GlBinding, work: () => void): boolean {
-    const gl = b.gl;
-    if (!gl || gl.isContextLost()) return false;
-    const muxer = this.glMuxerFor(gl);
-    if (!muxer.prepareRetirement(true) || !repairNativeState(gl)) {
-      muxer.invalidateCurrent();
-      return false;
-    }
-    try {
-      work();
-      const errors: number[] = [];
-      captureNativeGlErrors(gl, { errors });
-      if (errors.length && !gl.isContextLost())
-        nativeGlFault(`YUV image conversion raised GL errors ${errors.map(e => `0x${e.toString(16)}`).join(",")}`);
-    } catch (caught) {
-      rethrowNativeGlFault(caught);
-      muxer.invalidateCurrent();
-      if (gl.isContextLost()) return false;
-      nativeGlFault("YUV image conversion failed", caught);
-    }
-    muxer.invalidateCurrent();
-    if (gl.isContextLost()) return false;
-    muxer.switchTo(b);
-    return true;
-  }
-
-  /** Only fixed scanout and GBM front helpers may borrow selected device state:
-   * success proves their complete checked inverse, unlike a generic presenter. */
-  private withRestoredGraphicsState<T>(gl: WebGL2RenderingContext, work: () => T): T {
-    const muxer = this.glMuxerFor(gl);
-    try {
-      muxer.captureCurrentErrors();
-      // WHY: pending native cleanup may change selectors independently of
-      // this owner; invalidate before it can mutate.
-      if (hasNativeRepair(gl)) muxer.invalidateCurrent();
-      if (!repairNativeState(gl)) throw new Error("Native graphics restoration remains pending");
-      const result = work();
-      const errors: number[] = [];
-      captureNativeGlErrors(gl, { errors });
-      if (errors.length) throw new Error(`Device graphics operation failed: ${errors.join(",")}`);
-      if (gl.isContextLost() || hasNativeRepair(gl))
-        throw new Error("Device graphics state was not restored");
-      return result;
-    } catch (error) {
-      muxer.invalidateCurrent();
-      throw error;
-    }
-  }
-
-  /** KMS reads a GBM GPU bo's framebuffer, or a framebuffer over an exported
-   * GLES image made (once, with the selected owner's errors captured first)
-   * on its first scanout. Undefined: not GPU-tier. Null: not presentable. */
-  private scanoutStorage(bo: number): GpuScanoutStorage | null | undefined {
-    const source = this.gl.scanoutSource(bo);
-    if (!source || !("native" in source)) return source;
-    if (source.scanout || source.gl.isContextLost()) return source.scanout ?? null;
-    return this.withRestoredGraphicsState(source.gl, () => exportedImageScanout(source));
-  }
-
-  /** The native storage whose image write count (image-writes.ts) covers
-   * every write to a GPU-tier scanout source: a GBM GPU bo's texture, or the
-   * canonical storage of an exported GLES image. */
-  #scanoutContent(bo: number): object | null {
-    const source = this.gl.scanoutSource(bo);
-    if (!source) return null;
-    return "native" in source ? source.native : source.tex;
-  }
-
-  /** The last accepted GPU cursor readback (at most 64x64 RGBA). WHY: the
-   * vblank pump observes the cursor plane 60 times a second, and a native
-   * readback costs a readPixels plus the device state borrow around it
-   * (dozens of synchronous GL calls). Every write to image storage advances
-   * its write count (image-writes.ts, the same contract CPU-tier mirrors and
-   * EGLImage siblings rely on), so while the bo, its native storage, the
-   * renderer's loss count and the storage's write count are all unchanged,
-   * a readback would return exactly these bytes. The bytes are an owned copy
-   * the registry only reads; no guest view or native object is retained
-   * beyond the identities compared here. */
-  #cursorReadback: {
-    bo: number; storage: GpuScanoutStorage; content: object; width: number; height: number;
-    writes: number; loss: number; pixels: Uint8Array<ArrayBuffer>;
-  } | null = null;
-
-  private gpuCursor(bo: number, width: number, height: number): Uint8Array<ArrayBuffer> | null | undefined {
-    const storage = this.scanoutStorage(bo);
-    if (!storage) { this.#cursorReadback = null; return storage; }
-    if (storage.gl.isContextLost()) {
-      this.#cursorReadback = null;
-      this.glMuxerFor(storage.gl).invalidateCurrent();
-      return null;
-    }
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1
-        || width > 64 || height > 64 || width > storage.w || height > storage.h)
-      throw new Error("Invalid GPU cursor storage dimensions");
-    const content = this.#scanoutContent(bo);
-    const last = this.#cursorReadback;
-    // A pending native repair keeps the full path, which performs it first.
-    const reusable = !!content && !!last && last.bo === bo && last.storage === storage && last.content === content
-      && last.width === width && last.height === height && last.writes === storageWrites(content).count
-      && last.loss === rendererLossCount(storage.gl) && !hasNativeRepair(storage.gl);
-    if (reusable && !imageWriteAudit()) return last.pixels;
-    this.#cursorReadback = null;
-    // Read before the readback: a write during it must not be reused as clean.
-    const writes = content ? storageWrites(content).count : 0;
-    const pixels = this.withRestoredGraphicsState(storage.gl, () => {
-      const pixels = readGpuScanout(storage, width, height);
-      if (!pixels) throw new Error("GPU cursor readback failed");
-      return pixels;
-    });
-    // The audit (image-writes.ts) reads back anyway: changed pixels behind
-    // an unchanged count are a write path that does not count its writes.
-    if (reusable && last.pixels.some((value, i) => value !== pixels[i]))
-      throw new Error(`GPU cursor storage of BO ${bo} changed without a counted write: an image write path ` +
-        "does not advance its storage's write count (image-writes.ts)");
-    if (content && storageWrites(content).count === writes)
-      this.#cursorReadback = { bo, storage, content, width, height, writes, loss: rendererLossCount(storage.gl), pixels };
-    return pixels;
-  }
-
-  /** The CRTC color stage on each GL-owned CRTC's canvas context while the
-   * CRTC has a LUT (kms-color-stage.ts). It holds the CRTC's last frame
-   * before the stage, so a changed LUT or a moved cursor can be shown on a
-   * frame the guest does not present again, and the frame restored as it
-   * was presented when the LUT is cleared. */
-  #colorStages = new Map<number, KmsColorStage>();
-
-  /** The CRTC's stage on `gl`, built on first use. Caller holds
-   * `withGraphicsState(gl)`. Building fails loudly: a CRTC with a LUT must
-   * not be shown without it. */
-  #colorStage(crtcId: number, gl: WebGL2RenderingContext): KmsColorStage {
-    const existing = this.#colorStages.get(crtcId);
-    if (existing?.usable(gl)) return existing;
-    // A stage on another (or a lost and restored) context has nothing left
-    // to retain on this one; its objects die with their context.
-    if (existing && existing.gl !== gl && !existing.gl.isContextLost()) existing.release();
-    const stage = KmsColorStage.create(gl);
-    this.#colorStages.set(crtcId, stage);
-    return stage;
-  }
-
-  /** The LUT was cleared (or the CRTC left GL presentation): free the
-   * stage's frame-sized textures. Must not run inside another graphics
-   * scope. */
-  #releaseColorStage(crtcId: number): void {
-    const stage = this.#colorStages.get(crtcId);
-    if (!stage) return;
-    this.#colorStages.delete(crtcId);
-    if (!stage.gl.isContextLost()) this.withGraphicsState(stage.gl, () => stage.release());
-  }
-
-  /** Copy a frame into the CRTC's stage and show it through the stage on
-   * `gl`'s default framebuffer: cursor blended, then the LUT. `read` is the
-   * frame's framebuffer (null: the default framebuffer itself); `topFirst`
-   * says its rows are in KMS order; `opaque` that it is a primary plane;
-   * `internalFormat` the frame's storage (a 10-bit or half-float frame is
-   * reduced to 8 bits by the stage, as every presenter reduces it). */
-  #presentThroughStage(crtcId: number, gl: WebGL2RenderingContext, read: WebGLFramebuffer | null,
-      x: number, y: number, width: number, height: number, topFirst: boolean, opaque: boolean,
-      internalFormat?: number): void {
-    this.withGraphicsState(gl, () => {
-      const stage = this.#colorStage(crtcId, gl);
-      stage.capture(read, x, y, width, height, topFirst, opaque, internalFormat);
-      stage.present(this.kms.gamma(crtcId), this.kms.currentCursor());
-    });
-  }
-
-  /** A GL session presented its window (`surface`'s present target) to the
-   * default framebuffer. On a KMS canvas that is the CRTC's output. */
-  #presentWindowFrame(b: GlBinding, surface: GlSurfaceResources = b.drawSurface ?? b.surface): void {
-    const crtcId = b.claimedKmsCrtc;
-    // A dark CRTC shows black: the session's frame does not reach it.
-    if (crtcId != null && this.kms.isDark(crtcId) && b.gl) {
-      this.#clearToBlack(crtcId, b.gl);
-      return;
-    }
-    const target = surface.presentTarget;
-    if (crtcId == null || !this.kms.gamma(crtcId) || !b.gl || !target) {
-      if (crtcId != null) this.#releaseColorStage(crtcId);
-      blitPresentTarget(b, surface);
-      return;
-    }
-    this.#presentThroughStage(crtcId, b.gl, target.fbo, 0, 0, target.w, target.h, false, false);
-  }
-
-  /** A GL session's frame went straight to the KMS canvas (its present
-   * target did not exist yet): pass it through the CRTC color stage. */
-  #presentDirectFrame(b: GlBinding): void {
-    const crtcId = b.claimedKmsCrtc;
-    if (crtcId == null) return;
-    // The frame went straight to the canvas; a dark CRTC still shows black.
-    if (this.kms.isDark(crtcId) && b.gl) {
-      this.#clearToBlack(crtcId, b.gl);
-      return;
-    }
-    if (!this.kms.gamma(crtcId) || !b.gl || !b.canvas) {
-      this.#releaseColorStage(crtcId);
-      return;
-    }
-    this.#presentThroughStage(crtcId, b.gl, null, 0, 0, b.canvas.width, b.canvas.height, false, false);
-  }
-
-  /** Re-present a GL-owned CRTC's frame when its color stage or the cursor
-   * it blends changed since that frame was shown; restore the frame as it
-   * was presented when the stage ends. A CRTC without a LUT or a stage has
-   * nothing to do. */
-  private presentCrtcOutput(crtcId: number): void {
-    const gamma = this.kms.gamma(crtcId);
-    const stage = this.#colorStages.get(crtcId);
-    if (!gamma && !stage) return;
-    const b = this.gl.list().find(other => other.claimedKmsCrtc === crtcId && other.gl && other.canvas);
-    if (!b?.gl || !b.canvas) {
-      this.#releaseColorStage(crtcId);
-      return;
-    }
-    const gl = b.gl, canvas = b.canvas;
-    if (gl.isContextLost()) {
-      this.glMuxerFor(gl).invalidateCurrent();
-      return;
-    }
-    const cursor = this.kms.currentCursor();
-    if (stage?.usable(gl) && stage.hasFrame && stage.shown === KmsColorStage.key(gamma, cursor)) return;
-    if (!gamma) {
-      // The stage ended: show the retained frame as the session presented
-      // it (the cursor is back on its overlay), then free the stage.
-      if (stage?.usable(gl) && stage.hasFrame) {
-        this.withGraphicsState(gl, () => stage.present(null, null));
-        this.callbacks.onKmsCanvasUpdated?.(crtcId);
-      }
-      this.#releaseColorStage(crtcId);
-      return;
-    }
-    if (stage?.usable(gl) && stage.hasFrame) {
-      this.withGraphicsState(gl, () => stage.present(gamma, cursor));
-      this.callbacks.onKmsCanvasUpdated?.(crtcId);
-      return;
-    }
-    // The stage has just begun: the canvas still shows the session's last
-    // frame as it presented it.
-    this.#presentThroughStage(crtcId, gl, null, 0, 0, canvas.width, canvas.height, false, false);
-    this.callbacks.onKmsCanvasUpdated?.(crtcId);
-  }
-
-  /** The WebGL2 context each CRTC's frames last reached the canvas
-   *  through by direct GPU scanout, so a dark CRTC can be cleared there. */
-  #directScanoutGl = new Map<number, WebGL2RenderingContext>();
-
-  /** Clear `gl`'s default framebuffer (the canvas) to opaque black: the
-   *  output of a CRTC that scans out nothing. The color stage, if any, has
-   *  no frame to show until the CRTC lights again. */
-  #clearToBlack(crtcId: number, gl: WebGL2RenderingContext): void {
-    this.#releaseColorStage(crtcId);
-    if (gl.isContextLost()) return;
-    this.withGraphicsState(gl, () => {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.disable(gl.SCISSOR_TEST);
-      gl.colorMask(true, true, true, true);
-      gl.clearColor(0, 0, 0, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    });
-  }
-
-  private blankCrtcOutput(crtcId: number): boolean {
-    const owner = this.gl.list().find(b => b.claimedKmsCrtc === crtcId && b.gl && b.canvas);
-    const gl = owner?.gl ?? this.#directScanoutGl.get(crtcId);
-    if (!gl) return false;
-    this.#clearToBlack(crtcId, gl);
-    return true;
-  }
-
-  /** Each CRTC's last accepted direct presentation (see #presentedDirect). */
-  #directPresentations = new Map<number, DirectPresentation>();
-
-  /** Whether the canvas already shows exactly what presenting `fb` would
-   * draw. WHY: the vblank pump presents every GPU-tier CRTC 60 times a
-   * second, and each direct present borrows device state around a blit
-   * (dozens of synchronous GL calls) even on an idle desktop. The canvas
-   * keeps its last frame (preserveDrawingBuffer, checked on the context the
-   * frame was drawn with), so a present is redundant while: the same storage
-   * of the same bo is latched through the same framebuffer at the same
-   * commit and viewport, the canvas has the framebuffer's size, the color
-   * stage would show the same LUT and cursor, the renderer was not lost
-   * since, no native repair is pending, and no call that can change pixels
-   * has been made on the context since the presentation (context-writes.ts:
-   * this covers writes to the source storage and every other writer of the
-   * canvas, guest or host, without enumerating them). A canvas resize, even
-   * to the same size, only happens below and changes the epoch's premise. */
-  #presentedDirect(crtcId: number, fb: HostScanout, canvas: OffscreenCanvas, storage: GpuScanoutStorage,
-      stage: string | null, commits: number | undefined): boolean {
-    const last = this.#directPresentations.get(crtcId);
-    return !!last && last.canvas === canvas && last.storage === storage && last.bo === fb.bo_id
-      && last.fbId === fb.fb_id && last.commits === commits && last.stage === stage
-      && last.x === fb.x && last.y === fb.y && last.width === fb.width && last.height === fb.height
-      && canvas.width === fb.width && canvas.height === fb.height
-      && last.loss === rendererLossCount(storage.gl) && !hasNativeRepair(storage.gl)
-      && last.epoch === contextWriteEpoch(storage.gl);
-  }
-
-  /** Record an accepted direct presentation, taking the write epoch after it
-   * (its own blit counts). A context that does not preserve its drawing
-   * buffer is never recorded. */
-  #recordDirectPresentation(crtcId: number, fb: HostScanout, canvas: OffscreenCanvas, storage: GpuScanoutStorage,
-      stage: string | null, commits: number | undefined): void {
-    this.callbacks.onKmsCanvasUpdated?.(crtcId);
-    const gl = storage.gl;
-    if (gl.isContextLost() || gl.getContextAttributes?.()?.preserveDrawingBuffer !== true) return;
-    this.#directPresentations.set(crtcId, { canvas, storage, bo: fb.bo_id, fbId: fb.fb_id, commits, stage,
-      x: fb.x, y: fb.y, width: fb.width, height: fb.height, loss: rendererLossCount(gl), epoch: contextWriteEpoch(gl) });
-  }
-
-  private gpuScanout(fb: HostScanout, canvas: OffscreenCanvas, allowDirect: boolean, crtcId: number, commits?: number):
-      { direct: true } | { direct: false; pixels: Uint8Array<ArrayBuffer> } | null {
-    const storage = this.scanoutStorage(fb.bo_id);
-    if (!storage) { this.#directPresentations.delete(crtcId); return null; }
-    // Context loss already reaches the guest through its EGL/GL failure
-    // channel. A device tick must stand down rather than kill the machine.
-    if (storage.gl.isContextLost()) {
-      this.#directPresentations.delete(crtcId);
-      this.glMuxerFor(storage.gl).invalidateCurrent();
-      return null;
-    }
-    if (fb.x + fb.width > storage.w || fb.y + fb.height > storage.h)
-      throw new Error("Invalid GPU scanout storage dimensions");
-    const direct = allowDirect && canvas.getContext("webgl2") === storage.gl;
-    if (direct) this.#directScanoutGl.set(crtcId, storage.gl);
-    // A LUT, or a 10-bit/half-float buffer reduced to the 8-bit output,
-    // needs the CRTC output stage; any other buffer blits as it is.
-    const staged = direct && (!!this.kms.gamma(crtcId) || scanoutNeedsReduction(storage));
-    const stage = staged ? KmsColorStage.key(this.kms.gamma(crtcId), this.kms.currentCursor()) : null;
-    if (direct && this.#presentedDirect(crtcId, fb, canvas, storage, stage, commits)) return { direct: true };
-    // Whatever happens below, the canvas no longer provably shows the record.
-    this.#directPresentations.delete(crtcId);
-    if (staged) {
-      if (canvas.width !== fb.width || canvas.height !== fb.height) {
-        canvas.width = fb.width; canvas.height = fb.height;
-      }
-      // KMS buffers hold the top row first; the primary plane is opaque.
-      this.#presentThroughStage(crtcId, storage.gl, storage.fbo, fb.x, fb.y, fb.width, fb.height, true, true,
-        storage.internalFormat);
-      this.#recordDirectPresentation(crtcId, fb, canvas, storage, stage, commits);
-      return { direct: true };
-    }
-    if (direct) this.#releaseColorStage(crtcId);
-    const frame = this.withRestoredGraphicsState(storage.gl, () => {
-      if (direct) {
-        if (canvas.width !== fb.width || canvas.height !== fb.height) {
-          // A drawing-buffer resize is outside the helper's selector inverse.
-          this.glMuxerFor(storage.gl).invalidateCurrent();
-          canvas.width = fb.width; canvas.height = fb.height;
-        }
-        if (!drawGpuScanout(storage, fb.width, fb.height, fb.x, fb.y)) throw new Error("GPU scanout blit failed");
-        return { direct: true } as const;
-      }
-      const pixels = readGpuScanout(storage, fb.width, fb.height, fb.x, fb.y);
-      if (!pixels) throw new Error("GPU scanout readback failed");
-      return { direct: false, pixels } as const;
-    });
-    if (frame.direct) this.#recordDirectPresentation(crtcId, fb, canvas, storage, null, commits);
-    return frame;
-  }
-
+  readonly kms = new KmsRegistry();
   /**
    * Merge additional callbacks into the existing set.
    * Existing callbacks not specified in the argument are preserved.
    */
   mergeCallbacks(callbacks: Partial<KernelCallbacks>): void {
     this.callbacks = { ...this.callbacks, ...callbacks };
-  }
-
-  /**
-   * Attach the KMS scanout canvas to `pid`'s GL binding and build its
-   * WebGL2 context when its display file holds DRM master and the embedder has
-   * registered a scanout canvas — independent of whether the pid has yet
-   * bound an FB with `drmModeSetCrtc`.
-   *
-   * Two orderings must both work:
-   *  - modeset.c: `drmModeSetCrtc` → `eglCreateContext`. A CRTC already
-   *    has an FB bound, so `masterCrtcForFile` resolves the canvas.
-   *  - SDL2 KMSDRM: `eglCreateContext` (+ every shader compile) →
-   *    first `SDL_GL_SwapWindow` → first `drmModeSetCrtc`. At context
-   *    creation no FB is bound, so we fall back to a registered scanout
-   *    CRTC for the master pid. Without this the context is built with
-   *    no canvas, `b.gl` stays null, and every GLES call silently
-   *    no-ops (black screen; audio, on its own `/dev/dsp` path, is fine).
-   *
-   * Idempotent: returns early once `b.gl` exists. Called from
-   * `host_gl_create_context` and `host_kms_set_fb`.
-   */
-  #isMasterGlBinding(binding: GlBinding): boolean {
-    return this.kms.isMasterFile(binding.displayFileId);
   }
 
   /**
@@ -1628,31 +976,11 @@ export class WasmPosixKernel {
   /** Turn an error caught during a committed DRI/GL release into the fatal
    * host fault described at runDriCleanup. */
   private driCleanupFailed(error: unknown, pid: number, operation: string, object: string): never {
-    if (isKernelExportFailure(error) || error instanceof GbmMappingFault || error instanceof DriCleanupFault
-      || error instanceof NativeGlFault) throw error;
+    if (isKernelExportFailure(error) || error instanceof DriCleanupFault) throw error;
     const fault = new DriCleanupFault(operation, pid, object, String((error as Error | null)?.message ?? error), error);
     try { this.callbacks.onHostFault?.(fault); }
     catch (callbackError) { if (isKernelExportFailure(callbackError)) throw callbackError; }
     throw fault;
-  }
-
-  /**
-   * Retire GL sessions whose command memory is gone. Removing the session's
-   * queued frames releases every execution that holds its context unless a
-   * frame's own native cleanup was refused; a context still held after that
-   * has no guaranteed later release, so it is a fatal host fault.
-   */
-  private retireGlSessions(pid: number, sessionId: number | undefined, operation: string, object: string): void {
-    this.runDriCleanup(pid, operation, object, [
-      () => this.releaseClaimedKmsCanvas(pid, sessionId),
-      () => sessionId === undefined ? this.gl_submit_queue.removePid(pid)
-        : this.gl_submit_queue.removeSession(pid, sessionId),
-      () => this.invalidateGlRetirementContexts(pid, sessionId),
-      () => {
-        if (!(sessionId === undefined ? this.gl.unbind(pid) : this.gl.unbind(pid, sessionId)))
-          throw new Error("an accepted execution whose native cleanup failed still holds a retired context");
-      },
-    ]);
   }
 
   #kernelIdentity(value: bigint, label: string): bigint {
@@ -1665,110 +993,6 @@ export class WasmPosixKernel {
     return identity;
   }
 
-  private tryAttachKmsGlCanvas(b: GlBinding): void {
-    const pid = b.pid;
-    if (!b) return;
-    if (b.contextId == null) return; // GL context not created yet
-    // A render-node context may already use the device's physical renderer.
-    // Only an exact master file can additionally select the scanout canvas.
-    if (b.gl && (b.canvas || !this.#isMasterGlBinding(b))) return;
-    if (b.surface.kind === 2 && b.surface.gl) {
-      // A previously created pbuffer already owns compatible offscreen
-      // storage. Attaching it as a scanout window would resize the visible
-      // canvas to the pbuffer's dimensions and unnecessarily claim KMS.
-      const gl = b.surface.gl;
-      this.gl_muxers.get(gl)?.captureCurrentErrors();
-      gl.getExtension("EXT_color_buffer_float");
-      gl.getExtension("OES_texture_float_linear");
-      gl.getExtension("EXT_float_blend");
-      b.gl = gl;
-      return;
-    }
-    // The CRTC we attach in this call, if any — used to defer
-    // `markKmsCanvasGlOwned` until a WebGL2 context is confirmed.
-    let attachedCrtc: number | null = this.gl.list().find(other =>
-      other !== b && other.canvas === b.canvas && b.canvas !== null
-      && other.claimedKmsCrtc !== null)?.claimedKmsCrtc ?? null;
-    if (!b.canvas) {
-      // Prefer a CRTC that already has an FB bound (modeset order);
-      // otherwise, if the binding's display file holds master, take a registered scanout
-      // CRTC even without an FB binding yet (SDL2 order — the FB is bound
-      // later, on the first SwapWindow). The kernel advertises a single
-      // CRTC (see kms-registry.ts), so the first registered id is that
-      // CRTC; multi-head would need explicit file-to-CRTC selection here.
-      let crtc = this.kms.masterCrtcForFile(b.displayFileId);
-      if (crtc == null && this.#isMasterGlBinding(b)) {
-        const ids = this.callbacks.getKmsCrtcIds?.() ?? [];
-        crtc = ids.length > 0 ? ids[0] : null;
-      }
-      if (crtc == null) return;
-      const canvas = this.callbacks.getKmsCanvas?.(crtc);
-      if (!canvas) return;
-      // Match the OffscreenCanvas drawing buffer to the kernel-side FB
-      // so glViewport and gl_FragCoord operate on the full surface rather
-      // than the default 300×150 corner. With no FB yet (the SDL2
-      // ordering above), size it to the mode the connector advertises —
-      // the size the program is about to render at. Skipping that leaves
-      // a HiDPI pane on the 1920x1080 default, so the guest renders below
-      // the panel's device-pixel count and the browser upscales it.
-      const fb = b.surfaceSize ?? this.kms.currentFb(crtc)
-        ?? connectorModeSize(this.callbacks.getKmsDisplaySize?.());
-      if (canvas.width !== fb.width || canvas.height !== fb.height) {
-        canvas.width = fb.width;
-        canvas.height = fb.height;
-      }
-      b.canvas = canvas;
-      attachedCrtc = crtc;
-    }
-    if (!b.canvas) return;
-    const ctx = getCanvasWebGl2Context(b.canvas);
-    if (ctx?.isContextLost() || (b.gl && ctx !== b.gl)) {
-      b.canvas = null;
-      return;
-    }
-    if (ctx) {
-      // Enable the WebGL2 float extensions (as #sharedGlContext does) so
-      // RGBA16F framebuffers are renderable and float textures accept
-      // LINEAR filtering. Without these, ping-pong sims (Pavel-style
-      // fluid, GPU-side image processing) hit
-      // GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT silently.
-      ctx.getExtension("EXT_color_buffer_float");
-      ctx.getExtension("OES_texture_float_linear");
-      ctx.getExtension("EXT_float_blend");
-      // Seed the shadow viewport with the actual WebGL2 default (the
-      // canvas drawing-buffer size). Otherwise `defaultShadow()`'s
-      // [0,0,0,0] reaches the context through `GlMuxer.switchTo` the
-      // first time sessions share it and clobbers the implicit default
-      // viewport, so a program that never calls glViewport (SDL2's
-      // KMSDRM/OpenGLES backend) draws into a 0×0 region.
-      b.shadow.viewport = [0, 0, b.canvas.width, b.canvas.height];
-    }
-    b.gl = ctx;
-    // Claim the canvas for GL (disabling the vblank 2D-blit pump for this
-    // CRTC) only once a WebGL2 context truly exists. Marking it earlier
-    // would strand the canvas with neither GL nor the 2D blit if
-    // getContext("webgl2") returned null (e.g. a prior 2D acquisition).
-    if (ctx && attachedCrtc != null) {
-      // Record the claim on the binding. releaseClaimedKmsCanvas reads it to
-      // hand the CRTC back to the pump when this GL session ends; without it
-      // that release is a no-op and the canvas freezes on the last GL frame.
-      b.claimedKmsCrtc = attachedCrtc;
-      if (this.#isMasterGlBinding(b)) this.kms.notePresenter(pid);
-      if (!this.gl.list().some(other => other !== b && other.claimedKmsCrtc === attachedCrtc)) {
-        this.callbacks.markKmsCanvasGlOwned?.(attachedCrtc);
-      }
-      // Render offscreen and flip on present, so the browser never
-      // composites a cleared or half-drawn frame (see present-target.ts).
-      // Failure is non-fatal: the session falls back to drawing straight
-      // at the canvas.
-      this.gl_muxers.get(ctx)?.captureCurrentErrors();
-      ensurePresentTarget(b);
-      // A recreated EGL context retains its per-pid binding object. Its
-      // new default target must still be replayed on the shared context.
-      this.gl_muxers.get(ctx)?.invalidateCurrent();
-    }
-  }
-
   /**
    * Release every device-side alias owned by one process generation.
    *
@@ -1779,23 +1003,12 @@ export class WasmPosixKernel {
    */
   releaseProcessViews(pid: number, transition: "exit" | "exec" = "exit"): void {
     const operation = `${transition} device-view release`;
-    const object = "every GL session and GBM mapping";
-    // Hand a GL-claimed CRTC back to the vblank pump BEFORE unbind, which
-    // deletes the binding that holds `claimedKmsCrtc`. Afterwards the claim
-    // is unreachable, `markKmsCanvasGlReleased` never fires, and both pump
-    // presenters skip the CRTC — the canvas freezes on the dead process's
-    // last GL frame. This backstop runs exactly when the guest-side release
-    // hooks did not: exec, traps, forced termination. The address space is
-    // gone either way, so a release that cannot finish is a fatal host fault.
-    this.retireGlSessions(pid, undefined, operation, object);
+    const object = "every framebuffer";
+    // This backstop runs exactly when the guest-side release hooks did not:
+    // exec, traps, forced termination. The address space is gone either
+    // way, so a release that cannot finish is a fatal host fault.
     this.runDriCleanup(pid, operation, object, [
       () => this.framebuffers.unbind(pid),
-      // WHY: on exec Rust already closed CLOEXEC descriptors. Remaining GEM
-      // handles, scanout and cursor references belong to surviving open
-      // descriptions, not to the old address space. Only their mappings
-      // retire here. A mapping that cannot detach with its final writeback
-      // is a fatal GbmMappingFault, on exec as on exit.
-      () => transition === "exec" ? this.bos.releaseProcessMappings(pid) : this.bos.releaseProcess(pid),
       () => { if (transition === "exit") this.kms.retirePresenter(pid); },
     ]);
   }
@@ -1917,35 +1130,6 @@ export class WasmPosixKernel {
     this.config = config;
     this.io = io;
     this.callbacks = callbacks ?? {};
-    this.bos.setGroupObjectIO({
-      read: (backing, offset, output) => this.#groupMemoryResources.readPages(backing.resource, backing.pages, offset, output),
-      write: (backing, offset, input) => this.#groupMemoryResources.writePages(backing.resource, backing.pages, offset, input),
-    });
-    // A refused native GL deletion or restoration (native-recovery.ts) is a
-    // fatal host fault. This kernel owns the renderers of its worker realm.
-    setNativeGlFaultReporter(fault => this.callbacks.onHostFault?.(fault));
-    // Emulation the GL host could not apply (webgl/diagnostics.ts) is a
-    // non-fatal host diagnostic; without a callback it stays on the console.
-    setGlDiagnosticReporter(diagnostic => {
-      if (this.callbacks.onHostDiagnostic) this.callbacks.onHostDiagnostic(diagnostic);
-      else console.warn(diagnostic.message);
-    });
-    // Test-only native-divergence audit (webgl/native-audit.ts). Records go
-    // out as host diagnostics; a "fatal" divergence is a NativeGlFault, the
-    // same fatal host fault a refused native cleanup is.
-    if (config.glAudit) {
-      configureGlAudit({
-        mode: config.glAudit,
-        sink: record => this.callbacks.onHostDiagnostic?.({
-          pid: record.pid ?? 0, source: "gl-audit", message: JSON.stringify(record),
-        }),
-        fault: message => nativeGlFault(message),
-      });
-    }
-    this.gl.cpuImages.attachPlanarGpu({
-      plane: bo => this.#planarPlaneStorage(bo),
-      pass: (b, work) => this.#planarConversionPass(b, work),
-    });
     if (arguments[3] === wasmPosixKernelTestCapability) {
       const testRuntime = arguments[4] as
         | WasmPosixKernelTestHarnessOptions
@@ -1978,29 +1162,9 @@ export class WasmPosixKernel {
           instance: () => this.#instance,
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
+          soleGroupMemory: () => this.#groupMemoryResources.sole(),
         },
       ],
-    );
-    intrinsicApply(intrinsicWeakMapSet, kernelGraphicsAccess, [this, intrinsicObjectFreeze({
-      withGraphicsState: <T>(gl: WebGL2RenderingContext, work: () => T) => this.withGraphicsState(gl, work),
-      gpuScanout: (fb: HostScanout, canvas: OffscreenCanvas, allowDirect: boolean, crtcId: number, commits?: number) =>
-        this.gpuScanout(fb, canvas, allowDirect, crtcId, commits),
-      presentCrtcOutput: (crtcId: number) => this.presentCrtcOutput(crtcId),
-      blankCrtcOutput: (crtcId: number) => this.blankCrtcOutput(crtcId),
-    })]);
-    // Let the GBM bo registry reach per-pid wasm Memory so the
-    // bind/unbind sync (parent writes → SAB → child reads after PRIME
-    // export+import) actually moves bytes. The closure follows
-    // `mergeCallbacks` because it reads `this.callbacks` at call time.
-    this.bos.setProcessMemoryResolver((pid) =>
-      this.callbacks.getProcessMemory?.(pid),
-    );
-    this.bos.setProcessMemoryCoherence(
-      (pid, memory) => this.callbacks.getProcessMemory?.(pid) === memory
-        ? this.callbacks.getProcessQuiescentEpoch?.(pid) ?? -1n : -1n,
-      (pid, memory) => {
-        if (this.callbacks.getProcessMemory?.(pid) === memory) this.callbacks.onProcessMemoryChanged?.(pid);
-      },
     );
     if (arguments[3] === wasmPosixKernelTestCapability) {
       intrinsicObjectDefineProperty(this, "testAuthority", {
@@ -2227,72 +1391,6 @@ export class WasmPosixKernel {
     }
   }
 
-  /** Hand a GL-claimed KMS canvas back to the vblank pump. Fired from
-   *  context destruction and renderD128 session teardown so a GPU
-   *  compositor that degrades to its CPU path (or exits) doesn't leave
-   *  the canvas frozen on its last GL frame. */
-  private releaseClaimedKmsCanvas(pid: number, sessionId?: number): void {
-    if (sessionId !== undefined) sessionId >>>= 0;
-    const released = new Set<number>();
-    for (const b of this.gl.list()) {
-      if (b.pid !== pid || (sessionId !== undefined && b.sessionId !== sessionId)) continue;
-      if (b.claimedKmsCrtc === null) continue;
-      released.add(b.claimedKmsCrtc);
-      b.claimedKmsCrtc = null;
-      b.canvas = null;
-    }
-    for (const crtc of released) {
-      if (!this.gl.list().some(b => b.claimedKmsCrtc === crtc)) {
-        this.callbacks.markKmsCanvasGlReleased?.(crtc);
-      }
-    }
-  }
-
-  /** A retained fence may use a native context after its EGL creator is gone.
-   * Capture the selected peer's flags before internal fence deletion. */
-  private invalidateGlRetirementContexts(pid: number, sessionId?: number): void {
-    for (const b of this.gl.list()) {
-      if (b.pid !== pid || (sessionId !== undefined && b.sessionId !== sessionId)) continue;
-      const contexts = b.fences.contexts();
-      if (b.gl) contexts.add(b.gl);
-      for (const gl of contexts) this.gl_muxers.get(gl)?.invalidateCurrent();
-    }
-  }
-
-  /** The one virtual GPU's native renderer. A render file permits resource
-   * creation without DRM master. KMS control/presentation still follows exact
-   * file authority and the framebuffer selected by authorized KMS operations. */
-  #sharedGlContext(): WebGL2RenderingContext | null {
-    if (this.#deviceGl && !this.#deviceGl.isContextLost()) return this.#deviceGl;
-    const existing = this.gl.list().find(binding => binding.gl && !binding.gl.isContextLost())?.gl;
-    if (existing) return this.#deviceGl = existing;
-    const accept = (gl: WebGL2RenderingContext) => {
-      gl.getExtension("EXT_color_buffer_float"); gl.getExtension("OES_texture_float_linear");
-      gl.getExtension("EXT_float_blend");
-      return this.#deviceGl = gl;
-    };
-    const options = { antialias: false, premultipliedAlpha: false,
-      depth: true, stencil: true, preserveDrawingBuffer: true };
-    for (const id of this.callbacks.getKmsCrtcIds?.() ?? []) {
-      const canvas = this.callbacks.getKmsCanvas?.(id);
-      const gl = canvas?.getContext("webgl2", options) as WebGL2RenderingContext | null;
-      if (gl && !gl.isContextLost()) return accept(gl);
-    }
-    // An embedder can attach a renderer before any public EGL context
-    // exists. Native-window BO allocation must be able to use that renderer,
-    // including on hosts without a global OffscreenCanvas constructor.
-    for (const binding of this.gl.list()) {
-      if (!binding.canvas) continue;
-      const gl = binding.canvas.getContext("webgl2", options) as WebGL2RenderingContext | null;
-      if (gl && !gl.isContextLost()) return accept(gl);
-    }
-    if (typeof OffscreenCanvas !== "undefined") {
-      const gl = new OffscreenCanvas(1, 1).getContext("webgl2", options);
-      if (gl && !gl.isContextLost()) return accept(gl);
-    }
-    return null;
-  }
-
   #createKernelMemory(pointerWidth: 4 | 8): WebAssembly.Memory {
     // The ceiling is a host budget, not a kernel requirement: the kernel Wasm
     // starts at 24 pages and grows on demand. Engines that charge a declared
@@ -2494,17 +1592,6 @@ export class WasmPosixKernel {
       this.#memoryGeneration = intrinsicObjectFreeze({});
       this.#memory = memory;
       const importObject = this.#buildImportObject(memory);
-      // Test-only GL native-divergence audit: attribute each audited native
-      // call to the GL/KMS/GBM import that made it. Only those function
-      // entries are replaced; env.memory is never read here.
-      if (glAuditOn) {
-        const env = importObject.env as Record<string, unknown>;
-        for (const name of intrinsicObjectKeys(env)) {
-          if (!isGlAuditEntryName(name)) continue;
-          const entry = env[name];
-          if (typeof entry === "function") env[name] = glAuditEntry(name, entry as (...args: unknown[]) => unknown);
-        }
-      }
       const rawInstance =
         this.#testEngine === undefined
           ? await intrinsicApply(
@@ -2519,16 +1606,6 @@ export class WasmPosixKernel {
       );
       this.#bindDeferredTransferSize();
       this.#initializationState = "initialized";
-      const exports = this.#instance.exports;
-      const configureCursor = exports.kernel_kms_cursor_configure;
-      const readCursor = exports.kernel_kms_cursor_read;
-      if (typeof configureCursor === "function" && typeof readCursor === "function") {
-        if (configureCursor(KMS_CURSOR_PROTOCOL_VERSION) !== KMS_CURSOR_PROTOCOL_VERSION) {
-          throw new Error(`Kernel rejected KMS cursor protocol ${KMS_CURSOR_PROTOCOL_VERSION}`);
-        }
-      } else if (configureCursor || readCursor) {
-        throw new Error("Kernel has an incomplete KMS cursor transport");
-      }
       this.#publishHostDirectoryRoots();
     } catch (error) {
       this.#abortInitialization(error);
@@ -3398,870 +2475,6 @@ export class WasmPosixKernel {
             this.#readKernelBytes(srcPtr, len),
           );
         },
-        // /dev/dri/renderD128 hooks. v1 CpuShared tier: pixel storage
-        // for a bo lives in the owning process's wasm Memory at the
-        // bind range. The registry is pure metadata.
-        host_gbm_bo_create: (
-          pid: number,
-          bo_id: number,
-          size: bigint,
-          w: number,
-          h: number,
-          stride: number,
-        ): number => {
-          let checkedSize: number;
-          try {
-            checkedSize = this.#checkedKernelIndex(
-              size,
-              "host_gbm_bo_create size",
-            );
-          } catch (caught) { rethrowNativeGlFault(caught);
-            return -75; // EOVERFLOW
-          }
-          try {
-            this.bos.create({ pid, bo_id, size: checkedSize, w, h, stride });
-            return 0;
-          } catch (caught) { rethrowNativeGlFault(caught);
-            return -12; // ENOMEM
-          }
-        },
-        // WPK_CREATE_GPU_BO: allocate a GPU-tier bo backed by a
-        // WebGLTexture (+FBO) on the shared multiplexer context — no SAB,
-        // unmappable, sampled through GPU views by the compositor and rendered
-        // into by its producer (PR10).
-        //
-        // Render-file resource creation uses the device renderer and does
-        // not require DRM master. A host with no rendering backend returns
-        // ENOSYS before allocation; native allocation failures return ENOMEM.
-        host_gbm_gpu_bo_create: (
-          _pid: number,
-          bo_id: number,
-          width: number,
-          height: number,
-          _format: number,
-          _usage: number,
-        ): number => {
-          let ctx: WebGL2RenderingContext | null;
-          try {
-            ctx = this.#sharedGlContext();
-            if (!ctx) return -38; // No configured rendering backend.
-            this.gl_muxers.get(ctx)?.captureCurrentErrors();
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-          const texId = this.gl.createGpuBo(bo_id, ctx, width, height, _format);
-          if (texId == null) return -12; // -ENOMEM
-          return 0;
-        },
-        host_gbm_bo_destroy: (pid: number, bo_id: number): number => {
-          // Rust's last-reference callback is the lifetime authority for
-          // both tiers. GPU allocations have no CPU registry entry, so a
-          // CPU mirror's destroy event cannot drive native retirement.
-          // The kernel BO is already gone, so a step that cannot finish is a
-          // fatal host fault. Storage an accepted execution still holds is
-          // released by that execution's lease, so retireForeignBo reports
-          // it as retired; false means a native deletion was refused.
-          this.runDriCleanup(pid, "gbm_bo_destroy", `BO ${bo_id}`, [
-            () => this.bos.destroy(pid, bo_id),
-            () => { this.kms.retireCursorBo(bo_id); },
-            () => { for (const b of this.gl.list()) if (b.gl) this.gl_muxers.get(b.gl)?.invalidateCurrent(); },
-            () => {
-              if (!this.gl.retireForeignBo(bo_id))
-                throw new Error("a native GL view or allocation of the buffer could not be deleted");
-            },
-          ]);
-          return DRI_CLEANUP_COMPLETE;
-        },
-        host_gbm_bo_bind: (
-          pid: number,
-          bo_id: number,
-          addr: KernelPointer,
-          len: KernelPointer,
-          boOffset: bigint,
-        ): number => {
-          try {
-            if (typeof boOffset !== "bigint" || boOffset < 0n || boOffset > BigInt(Number.MAX_SAFE_INTEGER)) return -75;
-            // The worker grows and primes process memory after this callback,
-            // so current process-memory bounds are not yet meaningful. The
-            // Rust BO owns this mapping contract; the registry caps later
-            // copies to the BO's size and rechecks current memory bounds.
-            const binding = this.#checkedKernelSpan(
-              addr,
-              len,
-              Number.MAX_SAFE_INTEGER,
-              "host_gbm_bo_bind BO range",
-            );
-            return this.bos.bind(
-              pid,
-              bo_id,
-              binding.offset,
-              binding.length,
-              Number(boOffset),
-              Math.ceil(binding.length / WASM_PAGE_SIZE) * WASM_PAGE_SIZE,
-            );
-          } catch (error) {
-            // A retiring alias whose publication broke a mapping invariant
-            // is fatal, not a refused mapping.
-            if (error instanceof GbmMappingFault || isKernelExportFailure(error)) throw error;
-            return -75; // EOVERFLOW
-          }
-        },
-        host_gbm_bo_bind_group: (pid: number, bo: number, addr: KernelPointer, len: KernelPointer,
-          boOffset: bigint, resource: bigint, pagesPtr: KernelPointer, pagesCount: number, objectLength: KernelPointer): number => {
-          try {
-            if (typeof boOffset !== "bigint" || boOffset < 0n || boOffset > BigInt(Number.MAX_SAFE_INTEGER)) return -75;
-            const span = this.#checkedKernelSpan(addr, len, Number.MAX_SAFE_INTEGER, "group BO virtual mapping");
-            const length = this.#checkedKernelIndex(objectLength, "group BO object length");
-            if (!Number.isInteger(pagesCount) || pagesCount < 1 || pagesCount >= 16384 || pagesCount * WASM_PAGE_SIZE !== length) return -22;
-            const bytes = this.#readKernelBytes(pagesPtr, pagesCount * 4);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            const pages = Object.freeze(Array.from({length: pagesCount}, (_, at) => view.getUint32(at * 4, true)));
-            const identity = BigInt.asUintN(64, resource), extent = this.#groupMemoryResources.pages(identity);
-            if (pages.some(page => page === 0 || page >= extent)) return -14;
-            return this.bos.bindGroup(pid, bo, span.offset, span.length, Number(boOffset),
-              Math.ceil(span.length / WASM_PAGE_SIZE) * WASM_PAGE_SIZE, {resource: identity, pages, length});
-          } catch (error) {
-            if (error instanceof GbmMappingFault || isKernelExportFailure(error)) throw error;
-            return -75;
-          }
-        },
-        host_gbm_bo_unbind: (
-          pid: number,
-          bo_id: number,
-          addr: KernelPointer,
-          len: KernelPointer,
-        ): number => {
-          // The kernel has unmapped the range and will reuse it. A range that
-          // is not an address span, a binding that cannot detach, or a lost
-          // final writeback is a fatal host fault (the registry reports its
-          // own faults as GbmMappingFault).
-          this.runDriCleanup(pid, "gbm_bo_unbind", `BO ${bo_id}`, [() => {
-            const range = this.#checkedKernelSpan(addr,len,Number.MAX_SAFE_INTEGER,"host_gbm_bo_unbind BO range");
-            this.bos.unbind(pid, bo_id, range.offset, range.length);
-          }]);
-          return DRI_CLEANUP_COMPLETE;
-        },
-        // /dev/dri/renderD128 GL hooks. The cmdbuf lives in the process's
-        // wasm Memory SAB; submit/query reach into it via the embedder-
-        // supplied `getProcessMemory` callback. Session identities come
-        // from the kernel's open-description state, not from guest pointers
-        // or a process-only lookup that could select another context.
-        host_gl_bind: (pid: number, addr: KernelPointer, len: KernelPointer, sessionId: number, displayFileId: bigint): void => {
-          const binding = this.#checkedKernelSpan(
-            addr,
-            len,
-            Number.MAX_SAFE_INTEGER,
-            "host_gl_bind process range",
-          );
-          this.gl.bind({
-            pid, sessionId,
-            displayFileId: this.#kernelIdentity(displayFileId, "GL display file identity"),
-            cmdbufAddr: binding.offset,
-            cmdbufLen: binding.length,
-          });
-        },
-        host_gl_unbind: (pid: number, sessionId?: number): number => {
-          // The session's command memory is already gone and will be reused.
-          this.retireGlSessions(pid, sessionId, "gl_unbind",
-            sessionId === undefined ? "every GL session" : `GL session ${sessionId}`);
-          return DRI_CLEANUP_COMPLETE;
-        },
-        host_gl_create_context: (
-          pid: number, ctxId: number,
-          attrsPtr: KernelPointer, attrsLen: KernelPointer, sessionId?: number,
-        ): number => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b) return -5;
-          ctxId >>>= 0;
-          if (b.contextId !== null) return -16;
-          let shareContextId = 0, robustAccess = false;
-          try {
-            const length = this.#checkedKernelIndex(attrsLen, "context creation length");
-            // Empty attributes remain the embedder's independent-context path.
-            // Kernel ioctl creation always supplies the complete 16-byte wire.
-            if (length !== 0) {
-              if (length !== 16) return -22;
-              const bytes = this.#readKernelBytes(attrsPtr, 16);
-              const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-              // Word 2 is GlContextAttrs.flags: only CONTEXT_FLAG_ROBUST_ACCESS.
-              if (![2,3].includes(view.getUint32(0,true)) || (view.getUint32(8,true) & ~1) !== 0
-                  || view.getUint32(12,true) !== 0) return -22;
-              shareContextId = view.getUint32(4,true);
-              robustAccess = (view.getUint32(8,true) & 1) !== 0;
-            }
-          } catch (caught) { rethrowNativeGlFault(caught); return -22; }
-          const source = shareContextId ? this.gl.getContext(pid, shareContextId) : undefined;
-          if (shareContextId && (!source || source === b)) return -22;
-          // A reset share group's objects are gone (EXT_robustness issue 6).
-          if (source && rendererLost(source)) return RENDERER_LOST;
-          const previousCanvas = b.canvas;
-          let failure = -19;
-          try {
-            if (!b.canvas) {
-              const shared = source?.gl ?? this.#sharedGlContext();
-              if (shared && !shared.isContextLost()) {
-                b.gl = shared;
-                this.gl.applyRenderTarget(b);
-              }
-            }
-            b.contextId = ctxId;
-            // EGL robust buffer access: draws keep fetches in range (robust-access.ts).
-            b.robustAccess = robustAccess;
-            this.tryAttachKmsGlCanvas(b);
-            if (b.gl && !b.gl.isContextLost() && (!b.surface.gl || b.surface.gl === b.gl)) {
-              // Scalar prediction also applies without a program journal.
-              // Reserve its receiver/capabilities before context success,
-              // while CPU preparation can still refuse this cold admission.
-              prepareScalarState(b,true);
-              // Losses of this renderer before now belong to earlier owners.
-              observeRendererLoss(b);
-              if (!source) return 0;
-              else if (b.gl === source.gl) {
-                if (this.gl.shareObjects(pid,b.sessionId,source.sessionId)) return 0;
-                failure = -22;
-              }
-            }
-          } catch (caught) { rethrowNativeGlFault(caught);
-            // An unacknowledged target must not retain membership or names.
-          }
-          this.releaseClaimedKmsCanvas(pid, b.sessionId);
-          this.gl.destroyContext(pid, b.sessionId);
-          b.canvas = previousCanvas;
-          return failure;
-        },
-        host_gl_destroy_context: (pid: number, ctxId: number): void => {
-          const b = this.gl.getContext(pid, ctxId);
-          if (!b) return;
-          this.releaseClaimedKmsCanvas(pid, b.sessionId);
-          // Accepted commands retain their old context independently of the
-          // revoked public slot; process/session unbind still cancels them.
-          if (b.gl) this.gl_muxers.get(b.gl)?.invalidateCurrent();
-          this.gl.destroyContext(pid, b.sessionId);
-        },
-        host_gl_create_surface: (
-          pid: number, surfaceId: number,
-          attrsPtr: KernelPointer, attrsLen: KernelPointer, sessionId?: number,
-        ): number => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b) return -5;
-          try {
-            if (this.#checkedKernelIndex(attrsLen, "surface creation length") !== GL_SURFACE_WIRE_BYTES) return -22;
-            const destination = this.#rustLentKernelDestination(attrsPtr, GL_SURFACE_WIRE_BYTES, "surface creation reply");
-            const bytes = this.#readKernelBytes(attrsPtr, GL_SURFACE_WIRE_BYTES);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            if ([20,24,28,32].some(offset => view.getUint32(offset,true) !== 0)) return -22;
-            const creation = {surfaceId, kind:view.getUint32(0,true), width:view.getUint32(4,true),
-              height:view.getUint32(8,true), configId:view.getUint32(12,true), targetBoId:view.getUint32(16,true)};
-            if (!validSurfaceCreation(creation)) return -22;
-            if (b.surfaceId !== null || this.gl.getSurface(pid,surfaceId)) return -16;
-            let canvas = b.canvas;
-            if (!canvas && this.#isMasterGlBinding(b)) {
-              const crtc = this.kms.masterCrtcForFile(b.displayFileId) ?? this.callbacks.getKmsCrtcIds?.()[0];
-              if (crtc !== undefined && crtc !== null) canvas = this.callbacks.getKmsCanvas?.(crtc) ?? null;
-            }
-            const result = prepareSurfaceCreation(b, creation, this.gl.gpuBo(creation.targetBoId) ?? undefined, canvas, gl => {
-              this.gl_muxers.get(gl)?.captureCurrentErrors();
-            }, () => this.#sharedGlContext());
-            const prepared = result.prepared;
-            if (!prepared) return result.rc;
-            try {
-              view.setUint32(4,prepared.width,true); view.setUint32(8,prepared.height,true);
-              this.#writeKernelBytes(destination, bytes);
-              prepared.commit();
-              if (b.gl) this.gl_muxers.get(b.gl)?.invalidateCurrent();
-              return 0;
-            } finally { prepared.cancel(); }
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-        },
-        host_gl_update_surface: (
-          pid: number, surfaceId: number, attrsPtr: KernelPointer, attrsLen: KernelPointer, sessionId: number,
-        ): number => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b || b.surfaceId !== (surfaceId >>> 0)) return -5;
-          try {
-            if (this.#checkedKernelIndex(attrsLen, "surface update length") !== 32) return -22;
-            const bytes = this.#readKernelBytes(attrsPtr, 32);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            if (view.getUint32(0, true) !== 1 || view.getUint32(12, true) !== 1) return -22;
-            const targetId = view.getUint32(16, true);
-            const copyId = view.getUint32(20, true);
-            const format = view.getUint32(24,true), pitch = view.getUint32(28,true);
-            if (copyId) {
-              if (targetId || !b.pendingRenderTargetBoId || b.presentTarget) return -22;
-              const copy = this.gl.gpuBo(copyId), size = b.surfaceSize, gl = b.surface.gl;
-              if (!size || !gl || copyId === b.pendingRenderTargetBoId ||
-                  view.getUint32(4,true) !== size.width || view.getUint32(8,true) !== size.height ||
-                  (format !== 0 && format !== 0x34324241 && format !== 0x34325241) || (!format && pitch)) return -22;
-              if (!this.prepareForeignRetirements(b)) return -5;
-              const muxer = this.glMuxerFor(gl);
-              const capture = () => { muxer.captureCurrentErrors(); };
-              if (copy) {
-                if (!validGbmFrontCopy(b.surface, copy)) return -22;
-                let rc = -5;
-                try {
-                  this.withRestoredGraphicsState(gl, () => { rc = copyGbmFront(b.surface, copy, capture); });
-                } catch (caught) { rethrowNativeGlFault(caught); if (rc === 0) rc = -5; }
-                // The front buffer's EGLImage siblings copy it again.
-                noteStorageWrite(copy.tex);
-                if (rc !== 0) muxer.invalidateCurrent();
-                return rc;
-              }
-              const dimensions = this.bos.dims(copyId), canonical = this.bos.readPixelView(copyId);
-              const rowBytes = size.width * 4;
-              if (!dimensions || !canonical || (format !== 0x34324241 && format !== 0x34325241) || pitch !== dimensions.stride ||
-                  dimensions.w !== size.width || dimensions.h !== size.height ||
-                  !Number.isSafeInteger(rowBytes) || pitch < rowBytes ||
-                  !Number.isSafeInteger(pitch * size.height) || canonical.byteLength !== pitch * size.height)
-                return -22;
-              let linear: Uint8Array<ArrayBuffer>;
-              try { linear = new Uint8Array(canonical.byteLength); } catch (caught) { rethrowNativeGlFault(caught); return -12; }
-              if (!validGbmFrontRead(b.surface)) return -22;
-              let read: ReturnType<typeof readGbmFront<Uint8Array<ArrayBuffer>>> = {rc: -5};
-              try {
-                read = this.withRestoredGraphicsState(gl, () => {
-                  read = readGbmFront(b.surface, capture);
-                  return read;
-                });
-              } catch (caught) {
-                muxer.invalidateCurrent(); rethrowNativeGlFault(caught);
-                return read.rc === 0 ? -5 : read.rc;
-              }
-              if (read.rc !== 0 || !read.pixels) { muxer.invalidateCurrent(); return read.rc || -5; }
-              // Publication follows the wrapper's final loss/repair/error guard.
-              // An unsuccessful export never authorizes selection reuse.
-              let published = false;
-              try {
-                try { packGbmFront(read.pixels,linear,size.width,size.height,pitch,format); }
-                catch (caught) { rethrowNativeGlFault(caught); return -12; }
-                published = this.bos.publishDevicePixels(copyId, linear);
-                return published ? 0 : -5;
-              } finally { if (!published) muxer.invalidateCurrent(); }
-            }
-            if (format || pitch) return -22;
-            const target = this.gl.gpuBo(targetId);
-            if (!target || !b.pendingRenderTargetBoId || b.presentTarget
-                || (b.contextId !== null && !b.gl) || target.gl.isContextLost()
-                || (b.gl && b.gl !== target.gl)) return -5;
-            const width = view.getUint32(4, true), height = view.getUint32(8, true);
-            if ((width !== 0 && width !== target.w) || (height !== 0 && height !== target.h)) return -22;
-            if (b.surface.gl && b.surface.gl !== target.gl) return -5;
-            // A multisampled window keeps its multisampled storage while the
-            // BO it resolves into keeps its size; a resized BO needs storage
-            // of the new size, allocated before anything is published.
-            const previous = b.surface.multisample;
-            let multisample = previous;
-            if (b.surface.samples && (!previous || previous.w !== target.w || previous.h !== target.h)) {
-              this.glMuxerFor(target.gl).captureCurrentErrors();
-              const owner = {gl:target.gl,errors:[] as number[]};
-              multisample = allocateMultisampleTarget(owner,b.surface.samples,target.w,target.h);
-              if (!multisample) return !hasNativeRepair(target.gl) && owner.errors.includes(0x505) ? -12 : -5;
-            }
-            let published = false;
-            try {
-              const commit = prepareBorrowedSurfaceTarget(b,target,targetId,multisample);
-              this.gl_muxers.get(target.gl)?.invalidateCurrent();
-              commit(); published = true;
-            } finally {
-              if (!published && multisample && multisample !== previous) retireNativeRetirement(multisample.retirement);
-            }
-            if (previous && previous !== multisample) retireNativeRetirement(previous.retirement);
-            return 0;
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-        },
-        host_gl_destroy_surface: (pid: number, surfaceId: number, sessionId?: number): void => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b) return;
-          if (b.surfaceId !== (surfaceId >>> 0)) return;
-          if (b.gl) this.gl_muxers.get(b.gl)?.invalidateCurrent();
-          this.gl.destroySurface(pid, b.sessionId);
-        },
-        host_gl_make_current: (
-          pid: number, ctxId: number, drawId: number, readId: number, sessionId: number,
-        ): number => {
-          ctxId >>>= 0; drawId >>>= 0; readId >>>= 0;
-          const b = this.gl.get(pid, sessionId);
-          if (b?.gl && glSubmitExecuting(this.gl_muxers.get(b.gl))) return -5;
-          const operation = b?.operations.tryBeginImmediate("make-current");
-          if (b && !operation) return -5;
-          try {
-          if (b && interruptUniformUpload(b)) return -5;
-          if (ctxId === 0) {
-            if (drawId !== 0 || readId !== 0) return -22;
-            // Revoking a kernel binding does not alter the cached native
-            // context or wait on a renderer.
-            try {
-              if (b) {
-                const muxer = b.gl ? this.glMuxerFor(b.gl) : null;
-                const oldDraw = b.shadow.fbo, oldRead = b.shadow.readFbo;
-                const drawableOnly = !!muxer && prepareDrawableTransition(b,muxer);
-                releaseSurfaceResources(b); b.currentDrawable = null;
-                if (drawableOnly && (oldDraw !== b.shadow.fbo || oldRead !== b.shadow.readFbo)) muxer!.invalidateFramebuffers(b);
-              }
-              return 0;
-            } catch (caught) { if (b?.gl) this.glMuxerFor(b.gl).invalidateCurrent(); rethrowNativeGlFault(caught); return -5; }
-          }
-          if (!b || b.contextId !== ctxId || !b.gl) return -5;
-          if ((drawId === 0) !== (readId === 0)) return -22;
-          const surfaces = drawId === 0 ? null : resolveDrawableSurfaces(this.gl,b,drawId,readId);
-          if (drawId !== 0 && !surfaces) return -22;
-          // EGL 1.5 section 3.7.3: EGL_CONTEXT_LOST after a renderer loss.
-          if (rendererLost(b)) return RENDERER_LOST;
-          const size = surfaces?.draw.surfaceSize;
-          const target = this.gl.gpuBo(surfaces?.draw.pendingRenderTargetBoId ?? 0);
-          const drawable = {
-            drawSurfaceId: drawId, readSurfaceId: readId,
-            width: drawId === 0 ? 0 : size?.width ?? target?.w ?? b.canvas?.width ?? 0,
-            height: drawId === 0 ? 0 : size?.height ?? target?.h ?? b.canvas?.height ?? 0,
-          };
-          if (!validCurrentDrawable(drawable)) return -22;
-          try {
-            const muxer = b.gl ? this.glMuxerFor(b.gl) : null;
-            const oldDraw = b.shadow.fbo, oldRead = b.shadow.readFbo;
-            const drawableOnly = !!muxer && prepareDrawableTransition(b,muxer,drawable);
-            if (!applyCurrentDrawable(b, drawable, surfaces ?? undefined)) {
-              muxer?.invalidateCurrent();
-              return -12;
-            }
-            if (drawableOnly && (oldDraw !== b.shadow.fbo || oldRead !== b.shadow.readFbo)) muxer!.invalidateFramebuffers(b);
-          } catch (caught) { if (b.gl) this.glMuxerFor(b.gl).invalidateCurrent(); rethrowNativeGlFault(caught); return -5; }
-          return 0;
-          } finally { operation?.finish(); }
-        },
-        host_gl_submit: (
-          pid: number, offset: KernelPointer, length: KernelPointer, sessionId?: number,
-        ): number => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b) return -5; // EIO: kernel/host GL state diverged.
-          if (!b.gl) return 0;
-          // A reset context executes nothing; ENODEV lets the guest report
-          // the reset (KHR_robustness 2.3.1rob) without a query of its own.
-          if (rendererLost(b)) return RENDERER_LOST;
-          let submission: { offset: number; length: number; end: number };
-          try {
-            submission = this.#checkedKernelSpan(
-              offset,
-              length,
-              b.cmdbufLen,
-              "host_gl_submit command range",
-            );
-          } catch (caught) { rethrowNativeGlFault(caught);
-            return -22; // EINVAL
-          }
-          const source = this.#resolveProcessAddressSpace(pid);
-          if (!source) return -5;
-          let groupedCommands: Uint8Array | undefined;
-          if (!(source instanceof IntrinsicWasmMemory)) {
-            // A virtual address is never a physical offset into the group's
-            // Memory. Detach only this submitted range for the existing queue.
-            try { groupedCommands = source.readBytes(b.cmdbufAddr + submission.offset, submission.length); }
-            catch (caught) { rethrowNativeGlFault(caught); return -14; }
-          } else if (!b.cmdbufView) {
-            const memory = this.callbacks.getProcessMemory?.(pid);
-            if (!memory) return -5; // EIO
-            try {
-              b.cmdbufView = new IntrinsicUint8Array(
-                wasmMemoryBuffer(memory),
-                b.cmdbufAddr,
-                b.cmdbufLen,
-              );
-              this.callbacks.onProcessMemoryTarget?.(
-                memory,
-                memory.buffer,
-              );
-              this.callbacks.onProcessMemoryTarget?.(
-                memory,
-                b.cmdbufView,
-              );
-              this.callbacks.onProcessMemoryTarget?.(memory, b);
-            } catch (caught) { rethrowNativeGlFault(caught);
-              return -5; // EIO
-            }
-          }
-          let frame: SubmitFrame;
-          try { frame = new SubmitFrame(groupedCommands ?? b.cmdbufView!,groupedCommands ? 0 : submission.offset,submission.length); }
-          catch (caught) { rethrowNativeGlFault(caught); return -12; } // ENOMEM: no submission has been admitted.
-          const validation = frame.validate(validateCommandBuffer);
-          if (validation < 0) { frame.discard(); return validation; }
-          if (!this.prepareForeignRetirements(b)) { frame.discard(); return -5; }
-          try { this.gl_submit_queue.enqueue(b,frame); }
-          catch (caught) { frame.discard(); rethrowNativeGlFault(caught); return -12; }
-          return this.drainGlSubmits();
-        },
-        host_gl_present: (pid: number, sessionId?: number): number => {
-          // A lost WebGL context silently no-ops every GL call, so a
-          // present into it would report success while the canvas stays
-          // frozen. ENODEV here fails the guest's `eglSwapBuffers` with
-          // EGL_CONTEXT_LOST (EGL 1.5 section 3.10.1), its cue to recreate
-          // its contexts or degrade to CPU compositing and hand the canvas
-          // back to the vblank pump (`eglTerminate` →
-          // `markKmsCanvasGlReleased`).
-          const b = this.gl.get(pid, sessionId);
-          if (!b) return sessionId !== undefined || this.gl.list().some(b => b.pid === pid) ? -5 : 0;
-          if (b.gl && glSubmitExecuting(this.gl_muxers.get(b.gl))) return -5;
-          const operation = b.operations.tryBeginImmediate("present");
-          if (!operation) return -5;
-          try {
-          if (interruptUniformUpload(b)) return -5;
-          return withNativeBatch(b, "present", () => {
-          if (!b.gl) return -5;
-          if (rendererLost(b)) return RENDERER_LOST;
-          if (!this.prepareForeignRetirements(b)) return -5;
-          try {
-            this.glMuxerFor(b.gl!).switchTo(b);
-            const selected = b.drawSurface ?? b.surface;
-            if (selected.kind === 2) { b.gl!.flush(); return 0; }
-            // EGL 1.5 section 3.10.1.2 posts the resolved color buffer. A
-            // multisampled window resolves into its present target or
-            // borrowed BO before a display or compositor can consume either.
-            if (selected.multisample) {
-              this.glMuxerFor(b.gl!).captureCurrentErrors();
-              if (!resolveSurfaceMultisample(selected)) return -5;
-            }
-            if (selected.presentTarget && (selected !== b.surface || b.claimedKmsCrtc == null)) {
-              try { this.#presentWindowFrame(b, selected); b.gl?.flush(); return 0; } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-            }
-            // A GPU-tier producer renders into an offscreen bo FBO on the
-            // shared context, so `eglSwapBuffers` must fence the queued GL
-            // work: `flush()` guarantees the producer's draws are submitted
-            // before the compositor samples the bo (their command order
-            // through the one shared context then gives render-before-sample
-            // for free — no explicit sync object in v1). Canvas-backed
-            // sessions present via RAF and need no fence here.
-            if (b?.renderTargetFbo) b.gl?.flush();
-            // Canvas-backed session: the frame is complete, so flip the
-            // offscreen target onto the default framebuffer. Re-ensure first
-            // so a mode change that resized the canvas rebuilds the target
-            // instead of blitting a stale size.
-            //
-            // Ensure rather than test for one. `host_gl_destroy_surface`
-            // frees the present target, and only the first canvas claim in
-            // `host_gl_create_context` ever built one, so a guest that
-            // recreates its EGL window surface on the context it already has
-            // never got another. ScummVM does exactly that when it leaves the
-            // launcher for a game. Without a target the bind-0 redirect is
-            // gone too, so every clear and half-drawn frame went straight to
-            // the canvas for the browser to composite, and the picture
-            // blinked for the rest of the session. `ensurePresentTarget`
-            // still declines for a GPU-tier producer and for a canvas-less
-            // session, so this widens nothing else.
-            if (b && b.claimedKmsCrtc != null) {
-              // A target this call had to create is empty, and the frame it
-              // would present has already gone to the canvas directly. Blit
-              // only when one was established before the frame.
-              const established = b.presentTarget !== null;
-              if (!ensurePresentTarget(b) || !repairNativeState(b.gl!)) return -5;
-              if (established) this.#presentWindowFrame(b, selected);
-              else this.#presentDirectFrame(b);
-              if (b.gl && b.canvas && (b.presentTarget !== null || b.renderTargetFbo === null)) {
-                this.callbacks.onKmsGlPresented?.(b.claimedKmsCrtc);
-              }
-            }
-            return 0;
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-          });
-          } finally { operation.finish(); }
-        },
-        host_gl_query: (
-          pid: number, op: number,
-          inPtr: KernelPointer, inLen: KernelPointer,
-          outPtr: KernelPointer, outLen: KernelPointer, sessionId?: number,
-        ): number => {
-          const b = this.gl.get(pid, sessionId);
-          if (!b || (!b.gl && op !== QOP_SURFACE_CAPABILITIES && !isFenceQuery(op)
-            && op !== QOP_EXPORT_FENCE)) return -1;
-          if (b.gl && glSubmitExecuting(this.gl_muxers.get(b.gl))) return -5;
-          const operation = b.operations.tryBeginImmediate(queryOperationKind(op));
-          if (!operation) return -5;
-          try {
-          let inputLength: number;
-          let outputLength: number;
-          let outputDestination: RustLentKernelDestination | null = null;
-          try {
-            inputLength = this.#checkedKernelIndex(
-              inLen,
-              "host_gl_query input length",
-            );
-            outputLength = this.#checkedKernelIndex(
-              outLen,
-              "host_gl_query output length",
-            );
-            if (outputLength > 0) {
-              // Preflight before touching WebGL state. A bad Rust destination
-              // must not execute a query and only then discover EFAULT.
-              outputDestination = this.#rustLentKernelDestination(
-                outPtr,
-                outLen,
-                "host_gl_query destination",
-              );
-            }
-          } catch (caught) { rethrowNativeGlFault(caught);
-            return -14; // EFAULT
-          }
-          if (op === QOP_SURFACE_CAPABILITIES && (inputLength !== 0 || !validSurfaceCapabilitiesLength(outputLength))) return -22;
-          if ((op === QOP_FINISH || op === QOP_FLUSH) && (inputLength !== 0 || outputLength !== 0)) return -22;
-          let inBuf: Uint8Array;
-          try {
-            inBuf = inputLength > 0
-              ? this.#readKernelBytes(inPtr, inputLength)
-              : new IntrinsicUint8Array(0);
-          } catch (caught) { rethrowNativeGlFault(caught);
-            return -14; // EFAULT
-          }
-          if (isFenceQuery(op) && !validFenceQuery(inBuf,outputLength)) return -22;
-          if (op === QOP_CONTEXT_RESET_SCOPE && (inputLength !== 0 || outputLength !== 12)) return -22;
-          if(op===QOP_PROGRAM_JOURNAL && !validProgramJournalRequest(inBuf,outputLength))return -22;
-          if(op===QOP_PROGRAM_JOURNAL_BARRIER && !validProgramJournalBarrierRequest(inBuf,outputLength))return -22;
-          const journalQuery=op===QOP_PROGRAM_JOURNAL || op===QOP_PROGRAM_JOURNAL_BARRIER;
-          if(op===QOP_PROGRAM_JOURNAL_BARRIER && b.contextId===null)return -5;
-          const errorReceiptRead=op===QOP_ERROR_DRAIN_RECEIPT;
-          if(errorReceiptRead&&(inputLength!==4||outputLength!==GL_ERROR_DRAIN_RECEIPT_BYTES||b.contextId===null))return -22;
-          const journalRead=journalQuery && (inBuf[0]===6 || inBuf[0]===7);
-          let outBuf: Uint8Array;
-          let written: number;
-          let preparedFence: PreparedFenceQuery | undefined;
-          try {
-            outBuf = new IntrinsicUint8Array(outputLength);
-            // Validate and reserve the complete result before interrupting an
-            // API transfer. Journal metadata/recovery is not an upload barrier.
-            if (op !== QOP_CONTEXT_RESET_SCOPE && !journalQuery && !errorReceiptRead && interruptUniformUpload(b)) return -5;
-            if (op !== QOP_CONTEXT_RESET_SCOPE && !journalQuery && !errorReceiptRead && !this.prepareForeignRetirements(b)) return -5;
-            // Fence creation/waits are guest execution too. Retained foreign
-            // contexts keep their exact private checks, while native work on
-            // this selected owner shares the same reset/sample policy.
-            const queryWork = (): number => {
-            if(errorReceiptRead)return runGlQuery(b,op,inBuf,outBuf);
-            if(journalQuery){
-              if(journalRead)return runGlQuery(b,op,inBuf,outBuf);
-              if(rendererLost(b))return RENDERER_LOST;
-              const muxer=this.glMuxerFor(b.gl!);muxer.switchTo(b);
-              if(inBuf[0]===1){
-                const execution=this.gl.retainContextExecution(b.pid,b.sessionId,muxer);
-                try{return runGlQuery(b,op,inBuf,outBuf,execution??undefined);}finally{execution?.release();}
-              }
-              return runGlQuery(b,op,inBuf,outBuf);
-            }
-            if (op === QOP_CONTEXT_RESET_SCOPE) {
-              // WHY: ENODEV alone cannot justify poisoning healthy shared
-              // contexts after D-49/D-50's logical reset. Never replay this
-              // reset owner or sample/consume native flags to answer scope.
-              const view = new DataView(outBuf.buffer, outBuf.byteOffset, outBuf.byteLength);
-              view.setUint32(0, 0, true);
-              view.setUint32(4, rendererResetScope(b), true);
-              view.setUint32(8, 0x47514c33, true);
-              written = 12;
-            } else if (isFenceQuery(op)) {
-              preparedFence = prepareFenceQuery(b,op,inBuf,outBuf,
-                gl => this.gl_muxers.get(gl)?.captureCurrentErrors(),
-                () => { if (b.gl) this.glMuxerFor(b.gl).switchTo(b); });
-              written = preparedFence.rc;
-            } else if (op === QOP_SERVER_WAIT) {
-              const view = inBuf.byteLength === 8
-                ? new DataView(inBuf.buffer, inBuf.byteOffset, 8) : null;
-              // Session 0 names a kernel-exported fence by its export id.
-              const exported = view && view.getUint32(0, true) === 0
-                ? this.#exportedFences.get(view.getUint32(4, true)) ?? null : undefined;
-              const source = view && exported === undefined
-                ? this.gl.get(pid, view.getUint32(0, true)) : undefined;
-              written = runServerWait(b, source, inBuf, outBuf,
-                gl => this.gl_muxers.get(gl)?.captureCurrentErrors(),
-                () => { if (b.gl) this.glMuxerFor(b.gl).switchTo(b); }, exported);
-            } else if (op === QOP_EXPORT_FENCE) {
-              written = runExportFence(b, inBuf, outBuf, this.#sharedGlContext(),
-                gl => this.gl_muxers.get(gl)?.captureCurrentErrors(),
-                (exportId, lease) => {
-                  if (this.#exportedFences.has(exportId)) return false;
-                  this.#exportedFences.set(exportId, lease);
-                  return true;
-                });
-            } else if (op === QOP_SURFACE_CAPABILITIES) {
-              let canvas = b.canvas;
-              if (!canvas && this.#isMasterGlBinding(b)) {
-                const crtc = this.kms.masterCrtcForFile(b.displayFileId) ?? this.callbacks.getKmsCrtcIds?.()[0];
-                if (crtc !== undefined && crtc !== null) canvas = this.callbacks.getKmsCanvas?.(crtc) ?? null;
-              }
-              const shared = !b.canvas ? this.#sharedGlContext() : null;
-              const gl = b.gl ?? shared ?? surfaceCapabilityRenderer(b,canvas);
-              // Capture the outgoing owner's flags without replaying or
-              // publishing this not-yet-current configuration session.
-              if (gl) this.gl_muxers.get(gl)?.captureCurrentErrors();
-              written = querySurfaceCapabilities(gl,inBuf,outBuf);
-            } else {
-              // A reset context answers nothing; see host_gl_submit.
-              if (rendererLost(b)) return RENDERER_LOST;
-              // Empty command buffers still need to select their owner.
-              this.glMuxerFor(b.gl!).switchTo(b);
-              const capture = (gl: WebGL2RenderingContext) => this.gl_muxers.get(gl)?.captureCurrentErrors();
-              if (!this.gl.cpuImages.prepare(b, this.bos, capture)) return -5;
-              this.gl.cpuImages.begin(b);
-              // Publish even when the query threw, but never let that
-              // publication's result replace the exception (a NativeGlFault
-              // must propagate; see the catch below).
-              let failure: { error: unknown } | null = null;
-              let reply = -5;
-              try {
-                if(op===QOP_PROGRAM_CAPTURE && validProgramCaptureRequest(inBuf,outputLength) && inBuf[0]===1) {
-                  // Cold acquisition alone reserves execution custody. Other
-                  // queries and unused features allocate no capture owner.
-                  const execution=this.gl.retainContextExecution(b.pid,b.sessionId,this.glMuxerFor(b.gl!));
-                  try {reply=runGlQuery(b,op,inBuf,outBuf,execution??undefined);}
-                  finally {execution?.release();}
-                } else reply = runGlQuery(b, op, inBuf, outBuf);
-              }
-              catch (error) { failure = { error }; }
-              const published = this.gl.cpuImages.publish(b, this.bos, capture);
-              if (failure) throw failure.error;
-              if (!published) return -5;
-              return reply;
-            }
-            return written;
-            };
-            const retainedCleanup = op === QOP_EXPORT_FENCE || op === QOP_RELEASE_FENCE;
-            // Destroying/exporting a retained sync remains possible after its
-            // guest context resets. These paths do not execute guest GL work.
-            written = op === QOP_CONTEXT_RESET_SCOPE || journalRead || errorReceiptRead || retainedCleanup && rendererLost(b) ? queryWork()
-              : withNativeBatch(b, `query 0x${op.toString(16)}`, queryWork,
-                op !== QOP_GET_ERROR && !retainedCleanup);
-          } catch (caught) {
-            preparedFence?.candidate?.cancel();
-            rethrowNativeGlFault(caught);
-            return -5; // EIO: the renderer failed without a reply
-          }
-          try {
-            if (!Number.isSafeInteger(written)) return -5;
-            if (written < 0) return written;
-            if (written > outputLength) return -5;
-            if (written > 0) {
-              if (outputDestination === null) return -5;
-              try {
-                if (written > typedArrayByteLength(outBuf)) return -5;
-                this.#writeKernelBytes(
-                  outputDestination,
-                  subarrayUint8Array(outBuf, 0, written),
-                );
-              } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-            }
-            if (preparedFence?.candidate && !preparedFence.candidate.publish()) return -5;
-            return written;
-          } finally { preparedFence?.candidate?.cancel(); }
-          } finally { operation.finish(); }
-        },
-        // DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE: upload a CPU-tier bo's
-        // pixels (canonical storage: the DRI registry SAB) into a
-        // WebGLTexture in `pid`'s context. Returns the stable guest-
-        // visible texture id, or negative errno — the kernel surfaces
-        // any failure as EIO and callers degrade to their CPU path.
-        host_gl_import_image: (pid: number, ctxId: number, boId: number,
-          width: number, height: number, format: number, pitch: number, offset: number): number => {
-          try {
-          const b = this.gl.getContext(pid, ctxId >>> 0);
-          if (!b?.gl || !this.prepareForeignRetirements(b)) return -5;
-          const layout = {width: width >>> 0, height: height >>> 0, format: format >>> 0,
-            pitch: pitch >>> 0, offset: offset >>> 0};
-          this.glMuxerFor(b.gl).switchTo(b);
-          const mirror = this.gl.cpuImages.acquire(b, boId >>> 0, this.bos, layout);
-          if (!mirror || !this.gl.cpuImages.prepare(b, this.bos,
-            gl => this.gl_muxers.get(gl)?.captureCurrentErrors())) return -5;
-          return registerImageSource(b, boId >>> 0, mirror.tex, mirror.w, mirror.h, cpuImageKey(layout),
-            gpuSourceStorage(mirror.storage));
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-        },
-        // DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE: a YUV dma-buf image. `record`
-        // is the kernel's 72-byte WpkDrmImportPlanarImage copy with the
-        // planes' bo ids; the kernel has checked each plane against its
-        // object: CPU-tier bytes, or GPU-tier storage of the plane's format.
-        // The image is converted to RGBA (cpu-image-storage.ts, on the GPU
-        // for GPU-tier planes) whenever a plane is written; the reply is the
-        // share group's source token, sampled through external textures.
-        host_gl_import_planar_image: (pid: number, ctxId: number, recordPtr: KernelPointer,
-          recordLen: KernelPointer): number => {
-          try {
-            const b = this.gl.getContext(pid, ctxId >>> 0);
-            if (!b?.gl || !this.prepareForeignRetirements(b)) return -5;
-            if (this.#checkedKernelIndex(recordLen, "planar image length") !== PLANAR_IMAGE_RECORD_BYTES) return -22;
-            const record = new DataView(this.#readKernelBytes(recordPtr, PLANAR_IMAGE_RECORD_BYTES).buffer);
-            const layout = planarImageRecord(record);
-            if (!layout) return -22;
-            this.glMuxerFor(b.gl).switchTo(b);
-            const image = this.gl.cpuImages.acquirePlanar(b, this.bos, layout);
-            if (!image || !this.gl.cpuImages.prepare(b, this.bos,
-              gl => this.gl_muxers.get(gl)?.captureCurrentErrors())) return -5;
-            return registerImageSource(b, layout.planes[0].bo, image.tex, image.w, image.h, planarImageKey(layout),
-              {...gpuSourceStorage(image.storage), bos: [...new Set(layout.planes.map(plane => plane.bo))]});
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-        },
-        // DRM_IOCTL_WPK_EXPORT_IMAGE: publish one texture image or
-        // renderbuffer of context `ctxId` as GPU-tier bo `boId`. `attrs` is
-        // the kernel's 48-byte WpkDrmExportImage copy; the reply writes the
-        // image extent, its sized GL internal format, the share group's source
-        // token and the object's sibling revision. Negative errno otherwise.
-        host_gl_export_image: (pid: number, ctxId: number, boId: number,
-          attrsPtr: KernelPointer, attrsLen: KernelPointer): number => {
-          try {
-            ctxId >>>= 0;
-            const b = this.gl.getContext(pid, ctxId);
-            if (!b?.gl || b.contextId !== ctxId || !this.prepareForeignRetirements(b)) return -5;
-            if (this.#checkedKernelIndex(attrsLen, "image export length") !== GL_IMAGE_EXPORT_BYTES) return -22;
-            const destination = this.#rustLentKernelDestination(attrsPtr, GL_IMAGE_EXPORT_BYTES, "image export reply");
-            const bytes = this.#readKernelBytes(attrsPtr, GL_IMAGE_EXPORT_BYTES);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            this.glMuxerFor(b.gl).switchTo(b);
-            const result = exportImageStorage(b, boId >>> 0, view.getUint32(4, true),
-              view.getUint32(8, true), view.getUint32(12, true));
-            if (typeof result === "number") {
-              this.gl_muxers.get(b.gl)?.invalidateCurrent();
-              return result;
-            }
-            this.gl.publishExportedImage(result.record);
-            const reply = new Uint8Array(GL_IMAGE_EXPORT_BYTES);
-            reply.set(bytes);
-            const out = new DataView(reply.buffer);
-            out.setUint32(20, result.record.width, true);
-            out.setUint32(24, result.record.height, true);
-            out.setUint32(28, result.internalFormat, true);
-            out.setUint32(32, result.token, true);
-            out.setUint32(36, result.revision, true);
-            this.#writeKernelBytes(destination, reply);
-            return 0;
-          } catch (caught) { rethrowNativeGlFault(caught); return -5; }
-        },
-        host_gl_bind_foreign_texture: (
-          pid: number, ctxId: number, boId: number, glTarget: number,
-        ): number => {
-          ctxId >>>= 0;
-          const b = this.gl.getContext(pid, ctxId);
-          if (!b || !b.gl || b.contextId !== ctxId) return -5;  // EIO
-          if (!this.prepareForeignRetirements(b)) return -5;
-          if (glTarget !== 0x0de1 && glTarget !== WPK_IMAGE_SOURCE_TARGET) return -22;                  // EINVAL: TEXTURE_2D only
-          // Canonical GPU pixels stay private. Public names own logical
-          // views, preserving independent parameters and respecification.
-          // The caller must share the native context; otherwise EIO.
-          const gpu = this.gl.gpuBo(boId);
-          if (gpu) {
-            if (b.gl !== gpu.gl) return -5;                     // EIO
-            if(glTarget===WPK_IMAGE_SOURCE_TARGET)return registerImageSource(b,boId,gpu.tex,gpu.w,gpu.h,undefined,gpuSourceStorage(gpu.storage));
-            this.glMuxerFor(b.gl).switchTo(b);
-            const name = bindGpuForeignTexture(b, boId, gpu);
-            if (name <= 0) this.gl_muxers.get(b.gl)?.invalidateCurrent();
-            return name;
-          }
-          // An exported GLES image is GPU storage too; it is only ever an
-          // image source, never a raw foreign texture.
-          const exported = this.gl.exportedImage(boId);
-          if (exported) {
-            if (glTarget !== WPK_IMAGE_SOURCE_TARGET) return -22;
-            if (b.gl !== exported.gl) return -5;
-            return registerExportedSource(b, exported);
-          }
-          if (glTarget === WPK_IMAGE_SOURCE_TARGET) return -22;
-          const dims = this.bos.dims(boId);
-          const bytes = this.bos.readPixelView(boId);
-          if (!dims || !bytes) return -2;                       // ENOENT
-          // Publish all writers at this submission boundary. Allocation
-          // identity does not tell us which process wrote the pixels.
-          this.bos.syncToSab(boId);
-          this.glMuxerFor(b.gl).switchTo(b);
-          const name = bindForeignTexture(b, boId, bytes, dims);
-          if (name <= 0) this.gl_muxers.get(b.gl)?.invalidateCurrent();
-          return name;
-        },
         host_kms_set_master: (pid: number, fileId: bigint, leaseId: bigint): void => {
           this.kms.setMaster(pid, this.#kernelIdentity(fileId, "DRM file identity"),
             this.#kernelIdentity(leaseId, "DRM master grant identity"));
@@ -4318,7 +2531,7 @@ export class WasmPosixKernel {
               addressSpace.writeBytes(pointer, source);
               return 0;
             }
-          } catch (caught) { rethrowNativeGlFault(caught);
+          } catch {
             return -14;
           }
           // A host write into process memory is a mutation-epoch event, so a
@@ -4361,7 +2574,7 @@ export class WasmPosixKernel {
               [src, destination.pointer],
             );
             return 0;
-          } catch (caught) { rethrowNativeGlFault(caught);
+          } catch {
             return -14;
           }
         },
@@ -4396,7 +2609,6 @@ export class WasmPosixKernel {
               this.callbacks.onHostFault?.(caught);
               throw caught;
             }
-            rethrowNativeGlFault(caught);
             return -14;
           }
           // Guest code may run once the task wakes: an epoch event.
@@ -4409,7 +2621,7 @@ export class WasmPosixKernel {
             const status = new IntrinsicInt32Array(buffer, base + CH_STATUS, 1);
             intrinsicApply(intrinsicAtomicsStore, Atomics, [status, 0, CHANNEL_STATUS_COMPLETE]);
             return intrinsicApply(intrinsicAtomicsNotify, Atomics, [status, 0, 1]) >= 0 ? 0 : -14;
-          } catch (caught) { rethrowNativeGlFault(caught);
+          } catch {
             return -14;
           }
         },
@@ -4440,7 +2652,7 @@ export class WasmPosixKernel {
               memory.checkAccessRange(pointer, len, access === PROCESS_MEMORY_ACCESS_READ ? 'read' : 'write');
             }
             return 0;
-          } catch (caught) { rethrowNativeGlFault(caught); return -14; }
+          } catch { return -14; }
         },
         host_proc_read_bytes: (
           pid: number,
@@ -4493,135 +2705,12 @@ export class WasmPosixKernel {
             // The process view never escapes this disposable worker or call.
             this.#writeKernelBytes(destination, processView);
             return 0;
-          } catch (caught) { rethrowNativeGlFault(caught);
+          } catch {
             return -14;
           }
         },
-        host_kms_mode_info: (
-          connector_id: number,
-          out_ptr: KernelPointer,
-        ): void => {
-          const destination = this.#rustLentKernelDestination(
-            out_ptr,
-            STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
-            "host_kms_mode_info destination",
-          );
-          const bytes = buildVirtualConnectorMode(
-            connector_id,
-            this.callbacks.getKmsDisplaySize?.(),
-          );
-          this.#writeKernelBytes(destination, bytes);
-        },
-        host_kms_connector_mm: (
-          _connector_id: number,
-          out_ptr: KernelPointer,
-        ): void => {
-          const destination = this.#rustLentKernelDestination(
-            out_ptr,
-            8,
-            "host_kms_connector_mm destination",
-          );
-          const display = this.callbacks.getKmsDisplaySize?.();
-          const bytes = new Uint8Array(8);
-          const view = new DataView(bytes.buffer);
-          view.setUint32(0, display?.mmWidth ?? 0, true);
-          view.setUint32(4, display?.mmHeight ?? 0, true);
-          this.#writeKernelBytes(destination, bytes);
-        },
-        host_kms_addfb: (
-          _pid: number,
-          fb_id: number,
-          bo_id: number,
-          width: number,
-          height: number,
-          pixel_format: number,
-          pitch: number,
-          offset: number,
-        ): number => {
-          this.kms.addFb({ fb_id, bo_id, width, height, pixel_format, pitch, offset: offset >>> 0 });
-          return 0;
-        },
-        host_kms_rmfb: (pid: number, fb_id: number): number => {
-          // No step list here: RMFB can follow every client buffer swap.
-          try { this.kms.rmFb(fb_id); }
-          catch (error) { this.driCleanupFailed(error, pid, "kms_rmfb", `framebuffer ${fb_id}`); }
-          return DRI_CLEANUP_COMPLETE;
-        },
-        host_kms_set_gamma: (crtc_id: number, lut_ptr: KernelPointer, entries: number): void => {
-          // The LUT the CRTC's output passes through (GAMMA_LUT): `entries`
-          // red, then green, then blue 16-bit values, or none at all.
-          if (entries === 0) {
-            this.kms.setGamma(crtc_id, null);
-            return;
-          }
-          if (entries !== 256) throw new Error(`Invalid KMS gamma LUT size ${entries}`);
-          const bytes = this.#readKernelBytes(lut_ptr, entries * 6);
-          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          const lut = new Uint16Array(entries * 3);
-          for (let i = 0; i < lut.length; i++) lut[i] = view.getUint16(i * 2, true);
-          this.kms.setGamma(crtc_id, lut);
-        },
-        host_kms_set_fb: (
-          pid: number,
-          crtc_id: number,
-          fb_id: number,
-          x: number,
-          y: number,
-          width: number,
-          height: number,
-        ): void => {
-          // The kernel passes the CRTC's mode-sized viewport at its panning
-          // offset; every presenter shows exactly that framebuffer region.
-          this.kms.setFb(crtc_id, fb_id, { x: x >>> 0, y: y >>> 0, width: width >>> 0, height: height >>> 0 });
-          this.kms.notePresenter(pid);
-          this.callbacks.onKmsScanoutActive?.();
-          // SDL2's KMSDRM backend creates its GL context before the first
-          // drmModeSetCrtc (deferred to the first SwapWindow). The
-          // create-context attach normally already ran via the master +
-          // registered-canvas fallback, but complete it here too in case
-          // the canvas was registered late, and — whether or not the
-          // context was already built — size the drawing buffer to the
-          // freshly-bound FB so glViewport(fb.w, fb.h) isn't clipped.
-          const bindings = this.gl.list().filter(b => b.pid === pid);
-          for (const binding of bindings) this.tryAttachKmsGlCanvas(binding);
-          const b = bindings.find(b => b.claimedKmsCrtc === crtc_id && b.gl);
-          const fb = this.kms.currentFb(crtc_id);
-          if (fb) this.callbacks.onKmsScanoutFb?.(crtc_id, fb.width, fb.height);
-          if (
-            b?.canvas && fb &&
-            (b.canvas.width !== fb.width || b.canvas.height !== fb.height)
-          ) {
-            b.canvas.width = fb.width;
-            b.canvas.height = fb.height;
-          }
-          // A GPU-tier buffer has no CPU bytes for the vblank pump to show.
-          // The GL session that claimed this CRTC's canvas rendered it on
-          // the same context, so the flip presents it from there.
-          const gpu = fb ? this.gl.gpuBo(fb.bo_id) : undefined;
-          if (
-            fb && gpu && b?.gl && gpu.gl === b.gl &&
-            b.claimedKmsCrtc === crtc_id && !b.gl.isContextLost()
-          ) {
-            if (!this.kms.gamma(crtc_id) && !scanoutNeedsReduction(gpu)) {
-              this.#releaseColorStage(crtc_id);
-              // WHY: immediate flips and vblank must expose the same opaque
-              // primary plane. Copying BO alpha directly reveals the page
-              // between pumps; the checked helper changes only canvas alpha
-              // and restores native state without consuming the owner's errors.
-              this.withRestoredGraphicsState(gpu.gl, () => {
-                if (!drawGpuScanout(gpu, fb.width, fb.height, fb.x, fb.y))
-                  throw new Error("GPU scanout blit failed");
-              });
-            } else {
-              try {
-                this.#presentThroughStage(crtc_id, b.gl, gpu.fbo, fb.x, fb.y, fb.width, fb.height, true, true,
-                  gpu.internalFormat);
-              } catch (caught) { rethrowNativeGlFault(caught);
-                // The vblank pump presents this framebuffer again on its next
-                // tick, through the same color stage, and reports a failure.
-              }
-            }
-          }
+        host_kgpu_kick: (): void => {
+          this.callbacks.onKgpuKick?.();
         },
       },
     };
@@ -4948,13 +3037,31 @@ export class WasmPosixKernel {
     return result;
   }
 
+  /**
+   * Bind the address of Rust's deferred-transfer size word for this kernel
+   * generation.
+   *
+   * WHY: the export returns a kernel pointer, not a scalar. Normalize it as an
+   * export result (a wasm32 address at or above 2 GiB arrives as a negative
+   * i32), reject null, and prove the whole 8-byte word lies in the current
+   * kernel buffer before retaining it. `#hostFetchDeferred` reads only these
+   * 8 bytes, range-checked again, while Rust's synchronous
+   * `host_fetch_deferred` import is active. The read needs no second kernel
+   * entry and borrows no scratch, so a KernelScratchLease does not apply.
+   */
   #bindDeferredTransferSize(): void {
     const address = this.#instance?.exports.kernel_rootfs_deferred_transfer_size_address;
     if (typeof address !== "function") return;
-    const pointer = this.toKernelPtr(address());
-    if (pointer === 0 || pointer === 0n) {
+    const offset = checkedKernelExportPointer(
+      address(),
+      this.#kernelPtrWidth,
+      "deferred transfer size address",
+    );
+    if (offset === 0) {
       throw new Error("Kernel returned a null deferred transfer descriptor");
     }
+    const pointer: KernelPointer =
+      this.#kernelPtrWidth === 8 ? BigInt(offset) : offset;
     this.#readKernelBytes(pointer, 8);
     this.#deferredTransferSizeAddress = pointer;
   }

@@ -1,0 +1,1 @@
+Memory-group programs can now `munmap`, `mprotect` or `MAP_FIXED` over part of a GPU or display buffer mapping, and release the remaining pieces in any order, as POSIX requires. Before, splitting such a mapping failed with `EOPNOTSUPP`.

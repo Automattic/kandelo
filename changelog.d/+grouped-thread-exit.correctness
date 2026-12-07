@@ -1,0 +1,1 @@
+A threaded memory-group program that exits no longer leaves its threads' workers reporting errors; threads stopped during the exit end cleanly.

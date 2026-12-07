@@ -102,6 +102,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let spawn_header = render_spawn_contract_header();
     let soundcard_header = render_soundcard_header();
     let clipboard_header = render_clipboard_header();
+    let kgpu_stream_header = render_kgpu_stream_header();
     let ts_module = render_ts_module();
     let host_imports = render_host_imports_file();
     let program_contract = render_program_contract_file(&snapshot)?;
@@ -123,6 +124,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let soundcard_header_out = repo_root().join("libc/musl-overlay/include/sys/soundcard.h");
     let clipboard_header_out =
         repo_root().join("libc/musl-overlay/include/kandelo/clipboard.h");
+    // Outside the sysroot on purpose; see render_kgpu_stream_header.
+    let kgpu_stream_header_out =
+        repo_root().join("crates/kgpu-stream/include/kandelo/kgpu_stream.h");
     let ts_out = repo_root().join("host/src/generated/abi.ts");
     let host_imports_out = repo_root().join("libc/glue/kandelo-host-imports.txt");
     let program_contract_out = repo_root().join(PROGRAM_CONTRACT_FILE);
@@ -165,6 +169,11 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             &clipboard_header_out,
             &clipboard_header,
             "libc/musl-overlay/include/kandelo/clipboard.h",
+        )?;
+        check_file(
+            &kgpu_stream_header_out,
+            &kgpu_stream_header,
+            "crates/kgpu-stream/include/kandelo/kgpu_stream.h",
         )?;
         check_file(&ts_out, &ts_module, "host/src/generated/abi.ts")?;
         check_file(&host_imports_out, &host_imports, "libc/glue/kandelo-host-imports.txt")?;
@@ -233,6 +242,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     println!("wrote {}", soundcard_header_out.display());
     write_file(&clipboard_header_out, &clipboard_header)?;
     println!("wrote {}", clipboard_header_out.display());
+    write_file(&kgpu_stream_header_out, &kgpu_stream_header)?;
+    println!("wrote {}", kgpu_stream_header_out.display());
     write_file(&ts_out, &ts_module)?;
     println!("wrote {}", ts_out.display());
     write_file(&host_imports_out, &host_imports)?;
@@ -1518,15 +1529,8 @@ fn render_ts_module() -> String {
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
-    for (name, value) in [
-        ("KMS_CURSOR_PROTOCOL_VERSION", shared::kms_cursor::PROTOCOL_VERSION as usize),
-        ("KMS_CURSOR_RECORD_BYTES", shared::kms_cursor::RECORD_BYTES),
-        ("KMS_CURSOR_FRAMEBUFFER_OFFSET", shared::kms_cursor::FRAMEBUFFER_OFFSET),
-    ] {
-        out.push_str(&format!("export const {name} = {value} as const;\n"));
-    }
-    // The only answer the host_gbm_bo_*/host_gl_unbind/host_kms_* cleanup
-    // imports may return; a host fault throws instead
+    // The only answer the host_kms_drop_master cleanup
+    // import may return; a host fault throws instead
     // (wasm_posix_shared::dri_cleanup_status).
     out.push_str(&format!(
         "export const DRI_CLEANUP_COMPLETE = {} as const;\n",
@@ -2779,9 +2783,8 @@ fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n  fenceHostWork: {},\n}} as const;\n\n",
-        shared::wakeup_event_wire::IDX_FENCE_READY,
-        shared::wakeup_event_wire::IDX_FENCE_HOST_WORK
+        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n}} as const;\n\n",
+        shared::wakeup_event_wire::IDX_FENCE_READY
     ));
     out.push_str(&render_ts_wait_completion_wire());
     out.push_str("export const POLL_EVENTS = {\n");
@@ -3587,6 +3590,38 @@ fn render_ts_module() -> String {
         shared::process_memory::FORK_SAVE_BUFFER_SIZE
     ));
     out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_HEAD_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_LOCK_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_LOCK_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_OWNER_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32 = {} as const;\n",
+        shared::process_memory::DLOPEN_GENERATION_OFFSET_WASM32
+    ));
+    out.push_str(&format!(
+        "export const PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64 = {} as const;\n",
+        shared::process_memory::DLOPEN_GENERATION_OFFSET_WASM64
+    ));
+    out.push_str(&format!(
         "export const PROCESS_MEMORY_MAIN_FORK_SAVE_PAGE = {} as const;\n",
         shared::process_memory::MAIN_FORK_SAVE_PAGE
     ));
@@ -4015,6 +4050,9 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = {} as const;\n\n",
+        shared::extension_requests::GROUPED_SIDE_MODULE_V1));
+    out.push_str(&render_ts_kgpu());
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
@@ -4493,7 +4531,6 @@ fn declared_snapshot_sections() -> Sections {
         "pending_channel_errno": shared::abi::ENTROPY_READ_PENDING as u32,
         "pending_channel_return": "positive process/task-bound token",
     }));
-    s.add(KernelHost, "kms_cursor_transport", kms_cursor_transport());
     s.add(KernelHost, "dri_cleanup_status", dri_cleanup_status());
     s.add(Program, "io_multiplexing", io_multiplexing());
     s.add(KernelHost, "select_bitmap_channel", json!({
@@ -4591,9 +4628,11 @@ fn declared_snapshot_sections() -> Sections {
         "reply_magic": shared::gl::QUERY_REPLY_MAGIC,
         "dispositions": {"ordered": shared::gl::EXPORT_FENCE_ORDERED,
             "retained": shared::gl::EXPORT_FENCE_RETAINED},
+        // Frozen ABI-56 record: the host fence requests' wire values. The
+        // kernel answers this request ENODEV since the Rust GPU switch,
+        // which removed the host fence source and its export.
         "host_requests": {"record_bytes": 8, "fields": ["export_id", "request"],
-            "poll": runtime_core::dri::fence::HOST_REQUEST_POLL,
-            "release": runtime_core::dri::fence::HOST_REQUEST_RELEASE},
+            "poll": 1, "release": 2},
     }));
     s.add(Program, "gl_shader_program_creation", json!({
         "opcode": shared::gl::QOP_CREATE_SHADER_PROGRAM,
@@ -4990,33 +5029,11 @@ fn gl_compressed_upload() -> Value {
     })
 }
 
-fn kms_cursor_transport() -> Value {
-    use shared::kms_cursor as wire;
-    json!({
-        "version": wire::PROTOCOL_VERSION,
-        "record_bytes": wire::RECORD_BYTES,
-        "byte_order": "little-endian",
-        "offsets": {
-            "reserved_u64": wire::RESERVED_OFFSET, "bo_u32": wire::BO_OFFSET,
-            "width_u32": wire::WIDTH_OFFSET, "height_u32": wire::HEIGHT_OFFSET,
-            "x_i32": wire::X_OFFSET, "y_i32": wire::Y_OFFSET,
-            "hot_x_i32": wire::HOT_X_OFFSET, "hot_y_i32": wire::HOT_Y_OFFSET,
-            "framebuffer_u32": wire::FRAMEBUFFER_OFFSET,
-        },
-        "image_identity": "kernel-framebuffer-id-of-the-device-cursor-plane",
-        "plane_lifetime": "device-state-independent-of-master-grant",
-        "disabled_image": "zero-bo-framebuffer-dimensions-and-hotspot",
-        "read_reconciliation": "same-entry-authoritative-plane-no-nonzero-image-synthesis",
-        "unsupported_versions": [1, 2, 3],
-    })
-}
-
 fn dri_cleanup_status() -> Value {
     use shared::dri_cleanup_status as status;
     json!({
         "imports": [
-            "host_gbm_bo_unbind", "host_gbm_bo_destroy", "host_gl_unbind",
-            "host_kms_rmfb", "host_kms_drop_master",
+            "host_kms_drop_master",
         ],
         "complete": status::COMPLETE,
         "host_fault": "host-throws-from-the-import-and-the-kernel-instance-stops",
@@ -5236,7 +5253,6 @@ fn wakeup_event_wire() -> Value {
         "types": types,
         "reserved_indices": {
             "fenceReady": shared::wakeup_event_wire::IDX_FENCE_READY,
-            "fenceHostWork": shared::wakeup_event_wire::IDX_FENCE_HOST_WORK,
         },
     })
 }
@@ -5295,6 +5311,7 @@ fn wait_completion_wire() -> Value {
     json!({
         "record_size": wire::RECORD_BYTES,
         "parked_errno": wire::PARKED_ERRNO,
+        "final_eagain_errno": wire::FINAL_EAGAIN_ERRNO,
         "fields": fields,
         "flags": {
             "suppressRestart": wire::FLAG_SUPPRESS_RESTART,
@@ -5315,6 +5332,10 @@ fn render_ts_wait_completion_wire() -> String {
     out.push_str(&format!(
         "export const KERNEL_WAIT_PARKED_ERRNO = {} as const;\n",
         wire::PARKED_ERRNO
+    ));
+    out.push_str(&format!(
+        "export const KERNEL_FINAL_EAGAIN_ERRNO = {} as const;\n",
+        wire::FINAL_EAGAIN_ERRNO
     ));
     out.push_str("export const WAIT_COMPLETION_FIELDS = {\n");
     for field in wait_completion_fields() {
@@ -5997,6 +6018,504 @@ fn render_clipboard_header() -> String {
         offset_of!(ClipboardAck, status)
     ));
     out.push_str("#endif\n\n#endif /* KANDELO_CLIPBOARD_H */\n");
+    out
+}
+
+/// `<kandelo/kgpu_stream.h>`: the command-stream format a guest GL driver
+/// writes. Derived from the `kgpu-stream` crate so C and Rust cannot drift.
+/// Generated into `crates/kgpu-stream/include`, outside the sysroot: it is
+/// the driver-executor wire format, not a guest interface, so a stream
+/// version bump must not re-key every package that depends on the sysroot.
+fn render_kgpu_stream_header() -> String {
+    use kgpu_stream::*;
+    let mut out = String::from(
+        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
+         /* kgpu command stream: records a guest GL driver submits to the GPU executor. */\n\
+         /* Source of truth: crates/kgpu-stream/src/lib.rs. All fields little-endian. */\n\
+         #ifndef KANDELO_KGPU_STREAM_H\n\
+         #define KANDELO_KGPU_STREAM_H\n\
+         \n\
+         #include <stddef.h>\n\
+         #include <stdint.h>\n\
+         \n",
+    );
+    for (name, value) in [
+        ("KGPU_STREAM_VERSION", KGPU_STREAM_VERSION as u32),
+        ("KGPU_STREAM_MAGIC", KGPU_STREAM_MAGIC),
+        ("KGPU_STREAM_MAX_RECORDS", MAX_RECORDS),
+    ] {
+        out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
+    }
+    for (name, value) in [
+        ("KGPU_OP_VIEWPORT", Op::Viewport as u32),
+        ("KGPU_OP_CLEAR_COLOR", Op::ClearColor as u32),
+        ("KGPU_OP_CLEAR", Op::Clear as u32),
+        ("KGPU_OP_READ_PIXELS", Op::ReadPixels as u32),
+        ("KGPU_OP_SURFACE_CREATE", Op::SurfaceCreate as u32),
+        ("KGPU_OP_SURFACE_DESTROY", Op::SurfaceDestroy as u32),
+        ("KGPU_OP_SURFACE_BIND", Op::SurfaceBind as u32),
+        ("KGPU_OP_SET_STATE", Op::SetState as u32),
+        ("KGPU_OP_TEXTURE_CREATE", Op::TextureCreate as u32),
+        ("KGPU_OP_TEXTURE_DESTROY", Op::TextureDestroy as u32),
+        ("KGPU_OP_TEXTURE_IMAGE", Op::TextureImage as u32),
+        ("KGPU_OP_TEXTURE_SUB_IMAGE", Op::TextureSubImage as u32),
+        ("KGPU_OP_TEXTURE_COPY", Op::TextureCopy as u32),
+        ("KGPU_OP_TEXTURE_COPY_SUB", Op::TextureCopySub as u32),
+        ("KGPU_OP_TEXTURE_PARAM", Op::TextureParam as u32),
+        ("KGPU_OP_GENERATE_MIPMAP", Op::GenerateMipmap as u32),
+        ("KGPU_OP_BUFFER_CREATE", Op::BufferCreate as u32),
+        ("KGPU_OP_BUFFER_DESTROY", Op::BufferDestroy as u32),
+        ("KGPU_OP_BUFFER_DATA", Op::BufferData as u32),
+        ("KGPU_OP_BUFFER_SUB_DATA", Op::BufferSubData as u32),
+        ("KGPU_OP_RENDERBUFFER_CREATE", Op::RenderbufferCreate as u32),
+        ("KGPU_OP_RENDERBUFFER_DESTROY", Op::RenderbufferDestroy as u32),
+        ("KGPU_OP_RENDERBUFFER_STORAGE", Op::RenderbufferStorage as u32),
+        ("KGPU_OP_FRAMEBUFFER_CREATE", Op::FramebufferCreate as u32),
+        ("KGPU_OP_FRAMEBUFFER_DESTROY", Op::FramebufferDestroy as u32),
+        ("KGPU_OP_FRAMEBUFFER_ATTACH", Op::FramebufferAttach as u32),
+        ("KGPU_OP_FRAMEBUFFER_BIND", Op::FramebufferBind as u32),
+        ("KGPU_OP_ATTRIB_POINTER", Op::AttribPointer as u32),
+        ("KGPU_OP_ATTRIB_ENABLE", Op::AttribEnable as u32),
+        ("KGPU_OP_ATTRIB_CURRENT", Op::AttribCurrent as u32),
+        ("KGPU_OP_BUFFER_READ", Op::BufferRead as u32),
+        ("KGPU_OP_PROGRAM_CREATE", Op::ProgramCreate as u32),
+        ("KGPU_OP_PROGRAM_DESTROY", Op::ProgramDestroy as u32),
+        ("KGPU_OP_PROGRAM_USE", Op::ProgramUse as u32),
+        ("KGPU_OP_UNIFORM_DATA", Op::UniformData as u32),
+        ("KGPU_OP_DRAW_STATE", Op::DrawState as u32),
+        ("KGPU_OP_TEXTURE_BIND", Op::TextureBind as u32),
+        ("KGPU_OP_DRAW", Op::Draw as u32),
+        ("KGPU_OP_DRAW_INDEXED", Op::DrawIndexed as u32),
+        ("KGPU_OP_SURFACE_BO", Op::SurfaceBo as u32),
+        ("KGPU_OP_SURFACE_COLOR", Op::SurfaceColor as u32),
+        ("KGPU_OP_TEXTURE_FROM_BO", Op::TextureFromBo as u32),
+        ("KGPU_OP_RENDERBUFFER_FROM_BO", Op::RenderbufferFromBo as u32),
+        ("KGPU_OP_IMAGE_CREATE", Op::ImageCreate as u32),
+        ("KGPU_OP_IMAGE_RELEASE", Op::ImageRelease as u32),
+        ("KGPU_OP_IMAGE_EXPORT", Op::ImageExport as u32),
+        ("KGPU_OP_IMAGE_IMPORT", Op::ImageImport as u32),
+        ("KGPU_OP_TEXTURE_FROM_IMAGE", Op::TextureFromImage as u32),
+        ("KGPU_OP_RENDERBUFFER_FROM_IMAGE", Op::RenderbufferFromImage as u32),
+        ("KGPU_OP_TEXTURE_ORPHAN", Op::TextureOrphan as u32),
+        ("KGPU_OP_TEXTURE_KEEP", Op::TextureKeep as u32),
+        ("KGPU_IMAGE_TEXTURE", kgpu_stream::img::TEXTURE),
+        ("KGPU_IMAGE_RENDERBUFFER", kgpu_stream::img::RENDERBUFFER),
+        ("KGPU_DRAW_FLAG_BLEND", kgpu_stream::draw::FLAG_BLEND),
+        ("KGPU_DRAW_FLAG_DEPTH_TEST", kgpu_stream::draw::FLAG_DEPTH_TEST),
+        ("KGPU_DRAW_FLAG_STENCIL_TEST", kgpu_stream::draw::FLAG_STENCIL_TEST),
+        ("KGPU_DRAW_FLAG_CULL_FACE", kgpu_stream::draw::FLAG_CULL_FACE),
+        ("KGPU_DRAW_FLAG_POLYGON_OFFSET_FILL", kgpu_stream::draw::FLAG_POLYGON_OFFSET_FILL),
+        ("KGPU_DRAW_FLAG_SAMPLE_ALPHA_TO_COVERAGE", kgpu_stream::draw::FLAG_SAMPLE_ALPHA_TO_COVERAGE),
+        ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE),
+        ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE_INVERT", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE_INVERT),
+        ("KGPU_MAX_PROGRAMS", kgpu_stream::prog::MAX_PROGRAMS as u32),
+        ("KGPU_UNIFORM_INLINE", kgpu_stream::uni::INLINE),
+        ("KGPU_UNIFORM_MAX_INLINE", kgpu_stream::uni::MAX_INLINE),
+        ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
+        ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
+        ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
+    ] {
+        out.push_str(&format!("#define {name} ({value}u)\n"));
+    }
+    for (name, value) in [
+        ("KGPU_CLEAR_COLOR_BIT", CLEAR_COLOR_BIT),
+        ("KGPU_CLEAR_DEPTH_BIT", CLEAR_DEPTH_BIT),
+        ("KGPU_CLEAR_STENCIL_BIT", CLEAR_STENCIL_BIT),
+        ("KGPU_STATE_SCISSOR_BOX", STATE_SCISSOR_BOX),
+        ("KGPU_STATE_SCISSOR_TEST", STATE_SCISSOR_TEST),
+        ("KGPU_STATE_DITHER", STATE_DITHER),
+        ("KGPU_STATE_COLOR_MASK", STATE_COLOR_MASK),
+        ("KGPU_STATE_DEPTH_MASK", STATE_DEPTH_MASK),
+        ("KGPU_STATE_STENCIL_MASK", STATE_STENCIL_MASK),
+        ("KGPU_STATE_CLEAR_DEPTH", STATE_CLEAR_DEPTH),
+        ("KGPU_STATE_CLEAR_STENCIL", STATE_CLEAR_STENCIL),
+        ("KGPU_FLAG_SCISSOR_TEST", FLAG_SCISSOR_TEST),
+        ("KGPU_FLAG_DITHER", FLAG_DITHER),
+        ("KGPU_FLAG_DEPTH_MASK", FLAG_DEPTH_MASK),
+        ("KGPU_TEXTURE_NO_BUFFER", tex::NO_BUFFER),
+        ("KGPU_BUFFER_NO_SOURCE", buf::NO_SOURCE),
+    ] {
+        out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
+    }
+    out.push_str(&format!(
+        "#define KGPU_FLAG_COLOR_MASK_SHIFT ({FLAG_COLOR_MASK_SHIFT}u) /* red, green, blue, alpha upward */\n"
+    ));
+    out.push_str(
+        "\n\
+         struct __attribute__((packed)) kgpu_stream_header {\n\
+         \tuint32_t magic;\n\
+         \tuint16_t version;\n\
+         \tuint16_t reserved;\n\
+         \tuint32_t context;\n\
+         \tuint32_t record_bytes; /* bytes of records after this header */\n\
+         };\n\
+         \n\
+         struct __attribute__((packed)) kgpu_record_header {\n\
+         \tuint16_t op;\n\
+         \tuint16_t flags;\n\
+         \tuint32_t len; /* payload bytes; records are 4-byte aligned */\n\
+         };\n\
+         \n\
+         struct __attribute__((packed)) kgpu_viewport { int32_t x, y, w, h; };\n\
+         struct __attribute__((packed)) kgpu_clear_color { float r, g, b, a; };\n\
+         struct __attribute__((packed)) kgpu_clear { uint32_t mask; };\n\
+         /* Into entry `buffer` of the submission's buffer table: RGBA8 for\n\
+         \x20* `type` 0x1401 (UNSIGNED_BYTE), RGBA floats for 0x1406 (FLOAT,\n\
+         \x20* a floating-point color buffer; stream version 21). */\n\
+         struct __attribute__((packed)) kgpu_read_pixels {\n\
+         \tint32_t x, y, w, h;\n\
+         \tuint32_t type, buffer;\n\
+         };\n\
+         /* A nonzero name unique in the context; 1..KGPU_MAX_SURFACE_DIM each way;\n\
+         \x20* depth/stencil bits 0/0, 24/0 or 24/8; reserved zero. */\n\
+         struct __attribute__((packed)) kgpu_surface_create {\n\
+         \tuint32_t surface, width, height;\n\
+         \tuint8_t depth_bits, stencil_bits;\n\
+         \tuint16_t reserved;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_surface_destroy { uint32_t surface; };\n\
+         /* Version 17: a window surface whose depth and stencil are keyed by the\n\
+         \x20* BO of READ BO entry `anchor`; no color until kgpu_surface_color. */\n\
+         struct __attribute__((packed)) kgpu_surface_bo {\n\
+         \tuint32_t surface, anchor;\n\
+         \tuint8_t depth_bits, stencil_bits;\n\
+         \tuint16_t reserved;\n\
+         };\n\
+         /* The surface's color becomes the BO of WRITE BO entry `buffer`. */\n\
+         struct __attribute__((packed)) kgpu_surface_color { uint32_t surface, buffer; };\n\
+         /* The object becomes a sibling of the BO of BO entry `buffer`. */\n\
+         struct __attribute__((packed)) kgpu_texture_from_bo { uint32_t texture, buffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_from_bo { uint32_t renderbuffer, buffer; };\n\
+         /* Version 19: EGLImages of GL objects. A description is a texture pair, or\n\
+         \x20* a renderbuffer format with type 0 (KGPU_IMAGE_TEXTURE, _RENDERBUFFER). */\n\
+         struct __attribute__((packed)) kgpu_image_desc { int32_t width, height; uint32_t format, type; };\n\
+         struct __attribute__((packed)) kgpu_image_create {\n\
+         \tuint32_t image, kind, object, face;\n\
+         \tint32_t level;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_image_release { uint32_t image; };\n\
+         /* Offer image `image` to context `to`; the import names (from, image). */\n\
+         struct __attribute__((packed)) kgpu_image_export { uint32_t image, to; };\n\
+         struct __attribute__((packed)) kgpu_image_import {\n\
+         \tuint32_t image, from, source;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_from_image { uint32_t texture, image; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_from_image { uint32_t renderbuffer, image; };\n\
+         struct __attribute__((packed)) kgpu_texture_orphan { uint32_t texture; };\n\
+         struct __attribute__((packed)) kgpu_texture_keep {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
+         /* Make `surface` the draw and read surface; 0 = none. */\n\
+         struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };\n\
+         /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;\n\
+         \x20* `flags` holds KGPU_FLAG_* bits; every absent field, and its flags, is zero. */\n\
+         struct __attribute__((packed)) kgpu_set_state {\n\
+         \tuint32_t present;\n\
+         \tint32_t scissor_box[4];\n\
+         \tuint32_t flags;\n\
+         \tuint32_t stencil_mask[2]; /* front, back */\n\
+         \tfloat clear_depth;\n\
+         \tint32_t clear_stencil;\n\
+         };\n\
+         /* Textures: nonzero names unique in the context; targets, faces, formats,\n\
+         \x20* types and parameters are the GLES 2.0 enumerants; uploads are tight rows\n\
+         \x20* at byte `buffer_offset` of entry `buffer` of the buffer table\n\
+         \x20* (KGPU_TEXTURE_NO_BUFFER = none, offset 0). */\n\
+         struct __attribute__((packed)) kgpu_texture_create { uint32_t texture, target; };\n\
+         struct __attribute__((packed)) kgpu_texture_destroy { uint32_t texture; };\n\
+         struct __attribute__((packed)) kgpu_texture_image {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tuint32_t internalformat;\n\
+         \tint32_t width, height;\n\
+         \tuint32_t format, type, buffer, buffer_offset;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_sub_image {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level, x, y, width, height;\n\
+         \tuint32_t format, type, buffer, buffer_offset;\n\
+         };\n\
+         /* From the bound surface's color buffer. */\n\
+         struct __attribute__((packed)) kgpu_texture_copy {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tuint32_t internalformat;\n\
+         \tint32_t x, y, width, height;\n\
+         };\n\
+         /* format/type: the image's pair; source_format/source_type: the\n\
+         \x20* bound color buffer's (stream version 8). */\n\
+         struct __attribute__((packed)) kgpu_texture_copy_sub {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level, xoffset, yoffset, x, y, width, height;\n\
+         \tuint32_t format, type, source_format, source_type;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };\n\
+         struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };\n\
+         /* Buffers: nonzero names unique in the context; usages are the GLES 2.0\n\
+         \x20* enumerants; data is entry `src` of the buffer table\n\
+         \x20* (KGPU_BUFFER_NO_SOURCE = a zero-filled store); at most\n\
+         \x20* KGPU_BUFFER_MAX_SIZE bytes. */\n\
+         struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };\n\
+         struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };\n\
+         /* target: GL_ELEMENT_ARRAY_BUFFER for a store specified while bound as\n\
+         \x20* indices, else GL_ARRAY_BUFFER (stream version 10). */\n\
+         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target, src_offset; };\n\
+         struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src, src_offset; };\n\
+         /* Copy a region of a store into WRITE entry `dst` of the buffer table. */\n\
+         struct __attribute__((packed)) kgpu_buffer_read { uint32_t buffer, offset, size, dst; };\n\
+         /* Renderbuffers and framebuffer objects: nonzero names unique in the\n\
+         \x20* context; formats, attachment points and kinds are the GLES 2.0\n\
+         \x20* enumerants (kind 0 detaches); level is 0; binding framebuffer 0\n\
+         \x20* targets the bound surface again. */\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_create { uint32_t renderbuffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_destroy { uint32_t renderbuffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_storage { uint32_t renderbuffer, internalformat; int32_t width, height; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_create { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_destroy { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_attach { uint32_t framebuffer, attachment, kind, name, target; int32_t level; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int32_t size; uint32_t type, normalized; int32_t stride; uint32_t offset; };\n\
+         struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };\n\
+         struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };\n\
+         /* Programs (stream version 11): GLSL ES 3.00 sources in entries `vertex` and\n\
+         \x20* `fragment`; entry `interface` holds `attributes` (location, name offset)\n\
+         \x20* pairs, then `uniforms` (location, name offset, GL type) triples (version\n\
+         \x20* 13), and NUL-terminated names. */\n\
+         struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, fragment, interface, attributes, uniforms; };\n\
+         struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };\n\
+         /* 0: no program. */\n\
+         struct __attribute__((packed)) kgpu_program_use { uint32_t program; };\n\
+         /* Uniforms (stream version 12): `count` elements of a GL uniform `type` from the\n\
+         \x20* driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or\n\
+         \x20* in entry `src`. */\n\
+         struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16], src_offset; };\n\
+         /* Draws (stream version 14): the draw-time state as one block (KGPU_DRAW_FLAG_*\n\
+         \x20* capabilities; one stencil reference and pair of masks for both faces; stencil\n\
+         \x20* ops are func, fail, depth fail, depth pass per face), the texture each unit\n\
+         \x20* samples (0: black), and the draws. */\n\
+         struct __attribute__((packed)) kgpu_draw_state { uint32_t flags, blend_equation[2], blend_func[4]; float blend_color[4]; uint32_t depth_func; float depth_range[2]; int32_t stencil_ref; uint32_t stencil_value_mask, stencil_writemask, stencil_ops[2][4], cull_face, front_face; float polygon_offset[2], sample_coverage_value, line_width; };\n\
+         struct __attribute__((packed)) kgpu_texture_bind { uint32_t unit, target, texture; };\n\
+         struct __attribute__((packed)) kgpu_draw { uint32_t mode, first, count; };\n\
+         struct __attribute__((packed)) kgpu_draw_indexed { uint32_t mode, count, type, buffer, offset; };\n\
+         \n\
+         #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
+    );
+    for (ty, size) in [
+        ("kgpu_stream_header", STREAM_HEADER_SIZE as u32),
+        ("kgpu_record_header", RECORD_HEADER_SIZE as u32),
+        ("kgpu_viewport", VIEWPORT_PAYLOAD_SIZE),
+        ("kgpu_clear_color", CLEAR_COLOR_PAYLOAD_SIZE),
+        ("kgpu_clear", CLEAR_PAYLOAD_SIZE),
+        ("kgpu_read_pixels", READ_PIXELS_PAYLOAD_SIZE),
+        ("kgpu_surface_create", SURFACE_CREATE_PAYLOAD_SIZE),
+        ("kgpu_surface_destroy", SURFACE_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_surface_bind", SURFACE_BIND_PAYLOAD_SIZE),
+        ("kgpu_surface_bo", kgpu_stream::SURFACE_BO_PAYLOAD_SIZE),
+        ("kgpu_surface_color", kgpu_stream::SURFACE_COLOR_PAYLOAD_SIZE),
+        ("kgpu_texture_from_bo", kgpu_stream::TEXTURE_FROM_BO_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_from_bo", kgpu_stream::RENDERBUFFER_FROM_BO_PAYLOAD_SIZE),
+        ("kgpu_image_create", kgpu_stream::IMAGE_CREATE_PAYLOAD_SIZE),
+        ("kgpu_image_release", kgpu_stream::IMAGE_RELEASE_PAYLOAD_SIZE),
+        ("kgpu_image_export", kgpu_stream::IMAGE_EXPORT_PAYLOAD_SIZE),
+        ("kgpu_image_import", kgpu_stream::IMAGE_IMPORT_PAYLOAD_SIZE),
+        ("kgpu_texture_from_image", kgpu_stream::TEXTURE_FROM_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_from_image", kgpu_stream::RENDERBUFFER_FROM_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_orphan", kgpu_stream::TEXTURE_ORPHAN_PAYLOAD_SIZE),
+        ("kgpu_texture_keep", kgpu_stream::TEXTURE_KEEP_PAYLOAD_SIZE),
+        ("kgpu_set_state", SET_STATE_PAYLOAD_SIZE),
+        ("kgpu_texture_create", TEXTURE_CREATE_PAYLOAD_SIZE),
+        ("kgpu_texture_destroy", TEXTURE_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_texture_image", TEXTURE_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_sub_image", TEXTURE_SUB_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_copy", TEXTURE_COPY_PAYLOAD_SIZE),
+        ("kgpu_texture_copy_sub", TEXTURE_COPY_SUB_PAYLOAD_SIZE),
+        ("kgpu_texture_param", TEXTURE_PARAM_PAYLOAD_SIZE),
+        ("kgpu_generate_mipmap", GENERATE_MIPMAP_PAYLOAD_SIZE),
+        ("kgpu_buffer_create", BUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_buffer_destroy", BUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_buffer_data", BUFFER_DATA_PAYLOAD_SIZE),
+        ("kgpu_buffer_sub_data", BUFFER_SUB_DATA_PAYLOAD_SIZE),
+        ("kgpu_buffer_read", BUFFER_READ_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_create", RENDERBUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_destroy", RENDERBUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_storage", RENDERBUFFER_STORAGE_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_create", FRAMEBUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_destroy", FRAMEBUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_attach", FRAMEBUFFER_ATTACH_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_bind", FRAMEBUFFER_BIND_PAYLOAD_SIZE),
+        ("kgpu_attrib_pointer", ATTRIB_POINTER_PAYLOAD_SIZE),
+        ("kgpu_attrib_enable", ATTRIB_ENABLE_PAYLOAD_SIZE),
+        ("kgpu_attrib_current", ATTRIB_CURRENT_PAYLOAD_SIZE),
+        ("kgpu_program_create", PROGRAM_CREATE_PAYLOAD_SIZE),
+        ("kgpu_program_destroy", PROGRAM_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_program_use", PROGRAM_USE_PAYLOAD_SIZE),
+        ("kgpu_uniform_data", UNIFORM_DATA_PAYLOAD_SIZE),
+        ("kgpu_draw_state", kgpu_stream::DRAW_STATE_PAYLOAD_SIZE),
+        ("kgpu_texture_bind", kgpu_stream::TEXTURE_BIND_PAYLOAD_SIZE),
+        ("kgpu_draw", kgpu_stream::DRAW_PAYLOAD_SIZE),
+        ("kgpu_draw_indexed", kgpu_stream::DRAW_INDEXED_PAYLOAD_SIZE),
+    ] {
+        out.push_str(&format!(
+            "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"
+        ));
+    }
+    out.push_str("#endif\n\n#endif /* KANDELO_KGPU_STREAM_H */\n");
+    out
+}
+
+/// The kgpu kernel-host constants a host needs: the request serving the
+/// extension, the import's argument-size precheck (Ruling R11), the drain
+/// buffer bound, and the submission and completion record layout. Derived
+/// from `wasm_posix_shared::kgpu` and the kernel device so the host never
+/// carries a hand copy.
+fn render_ts_kgpu() -> String {
+    use shared::kgpu::*;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "/* Kernel request serving the kandelo.kgpu.v2 program extension\n\
+         * (kernel-host surface; see shared::extension_requests). */\n\
+         export const EXTENSION_REQUEST_KGPU_V2 = {} as const;\n\n",
+        shared::extension_requests::KGPU_V2
+    ));
+    out.push_str(
+        "/* The argument struct size each kgpu.v2 op requires\n\
+         * (shared::kgpu::op_arg_size_v2). The import answers -22 for any\n\
+         * other op or size before issuing the request, which bounds what the\n\
+         * host stages; the kernel re-checks. */\n\
+         export const KGPU2_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({\n",
+    );
+    for op in [
+        KGPU2_OP_CONTEXT_CREATE,
+        KGPU2_OP_CONTEXT_DESTROY,
+        KGPU2_OP_SUBMIT,
+        KGPU2_OP_WAIT,
+        KGPU2_OP_CONTEXT_STATUS,
+        KGPU2_OP_FENCE_EXPORT,
+    ] {
+        out.push_str(&format!(
+            "  {op}: {},\n",
+            op_arg_size_v2(op).expect("every kgpu.v2 op has a size")
+        ));
+    }
+    out.push_str("});\n\n");
+    for (name, value) in [
+        ("KGPU_RESET_NONE", u64::from(KGPU_RESET_NONE)),
+        ("KGPU_RESET_GUILTY", u64::from(KGPU_RESET_GUILTY)),
+        ("KGPU_RESET_INNOCENT", u64::from(KGPU_RESET_INNOCENT)),
+        ("KGPU_RESET_UNKNOWN", u64::from(KGPU_RESET_UNKNOWN)),
+    ] {
+        out.push_str(&format!("export const {name} = {value} as const;\n"));
+    }
+    out.push('\n');
+    for (name, value) in [
+        ("KGPU_PROTOCOL_VERSION", u64::from(KGPU_PROTOCOL_VERSION)),
+        ("KGPU_ACCESS_READ", u64::from(KGPU_ACCESS_READ)),
+        ("KGPU_ACCESS_WRITE", u64::from(KGPU_ACCESS_WRITE)),
+        ("KGPU_ACCESS_BO", u64::from(KGPU_ACCESS_BO)),
+        ("KGPU_MAX_BUFFERS", u64::from(KGPU_MAX_BUFFERS)),
+        ("KGPU_MAX_STREAM", u64::from(KGPU_MAX_STREAM)),
+        ("KGPU_MAX_EXTENTS", u64::from(KGPU_MAX_EXTENTS)),
+        ("KGPU_MAX_PAYLOAD", u64::from(KGPU_MAX_PAYLOAD)),
+        // The smallest drain buffer guaranteed to take a record.
+        (
+            "KGPU_OUTBOX_CAPACITY",
+            runtime_core::dri::kgpu::OUTBOX_CAPACITY as u64,
+        ),
+        ("KGPU_SUBMISSION_HEADER_SIZE", SUBMISSION_HEADER_SIZE as u64),
+        ("KGPU_BUFFER_HEADER_SIZE", BUFFER_HEADER_SIZE as u64),
+        ("KGPU_EXTENT_SIZE", EXTENT_SIZE as u64),
+        ("KGPU_COMPLETION_SIZE", COMPLETION_SIZE as u64),
+        ("KGPU_SUBMISSION_SUBMIT", SubmissionKind::Submit as u64),
+        (
+            "KGPU_SUBMISSION_CONTEXT_CREATE",
+            SubmissionKind::ContextCreate as u64,
+        ),
+        (
+            "KGPU_SUBMISSION_CONTEXT_DESTROY",
+            SubmissionKind::ContextDestroy as u64,
+        ),
+        ("KGPU_SUBMISSION_BO_CREATE", SubmissionKind::BoCreate as u64),
+        ("KGPU_SUBMISSION_BO_DESTROY", SubmissionKind::BoDestroy as u64),
+        ("KGPU_SUBMISSION_DISPLAY", SubmissionKind::Display as u64),
+        ("KGPU_COMPLETION_RETIRED", CompletionKind::Retired as u64),
+        (
+            "KGPU_COMPLETION_CONTEXT_LOST",
+            CompletionKind::ContextLost as u64,
+        ),
+        (
+            "KGPU_COMPLETION_CONTEXT_READY",
+            CompletionKind::ContextReady as u64,
+        ),
+        ("KGPU_COMPLETION_VBLANK", CompletionKind::Vblank as u64),
+    ] {
+        out.push_str(&format!("export const {name} = {value} as const;\n"));
+    }
+    out.push('\n');
+    // Field offsets of the submission and completion wire records, from the
+    // repr(C) structs the codec itself reads at, so a host that parses
+    // records (the GPU worker) never copies an offset by hand.
+    out.push_str(
+        "/* Byte offsets of each field of the kgpu submission and completion\n\
+         * records (shared::kgpu wire structs). */\n\
+         export const KGPU_RECORD_FIELDS = {\n",
+    );
+    for (record, fields) in [
+        (
+            "submission",
+            vec![
+                ("kind", offset_of!(SubmissionHeaderWire, kind)),
+                ("context", offset_of!(SubmissionHeaderWire, context)),
+                ("seqno", offset_of!(SubmissionHeaderWire, seqno)),
+                (
+                    "streamExtentCount",
+                    offset_of!(SubmissionHeaderWire, stream_extent_count),
+                ),
+                ("bufferCount", offset_of!(SubmissionHeaderWire, buffer_count)),
+                ("payloadLen", offset_of!(SubmissionHeaderWire, payload_len)),
+                ("pad", offset_of!(SubmissionHeaderWire, pad)),
+            ],
+        ),
+        (
+            "buffer",
+            vec![
+                ("access", offset_of!(BufferHeaderWire, access)),
+                ("extentCount", offset_of!(BufferHeaderWire, extent_count)),
+                ("bo", offset_of!(BufferHeaderWire, bo)),
+                ("pad", offset_of!(BufferHeaderWire, pad)),
+            ],
+        ),
+        (
+            "extent",
+            vec![
+                ("offset", offset_of!(Extent, offset)),
+                ("len", offset_of!(Extent, len)),
+                ("pad", offset_of!(Extent, pad)),
+            ],
+        ),
+        (
+            "completion",
+            vec![
+                ("kind", offset_of!(CompletionWire, kind)),
+                ("context", offset_of!(CompletionWire, context)),
+                ("seqno", offset_of!(CompletionWire, seqno)),
+                ("status", offset_of!(CompletionWire, status)),
+                ("aux", offset_of!(CompletionWire, aux)),
+                ("timeUs", offset_of!(CompletionWire, time_us)),
+            ],
+        ),
+    ] {
+        let fields = fields
+            .iter()
+            .map(|(name, offset)| format!("{name}: {offset}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("  {record}: {{ {fields} }},\n"));
+    }
+    out.push_str("} as const;\n\n");
     out
 }
 
@@ -6995,6 +7514,7 @@ fn extension_requests() -> Value {
         json!(shared::extension_requests::KLOG_V1),
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
     requests.insert(
@@ -7107,6 +7627,10 @@ fn memory_group_contract() -> Value {
             "fork_layout": fields(shared::group_operation::layout::FORK_FIELDS),
             "fork_layout_offset": shared::group_operation::layout::FORK_OFFSET,
             "fork_continuations": { "main": shared::group_operation::layout::MAIN, "thread": shared::group_operation::layout::THREAD },
+            // A child forked from a pthread runs on that thread's channel;
+            // the kernel copies these loader words of the process's save page
+            // to the child's (Storage::adopt_fork_loader_control).
+            "fork_loader_control_words_wasm32": shared::process_memory::DLOPEN_CONTROL_WORDS_WASM32,
             "commands": shared::group_operation::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
             "kinds": { "mapping": shared::group_operation::kind::MAPPING, "ownedMapping": shared::group_operation::kind::OWNED_MAPPING, "clone": shared::group_operation::kind::CLONE, "fork": shared::group_operation::kind::FORK },
             "effects": shared::group_operation::DRIVER_EFFECTS.iter().chain(shared::group_operation::FORK_NATIVE_EFFECTS).copied().collect::<BTreeMap<_,_>>(),
@@ -8945,10 +9469,16 @@ fn compat_verdict(old: &Value, new: &Value, report: &CompatReport) -> Result<(),
     if old["abi_version"] != new["abi_version"] {
         return Ok(());
     }
-    let kernel_host = |section: &str| {
-        new[SURFACES_KEY]["kernel_host"]
+    let listed = |snapshot: &Value, section: &str| {
+        snapshot[SURFACES_KEY]["kernel_host"]
             .as_array()
             .is_some_and(|names| names.iter().any(|name| name == section))
+    };
+    // A section the new snapshot dropped entirely keeps the surface the old
+    // one listed it under: retiring a kernel-host interface is a kernel-host
+    // change.
+    let kernel_host = |section: &str| {
+        listed(new, section) || (new.get(section).is_none() && listed(old, section))
     };
     let (host_only, program): (Vec<_>, Vec<_>) = report
         .breaking
@@ -9081,6 +9611,15 @@ fn classify_compat_change(old: &Value, new: &Value) -> Result<CompatReport, Stri
             // section between surfaces changes what programs bind to, so it is
             // a removal from one list and stays breaking.
             k if k == SURFACES_KEY => {
+                // A kernel-host section the new snapshot no longer has at
+                // all was retired with the interface it described. Leaving
+                // the kernel-host list is part of that removal, which the
+                // section's own "removed top-level section" item already
+                // reports as a kernel-host break (see `compat_verdict`).
+                // A section that is still present moved surfaces instead.
+                let retired_kernel_host = |entry: &Value| {
+                    entry.as_str().is_some_and(|name| !new_obj.contains_key(name))
+                };
                 for surface in ["program", "kernel_host", FROZEN_BASELINE_RECORD_KEY] {
                     // The record surface is newer than older snapshots; an
                     // absent list is an empty one.
@@ -9090,6 +9629,14 @@ fn classify_compat_change(old: &Value, new: &Value) -> Result<CompatReport, Stri
                     };
                     let old_list = if absent(old_value) { &empty } else { &old_value[surface] };
                     let new_list = if absent(new_value) { &empty } else { &new_value[surface] };
+                    let kept;
+                    let old_list = if surface == "kernel_host" {
+                        kept = Value::Array(old_list.as_array().into_iter().flatten()
+                            .filter(|entry| !retired_kernel_host(entry)).cloned().collect());
+                        &kept
+                    } else {
+                        old_list
+                    };
                     classify_additive_array(
                         &format!("{SURFACES_KEY}.{surface}"),
                         old_list,
@@ -9491,37 +10038,6 @@ mod tests {
         assert_eq!(value["begin_acceptance"], json!("custody-only-not-native-storage-validation"));
         assert_eq!(value["commit"], json!("complete-original-native-operation-once-no-bands"));
         assert_eq!(value["unknown_commit"], json!("no-replay-abort-drops-staging-only"));
-    }
-
-    #[test]
-    fn kms_cursor_transport_serializes_exact_framebuffer_identity_and_constants() {
-        let wire = kms_cursor_transport();
-        // Protocol 4 reserves the first eight bytes (protocol 3's master
-        // grant): the cursor plane is device state, so every earlier
-        // record layout is refused.
-        assert_eq!(wire["version"], json!(4));
-        assert_eq!(wire["record_bytes"], json!(40));
-        assert_eq!(wire["offsets"]["reserved_u64"], json!(0));
-        assert_eq!(wire["offsets"]["framebuffer_u32"], json!(36));
-        assert_eq!(wire["unsupported_versions"], json!([1, 2, 3]));
-        let rendered = render_ts_module();
-        for (name, value) in [("KMS_CURSOR_PROTOCOL_VERSION", 4),
-            ("KMS_CURSOR_RECORD_BYTES", 40), ("KMS_CURSOR_FRAMEBUFFER_OFFSET", 36)] {
-            assert!(rendered.contains(&format!("export const {name} = {value} as const;")));
-        }
-        let snapshot = |include| {
-            let mut root = JsonMap::new();
-            root.insert("abi_version".into(), json!(shared::ABI_VERSION));
-            let mut sections = Sections {root, program: Vec::new(), kernel_host: Vec::new(), frozen_baseline_record: Vec::new()};
-            sections.add(Surface::Program, "control", json!(1));
-            if include { sections.add(Surface::KernelHost, "kms_cursor_transport", wire.clone()); }
-            Value::Object(sections.finish().into_iter().collect())
-        };
-        let old = snapshot(false); let new = snapshot(true);
-        assert_eq!(crate::local_abi_identity::program_contract_digest(&old, shared::ABI_VERSION).unwrap(),
-            crate::local_abi_identity::program_contract_digest(&new, shared::ABI_VERSION).unwrap());
-        assert!(new[SURFACES_KEY]["kernel_host"].as_array().unwrap()
-            .contains(&json!("kms_cursor_transport")));
     }
 
     #[test]
@@ -11046,6 +11562,35 @@ mod tests {
         let report = classify_compat_change(&old, &new).unwrap();
         compat_verdict(&old, &new, &report).unwrap();
         assert_eq!(new["abi_version"], old["abi_version"]);
+    }
+
+    /// Retiring a kernel-host section (its interface deleted) is a
+    /// kernel-host change, like removing a kernel export: it needs the
+    /// kernel-host version, not ABI_VERSION. Moving a section between
+    /// surfaces stays a program break.
+    #[test]
+    fn retiring_a_kernel_host_section_needs_only_the_kernel_host_version() {
+        let mut old = with_surfaces(base_snapshot());
+        old["host_transport"] = json!({"version": 4});
+        old[SURFACES_KEY]["kernel_host"].as_array_mut().unwrap().push(json!("host_transport"));
+        let mut new = old.clone();
+        new.as_object_mut().unwrap().remove("host_transport");
+        new[SURFACES_KEY]["kernel_host"] = json!(["host_adapter", "kernel_exports", "kernel_imports"]);
+        let report = classify_compat_change(&old, &new).unwrap();
+        assert_eq!(report.breaking, ["removed top-level section \"host_transport\""], "{report:?}");
+        let error = compat_verdict(&old, &new, &report).unwrap_err();
+        assert!(error.contains("HOST_ADAPTER_VERSION"), "{error}");
+        bump_kernel_host_version(&mut new);
+        let report = classify_compat_change(&old, &new).unwrap();
+        compat_verdict(&old, &new, &report).unwrap();
+
+        let mut moved = old.clone();
+        moved[SURFACES_KEY]["kernel_host"] = json!(["host_adapter", "kernel_exports", "kernel_imports"]);
+        moved[SURFACES_KEY]["program"].as_array_mut().unwrap().push(json!("host_transport"));
+        bump_kernel_host_version(&mut moved);
+        let report = classify_compat_change(&old, &moved).unwrap();
+        let error = compat_verdict(&old, &moved, &report).unwrap_err();
+        assert!(error.contains("ABI_VERSION"), "{error}");
     }
 
     #[test]

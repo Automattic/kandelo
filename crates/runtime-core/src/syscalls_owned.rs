@@ -25,34 +25,6 @@ pub(crate) fn owned_resource_validate(proc: &Process, target: Target) -> Result<
     }
     Ok(())
 }
-fn validate_session(proc: &Process, target: Target) -> Result<(), Errno> {
-    owned_resource_validate(proc, target)?;
-    let gl = proc
-        .ofd_table
-        .get(target.index)
-        .and_then(|o| o.dri())
-        .and_then(|d| d.gl.as_ref());
-    if gl.map(|g| g.session_id) != target.session
-        || gl.is_some_and(|g| g.owner_pid != proc.pid as i32)
-    {
-        return Err(Errno::EACCES);
-    }
-    Ok(())
-}
-fn validate_actor(proc: &Process, target: Target) -> Result<(), Errno> {
-    validate_session(proc, target)?;
-    if proc
-        .ofd_table
-        .get(target.index)
-        .and_then(|o| o.dri())
-        .and_then(|d| d.gl.as_ref())
-        .and_then(|g| g.context_id)
-        != target.context
-    {
-        return Err(Errno::EACCES);
-    }
-    Ok(())
-}
 fn target_fd(proc: &Process, fd: i32) -> Result<Target, Errno> {
     let index = proc.fd_table.get(fd)?.ofd_ref.0;
     let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
@@ -74,11 +46,6 @@ fn target_fd(proc: &Process, fd: i32) -> Result<Target, Errno> {
         index,
         id: ofd.ofd_id,
         original_fd: fd,
-        session: ofd.dri().and_then(|d| d.gl.as_ref()).map(|g| g.session_id),
-        context: ofd
-            .dri()
-            .and_then(|d| d.gl.as_ref())
-            .and_then(|g| g.context_id),
     })
 }
 pub(crate) fn owned_resource_capture_file(
@@ -187,16 +154,11 @@ pub(crate) fn owned_resource_release_kind(
 /// Only documented handle fields accept a BO capability. Arbitrary offsets
 /// must not turn a retained object into memory-write or namespace authority.
 fn bo_field(request: u32, offset: u32) -> bool {
-    use wasm_posix_shared::{dri::*, gl};
+    use wasm_posix_shared::dri::*;
     match request {
         DRM_IOCTL_MODE_MAP_DUMB
         | DRM_IOCTL_PRIME_HANDLE_TO_FD
-        | DRM_IOCTL_WPK_CHECK_BO_FORMAT
-        | DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE
-        | DRM_IOCTL_WPK_IMPORT_IMAGE => offset == 0,
-        DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE => matches!(offset, 16 | 20 | 24),
-        gl::GLIO_CREATE_SURFACE => offset == 16,
-        gl::GLIO_UPDATE_SURFACE => matches!(offset, 16 | 20),
+        | DRM_IOCTL_WPK_CHECK_BO_FORMAT => offset == 0,
         DRM_IOCTL_MODE_ADDFB2 => matches!(offset, 20 | 24 | 28 | 32),
         DRM_IOCTL_MODE_ADDFB => offset == 24,
         _ => false,
@@ -306,7 +268,6 @@ fn fd_result_offset(request: u32) -> Option<usize> {
     use wasm_posix_shared::{dri::*, dri_sync::*};
     match request {
         DRM_IOCTL_PRIME_HANDLE_TO_FD
-        | DRM_IOCTL_WPK_EXPORT_FENCE
         | DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD => Some(8),
         DMA_BUF_IOCTL_EXPORT_SYNC_FILE => Some(4),
         _ => None,
@@ -318,7 +279,6 @@ fn bo_result_offset(request: u32) -> Option<usize> {
         DRM_IOCTL_MODE_CREATE_DUMB => Some(core::mem::offset_of!(WpkDrmModeCreateDumb, handle)),
         DRM_IOCTL_WPK_CREATE_GPU_BO => Some(8),
         DRM_IOCTL_PRIME_FD_TO_HANDLE => Some(0),
-        DRM_IOCTL_WPK_EXPORT_IMAGE => Some(16),
         _ => None,
     }
 }
@@ -335,81 +295,26 @@ pub(crate) fn owned_resource_dispatch(
     let Kind::File(target) = kind else {
         return Err(Errno::EINVAL);
     };
-    // GEM/PRIME/KMS authority follows the inherited DRM file, while its
-    // renderer belongs to one image/session/context. Applying the renderer
-    // guard to storage operations would break GBM on a fork-inherited file.
-    let renderer = (wasm_posix_shared::gl::GLIO_INIT..=wasm_posix_shared::gl::GLIO_SUBMIT_QUERY)
-        .contains(&packet.request)
-        || matches!(
-            packet.request,
-            wasm_posix_shared::dri::DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE
-                | wasm_posix_shared::dri::DRM_IOCTL_WPK_IMPORT_IMAGE
-                | wasm_posix_shared::dri::DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE
-                | wasm_posix_shared::dri::DRM_IOCTL_WPK_EXPORT_IMAGE
-        );
-    if renderer {
-        validate_actor(proc, target)?;
-    } else {
-        owned_resource_validate(proc, target)?;
+    // The old GL stack's requests are refused before any custody or
+    // argument check (`dri::old_gl`).
+    if crate::dri::old_gl::is_old_gl_request(packet.request) {
+        return Err(crate::dri::old_gl::refuse_old_gl(host, proc.pid));
     }
+    owned_resource_validate(proc, target)?;
     let canonical = wasm_posix_shared::ioctl_contract::request_contract(packet.request)
         .and_then(|c| c.size_for_pointer_width(proc.pointer_width))
         .ok_or(Errno::EINVAL)? as usize;
     let source_target = match source {
         Some(Kind::File(file)) => {
             owned_resource_validate(proc, file)?;
-            let root = packet.request == wasm_posix_shared::gl::GLIO_INIT
-                && u32::from_le_bytes(packet.body[4..8].try_into().unwrap())
-                    == wasm_posix_shared::gl::SESSION_OBJECTS;
-            if root
-                || matches!(
-                    packet.request,
-                    wasm_posix_shared::gl::GLIO_QUERY | wasm_posix_shared::gl::GLIO_SUBMIT_QUERY
-                )
-            {
-                validate_session(proc, file)?;
-            }
             Some(file)
         }
         None => None,
         _ => return Err(Errno::EINVAL),
     };
-    if packet.request == wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE
-        && source_target.is_none()
-    {
-        return Err(Errno::EINVAL);
-    }
-    if packet.request == wasm_posix_shared::gl::GLIO_INIT {
-        let role = u32::from_le_bytes(packet.body[4..8].try_into().unwrap());
-        let fd = i32::from_le_bytes(packet.body[8..12].try_into().unwrap());
-        if source_target.is_none() && (role == wasm_posix_shared::gl::SESSION_OBJECTS || fd != -1) {
-            return Err(Errno::EINVAL);
-        }
-    }
-    if matches!(
-        packet.request,
-        wasm_posix_shared::gl::GLIO_QUERY | wasm_posix_shared::gl::GLIO_SUBMIT_QUERY
-    ) {
-        let offset = if packet.request == wasm_posix_shared::gl::GLIO_QUERY {
-            0
-        } else if proc.pointer_width == 4 {
-            core::mem::offset_of!(wasm_posix_shared::gl::GlSubmitQueryInfo, query)
-        } else {
-            core::mem::offset_of!(wasm_posix_shared::gl::GlSubmitQueryInfo64, query)
-        };
-        let op = u32::from_le_bytes(packet.body[offset..offset + 4].try_into().unwrap());
-        if (op == wasm_posix_shared::gl::QOP_SERVER_WAIT) != source_target.is_some() {
-            return Err(Errno::EINVAL);
-        }
-    }
-    if source_target.is_some()
-        && !matches!(
-            packet.request,
-            wasm_posix_shared::gl::GLIO_INIT
-                | wasm_posix_shared::gl::GLIO_QUERY
-                | wasm_posix_shared::gl::GLIO_SUBMIT_QUERY
-                | wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE
-        )
+    // Only PRIME_FD_TO_HANDLE names a second file, and it must.
+    if (packet.request == wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE)
+        != source_target.is_some()
     {
         return Err(Errno::EINVAL);
     }
@@ -582,24 +487,6 @@ pub(crate) fn owned_resource_dispatch(
             let index = proc.fd_table.get(fd)?.ofd_ref.0;
             *published = Some((fd, proc.ofd_table.get(index).ok_or(Errno::EBADF)?.ofd_id));
         }
-        if matches!(
-            packet.request,
-            wasm_posix_shared::gl::GLIO_INIT
-                | wasm_posix_shared::gl::GLIO_TERMINATE
-                | wasm_posix_shared::gl::GLIO_CREATE_CONTEXT
-                | wasm_posix_shared::gl::GLIO_DESTROY_CONTEXT
-        ) {
-            let gl = dri_state(proc, target.index)?.gl.as_ref();
-            let session = gl.map(|g| g.session_id);
-            let context = gl.and_then(|g| g.context_id);
-            let owner = proc
-                .owned_resources
-                .index(packet.token, proc.pid, proc.exec_generation)?;
-            if let Some(Kind::File(file)) = &mut proc.owned_resources.resources[owner].kind {
-                file.session = session;
-                file.context = context;
-            }
-        }
         Ok(())
     })();
     if capture_bo && !child_minted {
@@ -694,18 +581,11 @@ pub(crate) enum OwnedMappingPlan {
         len: usize,
         identity: Option<crate::memory::ExactMappingIdentity>,
     },
-    Commands {
-        allocation: DeviceMapAllocation,
-        target: Target,
-        session: u32,
-        display: OfdId,
-        len: usize,
-        identity: Option<crate::memory::ExactMappingIdentity>,
-    },
 }
 impl OwnedMappingPlan {
     pub(crate) fn bo(
         proc: &mut Process,
+        host: &mut dyn HostIO,
         addr: usize,
         len: usize,
         prot: u32,
@@ -715,9 +595,10 @@ impl OwnedMappingPlan {
         if proc.memory.group_virtual_extent().is_some() && flags & wasm_posix_shared::mmap::MAP_SHARED == 0 {
             return Err(Errno::EOPNOTSUPP);
         }
-        if proc.memory.group_virtual_extent().is_none()
-            && !crate::dri::with_registry(|r| r.ordinary_storage_allowed(bo)) {
-            return Err(Errno::EOPNOTSUPP);
+        // A dumb buffer's pixels must live in memory-group storage, the only
+        // storage the GPU worker scans out (`dri::kgpu::refuse_ordinary_dumb`).
+        if proc.memory.group_virtual_extent().is_none() {
+            return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, proc.pid as u32));
         }
         crate::dri::with_registry(|r| r.incref(bo)).ok_or(Errno::ENOMEM)?;
         let hold = DriMappingHold(Some(bo));
@@ -734,25 +615,23 @@ impl OwnedMappingPlan {
     }
     fn with_identity(mut self, identity: Option<crate::memory::ExactMappingIdentity>) -> Self {
         match &mut self {
-            Self::Bo { identity: slot, .. } | Self::Commands { identity: slot, .. } => *slot = identity,
+            Self::Bo { identity: slot, .. } => *slot = identity,
             Self::GroupUnmap(_) => unreachable!(),
         }
         self
     }
     pub(crate) fn identity(&self) -> Option<crate::memory::ExactMappingIdentity> {
-        match self { Self::Bo { identity, .. } | Self::Commands { identity, .. } => *identity, Self::GroupUnmap(_) => None }
+        match self { Self::Bo { identity, .. } => *identity, Self::GroupUnmap(_) => None }
     }
     pub(crate) fn addr(&self) -> usize {
         match self {
-            Self::Bo { allocation, .. } | Self::Commands { allocation, .. } => allocation.addr,
+            Self::Bo { allocation, .. } => allocation.addr,
             Self::GroupUnmap(storage) => match storage.as_ref().unwrap().plan.effect() { crate::memory::change::MemoryChangeEffect::Unmap { addr, .. } => addr, _ => unreachable!() },
         }
     }
     pub(crate) fn group_description(&self, proc: &Process,
         receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> Result<crate::group_memory_change::Description, Errno> {
-        let plan = match self { Self::Commands { allocation, target, .. } => {
-            validate_actor(proc, *target)?; allocation.grouped.as_deref().and_then(Option::as_ref).ok_or(Errno::EOPNOTSUPP)?
-        }, Self::GroupUnmap(storage) => {
+        let plan = match self { Self::GroupUnmap(storage) => {
             let unmap = storage.as_ref().unwrap();
             owned_resource_validate(proc, unmap.target)?; &unmap.plan
         }, Self::Bo { allocation, .. } => {
@@ -770,9 +649,16 @@ impl OwnedMappingPlan {
         }
         Ok(())
     }
+    /// The intervals a scattered exact unmap clears inside its hull.
+    pub(crate) fn unmap_fragments(&self) -> &[(usize, usize)] {
+        match self {
+            Self::GroupUnmap(storage) => storage.as_ref().map_or(&[], |unmap| unmap.plan.unmap_fragments()),
+            Self::Bo { .. } => &[],
+        }
+    }
     pub(crate) fn group_backing(&self) -> Result<Option<crate::memory::GroupSharedMapping>, Errno> {
         let plan = match self {
-            Self::Bo { allocation, .. } | Self::Commands { allocation, .. } =>
+            Self::Bo { allocation, .. } =>
                 allocation.grouped.as_deref().and_then(Option::as_ref).ok_or(Errno::EOPNOTSUPP)?,
             Self::GroupUnmap(storage) => &storage.as_ref().ok_or(Errno::EIO)?.plan,
         };
@@ -780,7 +666,7 @@ impl OwnedMappingPlan {
     }
     pub(crate) fn rollback(self, proc: &mut Process) {
         match self {
-            Self::Bo { allocation, .. } | Self::Commands { allocation, .. } => {
+            Self::Bo { allocation, .. } => {
                 allocation.rollback(proc)
             }
             Self::GroupUnmap(mut storage) => { proc.memory.cancel_memory_change(storage.take().unwrap().plan).expect("exact grouped driver unmap rollback"); }
@@ -807,21 +693,9 @@ impl OwnedMappingPlan {
                 identity,
             } => {
                 let mapped = allocation.addr;
-                // Bind admission is atomic. Rejection leaves old native views
-                // intact, so even MAP_FIXED can restore its staged VMA table.
-                let accepted = if let Some(plan) = allocation.grouped.as_deref().and_then(Option::as_ref) {
-                    let (object, _, _) = plan.shared_backing()?.ok_or(Errno::EIO)?;
-                    host.gbm_bo_bind_group(proc.pid as i32, bo, mapped, len, 0,
-                        object)
-                } else {
-                    host.gbm_bo_bind(proc.pid as i32, bo, mapped, len, 0)
-                };
-                if accepted < 0 {
-                    allocation.rollback(proc);
-                    return Err(Errno::ENOMEM);
-                }
-                if allocation.grouped.is_none() { crate::dri::with_registry(|r| r.mark_ordinary_storage(bo)); }
-                allocation.commit(proc, host, true);
+                // The mapping aliases the bo's memory-group object, which the
+                // grouped plan commits; the host holds nothing of it.
+                allocation.commit(proc, host);
                 if let Some(identity) = identity { proc.memory.publish_exact_mapping(mapped, identity); }
                 proc.dri_bindings.push(crate::process::DriBoBinding {
                     addr: mapped,
@@ -831,35 +705,6 @@ impl OwnedMappingPlan {
                 });
                 hold.0 = None;
                 Ok(mapped)
-            }
-            Self::Commands {
-                allocation,
-                target,
-                session,
-                display,
-                len,
-                identity,
-            } => {
-                if let Err(error) = validate_actor(proc, target) {
-                    allocation.rollback(proc);
-                    return Err(error);
-                }
-                let addr = allocation.addr;
-                allocation.commit(proc, host, false);
-                let dri = dri_state_mut(proc, target.index)?;
-                let gl = dri.gl.as_mut().ok_or(Errno::EINVAL)?;
-                gl.cmdbuf = Some(crate::ofd::CmdbufBinding {
-                    addr,
-                    len,
-                    submit_seq: 0,
-                });
-                if let Some(owner) = dri.gl_resources.borrow_mut().owner.as_mut() {
-                    owner.native_live = true;
-                    owner.cmdbuf_range = Some((addr, len));
-                }
-                host.gl_bind(proc.pid as i32, addr, len, session, display.0);
-                if let Some(identity) = identity { proc.memory.publish_exact_mapping(addr, identity); }
-                Ok(addr)
             }
         }
     }
@@ -899,14 +744,6 @@ impl GroupBoMap {
     }
     pub(crate) fn prepare(&self, plan: &mut crate::memory::change::PreparedMemoryChange, group: u32) -> Result<(), Errno> {
         plan.prepare_group_bo(group, self.bo)
-    }
-    pub(crate) fn bind(&self, pid: u32, plan: &crate::memory::change::PreparedMemoryChange, host: &mut dyn HostIO) -> Result<(), Errno> {
-        let crate::memory::change::MemoryChangeEffect::Map { addr, .. } = plan.effect() else { return Err(Errno::EIO); };
-        let (object, _, _) = plan.shared_backing()?.ok_or(Errno::EIO)?;
-        if host.gbm_bo_bind_group(pid as i32, self.bo, addr, self.len, 0, object) < 0 {
-            return Err(Errno::ENOMEM);
-        }
-        Ok(())
     }
     pub(crate) fn retire(mut self) -> Option<DriReleaseEffect> {
         let bo = self.hold.0.take()?;
@@ -955,6 +792,7 @@ pub(crate) fn prepare_group_device_retirement(proc: &Process, effect: crate::mem
 }
 pub(crate) fn owned_resource_prepare_mmap(
     proc: &mut Process,
+    host: &mut dyn HostIO,
     kind: Kind,
     source: Option<Kind>,
     packet: &W::Packet,
@@ -997,33 +835,10 @@ pub(crate) fn owned_resource_prepare_mmap(
         prime.bo_id
     } else {
         let dri = dri_state(proc, target.index)?;
+        // Offset 0 named the old GL stack's command memory, which the
+        // Rust GPU switch removed; no BO maps there.
         if offset == 0 {
-            validate_actor(proc, target)?;
-            let gl = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-            if gl.owner_pid != proc.pid as i32
-                || !gl.initialized
-                || gl.role != wasm_posix_shared::gl::SESSION_OBJECTS
-                || gl.cmdbuf.is_some()
-                || len != wasm_posix_shared::gl::CMDBUF_LEN
-            {
-                return Err(Errno::EINVAL);
-            }
-            let session = gl.session_id;
-            let display = gl.display_file_id.ok_or(Errno::EINVAL)?;
-            let identity = if packet.action == W::MMAP_EXACT {
-                Some(crate::memory::ExactMappingIdentity {
-                    id: proc.memory.reserve_exact_mapping_id()?, source_file: target.id.0, source_bo: None,
-                })
-            } else { None };
-            let allocation = DeviceMapAllocation::prepare(proc, addr, len, prot, flags)?;
-            return Ok(OwnedMappingPlan::Commands {
-                allocation,
-                target,
-                session,
-                display,
-                len,
-                identity,
-            });
+            return Err(Errno::EINVAL);
         }
         if offset as u64 & 0xfff != 0 || (offset as u64) >> 12 > u64::from(u32::MAX) {
             return Err(Errno::EINVAL);
@@ -1040,7 +855,7 @@ pub(crate) fn owned_resource_prepare_mmap(
     // Exact FILE/BO authority changes custody, not mmap range semantics.
     // Accept the same bounded prefix through owned and public entry points;
     // the staged constructor still preserves every replacement mapping.
-    if tier == crate::dri::BoTier::GpuTexture || len as u64 > rounded {
+    if tier.is_device_only() || len as u64 > rounded {
         return Err(Errno::EINVAL);
     }
     let identity = if packet.action == W::MMAP_EXACT {
@@ -1048,7 +863,7 @@ pub(crate) fn owned_resource_prepare_mmap(
             id: proc.memory.reserve_exact_mapping_id()?, source_file: target.id.0, source_bo: Some(bo),
         })
     } else { None };
-    Ok(OwnedMappingPlan::bo(proc, addr, len, prot, flags, bo)?.with_identity(identity))
+    Ok(OwnedMappingPlan::bo(proc, host, addr, len, prot, flags, bo)?.with_identity(identity))
 }
 
 pub(crate) fn owned_resource_unmap_exact(
@@ -1092,13 +907,18 @@ pub(crate) fn owned_resource_prepare_group_unmap(proc: &mut Process, kind: Kind,
     let id = u64::from_le_bytes(packet.body[..8].try_into().unwrap());
     let ranges = proc.memory.exact_mapping_ranges(id, target.id.0, source_bo)?;
     if ranges.is_empty() { return Ok(None); }
-    // This preview supports whole command streams. Fragmented exact driver
-    // unmaps need one scattered physical transaction before broader support.
-    if ranges.len() != 1 { return Err(Errno::EOPNOTSUPP); }
-    let (addr, end) = ranges[0];
+    // munmap, MAP_FIXED and mprotect may leave the exact mapping as several
+    // VMAs. One scattered transaction retires all of them together; pages
+    // between them (a replacement mapping) stay as they are.
     let mut storage = crate::IoBox::try_new(None)?;
-    let retirement = DeviceUnmapPlan::prepare_exact(proc, ranges)?;
-    let plan = proc.memory.prepare_memory_change(crate::memory::change::MemoryChange::Unmap { addr, len: end - addr })?;
+    let plan = proc.memory.prepare_fragment_unmap(&ranges)?;
+    let retirement = match DeviceUnmapPlan::prepare_exact(proc, ranges) {
+        Ok(retirement) => retirement,
+        Err(error) => {
+            proc.memory.cancel_memory_change(plan).expect("fresh exact unmap cancellation");
+            return Err(error);
+        }
+    };
     *storage = Some(GroupUnmapPlan { plan, retirement, target });
     Ok(Some(OwnedMappingPlan::GroupUnmap(storage)))
 }
@@ -1200,10 +1020,8 @@ pub(crate) fn owned_resource_bo_info(
     crate::dri::with_registry(|registry| {
         let bo = registry.get(bo).ok_or(Errno::EBADF)?;
         packet.body[..8].copy_from_slice(&bo.size.to_le_bytes());
-        let tier = match bo.tier {
-            crate::dri::BoTier::CpuShared => 0,
-            crate::dri::BoTier::GpuTexture => 1,
-        };
+        // 1: no CPU storage (a kgpu bo), so no mapping.
+        let tier = if bo.tier.is_device_only() { 1 } else { 0 };
         for (offset, value) in [
             (8, bo.width),
             (12, bo.height),

@@ -219,6 +219,13 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// `host/src/vfs/zip.ts`. Method 0 (stored) copies the raw compressed range
 /// verbatim. Method 8 (deflate) raw-inflates via `miniz_oxide` and requires
 /// the decompressed length to match the declared `uncompressed_size`.
+///
+/// `ENOMEM` when the member does not fit in memory. WHY the output is
+/// reserved up front with a fallible reservation: a member can be tens of
+/// megabytes (a grouped program's SDK image), and in the kernel an
+/// infallible allocation that cannot be served panics, which traps the whole
+/// kernel instance. The declared size is the most this may produce, so one
+/// fallible reservation of it is the whole allocation.
 pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> {
     extract_with_offset(data, e).map(|(decoded, _)| decoded)
 }
@@ -226,30 +233,37 @@ pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> 
 /// Decode a member and return the start of the validated compressed extent.
 pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::vec::Vec<u8>, usize), Errno> {
     let (start, end) = member_data_range(data, e)?;
+    let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
 
     let decoded = match e.method {
         METHOD_STORE => {
             if e.compressed_size != e.uncompressed_size {
                 return Err(Errno::EINVAL);
             }
-            Ok(data[start..end].to_vec())
+            let mut out = alloc::vec::Vec::new();
+            out.try_reserve_exact(expected).map_err(|_| Errno::ENOMEM)?;
+            out.extend_from_slice(&data[start..end]);
+            Ok(out)
         }
         METHOD_DEFLATE => {
-            let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
-            // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper).
-            // `decompress_to_vec_with_limit` calls the inflate core with
-            // flags = 0 (no `TINFL_FLAG_PARSE_ZLIB_HEADER`), i.e. it parses
-            // raw deflate, matching fflate's `inflateSync` used by
+            let mut out = alloc::vec::Vec::new();
+            out.try_reserve_exact(expected).map_err(|_| Errno::ENOMEM)?;
+            out.resize(expected, 0);
+            // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper), so
+            // `zlib_header` is false, matching fflate's `inflateSync` used by
             // `extractZipEntryBounded` (host/src/vfs/zip.ts:224-267). The
-            // `_zlib` variants would instead expect a zlib header and must
-            // not be used here. The `max_size` bound mirrors the bounded JS
-            // path's rejection of output beyond the declared size.
-            let out = miniz_oxide::inflate::decompress_to_vec_with_limit(
-                &data[start..end],
-                expected,
+            // output slice is exactly the declared size: a stream that would
+            // write more stops with `HasMoreOutput`, mirroring the bounded JS
+            // path's rejection of output beyond the declared size, and one
+            // that ends short is caught by the length check.
+            let written = miniz_oxide::inflate::decompress_slice_iter_to_slice(
+                &mut out,
+                core::iter::once(&data[start..end]),
+                false,
+                true,
             )
             .map_err(|_| Errno::EIO)?;
-            if out.len() != expected {
+            if written != expected {
                 return Err(Errno::EIO);
             }
             Ok(out)

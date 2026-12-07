@@ -48,6 +48,37 @@ impl Storage {
         description: Description,
         model: Option<&crate::memory::GroupSharedMapping>,
     ) -> Result<(), Errno> {
+        self.stage_mapping_fragments(memory, admission, epoch, description, model, &[])
+    }
+
+    /// `fragments` comes from the kernel's own logical plan
+    /// (`PreparedMemoryChange::unmap_fragments`), never from the host. When
+    /// present, the description's Unmap names their hull and only the
+    /// fragments' page-table entries are cleared.
+    pub(crate) fn stage_mapping_fragments(
+        &mut self,
+        memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission,
+        epoch: u32,
+        description: Description,
+        model: Option<&crate::memory::GroupSharedMapping>,
+        fragments: &[(usize, usize)],
+    ) -> Result<(), Errno> {
+        if !fragments.is_empty() {
+            let Effect::Unmap { addr, len } = description.effect else {
+                return Err(Errno::EINVAL);
+            };
+            let page = PAGE as usize;
+            if fragments[0].0 != addr
+                || Some(fragments[fragments.len() - 1].1) != addr.checked_add(len)
+                || fragments
+                    .iter()
+                    .any(|&(start, end)| start >= end || start % page != 0 || end % page != 0)
+                || fragments.windows(2).any(|pair| pair[0].1 > pair[1].0)
+            {
+                return Err(Errno::EINVAL);
+            }
+        }
         if description.receipt != admission.record() || description.token == 0 {
             return Err(Errno::ESRCH);
         }
@@ -146,7 +177,7 @@ impl Storage {
             }
             let Mapping { before, after, .. } = &mut *mapping;
             after.copy_from_slice(before);
-            mapping.apply(maximum, object.as_ref().map(|object| &*object.pages))?;
+            mapping.apply(maximum, object.as_ref().map(|object| &*object.pages), fragments)?;
             let fresh = if introduced {
                 0
             } else {
@@ -483,7 +514,12 @@ impl Storage {
 }
 
 impl Mapping {
-    fn apply(&mut self, maximum: u32, shared: Option<&SharedPages>) -> Result<(), Errno> {
+    fn apply(
+        &mut self,
+        maximum: u32,
+        shared: Option<&SharedPages>,
+        fragments: &[(usize, usize)],
+    ) -> Result<(), Errno> {
         let interval = |address: usize, length: usize| -> Result<(usize, usize), Errno> {
             if address % PAGE as usize != 0
                 || length % PAGE as usize != 0
@@ -521,7 +557,13 @@ impl Mapping {
             }
             Effect::Unmap { addr, len } => {
                 let (start, count) = interval(addr, len)?;
-                self.after[start..start + count].fill(0);
+                if fragments.is_empty() {
+                    self.after[start..start + count].fill(0);
+                }
+                for &(begin, end) in fragments {
+                    let (start, count) = interval(begin, end - begin)?;
+                    self.after[start..start + count].fill(0);
+                }
             }
             Effect::Protect { addr, len, prot } => {
                 let (start, count) = interval(addr, len)?;
@@ -759,6 +801,47 @@ mod tests {
             assert_eq!(storage.publish_mapping(&mut memory, admission, 99), Err(Errno::ESRCH));
             assert_eq!(memory.atomic_load(root + layout::ROOT_GROW_LOCK).unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn a_scattered_unmap_clears_only_its_fragments_inside_the_hull() {
+        let p = PAGE as usize;
+        let (_groups, mut storage, mut memory, admission) = running();
+        let root = storage.descriptor(admission).unwrap().root;
+        assert_eq!(storage.grow_private(&mut memory, admission, 3), Ok(2));
+        let kept = pte(&memory, root, 3);
+        let epoch = pause(&mut storage, &mut memory, admission);
+        let hull = description(admission, 55, Effect::Unmap { addr: 2 * p, len: 3 * p });
+        // Fragments must be sorted, disjoint, page-aligned and span the hull
+        // exactly; an Unmap is the only effect that may carry them.
+        for fragments in [
+            &[(2 * p, 3 * p), (3 * p, 5 * p), (4 * p, 5 * p)][..],
+            &[(4 * p, 5 * p), (2 * p, 3 * p)],
+            &[(2 * p, 3 * p), (4 * p, 6 * p)],
+            &[(3 * p, 4 * p)],
+            &[(2 * p, 2 * p + 4096), (4 * p, 5 * p)],
+            &[(2 * p, 2 * p), (4 * p, 5 * p)],
+        ] {
+            assert_eq!(
+                storage.stage_mapping_fragments(&mut memory, admission, epoch, hull, None, fragments),
+                Err(Errno::EINVAL),
+                "{fragments:?}"
+            );
+        }
+        let protect = description(admission, 55, Effect::Protect { addr: 2 * p, len: 3 * p, prot: 1 });
+        assert_eq!(
+            storage.stage_mapping_fragments(&mut memory, admission, epoch, protect, None, &[(2 * p, 3 * p), (4 * p, 5 * p)]),
+            Err(Errno::EINVAL)
+        );
+        storage
+            .stage_mapping_fragments(&mut memory, admission, epoch, hull, None, &[(2 * p, 3 * p), (4 * p, 5 * p)])
+            .unwrap();
+        storage.publish_mapping(&mut memory, admission, 55).unwrap();
+        storage.finish_mapping(&mut memory, admission, 55).unwrap();
+        assert_eq!(pte(&memory, root, 2), 0);
+        assert_eq!(pte(&memory, root, 3), kept, "the page between the fragments survives");
+        assert_eq!(pte(&memory, root, 4), 0);
+        storage.resume_image(&mut memory, admission, epoch).unwrap();
     }
 
     #[test]

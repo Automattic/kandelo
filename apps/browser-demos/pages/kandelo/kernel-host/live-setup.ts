@@ -14,6 +14,11 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
+import { applyMachineTerminalBackend, constructMachineKernel } from "../../../../../web-libs/kandelo-session/src/machine-display";
+// The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
+// cannot supply it fails, so a kgpu display machine's request is granted
+// whenever this app runs; the URL is the deployment's, never an image's.
+import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
 import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
@@ -285,8 +290,9 @@ async function optionalBinaryUrl(
 }
 
 const HTTP_PORT = 8080;
-/** Longest a `kms-gl-scanout` boot waits for its display pane's size. The
- *  pane normally reports within a frame of the kernel attaching. */
+/** Longest a boot whose presentation shows the KMS pane waits for that
+ *  pane's size. The pane normally reports within a frame of the kernel
+ *  attaching. */
 const KMS_DISPLAY_SIZE_WAIT_MS = 5_000;
 const ROOT_UID = 0;
 const ROOT_GID = 0;
@@ -1962,7 +1968,6 @@ async function bootProfile(
   // once here: `init` is the single block that says what a machine runs.
   const machineShellCommand = deferActivityLaunch ? null : shellCommandForMachine(machine.init);
 
-  host.setKmsDisplayMode("webgl2-scanout");
   const initLaunch = deferActivityLaunch || machine.init === null
     ? null
     : profile.candidateEvidence === undefined
@@ -2014,10 +2019,20 @@ async function bootProfile(
     );
   };
   let kernel: BrowserKernel | null = null;
+  // The session's end of the machine's display channel; owned here until
+  // the host takes it with the kernel.
+  let displayPort: MessagePort | null = null;
+  let displayPortAttached = false;
   let filesystemUpgradeMessage: string | undefined;
   try {
     const linuxAssets = linuxRunAssets(location);
-    kernel = new BrowserKernel({
+    // Every machine is a kgpu display machine. A `kms` profile needs this
+    // deployment to serve the executor and enable a memory group (ruling
+    // H3); otherwise the boot fails here, before any kernel exists.
+    const machineKernel = constructMachineKernel(machine.runtime, {
+      gpuExecutorUrl,
+      memoryGroup: experimentalMemoryGroup !== undefined,
+    }, (display) => new BrowserKernel({
       linux: linuxAssets && {
         requireGuestPackage: true,
         webSdkUrl: new URL("web.mjs", linuxAssets).href,
@@ -2028,6 +2043,8 @@ async function bootProfile(
       },
       kernelOwnedFs: true,
       experimentalMemoryGroup,
+      ...display,
+      ...specGpuTestHooks(),
       // Keep the host on the same memory profile as the app-side sizing
       // above (BrowserKernel auto-detects when this is undefined).
       memoryProfile: memoryProfileOverride(),
@@ -2070,6 +2087,11 @@ async function bootProfile(
       onProcessEvent: (event) => {
         if (isCurrent()) host.emitProcessEvent(event);
       },
+      // The kgpu device's state as the kernel decided it (Rust GPU slice
+      // 6 ruling H9), for the KMS pane's notice and Restart control.
+      onGpuDeviceState: (state) => {
+        if (isCurrent()) host.setGpuDeviceState(state);
+      },
       onHttpBridgePendingRequests: (count) => {
         if (isCurrent()) host.setWebPreviewPendingRequests(count);
       },
@@ -2082,7 +2104,12 @@ async function bootProfile(
           },
         );
       },
-    });
+    }));
+    kernel = machineKernel.kernel;
+    displayPort = machineKernel.displayPort;
+    tick(gpuExecutorUrl
+      ? "kgpu display machine: the GPU worker draws the display"
+      : "kgpu display machine without a GPU executor: KMS flips on timer vblanks, GL answers ENODEV");
     // Typed against the host's own init contract, so an option the host does
     // not accept (the lazy-asset directory above) is a type error, never a field the
     // host silently drops.
@@ -2184,7 +2211,8 @@ async function bootProfile(
     composed.bootInputFiles = undefined;
     await markFilesystemInitialized?.();
     assertCurrent();
-    host.attachKernel(kernel);
+    host.attachKernel(kernel, displayPort === null ? {} : { displayPort });
+    displayPortAttached = true;
     const referenceIdentityAtBoot = referenceImageIdentity;
     const referenceUnavailable = referenceIdentityAtBoot === undefined
       ? "The original reference image is not known for this computer. You can still export All files."
@@ -2279,10 +2307,11 @@ async function bootProfile(
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
-    if (!deferActivityLaunch && machine.runtime.executionBackend === "memory-group") {
-      if (!experimentalMemoryGroup) throw new Error("This host does not allow the requested memory-group backend");
-      terminalPolicy.initial.executionBackend = "memory-group";
-      if (terminalPolicy.afterExit) terminalPolicy.afterExit.executionBackend = "memory-group";
+    // Terminals run grouped on a memory-group desktop. On a kgpu display
+    // machine every terminal is ordinary, and the machine's command starts
+    // grouped in its own right below (`applyMachineTerminalBackend`).
+    if (!deferActivityLaunch) {
+      applyMachineTerminalBackend(terminalPolicy, machine.runtime, experimentalMemoryGroup !== undefined);
     }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
@@ -2393,10 +2422,9 @@ async function bootProfile(
     // Only when the pane is part of this machine's presentation: the KMS
     // demo surface mounts from runningPrimary, so without "kms" there no
     // pane will ever report.
-    if (
-      machine.runtime.features.includes("kms-gl-scanout")
-      && presentation.runningPrimary.includes("kms")
-    ) {
+    // The GPU worker draws at the pane's size (ruling H3), and the
+    // program's first mode should be the pane's.
+    if (presentation.runningPrimary.includes("kms")) {
       const size = await host.whenKmsDisplaySized(KMS_PRIMARY_CRTC, KMS_DISPLAY_SIZE_WAIT_MS);
       assertCurrent();
       tick(
@@ -2537,8 +2565,17 @@ async function bootProfile(
     } else if (machineShellCommand !== null) {
       const autoCommand = machineShellCommand;
       tick(`running ${autoCommand}...`);
-      void host.runShellCommand(autoCommand).then(
-        () => tick(`${autoCommand} exited`),
+      // A `kms` machine's command is the machine terminal's grouped
+      // program, not a child of its (ordinary) shell.
+      const started = machine.runtime.features.includes("kms")
+        ? host.startMachineProgram(autoCommand, { executionBackend: "memory-group", untilExit: true })
+        : host.runShellCommand(autoCommand);
+      void started.then(
+        // A display machine's program replaced the terminal's shell, so the
+        // kernel's exit status is the only report of how it ended.
+        (status: number | void) => tick(typeof status === "number"
+          ? `${autoCommand} exited with status ${status}`
+          : `${autoCommand} exited`),
         (err) => {
           const message = err instanceof Error ? err.message : String(err);
           // A machine whose configured command never returns (an editor, an
@@ -2564,6 +2601,8 @@ async function bootProfile(
     };
   } catch (err) {
     webReadiness.controller.abort(new BootSuperseded());
+    // Before the host took it, the display port is this boot's to close.
+    if (!displayPortAttached) displayPort?.close();
     if (kernel) {
       if (isCurrent()) setWebMcpSession(host, null);
       await kernel.destroy().catch(() => {});
@@ -2576,6 +2615,37 @@ async function bootProfile(
     }
     throw err;
   }
+}
+
+/**
+ * Browser specs only: the kgpu GPU worker hooks a spec installs before the
+ * page loads (`globalThis.__kandeloSpecGpuTestHooks`), for a kgpu display
+ * machine's kernel (`BrowserKernelOptions.gpuTestHooks`). WHY: a desktop's
+ * recovery from a GPU reset (Rust GPU slice 7 J5,
+ * `desktop_recovers_after_gpu_reset`) can only be shown on a real loss;
+ * `loseContextAfter` makes the first GPU worker lose its own WebGL context
+ * through `WEBGL_lose_context`, so the worker fails and KgpuHost and the
+ * kernel take the ordinary reset and restart path. Nothing is simulated.
+ * Off in normal use: only a development build reads it (a production build
+ * drops this code), and nothing but a spec's init script sets it.
+ */
+function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter?: number; capture?: string } } | Record<string, never> {
+  if (!import.meta.env.DEV) return {};
+  const hooks = (globalThis as { __kandeloSpecGpuTestHooks?: { loseContextAfter?: unknown; capture?: unknown } })
+    .__kandeloSpecGpuTestHooks;
+  if (hooks === undefined) return {};
+  const after = hooks.loseContextAfter;
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after) || after < 1)) {
+    throw new Error("__kandeloSpecGpuTestHooks.loseContextAfter must be a positive integer");
+  }
+  // A regression replay's recording (slice 7 J8,
+  // scripts/record-kgpu-replays.sh): the GPU worker captures what its
+  // executor consumes to this BroadcastChannel.
+  const capture = hooks.capture;
+  if (capture !== undefined && (typeof capture !== "string" || !/^[\w.-]{1,64}$/.test(capture))) {
+    throw new Error("__kandeloSpecGpuTestHooks.capture must be a channel name");
+  }
+  return { gpuTestHooks: { ...(after === undefined ? {} : { loseContextAfter: after }), ...(capture === undefined ? {} : { capture }) } };
 }
 
 /**

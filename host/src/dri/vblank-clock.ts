@@ -43,7 +43,41 @@
  * stopping them would stall every client waiting for a flip.
  */
 
+import { isJavaScriptCoreUserAgent } from "../user-agent.ts";
+
 export type VblankSource = "frame" | "timer";
+
+/** The global scope a vblank clock schedules display frames from. */
+export interface VblankFrameScope {
+  requestAnimationFrame?: (callback: FrameRequestCallback) => number;
+  cancelAnimationFrame?: (handle: number) => void;
+  navigator?: { userAgent?: string };
+}
+
+/**
+ * The display-frame functions a `VblankClock` in `scope` should use, or
+ * undefined where vblanks must come from the timer: a scope without
+ * `requestAnimationFrame` (Node, a worker without a display), and WebKit.
+ * The kernel worker and the kgpu GPU worker share this one rule (Rust GPU
+ * slice 5 Task 8a, review M1). The functions are returned unbound; callers
+ * invoke them with `scope` as the receiver.
+ *
+ * WHY not on WebKit: its worker animation frames come from a 15 ms timer
+ * (WebCore's WorkerAnimationController) stamped with the callback time,
+ * not from the display, as the HTML standard leaves the cadence to the
+ * browser. Decimated to 60 Hz they still landed at random display phases
+ * and gave more doubled display frames than the timer (measured on the
+ * labwc desktop in Playwright WebKit), so WebKit keeps the timer.
+ */
+export function vblankFrameScheduler(scope: VblankFrameScope): {
+  requestFrame: (callback: FrameRequestCallback) => number;
+  cancelFrame: (handle: number) => void;
+} | undefined {
+  const { requestAnimationFrame, cancelAnimationFrame } = scope;
+  if (typeof requestAnimationFrame !== "function" || typeof cancelAnimationFrame !== "function") return undefined;
+  if (isJavaScriptCoreUserAgent(scope.navigator?.userAgent)) return undefined;
+  return { requestFrame: requestAnimationFrame, cancelFrame: cancelAnimationFrame };
+}
 
 export interface VblankClockHost {
   /** Milliseconds on the clock frame timestamps use (`performance.now()`). */
