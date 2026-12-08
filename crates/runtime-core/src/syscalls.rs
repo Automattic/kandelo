@@ -7089,8 +7089,15 @@ fn stage_transfer_input(
             let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
                 .ok_or(Errno::EBADF)?;
             let read = pipe.peek(buf);
-            if read == 0 && !pipe.read_end_has_eof() {
-                return Err(Errno::EAGAIN);
+            if read == 0 {
+                // As sys_read: a failed writer's truncated data is an error,
+                // never end-of-file.
+                if let Some(error) = pipe.read_error() {
+                    return Err(error);
+                }
+                if !pipe.read_end_has_eof() {
+                    return Err(Errno::EAGAIN);
+                }
             }
             Ok((read, StagedTransferInput::KernelPipe { pipe_idx }))
         }
@@ -7140,6 +7147,42 @@ fn commit_staged_transfer_input(
                 .ok_or(Errno::EIO)
         }
     }
+}
+
+/// Read the next chunk of a sendfile, copy_file_range or splice.
+///
+/// The output may accept fewer bytes than were read, and a transfer must leave
+/// the rest unread for the next call. So every input with a non-consuming read
+/// (a positioned read, a regular file or memfd cursor, a kernel pipe) is
+/// staged, and the caller commits only the bytes the output took. Other
+/// inputs (host-delegated pipes, sockets, devices) can only be read, which
+/// consumes them; an append output refuses them in `stage_transfer_input`.
+fn read_transfer_chunk(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    in_fd: i32,
+    offset: Option<i64>,
+    out_fd: i32,
+    output: &TransferOutput,
+    buf: &mut [u8],
+) -> Result<(usize, Option<StagedTransferInput>), Errno> {
+    let stage = offset.is_some() || matches!(output, TransferOutput::Append) || {
+        let in_idx = resolve_io_ofd(proc, in_fd)?;
+        let ofd = proc.ofd_table.get(in_idx).ok_or(Errno::EBADF)?;
+        // When input and output share one open file description, the write
+        // moves the cursor a staged read would commit, so read it instead.
+        in_idx != resolve_io_ofd(proc, out_fd)?
+            && match ofd.file_type {
+                FileType::Regular | FileType::MemFd => true,
+                FileType::Pipe => ofd.host_handle < 0,
+                _ => false,
+            }
+    };
+    if stage {
+        let (read, staged) = stage_transfer_input(proc, host, in_fd, offset, buf)?;
+        return Ok((read, Some(staged)));
+    }
+    Ok((sys_read(proc, host, in_fd, buf)?, None))
 }
 
 enum TransferOutput {
@@ -7338,42 +7381,18 @@ pub fn sys_sendfile(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                in_fd,
-                (offset >= 0).then_some(cur_offset),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if offset >= 0 {
-            match sys_pread(proc, host, in_fd, &mut buf[..to_read], cur_offset) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, in_fd, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            in_fd,
+            (offset >= 0).then_some(cur_offset),
+            out_fd,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
 
         if n == 0 {
@@ -7440,42 +7459,18 @@ pub fn sys_copy_file_range(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                fd_in,
-                off_in.map(|_| cur_off_in),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if off_in.is_some() {
-            match sys_pread(proc, host, fd_in, &mut buf[..to_read], cur_off_in) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, fd_in, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            fd_in,
+            off_in.map(|_| cur_off_in),
+            fd_out,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
         if n == 0 {
             break; // EOF
@@ -51537,6 +51532,116 @@ impl HostIO for RelSymlinkMock {
         let n = sys_read(&mut proc, &mut host, dst, &mut buf).unwrap();
         assert_eq!(n, 5);
         assert_eq!(&buf[..5], b"hello");
+    }
+
+    /// Run sendfile, copy_file_range or splice with the input's own cursor.
+    fn cursor_transfer(
+        proc: &mut Process,
+        host: &mut MockHostIO,
+        operation: usize,
+        input: i32,
+        output: i32,
+        len: usize,
+    ) -> Result<usize, Errno> {
+        match operation {
+            0 => sys_sendfile(proc, host, output, input, -1, len),
+            1 => sys_copy_file_range(proc, host, input, None, output, None, len),
+            _ => sys_splice(proc, host, input, None, output, None, len, 0),
+        }
+    }
+
+    #[test]
+    fn transfer_to_full_pipe_leaves_refused_input_unread() {
+        use crate::pipe::PIPE_BUF;
+        let data: Vec<u8> = (0..2 * PIPE_BUF).map(|i| (i % 251) as u8).collect();
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let source = sys_memfd_create(&mut proc, b"transfer-source", 0).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source, &data), Ok(data.len()));
+            sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            // Room for the first chunk and 3 bytes: the pipe refuses the
+            // second chunk whole, as a write of PIPE_BUF bytes is atomic.
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - PIPE_BUF - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Err(Errno::EAGAIN),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            let queued = filler.len() + PIPE_BUF;
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(queued));
+            assert_eq!(&drained[filler.len()..queued], &data[..PIPE_BUF]);
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(PIPE_BUF));
+            assert_eq!(&drained[..PIPE_BUF], &data[PIPE_BUF..]);
+            for fd in [source, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn pipe_to_full_pipe_transfer_keeps_refused_bytes_queued() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source_writer, b"queued"), Ok(6));
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Err(Errno::EAGAIN),
+            );
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(filler.len()));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Ok(6),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(6));
+            assert_eq!(&drained[..6], b"queued");
+            for fd in [source_reader, source_writer, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn transfer_from_failed_pipe_reports_its_error_not_eof() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            let source_ofd = resolve_io_ofd(&proc, source_reader).unwrap();
+            let pipe_idx = (-(proc.ofd_table.get(source_ofd).unwrap().host_handle + 1)) as usize;
+            unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
+                .unwrap()
+                .fail_reads_after_buffered(Errno::EIO);
+            let output = sys_memfd_create(&mut proc, b"transfer-output", 0).unwrap();
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, output, 6),
+                Err(Errno::EIO),
+            );
+            for fd in [source_reader, source_writer, output] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
     }
 
     #[test]
