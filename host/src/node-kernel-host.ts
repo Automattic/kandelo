@@ -93,6 +93,11 @@ import type { InputEvent, InputSource } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 import { selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import type { ForkAddressSpaceCopy } from "./process-memory";
+import {
+  SdkToolDelegationService,
+  validateSdkToolDelegationOptions,
+  type SdkToolDelegationOptions,
+} from "./sdk-tool-delegation";
 
 export type { HttpRequest, HttpResponse };
 
@@ -243,6 +248,14 @@ export interface NodeKernelHostOptions {
   exchange?: { activation?: "on-demand" | "off" };
   /** Enable the guest-local linux-run service. No Linux instance starts until use. */
   linux?: boolean | LinuxOptions;
+  /**
+   * Run the listed guest SDK programs (compiler, linker, archiver, symbol
+   * lister) as the build machine's native SDK tool when every path they use
+   * is on a host-backed `extraMounts` entry. Off by default; Node only. A
+   * delegated tool acts with this process's permissions on those mounts.
+   * See docs/sdk-guide.md, "Running SDK tools natively".
+   */
+  sdkToolDelegation?: SdkToolDelegationOptions;
   /** Absolute path to a decoded, quiescent VFSI image read in bounded pages. */
   rootfsImageFile?: string;
   /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
@@ -337,6 +350,7 @@ export class NodeKernelHost {
   private persistenceShutdownFailure: string | null = null;
   private initialized = false;
   private linuxService?: Promise<LinuxService>;
+  private sdkToolDelegation?: Promise<SdkToolDelegationService>;
   private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private exitResolvers = new Map<number, {
     resolve: (status: number) => void;
@@ -381,6 +395,9 @@ export class NodeKernelHost {
     }
     if (this.options.rootfsImageFile !== undefined && this.options.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
+    }
+    if (this.options.sdkToolDelegation !== undefined) {
+      validateSdkToolDelegationOptions(this.options.sdkToolDelegation);
     }
     if (this.options.rootfsImageFile !== undefined && !isAbsolute(this.options.rootfsImageFile)) {
       throw new Error("rootfs image file path must be absolute");
@@ -662,10 +679,16 @@ export class NodeKernelHost {
         }
         await this.linuxService;
       }
+      const delegation = this.options.sdkToolDelegation;
+      if (delegation) {
+        this.sdkToolDelegation = SdkToolDelegationService.start(this, delegation, this.options.extraMounts ?? []);
+        await this.sdkToolDelegation;
+      }
     } catch (error) {
       // WHY: a worker that rejected initialization owns no usable kernel and
       // must not remain alive as a half-initialized hidden resource.
       this.linuxService = undefined;
+      this.sdkToolDelegation = undefined;
       this.kernelWorkerExitExpected = true;
       await this.terminateWorker().catch(() => {});
       throw error;
@@ -1565,6 +1588,9 @@ export class NodeKernelHost {
       console.warn("Linux service shutdown failed", error);
     });
     this.linuxService = undefined;
+    // Native tools still running for guests end with the machine.
+    await this.sdkToolDelegation?.then((service) => service.close()).catch(() => {});
+    this.sdkToolDelegation = undefined;
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {

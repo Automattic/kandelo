@@ -137,6 +137,12 @@ fn main() -> ExitCode {
 
     if name == "kandelo-cc" {
         match args.first().map(String::as_str) {
+            // The build machine's half of SDK tool delegation, started by
+            // the Node host's delegation service (see delegate::supervisor).
+            #[cfg(not(target_os = "kandelo"))]
+            Some("delegate") if args.len() == 1 => {
+                return exit(kandelo_cc::delegate::supervisor::supervisor_main());
+            }
             Some("--help") => {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;
@@ -146,6 +152,15 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             _ => return calltypes_plugin_command(&args),
+        }
+    }
+
+    // Inside Kandelo, a host that enabled SDK tool delegation runs this tool
+    // natively; otherwise (and whenever the host refuses) it runs here.
+    #[cfg(target_os = "kandelo")]
+    if kandelo_cc::delegate::Tool::from_driver_name(&name).is_some() {
+        if let Some(code) = kandelo_cc::delegate::client::run(&name, &args) {
+            return exit(code);
         }
     }
 

@@ -25,6 +25,13 @@ export interface GuestBuildRequest {
   sourceDateEpoch: number;
   /** Wall-clock limit for the whole command. */
   timeoutMs: number;
+  /**
+   * Run the guest's SDK compiler, linker and archiver as this native SDK
+   * driver (kandelo-cc built for the build machine) whenever every path they
+   * use is on the workspace or an input. Off when absent. See
+   * docs/sdk-guide.md, "Running SDK tools natively".
+   */
+  delegateSdkTools?: { driver: string };
 }
 
 export interface GuestBuildMount {
@@ -44,6 +51,8 @@ export interface GuestBuildPlan {
   cwd: string;
   env: string[];
   timeoutMs: number;
+  /** The native SDK driver, when SDK tool delegation is on. */
+  sdkDriver?: string;
 }
 
 // WHY HOME and TMPDIR live on the workspace: /tmp and /root belong to the
@@ -154,13 +163,18 @@ export function validateGuestBuildRequest(request: GuestBuildRequest): GuestBuil
     env.push([key, value]);
   }
 
-  return {
+  const plan: GuestBuildPlan = {
     mounts,
     argv: [...request.argv],
     cwd,
     env: env.map(([key, value]) => `${key}=${value}`),
     timeoutMs: request.timeoutMs,
   };
+  if (request.delegateSdkTools !== undefined) {
+    requireAbsolute("SDK driver", request.delegateSdkTools.driver);
+    plan.sdkDriver = request.delegateSdkTools.driver;
+  }
+  return plan;
 }
 
 export interface GuestBuildCli {
@@ -203,6 +217,7 @@ export function parseGuestBuildArgs(args: readonly string[]): GuestBuildCli {
       case "--timeout-ms":
       case "--source-date-epoch":
       case "--log":
+      case "--delegate-sdk-tools":
         if (single.has(flag)) throw new Error(`${flag} given twice`);
         single.set(flag, value);
         break;
@@ -248,5 +263,7 @@ export function parseGuestBuildArgs(args: readonly string[]): GuestBuildCli {
   };
   const log = single.get("--log");
   if (log !== undefined) cli.log = log;
+  const driver = single.get("--delegate-sdk-tools");
+  if (driver !== undefined) cli.request.delegateSdkTools = { driver };
   return cli;
 }

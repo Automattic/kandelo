@@ -5883,6 +5883,20 @@ registered for the destination port. The guest end of a service connection
 uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
 broadcast addresses, addresses in the session subnet, and duplicate endpoints.
 
+The host runtime uses two services of its own on `192.0.2.1`: linux-run
+(ports 7022 and 7023, [docs/linux-run.md](linux-run.md)) and, on Node only,
+SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
+host to run a compile, link, archive or symbol-listing command natively. The
+guest process stays the tool's process, and its pid, standard streams,
+signals and exit status are the guest's. The service decides from the
+operator's configuration and starts the native driver's supervisor
+(`kandelo-cc delegate`). That supervisor maps guest paths onto the
+host-backed mounts or refuses. A refusal, or no service at all, runs the
+tool in the guest. The policy for whether a command can run natively lives
+in the Rust driver (`crates/kandelo-cc/src/delegate/`), and the service only
+carries requests and streams. See
+[Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
+
 Both ends use `RemoteTcpEngine` over a MessagePort bounded by
 `SegmentPortBridge`, sharing the session's rules for flow control, half-close
 and reset. The kernel decides readiness from the engine's reported state.
