@@ -23,6 +23,38 @@
         "kandelo-sdk-browser-bundle",
         "wasm-fork-instrument"
       ]
+    },
+    {
+      "name": "swift-browser-bundle",
+      "role": "lazy-archive",
+      "id": "swift",
+      "resolverPath": "programs/wasm32/swift.zip",
+      "mountPrefix": "/usr/",
+      "requiredMember": "bin/swift-frontend",
+      "requires": [
+        "kandelo-sdk-browser-bundle",
+        "wasm-fork-instrument"
+      ]
+    },
+    {
+      "name": "d-browser-bundle",
+      "role": "lazy-archive",
+      "id": "d",
+      "resolverPath": "programs/wasm32/d.zip",
+      "mountPrefix": "/usr/",
+      "requiredMember": "bin/ldc2",
+      "requires": [
+        "kandelo-sdk-browser-bundle",
+        "wasm-fork-instrument"
+      ]
     }
-  ]
+  ],
+  "groups": {
+    "compilers-extra": [
+      "zig-browser-bundle",
+      "flang-browser-bundle",
+      "swift-browser-bundle",
+      "d-browser-bundle"
+    ]
+  }
 }

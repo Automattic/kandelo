@@ -21,6 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::build_deps::Registry;
+use crate::shell_optional::{OPTIONAL_PACKAGES, OptionalPackages};
 
 /// Where partial artifacts live, relative to the repository root.
 pub(crate) const PARTIAL_DIR: &str = "local-binaries/partial";
@@ -29,8 +30,6 @@ pub(crate) const MANIFEST_NAME: &str = "partial.json";
 const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
-/// Bundles the canonical shell never carries but a partial shell may.
-const OPTIONAL_PACKAGES: &str = "packages/registry/shell/optional-packages.json";
 const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
 /// The registry root that shadows `shell` with the partial selection.
 const OVERLAY_ROOT: &str = "local-binaries/partial/registry";
@@ -122,73 +121,14 @@ fn read_shell_packages(registry: &Registry) -> Result<BTreeSet<String>, String> 
     Ok(registry.load("shell")?.depends_on.iter().map(|dep| dep.name.clone()).collect())
 }
 
-/// Includes the install declaration used by the shell composer.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OptionalPackage {
-    pub(crate) name: String,
-    role: String,
-    pub(crate) id: String,
-    pub(crate) resolver_path: String,
-    pub(crate) mount_prefix: String,
-    pub(crate) required_member: String,
-    pub(crate) requires: BTreeSet<String>,
-}
-
-pub(crate) fn read_optional_package_specs(
-    repo: &Path,
-    is_canonical: impl Fn(&str) -> bool,
-) -> Result<Vec<OptionalPackage>, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Document {
-        schema: u32,
-        packages: Vec<OptionalPackage>,
-    }
-
-    let path = repo.join(OPTIONAL_PACKAGES);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let document: Document = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    if document.schema != 1 {
-        return Err(format!("{}: unsupported optional package schema", path.display()));
-    }
-    let mut seen = BTreeSet::new();
-    for package in &document.packages {
-        let name = &package.name;
-        let flat_zip = package.resolver_path.strip_prefix("programs/wasm32/")
-            .is_some_and(|name| !name.contains('/') && name.ends_with(".zip"));
-        if package.role != "lazy-archive"
-            || !flat_zip
-            || !package.mount_prefix.ends_with('/')
-            || [&package.name, &package.id, &package.resolver_path, &package.mount_prefix, &package.required_member]
-                .iter()
-                .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
-            || package.required_member.starts_with('/')
-            || package.required_member.contains(',')
-        {
-            return Err(format!("{}: invalid optional archive for {name}", path.display()));
-        }
-        if is_canonical(name) {
-            return Err(format!("{name} is both a shell dependency ({SHELL_MANIFEST}) and optional ({OPTIONAL_PACKAGES})"));
-        }
-        if !seen.insert(name) {
-            return Err(format!("{} lists {name} twice", path.display()));
-        }
-    }
-    Ok(document.packages)
-}
-
 /// The optional packages a partial shell may carry, with their run-time requirements.
 pub(crate) fn read_optional_packages(
     repo: &Path,
     shell_packages: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    Ok(read_optional_package_specs(repo, |name| shell_packages.contains(name))?
-        .into_iter()
-        .map(|spec| (spec.name, spec.requires))
-        .collect())
+    let optional = OptionalPackages::read(repo)?;
+    optional.require_outside_shell(|name| shell_packages.contains(name))?;
+    Ok(optional.requirements())
 }
 
 /// Every package a partial shell carries before anything is named.

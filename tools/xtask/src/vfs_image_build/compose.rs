@@ -114,7 +114,7 @@ pub(super) enum Metadata<'a> {
     Standalone(&'a [u8]),
     ProductOverlay,
     EagerProduct(EagerMetadata<'a>),
-    Shell(Option<&'a Selection>),
+    Shell(Option<&'a Selection>, &'a BTreeSet<String>),
     ShellDerived,
 }
 
@@ -200,9 +200,9 @@ fn export_metadata(
             })
             .map_err(|error| error.to_string())?
         }
-        Metadata::Shell(selection) => {
+        Metadata::Shell(selection, optional) => {
             label = "shell".to_owned();
-            super::shell::image_metadata(&inherited, *selection)?
+            super::shell::image_metadata(&inherited, *selection, optional)?
         }
         Metadata::ShellDerived => {
             label = "shell-derived image".to_owned();
@@ -514,7 +514,7 @@ fn compose(
     if eager_product {
         LazyState::require_eager()?;
     }
-    let shell = matches!(output.metadata, Metadata::Shell(_));
+    let shell = matches!(output.metadata, Metadata::Shell(..));
     let derived = matches!(output.metadata, Metadata::ShellDerived);
     if derived {
         super::shell_checks::check_terminal(source)?;

@@ -103,6 +103,7 @@ mod local_build_timing;
 mod package_archive_limits;
 mod package_matrix;
 mod partial_image;
+mod shell_optional;
 mod perf_program;
 mod pkg_manifest;
 mod program_env_imports;
