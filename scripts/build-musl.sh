@@ -191,6 +191,16 @@ if [ ! -f "${KANDELO_GENERATED_HEADERS[0]}" ]; then
 fi
 cp "${KANDELO_GENERATED_HEADERS[@]}" "$MUSL_DIR/include/bits/"
 
+# Kandelo has no System V STREAMS, so the sysroot does not ship musl's
+# <stropts.h>, <sys/stropts.h> or isastream(), the one function built from
+# them. POSIX.1-2024 removed STREAMS, and glibc dropped the header in 2.30.
+# Code that finds the header assumes STREAMS work: Ruby's pty extension
+# pushes the ptem and ldterm modules onto every new terminal when I_PUSH is
+# defined and the target is not Linux, and PTY.open fails. Without the
+# header, configure checks and #ifdefs take the path they take on glibc.
+rm -f "$MUSL_DIR/include/stropts.h" "$MUSL_DIR/include/sys/stropts.h" \
+    "$MUSL_DIR/src/legacy/isastream.c"
+
 # musl's src/internal/syscall.h uses syscall_arg_t for the public
 # varargs syscall() path and also hard-codes it into the non-varargs
 # __syscall_cp() cancellation-point prototype. On wasm32posix those

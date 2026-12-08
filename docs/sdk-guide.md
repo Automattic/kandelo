@@ -872,6 +872,21 @@ policy, and
 [the 2026-12-06 measurement](measurements/2026-12-06-stdio-read-buffer.md)
 records the syscall counts behind it.
 
+### No STREAMS headers
+
+The sysroot leaves out musl's `<stropts.h>` and `<sys/stropts.h>`, and
+`isastream()` with them, and `sdk/config.site` reports both headers
+absent. They declare System V STREAMS, which Kandelo does not implement.
+STREAMS was always optional in POSIX, which marked it obsolescent in
+POSIX.1-2008 and removed it in POSIX.1-2024; glibc dropped the header in
+2.30, and Linux, macOS and the BSDs never had it. Code that finds the
+header assumes STREAMS work. Ruby's pty extension, for example, pushes the
+`ptem` and `ldterm` modules onto every new pseudo-terminal when `I_PUSH`
+is defined and the target is not Linux, so `PTY.open` failed. Without the
+header, such code takes the path it takes on glibc: pseudo-terminals come
+from `posix_openpt`, and descriptors pass over Unix sockets with
+`SCM_RIGHTS`.
+
 ### Sysroot platform libraries
 
 `scripts/build-musl.sh` also builds Kandelo's platform graphics libraries
