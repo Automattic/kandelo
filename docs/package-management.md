@@ -2744,6 +2744,13 @@ additions in its metadata, `optionalPackages: {schema: 1, packages: [...]}`,
 and an image derived from it inherits that record, so an extended image
 cannot pass for a standard one. The standard shell's metadata is unchanged.
 
+The shell's [eager-content budget](#image-eager-content-budgets) still
+limits an extended image's eager bytes and files: an optional package is a
+lazy archive and adds none. Its path catalog must be present at boot, though,
+so it adds compressed bytes. The compressed ceiling stays the standard
+shell's; an extended image that exceeds it reports by how much instead of
+failing (`check_budget` in `tools/xtask/src/vfs_image_build/shell.rs`).
+
 A build without the flags (including `./run.sh test` and a later plain
 `./run.sh browser`) publishes the standard shell again, from the cache when
 it is current. To keep serving an extended shell, pass the same flags to

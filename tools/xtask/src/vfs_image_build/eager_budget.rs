@@ -30,8 +30,8 @@ struct Measurement {
 }
 
 pub(super) struct EagerContent {
-    bytes: u64,
-    files: Vec<(String, u64)>,
+    pub(super) bytes: u64,
+    pub(super) files: Vec<(String, u64)>,
 }
 
 impl Budget {
@@ -85,6 +85,13 @@ impl Budget {
             }
         }
         Ok(budget)
+    }
+
+    /// The bytes by which a compressed image exceeds the reviewed ceiling.
+    pub(super) fn compressed_overage(&self, compressed_bytes: u64) -> Option<u64> {
+        compressed_bytes
+            .checked_sub(self.max_compressed_bytes)
+            .filter(|&over| over > 0)
     }
 
     pub(super) fn check(

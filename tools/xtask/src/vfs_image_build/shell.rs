@@ -4,7 +4,7 @@ use super::{
     Content, Entry, MAX_TIMESTAMP_SECONDS, artifact,
     compose::{self, Selection},
     compress_image,
-    eager_budget::Budget,
+    eager_budget::{Budget, EagerContent},
     ordered_json::{Object, Value},
     parse_entry, read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
@@ -314,6 +314,31 @@ fn check_image(image: &[u8], omitted: &BTreeMap<String, String>) -> Result<(), S
     Ok(())
 }
 
+/// Hold the shell to its eager-content budget. The compressed ceiling is what
+/// every visitor of the standard shell downloads. Optional packages are lazy
+/// archives, so they add no eager file bytes (those limits still hold), but
+/// their path catalogs must be present at boot and so add compressed bytes. A
+/// build that names them chose that cost: report it rather than fail.
+fn check_budget(
+    budget: &Budget,
+    path: &Path,
+    eager: &EagerContent,
+    compressed: u64,
+    optional: &BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    let Some(over) = budget.compressed_overage(compressed).filter(|_| !optional.is_empty()) else {
+        budget.check(path, eager, Some(compressed))?;
+        return Ok(None);
+    };
+    budget.check(path, eager, None)?;
+    Ok(Some(format!(
+        "Optional packages ({}) take the compressed image to {compressed} bytes, \
+         {over} over the standard shell's {}-byte ceiling, which they do not change.",
+        optional.iter().cloned().collect::<Vec<_>>().join(", "),
+        compressed - over,
+    )))
+}
+
 fn build_shell(
     repo: &Path,
     output: &Path,
@@ -368,11 +393,10 @@ fn build_shell(
     )?;
     check_image(&image, &omitted)?;
     let bytes = compress_image(&image).map_err(|error| format!("compress shell image: {error}"))?;
-    budget.check(
-        &budget_path,
-        &eager.expect("measured shell content"),
-        Some(bytes.len() as u64),
-    )?;
+    let eager = eager.expect("measured shell content");
+    if let Some(report) = check_budget(&budget, &budget_path, &eager, bytes.len() as u64, optional)? {
+        println!("{report}");
+    }
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -569,6 +593,32 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("a partial --selection names its optional packages"), "{error}");
+    }
+
+    #[test]
+    fn reports_only_an_extended_shell_over_the_compressed_ceiling() {
+        let path = crate::repo_root().join("packages/registry/shell/eager-budget.json");
+        let budget = Budget::load(&path).unwrap();
+        let small = EagerContent {
+            bytes: 5,
+            files: vec![("/usr/bin/example".into(), 5)],
+        };
+        let ceiling = budget.compressed_overage(u64::MAX).map(|over| u64::MAX - over).unwrap();
+        let none = BTreeSet::new();
+        let optional = ["zig-browser-bundle".to_string()].into();
+        assert_eq!(check_budget(&budget, &path, &small, ceiling, &optional).unwrap(), None);
+        assert!(check_budget(&budget, &path, &small, ceiling + 10, &none).is_err());
+        let report = check_budget(&budget, &path, &small, ceiling + 10, &optional)
+            .unwrap()
+            .unwrap();
+        assert!(report.contains("(zig-browser-bundle)"), "{report}");
+        assert!(report.contains(&format!("10 over the standard shell's {ceiling}-byte ceiling")), "{report}");
+        // The eager limits still hold.
+        let large = EagerContent {
+            bytes: u64::MAX,
+            files: vec![],
+        };
+        assert!(check_budget(&budget, &path, &large, ceiling + 10, &optional).is_err());
     }
 
     #[test]
