@@ -1,9 +1,1 @@
-**Build the optional D toolchain on macOS and x86_64 Linux.** The new
-`ldc` package builds LDC, DUB, DRuntime and Phobos for Kandelo guests,
-and it builds DRuntime and Phobos inside Kandelo with its own guest
-`ldc2`, so their compile-time `real` values are binary128 on every
-supported build machine, not only on ARM64 Linux. `d-browser-bundle`
-stages that output as the lazy `d.zip`. Compile-time `exp`, `log` and
-`log2` in the guest compiler stay double precision until Kandelo's musl
-gains binary128 versions.
-[Build notes](https://github.com/Automattic/kandelo/blob/main/packages/registry/ldc/README.md).
+**Compile D programs inside Kandelo.** The optional `ldc` package builds the LDC compiler, the DUB package manager and the DRuntime and Phobos libraries to run in the guest, and `d-browser-bundle` ships them as the lazy `d.zip`. DRuntime and Phobos are built inside Kandelo by the guest `ldc2`, so their compile-time `real` values are binary128 on every supported build machine (ARM64 macOS, x86_64 Linux and ARM64 Linux). Neither package is part of the standard shell. Compile-time `exp`, `log` and `log2` in the guest compiler stay double precision until Kandelo's musl gains binary128 versions. [Build notes](https://github.com/Automattic/kandelo/blob/main/packages/registry/ldc/README.md)
