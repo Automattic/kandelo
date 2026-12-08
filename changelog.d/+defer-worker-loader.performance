@@ -1,0 +1,1 @@
+Bash, coreutils and other static programs can start without constructing the host's dynamic-loader bindings. Processes and pthreads initialize the loader when they need it.

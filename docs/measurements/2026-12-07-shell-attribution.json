@@ -1,0 +1,2051 @@
+{
+  "webkit": {
+    "rows": {
+      "blank": {
+        "total": 282.35,
+        "roles": {
+          "browser/other": 22.27,
+          "GPU": 223.34,
+          "network": 7.47,
+          "web content": 29.27
+        },
+        "kernel": 0.0,
+        "processes": [],
+        "cache": 0.0,
+        "workers": [],
+        "storage": null,
+        "retire": null,
+        "os_dirty_MiB": {
+          "Stack": 1.734,
+          "Malloc Small": 13.781,
+          "__DATA": 5.661,
+          "__OBJC_RW": 0.346,
+          "Activity Tracing": 0.172,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 0.984,
+          "WebAssembly Memory": 0.25,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 4.385,
+          "__AUTH": 0.644,
+          "SQLite Page Cache": 0.016,
+          "page table": 3.489,
+          "JS JIT Generated Code": 0.562,
+          "Untagged": 0.469,
+          "IOSurface": 14.375,
+          "CoreServices": 0.047,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.078,
+          "IOAccelerator (graphics)": 3.672,
+          "Dyld Private Memory": 0.453,
+          "mapped file": 0.156,
+          "App-Specific Tag 2": 0.078,
+          "unused dyld shared cache area": 1.015,
+          "__DATA_CONST": 0.587,
+          "Foundation": 0.078,
+          "Owned physical footprint (unmapped) (graphics)": 192.781,
+          "Malloc Metadata": 2.734,
+          "WebKit Malloc": 29.094,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.094,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.016,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 2.875,
+          "__TPRO_CONST": 0.625
+        }
+      },
+      "kernel": {
+        "total": 784.66,
+        "roles": {
+          "browser/other": 23.33,
+          "GPU": 229.28,
+          "network": 39.53,
+          "web content": 492.52
+        },
+        "kernel": 3.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 0,
+          "observedFinalizations": 0,
+          "liveMemories": 0,
+          "liveAliases": 0,
+          "liveBytes": 0,
+          "pendingRetirements": 0,
+          "pendingRetiredBytes": 0,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 0,
+          "chargedBytes": 0
+        },
+        "os_dirty_MiB": {
+          "Stack": 4.078,
+          "Malloc Small": 18.547,
+          "__DATA": 7.079,
+          "__OBJC_RW": 0.474,
+          "Activity Tracing": 0.219,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 1.281,
+          "WebAssembly Memory": 60.844,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 5.413,
+          "__AUTH": 0.782,
+          "SQLite Page Cache": 0.047,
+          "page table": 4.71,
+          "JS JIT Generated Code": 7.906,
+          "Untagged": 21.531,
+          "IOSurface": 11.453,
+          "CoreServices": 0.062,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.094,
+          "IOAccelerator (graphics)": 7.828,
+          "Dyld Private Memory": 0.516,
+          "mapped file": 0.172,
+          "App-Specific Tag 2": 0.234,
+          "unused dyld shared cache area": 1.295,
+          "__DATA_CONST": 0.686,
+          "Foundation": 0.094,
+          "Untagged (graphics)": 0.266,
+          "Owned physical footprint (unmapped) (graphics)": 194.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 3.328,
+          "WebKit Malloc": 425.078,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.125,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.125,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 3.375,
+          "__TPRO_CONST": 0.75
+        }
+      },
+      "prompt": {
+        "total": 718.62,
+        "roles": {
+          "browser/other": 22.94,
+          "GPU": 240.55,
+          "network": 32.28,
+          "web content": 422.85
+        },
+        "kernel": 10.125,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.125
+          ]
+        ],
+        "cache": 2.070240020751953,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 2,
+          "observedFinalizations": 0,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10158080,
+          "pendingRetirements": 2,
+          "pendingRetiredBytes": 20447232,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10158080
+        },
+        "os_dirty_MiB": {
+          "Stack": 4.359,
+          "Malloc Small": 19.797,
+          "__DATA": 7.14,
+          "__OBJC_RW": 0.474,
+          "Activity Tracing": 0.219,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 1.281,
+          "WebAssembly Memory": 19.203,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 5.482,
+          "__AUTH": 0.808,
+          "SQLite Page Cache": 0.047,
+          "page table": 4.804,
+          "JS JIT Generated Code": 12.125,
+          "Untagged": 19.734,
+          "IOSurface": 25.203,
+          "CoreServices": 0.062,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.094,
+          "IOAccelerator (graphics)": 4.859,
+          "Dyld Private Memory": 0.516,
+          "App-Specific Tag 2": 0.234,
+          "unused dyld shared cache area": 1.312,
+          "__DATA_CONST": 0.686,
+          "Foundation": 0.094,
+          "Untagged (graphics)": 0.266,
+          "Owned physical footprint (unmapped) (graphics)": 194.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 3.328,
+          "WebKit Malloc": 386.141,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.156,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.094,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 3.375,
+          "__TPRO_CONST": 0.75
+        }
+      },
+      "command": {
+        "total": 758.85,
+        "roles": {
+          "browser/other": 22.81,
+          "GPU": 245.45,
+          "network": 31.8,
+          "web content": 458.79
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 3,
+          "observedFinalizations": 1,
+          "liveMemories": 2,
+          "liveAliases": 2,
+          "liveBytes": 21037056,
+          "pendingRetirements": 2,
+          "pendingRetiredBytes": 20774912,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 2,
+          "chargedBytes": 21037056
+        },
+        "os_dirty_MiB": {
+          "Stack": 4.344,
+          "Malloc Small": 20.078,
+          "__DATA": 7.211,
+          "__OBJC_RW": 0.49,
+          "Activity Tracing": 0.219,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 1.281,
+          "WebAssembly Memory": 17.375,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 5.545,
+          "__AUTH": 0.849,
+          "SQLite Page Cache": 0.047,
+          "page table": 4.898,
+          "JS JIT Generated Code": 12.938,
+          "Untagged": 21.562,
+          "IOSurface": 29.328,
+          "CoreServices": 0.062,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.094,
+          "IOAccelerator (graphics)": 4.859,
+          "Dyld Private Memory": 0.516,
+          "mapped file": 0.109,
+          "App-Specific Tag 2": 0.234,
+          "unused dyld shared cache area": 1.339,
+          "__DATA_CONST": 0.78,
+          "Foundation": 0.094,
+          "Untagged (graphics)": 0.266,
+          "Owned physical footprint (unmapped) (graphics)": 194.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 3.375,
+          "WebKit Malloc": 420.578,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.156,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.109,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 3.375,
+          "__TPRO_CONST": 0.75
+        }
+      },
+      "reaped1": {
+        "total": 735.84,
+        "roles": {
+          "browser/other": 22.7,
+          "GPU": 244.8,
+          "network": 31.74,
+          "web content": 436.6
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 4,
+          "observedFinalizations": 1,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 3,
+          "pendingRetiredBytes": 31719424,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        }
+      },
+      "pipeline": {
+        "total": 832.21,
+        "roles": {
+          "browser/other": 22.69,
+          "GPU": 246.94,
+          "network": 31.86,
+          "web content": 530.72
+        },
+        "kernel": 14.0625,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 6,
+          "observedFinalizations": 1,
+          "liveMemories": 3,
+          "liveAliases": 3,
+          "liveBytes": 31326208,
+          "pendingRetirements": 5,
+          "pendingRetiredBytes": 53215232,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 3,
+          "chargedBytes": 31326208
+        },
+        "os_dirty_MiB": {
+          "Stack": 4.062,
+          "Malloc Small": 20.203,
+          "__DATA": 7.211,
+          "__OBJC_RW": 0.49,
+          "Activity Tracing": 0.219,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 1.281,
+          "WebAssembly Memory": 36.016,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 5.545,
+          "__AUTH": 0.849,
+          "SQLite Page Cache": 0.047,
+          "page table": 5.054,
+          "JS JIT Generated Code": 14.016,
+          "Untagged": 22.0,
+          "IOSurface": 28.766,
+          "CoreServices": 0.062,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.094,
+          "IOAccelerator (graphics)": 7.094,
+          "Dyld Private Memory": 0.516,
+          "mapped file": 0.109,
+          "App-Specific Tag 2": 0.234,
+          "unused dyld shared cache area": 1.339,
+          "__DATA_CONST": 0.78,
+          "Foundation": 0.094,
+          "Untagged (graphics)": 0.266,
+          "Owned physical footprint (unmapped) (graphics)": 194.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 3.375,
+          "WebKit Malloc": 472.156,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.156,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.094,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 3.375,
+          "__TPRO_CONST": 0.75
+        }
+      },
+      "reaped2": {
+        "total": 772.01,
+        "roles": {
+          "browser/other": 22.33,
+          "GPU": 240.81,
+          "network": 31.44,
+          "web content": 477.43
+        },
+        "kernel": 14.0625,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 1,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 7,
+          "pendingRetiredBytes": 75104256,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        }
+      },
+      "idle35s": {
+        "total": 717.24,
+        "roles": {
+          "browser/other": 22.17,
+          "GPU": 240.02,
+          "network": 30.89,
+          "web content": 424.16
+        },
+        "kernel": 14.0625,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 7,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        },
+        "os_dirty_MiB": {
+          "Stack": 2.0,
+          "Malloc Small": 19.969,
+          "__DATA": 7.211,
+          "__OBJC_RW": 0.49,
+          "Activity Tracing": 0.219,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 1.281,
+          "WebAssembly Memory": 13.109,
+          "Deferred Reclaim": 0.016,
+          "__DATA_DIRTY": 5.545,
+          "__AUTH": 0.849,
+          "SQLite Page Cache": 0.047,
+          "page table": 5.023,
+          "JS JIT Generated Code": 13.609,
+          "Untagged": 22.062,
+          "IOSurface": 25.172,
+          "CoreServices": 0.062,
+          "Malloc Nano": 0.031,
+          "OS Alloc Once": 0.094,
+          "IOAccelerator (graphics)": 4.859,
+          "Dyld Private Memory": 0.516,
+          "App-Specific Tag 2": 0.234,
+          "unused dyld shared cache area": 1.339,
+          "__DATA_CONST": 0.78,
+          "Foundation": 0.094,
+          "Untagged (graphics)": 0.266,
+          "Owned physical footprint (unmapped) (graphics)": 194.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 3.375,
+          "WebKit Malloc": 388.672,
+          "__AUTH_CONST": 0.067,
+          "ColorSync": 0.156,
+          "IOKit": 0.078,
+          "CoreAnimation": 0.094,
+          "CoreGraphics": 0.047,
+          "Owned physical footprint (unmapped)": 3.375,
+          "__TPRO_CONST": 0.75
+        }
+      }
+    },
+    "maxima": {
+      "pipeline": 832.3041305541992,
+      "boot": 853.5849914550781,
+      "between": 789.554084777832,
+      "command": 763.6164016723633
+    }
+  },
+  "firefox": {
+    "rows": {
+      "blank": {
+        "total": 407.22,
+        "roles": {
+          "browser parent": 252.91,
+          "children": 154.3
+        },
+        "kernel": 0.0,
+        "processes": [],
+        "cache": 0.0,
+        "workers": [],
+        "storage": null,
+        "retire": null,
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.281,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 5.984,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.02,
+          "__AUTH": 0.942,
+          "page table": 8.434,
+          "Untagged": 309.359,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.109,
+          "IOAccelerator (graphics)": 0.031,
+          "mapped file": 0.141,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.06,
+          "__DATA_CONST": 44.203,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.109,
+          "__AUTH_CONST": 3.564,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 9.15,
+          "parent_SWGL": 133.31
+        }
+      },
+      "kernel": {
+        "total": 1014.94,
+        "roles": {
+          "browser parent": 514.04,
+          "children": 500.9
+        },
+        "kernel": 3.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 0,
+          "observedFinalizations": 0,
+          "liveMemories": 0,
+          "liveAliases": 0,
+          "liveBytes": 0,
+          "pendingRetirements": 0,
+          "pendingRetiredBytes": 0,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 0,
+          "chargedBytes": 0
+        },
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.374,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 6.781,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.035,
+          "__AUTH": 0.942,
+          "page table": 12.236,
+          "Untagged": 912.438,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.125,
+          "IOAccelerator (graphics)": 0.031,
+          "mapped file": 0.141,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.06,
+          "__DATA_CONST": 44.266,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.109,
+          "__AUTH_CONST": 3.579,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 78.98,
+          "parent_SWGL": 191.38,
+          "content_shared_string_cache": 150.26,
+          "kernel_explicit": 59.33,
+          "kernel_Wasm_shared_elements": 2.37,
+          "kernel_Wasm_code": 11.5
+        }
+      },
+      "prompt": {
+        "total": 1093.24,
+        "roles": {
+          "browser parent": 515.8,
+          "children": 577.44
+        },
+        "kernel": 10.125,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.125
+          ]
+        ],
+        "cache": 2.070240020751953,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 2,
+          "observedFinalizations": 0,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10158080,
+          "pendingRetirements": 2,
+          "pendingRetiredBytes": 20447232,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10158080
+        },
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.452,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 6.188,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.035,
+          "__AUTH": 0.942,
+          "page table": 13.175,
+          "Untagged": 990.547,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.125,
+          "IOAccelerator (graphics)": 0.031,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.06,
+          "__DATA_CONST": 44.266,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.109,
+          "__AUTH_CONST": 3.579,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 83.97,
+          "parent_SWGL": 190.38,
+          "content_shared_string_cache": 151.24,
+          "display_explicit": 2.11,
+          "guest_explicit": 53.63,
+          "guest_Wasm_shared_elements": 14.96,
+          "guest_Wasm_code": 6.75,
+          "kernel_explicit": 103.45,
+          "kernel_Wasm_code": 18.0,
+          "kernel_Wasm_shared_elements": 22.85
+        }
+      },
+      "command": {
+        "total": 1167.88,
+        "roles": {
+          "browser parent": 525.66,
+          "children": 642.22
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 3,
+          "observedFinalizations": 0,
+          "liveMemories": 2,
+          "liveAliases": 2,
+          "liveBytes": 21037056,
+          "pendingRetirements": 3,
+          "pendingRetiredBytes": 31195136,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 2,
+          "chargedBytes": 21037056
+        },
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.593,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 6.406,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.199,
+          "__AUTH": 0.942,
+          "page table": 13.614,
+          "Untagged": 1063.812,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.125,
+          "IOAccelerator (graphics)": 0.031,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.084,
+          "__DATA_CONST": 44.516,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.141,
+          "__AUTH_CONST": 3.673,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 79.08,
+          "parent_SWGL": 191.16,
+          "content_shared_string_cache": 151.49,
+          "display_explicit": 2.11,
+          "guest_explicit": 78.91,
+          "guest_Wasm_code": 17.56,
+          "guest_Wasm_shared_elements": 16.81,
+          "kernel_explicit": 94.78,
+          "kernel_Wasm_code": 22.69,
+          "kernel_Wasm_shared_elements": 30.98
+        }
+      },
+      "reaped1": {
+        "total": 1118.16,
+        "roles": {
+          "browser parent": 522.97,
+          "children": 595.19
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 4,
+          "observedFinalizations": 3,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        }
+      },
+      "pipeline": {
+        "total": 1167.41,
+        "roles": {
+          "browser parent": 530.29,
+          "children": 637.12
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 6,
+          "observedFinalizations": 3,
+          "liveMemories": 3,
+          "liveAliases": 3,
+          "liveBytes": 31326208,
+          "pendingRetirements": 3,
+          "pendingRetiredBytes": 31522816,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 3,
+          "chargedBytes": 31326208
+        },
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.624,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 6.469,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.199,
+          "__AUTH": 0.942,
+          "page table": 14.427,
+          "Untagged": 1062.562,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.125,
+          "IOAccelerator (graphics)": 0.031,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.084,
+          "__DATA_CONST": 44.516,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.141,
+          "__AUTH_CONST": 3.689,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 86.07,
+          "parent_SWGL": 188.66,
+          "content_shared_string_cache": 151.43,
+          "display_explicit": 1.58,
+          "guest_explicit": 129.48,
+          "guest_Wasm_code": 28.69,
+          "guest_Wasm_shared_elements": 21.0,
+          "kernel_explicit": 164.57,
+          "kernel_Wasm_code": 22.69,
+          "kernel_Wasm_shared_elements": 67.65
+        }
+      },
+      "reaped2": {
+        "total": 1132.82,
+        "roles": {
+          "browser parent": 529.18,
+          "children": 603.64
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 3,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 5,
+          "pendingRetiredBytes": 53411840,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        }
+      },
+      "idle35s": {
+        "total": 1059.24,
+        "roles": {
+          "browser parent": 529.02,
+          "children": 530.22
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 7,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        },
+        "os_dirty_MiB": {
+          "IOAccelerator": 0.109,
+          "Malloc Small": 2.312,
+          "__DATA": 12.624,
+          "__OBJC_RW": 0.243,
+          "Activity Tracing": 0.125,
+          "Stack": 5.844,
+          "Malloc Tiny": 0.422,
+          "Deferred Reclaim": 0.109,
+          "__DATA_DIRTY": 5.199,
+          "__AUTH": 0.942,
+          "page table": 13.848,
+          "Untagged": 955.406,
+          "CoreServices": 1.656,
+          "Malloc Nano": 0.109,
+          "OS Alloc Once": 0.125,
+          "IOAccelerator (graphics)": 0.031,
+          "App-Specific Tag 2": 0.172,
+          "CG Image": 0.25,
+          "unused dyld shared cache area": 1.084,
+          "__DATA_CONST": 44.516,
+          "Foundation": 0.016,
+          "Malloc Metadata": 6.141,
+          "__AUTH_CONST": 3.689,
+          "IOKit": 0.062,
+          "CoreGraphics": 0.031,
+          "ColorSync": 0.016,
+          "__TPRO_CONST": 0.578
+        },
+        "supplemental_gecko_MiB": {
+          "parent_reported_strings": 89.51,
+          "parent_SWGL": 188.66,
+          "content_shared_string_cache": 112.57,
+          "display_explicit": 1.58,
+          "guest_explicit": 35.9,
+          "guest_Wasm_code": 6.44,
+          "guest_Wasm_shared_elements": 5.12,
+          "kernel_explicit": 83.39,
+          "kernel_Wasm_code": 18.0,
+          "kernel_Wasm_shared_elements": 22.38
+        }
+      }
+    },
+    "maxima": {
+      "pipeline": 1167.9428405761719,
+      "boot": 1093.7378158569336,
+      "between": 1097.5042190551758,
+      "prompt": 1091.0034408569336,
+      "command": 1167.6135025024414
+    }
+  },
+  "chromium": {
+    "rows": {
+      "blank": {
+        "total": 520.51,
+        "roles": {
+          "browser/other": 64.38,
+          "GPU": 387.78,
+          "renderer": 68.35
+        },
+        "kernel": 0.0,
+        "processes": [],
+        "cache": 0.0,
+        "workers": [],
+        "storage": null,
+        "retire": null,
+        "os_dirty_MiB": {
+          "Stack": 5.469,
+          "Malloc Small": 4.062,
+          "__DATA": 10.751,
+          "__OBJC_RW": 0.278,
+          "Activity Tracing": 0.172,
+          "IOAccelerator": 0.109,
+          "Malloc Tiny": 0.625,
+          "Deferred Reclaim": 0.125,
+          "__DATA_DIRTY": 6.072,
+          "__AUTH": 0.958,
+          "page table": 6.259,
+          "Untagged": 2.797,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 6.938,
+          "App-Specific Tag 16": 14.359,
+          "Malloc Nano": 0.125,
+          "OS Alloc Once": 0.125,
+          "Mach Message": 1.359,
+          "PROTECTED_MEMORY": 0.062,
+          "IOAccelerator (graphics)": 20.656,
+          "mapped file": 0.156,
+          "unused dyld shared cache area": 1.005,
+          "Foundation": 0.078,
+          "App-Specific Tag 14": 87.438,
+          "Owned physical footprint (unmapped) (graphics)": 334.312,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 6.625,
+          "ColorSync": 0.062,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 5.75,
+          "__TPRO_CONST": 0.624
+        },
+        "supplemental_trace_MiB": {
+          "v8": 20.15,
+          "malloc": 101.01,
+          "partition_alloc": 7.14,
+          "blink_gc": 3.68,
+          "gpu": 50.86,
+          "skia": 4.44
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 851420,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 1385880,
+              "backingStorageSize": 28
+            }
+          }
+        ]
+      },
+      "kernel": {
+        "total": 928.78,
+        "roles": {
+          "browser/other": 88.63,
+          "GPU": 437.91,
+          "renderer": 402.24
+        },
+        "kernel": 3.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 0,
+          "observedFinalizations": 0,
+          "liveMemories": 0,
+          "liveAliases": 0,
+          "liveBytes": 0,
+          "pendingRetirements": 0,
+          "pendingRetiredBytes": 0,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 0,
+          "chargedBytes": 0
+        },
+        "os_dirty_MiB": {
+          "Stack": 7.766,
+          "Malloc Small": 4.641,
+          "__DATA": 13.34,
+          "__OBJC_RW": 0.347,
+          "Activity Tracing": 0.234,
+          "IOAccelerator": 0.156,
+          "Malloc Tiny": 0.781,
+          "Deferred Reclaim": 0.156,
+          "__DATA_DIRTY": 7.174,
+          "__AUTH": 1.076,
+          "page table": 8.622,
+          "Untagged": 5.547,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 29.422,
+          "App-Specific Tag 16": 142.812,
+          "Malloc Nano": 0.156,
+          "OS Alloc Once": 0.156,
+          "Mach Message": 1.734,
+          "PROTECTED_MEMORY": 0.078,
+          "IOAccelerator (graphics)": 16.609,
+          "mapped file": 0.156,
+          "unused dyld shared cache area": 1.22,
+          "Foundation": 0.094,
+          "App-Specific Tag 14": 307.609,
+          "Owned physical footprint (unmapped) (graphics)": 359.562,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 8.016,
+          "ColorSync": 0.078,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 6.125,
+          "__TPRO_CONST": 0.781
+        },
+        "supplemental_trace_MiB": {
+          "v8": 59.65,
+          "malloc": 192.76,
+          "partition_alloc": 203.24,
+          "blink_gc": 18.82,
+          "gpu": 107.67,
+          "skia": 21.68
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 9456052,
+              "totalSize": 19218432,
+              "embedderHeapUsedSize": 3715928,
+              "backingStorageSize": 31626131
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 3273636,
+              "totalSize": 5505024,
+              "embedderHeapUsedSize": 9721400,
+              "backingStorageSize": 41393931
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 5437060,
+              "totalSize": 9437184,
+              "embedderHeapUsedSize": 2856520,
+              "backingStorageSize": 26044745
+            }
+          }
+        ]
+      },
+      "prompt": {
+        "total": 1017.67,
+        "roles": {
+          "browser/other": 89.93,
+          "GPU": 440.91,
+          "renderer": 486.84
+        },
+        "kernel": 10.125,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.125
+          ]
+        ],
+        "cache": 2.070240020751953,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 86032,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 2,
+          "observedFinalizations": 0,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10158080,
+          "pendingRetirements": 2,
+          "pendingRetiredBytes": 20447232,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10158080
+        },
+        "os_dirty_MiB": {
+          "Stack": 7.781,
+          "Malloc Small": 4.828,
+          "__DATA": 13.434,
+          "__OBJC_RW": 0.347,
+          "Activity Tracing": 0.25,
+          "IOAccelerator": 0.156,
+          "Malloc Tiny": 0.781,
+          "Deferred Reclaim": 0.156,
+          "__DATA_DIRTY": 7.236,
+          "__AUTH": 1.107,
+          "page table": 8.982,
+          "Untagged": 11.156,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 35.359,
+          "App-Specific Tag 16": 173.844,
+          "Malloc Nano": 0.156,
+          "OS Alloc Once": 0.156,
+          "Mach Message": 1.734,
+          "PROTECTED_MEMORY": 0.078,
+          "IOAccelerator (graphics)": 14.812,
+          "unused dyld shared cache area": 1.22,
+          "__DATA_CONST": 0.016,
+          "Foundation": 0.094,
+          "App-Specific Tag 14": 354.75,
+          "Owned physical footprint (unmapped) (graphics)": 359.531,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 8.203,
+          "ColorSync": 0.078,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 3.25,
+          "__TPRO_CONST": 0.781
+        },
+        "supplemental_trace_MiB": {
+          "v8": 27.33,
+          "malloc": 151.84,
+          "partition_alloc": 129.91,
+          "blink_gc": 11.14,
+          "gpu": 135.24,
+          "skia": 24.39
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 15589824,
+              "totalSize": 25329664,
+              "embedderHeapUsedSize": 6100120,
+              "backingStorageSize": 31826290
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 2766076,
+              "totalSize": 6815744,
+              "embedderHeapUsedSize": 10755200,
+              "backingStorageSize": 46720629
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 8809544,
+              "totalSize": 14155776,
+              "embedderHeapUsedSize": 1246288,
+              "backingStorageSize": 34416233
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 389236,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 773712,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": {
+              "usedSize": 3757792,
+              "totalSize": 6291456,
+              "embedderHeapUsedSize": 588496,
+              "backingStorageSize": 9480577
+            }
+          }
+        ]
+      },
+      "command": {
+        "total": 1053.51,
+        "roles": {
+          "browser/other": 89.97,
+          "GPU": 444.33,
+          "renderer": 519.21
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 3,
+          "observedFinalizations": 1,
+          "liveMemories": 2,
+          "liveAliases": 2,
+          "liveBytes": 21037056,
+          "pendingRetirements": 2,
+          "pendingRetiredBytes": 20774912,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 2,
+          "chargedBytes": 21037056
+        },
+        "os_dirty_MiB": {
+          "Stack": 8.109,
+          "Malloc Small": 4.828,
+          "__DATA": 13.434,
+          "__OBJC_RW": 0.347,
+          "Activity Tracing": 0.25,
+          "IOAccelerator": 0.156,
+          "Malloc Tiny": 0.781,
+          "Deferred Reclaim": 0.156,
+          "__DATA_DIRTY": 7.236,
+          "__AUTH": 1.107,
+          "page table": 9.185,
+          "Untagged": 12.328,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 33.469,
+          "App-Specific Tag 16": 169.344,
+          "Malloc Nano": 0.156,
+          "OS Alloc Once": 0.156,
+          "Mach Message": 1.734,
+          "PROTECTED_MEMORY": 0.078,
+          "IOAccelerator (graphics)": 15.344,
+          "unused dyld shared cache area": 1.22,
+          "__DATA_CONST": 0.016,
+          "Foundation": 0.094,
+          "App-Specific Tag 14": 391.375,
+          "Owned physical footprint (unmapped) (graphics)": 360.047,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 8.203,
+          "ColorSync": 0.078,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 6.125,
+          "__TPRO_CONST": 0.781
+        },
+        "supplemental_trace_MiB": {
+          "v8": 24.87,
+          "malloc": 154.4,
+          "partition_alloc": 97.41,
+          "blink_gc": 21.38,
+          "gpu": 80.9,
+          "skia": 5.46
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 12678180,
+              "totalSize": 29523968,
+              "embedderHeapUsedSize": 6555168,
+              "backingStorageSize": 31826870
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 603936,
+              "totalSize": 4456448,
+              "embedderHeapUsedSize": 1713304,
+              "backingStorageSize": 5027133
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": {
+              "usedSize": 4809344,
+              "totalSize": 7602176,
+              "embedderHeapUsedSize": 1117368,
+              "backingStorageSize": 13643403
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 9144060,
+              "totalSize": 15728640,
+              "embedderHeapUsedSize": 992472,
+              "backingStorageSize": 46206424
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 389236,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 773712,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": "timeout"
+          }
+        ]
+      },
+      "reaped1": {
+        "total": 852.31,
+        "roles": {
+          "browser/other": 89.88,
+          "GPU": 277.41,
+          "renderer": 485.02
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 4,
+          "observedFinalizations": 3,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 15255988,
+              "totalSize": 29523968,
+              "embedderHeapUsedSize": 7371632,
+              "backingStorageSize": 31826921
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 603936,
+              "totalSize": 4456448,
+              "embedderHeapUsedSize": 1713304,
+              "backingStorageSize": 5027133
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 7930880,
+              "totalSize": 15204352,
+              "embedderHeapUsedSize": 915224,
+              "backingStorageSize": 32339083
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 389236,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 773712,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": "timeout"
+          }
+        ]
+      },
+      "pipeline": {
+        "total": 1059.84,
+        "roles": {
+          "browser/other": 90.35,
+          "GPU": 403.88,
+          "renderer": 565.62
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ],
+          [
+            "cat",
+            10.4375
+          ],
+          [
+            "cat",
+            10.4375
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 6,
+          "observedFinalizations": 3,
+          "liveMemories": 3,
+          "liveAliases": 3,
+          "liveBytes": 31326208,
+          "pendingRetirements": 3,
+          "pendingRetiredBytes": 31522816,
+          "retirementBacklogMemories": 2,
+          "retirementBacklogBytes": 21495808,
+          "chargedMemories": 5,
+          "chargedBytes": 52822016
+        },
+        "os_dirty_MiB": {
+          "Stack": 8.047,
+          "Malloc Small": 4.828,
+          "__DATA": 13.434,
+          "__OBJC_RW": 0.347,
+          "Activity Tracing": 0.25,
+          "IOAccelerator": 0.156,
+          "Malloc Tiny": 0.781,
+          "Deferred Reclaim": 0.156,
+          "__DATA_DIRTY": 7.236,
+          "__AUTH": 1.107,
+          "page table": 9.357,
+          "Untagged": 14.984,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 24.641,
+          "App-Specific Tag 16": 176.719,
+          "Malloc Nano": 0.156,
+          "OS Alloc Once": 0.156,
+          "Mach Message": 1.734,
+          "PROTECTED_MEMORY": 0.078,
+          "IOAccelerator (graphics)": 11.5,
+          "unused dyld shared cache area": 1.22,
+          "__DATA_CONST": 0.016,
+          "Foundation": 0.094,
+          "App-Specific Tag 14": 427.875,
+          "Owned physical footprint (unmapped) (graphics)": 335.203,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 8.203,
+          "ColorSync": 0.078,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 3.25,
+          "__TPRO_CONST": 0.781
+        },
+        "supplemental_trace_MiB": {
+          "v8": 18.46,
+          "malloc": 160.69,
+          "partition_alloc": 108.84,
+          "blink_gc": 10.4,
+          "gpu": 77.3,
+          "skia": 4.25
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 16201728,
+              "totalSize": 29523968,
+              "embedderHeapUsedSize": 7699224,
+              "backingStorageSize": 31827052
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 849836,
+              "totalSize": 2359296,
+              "embedderHeapUsedSize": 1631600,
+              "backingStorageSize": 5298334
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": {
+              "usedSize": 4814160,
+              "totalSize": 7340032,
+              "embedderHeapUsedSize": 1116288,
+              "backingStorageSize": 13643403
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": {
+              "usedSize": 4865764,
+              "totalSize": 7340032,
+              "embedderHeapUsedSize": 1116744,
+              "backingStorageSize": 13643403
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 8668940,
+              "totalSize": 16252928,
+              "embedderHeapUsedSize": 1001568,
+              "backingStorageSize": 40408300
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 389236,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 773712,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": "timeout"
+          }
+        ]
+      },
+      "reaped2": {
+        "total": 866.48,
+        "roles": {
+          "browser/other": 90.46,
+          "GPU": 274.55,
+          "renderer": 501.48
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 3.9140615463256836,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 7,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 17339396,
+              "totalSize": 29523968,
+              "embedderHeapUsedSize": 8384840,
+              "backingStorageSize": 31827094
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 849836,
+              "totalSize": 2359296,
+              "embedderHeapUsedSize": 1631600,
+              "backingStorageSize": 5298334
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 7370600,
+              "totalSize": 16252928,
+              "embedderHeapUsedSize": 889976,
+              "backingStorageSize": 32338107
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 389236,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 773712,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": "timeout"
+          }
+        ]
+      },
+      "idle35s": {
+        "total": 791.92,
+        "roles": {
+          "browser/other": 91.02,
+          "GPU": 270.34,
+          "renderer": 430.55
+        },
+        "kernel": 12.1875,
+        "processes": [
+          [
+            "init",
+            0.0
+          ],
+          [
+            "-bash",
+            10.25
+          ]
+        ],
+        "cache": 0.0,
+        "workers": [
+          "browser-kernel-worker-entry.ts",
+          "kms-bitmap-display-worker.ts",
+          "worker-entry-browser.ts"
+        ],
+        "storage": {
+          "used": 88292,
+          "peak": 174338,
+          "limit": 16777216
+        },
+        "retire": {
+          "observedRetirements": 8,
+          "observedFinalizations": 7,
+          "liveMemories": 1,
+          "liveAliases": 1,
+          "liveBytes": 10747904,
+          "pendingRetirements": 1,
+          "pendingRetiredBytes": 10027008,
+          "retirementBacklogMemories": 0,
+          "retirementBacklogBytes": 0,
+          "chargedMemories": 1,
+          "chargedBytes": 10747904
+        },
+        "os_dirty_MiB": {
+          "Stack": 7.922,
+          "Malloc Small": 4.828,
+          "__DATA": 13.434,
+          "__OBJC_RW": 0.347,
+          "Activity Tracing": 0.25,
+          "IOAccelerator": 0.156,
+          "Malloc Tiny": 0.781,
+          "Deferred Reclaim": 0.156,
+          "__DATA_DIRTY": 7.236,
+          "__AUTH": 1.107,
+          "page table": 9.154,
+          "Untagged": 12.375,
+          "CoreUI Image Data": 1.094,
+          "IOSurface": 24.312,
+          "App-Specific Tag 16": 94.172,
+          "Malloc Nano": 0.156,
+          "OS Alloc Once": 0.156,
+          "Mach Message": 1.734,
+          "PROTECTED_MEMORY": 0.078,
+          "IOAccelerator (graphics)": 11.234,
+          "unused dyld shared cache area": 1.22,
+          "__DATA_CONST": 0.016,
+          "Foundation": 0.094,
+          "App-Specific Tag 14": 379.047,
+          "Owned physical footprint (unmapped) (graphics)": 202.281,
+          "Accelerate Framework": 0.125,
+          "Malloc Metadata": 8.203,
+          "ColorSync": 0.078,
+          "IOKit": 0.094,
+          "CoreGraphics": 0.031,
+          "CoreAnimation": 0.062,
+          "Owned physical footprint (unmapped)": 3.25,
+          "__TPRO_CONST": 0.781
+        },
+        "supplemental_trace_MiB": {
+          "v8": 18.46,
+          "malloc": 130.3,
+          "partition_alloc": 108.84,
+          "blink_gc": 10.4,
+          "gpu": 69.18,
+          "skia": 0.19
+        },
+        "CDP_targets": [
+          {
+            "target": "active page",
+            "usage": {
+              "usedSize": 11439928,
+              "totalSize": 12484608,
+              "embedderHeapUsedSize": 4841872,
+              "backingStorageSize": 20972077
+            }
+          },
+          {
+            "target": "service-worker.js",
+            "usage": {
+              "usedSize": 509272,
+              "totalSize": 1310720,
+              "embedderHeapUsedSize": 794936,
+              "backingStorageSize": 117218
+            }
+          },
+          {
+            "target": "browser-kernel-worker-entry.ts",
+            "usage": {
+              "usedSize": 10039316,
+              "totalSize": 11272192,
+              "embedderHeapUsedSize": 1274856,
+              "backingStorageSize": 32337975
+            }
+          },
+          {
+            "target": "kms-bitmap-display-worker.ts",
+            "usage": {
+              "usedSize": 316292,
+              "totalSize": 1048576,
+              "embedderHeapUsedSize": 494624,
+              "backingStorageSize": 27594
+            }
+          },
+          {
+            "target": "worker-entry-browser.ts",
+            "usage": "timeout"
+          }
+        ]
+      }
+    },
+    "maxima": {
+      "pipeline": 1059.9665832519531,
+      "boot": 1036.6066589355469,
+      "between": 866.3568649291992,
+      "prompt": 1017.7004089355469,
+      "command": 1053.4975814819336
+    }
+  }
+}

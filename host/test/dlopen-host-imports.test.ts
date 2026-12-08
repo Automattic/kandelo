@@ -104,6 +104,23 @@ function groupedImports(
 }
 
 describe("grouped loader metadata", () => {
+  it("defers loader codecs across empty replay and caches the legacy bindings on first use", () => {
+    const decoder = vi.spyOn(globalThis, "TextDecoder");
+    try {
+      const { support } = groupedImports();
+      support.replayDlopens();
+      expect(support.releaseThreadLocalStorage()).toEqual([]);
+      expect(decoder).not.toHaveBeenCalled();
+
+      const imports = support.imports;
+      expect(typeof imports.__wasm_dlopen).toBe("function");
+      expect(support.imports).toBe(imports);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      decoder.mockRestore();
+    }
+  });
+
   it("negotiates psync on the worker without a syscall or a contiguous page assumption", () => {
     const { source, wait, support, page } = groupedImports();
     const negotiate = support.extensionImports[PSYNC_MODULE][PSYNC_IMPORT] as
