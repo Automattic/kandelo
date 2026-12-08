@@ -366,6 +366,10 @@ For a standalone product, `--standalone-product` records the current ABI and
 checks the output's capacity and resident programs. The opt-in Python image
 uses this path with `--resolver-artifacts` to install the CPython interpreter
 and expand its runtime ZIP from the exact CPython dependency.
+Nginx uses the shell-derived path and includes the shared dinit stages at the
+points declared in its manifest. The image keeps resident account files and
+requires either a complete inherited dinit pair or both resolver-provided
+binaries.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

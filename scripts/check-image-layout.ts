@@ -3,12 +3,27 @@ import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
 import { readKandeloDemoConfigFromVfs } from "../web-libs/kandelo-session/src/demo-config-vfs";
+import { MAX_SESSION_MANIFEST_BYTES, parsePackageSessions } from "../web-libs/kandelo-session/src/package-sessions";
 
-const args = process.argv.slice(2);
-const requireDemo = args[0] === "--require-demo-config";
-const paths = requireDemo ? args.slice(1) : args;
-if (paths.length === 0) {
-  throw new Error("Usage: check-image-layout.ts [--require-demo-config] IMAGE.kandelo-disk [...]");
+const paths: string[] = [];
+const sessions: string[] = [];
+let requireDemo = false;
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i]!;
+  if (arg === "--require-demo-config") {
+    requireDemo = true;
+  } else if (arg === "--require-session") {
+    const owner = process.argv[++i];
+    if (!owner || !/^[a-z0-9][a-z0-9._-]*$/.test(owner)) {
+      throw new Error("--require-session requires a package name");
+    }
+    sessions.push(owner);
+  } else {
+    paths.push(arg);
+  }
+}
+if (!paths.length) {
+  throw new Error("Usage: check-image-layout.ts [--require-demo-config] [--require-session PACKAGE] IMAGE.kandelo-disk [...]");
 }
 for (const path of paths) {
   const fs = KandeloImageFs.create();
@@ -16,6 +31,15 @@ for (const path of paths) {
   assertKandeloFilesystemLayout(fs);
   if (requireDemo && readKandeloDemoConfigFromVfs(fs) === null) {
     throw new Error(`Image is missing /etc/kandelo/demo.json: ${path}`);
+  }
+  for (const owner of sessions) {
+    const session = "/usr/share/kandelo/sessions/" + owner + ".json";
+    const { mode, size, deferred } = fs.lstat(session);
+    if ((mode & 0o170000) !== 0o100000 || deferred || size > MAX_SESSION_MANIFEST_BYTES) {
+      throw new Error(`Invalid resident activity file ${session} in ${path}`);
+    }
+    const config = parsePackageSessions(new TextDecoder("utf-8", { fatal: true }).decode(fs.readFile(session)));
+    if (config.package !== owner) throw new Error(`Wrong activity owner in ${session}: ${config.package}`);
   }
   console.log(`FHS layout audit passed: ${path}`);
 }
