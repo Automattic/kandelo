@@ -39,7 +39,8 @@ Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
 Use --product-overlay with --base to record the current ABI and validate a product overlay.\n\
-Use --eager-overlay with --base and --metadata-json to reuse lazy artifact declarations as resident files.\n\
+Use --eager-overlay with --base to reuse lazy artifact declarations as resident files.\n\
+Use --created-by <name> or --metadata-json <file> for an eager overlay's metadata.\n\
 Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
@@ -58,7 +59,7 @@ struct Metadata<'a> {
     kernel_abi: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     abi_snapshot_sha256: Option<&'a str>,
-    created_by: &'static str,
+    created_by: &'a str,
 }
 
 #[derive(Debug)]
@@ -827,6 +828,16 @@ fn export_image(
     capacity: u64,
     timestamp: impl Into<Option<u64>>,
     metadata: &[u8],
+    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<Vec<u8>, String> {
+    export_image_bounded(capacity, capacity, timestamp, metadata, source)
+}
+
+fn export_image_bounded(
+    capacity: u64,
+    byte_limit: u64,
+    timestamp: impl Into<Option<u64>>,
+    metadata: &[u8],
     mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
     rootfs::set_image_options(capacity, timestamp.into(), metadata)
@@ -839,10 +850,12 @@ fn export_image(
         if count == 0 {
             return Ok(image);
         }
-        if image.len() as u64 + count as u64 > capacity {
-            return Err(format!(
-                "image does not fit its declared capacity of {capacity} bytes"
-            ));
+        if image.len() as u64 + count as u64 > byte_limit {
+            return Err(if byte_limit == capacity {
+                format!("image does not fit its declared capacity of {capacity} bytes")
+            } else {
+                format!("image exceeds its export limit of {byte_limit} bytes")
+            });
         }
         image.extend_from_slice(&chunk[..count]);
     }
@@ -908,6 +921,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut selection = None;
     let mut inherited_manifest = None;
     let mut overlay_metadata = None;
+    let mut created_by = None;
     let mut shell_derived = false;
     let mut standalone_product = false;
     let mut product_overlay = false;
@@ -983,6 +997,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--selection" => selection = Some(Path::new(value)),
             "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
             "--metadata-json" => overlay_metadata = Some(Path::new(value)),
+            "--created-by" => {
+                if value.is_empty() || value.chars().any(char::is_control) {
+                    return Err("--created-by must be a non-empty label".into());
+                }
+                created_by = Some(value);
+            }
             "--eager-budget" => eager_budget_path = Some(Path::new(value)),
             "--inode-capacity" => {
                 inode_capacity = Some(value.parse().map_err(|_| "invalid --inode-capacity")?)
@@ -1016,11 +1036,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     {
         return Err("--product-overlay requires --base and generates its own ABI metadata".into());
     }
+    if created_by.is_some() && (!eager_overlay || overlay_metadata.is_some()) {
+        return Err("--created-by requires --eager-overlay and supplies its metadata".into());
+    }
     let compose_metadata = if eager_overlay {
-        if base.is_none() || product_overlay || shell_derived || overlay_metadata.is_none() {
-            return Err("--eager-overlay requires --base and --metadata-json".into());
+        if base.is_none() || product_overlay || shell_derived || kernel_abi.is_some() {
+            return Err("--eager-overlay requires --base and uses the current kernel ABI".into());
         }
-        compose::Metadata::EagerProduct(overlay_metadata.expect("checked eager metadata"))
+        let metadata = if let Some(path) = overlay_metadata {
+            compose::EagerMetadata::Json(path)
+        } else {
+            compose::EagerMetadata::CreatedBy(created_by.unwrap_or(PRODUCT_IMAGE_CREATOR))
+        };
+        compose::Metadata::EagerProduct(metadata)
     } else if product_overlay {
         compose::Metadata::ProductOverlay
     } else if shell_derived {
@@ -1184,7 +1212,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         (image, None)
     };
     if standalone_product {
-        validate_product_image(&image, standalone_capacity()?)?;
+        validate_product_image(&image, Some(standalone_capacity()?))?;
     }
     let bytes = if compress {
         compress_image(&image).map_err(|error| format!("compress image: {error}"))?
@@ -1197,7 +1225,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
 }
 
-fn validate_product_image(image: &[u8], capacity: u64) -> Result<(), String> {
+fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), String> {
     use runtime_core::{
         image_policy::{self, PolicyViolation},
         kandelo_image_fs::{KandeloImageFs, unwrap_vfsi},
@@ -1205,13 +1233,15 @@ fn validate_product_image(image: &[u8], capacity: u64) -> Result<(), String> {
     let body = unwrap_vfsi(image).map_err(|error| format!("inspect product image: {error:?}"))?;
     let fs = KandeloImageFs::mount(body)
         .map_err(|error| format!("mount product image for capacity check: {error:?}"))?;
-    if image.len() as u64 > capacity {
-        return Err(format!(
-            "product image does not fit its {capacity}-byte profile"
-        ));
+    if let Some(capacity) = capacity {
+        if image.len() as u64 > capacity {
+            return Err(format!(
+                "product image does not fit its {capacity}-byte profile"
+            ));
+        }
+        image_policy::check_capacity(&fs, capacity)
+            .map_err(|error| format!("validate product image capacity: {error:?}"))?;
     }
-    image_policy::check_capacity(&fs, capacity)
-        .map_err(|error| format!("validate product image capacity: {error:?}"))?;
     image_policy::check_wasm_artifacts(&fs, wasm_posix_shared::ABI_VERSION, &[]).map_err(
         |violation| match violation {
             PolicyViolation::StaleWasmArtifacts { failures } => {

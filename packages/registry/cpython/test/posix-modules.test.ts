@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { expandArchiveUnderUsr } from "../../../../images/vfs/scripts/build-kandelo-build-image";
+import { expandArchiveUnderUsr } from "../../../../host/test/fixtures/install-resident-zip";
 
 // CPython's POSIX modules on Kandelo, run from the python-browser-bundle
 // archive the shell mounts at /usr. Upstream's WASI configure target turns

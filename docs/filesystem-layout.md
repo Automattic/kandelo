@@ -278,6 +278,8 @@ The later eager archive section installs desktop device data alongside the
 data overlays.
 
 The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
-for its resident SDK, interpreters, and unpacking tools. It also reads the
-shell's LLVM and developer-tool sections and installs their artifacts
-resident so package builds can boot offline.
+for its resident SDK, interpreters, and unpacking tools. Its includes reuse
+the shell's LLVM and developer-tool sections in order. The native builder
+with `--eager-overlay` expands their archives and installs their program
+files as resident entries so package builds can boot offline. This mode
+requires a base without deferred entries and inherits its growth floor.

@@ -5,7 +5,7 @@ import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../../../hos
 import { NodeKernelHost } from "../../../host/src/node-kernel-host";
 import { readRustCompilerJob as readGuestJob } from "../../../host/test/fixtures/rust-guest-job";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { installGuestToolchain } from "../../../images/vfs/scripts/build-kandelo-build-image";
+import { expandArchiveUnderUsr } from "../../../host/test/fixtures/install-resident-zip";
 import { walkAndWrite } from "../../../images/vfs/scripts/vfs-image-helpers";
 
 const args = process.argv.slice(2);
@@ -26,7 +26,7 @@ fs.mkdir("/usr/bin", 0o755);
 fs.mkdir("/root", 0o755);
 fs.mkdir("/tmp", 0o1777);
 fs.mkdir("/work", 0o755);
-installGuestToolchain(fs, bytes(cSdk));
+expandArchiveUnderUsr(fs, bytes(cSdk), "toolchain archive");
 fs.writeFile("/usr/bin/wasm-fork-instrument", bytes(instrumenter), 0o755);
 walkAndWrite(fs, dSdk, "/usr", { preserveMode: true, preserveSymlinks: true });
 walkAndWrite(fs, fileURLToPath(new URL("dub-project", import.meta.url)), "/work");

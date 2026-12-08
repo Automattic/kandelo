@@ -113,9 +113,14 @@ pub(super) enum Metadata<'a> {
     Json(&'a Path),
     Standalone(&'a [u8]),
     ProductOverlay,
-    EagerProduct(&'a Path),
+    EagerProduct(EagerMetadata<'a>),
     Shell(Option<&'a Selection>),
     ShellDerived,
+}
+
+pub(super) enum EagerMetadata<'a> {
+    Json(&'a Path),
+    CreatedBy(&'a str),
 }
 
 #[derive(Deserialize)]
@@ -164,6 +169,9 @@ fn export_metadata(
     let read_error = |error| format!("read base image metadata: {error:?}");
     let mut inherited = vec![0; rootfs::copy_image_metadata(None).map_err(read_error)?];
     rootfs::copy_image_metadata(Some(&mut inherited)).map_err(read_error)?;
+    if matches!(source, Metadata::EagerProduct(_)) {
+        validate_metadata(&inherited, "eager overlay base")?;
+    }
     let label;
     let output = match source {
         Metadata::Inherited => return Ok(inherited),
@@ -178,9 +186,19 @@ fn export_metadata(
             })
             .map_err(|error| error.to_string())?
         }
-        Metadata::Json(path) | Metadata::EagerProduct(path) => {
+        Metadata::Json(path) | Metadata::EagerProduct(EagerMetadata::Json(path)) => {
             label = path.display().to_string();
             read_metadata(path)?
+        }
+        Metadata::EagerProduct(EagerMetadata::CreatedBy(created_by)) => {
+            label = "eager product overlay".into();
+            serde_json::to_vec(&super::Metadata {
+                version: 1,
+                kernel_abi: wasm_posix_shared::ABI_VERSION,
+                abi_snapshot_sha256: None,
+                created_by,
+            })
+            .map_err(|error| error.to_string())?
         }
         Metadata::Shell(selection) => {
             label = "shell".to_owned();
@@ -589,7 +607,14 @@ fn compose(
         None
     };
     let timestamp = (!product_overlay).then_some(output.timestamp);
-    let bytes = export_image(capacity, timestamp, &metadata, source)?;
+    // Eager build images inherit a growth floor. When a caller declares a
+    // profile explicitly, its capacity is also the upper bound.
+    let grows = eager_product && output.capacity.is_none();
+    let bytes = if grows {
+        super::export_image_bounded(capacity, MAX_IMAGE_BYTES, timestamp, &metadata, source)?
+    } else {
+        export_image(capacity, timestamp, &metadata, source)?
+    };
     if derived {
         derived::check_headroom(&mut source)?;
     }
@@ -597,7 +622,7 @@ fn compose(
         LazyState::require_eager()?;
     }
     if derived || product_overlay || eager_product {
-        super::validate_product_image(&bytes, capacity)?;
+        super::validate_product_image(&bytes, (!grows).then_some(capacity))?;
     }
     if let Some(expected) = composed_lazy {
         rootfs::load_image_for_composition(bytes.len() as u64, image_source(&bytes))
@@ -1807,11 +1832,19 @@ mod tests {
             )
             .unwrap();
         writer.write_all(b"package tool").unwrap();
+        writer
+            .add_symlink(
+                "bin/tool-alias",
+                "tool",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
         writer.finish().unwrap();
         fs::write(&program, b"local program").unwrap();
         fs::write(
             &overlay,
-            "/bin/program f 0755 artifact=program lazy_url=kandelo-lazy:program package=demo\n\
+            "/bin/program f 0755 artifact=program lazy_url=kandelo-lazy:program package=demo replaces=/bin/old-program\n\
+             /bin/old-program l 0777 package=demo target=/bin/program\n\
              lazy-archive url=kandelo-lazy:tools.zip base=/usr required=bin/tool package=demo",
         )
         .unwrap();
@@ -1820,17 +1853,22 @@ mod tests {
             format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION),
         )
         .unwrap();
-        let apply = |base_content: &str| {
-            let entry = super::super::parse_entry(base_content, "base".into())
-                .unwrap()
-                .unwrap();
+        let apply = |base_content: &str, capacity| {
+            let entries: Vec<_> = base_content
+                .lines()
+                .map(|line| {
+                    super::super::parse_entry(line, "base".into())
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect();
             let raw = super::super::build(
-                &[entry],
+                &entries,
                 &repo,
                 &repo,
                 4 << 20,
                 KANDELO_REFERENCE_EPOCH_MILLIS,
-                b"",
+                &fs::read(&metadata).unwrap(),
             )
             .unwrap();
             fs::write(&base, raw).unwrap();
@@ -1846,9 +1884,9 @@ mod tests {
                     inherited_manifest: None,
                 },
                 Export {
-                    capacity: None,
+                    capacity,
                     inode_capacity: None,
-                    metadata: Metadata::EagerProduct(&metadata),
+                    metadata: Metadata::EagerProduct(EagerMetadata::Json(&metadata)),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
                 },
@@ -1857,7 +1895,8 @@ mod tests {
             )
             .map(|(image, _)| image)
         };
-        let raw = apply("/etc d 0755").unwrap();
+        let raw = apply("/etc d 0755", None).unwrap();
+        assert_eq!(raw, apply("/etc d 0755", None).unwrap());
         let image = describe_container(&raw, "eager product").unwrap();
         assert!(image.deferred.is_empty());
         for path in ["/bin/program", "/usr/bin/tool"] {
@@ -1869,9 +1908,44 @@ mod tests {
             assert!(entry.content_sha256.is_some());
             assert_eq!(entry.mode & 0o7777, 0o755);
         }
+        let link = |image: &crate::vfs_image_describe::ImageDescription, path| {
+            image
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .symlink_target
+                .clone()
+        };
+        assert_eq!(link(&image, "/usr/bin/tool-alias").as_deref(), Some("tool"));
+        let replaced = apply("/bin d 0755\n/bin/old-program l 0777 target=/etc", None).unwrap();
+        assert_eq!(
+            link(
+                &describe_container(&replaced, "replacement").unwrap(),
+                "/bin/old-program"
+            )
+            .as_deref(),
+            Some("/bin/program")
+        );
         assert!(matches!(
-            apply("/skip f 0644 lazy_url=kandelo-lazy:skip lazy_size=5"),
+            apply("/bin d 0755\n/bin/program l 0777 target=/etc", None),
+            Err(error) if error.contains("/bin/program")
+        ));
+        assert!(matches!(
+            apply("/skip f 0644 lazy_url=kandelo-lazy:skip lazy_size=5", None),
             Err(error) if error.contains("without deferred files or archives")
+        ));
+        assert!(matches!(
+            apply("/usr d 0755\n/usr/bin d 0755\n/usr/bin/tool l 0777 target=/etc", None),
+            Err(error) if error.contains("/usr/bin/tool")
+        ));
+
+        fs::write(&program, vec![b'x'; 5 << 20]).unwrap();
+        let grown = apply("/etc d 0755", None).unwrap();
+        assert!(grown.len() > 4 << 20);
+        assert!(matches!(
+            apply("/etc d 0755", Some(4 << 20)),
+            Err(error) if error.contains("4194304 bytes")
         ));
     }
 

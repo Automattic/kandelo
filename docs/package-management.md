@@ -2219,7 +2219,10 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `images/vfs/manifests/shell/shell.kandelo-manifest`).
+  `images/vfs/manifests/shell/shell.kandelo-manifest`). The native image
+  builder reads `images/vfs/manifests/build-image.kandelo-manifest`, which
+  includes the shell's LLVM and developer-tool sections and binds them to
+  the recipe's exact resolver outputs.
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
