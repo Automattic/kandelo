@@ -28,13 +28,12 @@ import {
 import type { ZipEntry } from "../../host/src/vfs/zip";
 import {
   buildSourceRootfsShellImage,
-  composeSourceRootfsDemoConfig,
-  SOURCE_ROOTFS_KMS_PROFILES,
   formatDownloadSize,
   loadScummvmFreewareCatalog,
   scummvmFreewareMenuEntries,
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
-} from "../../images/vfs/scripts/build-source-rootfs-shell-image";
+} from "./fixtures/legacy-source-rootfs-shell";
+import { composeSourceRootfsDemoConfig, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
 import {

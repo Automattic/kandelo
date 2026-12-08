@@ -1,19 +1,19 @@
+// Legacy shell composition used to check native byte parity in the package tests.
 import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest.ts";
-import { installManifestNodes } from "./install-manifest-nodes";
-import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { installManifestNodes } from "../../../images/vfs/scripts/install-manifest-nodes";
+import { readShellManifestFragment } from "../../../images/vfs/lib/init/shell-manifest-files";
 import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
-import { SHELL_EAGER_ARCHIVES } from "../lib/init/shell-archive-manifests";
+import { SHELL_EAGER_ARCHIVES } from "../../../images/vfs/lib/init/shell-archive-manifests";
 
 
-import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
-import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from './runtime-side-modules';
-/** Compose the canonical browser shell from resolver-owned package outputs. */
+import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from '../../../images/vfs/scripts/shared-memory-outputs';
+import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from '../../../images/vfs/scripts/runtime-side-modules';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ABI_VERSION, ERRNO } from "../../../host/src/generated/abi";
-import { KandeloImageFs } from "../lib/kandelo-image-fs";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import {
   parseKandeloDemoConfig,
@@ -27,14 +27,14 @@ import {
   type ExperimentalTerminalProgram,
   type ExperimentalTerminalSession,
 } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
-import { assertKandeloFilesystemLayout } from "./filesystem-layout";
+import { assertKandeloFilesystemLayout } from "../../../images/vfs/scripts/filesystem-layout";
 import {
   ensureDirRecursive,
   serializeImage,
   sourceDateEpochMilliseconds,
   writeVfsBinary,
-} from "./vfs-image-helpers";
-import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
+} from "../../../images/vfs/scripts/vfs-image-helpers";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../../../images/vfs/lib/init/shell-program-manifests";
 import {
   NETHACK_PLAYGROUND,
   SHELL_CA_BUNDLE,
@@ -43,19 +43,17 @@ import {
   registerDeclaredShellLazyArchive,
   installEagerDataArchive,
   type ShellLazyArchiveResolver,
-} from "./shell-lazy-archives";
+} from "../../../images/vfs/scripts/shell-lazy-archives";
 import {
   describeBudgetUse,
   measureEagerContent,
   readImageEagerBudget,
   requireCompressedImageWithinBudget,
   requireEagerContentWithinBudget,
-} from "./image-eager-budget";
-import {
-  populateSourceRootfsShellOverlay,
-  PACKAGE_ROOTFS_SHELL_COMPOSITION,
-} from "./source-rootfs-shell-overlay";
-import type { ProgramOriginalResolver } from "./program-originals";
+} from "../../../images/vfs/scripts/image-eager-budget";
+import { PACKAGE_ROOTFS_SHELL_COMPOSITION } from "../../../images/vfs/scripts/package-shell-vfs-build";
+import { populateSourceRootfsShellOverlay } from "./legacy-source-rootfs-shell-overlay";
+import type { ProgramOriginalResolver } from "../../../images/vfs/scripts/program-originals";
 import {
   MAIN_SHELL_VFS_INODE_CAPACITY,
   MAIN_SHELL_VFS_MIN_FREE_INODES,
@@ -64,24 +62,14 @@ import {
   CANONICAL_SHELL_SELECTION,
   selectionIncludes,
   type ShellSelection,
-} from "./shell-selection";
+} from "../../../images/vfs/scripts/shell-selection";
 import {
   composeSourceRootfsDemoConfig,
   decodeUtf8,
   readRegularInput,
-  readShellSelectionFile,
-  requireOwnedDemoCommands,
-  requireRegularInput,
-  selectDemoConfig,
-} from "./shell-demo-contract";
-export {
-  composeSourceRootfsDemoConfig,
-  readShellSelectionFile,
   requireOwnedDemoCommands,
   selectDemoConfig,
-  SOURCE_ROOTFS_KMS_PROFILES,
-} from "./shell-demo-contract";
-
+} from "../../../images/vfs/scripts/shell-demo-contract";
 
 const REGULAR_FILE_MODE = 0o100000;
 const DIRECTORY_MODE = 0o040000;
@@ -747,45 +735,6 @@ function requireLazyShellData(fs: KandeloImageFs, selection: ShellSelection): vo
   }
 }
 
-function dependencyEnvKey(name: string): string {
-  return name.replaceAll("-", "_").toUpperCase();
-}
-
-export function strictResolverFromDependencyEnvironment(
-  env: NodeJS.ProcessEnv,
-  declaredDependencies = SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET,
-): ShellLazyArchiveResolver {
-  return (resolverPath, requestedDependency) => {
-    const dependency =
-      requestedDependency === "git-remote-http" ? "git" : requestedDependency;
-    if (!declaredDependencies.has(dependency)) {
-      throw new Error(
-        `source-rootfs shell requested undeclared dependency ${dependency}`,
-      );
-    }
-    const key = `WASM_POSIX_DEP_${dependencyEnvKey(dependency)}_DIR`;
-    const root = env[key];
-    if (!root) {
-      throw new Error(`source-rootfs shell requires resolver directory ${key}`);
-    }
-    const rootStat = lstatSync(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      throw new Error(
-        `${key} must be a real resolver-owned directory: ${root}`,
-      );
-    }
-    // A package's program is its output root's basename; a runtime file
-    // keeps its path under the package (programs/<pkg>/share/...), which
-    // mirrors the package's output tree.
-    const packagePrefix = `programs/${dependency}/`;
-    const artifact = resolverPath.startsWith(packagePrefix)
-      ? join(root, resolverPath.slice(packagePrefix.length))
-      : join(root, basename(resolverPath));
-    requireRegularInput(artifact, `${dependency} dependency output`);
-    return artifact;
-  };
-}
-
 function readVfsBytes(fs: KandeloImageFs, path: string): Uint8Array {
   const size = fs.stat(path).size;
   const bytes = new Uint8Array(size);
@@ -1286,83 +1235,4 @@ export async function buildSourceRootfsShellImage(
   requireLazyShellData(outputFs, selection);
   readExperimentalTerminalSession(outputFs);
   return image;
-}
-
-const REQUIRED_FLAGS = [
-  "--rootfs",
-  "--ca-bundle",
-  "--bash",
-  "--demo-config",
-  "--demo-profile-overlay",
-  "--eager-budget",
-  "--out",
-] as const;
-
-function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
-  const values = new Map<string, string>();
-  const allowed = new Set<string>([
-    ...REQUIRED_FLAGS,
-    "--selection",
-  ]);
-  for (let index = 0; index < argv.length; index += 2) {
-    const flag = argv[index];
-    const value = argv[index + 1];
-    if (
-      flag === undefined ||
-      !allowed.has(flag) ||
-      value === undefined ||
-      value.length === 0 ||
-      values.has(flag)
-    ) {
-      throw new Error(
-        "usage: build-source-rootfs-shell-image.ts " +
-          "--rootfs <rootfs.kandelo-disk> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
-          "--demo-config <demo.json> --demo-profile-overlay <profiles.json> " +
-          "--eager-budget <eager-budget.json> " +
-          "[--selection <selection.json>] " +
-          "--out <shell.kandelo-disk>",
-      );
-    }
-    values.set(flag, value);
-  }
-  const selection = values.has("--selection")
-    ? readShellSelectionFile(values.get("--selection")!)
-    : CANONICAL_SHELL_SELECTION;
-  // The canonical shell needs every input; a partial one exactly those its
-  // selected packages own, and no others, so an input it would ignore is an
-  // error rather than a silent no-op.
-  for (const flag of REQUIRED_FLAGS) {
-    if (!values.has(flag)) {
-      throw new Error(`source-rootfs shell composer is missing a required input: ${flag}`);
-    }
-  }
-  return {
-    rootfsPath: values.get("--rootfs")!,
-    caBundlePath: values.get("--ca-bundle")!,
-    bashPath: values.get("--bash")!,
-    demoConfigPath: values.get("--demo-config")!,
-    demoProfileOverlayPath: values.get("--demo-profile-overlay")!,
-    eagerBudgetPath: values.get("--eager-budget")!,
-    outFile: values.get("--out")!,
-    selection,
-    // A partial shell may resolve only the packages it selected, so a step
-    // that reached for anything else fails here instead of pulling it in.
-    resolveArtifact: strictResolverFromDependencyEnvironment(
-      process.env,
-      new Set(SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES.filter(name => selectionIncludes(selection, name))),
-    ),
-  };
-}
-
-const entrypoint = process.argv[1];
-if (
-  entrypoint !== undefined &&
-  import.meta.url === pathToFileURL(resolve(entrypoint)).href
-) {
-  buildSourceRootfsShellImage(parseArguments(process.argv.slice(2))).catch(
-    (error: unknown) => {
-      console.error(error);
-      process.exitCode = 1;
-    },
-  );
 }

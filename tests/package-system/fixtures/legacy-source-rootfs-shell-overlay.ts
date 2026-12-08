@@ -1,13 +1,13 @@
 import { lazyFileReference, registerManifestLazyFile } from "../../../tools/mkrootfs/src/lazy-file.ts";
-import type { KandeloImageFs } from "../lib/kandelo-image-fs";
-import { populateShellRuntimeLayout } from "./shell-runtime-layout";
-import { installPackageSessionFiles } from "./package-session-files";
-import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
-import { imageFileStat, registerResolvedProgramOriginal, type ProgramOriginalImageOptions } from "./program-originals";
+import type { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { populateShellRuntimeLayout } from "../../../images/vfs/scripts/shell-runtime-layout";
+import { installPackageSessionFiles } from "../../../images/vfs/scripts/package-session-files";
+import { registerShellRustSdkManifest } from "../../../images/vfs/scripts/shell-rust-sdk-manifest";
+import { imageFileStat, registerResolvedProgramOriginal, type ProgramOriginalImageOptions } from "../../../images/vfs/scripts/program-originals";
 import { symlink } from "../../../host/src/vfs/image-helpers";
-import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
-import { installManifestNodes } from "./install-manifest-nodes";
-import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
+import { readShellManifestFragment } from "../../../images/vfs/lib/init/shell-manifest-files";
+import { installManifestNodes } from "../../../images/vfs/scripts/install-manifest-nodes";
+import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces } from "../../../images/vfs/lib/init/shell-program-manifests";
 import {
   installNethackGames,
   populateTerminfoDatabase,
@@ -15,12 +15,7 @@ import {
   registerShellProfileScripts,
   SHELL_LAZY_ARCHIVE_SPECS,
   type ShellLazyArchiveResolver,
-} from "./shell-lazy-archives";
-
-export const PACKAGE_ROOTFS_SHELL_COMPOSITION = {
-  schema: 1,
-  kind: "package-rootfs-shell",
-} as const;
+} from "../../../images/vfs/scripts/shell-lazy-archives";
 
 /** Add the package-owned interactive toolset to an imported rootfs image. */
 export function populateSourceRootfsShellOverlay(
