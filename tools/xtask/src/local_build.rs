@@ -2265,6 +2265,15 @@ fn engine_registry(repo: &Path, optional: &BTreeSet<String>) -> Result<Registry,
     })
 }
 
+/// The registry root a run's program projection is generated for: its
+/// highest-priority root (see `engine_registry`).
+fn projection_registry_root<'a>(repo: &Path, registry: &'a Registry) -> std::borrow::Cow<'a, Path> {
+    match registry.roots.first() {
+        Some(root) => std::borrow::Cow::Borrowed(root.as_path()),
+        None => std::borrow::Cow::Owned(repo.join("packages/registry")),
+    }
+}
+
 /// Resolve a run's `--with-package` flags and report what they add.
 fn resolve_optional_packages(
     repo: &Path,
@@ -4065,8 +4074,10 @@ fn refreshed_source_only_program_projection(
         );
     }
     let selected_nodes = selected_resolved_package_nodes(&selected)?;
+    // The run's highest-priority root: the fixed registry, or the generated
+    // shell recipe that shadows it when the run adds optional packages.
     let projection = source_only_program_package_index_for_nodes(
-        &repo.join("packages/registry"),
+        &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
         wasm_posix_shared::ABI_VERSION,
@@ -4301,8 +4312,10 @@ fn finalize_partial_source_only_program_projection(
         })
         .collect::<Result<BTreeSet<_>, String>>()?;
 
+    // The run's highest-priority root: the fixed registry, or the generated
+    // shell recipe that shadows it when the run adds optional packages.
     let projection = source_only_program_package_index_for_nodes(
-        &repo.join("packages/registry"),
+        &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
         wasm_posix_shared::ABI_VERSION,
