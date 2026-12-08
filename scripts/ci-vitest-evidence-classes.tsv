@@ -72,7 +72,6 @@ host/test/cxx-runtime-guest.test.ts	prepared-product
 host/test/cxx-terminate.test.ts	prepared-product
 host/test/datagram-wakeup.test.ts	source-only
 host/test/dbus-smoke.test.ts	prepared-product
-host/test/deferred-byte-spool.test.ts	source-only
 host/test/deferred-worker-start.test.ts	source-only
 host/test/demo-login-image.test.ts	source-only
 host/test/derived-vfs-symlink.test.ts	prepared-product
@@ -229,10 +228,10 @@ host/test/host-adapter-manifest.test.ts	source-only
 host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
-host/test/host-fetch-deferred-provider.test.ts	source-only
 host/test/host-file-offset.test.ts	source-only
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
+host/test/host-resolution-imports.test.ts	source-only
 host/test/host-stdin-pipe.test.ts	prepared-product
 host/test/host-tcp-service.test.ts	prepared-product
 host/test/http-preview-readiness.test.ts	source-only
@@ -496,6 +495,7 @@ host/test/rootfs-image-load.test.ts	prepared-product
 host/test/rootfs-inspection-admission.test.ts	prepared-product
 host/test/rootfs-lazy-archives.test.ts	source-only
 host/test/rootfs-overlay-foreign-mounts.test.ts	prepared-product
+host/test/rootfs-resolution-transport.test.ts	source-only
 host/test/rootfs-snapshot-gate.test.ts	source-only
 host/test/run-example-credentials.test.ts	prepared-product
 host/test/run-example-output.test.ts	source-only

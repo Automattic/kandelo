@@ -17,6 +17,7 @@
 //! allocated infallibly, and the kernel trapped instead of failing the exec
 //! with `ENOMEM`.
 
+use runtime_core::resolved::{self, ResolutionPorts, STEP_MORE};
 use runtime_core::rootfs::{self, ByteReq};
 use sha2::{Digest, Sha256};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -146,30 +147,95 @@ fn zip(method: u16, member: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a host serves: the bytes behind one address.
-fn source<'a>(uri: &'static [u8], bytes: &'a [u8]) -> impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno> + 'a {
-    move |request, buffer| match request {
-        ByteReq::Deferred { uri: asked, offset, .. } if asked == uri => {
-            let start = (offset as usize).min(bytes.len());
-            let count = buffer.len().min(bytes.len() - start);
-            buffer[..count].copy_from_slice(&bytes[start..start + count]);
-            Ok(count)
+/// The host side of deferred resources: it resolves an address into the
+/// bytes registered for it and keeps the kernel's scratch store.
+///
+/// WHY delivery happens between capped reads: the kernel stores and checks
+/// a resource as it arrives, in its own resolution calls and background
+/// steps, before any read may use it. Only the read itself is the operation
+/// under test, so the cap covers reads and nothing else.
+struct Host {
+    resources: Vec<(&'static [u8], Vec<u8>)>,
+    pending: Vec<(u32, Vec<u8>)>,
+    /// Sized up front, so storing a resolution allocates nothing.
+    store: Vec<u8>,
+}
+
+impl Host {
+    fn new() -> Self {
+        Host { resources: Vec::new(), pending: Vec::new(), store: vec![0; 64 * 1024 * 1024] }
+    }
+
+    fn serve(&mut self, uri: &'static [u8], bytes: &[u8]) {
+        self.resources.push((uri, bytes.to_vec()));
+    }
+
+    /// Answer a read's byte request through the kernel's resolved store.
+    fn read(&mut self, request: ByteReq, buffer: &mut [u8]) -> Result<usize, Errno> {
+        match request {
+            ByteReq::Deferred { uri, offset, size } => resolved::read(self, &uri, size, offset, buffer),
+            ByteReq::DiscardDeferred { uri } => {
+                resolved::discard(self, &uri);
+                Ok(0)
+            }
+            _ => Err(Errno::EIO),
         }
-        ByteReq::DiscardDeferred { .. } => Ok(0),
-        _ => Err(Errno::EIO),
+    }
+
+    /// Deliver every requested resolution, then run the kernel's checking
+    /// steps until none is left. False when nothing was requested.
+    fn deliver(&mut self) -> bool {
+        if self.pending.is_empty() {
+            return false;
+        }
+        for (request, uri) in core::mem::take(&mut self.pending) {
+            let bytes = self.resources.iter().find(|(name, _)| *name == uri.as_slice())
+                .map(|(_, bytes)| bytes.clone()).expect("a registered resource");
+            for piece in bytes.chunks(64 * 1024) {
+                resolved::data(self, request, piece).unwrap();
+            }
+            resolved::end(self, request, 0).unwrap();
+        }
+        while resolved::step(self) & STEP_MORE != 0 {}
+        true
     }
 }
 
-/// A fresh `/` holding `/big`: a member of archive 1, or (with no archive)
-/// a standalone deferred file at `test:big`.
-fn image(archive: Option<&[u8]>, member: &[u8], member_digest: bool) {
+impl ResolutionPorts for Host {
+    fn resolve(&mut self, request: u32, uri: &[u8], _size: u64, _reload: bool) -> Result<(), Errno> {
+        self.pending.push((request, uri.to_vec()));
+        Ok(())
+    }
+    fn cancel(&mut self, request: u32) {
+        self.pending.retain(|(pending, _)| *pending != request);
+    }
+    fn rejected(&mut self, uri: &[u8]) {
+        panic!("the kernel refused {}", String::from_utf8_lossy(uri));
+    }
+    fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        let bytes = self.store.get(start..start + dst.len()).ok_or(Errno::EIO)?;
+        dst.copy_from_slice(bytes);
+        Ok(dst.len())
+    }
+    fn store_write(&mut self, offset: u64, src: &[u8]) -> Result<usize, Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        self.store.get_mut(start..start + src.len()).ok_or(Errno::ENOSPC)?.copy_from_slice(src);
+        Ok(src.len())
+    }
+    fn wake(&mut self, _events: i32) {}
+}
+
+/// A fresh `/` holding `/big`: a member of the archive at `uri`, or (with no
+/// archive) a standalone deferred file at `uri`.
+fn image(uri: &[u8], archive: Option<&[u8]>, member: &[u8], member_digest: bool) {
     rootfs::reset();
     rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
     let digest: Vec<u8> = if member_digest { Sha256::digest(member).to_vec() } else { Vec::new() };
     match archive {
         Some(archive) => {
             rootfs::declare_archive(1, archive.len() as u64).unwrap();
-            rootfs::set_archive_source(1, b"test:archive", &Sha256::digest(archive)).unwrap();
+            rootfs::set_archive_source(1, uri, &Sha256::digest(archive)).unwrap();
             rootfs::insert_lazy_file(
                 b"/big", 1, MEMBER, member.len() as u64, 0o755, 0, 0, 2, b"", &digest, b"",
             )
@@ -177,21 +243,27 @@ fn image(archive: Option<&[u8]>, member: &[u8], member_digest: bool) {
         }
         None => {
             rootfs::insert_base_file(b"/big", 7, member.len() as u64, 0o755, 0, 0, 2).unwrap();
-            rootfs::set_deferred_source(b"/big", b"test:big", &digest).unwrap();
+            rootfs::set_deferred_source(b"/big", uri, &digest).unwrap();
         }
     }
 }
 
 /// Read the first window of `/big` with `headroom` bytes of heap to spare.
-fn read_with_headroom(
-    headroom: usize,
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<Vec<u8>, Errno> {
+/// A read that asks for bytes the kernel does not hold yet answers `EAGAIN`;
+/// the host then delivers them, uncapped, and the read is retried.
+fn read_with_headroom(headroom: usize, host: &mut Host) -> Result<Vec<u8>, Errno> {
     let mut window = vec![0u8; 64 * 1024];
     let handle = rootfs::open(b"/big", 0, 0, 0, 0).unwrap();
-    cap_headroom(headroom);
-    let result = rootfs::read(handle, 0, &mut window, &mut *byte_source);
-    uncap();
+    let result = loop {
+        cap_headroom(headroom);
+        let mut source = |request: ByteReq, buffer: &mut [u8]| host.read(request, buffer);
+        let result = rootfs::read(handle, 0, &mut window, &mut source);
+        uncap();
+        if result != Err(Errno::EAGAIN) {
+            break result;
+        }
+        assert!(host.deliver(), "EAGAIN with no resolution requested");
+    };
     rootfs::release_handle(handle);
     result.map(|count| window[..count].to_vec())
 }
@@ -205,38 +277,39 @@ fn lazy_reads_fail_with_enomem_and_recover_when_the_heap_is_full() {
     // declares, so the first read materializes it into the inode.
     let archive = zip(8, &member);
     assert!(archive.len() < MEMBER_BYTES / 4, "the fixture must compress");
-    image(Some(&archive), &member, true);
-    let mut bytes = source(b"test:archive", &archive);
+    let mut host = Host::new();
+    host.serve(b"test:deflate", &archive);
+    host.serve(b"test:store", &zip(0, &member));
+    host.serve(b"test:big", &member);
+    image(b"test:deflate", Some(&archive), &member, true);
     // Room for the fetched archive but not the inflated member.
-    assert_eq!(read_with_headroom(archive.len() + MEMBER_BYTES / 2, &mut bytes), Err(Errno::ENOMEM));
+    assert_eq!(read_with_headroom(archive.len() + MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
     // Room for one inflated copy: the inode takes the member over instead
     // of keeping a second copy, so this fits.
     assert_eq!(
-        read_with_headroom(MEMBER_BYTES + SLACK, &mut bytes).as_deref(),
+        read_with_headroom(MEMBER_BYTES + SLACK, &mut host).as_deref(),
         Ok(expected),
     );
 
     // The same member with room for its inflation but not a second copy.
-    image(Some(&archive), &member, true);
+    image(b"test:deflate", Some(&archive), &member, true);
     assert_eq!(
-        read_with_headroom(archive.len() + MEMBER_BYTES + SLACK, &mut bytes).as_deref(),
+        read_with_headroom(archive.len() + MEMBER_BYTES + SLACK, &mut host).as_deref(),
         Ok(expected),
     );
 
     // A STORE member with no digest: read through the archive's member
     // cache without materializing the inode.
     let stored = zip(0, &member);
-    image(Some(&stored), &member, false);
-    let mut bytes = source(b"test:archive", &stored);
-    assert_eq!(read_with_headroom(stored.len() + MEMBER_BYTES / 2, &mut bytes), Err(Errno::ENOMEM));
-    assert_eq!(read_with_headroom(usize::MAX / 2, &mut bytes).as_deref(), Ok(expected));
+    image(b"test:store", Some(&stored), &member, false);
+    assert_eq!(read_with_headroom(stored.len() + MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
+    assert_eq!(read_with_headroom(usize::MAX / 2, &mut host).as_deref(), Ok(expected));
 
     // A standalone deferred file with a digest: materialized from its own
     // address.
-    image(None, &member, true);
-    let mut bytes = source(b"test:big", &member);
-    assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut bytes), Err(Errno::ENOMEM));
-    assert_eq!(read_with_headroom(usize::MAX / 2, &mut bytes).as_deref(), Ok(expected));
+    image(b"test:big", None, &member, true);
+    assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
+    assert_eq!(read_with_headroom(usize::MAX / 2, &mut host).as_deref(), Ok(expected));
 
     rootfs::reset();
 }

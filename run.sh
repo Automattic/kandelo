@@ -213,6 +213,7 @@ has_resolvable() {
 KERNEL_REQUIRED_EXPORTS=(
     __abi_version
     kernel_alloc_scratch
+    kernel_background_step
     kernel_blocking_retry_release
     kernel_blocking_retry_token
     kernel_commit_process_exit
@@ -306,7 +307,9 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_reap_exited_child
     kernel_remove_process
     kernel_reset_tcp_connection
-    kernel_rootfs_deferred_transfer_size_address
+    kernel_resolve_data
+    kernel_resolve_end
+    kernel_resolve_restart
     kernel_rootfs_take_compaction_request
     kernel_set_current_tid
     kernel_set_cwd

@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { OpfsImageIntegrity } from "./opfs-image-reader";
 import { isOpfsImageIntegrity } from "./image-integrity";
-import type { DeferredByteStorage } from "./deferred-byte-spool";
+import type { ResolvedStore } from "./resolved-store";
 
 const CHUNK_BYTES = 1024 * 1024;
 
@@ -20,7 +20,7 @@ export interface StagedRootfsImageStorage {
   getSize(): number;
 }
 
-export interface TemporaryImageStorage extends DeferredByteStorage {
+export interface TemporaryImageStorage extends ResolvedStore {
   getSize(): number;
   setSize(length: number): void;
   flush(): void;

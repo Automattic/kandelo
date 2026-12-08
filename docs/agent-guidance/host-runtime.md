@@ -227,9 +227,11 @@ What this means when you touch host code:
 
 The host's other filesystem duty is to be a byte pipe for the kernel-owned
 `/`: `host_image_read` serves positioned reads of the boot image the worker
-holds, and `host_fetch_deferred(uri, ...)` fetches bytes the image only names
-(lazy files and lazy archives), answering `EAGAIN` while a fetch is in flight.
-The host never decodes the image into a filesystem of its own.
+holds, and `host_resolve_resource(request, uri, ...)` resolves bytes the image
+only names (lazy files and lazy archives), handing each piece to the kernel.
+The kernel stores, checks and serves those bytes from a scratch store the
+host provides as plain positioned storage. The host never decodes the image
+into a filesystem of its own.
 `docs/abi-versioning.md` ("ABI 49") lists the import set.
 
 The kernel decides what an exec or `posix_spawn` runs; the host instantiates

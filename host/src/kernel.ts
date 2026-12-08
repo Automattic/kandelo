@@ -36,6 +36,8 @@ import type {
 } from "./types";
 import { checkedHostFileOffset } from "./file-offset";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import type { ResolvedStore } from "./vfs/resolved-store";
+import type { RootfsResolution } from "./vfs/rootfs-lazy-archives";
 import { isHostAppendContractError } from "./append-contract";
 import { SharedPipeBuffer } from "./shared-pipe-buffer";
 import { FramebufferRegistry } from "./framebuffer/registry";
@@ -841,7 +843,6 @@ export class WasmPosixKernel {
   #memoryGeneration: object = intrinsicObjectFreeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
   #kernelPtrWidth: 4 | 8 = 4;
-  #deferredTransferSizeAddress: KernelPointer | undefined;
   #testEngine: WasmPosixKernelTestHarnessOptions["engine"] | undefined;
   /**
    * One wrapper owns exactly one kernel Wasm generation.
@@ -859,35 +860,14 @@ export class WasmPosixKernel {
     | "initialized" = "uninitialized";
   private sharedPipes = new Map<number, { pipe: SharedPipeBuffer; end: "read" | "write" }>();
   /**
-   * Deferred-resource byte provider: the host's one remaining job for the
-   * kernel-owned `/`.
-   *
-   * The kernel owns the `/` tree and reads an image-backed file's CONTENT out
-   * of the image itself (through `host_image_read`). What the host still
-   * answers for is what the image does not carry, and the kernel names it by
-   * the URI the image recorded — a complete address, not a number this host
-   * would have to own a table to resolve. A URL-backed lazy file and a lazy
-   * archive are the same request at different addresses: fetch a resource from
-   * a host transport and serve positioned bytes of it, reporting `-EAGAIN`
-   * while the fetch is in flight.
-   *
-   * Carrying the address authorises nothing. Whoever fetches decides whether a
-   * URI may be fetched at all; this seam relays it.
-   *
-   * Fills `dest` from `offset` and returns the count, or a negative errno.
-   * Wired by the worker at boot; until set, `host_fetch_deferred` reports
-   * ENOSYS so the seam is truthfully unbacked.
+   * The host half of deferred-resource resolution and the scratch store the
+   * kernel keeps resolved bytes in (`host_resolve_*`, `host_resolved_store_*`).
+   * Installed by the worker at boot; until then the imports report ENOSYS, so
+   * the seam is truthfully unbacked.
    */
-  #rootfsDeferredProvider:
-    | ((
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number)
-    | undefined = undefined;
-  /** Evict only the transport resource rejected by native validation. */
-  #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
+  #rootfsResolution: RootfsResolution | undefined = undefined;
+  #resolvedStore: ResolvedStore | undefined = undefined;
+  #kernelWake: ((events: number) => void) | undefined = undefined;
   #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
@@ -1058,23 +1038,22 @@ export class WasmPosixKernel {
   }
 
   /**
-   * Install the deferred-resource byte provider.
-   * See {@link WasmPosixKernel.prototype} `#rootfsDeferredProvider`.
+   * Install the host half of deferred-resource resolution and its store. The
+   * worker installs them once, when this kernel instance loads its `/`, so
+   * the kernel's resolver starts empty with this store.
    */
-  setRootfsDeferredProvider(
-    provider: (
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number,
-  ): void {
-    this.#rootfsDeferredProvider = provider;
+  setRootfsResolution(resolution: RootfsResolution, store: ResolvedStore): void {
+    this.#rootfsResolution = resolution;
+    this.#resolvedStore = store;
   }
 
-  /** Install native rejection feedback for the deferred transport cache. */
-  setRootfsDeferredInvalidator(invalidator: ((uri: string) => void) | undefined): void {
-    this.#rootfsDeferredInvalidator = invalidator;
+  /**
+   * Where the kernel's `host_kernel_wake` events go: bit 1, background work
+   * is pending; bit 2, something a parked reader waits on settled. The
+   * handler runs inside a kernel call, so it may only record or schedule.
+   */
+  setKernelWake(wake: ((events: number) => void) | undefined): void {
+    this.#kernelWake = wake;
   }
 
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
@@ -1140,7 +1119,6 @@ export class WasmPosixKernel {
       this.#instance = testRuntime.instance ?? null;
       this.#memory = testRuntime.memory ?? null;
       this.#kernelPtrWidth = testRuntime.pointerWidth ?? 4;
-      this.#bindDeferredTransferSize();
       this.#testEngine = testRuntime.engine;
       if (
         testRuntime.initialized
@@ -1604,7 +1582,6 @@ export class WasmPosixKernel {
         rawInstance,
         this.#kernelEntryGate,
       );
-      this.#bindDeferredTransferSize();
       this.#initializationState = "initialized";
       this.#publishHostDirectoryRoots();
     } catch (error) {
@@ -1702,7 +1679,6 @@ export class WasmPosixKernel {
     this.#memoryGeneration = intrinsicObjectFreeze({});
     this.#memory = null;
     this.#kernelPtrWidth = 4;
-    this.#deferredTransferSizeAddress = undefined;
     this.#initializationState = "uninitialized";
     throw error;
   }
@@ -1871,9 +1847,28 @@ export class WasmPosixKernel {
             this.#groupMemoryResources.write(BigInt.asUintN(64, resource), address >>> 0, bytes); return 0;
           } catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -14; }
         },
-        host_discard_deferred: (uriPtr: KernelPointer, uriLen: number): void => {
+        host_resolve_resource: (
+          request: number, uriPtr: KernelPointer, uriLen: number,
+          sizeLo: number, sizeHi: number, reload: number,
+        ): number => {
+          const resolution = this.#rootfsResolution;
+          if (resolution === undefined) return -38; // ENOSYS
+          try {
+            const size = (sizeHi >>> 0) * 2 ** 32 + (sizeLo >>> 0);
+            if (!intrinsicNumberIsSafeInteger(size)) return -75; // EOVERFLOW
+            return resolution.resolve(request >>> 0, this.#readComponentFromMemory(uriPtr, uriLen), size, reload !== 0);
+          } catch {
+            return -5; // EIO: the resolution violated its contract.
+          }
+        },
+        host_resolve_cancel: (request: number): void => {
+          try { this.#rootfsResolution?.cancel(request >>> 0); }
+          catch (error) { console.error("Deferred resolution cancel failed", error); }
+        },
+        host_resolution_rejected: (uriPtr: KernelPointer, uriLen: number): void => {
           const uri = this.#readComponentFromMemory(uriPtr, uriLen);
-          this.#rootfsDeferredInvalidator?.(uri);
+          try { this.#rootfsResolution?.rejected(uri); }
+          catch (error) { console.error("Deferred resolution rejection report failed", error); }
           // WHY: libraries may recover from EIO with missing fonts or data.
           // Native integrity rejection must still be visible to the operator,
           // not remain a successful download followed by silent degradation.
@@ -1882,27 +1877,32 @@ export class WasmPosixKernel {
           try { this.callbacks.onHostDiagnostic?.({ pid: 0, source: "vfs-integrity", message }); }
           catch (error) { console.error("VFS integrity diagnostic reporter failed", error); }
         },
-        host_fetch_deferred: (
-          uriPtr: KernelPointer,
-          uriLen: number,
-          bufPtr: KernelPointer,
-          bufLen: number,
-          offsetLo: number,
-          offsetHi: number,
-        ): number => {
+        host_resolved_store_read: (offsetLo: number, offsetHi: number, bufPtr: KernelPointer, bufLen: number): number => {
+          let destination: RustLentKernelDestination;
           try {
-            return this.#hostFetchDeferred(
-              this.#readComponentFromMemory(uriPtr, uriLen),
-              u64FromWords(offsetLo, offsetHi),
-              this.#rustLentKernelDestination(
-                bufPtr,
-                bufLen,
-                "host_fetch_deferred destination",
-              ),
-            );
+            destination = this.#rustLentKernelDestination(bufPtr, bufLen, "host_resolved_store_read destination");
           } catch {
             return -14; // EFAULT
           }
+          return this.#resolvedStoreRead(u64FromWords(offsetLo, offsetHi), destination);
+        },
+        host_resolved_store_write: (offsetLo: number, offsetHi: number, bufPtr: KernelPointer, bufLen: number): number => {
+          const store = this.#resolvedStore;
+          if (store === undefined) return -38; // ENOSYS
+          const offset = u64FromWords(offsetLo, offsetHi);
+          if (offset > BigInt(Number.MAX_SAFE_INTEGER)) return -75; // EOVERFLOW
+          let bytes: Uint8Array;
+          try { bytes = this.#readKernelBytes(bufPtr, bufLen); } catch { return -14; }
+          try {
+            const count = store.writeAt(Number(offset), bytes);
+            return Number.isSafeInteger(count) && count >= 0 && count <= bytes.byteLength ? count : -5;
+          } catch (error) {
+            return this.#persistentWriteErrno("resolved-resource write", error);
+          }
+        },
+        host_kernel_wake: (events: number): void => {
+          try { this.#kernelWake?.(events >>> 0); }
+          catch (error) { console.error("Kernel wake handler failed", error); }
         },
         host_resolve_export_lazy_url: (
           uriPtr: KernelPointer, uriLen: number, outPtr: KernelPointer, outLen: number,
@@ -3038,90 +3038,28 @@ export class WasmPosixKernel {
   }
 
   /**
-   * Bind the address of Rust's deferred-transfer size word for this kernel
-   * generation.
-   *
-   * WHY: the export returns a kernel pointer, not a scalar. Normalize it as an
-   * export result (a wasm32 address at or above 2 GiB arrives as a negative
-   * i32), reject null, and prove the whole 8-byte word lies in the current
-   * kernel buffer before retaining it. `#hostFetchDeferred` reads only these
-   * 8 bytes, range-checked again, while Rust's synchronous
-   * `host_fetch_deferred` import is active. The read needs no second kernel
-   * entry and borrows no scratch, so a KernelScratchLease does not apply.
+   * Read the resolved-resource store for the kernel. Bytes are staged outside
+   * kernel memory and published once, as image reads are.
    */
-  #bindDeferredTransferSize(): void {
-    const address = this.#instance?.exports.kernel_rootfs_deferred_transfer_size_address;
-    if (typeof address !== "function") return;
-    const offset = checkedKernelExportPointer(
-      address(),
-      this.#kernelPtrWidth,
-      "deferred transfer size address",
-    );
-    if (offset === 0) {
-      throw new Error("Kernel returned a null deferred transfer descriptor");
-    }
-    const pointer: KernelPointer =
-      this.#kernelPtrWidth === 8 ? BigInt(offset) : offset;
-    this.#readKernelBytes(pointer, 8);
-    this.#deferredTransferSizeAddress = pointer;
-  }
-
-  /**
-   * Serve positioned bytes using the URI and resource length recorded in the
-   * filesystem. The provider decides whether it can serve that URI and uses
-   * the length to bound its storage. Stage provider output outside Rust-owned
-   * memory and copy the result after validating the count. An absent provider
-   * reports ENOSYS.
-   */
-  #hostFetchDeferred(
-    uri: string,
-    offset: bigint,
-    destination: RustLentKernelDestination,
-  ): number {
-    const provider = this.#rootfsDeferredProvider;
-    if (provider === undefined) {
-      return -38; // ENOSYS
-    }
-    const sizeAddress = this.#deferredTransferSizeAddress;
-    if (sizeAddress === undefined) return -38; // ENOSYS
-    const sizeBytes = this.#readKernelBytes(sizeAddress, 8);
-    const sizeView = new IntrinsicDataView(typedArrayBuffer(sizeBytes));
-    const low = dataViewGetUint32(sizeView, 0, true);
-    const high = dataViewGetUint32(sizeView, 4, true);
-    // MAX marks the idle descriptor. Snapshot it before entering the provider.
-    if (low === 0xffff_ffff && high === 0xffff_ffff) return -5; // EIO
-    const size = high * 2 ** 32 + low;
-    if (!intrinsicNumberIsSafeInteger(size)) return -75; // EOVERFLOW
-    const destinationCapacity = destination.capacity;
-    let staged: Uint8Array;
-    try {
-      staged = new IntrinsicUint8Array(destinationCapacity);
-    } catch {
-      return -12; // ENOMEM
-    }
-    let result: number;
-    try {
-      result = provider(uri, offset, staged, size);
-    } catch {
-      return -5; // EIO: the provider violated its byte-source contract.
-    }
-    if (!Number.isSafeInteger(result) || result > destinationCapacity) {
-      return -5; // EIO
-    }
-    if (result < 0) {
-      return result; // provider-reported negative errno
-    }
-    if (result > 0) {
+  #resolvedStoreRead(offset: bigint, destination: RustLentKernelDestination): number {
+    const store = this.#resolvedStore;
+    if (store === undefined) return -38; // ENOSYS
+    if (offset > BigInt(Number.MAX_SAFE_INTEGER)) return -75; // EOVERFLOW
+    return this.#withStorageReadStaging("resolved store", offset, destination.capacity, staged => {
+      let count: number;
       try {
-        this.#writeKernelBytes(
-          destination,
-          subarrayUint8Array(staged, 0, result),
-        );
-      } catch {
-        return -14; // EFAULT
+        count = store.readAt(Number(offset), staged);
+      } catch (error) {
+        this.#reportStorageReadFailure("resolved store", offset, destination.capacity, error);
+        return -5; // EIO
       }
-    }
-    return result;
+      if (!Number.isSafeInteger(count) || count < 0 || count > destination.capacity) return -5;
+      if (count > 0) {
+        try { this.#writeKernelBytes(destination, subarrayUint8Array(staged, 0, count)); }
+        catch { return -14; } // EFAULT
+      }
+      return count;
+    });
   }
 
   /**
@@ -3131,7 +3069,7 @@ export class WasmPosixKernel {
    * that image itself, so the host resolves no names and carries no id: there is
    * one image, and this is a positioned window onto it. Bytes are staged outside
    * kernel memory and published once (never lend a live view of Rust-owned
-   * memory to the provider), mirroring `#hostFetchDeferred`. Reports ENOSYS
+   * memory to the provider), as resolved-store reads are. Reports ENOSYS
    * when no image source is installed (a boot with no `/` image), so the
    * kernel's image load fails truthfully instead of reading nothing.
    */

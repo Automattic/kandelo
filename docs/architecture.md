@@ -257,7 +257,8 @@ host_close(handle) → 0
 host_fstatat(dir_handle, name, flags, buf) → 0
 host_fstat(handle, buf) → 0
 host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
-host_fetch_deferred(uri, buf, len, offset, …) → bytes | -errno (a file the image only names)
+host_resolve_resource(request, uri, size, reload) → 0 | -errno (start resolving a file the image only names)
+host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
 host_getrandom(buf, len) → bytes
 host_connect(addr, port) → handle
 host_send(handle, buf, len) → bytes_sent
@@ -4496,8 +4497,7 @@ status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
 
 Clean journal reads evict old payloads before retrying admission. Verified reads
-reclaim local chunks and inactive verification tables, then can reclaim other
-read-cache owners while keeping the current verification identity. Journal
+reclaim their local chunks, then can reclaim other read-cache owners. Journal
 cache reclamation uses a nonblocking lock attempt so nested I/O cannot deadlock
 on a journal already borrowed by its caller. Persistent writes reclaim clean
 read caches at half ordinary I/O allowance before staging another chunk. These
@@ -4564,17 +4564,17 @@ A deferred file is one the image names but does not carry: a URL-backed lazy
 file, or a member of a lazy ZIP archive. The image records its real size, the
 URI its bytes live at, and the SHA-256 digest they must hash to. `stat` and
 directory listing never fetch. The first read or exec asks the host for the
-bytes with `host_fetch_deferred(uri, ...)`; the host fetches the URI through
-its lazy transport (`buildRootfsLazyWiring`), answers `EAGAIN` while the fetch
-is in flight, and the guest's ordinary retry finishes the read once the bytes
-land. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. A digest-declared
-member moves out of that cache into its file when the file is materialized,
-so one copy of the member stays resident, not two. When the kernel heap cannot
-hold the archive, the extracted member or the materialized file, the read
-fails with `ENOMEM`; the kernel survives and a later read can succeed once
-memory is free. Persistent roots use the bounded
-positioned path below. Archives may be sealed into atomic
+kernel to resolve the URI: it asks the host (`host_resolve_resource`), the host
+resolves it through its lazy transport (`buildRootfsResolution`) and hands
+every byte to the kernel (`kernel_resolve_data`), and reads answer `EAGAIN`
+until the kernel holds and has checked the bytes; the guest's ordinary retry
+then finishes the read. Ephemeral roots check an archive's digest before caching its whole body
+and extracted members in kernel memory, without eviction. A member moves out
+of that cache into its file when the file is materialized, so one copy of the
+member stays resident, not two. When the kernel heap cannot hold the archive,
+the extracted member or the materialized file, the read fails with `ENOMEM`;
+the kernel survives and a later read can succeed once memory is free.
+Persistent roots use the bounded positioned path below. Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -4586,27 +4586,47 @@ spools downloaded bytes into a temporary host file: an unlinked file in the
 Node session directory, or an OPFS scratch file in the browser. That cache can
 consume host storage (and browser origin quota) without reducing guest `df`
 availability. Copying the content into a guest-owned file or modifying a
-lazy file charges the resulting guest allocation normally. Ephemeral rootfs
+lazy file charges the resulting guest allocation normally. (The scratch
+store is the kernel's resolved-resource store, below.) Ephemeral rootfs
 and unlimited scratch mounts currently report nominal, constant capacity and
 free space; they do not measure live allocation or available host memory.
 
 Persistent digest-declared reads do not turn deferred descriptors into embedded
-checkpoint content. The Rust verified-read cache authenticates the complete
-file in 1 MiB windows, retaining at most 8 MiB of per-chunk SHA-256 tables
-across 64 files and four 1 MiB data chunks. A cache miss authenticates fetched
-bytes against the previously authenticated chunk hash before exposing them;
-transport bytes are not assumed immutable. Evicting a file's table requires
-whole-file verification again. A file too large for one table uses a bounded
-verified-window fallback, rehashing the file for each window; that path has
-not met a throughput acceptance gate. Rejecting a shared URI clears every
-dependent verification proof so prefetch must wait for replacement transport
-bytes.
+checkpoint content. A deferred resource belongs to the kernel from its first
+byte (`runtime-core::resolved`). The host resolves the URI the image recorded
+by whatever means it has and hands the bytes over as they arrive
+(`kernel_resolve_data`, at most 64 KiB per call, a transport limit); the
+kernel writes them into its scratch store. Checking is a separate part of
+the kernel (`runtime-core::resolved::check`) that sees only how many bytes
+are stored and whether the transfer has ended. It hashes stored bytes as
+they arrive, at most 64 KiB per background step (`kernel_background_step`),
+so a large file that arrives in one burst is still hashed in bounded steps
+and never inside a transfer call or a read. The kernel asks for steps with
+`host_kernel_wake`; the host runs one step per task on the Worker's
+immediate queue, between other work, while the kernel reports more. Every
+transfer call and every step is ordinary kernel ingress: it runs on its own
+task, through the kernel entry gate and in order behind ingress already
+queued there, such as audio frames. A transfer that called the kernel
+directly would be refused whenever other ingress was queued, and its file
+would fail to read. Each
+resource keeps its own check, reset whenever its stored bytes are
+rewritten. Every other step goes to the oldest resource with work, and the
+rest go through resources in order of age, so a stream of new files cannot
+hold up an older one. A resource becomes readable once checked; a read then compares the
+recorded digest with the one its file declared, which hashes nothing, and
+copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
+the read fails with `EIO`, the kernel forgets them and every cached chunk,
+and the next read resolves them again with `reload` set, so the host bypasses
+its caches. Archive members are decoded from an accepted archive and are not
+hashed again, and image files are covered by the image's own block checks.
+Hashing at read time, the previous design, held the shared kernel Worker for
+150 to 400 ms per file under file-heavy browser loads, and repeated the work
+on every pass over a large tree.
 
 Persistent archive reads do not retain a whole ZIP or decoded member. Rust
-authenticates raw archive bytes before interpreting their directory, using a
-separate verified-read cache with the same 8 MiB hash-table / 64-object and
-four 1 MiB chunk limits. File and archive caches have independent local
-caps, not a combined 12 MiB cache cap. Both compete for the shared admitted
+accepts raw archive bytes by their arrival digest before interpreting their
+directory, and keeps a separate cache of four 1 MiB raw archive chunks. File
+and archive chunk caches have independent local caps. Both compete for the shared admitted
 Rust I/O allowance; neither local cap reserves extra capacity outside it.
 Legacy resources without an expected
 digest remain unverified against an authoritative source identity.
@@ -4654,25 +4674,21 @@ reads preserve deferred archive identity and URI/digest metadata in snapshots;
 external resources remain an offline dependency unless separately mirrored.
 Ephemeral write-copy-on-write behavior is unchanged.
 
-Persistent roots stage deferred transport in one private temporary byte file
-per kernel worker instead of retaining completed resources as JavaScript
-arrays. `DeferredByteSpool` serializes downloads, applies the native declared
-transfer bound, and streams each response into positioned storage. Native URIs
-remain the staging identities; deployment aliases are
-resolved only at the fetch boundary and cannot share writable staging extents.
-Storage reads and writes use at most 64 KiB per storage call; OPFS uses one
-64 KiB nonshared
-bounce buffer because kernel destinations can be shared Wasm memory. Retrying
-or rejecting a URI reuses its extent rather than appending another complete
-copy. Extents grow from received bytes, not the declared maximum, so a short
-response cannot reserve a resource-sized hole before the next download. A
-growing retry can relocate its prefix with at most 64 KiB of copy scratch;
-other URI extents remain unchanged. Retired extents are reclaimed with the
-temporary store, not by journal compaction. Only completed transfers become
-readable. Rust still verifies lengths,
-whole-file digests, and authenticated chunk reads; staging is not a second
-filesystem or content authority. Node's local asset responses also stream from
-their files rather than first reading a complete asset into a buffer.
+The kernel keeps resolved resources in one scratch store per kernel worker,
+which the host provides as plain positioned storage
+(`host_resolved_store_read`/`_write`): a private temporary file for
+persistent roots, or this worker's memory when there is no scratch file. The
+kernel lays it out. Each native URI owns one extent of its declared size,
+reserved when its first byte arrives; extents never move, so resolutions may
+arrive interleaved and no call copies bytes already stored. A retried or
+refused resolution reuses its URI's extent. Deployment aliases are resolved
+only at the host's fetch boundary and cannot share an extent. Storage reads
+and writes use at most 64 KiB per call; OPFS uses one 64 KiB nonshared bounce
+buffer because kernel destinations can be shared Wasm memory. Extents are
+reclaimed with the store, not by journal compaction. The host's transport
+applies the declared transfer bound and streams each response into the
+kernel; Node's local asset responses also stream from their files rather
+than first reading a complete asset into a buffer.
 
 Node unlinks the private temporary file immediately after opening it, so its
 descriptor owns the bytes until close or process death. This requires no-follow
@@ -4999,9 +5015,9 @@ deferred descriptions through reboot and checkpoint. Host transport and
 closed-asset buffers are not covered by that kernel ceiling.
 
 If native length or digest validation rejects a deferred body, the read fails
-with `EIO` without materializing it. `host_discard_deferred` evicts that
-transport body, changes its download progress from complete to error, and
-emits a `vfs-integrity` host diagnostic (also visible on the console). This
+with `EIO` without materializing it. The kernel forgets those bytes and tells
+the host (`host_resolution_rejected`), which changes the download's progress
+from complete to error and emits a `vfs-integrity` host diagnostic (also visible on the console). This
 remains visible even if the guest library handles `EIO` by omitting a font
 or other data. No automatic retry follows an integrity failure. A later
 explicit read requests `cache: "reload"`; the browser service worker evicts
@@ -5206,10 +5222,10 @@ Lazy progress events identify the resolved transport URL on both hosts,
 including deployment mappings and relative URL bases. Their stable transfer
 ID retains the image URI; neither progress nor URL mapping mutates the image.
 
-When native length or digest validation rejects a completed download,
-`host_discard_deferred` evicts only those transport bytes. The failed read
-returns `EIO` without changing the inode or automatically fetching again;
-a later explicit read can fetch a fresh response. Stream progress remains
+When native length or digest validation rejects a completed download, the
+kernel forgets only those bytes. The failed read returns `EIO` without
+changing the inode or automatically fetching again; a later explicit read
+resolves a fresh response, bypassing host caches. Stream progress remains
 a host transfer observation, independent of native materialization.
 
 ### Default mount layout
