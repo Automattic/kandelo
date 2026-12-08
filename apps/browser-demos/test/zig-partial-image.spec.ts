@@ -24,7 +24,7 @@ function quote(value: string): string {
 const smoke = resolve(repo, "sdk/zig/guest/smoke");
 const output = "zig build inside Kandelo passed";
 
-test("the partial shell builds and runs Zig programs through its login terminal", async ({ page }) => {
+test("the partial shell builds and runs Zig programs through its login terminal", async ({ page, browserName }) => {
   test.skip(!available, "requires the partial shell with the optional Zig compiler");
   test.setTimeout(1_800_000);
   // Engine limits, such as the native call stack, are reported by workers.
@@ -43,11 +43,25 @@ test("the partial shell builds and runs Zig programs through its login terminal"
       seed.push(`printf '%s' ${quote(readFileSync(resolve(smoke, name), "utf8"))} > ${name}`);
     }
     await runTerminalCommand(page, seed.join("\n"));
-    const inProject = (command: string) => `cd /home/maker/zig-smoke && ${command}`;
+    // Zig draws a progress display on a terminal, which redraws over the
+    // command's own output; a pipe turns it off and pipefail keeps the status.
+    const inProject = (command: string) => `set -o pipefail; cd /home/maker/zig-smoke && ${command} 2>&1 | cat`;
     await runTerminalCommand(page, inProject("command -v zig"), "/usr/bin/zig");
     await runTerminalCommand(page, inProject("zig version"), "0.17.1", 600_000);
     await runTerminalCommand(page, inProject("zig build-exe main.zig -femit-bin=main.wasm"), undefined, 900_000);
     await runTerminalCommand(page, inProject("./main.wasm"), output);
+    if (browserName === "webkit") {
+      // Compiling the build runner recurses deeper than WebKit's native Wasm
+      // call stack allows (docs/browser-support.md, "Engine stack depth").
+      // Check that exact boundary rather than accepting another failure.
+      await runTerminalCommand(page,
+        `cd /home/maker/zig-smoke && zig build -j1 2>&1 | cat; printf '%s %s\\n' zig-build-status "\${PIPESTATUS[0]}"`,
+        "zig-build-status 139", 1_200_000);
+      expect(diagnostics.some((line) =>
+        line.includes("[process-worker] Kernel worker failed: Maximum call stack size exceeded") &&
+        line.includes('argv=["zig","build","-j1"]')), "WebKit must report native stack exhaustion").toBe(true);
+      return;
+    }
     await runTerminalCommand(page, inProject("zig build -j1"), undefined, 1_200_000);
     await runTerminalCommand(page, inProject("./zig-out/bin/guest-zig-smoke.wasm"), output);
   } finally {
