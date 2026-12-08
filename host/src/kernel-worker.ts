@@ -28038,9 +28038,11 @@ export class CentralizedKernelWorker {
     if (mmapLen > 0) {
       const PAGE_SIZE = 65536; // Wasm page size
       const alignedLen = Math.ceil(mmapLen / PAGE_SIZE) * PAGE_SIZE;
-      const newBytes = processMemoryByteLength(source);
+      // Pages at or above the length before this call's growth were added by
+      // memory.grow, which Wasm defines to be zero, and memory never
+      // shrinks. Zero only the part of the range that existed before.
       let zeroStart = mmapAddr;
-      const zeroEnd = Math.min(mmapAddr + alignedLen, newBytes);
+      const zeroEnd = Math.min(mmapAddr + alignedLen, currentBytes);
       if (syscallNr === SYS_MREMAP) {
         const oldAddr = origArgs[0];
         const oldLen = origArgs[1];
