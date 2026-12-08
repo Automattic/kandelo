@@ -19,6 +19,7 @@ import { zipSync } from "fflate";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { measureEagerContent } from "../../images/vfs/scripts/image-eager-budget";
 import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
 import {
   ensureDirRecursive,
@@ -509,14 +510,19 @@ describe("canonical source-rootfs shell", () => {
     const xtask = process.env.WASM_POSIX_XTASK_BIN;
     const nativePath = join(root, "native.kandelo-disk");
     const build = ["vfs-image", "build-shell", "-o", nativePath];
-    const options = { cwd: repoRoot, env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" } };
+    const options = { cwd: repoRoot, encoding: "utf8" as const, env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" } };
+    let report: string;
     if (xtask) {
-      execFileSync(xtask, build, options);
+      report = execFileSync(xtask, build, options);
     } else {
       const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
-      execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
+      report = execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
     }
     expect(fixtureDigest(readFileSync(nativePath))).toEqual(fixtureDigest(legacy));
+    const filesystem = KandeloImageFs.create();
+    filesystem.loadImage(legacy);
+    const { eagerBytes, eagerFiles } = measureEagerContent(filesystem);
+    expect(report).toMatch(new RegExp(`budget: ${eagerBytes} / \\d+ eager bytes, ${eagerFiles} / \\d+ eager files`));
   }, 120_000);
 
   it("classifies only the exact package-rootfs composition marker", () => {

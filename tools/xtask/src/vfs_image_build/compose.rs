@@ -582,21 +582,6 @@ fn compose(
     if derived {
         super::shell_checks::check_terminal(source)?;
     }
-    let eager_content = output
-        .eager_budget
-        .map(|(path, budget)| {
-            let content = EagerContent::measure()?;
-            budget.check(path, &content, None)?;
-            Ok::<_, String>(content)
-        })
-        .transpose()?;
-    if let Some(inherited) = inherited_programs {
-        let eager = eager_content
-            .as_ref()
-            .ok_or("shell export requires an eager-content budget")?;
-        let current = eager.wasm_programs(source)?;
-        super::shell_checks::check_eager_programs(&inherited, &current)?;
-    }
     let composed_lazy = if let Some(inherited) = inherited_lazy {
         let mut composed = LazyState::capture()?;
         inherited.check_preserved(&composed)?;
@@ -624,10 +609,30 @@ fn compose(
     if derived || product_overlay || eager_product {
         super::validate_product_image(&bytes, (!grows).then_some(capacity))?;
     }
+    let exported_source = image_source(&bytes);
+    if composed_lazy.is_some() || output.eager_budget.is_some() {
+        rootfs::load_image_for_composition(bytes.len() as u64, exported_source)
+            .map_err(|error| format!("verify exported image: {error:?}"))?;
+    }
     if let Some(expected) = composed_lazy {
-        rootfs::load_image_for_composition(bytes.len() as u64, image_source(&bytes))
-            .map_err(|error| format!("verify exported shell image: {error:?}"))?;
         expected.check_export(LazyState::capture()?)?;
+    }
+    // The serialized filesystem assigns final inode identities and deferred
+    // state. Count resident files once per exported inode.
+    let eager_content = output
+        .eager_budget
+        .map(|(path, budget)| {
+            let content = EagerContent::measure()?;
+            budget.check(path, &content, None)?;
+            Ok::<_, String>(content)
+        })
+        .transpose()?;
+    if let Some(inherited) = inherited_programs {
+        let eager = eager_content
+            .as_ref()
+            .ok_or("shell export requires an eager-content budget")?;
+        let current = eager.wasm_programs(exported_source)?;
+        super::shell_checks::check_eager_programs(&inherited, &current)?;
     }
     Ok((bytes, eager_content))
 }
