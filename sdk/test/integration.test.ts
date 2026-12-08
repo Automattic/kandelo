@@ -476,8 +476,8 @@ describe('integration: compile C program', () => {
       // diagnostics.
       const result = sdk(CC, subFloorArgs);
       expect(result.exitCode, result.stderr).toBe(0);
-      expect(result.stderr).toMatch(/stack-size=65536/);
-      expect(result.stderr).toMatch(/\.bss|guard page|corrupt/i);
+      expect(result.stderr).toMatch(/stack-size=65536 is below the SDK floor/);
+      expect(result.stderr).toMatch(/Overflow of this stack raises SIGSEGV; the stack does not grow\./);
 
       const floorStackPointer = stackPointer(floorOutput);
       const subFloorStackPointer = stackPointer(subFloorOutput);
