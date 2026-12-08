@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { groupedFixture } from "../../../host/test/support/grouped-fixture";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
@@ -21,7 +22,7 @@ for (const mode of ["namespace", "prime"]) {
     test.setTimeout(60_000);
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
-    image.writeFile("/bin/probe", readFileSync(fixture.programPath), 0o755);
+    image.writeFile("/bin/probe", groupedFixture(readFileSync(fixture.programPath)), 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__gem_kernel", route => route.fulfill({
       body: readFileSync(resolveBinary("kernel.wasm")),
@@ -37,6 +38,7 @@ for (const mode of ["namespace", "prime"]) {
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
         kernelOwnedFs: true,
+        experimentalMemoryGroup: { maximumPages: 2048 },
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => state.diagnostics.push(diagnostic),
@@ -46,7 +48,9 @@ for (const mode of ["namespace", "prime"]) {
           kernelWasm: await (await fetch("/__gem_kernel")).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch("/__gem_image")).arrayBuffer()),
         });
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe", mode], { uid: 1000, gid: 1000 });
+        const child = await kernel.spawnFromVfs("/bin/probe", ["probe", mode], {
+          uid: 1000, gid: 1000, executionBackend: "memory-group",
+        });
         const exitCode = await child.exit;
         return { ...state, exitCode };
       } finally {

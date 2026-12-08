@@ -4,6 +4,7 @@ import { expect, test } from "../playwright-test";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { groupedFixture, writeGroupedFixtureVariant } from "../../../host/test/support/grouped-fixture";
 
 // The dedicated Node worker exercises the same guest probe.
 // Exercise the browser's real exec path, not a mocked resource transition.
@@ -12,10 +13,18 @@ test.use({ serviceWorkers: "block" });
 test("cursor buffers retain their pixels across browser guest exec", async ({ page, baseURL }) => {
   const cursor = buildProgramsFixture("test-fixtures/wasm32/kms-cursor.wasm");
   requireBuiltFixtures([cursor]);
+  const ordinary = readFileSync(cursor);
   const image = KandeloImageFs.create();
-  image.mkdir("/bin", 0o755);
-  image.writeFile("/bin/kms-cursor", readFileSync(cursor), 0o755);
-  const imageBytes = await image.saveImage();
+  let imageBytes: Uint8Array;
+  try {
+    image.mkdir("/bin", 0o755);
+    image.writeFile("/bin/kms-cursor", ordinary, 0o755);
+    // Both spawn and exec resolve the VFS variant associated with the ordinary file.
+    writeGroupedFixtureVariant(image, ordinary, groupedFixture(ordinary));
+    imageBytes = await image.saveImage();
+  } finally {
+    image.reset();
+  }
   const kernelUrl = new URL("/__cursor_exec_kernel.wasm", baseURL).href;
   const imageUrl = new URL("/__cursor_exec_image.vfs", baseURL).href;
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
@@ -29,6 +38,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
     let stdout = "", stderr = "";
     const kernel = new BrowserKernel({
       kernelOwnedFs: true,
+      experimentalMemoryGroup: { maximumPages: 2048 },
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -38,7 +48,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
       });
       const child = await kernel.spawnFromVfs("/bin/kms-cursor", ["kms-cursor", "exec"],
-        { uid: 1000, gid: 1000 });
+        { uid: 1000, gid: 1000, executionBackend: "memory-group" });
       return { exitCode: await child.exit, stdout, stderr };
     } finally { await kernel.destroy(); }
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl });
