@@ -607,6 +607,35 @@ bounded in-flight buffers, ordered durable acknowledgments, cancellation and
 shutdown fences, and fault tests across worker death and quota exhaustion.
 Profile first to separate I/O wait from Rust bookkeeping and transaction cost.
 
+### Bound long kernel entries that starve audio
+
+Browser audio stutter under load comes from the kernel Worker, not from the
+relay or the mixer. In the measurements behind
+[OSS virtual channels](superpowers/specs/2026-12-04-oss-virtual-channels-design.md),
+91 % of underruns under load were late producers, each behind one kernel
+entry of 190 ms–1.6 s: `read` over many `/usr` files, `getdents64` over
+large directories, and process launch. No guest can `write()` and nothing is
+relayed during such an entry, and it outlasts any reasonable audio lead.
+Trace which part of those paths takes the time (a lazy image file is a
+suspect, not established), then bound or split the work so the kernel Worker
+returns to its queue. An OSS mmap fast path would let a producer fill its
+buffer without a kernel entry, but the relay would still wait. A dedicated
+audio Worker would not help on its own.
+
+### Per-stream OSS volume
+
+Each `/dev/dsp` open is its own mixed stream, but `SNDCTL_DSP_SETPLAYVOL` and
+`SNDCTL_DSP_GETPLAYVOL` are not available: their ioctl-contract entries are a
+base program-surface addition, which the supported-baseline gate refuses.
+Add them with the next program baseline or as a program extension, then apply
+the level in the Rust mixer.
+
+### Let the host choose the device rate
+
+The mixed device stream is fixed at 48 kHz. A browser context running at
+another rate resamples it a second time in the worklet. A host-advertised
+device rate (a kernel-host interface change) would make that one conversion.
+
 ### Separate audio activation from kernel-memory attachment
 
 The browser eagerly prepares an AudioWorklet with the kernel's shared PCM

@@ -20070,7 +20070,7 @@ fn epoll_backing_readiness(
             Source::Backing(FileType::PcmPlayback, h) => {
                 crate::epoll::device_generation(
                     *source,
-                    crate::audio::readiness_generation(),
+                    crate::audio::readiness_generation(h),
                     EPOLLOUT | EPOLLWRNORM | EPOLLERR,
                 );
                 if crate::audio::has_fatal_error(h).unwrap_or(false) {
@@ -20298,7 +20298,7 @@ fn epoll_interest_readiness(
     if ofd.file_type == FileType::PcmPlayback {
         crate::epoll::device_generation(
             crate::epoll::Source::Backing(FileType::PcmPlayback, ofd.host_handle),
-            crate::audio::readiness_generation(),
+            crate::audio::readiness_generation(ofd.host_handle),
             EPOLLOUT | EPOLLWRNORM | EPOLLERR,
         );
     }
@@ -53462,7 +53462,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn open_dsp_accepts_playback_modes_rejects_capture_and_is_exclusive() {
+    fn open_dsp_accepts_playback_modes_rejects_capture_and_gives_each_open_a_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
 
@@ -53478,24 +53478,16 @@ impl HostIO for RelSymlinkMock {
 
         let fd1 = sys_open(&mut proc1, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
 
-        // Exclusive per open description: while held, any second open — even a
-        // valid playback mode — is EBUSY (the access-mode check passes for
-        // O_RDWR, so exclusivity is what rejects it here).
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0),
-            Err(Errno::EBUSY)
-        );
-
+        // Each open is its own virtual channel, so another program's open
+        // succeeds while the first is held. The standard OSS O_RDWR open
+        // (what pcaudiolib/espeak use) opens read-write but only writes PCM.
+        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        let fd3 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 3);
         sys_close(&mut proc1, &mut host, fd1).unwrap();
-
-        // Once free, the standard OSS O_RDWR open (what pcaudiolib/espeak use)
-        // succeeds — it opens read-write but only writes PCM.
-        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
         sys_close(&mut proc2, &mut host, fd2).unwrap();
+        sys_close(&mut proc2, &mut host, fd3).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
     }
 
     #[test]
@@ -53548,18 +53540,16 @@ impl HostIO for RelSymlinkMock {
 
         sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
         let mut contender = Process::new(980_102);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
     }
 
     #[test]
-    fn duplicated_dsp_descriptor_keeps_one_ofd_and_exclusive_owner() {
+    fn duplicated_dsp_descriptor_keeps_one_ofd_and_one_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
         let mut owner = Process::new(1);
@@ -53569,11 +53559,10 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut owner, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         let alias = sys_dup(&mut owner, fd).unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, alias).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53594,11 +53583,10 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_dup2(&mut owner, &mut host, replaced_fd, replaced_fd), Ok(replaced_fd));
 
         sys_close(&mut owner, &mut host, dsp_fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, replaced_fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53618,10 +53606,7 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut owner, &mut host, pid).unwrap();
         assert!(owner.fd_table.get(fd).is_ok());
         assert_eq!(sys_write(&mut owner, &mut host, fd, &[1; 4]), Ok(4));
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
 
         crate::audio::reset_stream(
             owner
@@ -53632,6 +53617,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
@@ -53658,10 +53644,7 @@ impl HostIO for RelSymlinkMock {
 
         sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
         let mut contender = Process::new(980_202);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         assert_eq!(
             sys_write(table.get_mut(parent).unwrap(), &mut host, fd, &[7; 4]),
             Ok(4)
@@ -53686,6 +53669,8 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53751,7 +53736,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn exec_cloexec_and_process_exit_leave_pcm_tail_to_the_audio_clock() {
+    fn exec_cloexec_and_process_exit_leave_pcm_tail_playing_without_holding_the_device() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut host = MockHostIO::new();
 
@@ -53770,14 +53755,14 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut exec_owner, &mut host, exec_pid).unwrap();
         assert!(exec_owner.fd_table.get(exec_fd).is_err());
 
+        // The orphaned tail stays queued for the audio clock, but it is its
+        // own stream: another program can open the device immediately.
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut contender = Process::new(11);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let reopened =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut contender, &mut host, reopened).unwrap();
 
         crate::audio::reset_for_test();
@@ -53788,18 +53773,8 @@ impl HostIO for RelSymlinkMock {
         sys_exit(&mut exit_owner, &mut host, 0);
         assert!(exit_owner.fd_table.get(exit_fd).is_err());
 
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut exit_contender = Process::new(21);
-        assert_eq!(
-            sys_open(
-                &mut exit_contender,
-                &mut host,
-                b"/dev/dsp",
-                O_WRONLY,
-                0,
-            ),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         let reopened = sys_open(
             &mut exit_contender,
             &mut host,
@@ -53808,6 +53783,7 @@ impl HostIO for RelSymlinkMock {
             0,
         )
         .unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut exit_contender, &mut host, reopened).unwrap();
     }
 
@@ -54013,6 +53989,8 @@ impl HostIO for RelSymlinkMock {
         );
         assert_eq!(crate::audio::pending_bytes(), 0);
 
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
+
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         assert_eq!(
@@ -54051,6 +54029,7 @@ impl HostIO for RelSymlinkMock {
         );
 
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
