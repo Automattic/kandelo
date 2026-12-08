@@ -5049,8 +5049,9 @@ optimizing WebAssembly tier (OMG) compiles a branch on "this OR of plain
 values and comparisons is zero" to a chain of conditional compares that
 leaves some OR operands out, so the branch is taken when they are not
 zero. It reproduces on Playwright WebKit 26.6 (JavaScriptCore 626.1.6+).
-The released JavaScriptCore of macOS 27.2.1, the Safari 27.2 build,
-compiles the same module correctly. Chromium and Firefox are correct.
+Playwright WebKit 27.2 (`webkit-2388`) and the released JavaScriptCore of
+macOS 27.2.1 both returned the expected values in the standalone probe.
+Chromium and Firefox are correct.
 
 Kandelo meets it in the kgpu GL driver (`crates/kandelo-gl`): after about
 36,000 calls, `glClear` treats a changed scissor box or color mask as
@@ -5058,12 +5059,10 @@ unchanged and sends no state update, so seven dEQP
 `functional.color_clear` cases failed on WebKit only through slice 4b Task
 6c ([kgpu conformance](graphics/kgpu-conformance.md)).
 In the slice 4b Task 7 run (WebKit at `18bff107bb`) all 19 passed: that
-build did not hit the defect, and why was not examined. The compiler defect
-itself is unchanged (the standalone reproduction still stands), so a later
-driver build or any other guest code can meet it again. The shape is ordinary
-compiler output, so any guest WebAssembly can produce it, and WebKit-only
-misbehavior that appears only after a long run may share the cause. There
-is no workaround in the tree; the registry entry lists the platform-level
+build did not hit the defect, and why was not examined. The shape is ordinary
+compiler output, so other guest WebAssembly can trigger it on the affected
+engine. WebKit-only misbehavior that appears after a long run may share the
+cause. The registry entry lists the platform-level
 mitigations and their costs.
 
 ### Chromium texture respecification after a copy
