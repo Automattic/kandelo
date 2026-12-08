@@ -60,10 +60,22 @@ class SelectionTests(unittest.TestCase):
         # or the rules that decide what Vitest collects, all select it.
         for path in ("host/test/new-thing.test.ts", "scripts/new-thing.test.mjs",
                      "packages/registry/vim/test/vim.test.ts",
-                     "scripts/ci-vitest-evidence-classes.tsv", "host/vitest.config.ts"):
+                     "scripts/ci-vitest-evidence-classes.tsv", "host/vitest.config.ts",
+                     "host/package.json", "host/package-lock.json"):
             self.assertIn("test-classes", checks(path)[0], path)
         self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
         self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
+
+    def test_host_check_runs_for_standalone_resolver_changes(self):
+        for path in (
+            "scripts/resolve-binary.ts",
+            "scripts/resolve-binary.sh",
+            "scripts/resolve-binary.bundle.mjs",
+            "scripts/build-resolve-binary-bundle.sh",
+            "scripts/test-resolve-binary-bundle.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("host", checks(path)[0])
 
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"

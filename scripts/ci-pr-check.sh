@@ -22,6 +22,7 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
+        bash scripts/test-resolve-binary-bundle.sh
         ;;
     test-classes)
         # Listing files needs Vitest and its config's imports, but no built
