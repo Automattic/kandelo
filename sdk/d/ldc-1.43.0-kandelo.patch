@@ -730,7 +730,7 @@
      {
          enum SIGPOLL        = 29;
          enum SIGPROF        = 27;
-@@ -3053,7 +3066,7 @@
+@@ -3053,10 +3066,13 @@
          enum MINSIGSTKSZ = 4096;
          enum SIGSTKSZ    = 10240;
      }
@@ -738,8 +738,15 @@
 +    else version (StandardSignalNumbers)
      {
          enum MINSIGSTKSZ = 2048;
-         enum SIGSTKSZ    = 8192;
-@@ -3190,7 +3203,7 @@
+-        enum SIGSTKSZ    = 8192;
++        version (Kandelo)
++            enum SIGSTKSZ = 16384;
++        else
++            enum SIGSTKSZ = 8192;
+     }
+     else version (LoongArch64)
+     {
+@@ -3190,7 +3206,7 @@
  nothrow:
  @nogc:
 

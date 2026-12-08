@@ -787,6 +787,10 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+For alternate signal stacks, `SIGSTKSZ` and `sysconf(_SC_SIGSTKSZ)` recommend
+16 KiB on both Wasm widths to accommodate libc formatting and its callers.
+The kernel accepts stacks of at least `MINSIGSTKSZ` (2 KiB).
+
 The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
 check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
