@@ -1,7 +1,7 @@
 // Compile-time checks that the compiler evaluates `real` as Kandelo's
 // binary128. Compile with -o-; a failure stops the compile.
 //
-// The d-browser-bundle package runs this in the guest ldc2 before it builds
+// The ldc package runs this in the guest ldc2 before it builds
 // DRuntime and Phobos there. The development SDK (sdk/d/build.sh) runs it
 // in the build-machine LDC, which evaluates `real` in the build machine's
 // long double.

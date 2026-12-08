@@ -21,6 +21,6 @@ source sdk/activate.sh
 source scripts/package-build-roots.sh
 source sdk/d/lib.sh
 # The resolver stages the pinned DUB source, as it does for the
-# d-browser-bundle package.
+# ldc package.
 kandelo_package_stage_source_dependency dub-source "$work/dub" "$work"
 kandelo_d_build_dub "$sdk" "$work/dub" "$output" "$libcurl" "$openssl" "$zlib"

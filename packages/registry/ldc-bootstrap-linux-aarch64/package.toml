@@ -2,10 +2,10 @@ kind = "source"
 name = "ldc-bootstrap-linux-aarch64"
 version = "1.43.0"
 # LDC's official ARM64 Linux release. On an ARM64 Linux build machine,
-# d-browser-bundle compiles LDC's D frontend and DUB's man-page generator
+# the ldc package compiles LDC's D frontend and DUB's man-page generator
 # with it; nothing from it is shipped. LDC is written in D, so building it
 # needs an existing D compiler, and LDC documents its release packages as
-# that bootstrap. See packages/registry/d-browser-bundle/README.md.
+# that bootstrap. See packages/registry/ldc/README.md.
 
 [source]
 provider = "archive"

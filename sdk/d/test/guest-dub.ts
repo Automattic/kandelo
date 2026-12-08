@@ -28,7 +28,7 @@ const kernelAbi = readWasmCustomSectionPayload(kernel, ABI_CONTRACT_SECTION);
 assert.equal(kernelAbi?.byteLength, 32, "kernel is missing its program ABI contract");
 
 // A staged tree is copied into the image. The d-browser-bundle package's
-// d.zip is served here and mounted at /usr as a lazy archive.
+// d.zip, which stages the ldc package's output, is served here and mounted at /usr as a lazy archive.
 let bundleServer: Server | undefined;
 let d: GuestDToolchain;
 if (statSync(dSdk).isDirectory()) {

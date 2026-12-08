@@ -1,0 +1,37 @@
+script_path = "packages/registry/ldc/build-ldc.sh"
+inputs = [
+  "abi/snapshot.json",
+  "libc/glue",
+  "packages/registry/clang/patches/0004-wasm-path-statvfs.patch",
+  "scripts/abi-contract-stamp.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/install-package-man-pages.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/package-source-metadata.py",
+  # DRuntime and Phobos build inside a Kandelo machine: the runner and the
+  # host runtime it boots are part of the output's identity
+  # (docs/package-management.md, "Building inside Kandelo").
+  "scripts/guest-build.sh",
+  "scripts/guest-build.ts",
+  "host/src",
+  "cargo:runtime-core",
+  "scripts/run-wasm-fork-instrument.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "sdk/activate.sh",
+  "sdk/cmake",
+  "sdk/d/build-program.sh",
+  "sdk/d/dub-1.43.0-sdlang-without-fiber.patch",
+  "sdk/d/guest-link.d",
+  "sdk/d/guest-runtime-makefile.py",
+  "sdk/d/ldc-1.43.0-guest.patch",
+  "sdk/d/ldc-1.43.0-kandelo.patch",
+  "sdk/d/ldc-1.43.0-wasm-eh.patch",
+  "sdk/d/ldc2.conf",
+  "sdk/d/lib.sh",
+  "sdk/d/llvm-22.1.8-kandelo-spawn.patch",
+  "sdk/d/test/quad_precision.d",
+  "sdk/kandelo/continuation",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "6cb69d76fc8645e46239a18b6c4962b33b898912"
+revision = 1

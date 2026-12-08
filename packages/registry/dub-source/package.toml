@@ -1,7 +1,7 @@
 kind = "source"
 name = "dub-source"
 version = "1.43.0"
-# The D package manager, built for the guest by d-browser-bundle. DUB
+# The D package manager, built for the guest by the ldc package. DUB
 # publishes no source archive as a release asset, so the pin is its tag
 # archive.
 

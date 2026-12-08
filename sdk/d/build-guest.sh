@@ -27,7 +27,7 @@ export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot guest-d "$REPO_ROOT/sysroot" libcxx)"
 
 # The resolver stages the pinned llvm-project source, as it does for the
-# d-browser-bundle package.
+# ldc package.
 kandelo_package_stage_source_dependency llvm-project-source "$work/llvm-pristine" "$work"
 kandelo_d_prepare_llvm_source "$work/llvm-pristine" "$work/llvm-source"
 rm -rf "$work/llvm-pristine"

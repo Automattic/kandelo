@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Build the in-guest D toolchain (LDC's ldc2 with DRuntime and Phobos built
+# inside Kandelo, and DUB) and install it into the package output, laid out
+# as the /usr tree it runs from. d-browser-bundle stages that output as the
+# lazy d.zip.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
@@ -15,7 +19,7 @@ case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) bootstrap_package=ldc-bootstrap-linux-x86_64 ;;
     Linux-aarch64) bootstrap_package=ldc-bootstrap-linux-aarch64 ;;
     *)
-        printf 'ERROR: d-browser-bundle has no LDC bootstrap compiler for %s %s.\n' "$(uname -s)" "$(uname -m)" >&2
+        printf 'ERROR: ldc has no LDC bootstrap compiler for %s %s.\n' "$(uname -s)" "$(uname -m)" >&2
         exit 2
         ;;
 esac
@@ -27,7 +31,7 @@ export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot d "${WASM_POSIX_SYSROOT:-$repo/sysroot}" libcxx)"
 source "$repo/sdk/d/lib.sh"
 
-kandelo_package_stage_primary_source d-browser-bundle "$work/ldc-pristine" "$work"
+kandelo_package_stage_primary_source ldc "$work/ldc-pristine" "$work"
 kandelo_package_stage_source_dependency llvm-project-source "$work/llvm-pristine" "$work"
 kandelo_package_stage_source_dependency dub-source "$work/dub-pristine" "$work"
 kandelo_package_stage_source_dependency "$bootstrap_package" "$work/bootstrap" "$work"
@@ -85,11 +89,21 @@ install -m 0644 "$work/ldc-pristine/runtime/phobos/LICENSE_1_0.txt" "$licenses/p
 install -m 0644 "$work/llvm-LICENSE.TXT" "$licenses/llvm/LICENSE.TXT"
 install -m 0644 "$work/dub-pristine/LICENSE" "$licenses/dub/LICENSE"
 
-bundle="$work/d.zip"
-bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$usr" "$bundle"
+# The three guest programs are the package's declared outputs; everything
+# else in the tree is installed beside them at its /usr path.
+out="${WASM_POSIX_DEP_OUT_DIR:?build-ldc.sh runs through the package resolver}"
+rm -rf "$out/bin" "$out/include" "$out/lib" "$out/share"
+mkdir -p "$out/bin"
+cp "$usr/bin/ldc2.conf" "$out/bin/ldc2.conf"
+cp -R "$usr/include" "$usr/lib" "$usr/share" "$out/"
+[ "$(cd "$usr" && find . -mindepth 1 -maxdepth 2 | LC_ALL=C sort | tr '\n' ' ')" = \
+    "./bin ./bin/dub ./bin/ldc2 ./bin/ldc2.conf ./include ./include/d ./lib ./lib/d ./libexec ./libexec/kandelo-d-link ./share ./share/licenses ./share/man " ] ||
+    { echo "build-ldc.sh: unexpected entries in the staged /usr tree" >&2; exit 1; }
 
-# The bundle's programs are already fork-instrumented and ABI-stamped by
-# sdk/d/lib.sh; the archive itself is not a Wasm module.
-export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
+# sdk/d/lib.sh already fork-instrumented and ABI-stamped these programs;
+# `auto` checks that each carries the complete contract it needs.
+export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
-install_local_binary d-browser-bundle "$bundle" d.zip
+install_local_binary ldc "$usr/bin/ldc2" ldc2.wasm
+install_local_binary ldc "$usr/bin/dub" dub.wasm
+install_local_binary ldc "$usr/libexec/kandelo-d-link" kandelo-d-link.wasm

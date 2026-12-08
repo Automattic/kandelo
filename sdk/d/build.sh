@@ -30,8 +30,8 @@ bash scripts/build-musl.sh --ensure --core-only
 export WASM_POSIX_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
 
 # The LDC release, URL and checksum come from the package manifest.
-kandelo_package_load_source_metadata packages/registry/d-browser-bundle
-kandelo_package_stage_verified_source d-browser-bundle "$work/ldc-pristine" "" \
+kandelo_package_load_source_metadata packages/registry/ldc
+kandelo_package_stage_verified_source ldc "$work/ldc-pristine" "" \
     "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$work"
 kandelo_d_prepare_ldc_source "$work/ldc-pristine" "$work/release-src"
 rm -rf "$work/ldc-pristine"

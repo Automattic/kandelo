@@ -12,13 +12,13 @@ and Phobos against Kandelo's wasm32 musl sysroot. The target is
 
 Build in the repository dev shell on ARM64 Linux with `ldmd2` from the
 official LDC 1.43.0 ARM64 Linux release. The script stages the LDC source
-pinned by the `d-browser-bundle` package manifest and prints the new SDK
+pinned by the `ldc` package manifest and prints the new SDK
 directory. It checks
 that LDC preserves the guest's binary128 `real` during compile-time
 evaluation before building the libraries. LDC uses host `real` precision
 for this evaluation. On ARM64 macOS that rounds away valid guest values,
 so this script refuses that build machine. The
-[`d-browser-bundle`](../../packages/registry/d-browser-bundle/README.md)
+[`ldc`](../../packages/registry/ldc/README.md)
 package does not have this limit: it builds DRuntime and Phobos inside
 Kandelo with the guest compiler, on any supported build machine.
 
@@ -132,9 +132,10 @@ which falls back to parsing the whole recipe first when DRuntime has no
 
 ## DUB and LDC inside a guest
 
-The optional [`d-browser-bundle`](../../packages/registry/d-browser-bundle/README.md)
-package builds the guest LDC, DRuntime, Phobos and DUB through the package
-resolver. It produces `d.zip`, which is mounted at `/usr`. The package and
+The optional [`ldc`](../../packages/registry/ldc/README.md) package builds
+the guest LDC, DRuntime, Phobos and DUB through the package resolver, and
+[`d-browser-bundle`](../../packages/registry/d-browser-bundle/README.md)
+stages them as `d.zip`, which is mounted at `/usr`. The `ldc` package and
 the scripts below share `lib.sh`. The package also rebuilds DRuntime and
 Phobos inside Kandelo with the guest ldc2, so their compile-time `real`
 values are binary128 on any build machine. The scripts suit development

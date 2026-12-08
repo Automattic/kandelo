@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build steps for Kandelo's D toolchain, shared by the development scripts
 # in this directory (build.sh, build-guest.sh, build-dub.sh) and the
-# d-browser-bundle package recipe. Source this file; do not execute it.
+# ldc package recipe. Source this file; do not execute it.
 #
 # Callers own their inputs: verified, unpacked sources (staged from the
 # package manifests, so there is one version, URL and checksum contract),

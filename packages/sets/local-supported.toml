@@ -28,7 +28,8 @@ dependency_only = [
 registry_non_roots = [
   { name = "node-native-lifetime-tests", reason = "unshipped native Node lifetime qualification fixture; resolved explicitly by diagnostic runs" },
   { name = "flang-browser-bundle", reason = "optional Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
-  { name = "d-browser-bundle", reason = "optional D compiler and DUB; a long build that compiles two LLVM trees and boots a Kandelo build machine, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "ldc", reason = "optional in-guest D compiler and DUB; a long build that compiles two LLVM trees and boots a Kandelo build machine, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "d-browser-bundle", reason = "lazy ZIP of the optional D compiler and DUB; resolve explicitly instead of blocking the standard shell and automatic builds" },
 ]
 
 [[packages]]
