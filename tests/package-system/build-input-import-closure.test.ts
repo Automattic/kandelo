@@ -32,16 +32,12 @@ describe("package build input import closure", () => {
       "host/src/process.ts",
       "host/src/kernel-worker.ts",
     ]) {
-      // Images whose builders boot NodeKernelHost (opcache prewarm for the
-      // PHP family, Python bytecode prewarm for nginx-python, the staged
-      // product path for ruby-todo) carry the whole host runtime in their
-      // cache identity. The nginx-only and Redis images use just the
-      // narrower VFS/resolver boundaries and therefore must not appear here.
+      // Build guests and the legacy family builders track the host runtime.
+      // The Rust assemblers that only run a layout audit track its VFS reader.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
         "nginx-php-vfs",
         "nginx-python-vfs",
-        "ruby-todo-vfs",
         "web-stack-vfs",
         "wordpress",
         "wordpress-family-vfs",

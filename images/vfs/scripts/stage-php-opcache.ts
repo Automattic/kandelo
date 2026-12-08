@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CACHE_DIR, prewarmOpcache } from "./opcache-prewarm";
-import { createShellDerivedImageFilesystem } from "./package-shell-vfs-build";
+import { loadBuildGuestImage } from "./build-guest-image";
 
 const [input, php, kernel, output, sourceRoot, seed, ...extra] = process.argv.slice(2);
 if (!input || !php || !kernel || !output || !sourceRoot || seed === undefined || extra.length) {
@@ -11,8 +11,7 @@ if (!input || !php || !kernel || !output || !sourceRoot || seed === undefined ||
 if (!/^\d+$/.test(seed) || !Number.isSafeInteger(Number(seed))) {
   throw new Error("The PHP cache seed must be a non-negative integer");
 }
-const fs = createShellDerivedImageFilesystem();
-fs.loadImage(new Uint8Array(readFileSync(input)));
+const fs = loadBuildGuestImage(input);
 const { uid, gid } = fs.lstat(CACHE_DIR);
 await prewarmOpcache(fs, {
   sourceRoots: [sourceRoot],

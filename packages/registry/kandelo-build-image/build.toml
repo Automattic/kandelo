@@ -12,6 +12,11 @@ inputs = [
   "tools/mkrootfs/src/lazy-file.ts",
   "images/vfs/scripts/filesystem-layout.ts",
   "scripts/check-image-layout.ts",
+  "web-libs/kandelo-session/src/demo-config.ts",
+  "web-libs/kandelo-session/src/demo-config-vfs.ts",
+  "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/session-dependencies.ts",
+  "web-libs/kandelo-session/src/game-levels.ts",
 
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
   "images/vfs/scripts/build-kandelo-build-image.ts",
