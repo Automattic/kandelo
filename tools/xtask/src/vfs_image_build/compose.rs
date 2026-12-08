@@ -450,6 +450,9 @@ fn compose(
     let mut reused_files = BTreeSet::new();
     for stage in stages.iter_mut() {
         resolve_groups(stage, source)?;
+        if shell {
+            super::shell_checks::bind_sessions(stage, inputs.repo)?;
+        }
         for entry in stage.iter() {
             if matches!(entry.content, Content::ArchiveMemberMetadata { .. })
                 && !updated_members.insert(entry.path.clone())

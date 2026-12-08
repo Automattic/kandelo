@@ -9,7 +9,7 @@ use super::{
     read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
 use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
@@ -107,10 +107,17 @@ fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<ShellPla
     for (_, entries) in &sections {
         validate_manifest_entries(entries)?;
     }
+    let recipe = crate::pkg_manifest::DepsManifest::load(&config.join("package.toml"))?;
+    let dependencies = recipe
+        .depends_on
+        .iter()
+        .map(|dep| dep.name.as_str())
+        .collect::<BTreeSet<_>>();
     let mut demo = Some(shell_demo::prepare_files(
         &config.join("source-rootfs-shell-demo.json"),
         &config.join("source-rootfs-shell-demo-profiles.json"),
         selection,
+        Some(&dependencies),
     )?);
     let mut sdk = shell_sdk::prepare(sections.iter().flat_map(|(_, entries)| entries), selection)?;
     let mut catalog = None;

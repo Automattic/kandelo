@@ -12,6 +12,67 @@ const EXCHANGE_DIRECTORY: &str = "/etc/kandelo/exchange-handlers.d";
 const BASH_ALIASES: [&str; 2] = ["/bin/bash", "/bin/sh"];
 
 #[derive(Deserialize)]
+struct SessionOwner {
+    kind: String,
+    version: u32,
+    package: String,
+}
+
+fn check_session_owner(bytes: &[u8], owner: &str) -> Result<(), String> {
+    let document: SessionOwner = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid activity declaration: {error}"))?;
+    if document.kind != "kandelo-package-sessions" || document.version != 1 {
+        return Err("unsupported activity declaration kind or version".into());
+    }
+    if document.package != owner {
+        return Err(format!(
+            "activity belongs to {}, expected {owner}",
+            document.package
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn bind_sessions(entries: &mut [Entry], repo: &Path) -> Result<(), String> {
+    for entry in entries {
+        let (owner, source) = if entry
+            .path
+            .starts_with("/usr/share/kandelo/session-clients/")
+        {
+            match &entry.content {
+                Content::File(Some(path)) => (entry.id.as_deref(), path),
+                _ => return Err(format!("{}: client activity requires src=", entry.location)),
+            }
+        } else if entry.path.starts_with("/usr/share/kandelo/sessions/") {
+            match &entry.content {
+                Content::Artifact {
+                    path,
+                    lazy_url: None,
+                    ..
+                } => (entry.package.as_deref(), path),
+                _ => {
+                    return Err(format!(
+                        "{}: activity requires an eager artifact=",
+                        entry.location
+                    ));
+                }
+            }
+        } else {
+            continue;
+        };
+        let owner =
+            owner.ok_or_else(|| format!("{}: activity is missing its owner", entry.location))?;
+        let source = repo.join(source);
+        let bytes =
+            crate::local_build::read_stable_file(&source, 1, 65_536, "activity declaration")?;
+        check_session_owner(&bytes, owner)
+            .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))?;
+        entry.content = Content::Generated(bytes);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TerminalSession {
     version: u32,
@@ -232,6 +293,17 @@ pub(super) fn check_eager_programs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verifies_activity_ownership_before_installing_source_bytes() {
+        let session = br#"{"kind":"kandelo-package-sessions","version":1,"package":"termchat","offers":[],"joins":[]}"#;
+        check_session_owner(session, "termchat").unwrap();
+        assert!(
+            check_session_owner(session, "less")
+                .unwrap_err()
+                .contains("expected less")
+        );
+    }
 
     #[test]
     fn validates_the_inherited_terminal_declaration() {

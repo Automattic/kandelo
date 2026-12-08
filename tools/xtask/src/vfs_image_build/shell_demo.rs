@@ -69,6 +69,7 @@ fn prepare(
     mut base: Object,
     mut overlay: Object,
     selection: Option<&Selection>,
+    shell_dependencies: Option<&BTreeSet<&str>>,
 ) -> Result<Vec<u8>, String> {
     if overlay
         .0
@@ -94,6 +95,13 @@ fn prepare(
     let mut selected = Object::default();
     for (id, profile) in profiles.0 {
         let requires = requirements(&id, &profile)?;
+        if let Some(known) = shell_dependencies
+            && let Some(package) = requires.difference(known).next()
+        {
+            return Err(format!(
+                "demo profile {id:?} requires {package}, which is not a direct shell dependency"
+            ));
+        }
         if selection.is_none_or(|selection| {
             requires
                 .iter()
@@ -125,8 +133,9 @@ pub(super) fn prepare_files(
     base: &Path,
     overlay: &Path,
     selection: Option<&Selection>,
+    shell_dependencies: Option<&BTreeSet<&str>>,
 ) -> Result<Vec<u8>, String> {
-    prepare(load(base)?, load(overlay)?, selection)
+    prepare(load(base)?, load(overlay)?, selection, shell_dependencies)
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -142,7 +151,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         [flag, path] if flag == "--selection" => Some(Selection::load(Path::new(path))?),
         _ => return Err(USAGE.into()),
     };
-    let bytes = prepare_files(Path::new(base), Path::new(overlay), selection.as_ref())?;
+    let bytes = prepare_files(
+        Path::new(base),
+        Path::new(overlay),
+        selection.as_ref(),
+        None,
+    )?;
     std::fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
 }
 
@@ -159,6 +173,7 @@ mod tests {
             serde_json::from_str(base).unwrap(),
             serde_json::from_str(overlay).unwrap(),
             Some(&selection),
+            Some(&BTreeSet::from(["less", "vim"])),
         )
         .unwrap();
         let expected = "{\n  \"version\": 1,\n  \"defaultProfile\": \"shell\",\n  \"profiles\": {\n    \"shell\": {\n      \"requires\": [],\n      \"guide\": {\n        \"title\": \"First\",\n        \"summary\": \"Second\"\n      }\n    },\n    \"less\": {\n      \"requires\": [\n        \"less\"\n      ]\n    }\n  }\n}\n";
@@ -175,7 +190,8 @@ mod tests {
             prepare(
                 serde_json::from_str(base).unwrap(),
                 serde_json::from_str(drift).unwrap(),
-                None
+                None,
+                None,
             )
             .unwrap_err()
             .contains("differs from existing profile")
@@ -184,10 +200,33 @@ mod tests {
             prepare(
                 serde_json::from_str(base).unwrap(),
                 serde_json::from_str(another).unwrap(),
-                Some(&select_none)
+                Some(&select_none),
+                None,
             )
             .unwrap_err()
             .contains("missing from this selection")
+        );
+    }
+
+    #[test]
+    fn checks_requirements_even_for_omitted_profiles() {
+        let selection = serde_json::from_str(r#"{"schema":1,"packages":["less"]}"#).unwrap();
+        let result = prepare(
+            serde_json::from_str(
+                r#"{"version":1,"defaultProfile":"shell","profiles":{"shell":{}}}"#,
+            )
+            .unwrap(),
+            serde_json::from_str(
+                r#"{"version":1,"profiles":{"unused":{"requires":["obsolete"]}}}"#,
+            )
+            .unwrap(),
+            Some(&selection),
+            Some(&BTreeSet::from(["less"])),
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .contains("obsolete, which is not a direct shell dependency")
         );
     }
 }
