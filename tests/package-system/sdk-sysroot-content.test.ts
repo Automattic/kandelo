@@ -39,9 +39,13 @@ const MUSL_RECEIPT_FILES = [
   "lib/crt1.o",
   "lib/crti.o",
   "lib/crtn.o",
+  "lib/libEGL.a",
+  "lib/libGLESv2.a",
   "lib/libc.a",
   "lib/libkandelo-mprotect.a",
   "lib/libkandelo-ucontext-unsupported.a",
+  "lib/pkgconfig/egl.pc",
+  "lib/pkgconfig/glesv2.pc",
 ];
 // The rest of the declared SDK sysroot: musl files outside the receipt and
 // the platform graphics libraries.
@@ -52,8 +56,6 @@ const SDK_FILES = [
   "lib/Scrt1.o",
   "lib/__main_void.o",
   "lib/__main_void_adapter.o",
-  "lib/libEGL.a",
-  "lib/libGLESv2.a",
   "lib/libcrypt.a",
   "lib/libdl.a",
   "lib/libdrm.a",
@@ -64,9 +66,7 @@ const SDK_FILES = [
   "lib/librt.a",
   "lib/libutil.a",
   "lib/libxnet.a",
-  "lib/pkgconfig/egl.pc",
   "lib/pkgconfig/gbm.pc",
-  "lib/pkgconfig/glesv2.pc",
   "lib/pkgconfig/libdrm.pc",
   "lib/rcrt1.o",
   "lib/sigsetjmp_helpers.o",

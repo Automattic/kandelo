@@ -375,6 +375,9 @@ imports the generated opcode cache as a staged tree during final composition.
 Nginx with Python uses the same staging process for bytecode. Its manifest
 replaces the shell's deferred Python archive with the resident interpreter
 and standard library before running the build guest.
+The standalone Kandelo SDK stages the verified sysroot and matching Clang
+resource headers, then uses the manifest to install them alongside libc++,
+the driver, and the SDK's command aliases.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

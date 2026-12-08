@@ -10,7 +10,8 @@ import sys
 
 # These consumers inspect, stage, or generate the allowance.
 ALLOWANCE_READERS_AND_GENERATORS = {
-    "images/vfs/scripts/build-kandelo-sdk-vfs-image.ts",  # Stages the SDK.
+    "host/test/kgpu-gl-link.test.ts",  # Checks the actual SDK allowance.
+    "images/vfs/scripts/build-kandelo-sdk-vfs-image.sh",  # Checks the staged SDK.
     "packages/registry/ffmpeg/audit-configure.sh",  # Checks finished Wasm imports.
     "scripts/test-install-local-binary-sealed.sh",  # Stages a verifier fixture.
     "scripts/test-install-local-generation.sh",  # Stages a verifier fixture.
