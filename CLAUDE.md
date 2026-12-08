@@ -93,6 +93,13 @@ outside `.context/` in `test-results/`. Copy any evidence needed after
 archival into retained storage before removing the workspace. See
 [`docs/repository-organization.md`](docs/repository-organization.md#worktree-local-storage)
 for storage ownership and cleanup.
+Do not commit benchmark results, profiles, charts, or dated measurement
+reports without both a documented reason the evidence must be versioned and
+explicit maintainer approval for the specific artifacts before committing.
+A request to run benchmarks or report results does not grant that approval.
+Summarize results in the PR and link retained evidence when reviewers need it.
+This rule covers generated output. Reusable benchmarks and correctness tests
+belong with their source.
 Run `python3 scripts/retained_context.py` before preparing a handoff or
 archiving. Treat size warnings as a prompt for ongoing cleanup, not a cap.
 Use `agent-job start --discard-on-success` only when the entire successful
