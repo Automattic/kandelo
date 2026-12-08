@@ -47,7 +47,7 @@ The two six-round Firefox blocks disagreed on the direction of the effect. A fur
 
 MariaDB 10.5.28 starts with its packaged Aria bootstrap SQL, creates a table and writes the sum of three inserted values to a guest file. Ordinary execution produced the expected value of 51 on all four engines. Both grouped variants exited with status 139 on Node.js, Chromium, Firefox and WebKit. Grouped execution on the published parent `7b287a1a7a` also failed on Node.js.
 
-A diagnostic run on Node traced thread 103 unmapping 393,216 bytes starting at `0x09d40000`. The next failing four-byte store addressed `0x09d9fcdc` inside that range, 148 bytes below the thread's entry stack pointer. Its page-table entry was zero. The wasm32 musl implementation of `__unmapself` calls `munmap` on its own stack and then calls the exit syscall. Grouped execution enforces that unmap. The bootstrap supplies a correctness result for ordinary execution. A grouped timing comparison requires a successful bootstrap. [Wasm pthread teardown](../../libc/musl-overlay/src/thread/wasm32posix/__unmapself.c)
+A diagnostic run on Node traced thread 103 unmapping 393,216 bytes starting at `0x09d40000`. The next failing four-byte store addressed `0x09d9fcdc` inside that range, 148 bytes below the thread's entry stack pointer. Its page-table entry was zero. In those guest binaries, musl called `munmap` on its own stack and then issued the exit syscall. Grouped execution enforced the unmap. After libc switched to a teardown stack and MariaDB was rebuilt, ordinary and grouped guests completed the same SQL on all four engines. [Follow-up validation and executable hashes](2026-12-07-stacked-safepoint-validation.md#mariadb-correctness)
 
 ## Gzip and fork
 

@@ -47,7 +47,14 @@ The repeat measures how reproducible the fork and exec differences were under th
 
 ## MariaDB correctness
 
-On Node.js, Chromium, Firefox and WebKit, ordinary MariaDB on both revisions completed the Aria bootstrap and returned a sum of 51. Grouped MariaDB exited 139 on all eight engine/revision combinations. The [investigation](2026-12-07-grouped-application-access.md) traced a store to a detached pthread's just-unmapped stack. Grouped MariaDB has no successful elapsed-time result here.
+On Node.js, Chromium, Firefox and WebKit, ordinary MariaDB on both revisions completed the Aria bootstrap and returned a sum of 51. Grouped MariaDB exited 139 on all eight engine/revision combinations. The [investigation](2026-12-07-grouped-application-access.md) traced a store to a detached pthread's just-unmapped stack. That comparison used guest binaries linked with the old libc.
+
+Rebuilding MariaDB 10.5.28 with the detached-thread fix in `a954ba0e15` made the bootstrap pass in all eight follow-up runs. On Node.js, Chromium, Firefox and WebKit, both ordinary and grouped guests exited zero and wrote the expected sum of 51. The host verified the selected backend on every run. The PR kernel, base disk image, SQL, arguments and host settings matched the earlier failing run. Each configuration ran once to verify correctness.
+
+| Rebuilt MariaDB executable | SHA-256 |
+|---|---|
+| Ordinary wasm32 | `3d7741a8d1fcc6b5aca13cd9d193ab528b0d9496d69cc7040081e78423c1328d` |
+| Grouped wasm32 | `4cdc27f6b601505a6b4b0afa8cd51fcedd935789bf9d810864ffc11a22fc61d9` |
 
 ## Input identities
 
