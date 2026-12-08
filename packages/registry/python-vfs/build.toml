@@ -4,6 +4,8 @@ inputs = [
   "packages/registry/python-vfs/python-demo.json",
   "images/vfs/manifests/products/python.kandelo-manifest",
   "images/vfs/scripts/build-python-vfs-image.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
   # The independent layout and demo audit reads the finished disk.
   "scripts/check-image-layout.ts",

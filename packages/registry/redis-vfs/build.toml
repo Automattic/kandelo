@@ -12,6 +12,8 @@ inputs = [
   "packages/registry/redis-vfs/app",
   "scripts/package-build-roots.sh",
   "packages/registry/redis-vfs/sessions.json",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
   # The independent audit reads the staged disk before publication.
   "scripts/check-image-layout.ts",

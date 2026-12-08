@@ -9,6 +9,8 @@ inputs = [
   "images/rootfs/etc/group",
   "packages/registry/nginx/nginx-demo.json",
   "packages/registry/nginx-vfs/sessions.json",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
   # The independent audit reads the staged disk before publication.
   "scripts/check-image-layout.ts",
