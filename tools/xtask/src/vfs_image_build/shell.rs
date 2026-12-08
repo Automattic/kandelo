@@ -243,7 +243,7 @@ fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Res
     }
     let ShellPlan { stages, omitted } = prepare_stages(repo, selection)?;
     let (image, eager) = compose::assemble(
-        &base,
+        Some(&base),
         stages,
         compose::Inputs {
             source_tree: &repo.join("images/rootfs"),

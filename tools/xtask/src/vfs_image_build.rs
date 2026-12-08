@@ -32,7 +32,7 @@ mod staged_tree;
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
-With --base <disk>, apply manifests in order; path#section selects one stage and path#* selects all stages.\n\
+With --base <disk> or --standalone-product, path#section selects one stage and path#* selects all stages.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
@@ -978,12 +978,46 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let (image, eager_content) = if let Some(base) = base {
-        if kernel_abi.is_some() || seen.contains("--sab-size") {
+    let standalone_capacity = || {
+        let capacity = match capacity {
+            Some(value) => value,
+            None => sab_size
+                .checked_mul(4)
+                .ok_or("default capacity overflows")?,
+        };
+        if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
+            return Err("capacity must cover a positive --sab-size and fit in i64");
+        }
+        Ok(capacity)
+    };
+    if base.is_none() {
+        for flag in [
+            "--selection",
+            "--resolver-handoffs",
+            "--inherited-manifest",
+            "--inode-capacity",
+            "--reuse-inherited",
+        ] {
+            if seen.contains(flag) {
+                return Err(format!("{flag} requires --base"));
+            }
+        }
+    }
+    let staged_product = standalone_product && manifests.iter().any(|path| path.contains('#'));
+    let (image, eager_content) = if base.is_some() || staged_product {
+        if base.is_some() && (kernel_abi.is_some() || seen.contains("--sab-size")) {
             return Err(
                 "--base inherits ABI metadata and uses --max-size to override capacity".into(),
             );
         }
+        let (capacity, compose_metadata) = if staged_product {
+            (
+                Some(standalone_capacity()?),
+                compose::Metadata::Standalone(&metadata),
+            )
+        } else {
+            (capacity, compose_metadata)
+        };
         compose::run(
             base,
             &manifests,
@@ -1006,26 +1040,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             &artifacts,
         )?
     } else {
-        for flag in [
-            "--selection",
-            "--resolver-handoffs",
-            "--inherited-manifest",
-            "--inode-capacity",
-            "--reuse-inherited",
-        ] {
-            if seen.contains(flag) {
-                return Err(format!("{flag} requires --base"));
-            }
-        }
-        let capacity = match capacity {
-            Some(value) => value,
-            None => sab_size
-                .checked_mul(4)
-                .ok_or("default capacity overflows")?,
-        };
-        if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
-            return Err("capacity must cover a positive --sab-size and fit in i64".into());
-        }
+        let capacity = standalone_capacity()?;
         let mut entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
         if resolver_artifacts {
             let inherited = BTreeMap::new();
@@ -1047,11 +1062,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             epoch * 1000,
             &metadata,
         )?;
-        if standalone_product {
-            validate_product_image(&image, capacity)?;
-        }
         (image, None)
     };
+    if standalone_product {
+        validate_product_image(&image, standalone_capacity()?)?;
+    }
     let bytes = if compress {
         compress_image(&image).map_err(|error| format!("compress image: {error}"))?
     } else {

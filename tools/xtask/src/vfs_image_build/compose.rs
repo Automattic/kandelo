@@ -111,6 +111,7 @@ pub(super) struct Export<'a> {
 pub(super) enum Metadata<'a> {
     Inherited,
     Json(&'a Path),
+    Standalone(&'a [u8]),
     Shell(Option<&'a Selection>),
     ShellDerived,
 }
@@ -155,12 +156,16 @@ fn export_metadata(
     inherited_disk: Option<&derived::BaseImage>,
     capacity: u64,
 ) -> Result<Vec<u8>, String> {
+    if let Metadata::Standalone(bytes) = source {
+        return Ok(bytes.to_vec());
+    }
     let read_error = |error| format!("read base image metadata: {error:?}");
     let mut inherited = vec![0; rootfs::copy_image_metadata(None).map_err(read_error)?];
     rootfs::copy_image_metadata(Some(&mut inherited)).map_err(read_error)?;
     let label;
     let output = match source {
         Metadata::Inherited => return Ok(inherited),
+        Metadata::Standalone(_) => unreachable!("handled without a base image"),
         Metadata::Json(path) => {
             label = path.display().to_string();
             read_metadata(path)?
@@ -289,7 +294,7 @@ pub(super) fn bind_artifact(
 }
 
 pub(super) fn run(
-    base: &Path,
+    base: Option<&Path>,
     manifests: &[&str],
     inputs: Inputs<'_>,
     output: Export<'_>,
@@ -324,13 +329,16 @@ pub(super) fn run(
 }
 
 pub(super) fn assemble(
-    base: &Path,
+    base: Option<&Path>,
     mut stages: Vec<Vec<Entry>>,
     inputs: Inputs<'_>,
     output: Export<'_>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let derived = matches!(output.metadata, Metadata::ShellDerived);
-    let (disk, identity) = read_disk(base, derived)?;
+    let (disk, identity) = base
+        .map(|path| read_disk(path, derived))
+        .transpose()?
+        .unwrap_or_default();
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
     let budget = rootfs::io_budget_usage().1;
     if derived {
@@ -338,8 +346,14 @@ pub(super) fn assemble(
             .map_err(|error| format!("set derived image I/O budget: {error:?}"))?;
     }
     let result = (|| {
-        rootfs::load_image_for_composition(disk.len() as u64, image_source(&disk))
-            .map_err(|error| format!("load base image: {error:?}"))?;
+        if base.is_some() {
+            rootfs::load_image_for_composition(disk.len() as u64, image_source(&disk))
+                .map_err(|error| format!("load base image: {error:?}"))?;
+        } else {
+            rootfs::reset();
+            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1)
+                .map_err(|error| format!("create root: {error:?}"))?;
+        }
         super::inherit::resolve(&mut stages)?;
         bind_stages(&mut stages, &inputs)?;
         compose(&disk, &mut stages, inputs, output, identity.as_ref())
@@ -919,7 +933,7 @@ mod tests {
         let overlay = repo.join("overlay.kandelo-manifest");
         let apply = |copies| {
             run(
-                &base,
+                Some(&base),
                 &vec![overlay.to_str().unwrap(); copies],
                 Inputs {
                     source_tree: repo,
@@ -992,7 +1006,7 @@ mod tests {
         fs::write(&overlay, materialize).unwrap();
         let apply = || {
             run(
-                &base,
+                Some(&base),
                 &[overlay.to_str().unwrap()],
                 Inputs {
                     source_tree: repo,
@@ -1085,7 +1099,7 @@ mod tests {
         let file = repo.join("metadata.json");
         let apply = || {
             run(
-                &base,
+                Some(&base),
                 &[manifest.to_str().unwrap()],
                 Inputs {
                     source_tree: repo,
@@ -1200,7 +1214,7 @@ mod tests {
         let collision = section("collision");
         let overlay = |stages: &[&str]| {
             run(
-                &base,
+                Some(&base),
                 stages,
                 Inputs {
                     source_tree: repo,
@@ -1296,7 +1310,7 @@ mod tests {
         let overlay_path = overlay.to_str().unwrap();
         let apply = |reuse_inherited, manifests: &[&str]| {
             run(
-                &base,
+                Some(&base),
                 manifests,
                 Inputs {
                     source_tree: repo,
@@ -1410,7 +1424,7 @@ mod tests {
         };
         let apply = || {
             run(
-                &base,
+                Some(&base),
                 &[&format!("{}#*", manifest.display())],
                 Inputs {
                     source_tree: &repo,
@@ -1515,5 +1529,72 @@ mod tests {
         ] {
             assert!(super::super::parse_entry(entry, "fixture".into()).is_err());
         }
+    }
+
+    #[test]
+    fn standalone_stages_install_fallbacks_and_reject_required_inheritance() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let shared = root.join("shared.kandelo-manifest");
+        let manifest = root.join("image.kandelo-manifest");
+        let source = root.join("file");
+        fs::write(&source, b"staged bytes").unwrap();
+        fs::write(
+            &manifest,
+            "# @include shared.kandelo-manifest#files\n\
+             # @section links\n/usr/bin/demo l 0777 target=/usr/bin/tool\n",
+        )
+        .unwrap();
+        let build = || {
+            run(
+                None,
+                &[&format!("{}#*", manifest.display())],
+                Inputs {
+                    source_tree: &root,
+                    repo: &root,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: Some(4 << 20),
+                    inode_capacity: None,
+                    metadata: Metadata::Standalone(b"{}"),
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+        };
+        fs::write(
+            &shared,
+            "# @section files\n/usr/bin/tool f 0755 src=file inherit=prefer\n",
+        )
+        .unwrap();
+        let image = build().unwrap().0;
+        let described = describe_container(&image, "standalone image").unwrap();
+        assert!(
+            described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/usr/bin/tool")
+        );
+        assert!(
+            described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/usr/bin/demo")
+        );
+
+        fs::write(
+            &shared,
+            "# @section files\n/usr/bin/tool f 0755 inherit=required\n",
+        )
+        .unwrap();
+        assert!(
+            matches!(build(), Err(error) if error.contains("base image must provide /usr/bin/tool"))
+        );
     }
 }

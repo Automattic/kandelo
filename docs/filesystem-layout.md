@@ -242,10 +242,12 @@ Each image groups its declarations in one manifest. Shared layers can have
 their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next
 section heading, an include, or the end of the file.
-Pass `path#*` with `--base` to apply all stages in file order. Between
-stages, `# @include shared.kandelo-manifest#section` inserts a named stage
-from a manifest in the same directory or below it. Included files and explicit
-stages participate in the same overlay collision checks.
+Pass `path#*` with `--base` or `--standalone-product` to apply all stages
+in file order. A standalone product starts from an empty filesystem, so
+shared stages use their declared fallbacks. Between stages,
+`# @include shared.kandelo-manifest#section` inserts a named stage from a
+manifest in the same directory or below it. Included files and explicit stages
+participate in the same overlay collision checks.
 The native shell builder applies the shell's sections in file order. The
 early eager archive section installs terminfo before the program overlays.
 The later eager archive section installs desktop device data alongside the
