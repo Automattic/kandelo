@@ -1,46 +1,32 @@
-import { installProductManifest, readProductManifest } from "./product-manifest";
-/**
- * Build a VFS image for running php-src PHPT runtime tests in the browser.
- *
- * The image contains:
- *   - /bin/sh plus standard shell utilities for PHP's shell-backed exec APIs
- *   - /usr/bin/php
- *   - /var/lib/kandelo-tests/php/<test directories containing .phpt files>
- *
- * The Playwright-side runner parses each .phpt file and writes transient
- * PHP scripts into the restored image before spawning /usr/bin/php.
- */
+/** Prepare the PHP PHPT suite and its package artifacts for the native image composer. */
 import {
+  chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { KandeloImageFs } from "../lib/kandelo-image-fs";
-import {
-  ensureDirRecursive,
-  writeVfsBinary,
-} from "../../../host/src/vfs/image-helpers";
+import { fileURLToPath } from "node:url";
 import { findRepoRoot, tryResolveBinary } from "../../../host/src/binary-resolver";
 import { preparePhpTestFixtures } from "./php-test-fixtures";
 import { ensureSourceExtract } from "./source-extract-helper";
 import {
-  exactVfsImageMetadata,
-  saveImage,
-  type ExactVfsImageAbi,
-  walkAndWrite,
-} from "./vfs-image-helpers";
-import { resolvePackageRuntimeFile } from "../../../scripts/package-runtime-file";
+  prepareRuntimeMetadataXtask,
+  readPackageRuntimeFileContract,
+  resolvePackageRuntimeFile,
+} from "../../../scripts/package-runtime-file";
 
 const DEFAULT_FS_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -96,18 +82,22 @@ interface PhpTestFingerprintInputs {
 
 function phpTestVfsFingerprint(inputs: PhpTestFingerprintInputs): string {
   const hash = createHash("sha256");
-  hash.update(`php-test-vfs-v2\0max=${inputs.maximumBytes}\0`);
+  hash.update(`php-test-vfs-v3\0max=${inputs.maximumBytes}\0`);
   hashInputPath(hash, "builder", fileURLToPath(import.meta.url));
   hashInputPath(
     hash,
     "fixture-preparation",
     join(dirname(fileURLToPath(import.meta.url)), "php-test-fixtures.ts"),
   );
-  hashInputPath(
-    hash,
-    "helpers",
-    join(dirname(fileURLToPath(import.meta.url)), "vfs-image-helpers.ts"),
-  );
+  const repo = fileURLToPath(new URL("../../..", import.meta.url));
+  for (const path of [
+    "images/vfs/scripts/build-php-test-vfs-image.sh",
+    "images/vfs/manifests/products/php-test.kandelo-manifest",
+    "tools/xtask/src/vfs_image_build.rs",
+    "tools/xtask/src/vfs_image_build",
+    "crates/runtime-core/src",
+    "Cargo.lock",
+  ]) hashInputPath(hash, path, join(repo, path));
   hashInputPath(hash, "source", inputs.sourceRoot);
   hashInputPath(hash, "fixtures", inputs.fixtureRoot);
   hashInputPath(hash, "rootfs", inputs.rootfsPath);
@@ -194,34 +184,20 @@ function collectPhptSupportDirs(sourceRoot: string, phptDirs: string[]): string[
 }
 
 function copySupportFiles(
-  fs: KandeloImageFs,
   sourceRoot: string,
   dir: string,
   mount: string,
 ): number {
   const relDir = relative(sourceRoot, dir);
-  const destDir = relDir ? `${mount}/${relDir}` : mount;
-  ensureDirRecursive(fs, destDir);
+  const destDir = join(mount, relDir);
+  mkdirSync(destDir, { recursive: true, mode: 0o755 });
   let count = 0;
   for (const entry of readdirSync(dir)) {
     if (!isSupportFileName(entry)) continue;
     const relPath = relDir ? `${relDir}/${entry}` : entry;
     if (shouldExclude(sourceRoot, relPath)) continue;
     const full = join(dir, entry);
-    const st = lstatSync(full);
-    const dest = `${destDir}/${entry}`;
-    if (st.isSymbolicLink()) {
-      fs.symlink(readlinkSync(full), dest);
-      count++;
-    } else if (st.isFile()) {
-      writeVfsBinary(
-        fs,
-        dest,
-        new Uint8Array(readFileSync(full)),
-        st.mode & 0o7777,
-      );
-      count++;
-    }
+    if (stageFixture(full, join(destDir, entry))) count++;
   }
   return count;
 }
@@ -278,42 +254,42 @@ function isGeneratedPhptArtifact(sourceRoot: string, relPath: string): boolean {
   return false;
 }
 
-export interface PhpTestVfsInputs {
-  baseImage: Uint8Array;
-  php: Uint8Array;
-  phpFpm?: Uint8Array;
-  extensions: Readonly<Record<string, Uint8Array>>;
-  icuData?: Uint8Array;
-  sourceDirectory: string;
-  fixtureDirectory: string;
-  outputPath: string;
-  targetAbi?: ExactVfsImageAbi;
-  maximumBytes?: number;
+function stageFixture(source: string, destination: string): boolean {
+  const stat = lstatSync(source);
+  if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(source), destination);
+  } else if (stat.isFile()) {
+    copyFileSync(source, destination);
+    chmodSync(destination, stat.mode & 0o7777);
+  } else {
+    return false;
+  }
+  return true;
 }
 
-export async function buildPhpTestVfsImage(
-  inputs: PhpTestVfsInputs,
-): Promise<void> {
-  if (!existsSync(inputs.sourceDirectory)) {
-    throw new Error(`PHP test source input is missing: ${inputs.sourceDirectory}`);
-  }
-  if (!existsSync(inputs.fixtureDirectory)) {
-    throw new Error(`PHP fixture input is missing: ${inputs.fixtureDirectory}`);
-  }
-  if (inputs.php.byteLength === 0) throw new Error("PHP executable input is empty");
-  for (const [name, bytes] of Object.entries(inputs.extensions)) {
-    if (!/^[A-Za-z0-9_+-]+\.so$/.test(name) || bytes.byteLength === 0) {
-      throw new Error(`PHP extension input is invalid: ${name}`);
+function stageTestTree(sourceRoot: string, directory: string, destination: string): number {
+  mkdirSync(destination, { recursive: true, mode: 0o755 });
+  let count = 0;
+  for (const child of readdirSync(directory, { withFileTypes: true })) {
+    const source = join(directory, child.name);
+    if (shouldExclude(sourceRoot, relative(sourceRoot, source))) continue;
+    const target = join(destination, child.name);
+    if (child.isDirectory()) {
+      mkdirSync(target, { recursive: true });
+      count += stageTestTree(sourceRoot, source, target);
+      chmodSync(target, lstatSync(source).mode & 0o7777);
+    } else if (stageFixture(source, target)) {
+      count++;
     }
   }
-  if ((inputs.extensions["intl.so"] !== undefined) !== (inputs.icuData !== undefined)) {
-    throw new Error("PHP intl.so and icu.dat must be supplied together");
-  }
-  const maximumBytes = inputs.maximumBytes ?? DEFAULT_FS_MAX_BYTES;
+  return count;
+}
+
+function prepareTests(sourceDirectory: string, fixtureDirectory: string, mount: string): void {
   const stagingRoot = mkdtempSync(join(tmpdir(), "kandelo-php-vfs-source-"));
   const phpSrc = join(stagingRoot, "php-src");
   try {
-    cpSync(inputs.sourceDirectory, phpSrc, {
+    cpSync(sourceDirectory, phpSrc, {
       recursive: true,
       dereference: false,
       filter: (path) => {
@@ -321,95 +297,37 @@ export async function buildPhpTestVfsImage(
         return base !== ".git" && base !== ".deps" && base !== ".libs";
       },
     });
-    preparePhpTestFixtures(phpSrc, inputs.fixtureDirectory);
-
-    console.log("==> Building PHP PHPT test VFS image");
-    // The load AUTHENTICATES: verification runs inside the module's
-    // `sm_load_image`, so the base gains its authority only after its
-    // activation cohorts checked out.
-    const fs = KandeloImageFs.create();
-    fs.loadImage(inputs.baseImage);
-    if (inputs.targetAbi !== undefined) {
-      const metadata = fs.getImageMetadata();
-      if (
-        metadata?.kernelAbi !== inputs.targetAbi.version ||
-        metadata.abiSnapshotSha256 !== inputs.targetAbi.snapshotSha256
-      ) {
-        throw new Error("PHP test base product ABI differs from its target");
-      }
-    }
-    // A capacity REQUEST the export reads, not a rebuild of the tree. The old
-    // path copied everything into a freshly sized filesystem because a
-    // `SharedArrayBuffer` cannot be asked to mean something different after the
-    // fact; the module sizes the image when it EXPORTS, so raising the ceiling
-    // costs nothing until the contents need it.
-    if (fs.exportCapacityBytes() < maximumBytes) {
-      fs.setImageCapacity(maximumBytes);
-    }
-    installProductManifest(fs, "php-test#base", { php: inputs.php });
-    if (inputs.phpFpm !== undefined) {
-      installProductManifest(fs, "php-test#fpm", { "php-fpm": inputs.phpFpm });
-    }
-    const directories = readProductManifest("php-test#base");
-    const extensions = directories.find(entry => entry.id === "extensions");
-    const phpt = directories.find(entry => entry.id === "phpt");
-    if (extensions?.kind !== "node" || extensions.type !== "d" ||
-        phpt?.kind !== "node" || phpt.type !== "d") {
-      throw new Error("PHP test manifest must declare extension and test mounts");
-    }
-    for (const [name, bytes] of Object.entries(inputs.extensions).sort()) {
-      writeVfsBinary(
-        fs,
-        `${extensions.path}/${name}`,
-        bytes,
-        0o755,
-      );
-    }
-    if (inputs.icuData !== undefined) {
-      installProductManifest(fs, "php-test#icu", { "icu-data": inputs.icuData });
-    }
-
+    preparePhpTestFixtures(phpSrc, fixtureDirectory);
     const phptDirs = collectPhptDirs(phpSrc);
     const supportDirs = collectPhptSupportDirs(phpSrc, phptDirs);
-    console.log(`  Writing ${phptDirs.length} PHPT directories...`);
     let fileCount = 0;
-    for (const dir of phptDirs) {
-      const rel = relative(phpSrc, dir);
-      const dest = rel ? `${phpt.path}/${rel}` : phpt.path;
-      ensureDirRecursive(fs, dirname(dest));
-      fileCount += walkAndWrite(fs, dir, dest, {
-        exclude: (childRel) => shouldExclude(phpSrc, rel ? `${rel}/${childRel}` : childRel),
-        preserveMode: true,
-        preserveSymlinks: true,
-      });
+    mkdirSync(mount, { recursive: true });
+    for (const directory of phptDirs) {
+      fileCount += stageTestTree(phpSrc, directory, join(mount, relative(phpSrc, directory)));
     }
-    if (supportDirs.length > 0) {
-      console.log(`  Writing ${supportDirs.length} PHPT support directories...`);
-      for (const dir of supportDirs) {
-        fileCount += copySupportFiles(fs, phpSrc, dir, phpt.path);
-      }
+    for (const directory of supportDirs) {
+      fileCount += copySupportFiles(phpSrc, directory, mount);
     }
-    console.log(`    ${fileCount} files`);
-
-    await saveImage(fs, inputs.outputPath, inputs.targetAbi === undefined
-      ? {}
-      : {
-          kernelAbi: inputs.targetAbi.version,
-          metadata: exactVfsImageMetadata(
-            inputs.targetAbi,
-            "images/vfs/scripts/build-php-test-vfs-image.ts",
-          ),
-        });
+    console.log(`Staged ${fileCount} PHP test and fixture files`);
   } finally {
     rmSync(stagingRoot, { recursive: true, force: true });
   }
 }
 
-async function main(): Promise<void> {
+function main(): void {
   const repositoryRoot = findRepoRoot();
   const fixtureRoot = join(repositoryRoot, "tests/php-fixtures");
   const localSource = join(repositoryRoot, "packages/registry/php/php-src");
-  const runtime = resolvePackageRuntimeFile(repositoryRoot, "php", "icu.dat");
+  const phpInput = process.env.WASM_POSIX_DEP_PHP_DIR;
+  const runtime = phpInput === undefined
+    ? resolvePackageRuntimeFile(repositoryRoot, "php", "icu.dat")
+    : {
+      ...readPackageRuntimeFileContract(repositoryRoot, "php", "icu.dat"),
+      hostPath: join(phpInput, "icu.dat"),
+      closureHostPaths: new Map(["php.wasm", "php-fpm.wasm", "intl.so"].map(
+        name => [`php/${name}`, join(phpInput, name)],
+      )),
+    };
   const phpPath = process.env.PHP_WASM ?? runtime?.closureHostPaths.get("php/php.wasm")
     ?? join(localSource, "sapi/cli/php");
   const extensionDirectories = [
@@ -429,8 +347,6 @@ async function main(): Promise<void> {
     repositoryRoot,
     existsSync(localSource) ? localSource : undefined,
   );
-  const outputPath = process.env.PHP_TEST_VFS_OUT ??
-    join(repositoryRoot, "apps/browser-demos/public/php-test.kandelo-disk");
   const maximumBytes = Number(process.env.PHP_TEST_VFS_MAX_BYTES ?? DEFAULT_FS_MAX_BYTES);
   const fingerprint = phpTestVfsFingerprint({
     sourceRoot,
@@ -456,43 +372,53 @@ async function main(): Promise<void> {
     process.stdout.write(`${fingerprint}\n`);
     return;
   }
-  const extensions: Record<string, Uint8Array> = {};
+  const staging = process.argv[2];
+  if (!staging) throw new Error("Usage: stage-php-test-build.ts DESTINATION | --print-fingerprint");
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new Error("PHP_TEST_VFS_MAX_BYTES must be a non-negative safe integer");
+  }
+  const extensions = new Map<string, string>();
   for (const directory of extensionDirectories) {
     if (!existsSync(directory)) continue;
     for (const entry of readdirSync(directory).sort()) {
-      if (entry.endsWith(".so")) {
-        extensions[entry] = new Uint8Array(readFileSync(join(directory, entry)));
-      }
+      if (entry.endsWith(".so")) extensions.set(entry, join(directory, entry));
     }
   }
   if (intlPath !== undefined) {
     if (runtime === undefined) {
       throw new Error("PHP intl.so is present without its declared icu.dat runtime file");
     }
-    extensions["intl.so"] = new Uint8Array(readFileSync(intlPath));
+    extensions.set("intl.so", intlPath);
   }
-  await buildPhpTestVfsImage({
-    baseImage: new Uint8Array(readFileSync(rootfsPath)),
-    php: new Uint8Array(readFileSync(phpPath)),
-    ...(phpFpmPath === undefined ? {} : { phpFpm: new Uint8Array(readFileSync(phpFpmPath)) }),
-    extensions,
-    ...(runtime === undefined ? {} : { icuData: new Uint8Array(readFileSync(runtime.hostPath)) }),
-    sourceDirectory: sourceRoot,
-    fixtureDirectory: fixtureRoot,
-    outputPath,
-    maximumBytes,
-  });
-  writeFileSync(`${outputPath}.meta.json`, `${JSON.stringify({
+  if (extensions.has("intl.so") !== (runtime !== undefined)) {
+    throw new Error("PHP intl.so and icu.dat must be supplied together");
+  }
+  const extensionTree = join(staging, "extensions");
+  mkdirSync(extensionTree);
+  for (const [name, path] of extensions) {
+    if (!/^[A-Za-z0-9_+-]+\.so$/.test(name) || statSync(path).size === 0) {
+      throw new Error(`PHP extension input is invalid: ${name}`);
+    }
+    const output = join(extensionTree, name);
+    copyFileSync(path, output);
+    chmodSync(output, 0o755);
+  }
+  if (statSync(phpPath).size === 0) throw new Error("PHP executable input is empty");
+  const inputs = {
+    "base-path": resolve(rootfsPath),
+    "php-path": resolve(phpPath),
+    "xtask-path": prepareRuntimeMetadataXtask(repositoryRoot),
+    "maximum-bytes": String(maximumBytes),
+    ...(phpFpmPath === undefined ? {} : { "fpm-path": resolve(phpFpmPath) }),
+    ...(runtime === undefined ? {} : { "icu-path": resolve(runtime.hostPath) }),
+  };
+  for (const [name, value] of Object.entries(inputs)) writeFileSync(join(staging, name), value);
+  prepareTests(sourceRoot, fixtureRoot, join(staging, "phpt"));
+  writeFileSync(join(staging, "metadata.json"), `${JSON.stringify({
     version: 1,
     fingerprint,
     generatedAt: new Date().toISOString(),
   }, null, 2)}\n`);
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
-if (import.meta.url === invokedPath) {
-  main().catch((error) => {
-    console.error(error);
-    process.exit(1);
-  });
-}
+main();

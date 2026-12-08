@@ -150,7 +150,7 @@ echo "Output directory: $out_dir"
 
 if [ "$summary_only" -eq 0 ] && [ "$host" = browser ] && [ "$rebuild_vfs" -eq 1 ]; then
   echo "Rebuilding browser PHPT VFS image..."
-  npx tsx "$REPO_ROOT/images/vfs/scripts/build-php-test-vfs-image.ts"
+  bash "$REPO_ROOT/images/vfs/scripts/build-php-test-vfs-image.sh"
 fi
 
 aggregate() {

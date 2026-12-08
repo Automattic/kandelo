@@ -8,6 +8,6 @@
 # @section base
 /usr/bin d 0755
 /usr/sbin d 0755
-/usr/lib/php/extensions d 0755 id=extensions
-/var/lib/kandelo-tests/php d 0755 id=phpt
+/usr/lib/php/extensions d 0755 artifact=extensions tree_modes=preserve package=php
+/var/lib/kandelo-tests/php d 0755 artifact=phpt tree_modes=preserve tree_symlinks=preserve package=php
 /usr/bin/php f 0755 artifact=php package=php
