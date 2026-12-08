@@ -21,7 +21,7 @@
  *
  * The source-rootfs shell image is the documented exception: its demo.json
  * is a deterministic merge of two tracked files (see
- * composeSourceRootfsDemoConfig in build-source-rootfs-shell-image.ts), so no
+ * composeSourceRootfsDemoConfig in shell-demo-contract.ts), so no
  * single tracked file's bytes are ever baked for it. Byte-identity is a
  * single-source-image property (spec: "Authority and artifact flow" /
  * "Byte-identity, and the one exception"). `checkBakedEqualsTracked` skips

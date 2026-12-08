@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { composeSourceRootfsDemoConfig } from "../../images/vfs/scripts/build-source-rootfs-shell-image";
+import { composeSourceRootfsDemoConfig } from "../../images/vfs/scripts/shell-demo-contract";
 import {
   CANONICAL_SHELL_SELECTION,
   filterDemoConfigForSelection,

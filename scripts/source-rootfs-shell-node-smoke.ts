@@ -21,7 +21,7 @@ import {
 } from "../web-libs/kandelo-session/src/vfs-capacity";
 import {
   composeSourceRootfsDemoConfig,
-} from "../images/vfs/scripts/build-source-rootfs-shell-image";
+} from "../images/vfs/scripts/shell-demo-contract";
 
 const {
   imagePath,
