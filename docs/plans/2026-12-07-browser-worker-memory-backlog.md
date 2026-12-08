@@ -2,6 +2,8 @@
 
 Prioritize physical memory saved across live processes on the ordinary browser shell, then peak memory during external commands, then fixed session costs. This is a ranking of expected impact for those workloads. A long-lived threaded application or grouped desktop has a different order. Items overlap, particularly the first four. Their savings cannot be added. Check an item off when its own change has been measured on the real path.
 
+The subsequent [real-shell attribution report](../measurements/2026-12-07-shell-attribution.md) follows boot, Bash, a command, a pipeline, exit and idle across all three browsers. The list below records hypotheses from the initial audit. Its ordering does not establish which subsystem accounts for the measured memory.
+
 ## Evidence behind the order
 
 On macOS arm64, the December 7 sweep booted the official partial shell image built with `./run.sh partial shell bash coreutils`. Playwright ran WebKit 27.2, Firefox 159 and Chromium 159, in order. Each configuration used three fresh browsers and 0, 1, 4, 8 and 16 nested workers. In the active configurations each worker got a private guest address space, completed 128 ordinary kernel-channel getpid calls and parked. Each slope fits whole-browser physical footprint against worker count within one run. Values below are medians of those slopes in MiB per additional worker.
