@@ -19,6 +19,13 @@ depends_on = [
 provider = "archive"
 url = "https://github.com/swiftlang/swift/archive/refs/tags/swift-6.4.2-RELEASE.tar.gz"
 sha256 = "c9c0c37995aa69994807eeb62c1e7e89bdd9f1a366dd8fc98a4bf65753dc6cbb"
+# lib/ASTGen/_RegexParser_Sources links to ../../../swift-experimental-
+# string-processing, a sibling checkout this package does not stage. Once the
+# archive's wrapper directory is flattened that link would leave the source
+# tree, so extraction refuses it. The build sets
+# SWIFT_BUILD_REGEX_PARSER_IN_COMPILER=OFF and never reads it; omit only that
+# link.
+extract_exclude_members = ["swift-swift-6.4.2-RELEASE/lib/ASTGen/_RegexParser_Sources"]
 
 [license]
 spdx = "Apache-2.0 WITH LLVM-exception AND BSD-2-Clause"
