@@ -38,6 +38,8 @@ Eight Bash processes waited in `read` and eight coreutils processes slept. At 0,
 
 At readiness, each baseline run counted loader operations in all 16 static workers. Each deferred run counted zero. All 18 side-module guests returned success and entered the host loader. Across three pairs, Chromium used 1.9–3.6 MiB less at 16 workers, with a 0.35 ms increase in the median first host call. The WebKit and Firefox footprint differences changed sign. This small sample gives no reliable cross-engine physical-memory saving. The two instrumented worker bundles were 1,170,496 and 1,172,807 bytes respectively. Both shipped the complete implementation.
 
+A follow-up measured PHP-FPM with built-ins and with curl loaded at startup. It compares master readiness, first successful FastCGI response and whole-browser footprint for eager and on-demand setup. [PHP-FPM measurements and recommendation](../measurements/2026-12-07-php-fpm-loader.md)
+
 **Recommendation.** Keep the construction change as a bounded way to skip unused work. Treat its shell memory impact as small. Prioritize measuring the existing separate fork-module prototype next. A separate loader chunk is worth prototyping if a production build can actually omit it for static workers while guaranteeing synchronous first use and inherited replay. Measure chunk fetches and first-use latency before changing packaging. The large full-to-thin adapter difference remains unattributed.
 
 ## Ranked work
