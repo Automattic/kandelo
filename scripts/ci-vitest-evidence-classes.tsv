@@ -10,6 +10,7 @@ host/test/append-contract.test.ts	source-only
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product
+host/test/audio-mix.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
@@ -495,6 +496,7 @@ host/test/rootfs-image-load.test.ts	prepared-product
 host/test/rootfs-inspection-admission.test.ts	prepared-product
 host/test/rootfs-lazy-archives.test.ts	source-only
 host/test/rootfs-overlay-foreign-mounts.test.ts	prepared-product
+host/test/rootfs-resolution-entry.test.ts	source-only
 host/test/rootfs-resolution-transport.test.ts	source-only
 host/test/rootfs-snapshot-gate.test.ts	source-only
 host/test/run-example-credentials.test.ts	prepared-product
