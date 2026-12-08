@@ -112,6 +112,8 @@ pub(super) enum Metadata<'a> {
     Inherited,
     Json(&'a Path),
     Standalone(&'a [u8]),
+    ProductOverlay,
+    EagerProduct(&'a Path),
     Shell(Option<&'a Selection>),
     ShellDerived,
 }
@@ -166,7 +168,17 @@ fn export_metadata(
     let output = match source {
         Metadata::Inherited => return Ok(inherited),
         Metadata::Standalone(_) => unreachable!("handled without a base image"),
-        Metadata::Json(path) => {
+        Metadata::ProductOverlay => {
+            label = "product overlay".into();
+            serde_json::to_vec(&super::Metadata {
+                version: 1,
+                kernel_abi: wasm_posix_shared::ABI_VERSION,
+                abi_snapshot_sha256: None,
+                created_by: super::PRODUCT_IMAGE_CREATOR,
+            })
+            .map_err(|error| error.to_string())?
+        }
+        Metadata::Json(path) | Metadata::EagerProduct(path) => {
             label = path.display().to_string();
             read_metadata(path)?
         }
@@ -320,6 +332,23 @@ pub(super) fn run(
             if let Some(selection) = &selection {
                 entries.retain(|entry| selection.includes(entry));
             }
+            if matches!(output.metadata, Metadata::EagerProduct(_)) {
+                for entry in &mut entries {
+                    match &mut entry.content {
+                        Content::Artifact { lazy_url, .. } => *lazy_url = None,
+                        Content::Archive(archive) => archive
+                            .make_eager()
+                            .map_err(|error| format!("{}: {error}", entry.location))?,
+                        Content::Lazy { .. } => {
+                            return Err(format!(
+                                "{}: eager overlays require a local artifact for {}",
+                                entry.location, entry.path
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let entries = super::staged_tree::bind(entries, artifacts)?;
             let entries = super::image_tree::bind(entries, artifacts)?;
             validate_manifest_entries(&entries)?;
@@ -453,19 +482,27 @@ fn compose(
     base_image: Option<&derived::BaseImage>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let mut source = image_source(disk);
-    let capacity = output
-        .capacity
-        .or_else(rootfs::loaded_image_capacity_bytes)
-        .filter(|capacity| *capacity != 0 && *capacity <= i64::MAX as u64)
-        .ok_or("image capacity must be positive and fit in i64")?;
+    let product_overlay = matches!(output.metadata, Metadata::ProductOverlay);
+    let eager_product = matches!(output.metadata, Metadata::EagerProduct(_));
+    let inherited_capacity = rootfs::loaded_image_capacity_bytes();
+    let capacity = if product_overlay {
+        output.capacity.max(inherited_capacity)
+    } else {
+        output.capacity.or(inherited_capacity)
+    }
+    .filter(|capacity| *capacity != 0 && *capacity <= i64::MAX as u64)
+    .ok_or("image capacity must be positive and fit in i64")?;
     let metadata = export_metadata(&output.metadata, base_image, capacity)?;
+    if eager_product {
+        LazyState::require_eager()?;
+    }
     let shell = matches!(output.metadata, Metadata::Shell(_));
     let derived = matches!(output.metadata, Metadata::ShellDerived);
     if derived {
         super::shell_checks::check_terminal(source)?;
     }
     let inherits_shell = shell || derived;
-    let inherited_lazy = (inherits_shell || has_archive_replacement(stages))
+    let inherited_lazy = (inherits_shell || product_overlay || has_archive_replacement(stages))
         .then(|| LazyState::inherited(stages))
         .transpose()?;
     let inherited_programs = if shell {
@@ -551,9 +588,15 @@ fn compose(
     } else {
         None
     };
-    let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
+    let timestamp = (!product_overlay).then_some(output.timestamp);
+    let bytes = export_image(capacity, timestamp, &metadata, source)?;
     if derived {
         derived::check_headroom(&mut source)?;
+    }
+    if eager_product {
+        LazyState::require_eager()?;
+    }
+    if derived || product_overlay || eager_product {
         super::validate_product_image(&bytes, capacity)?;
     }
     if let Some(expected) = composed_lazy {
@@ -1689,6 +1732,147 @@ mod tests {
                 .iter()
                 .any(|entry| entry.path == "/bin/lazy")
         );
+    }
+
+    #[test]
+    fn product_overlay_preserves_base_timestamps_and_capacity() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let manifest = repo.join("base.kandelo-manifest");
+        let base = repo.join("base.kandelo-disk");
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let base_timestamp = 315_532_800;
+        fs::write(repo.join("file"), b"contents").unwrap();
+        fs::write(&manifest, "/inherited f 0644 src=file").unwrap();
+        let bytes = super::super::build(
+            &read_manifest(&[manifest.to_str().unwrap()]).unwrap(),
+            repo,
+            repo,
+            4 << 20,
+            base_timestamp * 1000,
+            b"",
+        )
+        .unwrap();
+        fs::write(&base, bytes).unwrap();
+        fs::write(&overlay, "/added f 0644 src=file").unwrap();
+        let (image, _) = run(
+            Some(&base),
+            &[overlay.to_str().unwrap()],
+            Inputs {
+                source_tree: repo,
+                repo,
+                resolver_artifacts: false,
+                resolver_handoffs: false,
+                reuse_inherited: false,
+                inherited_manifest: None,
+            },
+            Export {
+                capacity: Some(2 << 20),
+                inode_capacity: None,
+                metadata: Metadata::ProductOverlay,
+                eager_budget: None,
+                timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+            },
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        rootfs::load_image_for_composition(image.len() as u64, image_source(&image)).unwrap();
+        assert_eq!(rootfs::loaded_image_capacity_bytes(), Some(4 << 20));
+        assert_eq!(
+            rootfs::lstat(b"/inherited").unwrap().st_mtime_sec,
+            base_timestamp
+        );
+        assert_eq!(
+            rootfs::lstat(b"/added").unwrap().st_mtime_sec,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS,
+        );
+        rootfs::reset();
+    }
+
+    #[test]
+    fn eager_overlay_reuses_package_artifacts_and_refuses_a_lazy_base() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().canonicalize().unwrap();
+        let base = repo.join("base.kandelo-disk");
+        let metadata = repo.join("metadata.json");
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let zip = repo.join("tools.zip");
+        let program = repo.join("program");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        writer
+            .start_file(
+                "bin/tool",
+                zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+            )
+            .unwrap();
+        writer.write_all(b"package tool").unwrap();
+        writer.finish().unwrap();
+        fs::write(&program, b"local program").unwrap();
+        fs::write(
+            &overlay,
+            "/bin/program f 0755 artifact=program lazy_url=kandelo-lazy:program package=demo\n\
+             lazy-archive url=kandelo-lazy:tools.zip base=/usr required=bin/tool package=demo",
+        )
+        .unwrap();
+        fs::write(
+            &metadata,
+            format!(r#"{{"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION),
+        )
+        .unwrap();
+        let apply = |base_content: &str| {
+            let entry = super::super::parse_entry(base_content, "base".into())
+                .unwrap()
+                .unwrap();
+            let raw = super::super::build(
+                &[entry],
+                &repo,
+                &repo,
+                4 << 20,
+                KANDELO_REFERENCE_EPOCH_MILLIS,
+                b"",
+            )
+            .unwrap();
+            fs::write(&base, raw).unwrap();
+            run(
+                Some(&base),
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: &repo,
+                    repo: &repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: Metadata::EagerProduct(&metadata),
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
+                None,
+                &BTreeMap::from([("program".into(), program.clone())]),
+            )
+            .map(|(image, _)| image)
+        };
+        let raw = apply("/etc d 0755").unwrap();
+        let image = describe_container(&raw, "eager product").unwrap();
+        assert!(image.deferred.is_empty());
+        for path in ["/bin/program", "/usr/bin/tool"] {
+            let entry = image
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap();
+            assert!(entry.content_sha256.is_some());
+            assert_eq!(entry.mode & 0o7777, 0o755);
+        }
+        assert!(matches!(
+            apply("/skip f 0644 lazy_url=kandelo-lazy:skip lazy_size=5"),
+            Err(error) if error.contains("without deferred files or archives")
+        ));
     }
 
     #[test]

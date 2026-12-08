@@ -63,6 +63,16 @@ impl<'a> Reader<'a> {
 }
 
 impl LazyState {
+    pub(super) fn require_eager() -> Result<(), String> {
+        let lazy = Self::capture()?;
+        if !lazy.files.is_empty() || !lazy.archives.is_empty() {
+            return Err(
+                "eager overlays require an image without deferred files or archives".into(),
+            );
+        }
+        Ok(())
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = Reader(bytes);
         let file_count = reader.u32()?;

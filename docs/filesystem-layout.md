@@ -237,6 +237,12 @@ Use `replace-archive kandelo-lazy:<address> [package=<owner>]` when
 resident nodes in a stage take the place of a deferred archive. The
 builder requires the overlay to replace every member of the named archive.
 
+Use `--product-overlay` to assemble and validate a product over a base
+disk while preserving the base's inode timestamps and any larger growth
+ceiling. With `--eager-overlay`, lazy artifact declarations install
+resident files, and lazy ZIP archives unpack into the disk. The eager
+overlay requires a fully resident base and validates the resulting image.
+
 With `materialize=in-place`, a file overlay makes an inherited standalone
 lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
 builder checks the inherited size, SHA-256, mode, and ownership. It writes

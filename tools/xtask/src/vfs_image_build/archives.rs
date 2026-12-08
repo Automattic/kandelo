@@ -213,6 +213,18 @@ impl Archive {
         Ok(())
     }
 
+    pub(super) fn make_eager(&mut self) -> Result<(), String> {
+        match self.format {
+            Format::EagerZip => Ok(()),
+            Format::LazyZip if self.shared_memory_identity.is_none() => {
+                self.src = Some(self.source().to_owned());
+                self.format = Format::EagerZip;
+                Ok(())
+            }
+            _ => Err("eager overlays require an unpackable ZIP archive".into()),
+        }
+    }
+
     fn file_permissions(&self, mode: u32, unix: bool) -> u32 {
         match (&self.mode_policy, self.file_mode) {
             (ModePolicy::Preserve, _) | (_, None) => mode & 0o7777,

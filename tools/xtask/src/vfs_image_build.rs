@@ -21,6 +21,7 @@ mod image_tree;
 mod inherit;
 mod lazy_state;
 mod ordered_json;
+pub(crate) mod perl_source;
 mod resolver_inputs;
 pub(crate) mod rootfs_packages;
 pub(crate) mod scummvm;
@@ -37,6 +38,8 @@ With --base <disk> or --standalone-product, path#section selects one stage and p
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
+Use --product-overlay with --base to record the current ABI and validate a product overlay.\n\
+Use --eager-overlay with --base and --metadata-json to reuse lazy artifact declarations as resident files.\n\
 Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
@@ -46,6 +49,7 @@ Use --artifact <name>=<path> to bind an eager file, staged tree or component dis
 Use --resolver-handoffs to install verified originals, runtime side modules and shared-memory variants.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
+const PRODUCT_IMAGE_CREATOR: &str = "images/vfs/scripts/saveImage";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -821,11 +825,11 @@ fn apply_entries(
 
 fn export_image(
     capacity: u64,
-    timestamp: u64,
+    timestamp: impl Into<Option<u64>>,
     metadata: &[u8],
     mut source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_image_options(capacity, Some(timestamp), metadata)
+    rootfs::set_image_options(capacity, timestamp.into(), metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
     let mut image = Vec::new();
     let mut chunk = vec![0; 1 << 20];
@@ -906,6 +910,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut overlay_metadata = None;
     let mut shell_derived = false;
     let mut standalone_product = false;
+    let mut product_overlay = false;
+    let mut eager_overlay = false;
     let mut inode_capacity = None;
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
@@ -943,6 +949,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--standalone-product" => {
                 standalone_product = true;
+                continue;
+            }
+            "--product-overlay" => {
+                product_overlay = true;
+                continue;
+            }
+            "--eager-overlay" => {
+                eager_overlay = true;
                 continue;
             }
             _ => {}
@@ -993,7 +1007,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--standalone-product builds without --base and supplies the ABI metadata".into(),
         );
     }
-    let compose_metadata = if shell_derived {
+    if product_overlay
+        && (base.is_none()
+            || standalone_product
+            || shell_derived
+            || overlay_metadata.is_some()
+            || kernel_abi.is_some())
+    {
+        return Err("--product-overlay requires --base and generates its own ABI metadata".into());
+    }
+    let compose_metadata = if eager_overlay {
+        if base.is_none() || product_overlay || shell_derived || overlay_metadata.is_none() {
+            return Err("--eager-overlay requires --base and --metadata-json".into());
+        }
+        compose::Metadata::EagerProduct(overlay_metadata.expect("checked eager metadata"))
+    } else if product_overlay {
+        compose::Metadata::ProductOverlay
+    } else if shell_derived {
         if base.is_none() || overlay_metadata.is_some() {
             return Err("--shell-derived requires --base and generates its own metadata".into());
         }
@@ -1040,7 +1070,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 kernel_abi,
                 abi_snapshot_sha256: snapshot,
                 created_by: if standalone_product {
-                    "images/vfs/scripts/saveImage"
+                    PRODUCT_IMAGE_CREATOR
                 } else {
                     "mkrootfs build"
                 },
