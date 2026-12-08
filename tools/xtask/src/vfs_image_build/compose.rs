@@ -74,7 +74,7 @@ fn decode_image(mut input: impl BufRead) -> io::Result<Vec<u8>> {
     }
 }
 
-fn read_disk(
+pub(super) fn read_disk(
     path: &Path,
     bind_shell: bool,
 ) -> Result<(Vec<u8>, Option<derived::BaseImage>), String> {
@@ -321,6 +321,7 @@ pub(super) fn run(
                 entries.retain(|entry| selection.includes(entry));
             }
             let entries = super::staged_tree::bind(entries, artifacts)?;
+            let entries = super::image_tree::bind(entries, artifacts)?;
             validate_manifest_entries(&entries)?;
             stages.push(entries);
         }
@@ -337,6 +338,14 @@ pub(super) fn assemble(
     let derived = matches!(output.metadata, Metadata::ShellDerived);
     if base.is_none() && has_archive_replacement(&stages) {
         return Err("replaces_archive= requires an imported base image".into());
+    }
+    if base.is_none()
+        && stages
+            .iter()
+            .flatten()
+            .any(|entry| matches!(entry.content, Content::Remove))
+    {
+        return Err("remove requires an imported base image".into());
     }
     let (disk, identity) = base
         .map(|path| read_disk(path, derived))
@@ -421,7 +430,9 @@ fn bind_stages(stages: &mut Vec<Vec<Entry>>, inputs: &Inputs<'_>) -> Result<(), 
     Ok(())
 }
 
-fn image_source(disk: &[u8]) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
+pub(super) fn image_source(
+    disk: &[u8],
+) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
     move |request, out: &mut [u8]| {
         let ByteReq::Image { offset } = request else {
             return Err(Errno::EIO);
@@ -626,7 +637,7 @@ fn check_stage<'a>(
     let mut replacements = BTreeSet::new();
     for node in &nodes {
         for path in &node.replaces {
-            let own_path = path == &node.path && !matches!(node.content, Content::Directory);
+            let own_path = path == &node.path && !node.content.is_directory();
             let own_alias = matches!(
                 node.content,
                 Content::File(_) | Content::Artifact { .. } | Content::Lazy { .. }
@@ -661,7 +672,7 @@ fn check_stage<'a>(
         .map(|node| {
             (
                 node.path.as_str(),
-                matches!(node.content, Content::Directory),
+                node.content.is_directory(),
                 Some(*node),
                 node.location.as_str(),
                 None,
@@ -719,6 +730,25 @@ fn check_stage<'a>(
             continue;
         }
         let inherited = existing(path, dir, location)?;
+        if node.is_some_and(|node| matches!(node.content, Content::Remove)) {
+            let Some(stat) = inherited else {
+                return Err(format!("{location}: cannot remove missing {path:?}"));
+            };
+            let resident = match stat.st_mode & mode::S_IFMT {
+                mode::S_IFREG => {
+                    rootfs::lazy_info(path.as_bytes()).is_ok_and(|(deferred, ..)| !deferred)
+                }
+                mode::S_IFLNK => true,
+                _ => false,
+            };
+            if !resident || !installed.insert(path.into()) {
+                return Err(format!(
+                    "{location}: remove requires an inherited resident leaf at {path:?}"
+                ));
+            }
+            to_unlink.push(path);
+            continue;
+        }
         if node.is_some_and(|n| matches!(n.content, Content::InheritedResident)) {
             if inherited.is_none() || !installed.insert(path.into()) {
                 return Err(format!(
@@ -755,8 +785,8 @@ fn check_stage<'a>(
                 ));
             }
         }
-        if !dir {
-            installed.insert(path.into());
+        if !dir && !installed.insert(path.into()) {
+            return Err(format!("{location}: {path:?} collides with another stage"));
         }
     }
     for path in to_unlink {
@@ -1552,6 +1582,89 @@ mod tests {
         ] {
             assert!(super::super::parse_entry(entry, "fixture".into()).is_err());
         }
+    }
+
+    #[test]
+    fn removes_only_declared_resident_base_leaves() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        let manifest = repo.join("base.kandelo-manifest");
+        let base = repo.join("base.kandelo-disk");
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
+        fs::write(repo.join("file"), b"resident contents").unwrap();
+        fs::write(
+            &manifest,
+            "/bin d 0755\n/bin/tool f 0644 src=file\n/bin/alias l 0777 target=tool\n/bin/lazy f 0755 lazy_url=kandelo-lazy:program lazy_size=4\n",
+        )
+        .unwrap();
+        let disk = super::super::build(
+            &read_manifest(&[manifest.to_str().unwrap()]).unwrap(),
+            repo,
+            repo,
+            4 << 20,
+            timestamp,
+            b"",
+        )
+        .unwrap();
+        fs::write(&base, disk).unwrap();
+        let apply = |declarations: &str, has_base: bool| {
+            fs::write(&overlay, declarations).unwrap();
+            run(
+                has_base.then_some(base.as_path()),
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: repo,
+                    repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: Some(4 << 20),
+                    inode_capacity: None,
+                    metadata: Metadata::Inherited,
+                    eager_budget: None,
+                    timestamp,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+            .map(|(image, _)| image)
+        };
+        for declaration in [
+            "remove /",
+            "remove /bin/../bin/tool",
+            "remove /bin/tool package=tools unexpected",
+            "remove /missing",
+            "remove /bin",
+            "remove /bin/lazy",
+            "remove /bin/tool\n/bin/tool f 0644 src=file\n",
+        ] {
+            assert!(apply(declaration, true).is_err(), "{declaration}");
+        }
+        assert!(apply("remove /bin/alias", false).is_err());
+        let image = apply("remove /bin/alias package=tools", true).unwrap();
+        let described = describe_container(&image, "removed alias").unwrap();
+        assert!(
+            !described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/bin/alias")
+        );
+        assert!(
+            described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/bin/tool")
+        );
+        assert!(
+            described
+                .deferred
+                .iter()
+                .any(|entry| entry.path == "/bin/lazy")
+        );
     }
 
     #[test]

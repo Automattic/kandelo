@@ -224,6 +224,16 @@ builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
+The native builder accepts `remove /path [package=<owner>]` in an overlay.
+It requires a resident file or symlink at that path in the base image. A
+removal declaration collides with other declarations of the same path.
+
+Use `copy /target image=<artifact> src=/source type=f package=<owner>`
+to copy a resident regular file from another disk, or `type=d` to copy
+a directory tree. Bind the exact component disk with `--artifact`. Copies
+keep the component's modes, ownership, and symlink targets. List any
+destination files the copy replaces using `replaces=`.
+
 With `materialize=in-place`, a file overlay makes an inherited standalone
 lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
 builder checks the inherited size, SHA-256, mode, and ownership. It writes

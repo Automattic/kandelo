@@ -479,7 +479,7 @@ pub(super) fn plan<'a>(
 
             if let Some(node) = nodes.get(path) {
                 match (&node.content, directory, &archive.spec.format) {
-                    (Content::Directory, true, _) => {}
+                    (Content::Directory | Content::ImportedDirectory, true, _) => {}
                     (Content::File(Some(source)), false, Format::EagerZip) if !node.materialize => {
                         member.skip = true;
                         eprintln!(
@@ -505,7 +505,7 @@ pub(super) fn plan<'a>(
             paths.get(ancestor) == Some(&false)
                 || nodes
                     .get(ancestor)
-                    .is_some_and(|node| !matches!(node.content, Content::Directory))
+                    .is_some_and(|node| !node.content.is_directory())
         }) {
             return Err(format!(
                 "path {path:?} descends through non-directory {ancestor:?}"

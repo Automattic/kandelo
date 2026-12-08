@@ -12,12 +12,15 @@ pub(super) const STANDARD_CAPACITY: u64 = 768 << 20;
 pub(super) const IO_BUDGET: usize = 48 << 20;
 const MIN_FREE_BYTES: u64 = 64 << 20;
 const MIN_FREE_INODES: u64 = 8 << 10;
+const CREATED_BY: &str = "images/vfs/scripts/savePackageShellDerivedVfsImage";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ShellMetadata {
     kernel_abi: u32,
+    created_by: Option<String>,
     abi_snapshot_sha256: Option<String>,
+    base_image: Option<BaseImage>,
     shell_composition: ShellComposition,
     #[serde(default, deserialize_with = "read_selection")]
     partial_selection: Option<PartialSelection>,
@@ -30,7 +33,7 @@ struct ShellComposition {
     kind: String,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BaseImage {
     sha256: String,
@@ -103,11 +106,27 @@ pub(super) fn metadata(
     }) {
         return Err("invalid partial shell selection".into());
     }
+    let base_image = if base.created_by.as_deref() == Some(CREATED_BY) {
+        let inherited = base
+            .base_image
+            .as_ref()
+            .ok_or("derived image omits its shell binding")?;
+        if inherited.kernel_abi != base.kernel_abi
+            || inherited.bytes == 0
+            || inherited.bytes as u64 > 9_007_199_254_740_991
+            || super::digest(&inherited.sha256).is_err()
+        {
+            return Err("derived image has an invalid shell binding".into());
+        }
+        inherited
+    } else {
+        base_image
+    };
     serde_json::to_vec(&Metadata {
         version: 1,
         kernel_abi: base.kernel_abi,
         abi_snapshot_sha256: base.abi_snapshot_sha256,
-        created_by: "images/vfs/scripts/savePackageShellDerivedVfsImage",
+        created_by: CREATED_BY,
         capacity: Capacity {
             max_byte_length: capacity,
         },
@@ -154,6 +173,11 @@ mod tests {
             base.sha256
         );
         assert_eq!(actual, expected.as_bytes());
+        let product = BaseImage::new(b"a product disk derived from that shell");
+        assert_eq!(
+            metadata(&actual, &product, STANDARD_CAPACITY).unwrap(),
+            actual
+        );
         assert!(metadata(b"{}", &base, STANDARD_CAPACITY).is_err());
     }
 }

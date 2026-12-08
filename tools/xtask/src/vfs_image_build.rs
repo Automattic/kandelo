@@ -17,6 +17,7 @@ mod artifact;
 mod compose;
 mod derived;
 mod eager_budget;
+mod image_tree;
 mod inherit;
 mod lazy_state;
 mod ordered_json;
@@ -41,7 +42,7 @@ Use --eager-budget <file> with --base and compression to enforce the image's eag
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.\n\
-Use --artifact <name>=<path> to bind an eager file or staged tree supplied by a product recipe.\n\
+Use --artifact <name>=<path> to bind an eager file, staged tree or component disk supplied by a product recipe.\n\
 Use --resolver-handoffs to install verified originals, runtime side modules and shared-memory variants.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
@@ -59,6 +60,7 @@ struct Metadata<'a> {
 #[derive(Debug)]
 enum Content {
     Directory,
+    ImportedDirectory,
     File(Option<PathBuf>),
     Generated(Vec<u8>),
     Artifact {
@@ -67,6 +69,7 @@ enum Content {
         lazy_url: Option<String>,
     },
     Tree(staged_tree::Declaration),
+    ImageCopy(image_tree::Declaration),
     Lazy {
         url: String,
         size: u64,
@@ -80,7 +83,14 @@ enum Content {
         url: String,
     },
     Link(String),
+    Remove,
     Archive(archives::Archive),
+}
+
+impl Content {
+    fn is_directory(&self) -> bool {
+        matches!(self, Self::Directory | Self::ImportedDirectory)
+    }
 }
 
 struct Entry {
@@ -154,6 +164,43 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
     let Some(path) = fields.next() else {
         return Ok(None);
     };
+    if path == "copy" {
+        return image_tree::parse(fields, &location)
+            .map(Some)
+            .map_err(|error| format!("{location}: {error}"));
+    }
+    if path == "remove" {
+        let path = fields
+            .next()
+            .filter(|path| *path != "/" && canonical_path(path))
+            .ok_or_else(|| format!("{location}: remove requires a canonical path below /"))?;
+        let package = match fields.next() {
+            None => None,
+            Some(field) => Some(
+                field
+                    .strip_prefix("package=")
+                    .filter(|name| valid_name(name, false) && fields.next().is_none())
+                    .ok_or_else(|| format!("{location}: expected remove <path> [package=<owner>]"))?
+                    .to_owned(),
+            ),
+        };
+        return Ok(Some(Entry {
+            location,
+            path: path.into(),
+            mode: 0,
+            uid: 0,
+            gid: 0,
+            group: None,
+            package,
+            id: None,
+            requires: Vec::new(),
+            replaces: Vec::new(),
+            materialize: false,
+            inheritance: None,
+            chmod: false,
+            content: Content::Remove,
+        }));
+    }
     if matches!(path, "archive" | "lazy-archive") {
         return archives::Archive::parse(path == "lazy-archive", fields)
             .map(|archive| {
@@ -410,10 +457,13 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             || entry.inheritance.is_some()
             || !entry.replaces.is_empty()
             || entry.group.is_some()
+            || matches!(entry.content, Content::Remove)
             || matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some())
             || matches!(entry.content, Content::ArchiveMemberMetadata { .. })
     }) {
-        let field = if matches!(entry.content, Content::ArchiveMemberMetadata { .. }) {
+        let field = if matches!(entry.content, Content::Remove) {
+            "remove"
+        } else if matches!(entry.content, Content::ArchiveMemberMetadata { .. }) {
             "archive_member="
         } else if entry.group.is_some() {
             "group="
@@ -571,7 +621,15 @@ fn validate_manifest_entries(entries: &[Entry]) -> Result<(), String> {
         for (index, _) in entry.path.match_indices('/').skip(1) {
             let ancestor = &entry.path[..index];
             if let Some(parent) = paths.get(ancestor)
-                && !matches!(parent.content, Content::Directory | Content::Tree(_))
+                && !parent.content.is_directory()
+                && !matches!(
+                    &parent.content,
+                    Content::Tree(_)
+                        | Content::ImageCopy(image_tree::Declaration {
+                            directory: true,
+                            ..
+                        })
+                )
             {
                 return Err(format!(
                     "{}: {:?} descends through non-directory {ancestor:?} at {}",
@@ -624,7 +682,7 @@ fn apply_entries(
 ) -> Result<(), String> {
     let mut dirs: Vec<_> = entries
         .iter()
-        .filter(|e| matches!(e.content, Content::Directory) && (overlay.is_some() || e.path != "/"))
+        .filter(|entry| entry.content.is_directory() && (overlay.is_some() || entry.path != "/"))
         .collect();
     dirs.sort_by_key(|e| e.path.bytes().filter(|b| *b == b'/').count());
     let check = |entry: &Entry, result: Result<(), Errno>| {
@@ -638,7 +696,10 @@ fn apply_entries(
                 rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
             )?;
             if rootfs::lstat(path).is_ok() {
-                if entry.uid != 0 || entry.gid != 0 {
+                if entry.uid != 0
+                    || entry.gid != 0
+                    || matches!(entry.content, Content::ImportedDirectory)
+                {
                     check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
                 }
                 if entry.chmod || entry.mode != 0o755 || entry.uid != 0 || entry.gid != 0 {
@@ -1044,7 +1105,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         )?
     } else {
         let capacity = standalone_capacity()?;
-        let mut entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
+        let entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
+        let mut entries = image_tree::bind(entries, &artifacts)?;
         if resolver_artifacts {
             let inherited = BTreeMap::new();
             for entry in &mut entries {
