@@ -32,6 +32,7 @@ export interface SdkExecutionOptions {
   io: PlatformIO;
   adapter: WorkerAdapter;
   joinOnExit: boolean;
+  relistenBatchSize?: number;
   trace?: boolean;
   physicalPages?: number;
   maximumVirtualPages?: number;
@@ -702,6 +703,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         if (machine.callbacks) Object.assign(machine.callbacks, callbacks);
         else { machine.kernel = kernel; machine.callbacks = callbacks; }
       }
+      kernel.relistenBatchSize = options.relistenBatchSize ?? kernel.relistenBatchSize;
       kernelForDiagnostics = kernel;
       if (options.threadPoolRollback && !restoreThreadInitializationFault) {
         // Fault the actual Rust-issued unlocked control initialization. The
