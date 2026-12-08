@@ -7393,7 +7393,10 @@ and the device's state (see "Display machines in the session and app" and
 The GPU worker starts at the first kick, and a group's backing is
 allocated at the first grouped launch
 ([shared memory groups](shared-memory-groups.md)), so a machine that never
-draws pays only for its construction. A deployment that does not serve
+draws pays only for its construction. Node resolves the executor through
+the binary resolver on first GPU use and keeps those bytes for worker
+restarts. This lets package recipes run text commands before the build
+publishes its program projection. A deployment that does not serve
 the GPU executor boots machines without a GPU: the device goes down at
 the first kick, KMS flips complete on the kernel worker's timer vblanks,
 and GL answers `ENODEV`. The device-level contract is in

@@ -123,8 +123,8 @@ export interface KgpuHostConfig {
    * init message, with the doorbell port in the transfer list. */
   createWorker: () => WorkerHandle;
   renderer: KgpuRenderer;
-  /** Required to render; without it the renderer is never set. */
-  executor?: KgpuExecutorSource;
+  /** A deployment URL, bytes, or a loader invoked when a worker starts. */
+  executor?: KgpuExecutorSource | (() => KgpuExecutorSource);
   /** Node: the embedder's WebGL 2 factory module, passed to the worker. */
   webgl2Factory?: string;
   /** Specs only: hooks the first GPU worker runs
@@ -407,7 +407,6 @@ export class KgpuHost {
     if (this.#displaySize) channel.port1.postMessage({ type: KGPU_DISPLAY_SIZE, ...this.#displaySize });
     const init: GpuWorkerInit = {
       type: GPU_WORKER_INIT,
-      ...executor,
       groupMemory: memory,
       submissions: session.submissions.buffer,
       completions: session.completions.buffer,
@@ -426,9 +425,11 @@ export class KgpuHost {
         }),
     };
     try {
-      handle.postMessage(init, [channel.port2]);
+      const source = typeof executor === "function" ? executor() : executor;
+      handle.postMessage({ ...init, ...source }, [channel.port2]);
     } catch (error) {
-      this.#fail(session, `GPU worker init could not be sent: ${String(error)}`);
+      channel.port2.close();
+      this.#fail(session, `GPU worker initialization failed: ${String(error)}`);
     }
     return session;
   }
