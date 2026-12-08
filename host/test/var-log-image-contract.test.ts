@@ -60,8 +60,8 @@ describe("/var/log is provided by the image", () => {
   });
 
   it("installs /var/log through the Ruby Todo image's base section", () => {
-    expect(readFileSync(join(scripts, "build-ruby-todo-vfs-image.ts"), "utf8"))
-      .toContain('installProductManifest(fs, "ruby-todo#base"');
+    expect(readFileSync(join(scripts, "build-ruby-todo-vfs-image.sh"), "utf8"))
+      .toContain("images/vfs/manifests/products/ruby-todo.kandelo-manifest#*");
     expect(readProductManifest("ruby-todo#base")).toContainEqual(
       expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
     );
