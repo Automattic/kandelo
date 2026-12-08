@@ -365,7 +365,8 @@ ABI and partial selection, and checks the product's runtime headroom.
 For a standalone product, `--standalone-product` records the current ABI and
 checks the output's capacity and resident programs. The opt-in Python image
 uses this path with `--resolver-artifacts` to install the CPython interpreter
-and expand its runtime ZIP from the exact CPython dependency.
+and expand its runtime ZIP from the exact CPython dependency. Redis uses
+ordered stages on an empty filesystem and includes the shared dinit stages.
 Nginx uses the shell-derived path and includes the shared dinit stages at the
 points declared in its manifest. The image keeps resident account files and
 requires either a complete inherited dinit pair or both resolver-provided
