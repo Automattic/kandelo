@@ -17,8 +17,6 @@ import { runTerminalCommand } from "./support/terminal-command";
 type UnderrunReport = { time: number; underruns: number; rms: number };
 
 const LOAD_SECONDS = 20;
-// Outlasts the start-up, the load and the final reading.
-const TONE_SECONDS = 60;
 // Allows an isolated gap from host scheduling, well below the regression.
 const MAX_GAPS = 2;
 
@@ -98,9 +96,11 @@ test("a playing tone has no gaps while programs read many installed files", asyn
   await expect.poll(() => page.locator(".xterm-rows").first().textContent(), { timeout: 120_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$ ?/);
 
-  // ffplay plays through SDL2's OSS backend, like any program that opens /dev/dsp.
+  // A cold file pass can take longer than the requested load window. Keep
+  // ffplay running through the final reading. Closing the test's browser
+  // context tears down the guest and its audio stream.
   await runTerminalCommand(page,
-    `(ffplay -hide_banner -loglevel error -nodisp -autoexit -f lavfi -i sine=frequency=440:duration=${TONE_SECONDS}) >/dev/null 2>&1 &`);
+    "(ffplay -hide_banner -loglevel error -nodisp -f lavfi -i sine=frequency=440) >/dev/null 2>&1 &");
   await expectRunningMachineAudio(page);
   await expect.poll(async () => audible(await latestReport(page)), { timeout: 60_000, message: "the tone must be audible" })
     .toBe(true);
