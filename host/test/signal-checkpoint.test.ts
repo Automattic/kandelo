@@ -8,7 +8,7 @@ import {
 } from "./fixtures/signal-checkpoint-image";
 
 let rootfsImage: Uint8Array;
-beforeAll(async () => { rootfsImage = await signalCheckpointImage(); }, 120_000);
+beforeAll(async () => { rootfsImage = await signalCheckpointImage(); }, 300_000);
 
 it.each(signalCheckpointPrograms)("delivers signals in SDK-instrumented busy loops in %s", async (name) => {
   const decoder = new TextDecoder();

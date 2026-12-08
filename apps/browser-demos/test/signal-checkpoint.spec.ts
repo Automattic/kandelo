@@ -15,7 +15,7 @@ let base: string;
 async function bundleBrowserHost() {
   const modules = [
     "browser-kernel-host", "browser-kernel-worker-entry", "worker-entry-browser",
-    "program-policy-browser-worker", "linux/browser-worker", "dri/kms-bitmap-display-worker",
+    "program-policy-browser-worker", "linux/browser-worker", "kgpu/gpu-worker",
   ];
   return build({
     entryPoints: Object.fromEntries(modules.map((name) => [basename(name), join(root, `host/src/${name}.ts`)])),
@@ -41,7 +41,7 @@ async function bundleBrowserHost() {
 }
 
 test.beforeAll(async () => {
-  test.setTimeout(120_000);
+  test.setTimeout(300_000);
   const routes = new Map<string, Uint8Array>([
     ["/kernel.wasm", readFileSync(resolveBinary("kernel.wasm"))],
     ["/rootfs.vfs", await signalCheckpointImage()],
