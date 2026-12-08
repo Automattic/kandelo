@@ -2533,7 +2533,8 @@ pub mod abi {
     /// 51: the host resolves deferred resources into bytes; the kernel owns
     ///     their storage, checking and readiness (`host_resolve_resource`,
     ///     `kernel_resolve_*`, `host_kernel_wake`, `kernel_background_step`).
-    pub const HOST_ADAPTER_VERSION: u32 = 51;
+    /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
+    pub const HOST_ADAPTER_VERSION: u32 = 52;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

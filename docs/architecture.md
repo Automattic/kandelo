@@ -10352,9 +10352,13 @@ registration. An exec replacement inherits the history. The browser reports
 Worker failure context while the registration is still live, and detaching
 the last registration releases the history.
 
-**Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
-
-**What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
+These changes failed the application benchmarks. Attribute syscall cost to the
+actual request before choosing a layer to optimize. A phase probe of `getpid`
+found that Worker scheduling and host dispatch and completion can take
+substantially longer than the Wasm handler itself. Grouped processes add
+Rust-owned capture, signal preparation and completion operations across the
+host adapter. Application workloads also include the work of their individual
+handlers. [Syscall round-trip measurements](measurements/2026-12-06-syscall-round-trip.md).
 
 ## Build System
 

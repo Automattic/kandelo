@@ -1748,6 +1748,7 @@ interface FrozenCancellationPointIdentity {
 }
 
 interface FrozenChannelRequest extends FrozenCancellationPointIdentity {
+  readonly executed?: { value: bigint; errno: number };
   readonly requestFlags: number;
   readonly syscallNr: number;
 }
@@ -15284,7 +15285,17 @@ export class CentralizedKernelWorker {
     if (channel.source instanceof GroupProcessAddressSpace) {
       const binding = this.#groupChannelBinding(channel), protocol = MEMORY_GROUP_PROTOCOL.completion;
       if (binding.token === undefined) {
-        groupRequest = binding.store.completion(binding.receipt, protocol.commands.capture, entry);
+        // Dispatching before host staging is only safe when this Worker
+        // has no shared-mapping work to perform at syscall entry.
+        const command = this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
+          ? protocol.commands.captureExecute : protocol.commands.captureDispatch;
+        const previousHandlePid = this.currentHandlePid;
+        this.currentHandlePid = channel.pid;
+        try {
+          groupRequest = binding.store.completion(binding.receipt, command, entry);
+        } finally {
+          this.currentHandlePid = previousHandlePid;
+        }
         binding.token = groupRequest.token;
         if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
           this.#driveGroupChannelEffect(channel, binding,
@@ -15293,7 +15304,9 @@ export class CentralizedKernelWorker {
           return null;
         }
       }
-      const selected = binding.store.completion(binding.receipt, protocol.commands.dispatch, entry, { token: binding.token });
+      const selected = groupRequest && groupRequest.effect !== protocol.effects.captured
+        ? groupRequest
+        : binding.store.completion(binding.receipt, protocol.commands.dispatch, entry, { token: binding.token });
       if (selected.effect !== protocol.effects.dispatch) {
         this.#driveGroupChannelEffect(channel, binding, selected, entry);
         this.#finishSignalTermination(channel, entry);
@@ -15357,6 +15370,9 @@ export class CentralizedKernelWorker {
       requestFlags,
       cancellationPoint,
       cancellationWakeAllowed,
+      executed: groupRequest && (groupRequest.flags & MEMORY_GROUP_PROTOCOL.completion.flags.executed) !== 0
+        ? { value: groupRequest.value, errno: groupRequest.errno }
+        : undefined,
     });
     this.activeChannelRequests.set(channel, request);
     return request;
@@ -17648,11 +17664,16 @@ export class CentralizedKernelWorker {
       }
       let kernelResult: PlannedChannelDispatchResult;
       try {
-        kernelResult = this.#executePlannedBlockingChannelDispatch(
-          channel,
-          plannedDispatch,
-          entry,
-        );
+        const executed = this.activeChannelRequests.get(channel)?.executed;
+        kernelResult = executed === undefined
+          ? this.#executePlannedBlockingChannelDispatch(channel, plannedDispatch, entry)
+          : {
+            retVal: Number(executed.value),
+            publicationRetVal: Number(executed.value),
+            rawRetVal: executed.value,
+            errVal: executed.errno,
+            outputWrites: [],
+          };
       } catch (err) {
         this.#rethrowKernelEntryFatal(err);
         if (fileSharedMmapPreparation?.kind === "prepared") {

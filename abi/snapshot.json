@@ -2542,7 +2542,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 51,
+      "required_host_adapter_version": 52,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2804,7 +2804,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 51,
+    "version": 52,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -8606,6 +8606,8 @@
         "ack": 7,
         "bind": 1,
         "capture": 2,
+        "captureDispatch": 14,
+        "captureExecute": 15,
         "complete": 3,
         "detach": 5,
         "dispatch": 11,
@@ -8634,6 +8636,7 @@
       },
       "flags": {
         "automatic": 4,
+        "executed": 16,
         "invalid": 8,
         "relisten": 1,
         "terminal": 2

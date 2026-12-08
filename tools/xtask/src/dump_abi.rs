@@ -7642,7 +7642,7 @@ fn memory_group_contract() -> Value {
             "request_fields": fields(shared::group_completion::REQUEST_FIELDS), "reply_fields": fields(shared::group_completion::REPLY_FIELDS),
             "commands": shared::group_completion::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
             "effects": shared::group_completion::EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
-            "flags": { "relisten":shared::group_completion::flags::RELISTEN,"terminal":shared::group_completion::flags::TERMINAL,"automatic":shared::group_completion::flags::AUTOMATIC,"invalid":shared::group_completion::flags::INVALID },
+            "flags": { "relisten":shared::group_completion::flags::RELISTEN,"terminal":shared::group_completion::flags::TERMINAL,"automatic":shared::group_completion::flags::AUTOMATIC,"invalid":shared::group_completion::flags::INVALID,"executed":shared::group_completion::flags::EXECUTED },
         },
         "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
         "retirement_control": {

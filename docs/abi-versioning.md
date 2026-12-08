@@ -16,6 +16,19 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Grouped syscall capture and dispatch
+
+Host-adapter 52 adds the `captureDispatch` grouped completion command. It
+captures a fresh request and selects dispatch in the same Rust entry. An
+automatic completion or a grouped memory growth request returns the caller's
+capture token before the host advances that path, since later effects can
+select another task's interrupt token. Rebuild the kernel and host together.
+Existing executable artifacts keep their program ABI.
+
+The experimental `captureExecute` command can also return the result
+of a fresh grouped leader's raw `getpid` with the `executed` flag. The host
+still runs its diagnostic and completion path with that scalar result.
+
 ## Deferred resource resolution
 
 Host-adapter 51 moves deferred resources (files and lazy archives an image

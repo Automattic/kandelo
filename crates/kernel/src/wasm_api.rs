@@ -4508,11 +4508,41 @@ pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, 
     if input_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
     if input_len as usize != W::REQUEST_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
     let request=match W::Request::decode(unsafe{core::slice::from_raw_parts(input_ptr,W::REQUEST_BYTES)}) { Ok(request)=>request,Err(error)=>return -(error as i32) };
-    let _gkl=GklGuard::acquire();
-    let table=unsafe{&mut *PROCESS_TABLE.0.get()};
-    table.group_completion_control(request,&mut WasmHostIO)
-        .and_then(|reply|reply.encode(unsafe{core::slice::from_raw_parts_mut(out_ptr,W::REPLY_BYTES)}))
-        .map(|()|W::REPLY_BYTES as i32).unwrap_or_else(|error|-(error as i32))
+    let result = (|| {
+        let mut reply = {
+            let _gkl = GklGuard::acquire();
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.group_completion_control(request, &mut WasmHostIO)?
+        };
+        // Only this raw scalar call can reuse its existing handler without
+        // scratch arguments or result copy-out. The exact receipt was
+        // admitted and dispatched by group completion before this binding.
+        if request.command == W::command::CAPTURE_EXECUTE
+            && reply.effect == W::effect::DISPATCH
+            && reply.syscall == wasm_posix_shared::Syscall::Getpid as u32
+            && reply.request_flags == 0
+            && request.receipt.pid == request.receipt.tid
+        {
+            let _ = crate::rootfs::take_compaction_request();
+            let receipt = request.receipt;
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.bind_current_tid(receipt.pid, receipt.tid)?;
+            let result = match activate_blocking_retry_for_current_task(reply.syscall, 0) {
+                Ok(()) => kernel_getpid(),
+                Err(error) => -(error as i32),
+            };
+            let _ = crate::wait_park::take_parked_result();
+            let _ = crate::wait_park::take_eagain_final();
+            finish_channel_dispatch(true);
+            let outcome = ChannelDispatchOutcome::narrow(result);
+            reply.value = outcome.channel_result;
+            reply.errno = outcome.channel_errno;
+            reply.flags |= W::flags::EXECUTED;
+        }
+        reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) })?;
+        Ok(W::REPLY_BYTES as i32)
+    })();
+    result.unwrap_or_else(|error: Errno| -(error as i32))
 }
 
 #[unsafe(no_mangle)]
@@ -6142,6 +6172,30 @@ enum ChannelTransport {
     Record,
 }
 
+fn finish_channel_dispatch(has_task_binding: bool) {
+    if has_task_binding {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        if let Some(proc) = table.current_process() {
+            proc.blocked_retries.clear_active();
+            proc.blocked_retries.clear_dispatch();
+        }
+    }
+    // Consume ambient task authority before cleanup can invoke a host close
+    // callback. Cleanup needs no process identity, and a callback trap must
+    // not leave a stale binding available to a later dispatch.
+    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+    // WHY: queue mutation cannot re-enter global resource tables while those
+    // tables are borrowed. This conditional outer boundary makes every
+    // channel syscall fail-safe against a newly introduced ancillary drop,
+    // while the ordinary hot path pays only an empty-queue check.
+    finish_machine_scm_rights_cleanup_if_pending();
+    release_orphaned_ofd_locks();
+    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
+    // drain after it, so the display records it noted are queued, and the
+    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
+    queue_noted_kgpu_display();
+}
+
 // Specialize the private guest-address transport at compile time. Ordinary
 // raw/record calls retain their original transport and parking decisions.
 fn handle_owned_channel_allocation<const GUEST_IO: bool>(
@@ -6342,27 +6396,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
             outcome = ChannelDispatchOutcome::narrow(-(error as i32));
         }
     }
-    if has_task_binding {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        if let Some(proc) = table.current_process() {
-            proc.blocked_retries.clear_active();
-            proc.blocked_retries.clear_dispatch();
-        }
-    }
-    // Consume ambient task authority before cleanup can invoke a host close
-    // callback. Cleanup needs no process identity, and a callback trap must
-    // not leave a stale binding available to a later dispatch.
-    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-    // WHY: queue mutation cannot re-enter global resource tables while those
-    // tables are borrowed. This conditional outer boundary makes every
-    // channel syscall fail-safe against a newly introduced ancillary drop,
-    // while the ordinary hot path pays only an empty-queue check.
-    finish_machine_scm_rights_cleanup_if_pending();
-    release_orphaned_ofd_locks();
-    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
-    // drain after it, so the display records it noted are queued, and the
-    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
-    queue_noted_kgpu_display();
+    finish_channel_dispatch(has_task_binding);
 
     // Write result back to channel
     let out = unsafe {
