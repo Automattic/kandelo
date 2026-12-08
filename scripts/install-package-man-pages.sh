@@ -53,7 +53,7 @@
 #       wrapper that prints the captured bytes, so it only lays out text
 #       the program printed inside Kandelo.
 #
-#   kandelo_man_pages_own_commands <docs-pkg> <owner-pkg> <version>
+#   kandelo_man_pages_own_commands [--native] <docs-pkg> <owner-pkg> <version>
 #           <name.section>=<host-file>... [<alias.section>=><name.section>]...
 #       Pages for Kandelo's own commands, which Kandelo writes --help for:
 #       capture each command installed at /usr/bin/<name> (with bash as
@@ -308,10 +308,15 @@ kandelo_man_pages_help2man() {
 }
 
 kandelo_man_pages_own_commands() {
+    local native=0
+    if [ "${1:-}" = --native ]; then
+        native=1
+        shift
+    fi
     local pkg="${1:-}" owner="${2:-}" version="${3:-}"
     if [ "$#" -lt 4 ] || [ -z "$pkg" ] || [ -z "$owner" ] || [ -z "$version" ]; then
         echo "kandelo_man_pages_own_commands: usage:" \
-            "kandelo_man_pages_own_commands <docs-pkg> <owner-pkg> <version>" \
+            "kandelo_man_pages_own_commands [--native] <docs-pkg> <owner-pkg> <version>" \
             "<name.section>=<host-file>..." >&2
         return 2
     fi
@@ -324,10 +329,12 @@ kandelo_man_pages_own_commands() {
     epoch="$(sed -nE 's/^pub const KANDELO_REFERENCE_EPOCH_SECONDS: u64 = ([0-9_]+);$/\1/p' \
         "$repo_root/crates/shared/src/lib.rs" | tr -d _)"
     [ -n "$epoch" ] || { echo "kandelo_man_pages_own_commands: no reference epoch" >&2; return 1; }
-    # Scripts run under /bin/sh and use coreutils (cat, ...), which the base
-    # rootfs keeps as lazy files the capture cannot fetch.
-    files="{\"from\": \"${WASM_POSIX_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
-    files="$files, {\"from\": \"${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
+    if [ "$native" = 0 ]; then
+        # Script commands also need resident Bash and coreutils.
+        files="{\"from\": \"${WASM_POSIX_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
+        files="$files, {\"from\": \"${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
+    fi
+    cap="$work/help-capture"
     local aliases=()
     for entry in "$@"; do
         case "$entry" in
@@ -337,15 +344,20 @@ kandelo_man_pages_own_commands() {
         file="${entry#*=}"
         name="${page%.*}"
         [ -f "$file" ] || { echo "kandelo_man_pages_own_commands: no $file" >&2; return 1; }
+        if [ "$native" = 1 ]; then
+            kandelo_man_pages_capture_native_program "$owner" "$name" "$file" "$cap" || return
+            continue
+        fi
         files="$files, {\"from\": \"$file\", \"to\": \"/usr/bin/$name\"}"
         commands="$commands$sep{\"name\": \"$name\", \"path\": \"/usr/bin/$name\"}"
         sep=", "
     done
-    spec="$work/help-capture.json"
-    cap="$work/help-capture"
-    printf '{"files": [%s],\n "env": ["PATH=/usr/bin:/bin", "HOME=/tmp"],\n "commands": [%s]}\n' \
-        "$files" "$commands" > "$spec"
-    kandelo_man_pages_capture_help "$spec" "$cap" || return
+    if [ "$native" = 0 ]; then
+        spec="$work/help-capture.json"
+        printf '{"files": [%s],\n "env": ["PATH=/usr/bin:/bin", "HOME=/tmp"],\n "commands": [%s]}\n' \
+            "$files" "$commands" > "$spec"
+        kandelo_man_pages_capture_help "$spec" "$cap" || return
+    fi
     pages="$work/pages"
     rm -rf "$pages"
     local specs=() expected summary
