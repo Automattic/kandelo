@@ -1,8 +1,9 @@
 # JSC-OMG-CCMP-DROPS-OR-OPERANDS
 
 Status: confirmed on Playwright WebKit 26.6 (`webkit-2359`, JavaScriptCore
-626.1.6+), macOS 27.2.1 on arm64. The released system JavaScriptCore of
-macOS 27.2.1 (22625.2.8.11.9) does not reproduce it.
+626.1.6+), macOS 27.2.1 on arm64. Playwright WebKit 27.2 (`webkit-2388`)
+and the released system JavaScriptCore of macOS 27.2.1 (22625.2.8.11.9)
+both returned the expected values in the standalone probe.
 
 ## Defect
 
@@ -79,8 +80,7 @@ sites; the two documents that disclose it are listed in
 `functional.color_clear` through slice 4b Task 6c.
 In the slice 4b Task 7 run (WebKit at `18bff107bb`) all 19 passed: that
 build did not hit the defect, and why was not examined. The compiler defect
-itself is unchanged (the standalone reproduction still stands), so a later
-driver build or any other guest code can meet it again.
+can still affect other guest code running on the affected engine.
 
 The maintainer chose option 1 below on 2026-11-29: no workaround, wait for
 a WebKit fix, and revisit if the defect reaches a Safari release. The
@@ -115,8 +115,13 @@ other options are kept for that review. None is implemented.
 
 ## Evidence
 
-All runs were on macOS 27.2.1 (arm64), Playwright 1.63.0. Evidence files
-are in `.context/d-wk1/` of the producing worktree.
+The original runs used macOS 27.2.1 (arm64) and Playwright 1.63.0.
+Their evidence is in `.context/d-wk1/` of the producing worktree.
+
+**Playwright WebKit 27.2, 2026-12-08.** Both the full registry run and a
+targeted rerun on Playwright 1.65.2 (`webkit-2388`, macOS 27.2.1 arm64)
+reported `not-reproduced`. Each run made two attempts with 2,000,000 calls
+per attempt. Every call returned the expected value.
 
 **The original failure.** The kgpu stream on WebKit lacked the `SetState`
 records that Chromium's had. The driver's in-memory state showed
