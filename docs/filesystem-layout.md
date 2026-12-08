@@ -233,6 +233,9 @@ to copy a resident regular file from another disk, or `type=d` to copy
 a directory tree. Bind the exact component disk with `--artifact`. Copies
 keep the component's modes, ownership, and symlink targets. List any
 destination files the copy replaces using `replaces=`.
+Use `replace-archive kandelo-lazy:<address> [package=<owner>]` when
+resident nodes in a stage take the place of a deferred archive. The
+builder requires the overlay to replace every member of the named archive.
 
 With `materialize=in-place`, a file overlay makes an inherited standalone
 lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native

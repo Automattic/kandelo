@@ -84,6 +84,7 @@ enum Content {
     },
     Link(String),
     Remove,
+    RetireArchive(String),
     Archive(archives::Archive),
 }
 
@@ -108,6 +109,16 @@ struct Entry {
     inheritance: Option<inherit::File>,
     chmod: bool,
     content: Content,
+}
+
+impl Entry {
+    fn replaced_archive(&self) -> Option<&str> {
+        match &self.content {
+            Content::Archive(archive) => archive.replaces_archive.as_deref(),
+            Content::RetireArchive(url) => Some(url),
+            _ => None,
+        }
+    }
 }
 
 fn canonical_path(path: &str) -> bool {
@@ -169,24 +180,37 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             .map(Some)
             .map_err(|error| format!("{location}: {error}"));
     }
-    if path == "remove" {
-        let path = fields
+    if matches!(path, "remove" | "replace-archive") {
+        let operand = fields
             .next()
-            .filter(|path| *path != "/" && canonical_path(path))
-            .ok_or_else(|| format!("{location}: remove requires a canonical path below /"))?;
+            .ok_or_else(|| format!("{location}: {path} requires an argument"))?;
+        let content = if path == "remove" {
+            if operand == "/" || !canonical_path(operand) {
+                return Err(format!(
+                    "{location}: remove requires a canonical path below /"
+                ));
+            }
+            Content::Remove
+        } else {
+            archives::validate_replaced_archive(operand)
+                .map_err(|error| format!("{location}: {error}"))?;
+            Content::RetireArchive(operand.into())
+        };
         let package = match fields.next() {
             None => None,
             Some(field) => Some(
                 field
                     .strip_prefix("package=")
                     .filter(|name| valid_name(name, false) && fields.next().is_none())
-                    .ok_or_else(|| format!("{location}: expected remove <path> [package=<owner>]"))?
+                    .ok_or_else(|| {
+                        format!("{location}: expected {path} <argument> [package=<owner>]")
+                    })?
                     .to_owned(),
             ),
         };
         return Ok(Some(Entry {
             location,
-            path: path.into(),
+            path: operand.into(),
             mode: 0,
             uid: 0,
             gid: 0,
@@ -198,7 +222,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             materialize: false,
             inheritance: None,
             chmod: false,
-            content: Content::Remove,
+            content,
         }));
     }
     if matches!(path, "archive" | "lazy-archive") {
@@ -458,7 +482,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             || !entry.replaces.is_empty()
             || entry.group.is_some()
             || matches!(entry.content, Content::Remove)
-            || matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some())
+            || entry.replaced_archive().is_some()
             || matches!(entry.content, Content::ArchiveMemberMetadata { .. })
     }) {
         let field = if matches!(entry.content, Content::Remove) {
@@ -471,7 +495,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             "materialize="
         } else if entry.inheritance.is_some() {
             "inherit="
-        } else if matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some()) {
+        } else if entry.replaced_archive().is_some() {
             "replaces_archive="
         } else {
             "replaces="
@@ -608,7 +632,7 @@ fn validate_manifest_entries(entries: &[Entry]) -> Result<(), String> {
     let mut paths = BTreeMap::<&str, &Entry>::new();
     for entry in entries
         .iter()
-        .filter(|e| !matches!(e.content, Content::Archive(_)))
+        .filter(|e| !matches!(e.content, Content::Archive(_) | Content::RetireArchive(_)))
     {
         if let Some(prior) = paths.insert(&entry.path, entry) {
             return Err(format!(

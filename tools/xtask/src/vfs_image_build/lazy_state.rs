@@ -116,8 +116,7 @@ impl LazyState {
         let mut preserved = Self::capture()?;
         let mut materialized = BTreeSet::new();
         for entry in stages.iter().flatten() {
-            if let Content::Archive(archive) = &entry.content
-                && let Some(url) = &archive.replaces_archive
+            if let Some(url) = entry.replaced_archive()
                 && !preserved.retired_archives.insert(url.as_bytes().to_vec())
             {
                 return Err(format!(

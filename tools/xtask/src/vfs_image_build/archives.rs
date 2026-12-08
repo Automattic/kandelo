@@ -47,6 +47,15 @@ fn relative_path(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+pub(super) fn validate_replaced_archive(value: &str) -> Result<(), String> {
+    let reference = value
+        .strip_prefix("kandelo-lazy:")
+        .filter(|path| relative_path(path))
+        .ok_or("expected a kandelo-lazy: archive reference")?;
+    super::artifact::portable(Path::new(reference))?;
+    Ok(())
+}
+
 fn number(value: &str, base: u32, field: &str) -> Result<u32, String> {
     if value.starts_with('+') {
         return Err(format!("invalid {field}={value}"));
@@ -96,11 +105,7 @@ impl Archive {
                 "format" if lazy && value == "zstd" => archive.format = Format::LazyZstd,
                 "format" if lazy && value == "zip" => {}
                 "replaces_archive" if !lazy => {
-                    let reference = value
-                        .strip_prefix("kandelo-lazy:")
-                        .filter(|path| relative_path(path))
-                        .ok_or("replaces_archive= expects a kandelo-lazy: reference")?;
-                    super::artifact::portable(Path::new(reference))?;
+                    validate_replaced_archive(value)?;
                     archive.replaces_archive = Some(value.into());
                 }
                 "uid" => archive.uid = number(value, 10, key)?,
@@ -455,6 +460,7 @@ pub(super) fn plan<'a>(
                     format!("{}: archive {:?}: {error}", entry.location, archive.url)
                 })?)
             }
+            Content::RetireArchive(_) => {}
             _ => {
                 nodes.insert(entry.path.as_str(), entry);
             }

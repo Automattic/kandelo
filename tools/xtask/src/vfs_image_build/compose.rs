@@ -565,9 +565,10 @@ fn compose(
 }
 
 fn has_archive_replacement(stages: &[Vec<Entry>]) -> bool {
-    stages.iter().flatten().any(|entry| {
-        matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some())
-    })
+    stages
+        .iter()
+        .flatten()
+        .any(|entry| entry.replaced_archive().is_some())
 }
 
 pub(super) fn read_resident(
@@ -632,7 +633,19 @@ fn check_stage<'a>(
 ) -> Result<BTreeSet<String>, String> {
     let nodes: Vec<_> = stage
         .iter()
-        .filter(|entry| !matches!(entry.content, Content::Archive(_)))
+        .filter(|entry| {
+            !matches!(
+                entry.content,
+                Content::Archive(_) | Content::RetireArchive(_)
+            )
+        })
+        .collect();
+    let replaced_archives: Vec<_> = stage
+        .iter()
+        .filter_map(|entry| match &entry.content {
+            Content::RetireArchive(url) => Some(url.as_str()),
+            _ => None,
+        })
         .collect();
     let mut replacements = BTreeSet::new();
     for node in &nodes {
@@ -770,6 +783,17 @@ fn check_stage<'a>(
         {
             if !installed.contains(path)
                 && (replacements.contains(path)
+                    || (node.is_some_and(|entry| {
+                        matches!(
+                            entry.content,
+                            Content::File(_)
+                                | Content::Generated(_)
+                                | Content::Link(_)
+                                | Content::Artifact { lazy_url: None, .. }
+                        )
+                    }) && replaced_archives
+                        .iter()
+                        .any(|url| is_deferred_member(path, url)))
                     || replaced_archive.is_some_and(|url| is_deferred_member(path, url)))
             {
                 to_unlink.push(path);
@@ -1808,6 +1832,16 @@ mod tests {
         write_zip("new.zip", &["first", "second"], b"resident");
         apply().unwrap();
         assert!(read_manifest(&[overlay.to_str().unwrap()]).is_err());
+        fs::write(repo.join("resident"), b"resident").unwrap();
+        let replace = "replace-archive kandelo-lazy:old.zip package=example\n";
+        let first = "/usr/share/first f 0644 src=resident\n";
+        let second = "/usr/share/second f 0644 src=resident\n";
+        fs::write(&overlay, format!("{replace}{first}")).unwrap();
+        assert!(matches!(apply(), Err(error) if error.contains("left deferred members")));
+        fs::write(&overlay, format!("{replace}{first}{second}")).unwrap();
+        apply().unwrap();
+        fs::write(&overlay, format!("{replace}{first}{second}{replace}")).unwrap();
+        assert!(matches!(apply(), Err(error) if error.contains("duplicate replacement")));
         assert!(super::super::parse_entry(
             "lazy-archive url=kandelo-lazy:new.zip required=first replaces_archive=kandelo-lazy:old.zip",
             "fixture".into(),
