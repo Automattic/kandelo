@@ -21,15 +21,18 @@ use wasm_posix_shared::{
     ABI_VERSION, ChannelStatus, Errno, ProcessMemoryAccess, Syscall,
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-        HostAdapterManifest, WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
-        extended_syscalls,
+        HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+        WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
+        WPK_FORK_RESUME_IMPORT_TABLE, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+        WPK_FORK_UNWIND_TAG_IMPORT_NAME, extended_syscalls,
     },
     channel::*,
     clock, wait_completion_wire as wait,
 };
 use wasmtime::{
-    Caller, Config, Engine, ExternType, FuncType, Global, GlobalType, Linker, Module, Mutability,
-    SharedMemory, Store, Tag, TagType, Val, ValType,
+    Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, Module,
+    Mutability, OptLevel, Ref, RefType, SharedMemory, Store, Table, TableType, Tag, TagType, Val,
+    ValType,
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
@@ -365,7 +368,9 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     config
         .wasm_threads(true)
         .shared_memory(true)
-        .wasm_exceptions(true);
+        .wasm_exceptions(true)
+        // Each command builds an engine and runs once. Favor startup cost.
+        .cranelift_opt_level(OptLevel::None);
     let engine = Engine::new(&config)?;
     let kernel_module = Module::from_file(&engine, kernel_path)?;
     let guest_module = Module::from_file(&engine, guest_path)?;
@@ -693,19 +698,7 @@ fn run_guest(
     );
     let mut linker = Linker::new(engine);
     linker.define(&mut store, "env", "memory", memory)?;
-    for import in module.imports() {
-        if !matches!(import.ty(), ExternType::Tag(_)) {
-            continue;
-        }
-        let parameters = match (import.module(), import.name()) {
-            ("env", "__c_longjmp" | "__cpp_exception") => Some(ValType::I32),
-            (WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME) => None,
-            _ => continue,
-        };
-        let ty = TagType::new(FuncType::new(engine, parameters, []));
-        let tag = Tag::new(&mut store, &ty)?;
-        linker.define(&mut store, import.module(), import.name(), tag)?;
-    }
+    link_process_objects(engine, module, &mut store, &mut linker)?;
     let base = Global::new(
         &mut store,
         GlobalType::new(ValType::I32, Mutability::Var),
@@ -750,4 +743,64 @@ fn run_guest(
     let instance = linker.instantiate(&mut store, module)?;
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     Ok(start.call(&mut store, ())?)
+}
+
+fn link_process_objects(
+    engine: &Engine,
+    module: &Module,
+    store: &mut Store<GuestHost>,
+    linker: &mut Linker<GuestHost>,
+) -> Result<()> {
+    for import in module.imports() {
+        let name = import.name();
+        let namespace = import.module();
+        let binding = match (namespace, name, import.ty()) {
+            ("env", "__c_longjmp" | "__cpp_exception", ExternType::Tag(_)) => {
+                let ty = TagType::new(FuncType::new(engine, [ValType::I32], []));
+                Extern::Tag(Tag::new(&mut *store, &ty)?)
+            }
+            (
+                WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+                WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+                ExternType::Tag(_),
+            ) => {
+                let ty = TagType::new(FuncType::new(engine, [], []));
+                Extern::Tag(Tag::new(&mut *store, &ty)?)
+            }
+            (
+                "env",
+                WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT | WPK_FORK_RESUME_IMPORT_TABLE,
+                ExternType::Table(_),
+            ) => {
+                let element = if name == WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT {
+                    RefType::ANYREF
+                } else {
+                    RefType::FUNCREF
+                };
+                let initial = Ref::null(element.heap_type());
+                Extern::Table(Table::new(
+                    &mut *store,
+                    TableType::new(element, 1, None),
+                    initial,
+                )?)
+            }
+            ("env", WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, ExternType::Global(_)) => {
+                Extern::Global(Global::new(
+                    &mut *store,
+                    GlobalType::new(ValType::I32, Mutability::Const),
+                    Val::I32(0),
+                )?)
+            }
+            ("env", WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, ExternType::Global(_)) => {
+                Extern::Global(Global::new(
+                    &mut *store,
+                    GlobalType::new(ValType::I64, Mutability::Const),
+                    Val::I64(0),
+                )?)
+            }
+            _ => continue,
+        };
+        linker.define(&mut *store, namespace, name, binding)?;
+    }
+    Ok(())
 }
