@@ -22,6 +22,8 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/usr/lib/kandelo/wasm32posix` | Guest SDK sysroot, glue and cross-compilation configuration |
 | `/usr/lib/kandelo/fortran` | Target-specific Flang runtime archive and intrinsic modules used by the guest Fortran compiler |
 | `/usr/lib/zig` | Standard library of the optional guest Zig compiler; `/usr/bin/zig` finds it relative to its executable |
+| `/usr/lib/swift`, `/usr/lib/swift_static`, `/usr/share/swift` | Modules, static runtime and target arguments of the optional guest Swift compiler (`/usr/bin/swift-frontend`) |
+| `/usr/include/d`, `/usr/lib/d` | Imports and runtime archives of the optional guest D compiler (`/usr/bin/ldc2`, `/usr/bin/dub`) |
 | `/usr/lib/rustlib` | Matching target specification, prebuilt standard library and profiler runtime for the guest Rust compiler |
 | `/usr/share/kandelo/rust-sdk` | The experimental Rust SDK's static build-component identity manifest |
 | `/usr/share` | Architecture-independent application data, manuals, terminfo, licenses and demo catalogs |
@@ -40,6 +42,12 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/home/maker`, `/root` | User and administrator homes |
 | `/dev`, `/proc` | Kernel-provided devices and process information; no fake on-disk substitutes |
 | `/media`, `/mnt`, `/opt`, `/srv` | Standard locations for removable media, temporary mounts, optional add-ons and service data |
+
+Rows for the optional guest compilers (Flang, Zig, Swift and D) describe
+paths only images built with them carry: each is a lazy archive mounted at
+`/usr`, added to a partial shell by name or to a full build with
+`--with-package` (see
+[Optional shell packages](package-management.md#optional-shell-packages)).
 
 ## Decisions and references
 

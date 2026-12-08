@@ -1150,6 +1150,14 @@ pays for the rootfs closure and your package, not for the whole shell. See
 contains and what it does not prove. Build the canonical products once,
 before the PR (step 5).
 
+A large bundle most visitors never use, such as a compiler, can stay out of
+the standard shell as an
+[optional shell package](package-management.md#optional-shell-packages)
+instead. List it in `packages/registry/shell/optional-packages.json`; a
+partial shell then takes it by name, and a full build takes it with
+`./run.sh local-build --with-package <name>`. Validate it both ways, on
+Node and in the browser.
+
 The package's own outputs can also be checked directly:
 
 ```bash
