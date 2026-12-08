@@ -1,0 +1,1 @@
+Ruby's extensions now detect the platform with Ruby's own feature checks. `UNIXSocket#send_io` and `#recv_io`, `Socket::AncillaryData`, and control messages in `sendmsg` and `recvmsg` now work.

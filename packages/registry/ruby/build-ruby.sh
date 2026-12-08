@@ -272,126 +272,6 @@ if ! grep -q 'Kandelo initializes pthread Ruby stack roots' "$SRC_DIR/thread_pth
     perl -0pi -e 's/#else\n        rb_raise\(rb_eNotImpError, "ruby engine can initialize only in the main thread"\);\n#endif/#elif defined(RUBY_KANDELO_POSIX)\n        \/* Kandelo initializes pthread Ruby stack roots from the native thread frame. *\/\n        th->ec->machine.stack_start = (VALUE *)local_in_parent_frame;\n        th->ec->machine.stack_maxsize = 0;\n#else\n        rb_raise(rb_eNotImpError, "ruby engine can initialize only in the main thread");\n#endif/' "$SRC_DIR/thread_pthread.c"
 fi
 
-if ! grep -q 'Kandelo cross build has rb_reg_onig_match' "$SRC_DIR/ext/strscan/strscan.c"; then
-    echo "==> Patching strscan.c: avoid strict-prototype mkmf false negative..."
-    perl -0pi -e 's|/\* rb_reg_onig_match is available in Ruby 3\.3 and later\. \*/|/* rb_reg_onig_match is available in Ruby 3.3 and later. */\n#if defined(RUBY_KANDELO_POSIX) \&\& !defined(HAVE_RB_REG_ONIG_MATCH)\n/* Kandelo cross build has rb_reg_onig_match; mkmf probes it with a conflicting prototype. */\n# define HAVE_RB_REG_ONIG_MATCH 1\n#endif|' "$SRC_DIR/ext/strscan/strscan.c"
-fi
-
-if ! grep -q 'Kandelo cross build has json parser Ruby APIs' "$SRC_DIR/ext/json/parser/parser.c"; then
-    echo "==> Patching json/parser.c: avoid strict-prototype mkmf false negatives..."
-    perl -0pi -e 's|#include "\.\./json\.h"|#include "../json.h"\n#if defined(RUBY_KANDELO_POSIX)\n/* Kandelo cross build has json parser Ruby APIs; mkmf probes them with conflicting prototypes. */\n# if !defined(HAVE_RB_HASH_BULK_INSERT)\n#  define HAVE_RB_HASH_BULK_INSERT 1\n# endif\n# if !defined(HAVE_RB_STR_TO_INTERNED_STR)\n#  define HAVE_RB_STR_TO_INTERNED_STR 1\n# endif\n#endif\n/* Kandelo cross build has json parser Ruby APIs. */|' "$SRC_DIR/ext/json/parser/parser.c"
-fi
-
-if grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb" && grep -q 'HAVE_GETPEEREID' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Repairing socket extconf Kandelo branch: avoid unavailable getpeereid..."
-    perl -0pi -e 's/\n    -DHAVE_GETPEEREID=1//' "$SRC_DIR/ext/socket/extconf.rb"
-fi
-if ! grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Patching socket extconf: avoid link-based mkmf false negatives..."
-    SOCKET_EXTCONF_TMP="$(mktemp)"
-    awk '
-      BEGIN { inserted = 0 }
-      $0 == "require '\''mkmf'\''" && inserted == 0 {
-        print
-        print ""
-        print "if ENV[\"WASM_POSIX_CROSS_COMPILE\"] == \"1\""
-        print "  # Kandelo wasm32-posix socket dependencies are available in the sysroot,"
-        print "  # but link-based mkmf probes can fail on duplicate static libc glue."
-        print "  $INCFLAGS << \" -I$(topdir) -I$(top_srcdir)\""
-        print "  $defs.concat %w["
-        print "    -DHAVE_SYS_UIO_H=1"
-        print "    -DHAVE_NETINET_TCP_H=1"
-        print "    -DHAVE_NETINET_UDP_H=1"
-        print "    -DHAVE_ARPA_INET_H=1"
-        print "    -DHAVE_IFADDRS_H=1"
-        print "    -DHAVE_SYS_IOCTL_H=1"
-        print "    -DHAVE_NET_IF_H=1"
-        print "    -DHAVE_SYS_PARAM_H=1"
-        print "    -DHAVE_SYS_UN_H=1"
-        print "    -DHAVE_TYPE_SOCKLEN_T=1"
-        print "    -DHAVE_TYPE_STRUCT_SOCKADDR_UN=1"
-        print "    -DHAVE_TYPE_STRUCT_SOCKADDR_STORAGE=1"
-        print "    -DHAVE_TYPE_STRUCT_ADDRINFO=1"
-        print "    -DHAVE_TYPE_STRUCT_IN_PKTINFO=1"
-        print "    -DHAVE_STRUCT_IN_PKTINFO_IPI_SPEC_DST=1"
-        print "    -DHAVE_TYPE_STRUCT_IN6_PKTINFO=1"
-        print "    -DHAVE_TYPE_STRUCT_IP_MREQ=1"
-        print "    -DHAVE_TYPE_STRUCT_IP_MREQN=1"
-        print "    -DHAVE_TYPE_STRUCT_IPV6_MREQ=1"
-        print "    -DHAVE_TYPE_STRUCT_TCP_INFO=1"
-        print "    -DHAVE_SENDMSG=1"
-        print "    -DHAVE_RECVMSG=1"
-        print "    -DHAVE_FREEADDRINFO=1"
-        print "    -DHAVE_GAI_STRERROR=1"
-        print "    -DGAI_STRERROR_CONST=1"
-        print "    -DHAVE_ACCEPT4=1"
-        print "    -DHAVE_INET_NTOP=1"
-        print "    -DHAVE_INET_PTON=1"
-        print "    -DHAVE_GETSERVBYPORT=1"
-        print "    -DHAVE_GETIFADDRS=1"
-        print "    -DHAVE_IF_INDEXTONAME=1"
-        print "    -DHAVE_IF_NAMETOINDEX=1"
-        print "    -DHAVE_SOCKETPAIR=1"
-        print "    -DHAVE_GETHOSTNAME=1"
-        print "    -DHAVE_GETNAMEINFO=1"
-        print "    -DHAVE_GETADDRINFO=1"
-        print "    -DENABLE_IPV6=1"
-        print "    -DINET6=1"
-        print "    -DRSTRING_SOCKLEN=(socklen_t)RSTRING_LEN"
-        print "  ]"
-        print "  $objs = %w["
-        print "    init constants basicsocket socket ipsocket tcpsocket tcpserver sockssocket"
-        print "    udpsocket unixsocket unixserver option ancdata raddrinfo ifaddr"
-        print "  ].map { |obj| \"#{obj}.#{$OBJEXT}\" }"
-        print "  $distcleanfiles << \"constants.h\" << \"constdefs.*\""
-        print "  $VPATH << '\''$(topdir)'\'' << '\''$(top_srcdir)'\''"
-        print "  create_makefile(\"socket\")"
-        print "else"
-        inserted = 1
-        next
-      }
-      { print }
-      END {
-        if (inserted == 1) {
-          print ""
-          print "end"
-        }
-      }
-    ' "$SRC_DIR/ext/socket/extconf.rb" > "$SOCKET_EXTCONF_TMP"
-    mv "$SOCKET_EXTCONF_TMP" "$SRC_DIR/ext/socket/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb" && ! grep -q 'HAVE_NETPACKET_PACKET_H' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Repairing socket extconf Kandelo branch: add packet socket headers..."
-    perl -0pi -e 's/(\n    -DHAVE_ARPA_INET_H=1\n)/$1    -DHAVE_NETPACKET_PACKET_H=1\n    -DHAVE_NET_ETHERNET_H=1\n/' "$SRC_DIR/ext/socket/extconf.rb"
-fi
-
-if ! grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Patching pty extconf: force Unix98 PTY probes for Kandelo cross builds..."
-    perl -0pi -e 's|require '\''mkmf'\''|require '\''mkmf'\''\n\nif ENV["WASM_POSIX_CROSS_COMPILE"] == "1"\n  # Kandelo wasm32-posix uses Unix98 PTY APIs; mkmf cannot infer these\n  # reliably while cross-compiling and otherwise falls through to _getpty.\n  have_header("termios.h")\n  have_header("sys/ioctl.h")\n  \$defs << "-DHAVE_POSIX_OPENPT=1"\n  \$defs << "-DHAVE_PTSNAME_R=1"\n  \$defs << "-DHAVE_SETSID=1"\n  \$defs << "-DHAVE_UNISTD_H=1"\n  create_makefile("pty")\nelse|' "$SRC_DIR/ext/pty/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/pty/extconf.rb"
-elif grep -q '^[[:space:]]*<< "-DHAVE_POSIX_OPENPT=1"' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo probe definitions..."
-    perl -0pi -e 's/^[[:space:]]*<< "-DHAVE_POSIX_OPENPT=1"/  \$defs << "-DHAVE_POSIX_OPENPT=1"/mg; s/^[[:space:]]*<< "-DHAVE_PTSNAME_R=1"/  \$defs << "-DHAVE_PTSNAME_R=1"/mg' "$SRC_DIR/ext/pty/extconf.rb"
-elif grep -q 'create_makefile("pty")' "$SRC_DIR/ext/pty/extconf.rb" && grep -q '^[[:space:]]*exit$' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: avoid SystemExit dummy makefile..."
-    perl -0pi -e 's/^\s*exit\nend\n\n\$INCFLAGS/else\n\n\$INCFLAGS/m' "$SRC_DIR/ext/pty/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/pty/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb" && ! grep -q 'HAVE_SETSID' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: add session/unistd definitions..."
-    perl -0pi -e 's/(\$defs << "-DHAVE_PTSNAME_R=1"\n)/$1  \$defs << "-DHAVE_SETSID=1"\n  \$defs << "-DHAVE_UNISTD_H=1"\n/' "$SRC_DIR/ext/pty/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: add Ruby internal include path..."
-    perl -0pi -e 's/(\$defs << "-DHAVE_UNISTD_H=1"\n)(?!  \$INCFLAGS << " -I\$\((?:topdir|top_srcdir)\))/$1  \$INCFLAGS << " -I\$(topdir) -I\$(top_srcdir)"\n/' "$SRC_DIR/ext/pty/extconf.rb"
-fi
-
-if ! grep -q 'Kandelo wasm32-posix has io/console dependencies' "$SRC_DIR/ext/io/console/extconf.rb"; then
-    echo "==> Patching io/console extconf: avoid link-based mkmf false negatives..."
-    perl -0pi -e 's|require '\''mkmf'\''|require '\''mkmf'\''\n\nif ENV["WASM_POSIX_CROSS_COMPILE"] == "1"\n  # Kandelo wasm32-posix has io/console dependencies in the sysroot and Ruby\n  # static core, but link-based mkmf probes can fail on duplicate libc glue.\n  have_header("termios.h")\n  have_header("sys/ioctl.h")\n  \$defs << "-DHAVE_RB_SYSERR_FAIL_STR=1"\n  \$defs << "-DHAVE_RB_INTERNED_STR_CSTR=1"\n  \$defs << "-DHAVE_RB_IO_PATH=1"\n  \$defs << "-DHAVE_RB_IO_DESCRIPTOR=1"\n  \$defs << "-DHAVE_RB_IO_GET_WRITE_IO=1"\n  \$defs << "-DHAVE_RB_IO_CLOSED_P=1"\n  \$defs << "-DHAVE_RB_IO_OPEN_DESCRIPTOR=1"\n  \$defs << "-DHAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY=1"\n  \$defs << "-DHAVE_CFMAKERAW=1"\n  \$defs << "-DHAVE_TTYNAME_R=1"\n  create_makefile("io/console")\nelse|' "$SRC_DIR/ext/io/console/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/io/console/extconf.rb"
-fi
-
 for uri_common in \
     "$SRC_DIR/lib/uri/common.rb" \
     "$SRC_DIR/lib/rubygems/vendor/uri/lib/uri/common.rb" \
@@ -923,6 +803,11 @@ SITE_EOF
     # This is also what keeps the declared mprotect fiction (package.toml) to
     # fiber stack guards: heap pages and guard pages are both 64 KiB, so the
     # fiction's length limit alone could not tell them apart.
+    # Ruby's socket extension cannot run its fd-passing test while cross
+    # compiling and asks for the answer. Kandelo matches Linux: Ruby's own
+    # RECVMSG_WITH_MSG_PEEK_ALLOCATE_FD_TEST (ext/socket/extconf.rb) exits 0
+    # inside Kandelo, so recvmsg() with MSG_PEEK allocates passed descriptors
+    # (--enable-close-fds-by-recvmsg-with-peek).
     CONFIG_SITE="$CONFIG_SITE" \
     CC="$RUBY_CC_COMMAND" \
     LD=wasm32posix-cc \
@@ -959,6 +844,7 @@ SITE_EOF
         --with-static-linked-ext \
         --with-ext=stringio,zlib,monitor,psych,digest,digest/md5,digest/sha1,digest/sha2,json,json/parser,json/generator,strscan,date,etc,fcntl,io/console,io/nonblock,io/wait,openssl,pty,socket,continuation,ripper \
         --with-out-ext=fiddle,readline,syslog,nkf,bigdecimal \
+        --enable-close-fds-by-recvmsg-with-peek \
         2>&1 | tail -50
 
     echo "==> Configure complete."
@@ -1123,10 +1009,7 @@ if [ -f Makefile ]; then
         echo "       needs page protection Kandelo does not have (see package.toml)" >&2
         exit 1
     }
-    echo "==> Patching Ruby static archive rule for generated extension initializers..."
     perl -0pi -e 's/^(CPPFLAGS = )(?!.*RUBY_KANDELO_POSIX)/$1-DRUBY_KANDELO_POSIX=1 /m' Makefile
-    perl -0pi -e 's/^\t\t\$\(Q\).*ARFLAGS.*LIBRUBY_A_OBJS.*$/\t\t\$(Q) \$(AR) \$(ARFLAGS) \$@ \$(LIBRUBY_A_OBJS)/m' Makefile
-    rm -f libruby-static.a
 fi
 
 # Pre-create .revision.time and revision.h to skip VCS revision detection
