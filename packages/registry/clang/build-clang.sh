@@ -222,6 +222,15 @@ for tool in clang wasm-ld "${LLVM_TOOLS[@]}"; do
   cp -L "$BUILD_DIR/bin/$tool.wasm" "$STAGE_DIR/$tool.wasm"
 done
 
+# The staged binaries are the only inputs to instrumentation. Release the
+# resolver's private source and object trees before the fork planner creates
+# its temporary database, which can grow by several GiB for clang.wasm.
+if [ -n "$KANDELO_PACKAGE_OUT_DIR" ]; then
+  kandelo_package_remove_private_tree "$BUILD_DIR"
+  kandelo_package_remove_private_tree "$HOST_BUILD_DIR"
+  kandelo_package_remove_private_tree "$LLVM_SRC_DIR"
+fi
+
 # Binaryen's recursive StackIR writer overflows macOS's small native worker
 # stacks on these instrumented LLVM functions. One core runs its full O2
 # post-pass on the main thread, without disabling optimization or validation.
