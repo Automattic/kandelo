@@ -372,6 +372,9 @@ points declared in its manifest. The image keeps resident account files and
 requires either a complete inherited dinit pair or both resolver-provided
 binaries. Nginx with PHP-FPM also assembles a temporary build image and
 imports the generated opcode cache as a staged tree during final composition.
+Nginx with Python uses the same staging process for bytecode. Its manifest
+replaces the shell's deferred Python archive with the resident interpreter
+and standard library before running the build guest.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

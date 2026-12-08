@@ -300,7 +300,6 @@ describe("shell VFS base composition", () => {
 
     expect(builders).toEqual([
       "build-lamp-vfs-image.ts",
-      "build-nginx-python-vfs-image.ts",
       "build-wp-vfs-image.ts",
     ]);
     for (const builder of builders) {
@@ -308,7 +307,7 @@ describe("shell VFS base composition", () => {
       expect(source, builder).toContain("saveShellDerivedVfsImage(");
       expect(source, builder).not.toMatch(/\bsaveImage\(/);
     }
-    const nativeBuilders = ["nginx-vfs", "nginx-php-vfs"];
+    const nativeBuilders = ["nginx-vfs", "nginx-php-vfs", "nginx-python-vfs"];
     for (const name of nativeBuilders) {
       expect(readFileSync(join(scriptsDir, `build-${name}-image.sh`), "utf8")).toContain("--shell-derived");
     }

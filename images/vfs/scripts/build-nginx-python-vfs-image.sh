@@ -4,51 +4,59 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
 
-echo "==> Building nginx + Python VFS image..."
+if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+  xtask=("$WASM_POSIX_XTASK_BIN")
+else
+  host_target="$(rustc -vV | awk '/^host: / {print $2}')"
+  [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; exit 1; }
+  xtask=(cargo run --locked --quiet -p xtask --target "$host_target" --)
+fi
+for package in shell nginx cpython dinit kernel; do
+  key="WASM_POSIX_DEP_$(tr '[:lower:]' '[:upper:]' <<< "$package")_DIR"
+  if [ -z "${!key:-}" ]; then
+    if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+      echo "ERROR: the Nginx Python image recipe requires $key" >&2
+      exit 1
+    fi
+    output="$("${xtask[@]}" build-deps resolve "$package")"
+    export "$key=$output"
+  fi
+done
 
-WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$(mktemp -d /tmp/kandelo-nginx-python.XXXXXX)}"
 VFS_DIR="$REPO_ROOT/apps/browser-demos/public"
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
   VFS_DIR="$WASM_POSIX_DEP_WORK_DIR"
 fi
-VFS="$VFS_DIR/nginx-python-vfs.kandelo-disk"
+mkdir -p -- "$VFS_DIR"
+stage="$(mktemp -d "$VFS_DIR/.nginx-python-vfs.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
 
-# Resolve CPython (interpreter + runtime zip).
-CPYTHON_DIR="${WASM_POSIX_DEP_CPYTHON_DIR:-}"
-if [ -z "$CPYTHON_DIR" ]; then
-  HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-  CPYTHON_DIR="$(cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve cpython)"
-fi
-PYTHON_WASM="$CPYTHON_DIR/python.wasm"
-PYTHON_RUNTIME="$CPYTHON_DIR/python-runtime.zip"
-[ -f "$PYTHON_WASM" ] && [ -f "$PYTHON_RUNTIME" ] || {
-  echo "ERROR: cpython must provide python.wasm and python-runtime.zip: $CPYTHON_DIR" >&2
-  exit 1
-}
-RUNTIME_ROOT="$WORK_DIR/python-runtime"
-rm -rf "$RUNTIME_ROOT"; mkdir -p "$RUNTIME_ROOT"
-python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$PYTHON_RUNTIME" "$RUNTIME_ROOT"
+plan="images/vfs/manifests/products/nginx-python.kandelo-manifest"
+args=(
+  --base "$WASM_POSIX_DEP_SHELL_DIR/shell.kandelo-disk" --shell-derived --reuse-inherited --resolver-artifacts
+  --artifact "nginx=$WASM_POSIX_DEP_NGINX_DIR/nginx.wasm"
+  --artifact "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm"
+  --artifact "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm"
+)
+mkdir -p "$stage/empty-bytecode"
+# CPython writes some cache files during startup, before compileall runs.
+# Preserve the reference timestamp these files recorded in the old build guest.
+env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$plan#*" images/rootfs "${args[@]}" \
+  --artifact "bytecode=$stage/empty-bytecode" -o "$stage/prewarm.kandelo-disk"
+node --import tsx "$SCRIPT_DIR/stage-python-bytecode.ts" \
+  "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_CPYTHON_DIR/python.wasm" \
+  "$WASM_POSIX_DEP_KERNEL_DIR/kandelo-kernel.wasm" "$stage/bytecode" /usr/lib/python3.13 /srv/www/notes
 
-# tsx's IPC channel binds a unix-domain socket under TMPDIR. The resolver's
-# own WASM_POSIX_DEP_WORK_DIR embeds a long content-hash cache key, and that
-# combined path can exceed the ~104-byte sockaddr_un limit on macOS, failing
-# with EINVAL. Give tsx a short, dedicated TMPDIR instead (same fix as
-# sibling build-nginx-php-vfs-image.sh).
-NGINX_PYTHON_VFS_TSX_TMP="$(mktemp -d /tmp/kandelo-nginx-python-vfs.XXXXXX)"
-trap 'rm -rf -- "$NGINX_PYTHON_VFS_TSX_TMP"' EXIT
-
-KANDELO_PYTHON_RUNTIME_ROOT="$RUNTIME_ROOT" \
-KANDELO_PYTHON_WASM="$PYTHON_WASM" \
-TMPDIR="$NGINX_PYTHON_VFS_TSX_TMP" \
-  npx tsx "$SCRIPT_DIR/build-nginx-python-vfs-image.ts" "$VFS"
-
-[ -f "$VFS" ] || { echo "ERROR: $VFS not produced" >&2; exit 1; }
-echo "==> Done."; ls -lh "$VFS"
+vfs="$stage/nginx-python-vfs.kandelo-disk"
+"${xtask[@]}" vfs-image build "$plan#*" images/rootfs "${args[@]}" --compress \
+  --artifact "bytecode=$stage/bytecode" -o "$vfs"
+node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session nginx-python-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 fi
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary nginx-python-vfs "$VFS_DIR/nginx-python-vfs.kandelo-disk"
+install_local_binary nginx-python-vfs "$vfs"
+mv -f -- "$vfs" "$VFS_DIR/nginx-python-vfs.kandelo-disk"
