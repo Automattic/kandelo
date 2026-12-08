@@ -7,7 +7,7 @@ import {
   readShellSelectionFile,
   requireOwnedDemoCommands,
   selectDemoConfig,
-} from "../images/vfs/scripts/build-source-rootfs-shell-image";
+} from "../images/vfs/scripts/shell-demo-contract";
 import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
 import { requireShellSessionFiles } from "../images/vfs/scripts/package-session-files";
 import { CANONICAL_SHELL_SELECTION, selectionIncludes } from "../images/vfs/scripts/shell-selection";
