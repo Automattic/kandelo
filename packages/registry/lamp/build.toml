@@ -23,6 +23,7 @@ inputs = [
   "images/vfs/scripts/filesystem-layout.ts",
   "scripts/check-image-layout.ts",
   "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
   "scripts/wasm-artifact-guards.sh",
   "cargo:xtask",
 

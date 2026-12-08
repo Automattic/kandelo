@@ -1,12 +1,17 @@
+import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   copyWordPressCoreSource,
@@ -33,6 +38,43 @@ function readFile(fs: KandeloImageFs, path: string): string {
 }
 
 describe("WordPress product source layout", () => {
+  it("patches a sealed WordPress source only in the private LAMP staging copy", () => {
+    const root = mkdtempSync(join(tmpdir(), "lamp-sealed-wordpress-"));
+    const source = join(root, "source");
+    const includes = join(source, "wp-includes");
+    const original = join(includes, "class-wpdb.php");
+    const tables = join(root, "sql");
+    const stage = join(root, "stage");
+    const stagedIncludes = join(stage, "wordpress", "wp-includes");
+    const staged = join(stagedIncludes, "class-wpdb.php");
+    const content = "mysqli_real_connect( $this->dbh, $host, $this->dbuser );\n";
+
+    try {
+      mkdirSync(includes, { recursive: true });
+      mkdirSync(tables);
+      writeFileSync(original, content, { mode: 0o444 });
+      chmodSync(includes, 0o555);
+      writeFileSync(join(tables, "mysql_system_tables.sql"), "");
+      writeFileSync(join(tables, "mysql_system_tables_data.sql"), "");
+
+      const script = fileURLToPath(new URL("../../images/vfs/scripts/stage-wordpress-build.ts", import.meta.url));
+      const result = spawnSync(process.execPath, ["--import", "tsx", script, "sources", stage, tables], {
+        encoding: "utf8",
+        env: { ...process.env, WASM_POSIX_DEP_SOURCE_DIR: source },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(staged, "utf8")).toContain("'p:' . $host");
+      expect(readFileSync(original, "utf8")).toBe(content);
+      expect(statSync(staged).mode & 0o777).toBe(0o444);
+      expect(statSync(original).mode & 0o777).toBe(0o444);
+    } finally {
+      for (const directory of [includes, stagedIncludes]) {
+        if (statSync(directory, { throwIfNoEntry: false })) chmodSync(directory, 0o755);
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("prefers injected WordPress sources without calling fallbacks", () => {
     const repoRoot = "/reviewed/kandelo";
     const fallback = vi.fn(() => "/network-fallback-must-not-run");

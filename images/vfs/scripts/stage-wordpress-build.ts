@@ -36,14 +36,28 @@ const mysqlUser = { uid: MYSQL_UID, gid: MYSQL_GID };
 function prepareMariaDbInputs(source: string, output: string, systemTables: string) {
   const patchedSource = join(output, "wordpress");
   cpSync(source, patchedSource, { recursive: true, verbatimSymlinks: true });
+  const includes = join(patchedSource, "wp-includes");
+  const includesStat = lstatSync(includes, { throwIfNoEntry: false });
+  if (includesStat && !includesStat.isDirectory()) {
+    throw new Error(`Expected a WordPress source directory at ${includes}`);
+  }
   for (const name of ["class-wpdb.php", "wp-db.php"]) {
-    const path = join(patchedSource, "wp-includes", name);
+    const path = join(includes, name);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) continue;
     if (!stat.isFile()) throw new Error(`Expected a regular WordPress source file at ${path}`);
     const content = readFileSync(path, "utf8");
     const patched = patchWordPressMysqliPersistentSource(content);
-    if (patched !== content) writeFileSync(path, patched);
+    if (patched !== content) {
+      // The resolver's sealed source mode is preserved in this private copy.
+      const mode = stat.mode & 0o7777;
+      chmodSync(path, mode | 0o200);
+      try {
+        writeFileSync(path, patched);
+      } finally {
+        chmodSync(path, mode);
+      }
+    }
   }
   const tables = readFileSync(join(systemTables, "mysql_system_tables.sql"), "utf8");
   const data = readFileSync(join(systemTables, "mysql_system_tables_data.sql"), "utf8");

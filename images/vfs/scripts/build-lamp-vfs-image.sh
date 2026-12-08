@@ -5,6 +5,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 cd "$REPO_ROOT"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/package-build-roots.sh"
 output="${1:-$REPO_ROOT/apps/browser-demos/public/lamp.kandelo-disk}"
 
 if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
@@ -29,7 +31,7 @@ done
 mkdir -p -- "$(dirname "$output")"
 stage="$(mktemp -d "$(dirname "$output")/.lamp-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
-trap 'rm -rf -- "$stage"' EXIT
+trap 'kandelo_package_remove_private_tree "$stage"' EXIT
 guest_stage="$SCRIPT_DIR/stage-wordpress-build.ts"
 node --import tsx "$guest_stage" sources "$stage" "$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
 mkdir "$stage/empty"
