@@ -179,6 +179,9 @@ files. `tree_modes=preserve-executable` also gives executable files mode
 0755, and `tree_modes=preserve` keeps the staged permission bits. Set
 `tree_symlinks=preserve` to copy links or `tree_symlinks=dereference` to
 follow links inside the bound artifact. The default rejects symlinks.
+`tree_exclude=` takes a comma-separated list of paths relative to the staged
+tree and suffixes such as `*.o`. A path ending in `/` keeps the directory
+and excludes its contents. An exact path excludes that entry and its subtree.
 
 ```text
 /usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool

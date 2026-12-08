@@ -21,11 +21,48 @@ enum Symlinks {
 }
 
 #[derive(Debug)]
+enum Exclusion {
+    Path(String),
+    Descendants(String),
+    Suffix(String),
+}
+
+impl Exclusion {
+    fn parse(pattern: &str) -> Result<Self, String> {
+        if let Some(suffix) = pattern.strip_prefix('*') {
+            if suffix.len() < 2 || !suffix.starts_with('.') || suffix.contains(['/', '\\', '*']) {
+                return Err(format!("invalid staged tree exclusion {pattern:?}"));
+            }
+            return Ok(Self::Suffix(suffix.into()));
+        }
+        let path = pattern.trim_end_matches('/');
+        if pattern.contains('*') || pattern.len() - path.len() > 1 {
+            return Err(format!("invalid staged tree exclusion {pattern:?}"));
+        }
+        artifact::portable(Path::new(path))?;
+        if pattern.ends_with('/') {
+            Ok(Self::Descendants(pattern.into()))
+        } else {
+            Ok(Self::Path(pattern.into()))
+        }
+    }
+
+    fn matches(&self, relative: &str) -> bool {
+        match self {
+            Self::Path(path) => relative == path,
+            Self::Descendants(prefix) => relative.starts_with(prefix),
+            Self::Suffix(suffix) => relative.ends_with(suffix),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Declaration {
     name: String,
     relative: Option<PathBuf>,
     modes: Modes,
     symlinks: Symlinks,
+    exclusions: Vec<Exclusion>,
 }
 
 impl Declaration {
@@ -50,11 +87,18 @@ impl Declaration {
             Some("dereference") => Symlinks::Dereference,
             Some(value) => return Err(format!("invalid tree_symlinks={value}")),
         };
+        let exclusions = fields
+            .remove("tree_exclude")
+            .into_iter()
+            .flat_map(|patterns| patterns.split(','))
+            .map(Exclusion::parse)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             name: name.into(),
             relative,
             modes,
             symlinks,
+            exclusions,
         })
     }
 
@@ -147,6 +191,15 @@ impl Tree<'_> {
             let path = format!("{}/{name}", guest_path.trim_end_matches('/'));
             if !canonical_path(&path) {
                 return Err(format!("invalid staged tree guest path {path:?}"));
+            }
+            let relative = &path[self.entry.path.trim_end_matches('/').len() + 1..];
+            if self
+                .declaration
+                .exclusions
+                .iter()
+                .any(|rule| rule.matches(relative))
+            {
+                continue;
             }
             let error = |error| format!("{}: {error}", child.path().display());
             let mut stat = fs::symlink_metadata(&host).map_err(error)?;
@@ -297,6 +350,63 @@ mod tests {
             matches!(&find("/usr/bin/demo").content, Content::File(Some(src)) if src == &launcher)
         );
         assert_eq!(find("/usr/share/demo").mode, 0o750);
+    }
+
+    #[test]
+    fn exclusions_are_relative_and_checked_before_following_members() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        for dir in ["nested", "testfixture-build"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        for path in [
+            "nested/.git",
+            "nested/ignore.o",
+            "testfixture-build/log",
+            "main.test",
+        ] {
+            fs::write(root.join(path), b"data").unwrap();
+        }
+        symlink("unavailable", root.join(".git")).unwrap();
+        let artifacts = BTreeMap::from([("data".into(), root)]);
+        let entries = bind(
+            vec![entry(
+                "/var/test d 0755 artifact=data package=demo tree_exclude=.git,testfixture-build/,*.o",
+            )],
+            &artifacts,
+        ).unwrap();
+        let mut paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/var/test",
+                "/var/test/main.test",
+                "/var/test/nested",
+                "/var/test/nested/.git",
+                "/var/test/testfixture-build"
+            ],
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_exclusions() {
+        for pattern in [
+            "../unrelated",
+            "a,,b",
+            "test//",
+            "*",
+            "prefix*",
+            "/absolute",
+            "**/*.o",
+        ] {
+            let line =
+                format!("/var/test d 0755 artifact=data package=demo tree_exclude={pattern}");
+            assert!(
+                super::super::parse_entry(&line, "product".into()).is_err(),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]

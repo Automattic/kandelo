@@ -51,6 +51,8 @@
 //       — mount a staged directory tree in a product overlay
 //       Rust builders also accept tree_modes=default|preserve-executable|preserve
 //       and tree_symlinks=reject|preserve|dereference on these directories.
+//       tree_exclude=<relative paths, directory/ contents, or *.suffix>
+//       omits matching entries from a staged tree before checking collisions.
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
