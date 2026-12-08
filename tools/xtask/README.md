@@ -12,6 +12,8 @@ it routes work through these commands. Key subcommands:
 - `vfs` — inspect the canonical VFS product catalog and consumer selections.
 - `vfs-image` — inspect, compare, and round-trip disks. The rootfs package
   recipe uses `vfs-image prepare-rootfs` to stage exact dependency outputs.
+  The package-build image passes `--default-install eager` to stage rootfs
+  programs as resident files.
   It invokes `vfs-image build` to assemble its source tree and
   an already resolved package fragment. Run `vfs-image build --help` for
   options. It accepts directories, resident files, standalone lazy files,
@@ -19,7 +21,10 @@ it routes work through these commands. Key subcommands:
   With `--base <disk>`, it applies the manifest and each
   `--manifest-fragment` in order. By default it inherits the base's metadata,
   byte ceiling, and inode capacity. `--metadata-json` takes the product's exact
-  JSON bytes and checks the inherited ABI identity. `--max-size` and
+  JSON bytes and checks the inherited ABI identity. `--eager-overlay` expands
+  deferred archive declarations and installs package artifacts as resident
+  files. It requires a fully resident base and accepts `--created-by <name>`
+  to supply the output metadata's builder label. `--max-size` and
   `--inode-capacity` control the two capacities. Use `file.kandelo-manifest#section` to select
   one section headed by `# @section section`. `--selection` accepts the package
   list format from `xtask partial-image`. `--resolver-artifacts` reads package

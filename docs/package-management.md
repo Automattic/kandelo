@@ -333,8 +333,10 @@ The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 record lazy addresses, sizes, digests, and original-program companions in a
 build-local fragment. It passes the base manifest and that fragment to
 `xtask vfs-image build`. Both commands run in the resolver's own executable.
-Standalone `mkrootfs` builds can use custom manifests. The shell extends
-the resolved rootfs artifact and preserves its kernel ABI.
+Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
+and preserve its kernel ABI. The same command accepts the package selection
+for a partial shell.
 
 The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use
