@@ -25,6 +25,7 @@ WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-}"
 ROOTFS_DIR="${WASM_POSIX_DEP_ROOTFS_DIR:-}"
 BASH_DIR="${WASM_POSIX_DEP_BASH_DIR:-}"
 TARGET_ARCH="${WASM_POSIX_DEP_TARGET_ARCH:-}"
+XTASK_BIN="${WASM_POSIX_XTASK_BIN:-}"
 DECLARED_TOOL_PATH="${KANDELO_DEV_SHELL_TOOL_PATH:-}"
 DEPENDENCY_CONTRACT_READER="$SCRIPT_DIR/source-rootfs-shell-dependency-contract.mjs"
 
@@ -63,6 +64,7 @@ require_regular_file() {
 [ -n "$BASH_DIR" ] || fail "WASM_POSIX_DEP_BASH_DIR is required"
 [ "$TARGET_ARCH" = "wasm32" ] ||
     fail "source-rootfs shell composition supports only wasm32"
+[ -n "$XTASK_BIN" ] || fail "WASM_POSIX_XTASK_BIN is required"
 [ -n "$DECLARED_TOOL_PATH" ] ||
     fail "KANDELO_DEV_SHELL_TOOL_PATH is required; run through scripts/dev-shell.sh"
 
@@ -96,6 +98,7 @@ done <<<"$dependency_lines"
 SELECTED_PACKAGES=""
 if [ -n "$SELECTION_FILE" ]; then
     require_regular_file "partial shell selection" "$SELECTION_FILE"
+    SELECTION_FILE="$(cd "$(dirname "$SELECTION_FILE")" && pwd -P)/$(basename "$SELECTION_FILE")"
     SELECTED_PACKAGES="$(
         PATH="$DECLARED_TOOL_PATH" "$NODE_BIN" -e '
             const value = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -132,21 +135,13 @@ SELECTED_INPUTS=()
 if [ -n "$SELECTION_FILE" ]; then
     SELECTED_INPUTS+=(--selection "$SELECTION_FILE")
 fi
-DEMO_CONFIG="$SCRIPT_DIR/source-rootfs-shell-demo.json"
-DEMO_PROFILE_OVERLAY="$SCRIPT_DIR/source-rootfs-shell-demo-profiles.json"
-# The reviewed ceiling on what every visitor downloads before the first
-# prompt. The composer fails the build when the image exceeds it.
-EAGER_BUDGET="$SCRIPT_DIR/eager-budget.json"
-COMPOSER="$REPO_ROOT/images/vfs/scripts/build-source-rootfs-shell-image.ts"
-TSX_CLI="$REPO_ROOT/node_modules/tsx/dist/cli.mjs"
+AUDIT="$REPO_ROOT/scripts/check-shell-image.ts"
+TSX_LOADER="$REPO_ROOT/node_modules/tsx/dist/loader.mjs"
 
 require_regular_file "rootfs dependency output" "$ROOTFS"
 require_regular_file "bash dependency output" "$BASH"
-require_regular_file "main-shell demo config" "$DEMO_CONFIG"
-require_regular_file "source-rootfs demo profile overlay" "$DEMO_PROFILE_OVERLAY"
-require_regular_file "shell eager-content budget" "$EAGER_BUDGET"
-require_regular_file "source-rootfs shell composer" "$COMPOSER"
-require_regular_file "locked tsx CLI" "$TSX_CLI"
+require_regular_file "source-rootfs shell audit" "$AUDIT"
+require_regular_file "locked tsx loader" "$TSX_LOADER"
 
 export SOURCE_DATE_EPOCH=0
 export TZ=UTC
@@ -154,25 +149,19 @@ export LC_ALL=C
 export LANG=C
 
 BUILD_DIR="$(mktemp -d "$WORK_DIR/shell.XXXXXX")"
-TSX_TMP="$(mktemp -d /tmp/kandelo-shell.XXXXXX)"
 cleanup() {
-    rm -rf -- "$BUILD_DIR" "$TSX_TMP"
+    rm -rf -- "$BUILD_DIR"
 }
 trap cleanup EXIT
 
 VFS="$BUILD_DIR/shell.kandelo-disk"
-TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
-    "$NODE_BIN" "$TSX_CLI" "$COMPOSER" \
-    --rootfs "$ROOTFS" \
-    --ca-bundle "$CA_BUNDLE" \
-    --bash "$BASH" \
-    ${SELECTED_INPUTS[@]+"${SELECTED_INPUTS[@]}"} \
-    --demo-config "$DEMO_CONFIG" \
-    --demo-profile-overlay "$DEMO_PROFILE_OVERLAY" \
-    --eager-budget "$EAGER_BUDGET" \
-    --out "$VFS"
+cd "$REPO_ROOT"
+"$XTASK_BIN" vfs-image build-shell -o "$VFS" \
+    ${SELECTED_INPUTS[@]+"${SELECTED_INPUTS[@]}"}
 
 require_regular_file "composed shell VFS" "$VFS"
+PATH="$DECLARED_TOOL_PATH" "$NODE_BIN" --import "$TSX_LOADER" "$AUDIT" "$VFS" \
+    ${SELECTED_INPUTS[@]+"${SELECTED_INPUTS[@]}"}
 if [ -e "$OUT_DIR/shell.kandelo-disk" ] || [ -L "$OUT_DIR/shell.kandelo-disk" ]; then
     fail "resolver output already exists: $OUT_DIR/shell.kandelo-disk"
 fi

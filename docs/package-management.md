@@ -438,9 +438,8 @@ shell did exactly that: an eager copy of the xkeyboard-config keymap tree
 1,047,839 to 1,436,395 bytes, and no check noticed. Moving that tree to a
 lazy archive brought it back down.
 
-The shell composer
-(`images/vfs/scripts/build-source-rootfs-shell-image.ts`) now enforces a
-checked-in budget, `packages/registry/shell/eager-budget.json`. It fails
+The shell composer, `xtask vfs-image build-shell`, enforces the budget in
+`packages/registry/shell/eager-budget.json`. It fails
 the package build, writing no image, when any of three limits is exceeded:
 
 | Limit | Measures | Why this number |
@@ -2618,9 +2617,8 @@ writes a registry root, `local-binaries/partial/registry/`, whose only
 package is a `shell` recipe narrowed to the selection, and builds the image
 package through the ordinary resolver with that root first on the
 [registry search path](#registry-search-path). The narrowed recipe runs
-`packages/registry/shell/build-shell.sh --selection`, which hands the shell
-composer (`images/vfs/scripts/build-source-rootfs-shell-image.ts`) an
-explicit package selection (`images/vfs/scripts/shell-selection.ts`).
+`packages/registry/shell/build-shell.sh --selection`, which passes the
+explicit package selection to `xtask vfs-image build-shell`.
 Without a selection the composer builds the canonical shell with every
 completeness check unchanged; with one it holds the image to that
 selection: every file a selected package owns is present, every file an

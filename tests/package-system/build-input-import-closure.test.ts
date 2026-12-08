@@ -54,7 +54,7 @@ describe("package build input import closure", () => {
 
     expect(
       packagesAffectedBy(
-        "images/vfs/scripts/build-source-rootfs-shell-image.ts",
+        "scripts/check-shell-image.ts",
       ),
     ).toContain("shell");
     expect(packagesAffectedBy("host/src/vfs/tar.ts")).toContain("shell");
