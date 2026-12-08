@@ -42,6 +42,11 @@
 #       record what each command prints for --help and --version
 #       (images/vfs/scripts/capture-help-output.ts documents the spec).
 #
+#   kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir>
+#       Capture a single Wasm program that prints both documents to stdout
+#       and exits successfully. Use the declared kernel and rootfs and stage
+#       the program at /usr/bin/<name> before running it with Wasmtime.
+#
 #   kandelo_man_pages_help2man <capture-dir> <name> <out> [help2man-arg]...
 #       Format one captured command with help2man. help2man runs a replay
 #       wrapper that prints the captured bytes, so it only lays out text
@@ -215,6 +220,49 @@ kandelo_man_pages_capture_help() {
         "$spec" "$out" "$kernel" "$rootfs" || status=$?
     rm -rf -- "$tsx_tmp"
     return "$status"
+}
+
+kandelo_man_pages_capture_native_program() {
+    if [ "$#" -ne 4 ]; then
+        echo "Usage: kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir>" >&2
+        return 2
+    fi
+    local package="$1" name="$2" program="$3" out="$4"
+    if ! [[ "$package" =~ ^[a-z0-9][a-z0-9._-]*$ && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+        echo "Invalid package or command name for native help capture" >&2
+        return 2
+    fi
+    local repo_root kernel rootfs work host_target runner action
+    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
+    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
+    work="${KANDELO_PACKAGE_WORK_DIR:?package work dir required}/native-help-capture"
+    host_target="$(rustc -vV | awk '/^host: / {print $2}')"
+    [ -n "$host_target" ] || { echo "rustc did not report its host target" >&2; return 1; }
+    mkdir -p "$work" "$out" || return
+    (
+        cd "$repo_root" || exit
+        unset CC CXX AR RANLIB CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+        export CARGO_PROFILE_INSTRUMENTER_LTO=false
+        cargo build --locked --profile instrumenter --target "$host_target" \
+            --target-dir "$work/target" -p host-native
+    ) || return
+    runner="$work/target/$host_target/instrumenter/host-native"
+    local xtask
+    xtask=("${WASM_POSIX_XTASK_BIN:-}")
+    if [ -z "${xtask[0]}" ]; then
+        xtask=(cargo run --locked --quiet --manifest-path "$repo_root/Cargo.toml" -p xtask --target "$host_target" --)
+    fi
+    printf '%s\n' "/usr/bin/$name f 0755 artifact=command package=$package replaces=/usr/bin/$name" > "$work/capture.kandelo-manifest" || return
+    "${xtask[@]}" vfs-image build "$work/capture.kandelo-manifest" "$repo_root/images/rootfs" \
+        --repo-root "$repo_root" --base "$rootfs" --artifact "command=$program" \
+        -o "$work/rootfs.kandelo-disk" || return
+    for action in help version; do
+        "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$program" \
+            --env PATH=/usr/local/bin:/usr/bin:/bin -- "$name" "--$action" \
+            > "$out/$name.$action" || return
+        [ -s "$out/$name.$action" ] || { echo "$name --$action produced no output" >&2; return 1; }
+    done
 }
 
 kandelo_man_pages_help2man() {
