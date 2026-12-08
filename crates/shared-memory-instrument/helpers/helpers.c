@@ -57,7 +57,7 @@ AI uint32_t effective(uint32_t p, uint64_t offset, uint32_t n, uint32_t root) {
     return (uint32_t)q;
 }
 // PTE bit 2: fork() left this private frame shared with another image.
-#define COPY_ON_WRITE 4u
+#define COPY_ON_WRITE KANDELO_MG_PTE_COPY_ON_WRITE
 // The import is bound to this exact task's kernel channel. The kernel gives
 // the page a frame only this image names, copying it if another image still
 // shares it, and returns the physical address, or -1 when it refuses.
