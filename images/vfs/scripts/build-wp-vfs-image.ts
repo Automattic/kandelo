@@ -147,6 +147,7 @@ export async function buildWordPressVfsImage(
     label: "wp",
     cacheOwner: { uid: PHP_FPM_UID, gid: PHP_FPM_GID },
     programs: inputs.buildPrograms,
+    determinismSeed: 0,
     excludePaths: [
       "/srv/www/html/wp-config.php",
       "/srv/www/html/wp-includes/SimplePie/autoloader.php",
