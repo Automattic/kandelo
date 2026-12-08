@@ -381,6 +381,9 @@ the driver, and the SDK's command aliases.
 Both standalone MariaDB architectures use the same contents manifest and
 shared dinit stages. They reuse the shell's coreutils aliases with resident
 coreutils and install bootstrap SQL from the exact MariaDB dependency.
+The upstream SQLite test image uses the same coreutils aliases when it
+embeds coreutils. Its manifest excludes generated build files from the
+staged tests and checks the remaining tree for collisions with tool aliases.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
