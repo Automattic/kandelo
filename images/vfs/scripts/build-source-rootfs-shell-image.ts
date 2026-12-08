@@ -566,7 +566,7 @@ export const SOURCE_ROOTFS_KMS_PROFILES = [
  * a requirement can never name a package the shell does not have. The
  * canonical selection bakes exactly the composed bytes.
  */
-function selectDemoConfig(
+export function selectDemoConfig(
   composed: Uint8Array,
   selection: ShellSelection,
 ): { bytes: Uint8Array; included: string[] } {
@@ -583,7 +583,7 @@ function selectDemoConfig(
   };
 }
 
-function requireOwnedDemoCommands(
+export function requireOwnedDemoCommands(
   fs: KandeloImageFs,
   demoBytes: Uint8Array,
   includedProfiles: ReadonlySet<string>,
