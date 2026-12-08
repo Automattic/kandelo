@@ -410,6 +410,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             || entry.inheritance.is_some()
             || !entry.replaces.is_empty()
             || entry.group.is_some()
+            || matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some())
             || matches!(entry.content, Content::ArchiveMemberMetadata { .. })
     }) {
         let field = if matches!(entry.content, Content::ArchiveMemberMetadata { .. }) {
@@ -420,6 +421,8 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             "materialize="
         } else if entry.inheritance.is_some() {
             "inherit="
+        } else if matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some()) {
+            "replaces_archive="
         } else {
             "replaces="
         };

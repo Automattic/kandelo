@@ -24,6 +24,20 @@ it("stops selecting a section when an included stage begins", () => {
   ]);
 });
 
+it("parses replacement of an inherited lazy archive by an eager archive", () => {
+  const old = "kandelo-lazy:programs/runtime.zip";
+  expect(parseManifest(`archive url=new.zip replaces_archive=${old}`)).toEqual([
+    expect.objectContaining({ replacesArchive: old }),
+  ]);
+  for (const line of [
+    "archive url=new.zip replaces_archive=old.zip",
+    "archive url=new.zip replaces_archive=kandelo-lazy:../old.zip",
+    `lazy-archive url=new.zip required=member replaces_archive=${old}`,
+  ]) {
+    expect(() => parseManifest(line)).toThrow("replaces_archive=");
+  }
+});
+
 it("parses a named group and metadata for an existing lazy archive member", () => {
   const path = "/usr/bin/game f 2755 0";
   const member = "archive_member=kandelo-lazy:programs/game.zip package=game";

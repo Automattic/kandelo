@@ -19,6 +19,8 @@
 // requires=<package>[,<package>...] guards a node in package-selected overlays.
 // replaces=<path>[,<path>...] identifies inherited paths an overlay replaces.
 // Replacements apply to the imported base, never to another fragment.
+// An eager archive may use replaces_archive=<kandelo-lazy:address> to replace
+// members of that inherited archive. The overlay must replace every member.
 // materialize=in-place installs an eager source into a matching inherited
 // standalone lazy inode, keeping its mode, ownership, and aliases.
 // archive_member=<kandelo-lazy:address> applies the declared mode and owner
@@ -124,6 +126,7 @@ export interface ManifestArchive {
   package?: string;
   id?: string;
   replaces?: string[];
+  replacesArchive?: string;
   src?: string;
   requiredMembers?: string[];
   format?: "zip" | "zstd";
@@ -210,6 +213,16 @@ function parseArchive(
       case "replaces":
         archive.replaces = parseReplacements(value, lineNumber, sourcePath);
         break;
+      case "replaces_archive": {
+        const prefix = "kandelo-lazy:";
+        const path = value.slice(prefix.length);
+        if (kind !== "archive" || !value.startsWith(prefix) || path[1] === ":" ||
+            /\p{Cc}/u.test(path) || !isRelativeArchivePath(path)) {
+          throw err(lineNumber, sourcePath, "replaces_archive= expects an eager archive and a kandelo-lazy: reference");
+        }
+        archive.replacesArchive = value;
+        break;
+      }
       case "package":
         archive.package = parseName("package", value, lineNumber, sourcePath);
         break;
@@ -220,9 +233,7 @@ function parseArchive(
       case "required":
         archive.requiredMembers = value.split(",");
         if (new Set(archive.requiredMembers).size !== archive.requiredMembers.length ||
-            archive.requiredMembers.some((member) =>
-              /[\\\0]/.test(member) || /^[A-Za-z]:\//.test(member) ||
-              member.split("/").some(part => !part || part === "." || part === ".."))) {
+            archive.requiredMembers.some((member) => !isRelativeArchivePath(member))) {
           throw err(lineNumber, sourcePath, "required= must list unique canonical relative member paths");
         }
         break;
@@ -291,6 +302,11 @@ function parseArchive(
     }
   }
   return archive;
+}
+
+function isRelativeArchivePath(path: string): boolean {
+  return !/[\\\0]/.test(path) && !/^[A-Za-z]:\//.test(path) &&
+    path.split("/").every(part => part && part !== "." && part !== "..");
 }
 
 function parseArchiveFileModePolicy(

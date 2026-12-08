@@ -27,6 +27,7 @@ struct Archive {
 pub(super) struct LazyState {
     files: BTreeMap<Vec<u8>, File>,
     archives: BTreeMap<u32, Archive>,
+    retired_archives: BTreeSet<Vec<u8>>,
 }
 
 // This is the runtime's live inventory, also used by the image module's
@@ -115,6 +116,15 @@ impl LazyState {
         let mut preserved = Self::capture()?;
         let mut materialized = BTreeSet::new();
         for entry in stages.iter().flatten() {
+            if let Content::Archive(archive) = &entry.content
+                && let Some(url) = &archive.replaces_archive
+                && !preserved.retired_archives.insert(url.as_bytes().to_vec())
+            {
+                return Err(format!(
+                    "{}: duplicate replacement of {url}",
+                    entry.location
+                ));
+            }
             for path in &entry.replaces {
                 preserved.files.remove(path.as_bytes());
             }
@@ -130,8 +140,12 @@ impl LazyState {
             }
         }
         preserved
-            .files
-            .retain(|_, file| !materialized.contains(&file.inode));
+            .archives
+            .retain(|_, archive| !preserved.retired_archives.contains(&archive.uri));
+        preserved.files.retain(|_, file| {
+            !materialized.contains(&file.inode)
+                && (file.archive == 0 || preserved.archives.contains_key(&file.archive))
+        });
         Ok(preserved)
     }
 
@@ -151,6 +165,26 @@ impl LazyState {
                 ));
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn confirm_archive_replacements(&self, actual: &mut Self) -> Result<(), String> {
+        if let Some(archive) = actual.files.values().find_map(|file| {
+            actual
+                .archives
+                .get(&file.archive)
+                .filter(|archive| self.retired_archives.contains(&archive.uri))
+        }) {
+            return Err(format!(
+                "overlay left deferred members of replaced archive {}",
+                String::from_utf8_lossy(&archive.uri)
+            ));
+        }
+        // The live inventory retains archive metadata after unlink. Disk
+        // export omits archives that no deferred inode references.
+        actual
+            .archives
+            .retain(|_, archive| !self.retired_archives.contains(&archive.uri));
         Ok(())
     }
 
@@ -213,7 +247,7 @@ mod tests {
         };
         let state = |inode, digest| LazyState {
             files: BTreeMap::from([(b"/usr/bin/fixture".to_vec(), file(inode, digest))]),
-            archives: BTreeMap::new(),
+            ..LazyState::default()
         };
         assert!(state(3, 11).check_preserved(&state(4, 11)).is_err());
         state(3, 11).check_export(state(4, 11)).unwrap();

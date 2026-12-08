@@ -29,6 +29,7 @@ pub(super) struct Archive {
     pub(super) package: Option<String>,
     pub(super) id: Option<String>,
     pub(super) replaces: Vec<String>,
+    pub(super) replaces_archive: Option<String>,
     url: String,
     src: Option<String>,
     format: Format,
@@ -65,6 +66,7 @@ impl Archive {
             package: None,
             id: None,
             replaces: Vec::new(),
+            replaces_archive: None,
             url: String::new(),
             src: None,
             format: if lazy {
@@ -93,6 +95,14 @@ impl Archive {
                 "src" if lazy => archive.src = Some(value.into()),
                 "format" if lazy && value == "zstd" => archive.format = Format::LazyZstd,
                 "format" if lazy && value == "zip" => {}
+                "replaces_archive" if !lazy => {
+                    let reference = value
+                        .strip_prefix("kandelo-lazy:")
+                        .filter(|path| relative_path(path))
+                        .ok_or("replaces_archive= expects a kandelo-lazy: reference")?;
+                    super::artifact::portable(Path::new(reference))?;
+                    archive.replaces_archive = Some(value.into());
+                }
                 "uid" => archive.uid = number(value, 10, key)?,
                 "gid" => archive.gid = number(value, 10, key)?,
                 "fmode" => archive.file_mode = Some(number(value, 8, key)?),
@@ -157,6 +167,7 @@ impl Archive {
             package: Some(package),
             id: None,
             replaces: Vec::new(),
+            replaces_archive: None,
             url,
             src: Some(source),
             format: Format::LazyZip,
@@ -254,6 +265,10 @@ impl PlannedArchive<'_> {
 
     pub(super) fn replacements(&self) -> &[String] {
         &self.spec.replaces
+    }
+
+    pub(super) fn replaced_archive(&self) -> Option<&str> {
+        self.spec.replaces_archive.as_deref()
     }
 
     pub(super) fn id(&self) -> Option<&str> {

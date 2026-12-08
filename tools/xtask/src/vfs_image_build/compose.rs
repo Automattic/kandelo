@@ -335,6 +335,9 @@ pub(super) fn assemble(
     output: Export<'_>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let derived = matches!(output.metadata, Metadata::ShellDerived);
+    if base.is_none() && has_archive_replacement(&stages) {
+        return Err("replaces_archive= requires an imported base image".into());
+    }
     let (disk, identity) = base
         .map(|path| read_disk(path, derived))
         .transpose()?
@@ -451,7 +454,7 @@ fn compose(
         super::shell_checks::check_terminal(source)?;
     }
     let inherits_shell = shell || derived;
-    let inherited_lazy = inherits_shell
+    let inherited_lazy = (inherits_shell || has_archive_replacement(stages))
         .then(|| LazyState::inherited(stages))
         .transpose()?;
     let inherited_programs = if shell {
@@ -503,7 +506,7 @@ fn compose(
             &mut lazy_inode,
         )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
-        if inherits_shell {
+        if inherited_lazy.is_some() {
             reused_files.extend(reused);
         }
     }
@@ -529,8 +532,9 @@ fn compose(
         super::shell_checks::check_eager_programs(&inherited, &current)?;
     }
     let composed_lazy = if let Some(inherited) = inherited_lazy {
-        let composed = LazyState::capture()?;
+        let mut composed = LazyState::capture()?;
         inherited.check_preserved(&composed)?;
+        inherited.confirm_archive_replacements(&mut composed)?;
         composed.check_standalone(stages, &reused_files)?;
         Some(composed)
     } else {
@@ -547,6 +551,12 @@ fn compose(
         expected.check_export(LazyState::capture()?)?;
     }
     Ok((bytes, eager_content))
+}
+
+fn has_archive_replacement(stages: &[Vec<Entry>]) -> bool {
+    stages.iter().flatten().any(|entry| {
+        matches!(&entry.content, Content::Archive(archive) if archive.replaces_archive.is_some())
+    })
 }
 
 pub(super) fn read_resident(
@@ -654,12 +664,19 @@ fn check_stage<'a>(
                 matches!(node.content, Content::Directory),
                 Some(*node),
                 node.location.as_str(),
+                None,
             )
         })
         .chain(archives.iter().flat_map(|archive| {
-            archive
-                .paths()
-                .map(|(path, dir)| (path, dir, None, archive.location()))
+            archive.paths().map(|(path, dir)| {
+                (
+                    path,
+                    dir,
+                    None,
+                    archive.location(),
+                    archive.replaced_archive(),
+                )
+            })
         }))
         .collect();
     let declared_paths: BTreeSet<_> = declared.iter().map(|(path, ..)| *path).collect();
@@ -667,7 +684,7 @@ fn check_stage<'a>(
     let mut to_unlink = Vec::new();
     let mut reused = BTreeSet::new();
     let mut checked_parents = BTreeSet::new();
-    for (path, dir, node, location) in declared {
+    for (path, dir, node, location, replaced_archive) in declared {
         // Check from the root down. lstat does not follow the final component,
         // but it could follow an intermediate symlink if we started at the leaf.
         for (end, _) in path.match_indices('/').skip(1) {
@@ -721,7 +738,10 @@ fn check_stage<'a>(
         if let Some(stat) = inherited
             && !dir
         {
-            if !installed.contains(path) && replacements.contains(path) {
+            if !installed.contains(path)
+                && (replacements.contains(path)
+                    || replaced_archive.is_some_and(|url| is_deferred_member(path, url)))
+            {
                 to_unlink.push(path);
             } else if !installed.contains(path)
                 && inputs.reuse_inherited
@@ -748,16 +768,19 @@ fn check_stage<'a>(
 fn check_archive_member(path: &str, url: &str) -> Result<(), String> {
     let failure = || format!("expected a deferred regular member of {url}");
     let stat = rootfs::lstat(path.as_bytes()).map_err(|_| failure())?;
-    let (deferred, _, _, archive) = rootfs::lazy_info(path.as_bytes()).map_err(|_| failure())?;
-    if stat.st_mode & mode::S_IFMT != mode::S_IFREG
-        || !deferred
-        || !rootfs::archive_source(archive).is_some_and(|(uri, digest)| {
-            uri == url.as_bytes() && digest != runtime_core::sdef::DIGEST_NONE
-        })
-    {
+    if stat.st_mode & mode::S_IFMT != mode::S_IFREG || !is_deferred_member(path, url) {
         return Err(failure());
     }
     Ok(())
+}
+
+fn is_deferred_member(path: &str, url: &str) -> bool {
+    rootfs::lazy_info(path.as_bytes()).is_ok_and(|(deferred, _, _, archive)| {
+        deferred
+            && rootfs::archive_source(archive).is_some_and(|(uri, digest)| {
+                uri == url.as_bytes() && digest != runtime_core::sdef::DIGEST_NONE
+            })
+    })
 }
 
 fn matches_inherited(entry: &Entry, stat: &WasmStat, repo: &Path) -> Result<bool, String> {
@@ -1596,5 +1619,85 @@ mod tests {
         assert!(
             matches!(build(), Err(error) if error.contains("base image must provide /usr/bin/tool"))
         );
+    }
+
+    #[test]
+    fn replaces_only_the_named_inherited_archive_and_requires_all_members() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().canonicalize().unwrap();
+        let base_manifest = repo.join("base.kandelo-manifest");
+        let base = repo.join("base.kandelo-disk");
+        let overlay = repo.join("overlay.kandelo-manifest");
+        let write_zip = |name, paths: &[&str], content: &[u8]| {
+            let mut writer = zip::ZipWriter::new(fs::File::create(repo.join(name)).unwrap());
+            for path in paths {
+                writer
+                    .start_file(*path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(content).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        write_zip("old.zip", &["first", "second"], b"deferred");
+        write_zip("other.zip", &["unrelated"], b"protected");
+        fs::write(
+            &base_manifest,
+            concat!(
+                "lazy-archive url=kandelo-lazy:old.zip base=/usr/share required=first,second\n",
+                "lazy-archive url=kandelo-lazy:other.zip base=/usr/share required=unrelated\n",
+            ),
+        )
+        .unwrap();
+        let disk = build(
+            &read_manifest(&[base_manifest.to_str().unwrap()]).unwrap(),
+            &repo,
+            &repo,
+            4 << 20,
+            KANDELO_REFERENCE_EPOCH_MILLIS,
+            b"",
+        )
+        .unwrap();
+        fs::write(&base, disk).unwrap();
+        fs::write(
+            &overlay,
+            "archive url=new.zip base=/usr/share replaces_archive=kandelo-lazy:old.zip\n",
+        )
+        .unwrap();
+        let apply = || {
+            run(
+                Some(&base),
+                &[overlay.to_str().unwrap()],
+                Inputs {
+                    source_tree: &repo,
+                    repo: &repo,
+                    resolver_artifacts: false,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: Metadata::Inherited,
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+        };
+        write_zip("new.zip", &["first"], b"resident");
+        assert!(matches!(apply(), Err(error) if error.contains("left deferred members")));
+        write_zip("new.zip", &["first", "second", "unrelated"], b"resident");
+        assert!(
+            matches!(apply(), Err(error) if error.contains("collides with existing \"/usr/share/unrelated\""))
+        );
+        write_zip("new.zip", &["first", "second"], b"resident");
+        apply().unwrap();
+        assert!(read_manifest(&[overlay.to_str().unwrap()]).is_err());
+        assert!(super::super::parse_entry(
+            "lazy-archive url=kandelo-lazy:new.zip required=first replaces_archive=kandelo-lazy:old.zip",
+            "fixture".into(),
+        ).is_err());
     }
 }

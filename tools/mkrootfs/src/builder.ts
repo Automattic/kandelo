@@ -119,6 +119,9 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
     if (entry.kind === "node" && entry.type === "d" && entry.artifact) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: directory artifacts require a product overlay builder`);
     }
+    if (entry.kind === "archive" && entry.replacesArchive !== undefined) {
+      throw new Error("replaces_archive= requires an overlay builder with an imported base image");
+    }
   }
   if (entries.some(entry => entry.replaces !== undefined)) {
     throw new Error("replaces= requires an overlay builder with an imported base image");

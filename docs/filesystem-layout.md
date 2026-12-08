@@ -214,7 +214,9 @@ of files or symlinks. An explicit file with `src=` may override an eager
 archive file, with an audit message. Shared directories can be supplied by
 several archives. For an overlay on an existing image, supported shell
 entries use `replaces=` to name inherited paths they supersede. Those paths
-must belong to the replacement entry. `id=` gives an entry a stable name for
+must belong to the replacement entry. Use `replaces_archive=kandelo-lazy:<address>`
+on an eager archive to supersede matching entries from that deferred archive.
+The overlay must replace the whole inherited archive. `id=` gives an entry a stable name for
 builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
