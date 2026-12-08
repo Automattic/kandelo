@@ -73,7 +73,7 @@ SDK_SANDBOX_PATHS = {
 # collection rules do. Any ".test." file counts: asking Vitest is cheap, and
 # a narrower list here would have to track host/vitest.config.ts.
 TEST_CLASSES_PATHS = {
-    "host/vitest.config.ts",
+    "host/package.json", "host/package-lock.json", "host/vitest.config.ts",
     "scripts/check-vitest-evidence-classes.sh",
     "scripts/ci-pr-check.sh",
     "scripts/ci-vitest-evidence-classes.tsv",
@@ -117,7 +117,10 @@ def select(paths):
             selected.add(("workflow", path))
         if path.startswith(".github/actions/detect-change-scope/"):
             selected.add(("scope", ""))
-        if path.startswith(("host/", "web-libs/kandelo-session/")):
+        if path.startswith(("host/", "web-libs/kandelo-session/")) or path in {
+            "scripts/resolve-binary.ts", "scripts/resolve-binary.sh", "scripts/resolve-binary.bundle.mjs",
+            "scripts/build-resolve-binary-bundle.sh", "scripts/test-resolve-binary-bundle.sh",
+        }:
             selected.add(("host", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
             selected.add(("browser-unit", ""))
