@@ -1046,6 +1046,7 @@ mod tests {
 
     #[test]
     fn applies_named_groups_to_verified_archive_members_and_state() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1132,6 +1133,7 @@ mod tests {
 
     #[test]
     fn materializes_a_verified_lazy_inode_through_its_alias() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1227,6 +1229,7 @@ mod tests {
 
     #[test]
     fn exports_exact_product_metadata_and_inode_capacity() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1301,6 +1304,7 @@ mod tests {
 
     #[test]
     fn composes_sections_with_existing_partial_selection() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         fs::write(repo.join("resident"), b"inherited bytes").unwrap();
@@ -1437,6 +1441,7 @@ mod tests {
 
     #[test]
     fn reuses_only_equivalent_inherited_entries() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let timestamp = KANDELO_REFERENCE_EPOCH_MILLIS;
@@ -1537,6 +1542,7 @@ mod tests {
 
     #[test]
     fn ordered_overlays_reuse_a_complete_resident_set_and_check_collisions() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path().canonicalize().unwrap();
         let base_manifest = repo.join("base.kandelo-manifest");
@@ -1644,6 +1650,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_required_files_and_invalid_imports() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("image.kandelo-manifest");
         fs::write(&path, "# @include ../shared.kandelo-manifest#files\n").unwrap();
@@ -1683,6 +1690,7 @@ mod tests {
 
     #[test]
     fn removes_only_declared_resident_base_leaves() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let manifest = repo.join("base.kandelo-manifest");
@@ -1766,6 +1774,7 @@ mod tests {
 
     #[test]
     fn product_overlay_preserves_base_timestamps_and_capacity() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let manifest = repo.join("base.kandelo-manifest");
@@ -1822,6 +1831,7 @@ mod tests {
 
     #[test]
     fn eager_overlay_reuses_package_artifacts_and_refuses_a_lazy_base() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path().canonicalize().unwrap();
         let base = repo.join("base.kandelo-disk");
@@ -1956,6 +1966,7 @@ mod tests {
 
     #[test]
     fn standalone_stages_install_fallbacks_and_reject_required_inheritance() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
         let shared = root.join("shared.kandelo-manifest");
@@ -2023,6 +2034,7 @@ mod tests {
 
     #[test]
     fn replaces_only_the_named_inherited_archive_and_requires_all_members() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path().canonicalize().unwrap();
         let base_manifest = repo.join("base.kandelo-manifest");

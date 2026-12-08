@@ -23213,12 +23213,14 @@ revision = {revision}
     }
 
     fn tempdir(label: &str) -> PathBuf {
-        let p = std::env::temp_dir()
-            .join("wpk-xtask-test")
-            .join(format!("{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        fs::canonicalize(p).unwrap()
+        let parent = std::env::temp_dir().join("wpk-xtask-test");
+        fs::create_dir_all(&parent).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("{label}-"))
+            .tempdir_in(parent)
+            .unwrap()
+            .keep();
+        fs::canonicalize(directory).unwrap()
     }
 
     /// Recursively copy `src` into `dst`, skipping `target/`, `.git/`, and

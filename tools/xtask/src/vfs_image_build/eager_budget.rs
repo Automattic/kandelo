@@ -272,6 +272,7 @@ mod tests {
 
     #[test]
     fn measures_resident_inodes_without_reading_deferred_files() {
+        let _image_state = super::super::lock_image_state_for_test();
         use super::super::{apply_entries, parse_entry};
 
         let work = tempfile::tempdir().unwrap();

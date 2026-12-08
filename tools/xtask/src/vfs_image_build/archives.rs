@@ -692,6 +692,7 @@ mod tests {
 
     #[test]
     fn records_exact_lazy_archive_identities() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
         let zip = zip_fixture();

@@ -891,6 +891,7 @@ mod tests {
     /// round trip's re-entry would stop being able to fail on that shape.
     #[test]
     fn an_image_describing_its_deferred_files_nowhere_is_refused() {
+        let _image_state = crate::vfs_image_build::lock_image_state_for_test();
         // `build` writes a small tree and never calls `declare_deferred_section`,
         // which is the shape the loader must refuse.
         let image = wrap_vfsi(&build(0o644, b"hello"));
