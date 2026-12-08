@@ -231,7 +231,7 @@ fn inherited_artifact_url(entry: &Entry, inherited: &Entry) -> Result<String, St
     Ok(url.clone())
 }
 
-fn bind_artifact(
+pub(super) fn bind_artifact(
     entry: &mut Entry,
     handoffs: Option<&ResolverInputs>,
     inherited: &BTreeMap<&str, &Entry>,
@@ -512,7 +512,7 @@ fn compose(
     let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
     if derived {
         derived::check_headroom(&mut source)?;
-        derived::check_image(&bytes, capacity)?;
+        super::validate_product_image(&bytes, capacity)?;
     }
     if let Some(expected) = composed_lazy {
         rootfs::load_image_for_composition(bytes.len() as u64, image_source(&bytes))

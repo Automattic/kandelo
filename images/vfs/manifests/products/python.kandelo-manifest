@@ -5,16 +5,13 @@
 /usr d 0755
 /usr/bin d 0755
 /usr/lib d 0755
-/usr/share d 0755
-/usr/share/licenses d 0755
-/usr/share/licenses/cpython d 0755
-/usr/bin/python3 f 0755 artifact=python package=cpython
-/usr/bin/python l 0777 target=/usr/bin/python3
-/usr/bin/cpython l 0777 target=/usr/bin/python3
+/usr/bin/python3 f 0755 artifact=programs/cpython/python.wasm package=cpython
+/usr/bin/python l 0777 target=/usr/bin/python3 package=cpython
+/usr/bin/cpython l 0777 target=/usr/bin/python3 package=cpython
 
 # @section runtime
-/usr/lib/python3.13 d 0755 artifact=python-runtime artifact_src=lib/python3.13 package=cpython
-/usr/share/licenses/cpython/LICENSE f 0644 artifact=python-runtime artifact_src=share/licenses/cpython/LICENSE package=cpython
+/usr/lib/python3.13 d 0755
+archive url=programs/cpython/python-runtime.zip base=/usr required=lib/python3.13/os.py,share/licenses/cpython/LICENSE package=cpython
 
 # @section demo
 /etc d 0755

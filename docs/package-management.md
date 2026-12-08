@@ -362,6 +362,10 @@ in `images/vfs/products/` identify the output and its build and boot contracts.
 `--artifact <name>=<path>`. For a shell-derived product, `--shell-derived`
 binds the output to the digest and size of its exact shell input, inherits the
 ABI and partial selection, and checks the product's runtime headroom.
+For a standalone product, `--standalone-product` records the current ABI and
+checks the output's capacity and resident programs. The opt-in Python image
+uses this path with `--resolver-artifacts` to install the CPython interpreter
+and expand its runtime ZIP from the exact CPython dependency.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

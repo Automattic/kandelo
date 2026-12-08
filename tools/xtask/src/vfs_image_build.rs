@@ -34,6 +34,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --standalone-product to record the current ABI and validate a standalone product image.\n\
 Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
@@ -707,6 +708,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut inherited_manifest = None;
     let mut overlay_metadata = None;
     let mut shell_derived = false;
+    let mut standalone_product = false;
     let mut inode_capacity = None;
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
@@ -740,6 +742,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--shell-derived" => {
                 shell_derived = true;
+                continue;
+            }
+            "--standalone-product" => {
+                standalone_product = true;
                 continue;
             }
             _ => {}
@@ -784,6 +790,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let output = output.ok_or("missing -o <output>")?;
     let compress = compress || output.ends_with(".zst");
+    if standalone_product && (base.is_some() || kernel_abi.is_some() || overlay_metadata.is_some())
+    {
+        return Err(
+            "--standalone-product builds without --base and supplies the ABI metadata".into(),
+        );
+    }
     let compose_metadata = if shell_derived {
         if base.is_none() || overlay_metadata.is_some() {
             return Err("--shell-derived requires --base and generates its own metadata".into());
@@ -822,13 +834,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--metadata-json supplies the ABI and cannot be combined with --kernel-abi".into(),
         );
     }
-    let metadata = kernel_abi
+    let metadata = standalone_product
+        .then_some(wasm_posix_shared::ABI_VERSION)
+        .or(kernel_abi)
         .map(|kernel_abi| {
             serde_json::to_vec(&Metadata {
                 version: 1,
                 kernel_abi,
                 abi_snapshot_sha256: snapshot,
-                created_by: "mkrootfs build",
+                created_by: if standalone_product {
+                    "images/vfs/scripts/saveImage"
+                } else {
+                    "mkrootfs build"
+                },
             })
         })
         .transpose()
@@ -874,7 +892,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         for flag in [
             "--selection",
-            "--resolver-artifacts",
+            "--resolver-handoffs",
+            "--inherited-manifest",
             "--inode-capacity",
             "--reuse-inherited",
         ] {
@@ -891,23 +910,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
             return Err("capacity must cover a positive --sab-size and fit in i64".into());
         }
-        let entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
+        let mut entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
+        if resolver_artifacts {
+            let inherited = BTreeMap::new();
+            for entry in &mut entries {
+                compose::bind_artifact(entry, None, &inherited)
+                    .map_err(|error| format!("{}: {error}", entry.location))?;
+            }
+        }
         validate_manifest_entries(&entries)?;
         let metadata = match overlay_metadata {
             Some(path) => compose::standalone_metadata(path)?,
             None => metadata,
         };
-        (
-            build(
-                &entries,
-                Path::new(source_tree),
-                repo,
-                capacity,
-                epoch * 1000,
-                &metadata,
-            )?,
-            None,
-        )
+        let image = build(
+            &entries,
+            Path::new(source_tree),
+            repo,
+            capacity,
+            epoch * 1000,
+            &metadata,
+        )?;
+        if standalone_product {
+            validate_product_image(&image, capacity)?;
+        }
+        (image, None)
     };
     let bytes = if compress {
         compress_image(&image).map_err(|error| format!("compress image: {error}"))?
@@ -918,6 +945,34 @@ pub fn run(args: &[String]) -> Result<(), String> {
         budget.check(path, &content, Some(bytes.len() as u64))?;
     }
     fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
+}
+
+fn validate_product_image(image: &[u8], capacity: u64) -> Result<(), String> {
+    use runtime_core::{
+        image_policy::{self, PolicyViolation},
+        kandelo_image_fs::{KandeloImageFs, unwrap_vfsi},
+    };
+    let body = unwrap_vfsi(image).map_err(|error| format!("inspect product image: {error:?}"))?;
+    let fs = KandeloImageFs::mount(body)
+        .map_err(|error| format!("mount product image for capacity check: {error:?}"))?;
+    if image.len() as u64 > capacity {
+        return Err(format!(
+            "product image does not fit its {capacity}-byte profile"
+        ));
+    }
+    image_policy::check_capacity(&fs, capacity)
+        .map_err(|error| format!("validate product image capacity: {error:?}"))?;
+    image_policy::check_wasm_artifacts(&fs, wasm_posix_shared::ABI_VERSION, &[]).map_err(
+        |violation| match violation {
+            PolicyViolation::StaleWasmArtifacts { failures } => {
+                format!(
+                    "product image has invalid Wasm artifacts:\n{}",
+                    failures.join("\n")
+                )
+            }
+            error => format!("validate product image Wasm artifacts: {error:?}"),
+        },
+    )
 }
 
 fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {

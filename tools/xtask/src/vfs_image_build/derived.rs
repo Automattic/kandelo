@@ -1,8 +1,7 @@
 //! Metadata and output limits shared by products assembled from the package shell.
 
 use runtime_core::{
-    image_policy::{self, Headroom, PolicyViolation},
-    kandelo_image_fs::{KandeloImageFs, unwrap_vfsi},
+    image_policy::Headroom,
     rootfs::{self, ByteReq},
 };
 use serde::{Deserialize, Serialize};
@@ -136,28 +135,6 @@ pub(super) fn check_headroom(
         ));
     }
     Ok(())
-}
-
-pub(super) fn check_image(image: &[u8], capacity: u64) -> Result<(), String> {
-    let body = unwrap_vfsi(image).map_err(|error| format!("inspect derived image: {error:?}"))?;
-    let fs = KandeloImageFs::mount(body)
-        .map_err(|error| format!("mount derived image for capacity check: {error:?}"))?;
-    if image.len() as u64 > capacity {
-        return Err(format!(
-            "derived image does not fit its {capacity}-byte profile"
-        ));
-    }
-    image_policy::check_capacity(&fs, capacity)
-        .map_err(|error| format!("validate derived image capacity: {error:?}"))?;
-    image_policy::check_wasm_artifacts(&fs, ABI_VERSION, &[]).map_err(|violation| match violation {
-        PolicyViolation::StaleWasmArtifacts { failures } => {
-            format!(
-                "derived image has invalid Wasm artifacts:\n{}",
-                failures.join("\n")
-            )
-        }
-        error => format!("validate derived image Wasm artifacts: {error:?}"),
-    })
 }
 
 #[cfg(test)]

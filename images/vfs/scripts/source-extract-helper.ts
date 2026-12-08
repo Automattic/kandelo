@@ -2,9 +2,8 @@
  * Build-script helper: download + verify + extract an upstream source
  * tarball, returning the extracted directory.
  *
- * Used by VFS build scripts (build-python-vfs-image.ts,
- * build-perl-vfs-image.ts, etc.) to obtain stdlib trees / data files
- * that are not part of the binary release archives but ARE in the
+ * VFS build scripts such as build-perl-vfs-image.ts use this for stdlib trees
+ * and data files that are absent from the binary release archives but present in the
  * upstream source. The URL and sha256 are read from the same
  * `packages/registry/<name>/package.toml` `[source]` block the package
  * resolver consults — single source of truth, no duplication.
