@@ -358,6 +358,11 @@ can add independently. Recipe code supplies exact build inputs and
 generates state such as database bootstrap files. The product definitions
 in `images/vfs/products/` identify the output and its build and boot contracts.
 
+`xtask vfs-image build` accepts named eager outputs and staged trees through
+`--artifact <name>=<path>`. For a shell-derived product, `--shell-derived`
+binds the output to the digest and size of its exact shell input, inherits the
+ABI and partial selection, and checks the product's runtime headroom.
+
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
 `WASM_POSIX_BINARY_RESOLVER_REPO_ROOT` keeps resolution in that repository;

@@ -26,6 +26,7 @@ pub(crate) mod shell;
 mod shell_checks;
 pub(crate) mod shell_demo;
 pub(crate) mod shell_sdk;
+mod staged_tree;
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -38,6 +39,7 @@ Use --eager-budget <file> with --base and compression to enforce the image's eag
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
 Use --resolver-artifacts to bind package artifacts to their exact dependency output directories.\n\
+Use --artifact <name>=<path> to bind an eager file or staged tree supplied by a product recipe.\n\
 Use --resolver-handoffs to install verified originals, runtime side modules and shared-memory variants.";
 const DEFAULT_SAB_SIZE: u64 = 16 * 1024 * 1024;
 const MAX_TIMESTAMP_SECONDS: u64 = ((1 << 53) - 1) / 1000;
@@ -62,6 +64,7 @@ enum Content {
         source_path: Option<PathBuf>,
         lazy_url: Option<String>,
     },
+    Tree(staged_tree::Declaration),
     Lazy {
         url: String,
         size: u64,
@@ -242,6 +245,12 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             Some(_) => return Err("expected materialize=in-place".into()),
         };
         let content = match kind {
+            "d" if extras.contains_key("artifact") => {
+                if package.is_none() {
+                    return Err("a staged tree requires package=".into());
+                }
+                Content::Tree(staged_tree::Declaration::parse(&mut extras)?)
+            }
             "d" => Content::Directory,
             "f" if extras.contains_key("archive_member") => {
                 let url = extras
@@ -294,7 +303,7 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         if let Some(key) = extras.keys().next() {
             return Err(format!("unsupported field {key:?} for node type {kind:?}"));
         }
-        if path == "/" && !matches!(content, Content::Directory) {
+        if path == "/" && !matches!(content, Content::Directory | Content::Tree(_)) {
             return Err("the root path must be a directory".into());
         }
         if materialize
@@ -455,7 +464,7 @@ fn validate_manifest_entries(entries: &[Entry]) -> Result<(), String> {
         for (index, _) in entry.path.match_indices('/').skip(1) {
             let ancestor = &entry.path[..index];
             if let Some(parent) = paths.get(ancestor)
-                && !matches!(parent.content, Content::Directory)
+                && !matches!(parent.content, Content::Directory | Content::Tree(_))
             {
                 return Err(format!(
                     "{}: {:?} descends through non-directory {ancestor:?} at {}",
@@ -557,6 +566,9 @@ fn apply_entries(
                 (read(repo.join(path))?, lazy_url.as_deref())
             }
             Content::Generated(bytes) => (Cow::Borrowed(bytes), None),
+            Content::Tree(_) => {
+                return Err(format!("{}: unbound staged tree", entry.location));
+            }
             Content::Lazy { url, size, digest } => {
                 check(
                     entry,
@@ -699,13 +711,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
     let mut resolver_handoffs = false;
+    let mut artifacts = BTreeMap::new();
     let mut reuse_inherited = false;
     let mut compress = false;
     let mut seen = BTreeSet::new();
     let mut rest = rest.iter().map(String::as_str);
     while let Some(option) = rest.next() {
         let key = if option == "-o" { "--output" } else { option };
-        if key != "--manifest-fragment" && !seen.insert(key) {
+        if !matches!(key, "--manifest-fragment" | "--artifact") && !seen.insert(key) {
             return Err(format!("duplicate option {key}"));
         }
         match key {
@@ -736,6 +749,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("{key} requires a value"))?;
         match key {
             "--manifest-fragment" => manifests.push(value),
+            "--artifact" => {
+                let (name, path) = value
+                    .split_once('=')
+                    .ok_or("--artifact expects <name>=<path>")?;
+                if !valid_name(name, true) || path.is_empty() {
+                    return Err("invalid --artifact binding".into());
+                }
+                let path = fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
+                artifact::checked_absolute(&path)?;
+                if artifacts.insert(name.to_owned(), path).is_some() {
+                    return Err(format!("duplicate --artifact binding for {name}"));
+                }
+            }
             "--base" => base = Some(Path::new(value)),
             "--selection" => selection = Some(Path::new(value)),
             "--inherited-manifest" => inherited_manifest = Some(Path::new(value)),
@@ -791,6 +817,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if snapshot.is_some() && kernel_abi.is_none() {
         return Err("--abi-snapshot-sha256 requires --kernel-abi".into());
     }
+    if overlay_metadata.is_some() && kernel_abi.is_some() {
+        return Err(
+            "--metadata-json supplies the ABI and cannot be combined with --kernel-abi".into(),
+        );
+    }
     let metadata = kernel_abi
         .map(|kernel_abi| {
             serde_json::to_vec(&Metadata {
@@ -838,12 +869,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 timestamp: epoch * 1000,
             },
             selection,
+            &artifacts,
         )?
     } else {
         for flag in [
             "--selection",
             "--resolver-artifacts",
-            "--metadata-json",
             "--inode-capacity",
             "--reuse-inherited",
         ] {
@@ -860,7 +891,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if sab_size == 0 || capacity < sab_size || capacity > i64::MAX as u64 {
             return Err("capacity must cover a positive --sab-size and fit in i64".into());
         }
-        let entries = read_manifest(&manifests)?;
+        let entries = staged_tree::bind(read_manifest(&manifests)?, &artifacts)?;
+        validate_manifest_entries(&entries)?;
+        let metadata = match overlay_metadata {
+            Some(path) => compose::standalone_metadata(path)?,
+            None => metadata,
+        };
         (
             build(
                 &entries,

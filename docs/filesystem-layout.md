@@ -164,13 +164,21 @@ its guest path. `src=` on a file names a repository-relative source.
 `artifact=` names a built output that the builder resolves using its
 `package=` owner. `artifact_src=` can specify a canonical path inside the
 producer's staged output when it differs from the artifact name. Product
-overlays can use `artifact=` on a directory to install a staged tree at that
+manifests can use `artifact=` on a directory to install a staged tree at that
 guest path. They validate expanded tree members against the fragment before
 writing them. For example, a recipe can bind `runtime` to a staged directory.
 
 ```text
 /usr/share/tool d 0755 artifact=runtime artifact_src=share/tool package=tool
 ```
+
+For Rust image builds, pass `--artifact runtime=/path/to/staged-runtime` to
+bind that name. The same binding can supply regular files from the tree with
+`artifact_src=`. Tree members default to 0755 for directories and 0644 for
+files. `tree_modes=preserve-executable` also gives executable files mode
+0755, and `tree_modes=preserve` keeps the staged permission bits. Set
+`tree_symlinks=preserve` to copy links or `tree_symlinks=dereference` to
+follow links inside the bound artifact. The default rejects symlinks.
 
 ```text
 /usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool

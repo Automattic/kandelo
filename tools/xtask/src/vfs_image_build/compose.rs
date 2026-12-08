@@ -122,6 +122,34 @@ struct AbiMetadata {
     abi_snapshot_sha256: Option<String>,
 }
 
+fn read_metadata(path: &Path) -> Result<Vec<u8>, String> {
+    crate::local_build::read_stable_file(path, 1, 64 << 10, "output image metadata")
+}
+
+fn validate_metadata(bytes: &[u8], label: &str) -> Result<AbiMetadata, String> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(format!("{label}: image metadata must be a JSON object"));
+    }
+    let abi: AbiMetadata = serde_json::from_slice(bytes)
+        .map_err(|error| format!("{label}: invalid ABI metadata: {error}"))?;
+    if abi.kernel_abi != Some(wasm_posix_shared::ABI_VERSION) {
+        return Err(format!(
+            "{label}: output metadata must declare kernel ABI {}",
+            wasm_posix_shared::ABI_VERSION
+        ));
+    }
+    if let Some(snapshot) = &abi.abi_snapshot_sha256 {
+        super::digest(snapshot).map_err(|error| format!("{label}: ABI snapshot: {error}"))?;
+    }
+    Ok(abi)
+}
+
+pub(super) fn standalone_metadata(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = read_metadata(path)?;
+    validate_metadata(&metadata, &path.display().to_string())?;
+    Ok(metadata)
+}
+
 fn export_metadata(
     source: &Metadata<'_>,
     inherited_disk: Option<&derived::BaseImage>,
@@ -135,7 +163,7 @@ fn export_metadata(
         Metadata::Inherited => return Ok(inherited),
         Metadata::Json(path) => {
             label = path.display().to_string();
-            crate::local_build::read_stable_file(path, 1, 64 << 10, "output image metadata")?
+            read_metadata(path)?
         }
         Metadata::Shell(selection) => {
             label = "shell".to_owned();
@@ -150,21 +178,7 @@ fn export_metadata(
             )?
         }
     };
-    if !output.trim_ascii_start().starts_with(b"{") {
-        return Err(format!("{}: image metadata must be a JSON object", label));
-    }
-    let abi = serde_json::from_slice::<AbiMetadata>(&output)
-        .map_err(|error| format!("{}: invalid ABI metadata: {error}", label))?;
-    if abi.kernel_abi != Some(wasm_posix_shared::ABI_VERSION) {
-        return Err(format!(
-            "{}: output metadata must declare kernel ABI {}",
-            label,
-            wasm_posix_shared::ABI_VERSION
-        ));
-    }
-    if let Some(snapshot) = &abi.abi_snapshot_sha256 {
-        super::digest(snapshot).map_err(|error| format!("{}: ABI snapshot: {error}", label))?;
-    }
+    let abi = validate_metadata(&output, &label)?;
     if !inherited.is_empty() {
         let base = serde_json::from_slice::<AbiMetadata>(&inherited)
             .map_err(|error| format!("invalid inherited image metadata: {error}"))?;
@@ -280,6 +294,7 @@ pub(super) fn run(
     inputs: Inputs<'_>,
     output: Export<'_>,
     selection: Option<&Path>,
+    artifacts: &BTreeMap<String, std::path::PathBuf>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let selection = selection.map(Selection::load).transpose()?;
     let mut stages = Vec::new();
@@ -296,6 +311,8 @@ pub(super) fn run(
         if let Some(selection) = &selection {
             entries.retain(|entry| selection.includes(entry));
         }
+        let entries = super::staged_tree::bind(entries, artifacts)?;
+        validate_manifest_entries(&entries)?;
         stages.push(entries);
     }
     assemble(base, stages, inputs, output)
@@ -895,6 +912,7 @@ mod tests {
                     timestamp,
                 },
                 None,
+                &BTreeMap::new(),
             )
             .map(|(image, _)| image)
         };
@@ -967,6 +985,7 @@ mod tests {
                     timestamp,
                 },
                 None,
+                &BTreeMap::new(),
             )
             .map(|(image, _)| image)
         };
@@ -1059,6 +1078,7 @@ mod tests {
                     timestamp,
                 },
                 None,
+                &BTreeMap::new(),
             )
             .map(|(image, _)| image)
         };
@@ -1173,6 +1193,7 @@ mod tests {
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
                 },
                 Some(&selection),
+                &BTreeMap::new(),
             )
             .map(|(image, _)| image)
         };
@@ -1268,6 +1289,7 @@ mod tests {
                     timestamp,
                 },
                 None,
+                &BTreeMap::new(),
             )
             .map(|(image, _)| image)
         };

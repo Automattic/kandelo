@@ -2,17 +2,21 @@
 /tmp d 1777
 /home d 0755
 /home/maker d 0755 1000 1000
+/usr d 0755
 /usr/bin d 0755
-/usr/lib/python3.13 d 0755
+/usr/lib d 0755
+/usr/share d 0755
+/usr/share/licenses d 0755
 /usr/share/licenses/cpython d 0755
 /usr/bin/python3 f 0755 artifact=python package=cpython
 /usr/bin/python l 0777 target=/usr/bin/python3
 /usr/bin/cpython l 0777 target=/usr/bin/python3
 
-# @section demo
-/etc/kandelo d 0755
-/etc/kandelo/demo.json f 0644 src=packages/registry/python-vfs/python-demo.json
-
 # @section runtime
 /usr/lib/python3.13 d 0755 artifact=python-runtime artifact_src=lib/python3.13 package=cpython
 /usr/share/licenses/cpython/LICENSE f 0644 artifact=python-runtime artifact_src=share/licenses/cpython/LICENSE package=cpython
+
+# @section demo
+/etc d 0755
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 src=packages/registry/python-vfs/python-demo.json

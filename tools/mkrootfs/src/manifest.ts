@@ -41,6 +41,8 @@
 //       — override the package staging path when it differs from artifact=
 //   d   artifact=<input tree> [artifact_src=<relative path>]
 //       — mount a staged directory tree in a product overlay
+//       Rust builders also accept tree_modes=default|preserve-executable|preserve
+//       and tree_symlinks=reject|preserve|dereference on these directories.
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
