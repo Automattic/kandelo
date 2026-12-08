@@ -205,7 +205,7 @@ describe("package build input import closure", () => {
 
   it("makes every MariaDB VFS input deterministic", () => {
     for (const [packageName, builderPath, minimumRevision] of [
-      ["mariadb-test", "images/vfs/scripts/build-mariadb-test-vfs-image.ts", 4],
+      ["mariadb-test", "images/vfs/scripts/build-mariadb-test-vfs-image.sh", 4],
       ["mariadb-vfs", "images/vfs/scripts/build-mariadb-vfs-image.sh", 5],
     ] as const) {
       const manifest = readFileSync(
@@ -233,24 +233,10 @@ describe("package build input import closure", () => {
         kind: "node", type: "f", path: "/bin/coreutils", mode: 0o755,
         package: "coreutils", artifact: "coreutils",
       }));
-      if (packageName === "mariadb-vfs") {
-        expect(buildToml).toContain('"cargo:xtask"');
-        expect(builder).toContain('build-deps resolve "$package" --arch "$dep_arch"');
-        expect(builder).toContain('WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm');
-        expect(builder).toContain('coreutils-aliases.kandelo-manifest#aliases');
-        continue;
-      }
-      expect(builder).toContain("coreutils: Uint8Array;");
-      expect(builder).toContain(`installProductManifest(fs, "${image}#commands", { dash: inputs.dash, coreutils: inputs.coreutils })`);
-      expect(builder).toContain(
-        "const coreutilsRoot = process.env.WASM_POSIX_DEP_COREUTILS_DIR;",
-      );
-      expect(builder).toMatch(
-        /coreutils:\s*new Uint8Array\(\s*readFileSync\(coreutilsRoot\s*\?\s*join\(coreutilsRoot, "coreutils\.wasm"\)\s*:\s*resolveBinary\("programs\/coreutils\/coreutils\.wasm"\)\)/,
-      );
-      expect(builder).not.toContain(
-        'tryResolveBinary("programs/coreutils/coreutils.wasm")',
-      );
+      expect(buildToml).toContain('"cargo:xtask"');
+      expect(builder).toContain('build-deps resolve "$package"');
+      expect(builder).toContain('WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm');
+      expect(builder).toContain('coreutils-aliases.kandelo-manifest#aliases');
     }
   });
 });

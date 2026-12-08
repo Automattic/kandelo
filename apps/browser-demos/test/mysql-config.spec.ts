@@ -31,7 +31,7 @@ test("generated mariadb launchers start threaded servers by default", () => {
     "../../../images/vfs/manifests/products/lamp/files/etc/dinit.d/mariadb",
     "../../../images/vfs/manifests/products/mariadb/files/etc/dinit.d/aria-mariadb",
     "../../../images/vfs/manifests/products/mariadb/files/etc/dinit.d/innodb-mariadb",
-    "../../../images/vfs/scripts/build-mariadb-test-vfs-image.ts",
+    "../../../images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/mariadb",
     "../pages/benchmark/main.ts",
   ];
 

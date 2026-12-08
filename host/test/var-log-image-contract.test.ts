@@ -41,7 +41,7 @@ describe("/var/log is provided by the image", () => {
     "wordpress-first-boot.ts": "adds a service to an image whose builder ran addDinitInit",
     "build-image-families.ts": "derives from images built with addDinitInit (nginx-php, redis, ...)",
     "mariadb-image-helpers.ts":
-      "a helper the MariaDB, LAMP and MariaDB-test builders call; each runs addDinitInit",
+      "checks against the shared MariaDB writable layout",
     "wordpress-preinstall.ts":
       "boots the image build-wp/build-lamp already built with addDinitInit",
     "stage-wordpress-build.ts":
@@ -73,6 +73,9 @@ describe("/var/log is provided by the image", () => {
     const manifest = readFileSync(join(root, "images/vfs/manifests/products/mariadb.kandelo-manifest"), "utf8");
     expect(manifest).toContain("# @include dinit.kandelo-manifest#runtime");
     expect(manifest).toContain("# @include mariadb-writable.kandelo-manifest#writable");
+    const testBuilder = readFileSync(join(scripts, "build-mariadb-test-vfs-image.sh"), "utf8");
+    expect(testBuilder).toContain("dinit.kandelo-manifest#runtime");
+    expect(testBuilder).toContain("mariadb-writable.kandelo-manifest#writable");
   });
 
   it("installs /var/log through the WordPress image's dinit layer", () => {
@@ -95,12 +98,6 @@ describe("/var/log is provided by the image", () => {
   const helperCallers = readdirSync(scripts)
     .filter((name) => name.endsWith(".ts") && !(name in notRoots))
     .filter((name) => helperImport.test(readFileSync(join(scripts, name), "utf8")));
-
-  it("finds the image builders that call the MariaDB and WordPress helpers", () => {
-    expect(helperCallers).toEqual(expect.arrayContaining([
-      "build-mariadb-test-vfs-image.ts",
-    ]));
-  });
 
   for (const name of helperCallers) {
     it(`${name} creates /var/log for the helpers it calls`, () => {

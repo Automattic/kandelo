@@ -5,6 +5,8 @@
 /etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=mariadb-test
 
 # @section commands
+/bin/bash f 0755 artifact=bash package=bash
+/bin/sh l 0777 target=/bin/bash package=bash
 /bin/dash f 0755 artifact=dash package=dash
 /usr/sbin d 0755
 /bin/coreutils f 0755 artifact=coreutils package=coreutils
@@ -196,8 +198,10 @@
 /var/lib/kandelo-tests/mariadb/main/type_time_round.test f 0644 artifact=mysql-test artifact_src=main/type_time_round.test package=mariadb
 /var/lib/kandelo-tests/mariadb/main/varbinary.test f 0644 artifact=mysql-test artifact_src=main/varbinary.test package=mariadb
 
-# @section fixtures
+# @section all
 /var/lib/kandelo-tests/mariadb/main d 0755 artifact=mysql-test artifact_src=main package=mariadb id=tests
+
+# @section fixtures
 /var/lib/kandelo-tests/mariadb/include d 0755 artifact=mysql-test artifact_src=include package=mariadb
 /var/lib/kandelo-tests/mariadb/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
 
