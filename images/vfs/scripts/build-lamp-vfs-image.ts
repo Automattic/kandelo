@@ -199,6 +199,7 @@ export async function buildLampVfsImage(
     label: "lamp",
     cacheOwner: { uid: 65534, gid: 65534 }, // FPM's nobody account.
     programs: inputs.buildPrograms,
+    determinismSeed: 0,
     excludePaths: [
       "/srv/www/html/wp-config.php",
       "/srv/www/html/wp-includes/SimplePie/autoloader.php",
