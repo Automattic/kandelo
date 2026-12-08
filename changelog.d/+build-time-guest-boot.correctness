@@ -1,0 +1,1 @@
+**Generate manual pages in a fresh checkout.** During `./run.sh setup --all`, packages such as Binaryen run their own help commands inside Kandelo. These text commands can now start before the build publishes the GPU executor.
