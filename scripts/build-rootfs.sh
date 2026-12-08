@@ -127,8 +127,12 @@ if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:
 fi
 
 generate_package_fragment() {
-    if [ "${#native_builder[@]}" -gt 0 ] && [[ "$ROOTFS_PACKAGES" != *.toml ]] && [ -z "$rootfs_default_install" ]; then
-        "${native_builder[@]}" prepare-rootfs "$ROOTFS_PACKAGES" "$ROOTFS_BINARIES_DIR" "$PKG_MANIFEST"
+    if [ "${#native_builder[@]}" -gt 0 ] && [[ "$ROOTFS_PACKAGES" != *.toml ]]; then
+        local install_args=()
+        if [ -n "$rootfs_default_install" ]; then
+            install_args=(--default-install "$rootfs_default_install")
+        fi
+        "${native_builder[@]}" prepare-rootfs "$ROOTFS_PACKAGES" "$ROOTFS_BINARIES_DIR" "$PKG_MANIFEST" ${install_args[@]+"${install_args[@]}"}
         echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs"
     else
         node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"

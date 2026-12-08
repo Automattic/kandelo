@@ -17,8 +17,7 @@ use wasm_artifact::original_program::original_reference;
 
 pub(super) const MAX_ARTIFACT: usize = 512 * 1024 * 1024;
 const MAX_HANDOFF: usize = 4 * 1024 * 1024;
-const USAGE: &str =
-    "usage: xtask vfs-image prepare-rootfs <packages> <stage-dir> <output-fragment>";
+const USAGE: &str = "usage: xtask vfs-image prepare-rootfs <packages> <stage-dir> <output-fragment> [--default-install <lazy|eager>]";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -244,7 +243,12 @@ fn token(value: &str) -> Result<&str, String> {
     Ok(value)
 }
 
-fn generate(entries: &[Entry], stage: &Path, inputs: &[OriginalInput]) -> Result<String, String> {
+fn generate(
+    entries: &[Entry],
+    stage: &Path,
+    inputs: &[OriginalInput],
+    eager: bool,
+) -> Result<String, String> {
     // Preserve the legacy installation order: each package at first
     // occurrence, each output followed by its aliases, originals at the end.
     let mut package_order = Vec::new();
@@ -328,7 +332,7 @@ fn generate(entries: &[Entry], stage: &Path, inputs: &[OriginalInput]) -> Result
                 gid,
                 ..
             } = output;
-            if let Some(url) = lazy_url {
+            if let Some(url) = lazy_url.as_ref().filter(|_| !eager) {
                 writeln!(
                     lines,
                     "{path} f {mode:04o} {uid} {gid} lazy_url={} lazy_size={} lazy_sha256={sha:x}",
@@ -373,8 +377,14 @@ fn generate(entries: &[Entry], stage: &Path, inputs: &[OriginalInput]) -> Result
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let [manifest, stage, output] = args else {
+    let [manifest, stage, output, rest @ ..] = args else {
         return Err(USAGE.into());
+    };
+    let eager = match rest {
+        [] => false,
+        [flag, mode] if flag == "--default-install" && mode == "eager" => true,
+        [flag, mode] if flag == "--default-install" && mode == "lazy" => false,
+        _ => return Err(USAGE.into()),
     };
     let entries = read_manifest(&[manifest])?;
     let stage = Path::new(stage);
@@ -398,6 +408,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         )
     })?;
     let inputs = handoff.as_ref().map_or(&[][..], |h| h.inputs.as_slice());
-    let fragment = generate(&entries, stage, inputs)?;
+    let fragment = generate(&entries, stage, inputs, eager)?;
     fs::write(output, fragment).map_err(|error| format!("{output}: {error}"))
 }

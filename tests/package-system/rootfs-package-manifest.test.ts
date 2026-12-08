@@ -214,15 +214,15 @@ describe("rootfs retained original programs", () => {
     expect(Buffer.from(entry.digest).toString("hex")).toBe(value.digest);
   }, 60_000);
 
-  it("builds a sealed flat package fragment and disk with the native tools", () => {
+  it.each(["lazy", "eager"])("builds a sealed flat package fragment and disk with native tools in %s mode", (install) => {
     const value = makeOriginalRootfsFixture();
     const packages = join(value.scratch, "packages.kandelo-manifest");
     const artifact = "programs/wasm32/fixture.wasm";
-    writeFileSync(packages, `/usr/bin/fixture f 0755 artifact=${artifact} package=fixture lazy_url=binaries/${artifact}\n`);
+    writeFileSync(packages, `/usr/bin/fixture f 0755 artifact=${artifact} package=fixture lazy_url=binaries/${artifact}\n/usr/bin/fixture-alias l 0777 package=fixture target=/usr/bin/fixture\n`);
     const build = (native: boolean) => {
       const variant = native ? "native" : "legacy";
       const disk = join(value.scratch, variant + ".vfs");
-      const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
+      const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh"), "--default-install", install], {
         cwd: repoRoot, encoding: "utf8", env: {
           ...process.env, ...value.env,
           ROOTFS_PACKAGES_CONFIG: packages,
@@ -239,7 +239,13 @@ describe("rootfs retained original programs", () => {
         expect(result.stdout).toContain("Prepared rootfs package fragment with xtask vfs-image prepare-rootfs");
         expect(result.stdout).toContain("Assembling rootfs with xtask vfs-image build");
       }
-      return sha256(readFileSync(disk));
+      const contents = readFileSync(disk);
+      const filesystem = KandeloImageFs.create();
+      filesystem.loadImage(contents);
+      expect(filesystem.lstat("/usr/bin/fixture").deferred).toBe(install === "lazy");
+      expect(filesystem.readlink("/usr/bin/fixture-alias")).toBe("/usr/bin/fixture");
+      expect(filesystem.lstat(`/usr/lib/kandelo/originals/${value.digest}.wasm`).deferred).toBe(true);
+      return sha256(contents);
     };
     expect(build(true)).toBe(build(false));
   }, 60_000);
