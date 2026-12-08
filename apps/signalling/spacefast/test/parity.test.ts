@@ -2,34 +2,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
 import { createServer as httpServer } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, copyFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { createSignallingHandler } from "../handler.ts";
 import { createDatabaseStore } from "../store.ts";
 import { mysql } from "./mysql.ts";
-async function freePort() {
-  const s = createServer(); s.listen(0, "127.0.0.1"); await once(s, "listening");
-  const p = (s.address() as { port: number }).port; await new Promise<void>(r => s.close(() => r())); return p;
-}
 test("PHP and Spacefast implementations have the same HTTP session/room contract", async t => {
   const sql = await mysql(); t.after(() => sql.close());
   const root = await mkdtemp(join(tmpdir(), "kphp-")); t.after(() => rm(root, { recursive: true, force: true }));
   const source = join(root, "piplet.php"); await copyFile(fileURLToPath(new URL("../../piplet.php", import.meta.url)), source);
-  const phpPort = await freePort(); const php = spawn(join(sql.tools, "bin/php"), ["-S", `127.0.0.1:${phpPort}`, source], { stdio: "ignore" });
-  t.after(async () => { php.kill(); await once(php, "exit"); });
-  const reference = `http://127.0.0.1:${phpPort}/`;
-  let ready = false;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(reference + "?session=probe")).status === 404) { ready = true; break; } } catch {}
-    await new Promise(r => setTimeout(r, 30));
+  // Let PHP own port allocation and read the address it actually bound.
+  const php = spawn(join(sql.tools, "bin/php"), ["-S", "127.0.0.1:0", source], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  php.on("error", error => { stderr += `${error.message}\n`; });
+  const phpClosed = new Promise<void>(resolve => { php.once("close", () => resolve()); });
+  t.after(async () => {
+    php.kill();
+    await phpClosed;
+  });
+  const lines = createInterface({ input: php.stderr });
+  const startup = setTimeout(() => lines.close(), 10_000);
+  let reference: string | undefined;
+  try {
+    for await (const line of lines) {
+      stderr += `${line}\n`;
+      reference = /Development Server \((http:\/\/127\.0\.0\.1:\d+)\) started/.exec(line)?.[1];
+      if (reference) break;
+    }
+  } finally {
+    clearTimeout(startup);
+    lines.close();
+    php.stderr.resume();
   }
-  assert.ok(ready, "PHP reference ready");
+  assert.ok(reference, `PHP reference did not report a bound address\n${stderr}`);
+  reference += "/";
+  const probe = await fetch(reference + "?session=probe", { signal: AbortSignal.timeout(5_000) });
+  assert.equal(probe.status, 404, await probe.text());
   const handler = createSignallingHandler(createDatabaseStore(sql.db));
   const server = httpServer(async (req, res) => {
     const r = await handler(new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers: req.headers as any, ...(req.method === "POST" ? { body: Readable.toWeb(req) as any, duplex: "half" } : {}) }));
