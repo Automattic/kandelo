@@ -902,7 +902,7 @@ and `tls`/`https` keep-alive items listed there are now resolved.)
 - `gettid()` — returns actual TID for threads, pid for main thread
 - `set_tid_address()` — stores tidptr; kernel writes 0 + futex-wakes on thread exit (CLONE_CHILD_CLEARTID)
 - `futex()` — WAIT/WAKE/REQUEUE/CMP_REQUEUE/WAKE_OP are implemented within one process; cross-process waits/wakes remain unsupported even over a coordinated shared mapping
-- `pthread_create` — works via clone(). Basic pthreads tested (mutex, join). Normal thread return, `pthread_exit`, and cancellation cleanup are per-thread; uncaught fatal Wasm traps in a pthread worker are process-fatal and visible to parent `waitpid()` as signal termination. Deferred cancellation works; asynchronous cancellation does not — see the Wasm-inherent gaps below.
+- `pthread_create` — works via clone(). Tests cover mutexes, join, and detached worker exit. Detached workers release their stack mappings from a shared teardown stack while holding musl’s thread-list lock. Normal thread return, `pthread_exit`, and cancellation cleanup are per-thread; uncaught fatal Wasm traps in a pthread worker are process-fatal and visible to parent `waitpid()` as signal termination. Deferred cancellation works; asynchronous cancellation does not — see the Wasm-inherent gaps below.
 
 **File descriptors:**
 - `close_range()` — this Linux extension is not exposed by Kandelo's target libc/syscall surface (`sdk/config.site` reports it unavailable). It is implementable as future Rust-kernel work rather than a Wasm-inherent limitation. Lock-aware cleanup already covers `close`, dup replacement, close-on-exec, and process teardown; there is no hidden host-side bulk-close path.
