@@ -6,10 +6,13 @@
 #   ./run.sh build [target...]    Build specific targets (or all)
 #   ./run.sh rebuild [target...]  Force-rebuild (clean + build)
 #   ./run.sh clean [target...]    Remove build artifacts
-#   ./run.sh local-build [--all] [--json]
+#   ./run.sh local-build [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Build what the VFS products and browser app
-#                                 demand (--all: every supported package)
-#   ./run.sh local-build --plan [--all] [--json]
+#                                 demand (--all: every supported package);
+#                                 --with-package/--with-package-group add
+#                                 optional packages to the shell (see
+#                                 packages/registry/shell/optional-packages.json)
+#   ./run.sh local-build --plan [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Preview it: cache hits, nodes to build, and
 #                                 an estimated duration
 #   ./run.sh partial <image> [pkg...] [--with-tests]
@@ -19,11 +22,13 @@
 #   ./run.sh cache-gc [args]      Garbage-collect the shared SourceOnly build
 #                                 cache (dry run unless --apply)
 #   ./run.sh run <example> [args] Run a Node.js example
-#   ./run.sh prepare-browser      Build local SourceOnly browser assets
+#   ./run.sh prepare-browser [--with-package NAME]... [--with-package-group GROUP]...
+#                                 Build local SourceOnly browser assets
 #   ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]
-#                          [--usage-stats-url URL]
+#                          [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Build the deployable static browser app
-#   ./run.sh browser [args]       Start the Vite browser dev server
+#   ./run.sh browser [--with-package NAME]... [--with-package-group GROUP]... [args]
+#                                 Start the Vite browser dev server
 #   ./run.sh browser --partial    ...serving only what is built, starting from
 #                                 the partial image (no full local-build)
 #   ./run.sh list                 Show available targets and examples
@@ -2534,6 +2539,28 @@ cmd_cache_gc() {
     bash "$REPO_ROOT/scripts/dev-shell.sh" "$xtask" cache-gc "$@"
 }
 
+# `take_optional_package_flags ARGS...` moves `--with-package NAME` and
+# `--with-package-group GROUP` (also `--flag=value`) out of ARGS into
+# OPTIONAL_PACKAGE_ARGS, one `--flag value` pair each, and leaves the rest in
+# REMAINING_ARGS. Both flags repeat. xtask resolves and checks the names
+# against packages/registry/shell/optional-packages.json and refuses an
+# unknown one; see docs/package-management.md "Optional shell packages".
+take_optional_package_flags() {
+    OPTIONAL_PACKAGE_ARGS=()
+    REMAINING_ARGS=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --with-package|--with-package-group)
+                [ $# -ge 2 ] && [ -n "$2" ] || { err "$1 requires a value"; exit 2; }
+                OPTIONAL_PACKAGE_ARGS+=("$1" "$2"); shift 2 ;;
+            --with-package=*|--with-package-group=*)
+                [ -n "${1#*=}" ] || { err "${1%%=*} requires a value"; exit 2; }
+                OPTIONAL_PACKAGE_ARGS+=("${1%%=*}" "${1#*=}"); shift ;;
+            *) REMAINING_ARGS+=("$1"); shift ;;
+        esac
+    done
+}
+
 cmd_local_build() {
     # `--plan` previews this exact build without running it: which nodes are
     # cache hits, which will build, and an estimate from recorded timings.
@@ -2544,7 +2571,10 @@ cmd_local_build() {
     # xtask binary because the debug build `cargo run` produces takes 6-15 s
     # to plan, against about 1 s here; see docs/package-management.md.
     local selection=demanded bootstrap_selection=()
-    local arg plain_args=()
+    local arg plain_args=() optional_args=()
+    take_optional_package_flags "$@"
+    optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
+    set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
     for arg in "$@"; do
         if [ "$arg" = "--all" ]; then
             selection=all
@@ -2562,7 +2592,7 @@ cmd_local_build() {
             shift
         fi
         if [ $# -ne 0 ]; then
-            err "Usage: $0 local-build --plan [--all] [--json]"
+            err "Usage: $0 local-build --plan [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]..."
             exit 2
         fi
         # One dev-shell entry for both the freshness build and the plan: the
@@ -2587,7 +2617,7 @@ cmd_local_build() {
             --set "$REPO_ROOT/packages/sets/local-supported.toml" --status \
             --source-cache-root "${KANDELO_SOURCE_CACHE_ROOT:-$HOME/.cache/kandelo/source-only}" \
             --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs 16 \
-            "${plan_json[@]+"${plan_json[@]}"}" >&2 || status=$?
+            "${plan_json[@]+"${plan_json[@]}"}" "${optional_args[@]+"${optional_args[@]}"}" >&2 || status=$?
         command cat -- "$plan_out"
         rm -f -- "$plan_out"
         return "$status"
@@ -2598,7 +2628,7 @@ cmd_local_build() {
         shift
     fi
     if [ $# -ne 0 ]; then
-        err "Usage: $0 local-build [--all] [--json]"
+        err "Usage: $0 local-build [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]..."
         err "Use xtask local-build directly for custom product selections."
         exit 2
     fi
@@ -2627,7 +2657,8 @@ cmd_local_build() {
         bash -c 'helper="$1" result="$2"; shift 2; exec bash "$helper" "$@" >"$result"' \
         kandelo-local-build "$helper" "$result_file" \
         packages --jobs "${WASM_POSIX_LOCAL_BUILD_JOBS:-16}" \
-        ${bootstrap_selection[@]+"${bootstrap_selection[@]}"}
+        ${bootstrap_selection[@]+"${bootstrap_selection[@]}"} \
+        ${optional_args[@]+"${optional_args[@]}"}
     )
 
     local command_status
@@ -2832,7 +2863,15 @@ cmd_run() {
 }
 
 cmd_prepare_browser() {
-    cmd_local_build
+    # Optional shell packages (`--with-package`, `--with-package-group`) are
+    # the only arguments: they go to the local build, which composes the
+    # shell, and every image built on it, with them.
+    take_optional_package_flags "$@"
+    if [ ${#REMAINING_ARGS[@]} -ne 0 ]; then
+        err "Usage: $0 prepare-browser [--with-package NAME]... [--with-package-group GROUP]..."
+        exit 2
+    fi
+    cmd_local_build ${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"}
     export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
     export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
     # The authenticated group is a production-output contract. The Vite dev
@@ -2857,6 +2896,10 @@ cmd_build_browser() {
     # Anonymous usage counting is off unless a deployment names its collector.
     # Only the explicit flag enables it; a caller's environment never does.
     local usage_stats_url=""
+    local optional_args=()
+    take_optional_package_flags "$@"
+    optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
+    set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
     while [ $# -gt 0 ]; do
         case "$1" in
             --base) [ $# -ge 2 ] || { err "--base requires a value"; exit 2; }
@@ -2880,7 +2923,7 @@ cmd_build_browser() {
             --usage-stats-url=*) usage_stats_url="${1#--usage-stats-url=}"; shift
                                 [ -n "$usage_stats_url" ] || { err "--usage-stats-url requires a URL"; exit 2; } ;;
             *)
-                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]"
+                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]..."
                 exit 2
                 ;;
         esac
@@ -2902,7 +2945,7 @@ cmd_build_browser() {
         *) out="$PWD/$out" ;;
     esac
 
-    cmd_prepare_browser
+    cmd_prepare_browser ${optional_args[@]+"${optional_args[@]}"}
 
     # The private product map names local paths and must never be published,
     # so it and the group it authenticates live under local-binaries/, never
@@ -2996,7 +3039,12 @@ cmd_browser() {
         unset KANDELO_PAGES_PRODUCT_MAP KANDELO_PAGES_VFS_ASSET_GROUP_DIR
         info "Serving this worktree's partial image (no full local-build)"
     else
-        cmd_prepare_browser
+        # Optional shell packages go to the build; everything else to Vite.
+        # Without them the build puts the standard shell back, so serving an
+        # extended shell means naming its packages here too.
+        take_optional_package_flags "$@"
+        set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
+        cmd_prepare_browser ${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"}
     fi
 
     # Install browser deps if needed (re-run if package.json is newer than node_modules)
@@ -3200,6 +3248,11 @@ cmd_list() {
     echo "  ./run.sh local-build --all          Build every supported package, test"
     echo "                                        fixtures included"
     echo "  ./run.sh local-build --json         Emit the canonical machine result"
+    echo "  ./run.sh local-build --with-package-group compilers-extra"
+    echo "                                      Add optional packages to the shell"
+    echo "                                        (--with-package NAME also; both"
+    echo "                                        repeat; prepare-browser, browser"
+    echo "                                        and build-browser take them too)"
     echo "  ./run.sh cache-gc                   Show what cache GC would remove (dry run)"
     echo "  ./run.sh cache-gc --apply           Remove unused SourceOnly cache entries"
     echo ""
@@ -3296,7 +3349,7 @@ cmd_list() {
     echo "${BOLD}Browser:${RESET}"
     echo "  ./run.sh prepare-browser             Build local SourceOnly browser assets"
     echo "  ./run.sh browser                     Build locally and start the Vite dev server"
-    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]"
+    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]..."
     echo "                                       Build the deployable app (default: / into apps/browser-demos/dist)"
     echo ""
     echo "${BOLD}Test suites:${RESET}"
@@ -3326,7 +3379,7 @@ case "${1:-list}" in
     cache-gc) cmd_cache_gc "${@:2}" ;;
     setup)    cmd_setup "${@:2}" ;;
     partial)  cmd_partial "${@:2}" ;;
-    prepare-browser) cmd_prepare_browser ;;
+    prepare-browser) cmd_prepare_browser "${@:2}" ;;
     build-browser) cmd_build_browser "${@:2}" ;;
     run)      cmd_run "${@:2}" ;;
     browser)  cmd_browser "${@:2}" ;;
