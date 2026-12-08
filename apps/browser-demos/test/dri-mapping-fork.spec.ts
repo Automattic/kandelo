@@ -4,11 +4,13 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { groupedFixture } from "../../../host/test/support/grouped-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 for (const arch of ["wasm32","wasm64"] as const) {
+const grouped = arch === "wasm32";
 test.describe(arch,()=>{
 test.use({ serviceWorkers: "block" });
 test.beforeAll(() => {
@@ -16,9 +18,13 @@ test.beforeAll(() => {
 });
 test.afterAll(() => fixture?.cleanup());
 
-test("normal DRI mappings survive descriptor close and synchronize across fork", async ({ page, baseURL, browser }) => {
+test(grouped
+  ? "grouped DRI mappings survive descriptor close and synchronize across fork"
+  : "dumb buffer creation refuses a memory64 process", async ({ page, baseURL, browser }) => {
   test.setTimeout(90_000);
-  const program = readFileSync(fixture.programPath);
+  const ordinary = readFileSync(fixture.programPath);
+  // KMS storage belongs to a memory group, which supports memory32 only.
+  const program = grouped ? groupedFixture(ordinary) : ordinary;
   const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
@@ -32,10 +38,11 @@ test("normal DRI mappings survive descriptor close and synchronize across fork",
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
   try {
-    const result = await page.evaluate(async url => {
+    const result = await page.evaluate(async ({ url, grouped }) => {
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({ kernelOwnedFs: true,
+        ...(grouped ? { experimentalMemoryGroup: { maximumPages: 2048 } } : {}),
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -45,13 +52,16 @@ test("normal DRI mappings survive descriptor close and synchronize across fork",
         kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
       });
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe"], { uid: 1000, gid: 1000 });
+      const argv = grouped ? ["probe"] : ["probe", "--require-dumb-refusal"];
+      const child = await kernel.spawnFromVfs("/bin/probe", argv, {
+        uid: 1000, gid: 1000, executionBackend: grouped ? "memory-group" : "ordinary",
+      });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);
       return { ...state, status };
-    }, new URL(`/@fs${module}`, baseURL).href);
+    }, { url: new URL(`/@fs${module}`, baseURL).href, grouped });
     expect(result.status, JSON.stringify(result)).toBe(0);
-    expect(result.stdout.trim().split("\n")).toEqual([
+    expect(result.stdout.trim().split("\n")).toEqual(grouped ? [
       "OK inherited DRI mapping survives descriptor and writer retirement",
       "OK middle-unmap fragments retain storage offsets across fork",
       "OK prefix and suffix unmaps preserve the surviving mapping across fork",
@@ -60,7 +70,7 @@ test("normal DRI mappings survive descriptor close and synchronize across fork",
       "OK device remap shrink retains storage and rejects expansion without side effects",
       "OK fixed device replacement preserves unrelated BO bytes across fork",
       "OK fixed PRIME replacement preserves alias storage across fork",
-    ]);
+    ] : ["OK dumb buffer creation requires a memory group"]);
     expect(result.stderr).toBe("");
     expect(result.diagnostics).toEqual([]);
     const evidence = fileURLToPath(new URL("../../../.scratch/dri-mapping-fork-guests/", import.meta.url));

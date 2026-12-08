@@ -5,9 +5,7 @@
  * for optimal performance. Falls back to main-thread mode when a custom
  * PlatformIO is provided (PlatformIO can't be serialized across threads).
  */
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
@@ -51,7 +49,9 @@ import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, Worker
 import type { PlatformIO } from "../src/types";
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
-import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
+
+export { groupedFixture } from "./support/grouped-fixture";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -154,31 +154,6 @@ function loadProgramWasm(path: string): ArrayBuffer {
 /** The memory group of a test display machine, in 64 KiB pages: room for
  * a KMS test program and the exec and spawn children some tests start. */
 export const KGPU_DISPLAY_GROUP_PAGES = 4096;
-
-const groupedFixtures = new Map<string, Uint8Array>();
-
-/** A test program's memory-group module, made with the SDK translator
- * (`sdk/bin/wasm32posix-shared-memory`) as the resolver makes a package's
- * `shared_memory_from` output (Rust GPU slice 6 ruling H10). Keyed by the
- * ordinary bytes' digest, so each program converts once per test file. */
-export function groupedFixture(ordinary: Uint8Array): Uint8Array {
-  const digest = createHash("sha256").update(ordinary).digest("hex");
-  const cached = groupedFixtures.get(digest);
-  if (cached) return cached;
-  const root = join(__dirname, "../..");
-  mkdirSync(join(root, ".scratch"), { recursive: true });
-  const dir = mkdtempSync(join(root, ".scratch/grouped-test-fixture-"));
-  try {
-    const input = join(dir, "program.wasm"), output = join(dir, "program.grouped.wasm");
-    writeFileSync(input, ordinary);
-    execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [input, "-o", output], { stdio: "pipe" });
-    const grouped = new Uint8Array(readFileSync(output));
-    groupedFixtures.set(digest, grouped);
-    return grouped;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 /** Proxy for sending stdin data to the kernel when it runs in a worker_thread */
 export interface KernelStdinProxy {
@@ -574,9 +549,7 @@ async function prepareExecTargetTestRootfs(
     ensureDirRecursive(rootfs, dirname(path));
     writeVfsBinary(rootfs, path, ordinary, 0o755);
     if (grouped) {
-      const variant = sharedMemoryProgramPath(createHash("sha256").update(ordinary).digest("hex"));
-      ensureDirRecursive(rootfs, dirname(variant));
-      writeVfsBinary(rootfs, variant, grouped, 0o755);
+      writeGroupedFixtureVariant(rootfs, ordinary, grouped);
     }
   }
   return rootfs.saveImage();

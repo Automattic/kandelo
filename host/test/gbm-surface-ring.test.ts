@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { beforeAll, describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveRootfsArtifact } from "../src/node-kernel-host";
-import { runCentralizedProgram } from "./centralized-test-helper";
+import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { resolveBinary } from "../src/binary-resolver";
 
 const programBinary = resolveBinary("programs/gbm_surface_smoke.wasm");
@@ -11,6 +11,10 @@ const programBinary = resolveBinary("programs/gbm_surface_smoke.wasm");
 const rootfsImage = readFileSync(resolveRootfsArtifact().selectedPath);
 
 describe("libgbm surface before rendering", () => {
+  beforeAll(() => {
+    groupedFixture(readFileSync(programBinary));
+  }, 120_000);
+
   it(
     "requires a produced frame before a front buffer can be locked",
     async () => {
@@ -18,6 +22,7 @@ describe("libgbm surface before rendering", () => {
         programPath: programBinary!,
         rootfsImage,
         argv: ["gbm_surface_smoke"],
+        grouped: true,
         timeout: 5_000,
       });
       expect(

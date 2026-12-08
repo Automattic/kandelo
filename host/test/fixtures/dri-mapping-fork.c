@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -203,7 +204,16 @@ static void replaced_device_mapping(int same_bo) {
         "OK fixed device replacement preserves unrelated BO bytes across fork");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--require-dumb-refusal") == 0) {
+        int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+        CHECK(fd >= 0);
+        struct dumb bo = {.width = 4, .height = 4, .bpp = 32};
+        CHECK(ioctl(fd, 0xc02064b2u, &bo) == -1 && errno == EOPNOTSUPP);
+        CHECK(close(fd) == 0);
+        puts("OK dumb buffer creation requires a memory group");
+        return 0;
+    }
     full_mapping();
     fragmented_mapping(1);
     fragmented_mapping(0);
