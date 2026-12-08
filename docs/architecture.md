@@ -10358,7 +10358,7 @@ found that Worker scheduling and host dispatch and completion can take
 substantially longer than the Wasm handler itself. Grouped processes add
 Rust-owned capture, signal preparation and completion operations across the
 host adapter. Application workloads also include the work of their individual
-handlers. [Syscall round-trip measurements](measurements/2026-12-06-syscall-round-trip.md).
+handlers. [Syscall round-trip measurements](https://github.com/Automattic/kandelo/blob/cb3466784f49b6f89106e8e942ed72839d898ce9/docs/measurements/2026-12-06-syscall-round-trip.md).
 
 ## Build System
 
