@@ -62,7 +62,7 @@ export interface OpcachePrewarmOptions {
 // Must match the `opcache.file_cache=` setting in each demo's runtime
 // php.ini — runtime FPM reads cache files from the same VFS path the
 // prewarm dump wrote them to.
-const CACHE_DIR = "/var/cache/opcache";
+export const CACHE_DIR = "/var/cache/opcache";
 
 const DUMP_BEGIN = "===OCDUMP_BEGIN===\n";
 const LIST_BEGIN = "===PHPLIST_BEGIN===\n";

@@ -370,7 +370,8 @@ ordered stages on an empty filesystem and includes the shared dinit stages.
 Nginx uses the shell-derived path and includes the shared dinit stages at the
 points declared in its manifest. The image keeps resident account files and
 requires either a complete inherited dinit pair or both resolver-provided
-binaries.
+binaries. Nginx with PHP-FPM also assembles a temporary build image and
+imports the generated opcode cache as a staged tree during final composition.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

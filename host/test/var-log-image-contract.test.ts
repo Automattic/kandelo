@@ -52,8 +52,8 @@ describe("/var/log is provided by the image", () => {
     .filter((name) => readFileSync(join(scripts, name), "utf8").includes("/var/log"));
 
   it("installs /var/log through the Nginx PHP image's dinit layer", () => {
-    expect(readFileSync(join(scripts, "build-nginx-php-vfs-image.ts"), "utf8"))
-      .toContain('addDinitManifest(fs, "nginx-php#services"');
+    expect(readFileSync(join(root, "images/vfs/manifests/products/nginx-php.kandelo-manifest"), "utf8"))
+      .toContain("# @include dinit.kandelo-manifest#runtime");
     expect(readProductManifest("dinit#runtime")).toContainEqual(
       expect.objectContaining({ kind: "node", type: "d", path: "/var/log", mode: 0o755 }),
     );
