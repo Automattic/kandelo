@@ -50,6 +50,8 @@ export interface OpcachePrewarmOptions {
   cacheOwner?: { uid: number; gid: number };
   /** Absolute VFS paths that must not be compiled into the file cache. */
   excludePaths?: string[];
+  /** Seed for a deterministic build guest when the cache records guest entropy. */
+  determinismSeed?: number;
   /** Exact staged build inputs. Omit only for the legacy interactive path. */
   programs?: {
     php: Uint8Array;
@@ -114,16 +116,18 @@ export async function prewarmOpcache(
     // save stamps every inode with SOURCE_DATE_EPOCH (the Nix dev shell sets
     // it to 1980-01-01) while the live tree carries the reference instant,
     // so booting the live tree prewarmed entries no runtime could use.
-    const imageBytes = await fs.saveImage({
-      normalizeTimestampsMs:
-        sourceDateEpochMilliseconds(process.env.SOURCE_DATE_EPOCH),
-    });
+    const timestampMs = sourceDateEpochMilliseconds(process.env.SOURCE_DATE_EPOCH);
+    const imageBytes = await fs.saveImage({ normalizeTimestampsMs: timestampMs });
 
     // SpawnOptions has no per-call onStdout, so a single host-level
     // callback delegates to whichever phase is currently running.
     let activeStdoutSink: ((data: Uint8Array) => void) | null = null;
     const host = new NodeKernelHost({
       rootfsImage: imageBytes,
+      imageBuildDeterminism: options.determinismSeed === undefined ? undefined : {
+        seed: options.determinismSeed,
+        epochSeconds: timestampMs / 1000,
+      },
       onStdout: (_pid, data) => {
         activeStdoutSink?.(new Uint8Array(data));
       },

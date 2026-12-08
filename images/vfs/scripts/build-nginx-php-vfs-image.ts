@@ -95,6 +95,7 @@ export async function buildNginxPhpVfsImage(
   await prewarmOpcache(fs, {
     sourceRoots: ["/srv/www"],
     label: "nginx-php",
+    determinismSeed: 0,
     cacheOwner: { uid: 65534, gid: 65534 }, // FPM's nobody account.
     programs: inputs.buildPrograms,
   });
