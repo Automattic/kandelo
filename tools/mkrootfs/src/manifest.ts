@@ -25,6 +25,12 @@
 // to an existing regular member of a verified lazy archive in an overlay.
 // group=<name> takes the GID for an overlay directory or file from /etc/group
 // instead of a numeric GID in the declaration.
+// inherit=required checks that a regular file is resident in the base.
+// inherit=prefer keeps a resident file and installs an eager source if absent.
+// inherit=set:<name> applies that choice to a whole set of related files.
+// chmod=always applies the declared directory mode to inherited directories.
+// Rust overlay plans selected with path#* apply sections in order. Between
+// sections, "# @include relative.kandelo-manifest#section" adds a shared stage.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -91,6 +97,8 @@ export interface ManifestNode {
   id?: string;
   replaces?: string[];
   materialize?: "in-place";
+  inherit?: string;
+  chmod?: "always";
   archiveMember?: string;
   lazyUrl?: string;
   lazySize?: number;
@@ -158,6 +166,8 @@ export function parseManifestSection(text: string, section: string, sourcePath: 
       selected = heading[1] === section;
       if (selected && found) throw err(index + 1, sourcePath, `duplicate section ${section}`);
       found ||= selected;
+    } else if (/^\s*#\s+@include(?:\s|$)/.test(line)) {
+      selected = false;
     }
     return selected ? line : "";
   });
@@ -338,6 +348,18 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
         node.materialize = value;
         break;
       case "archive_member": node.archiveMember = value; break;
+      case "inherit":
+        if (value !== "required" && value !== "prefer" && !/^set:[a-z0-9][a-z0-9._-]*$/.test(value)) {
+          throw err(lineNumber, sourcePath, "expected inherit=required, inherit=prefer, or inherit=set:<name>");
+        }
+        node.inherit = value;
+        break;
+      case "chmod":
+        if (value !== "always" || type !== "d") {
+          throw err(lineNumber, sourcePath, "chmod=always applies to a directory");
+        }
+        node.chmod = value;
+        break;
       case "group": node.group = parseName(key, value, lineNumber, sourcePath); break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "requires":
@@ -381,6 +403,18 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   if (node.materialize && (node.type !== "f" || (!node.src && !node.artifact) ||
       node.lazyUrl !== undefined || node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces)) {
     throw err(lineNumber, sourcePath, "materialize=in-place requires an eager src= or artifact= file without replaces=");
+  }
+  if (node.inherit !== undefined && (
+    node.type !== "f" || node.group !== undefined || node.replaces || node.materialize ||
+    node.archiveMember !== undefined || node.lazyUrl !== undefined || node.lazySize !== undefined ||
+    node.lazyDigest !== undefined ||
+    (node.inherit === "required" ? !!(node.src || node.artifact) : !(node.src || node.artifact))
+  )) {
+    throw err(lineNumber, sourcePath,
+      "inherit=required needs a file with no source; inherit=prefer or inherit=set:<name> needs an eager source");
+  }
+  if (node.chmod && node.artifact) {
+    throw err(lineNumber, sourcePath, "chmod=always applies to a plain directory");
   }
   if (node.archiveMember !== undefined && (
     node.type !== "f" || !/^kandelo-lazy:.+$/.test(node.archiveMember) || !node.package ||

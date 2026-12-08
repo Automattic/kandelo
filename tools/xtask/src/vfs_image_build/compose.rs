@@ -1,7 +1,7 @@
 use super::{
     Content, Entry, apply_entries, archives, artifact, derived, export_image, read_entries,
-    read_manifest, resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
-    validate_manifest_entries,
+    read_manifest, read_sectioned_manifest, resolver_inputs::ResolverInputs, rootfs_packages,
+    section_name, valid_name, validate_manifest_entries,
 };
 use super::{
     eager_budget::{Budget, EagerContent},
@@ -299,21 +299,26 @@ pub(super) fn run(
     let selection = selection.map(Selection::load).transpose()?;
     let mut stages = Vec::new();
     for manifest in manifests {
-        let (path, section) = match manifest.rsplit_once('#') {
+        let sections = match manifest.rsplit_once('#') {
+            Some((path, "*")) if !path.is_empty() => read_sectioned_manifest(Path::new(path))?
+                .into_iter()
+                .map(|(_, entries)| entries)
+                .collect(),
             Some((path, section)) if !path.is_empty() && section_name(section) => {
-                (path, Some(section))
+                vec![read_entries(path, Some(section))?]
             }
             Some(_) => return Err(format!("{manifest}: expected path#section")),
-            None => (*manifest, None),
+            None => vec![read_entries(manifest, None)?],
         };
-        let mut entries = read_entries(path, section)?;
-        validate_manifest_entries(&entries)?;
-        if let Some(selection) = &selection {
-            entries.retain(|entry| selection.includes(entry));
+        for mut entries in sections {
+            validate_manifest_entries(&entries)?;
+            if let Some(selection) = &selection {
+                entries.retain(|entry| selection.includes(entry));
+            }
+            let entries = super::staged_tree::bind(entries, artifacts)?;
+            validate_manifest_entries(&entries)?;
+            stages.push(entries);
         }
-        let entries = super::staged_tree::bind(entries, artifacts)?;
-        validate_manifest_entries(&entries)?;
-        stages.push(entries);
     }
     assemble(base, stages, inputs, output)
 }
@@ -326,6 +331,28 @@ pub(super) fn assemble(
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let derived = matches!(output.metadata, Metadata::ShellDerived);
     let (disk, identity) = read_disk(base, derived)?;
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    let budget = rootfs::io_budget_usage().1;
+    if derived {
+        rootfs::set_io_budget_bytes(derived::IO_BUDGET)
+            .map_err(|error| format!("set derived image I/O budget: {error:?}"))?;
+    }
+    let result = (|| {
+        rootfs::load_image_for_composition(disk.len() as u64, image_source(&disk))
+            .map_err(|error| format!("load base image: {error:?}"))?;
+        super::inherit::resolve(&mut stages)?;
+        bind_stages(&mut stages, &inputs)?;
+        compose(&disk, &mut stages, inputs, output, identity.as_ref())
+    })();
+    rootfs::reset();
+    if derived {
+        rootfs::set_io_budget_bytes(budget)
+            .map_err(|error| format!("restore image I/O budget: {error:?}"))?;
+    }
+    result
+}
+
+fn bind_stages(stages: &mut Vec<Vec<Entry>>, inputs: &Inputs<'_>) -> Result<(), String> {
     let handoffs = inputs
         .resolver_handoffs
         .then(ResolverInputs::load)
@@ -340,7 +367,7 @@ pub(super) fn assemble(
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
     let mut originals: BTreeMap<String, Entry> = BTreeMap::new();
-    for entries in &mut stages {
+    for entries in stages.iter_mut() {
         if inputs.resolver_artifacts {
             for entry in entries {
                 if let Some(original) = bind_artifact(entry, handoffs.as_ref(), &inherited)
@@ -374,19 +401,7 @@ pub(super) fn assemble(
         stages.push(handoffs.runtime_side_modules);
         stages.push(handoffs.shared_memory);
     }
-    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let budget = rootfs::io_budget_usage().1;
-    if derived {
-        rootfs::set_io_budget_bytes(derived::IO_BUDGET)
-            .map_err(|error| format!("set derived image I/O budget: {error:?}"))?;
-    }
-    let result = compose(&disk, &mut stages, inputs, output, identity.as_ref());
-    rootfs::reset();
-    if derived {
-        rootfs::set_io_budget_bytes(budget)
-            .map_err(|error| format!("restore image I/O budget: {error:?}"))?;
-    }
-    result
+    Ok(())
 }
 
 fn image_source(disk: &[u8]) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
@@ -410,8 +425,6 @@ fn compose(
     base_image: Option<&derived::BaseImage>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
     let mut source = image_source(disk);
-    rootfs::load_image_for_composition(disk.len() as u64, source)
-        .map_err(|error| format!("load base image: {error:?}"))?;
     let capacity = output
         .capacity
         .or_else(rootfs::loaded_image_capacity_bytes)
@@ -675,6 +688,15 @@ fn check_stage<'a>(
             continue;
         }
         let inherited = existing(path, dir, location)?;
+        if node.is_some_and(|n| matches!(n.content, Content::InheritedResident)) {
+            if inherited.is_none() || !installed.insert(path.into()) {
+                return Err(format!(
+                    "{location}: inherited file {path:?} collides with another stage"
+                ));
+            }
+            reused.insert(path.into());
+            continue;
+        }
         if inherited.is_none()
             && node.is_some_and(|n| matches!(n.content, Content::InheritedLazy { .. }))
         {
@@ -1347,5 +1369,151 @@ mod tests {
                 .unwrap()
                 .contains("line 2: duplicate section")
         );
+    }
+
+    #[test]
+    fn ordered_overlays_reuse_a_complete_resident_set_and_check_collisions() {
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().canonicalize().unwrap();
+        let base_manifest = repo.join("base.kandelo-manifest");
+        let base = repo.join("base.kandelo-disk");
+        let snippet = repo.join("shared.kandelo-manifest");
+        let manifest = repo.join("image.kandelo-manifest");
+        fs::write(repo.join("resident"), b"owned by the base").unwrap();
+        fs::write(
+            &snippet,
+            concat!(
+                "# @section binaries\n",
+                "/sbin/first f 0755 src=absent inherit=set:init\n",
+                "/sbin/second f 0755 src=absent inherit=set:init\n",
+                "# @section other\n/bin/unused f 0755 src=absent\n",
+            ),
+        )
+        .unwrap();
+        let sections = concat!(
+            "# @section base\n/sbin d 0755 chmod=always\n",
+            "# @include shared.kandelo-manifest#binaries\n",
+            "# @section last\n/sbin/first f 0755 inherit=required\n",
+        );
+        let prepare = |entries: &str| {
+            fs::write(&base_manifest, format!("/sbin d 0700\n{entries}")).unwrap();
+            let disk = build(
+                &read_manifest(&[base_manifest.to_str().unwrap()]).unwrap(),
+                &repo,
+                &repo,
+                4 << 20,
+                KANDELO_REFERENCE_EPOCH_MILLIS,
+                b"",
+            )
+            .unwrap();
+            fs::write(&base, disk).unwrap();
+        };
+        let apply = || {
+            run(
+                &base,
+                &[&format!("{}#*", manifest.display())],
+                Inputs {
+                    source_tree: &repo,
+                    repo: &repo,
+                    resolver_artifacts: true,
+                    resolver_handoffs: false,
+                    reuse_inherited: false,
+                    inherited_manifest: None,
+                },
+                Export {
+                    capacity: None,
+                    inode_capacity: None,
+                    metadata: Metadata::Inherited,
+                    eager_budget: None,
+                    timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                },
+                None,
+                &BTreeMap::new(),
+            )
+        };
+        let first = "/sbin/first f 0755 src=resident\n";
+        let second = "/sbin/second f 0755 src=resident\n";
+        fs::write(&manifest, sections).unwrap();
+        prepare(first);
+        assert!(
+            apply()
+                .err()
+                .unwrap()
+                .contains("incomplete resident init set")
+        );
+        prepare(&format!("{first}{second}"));
+        assert!(
+            apply()
+                .err()
+                .unwrap()
+                .contains("collides with another stage")
+        );
+        fs::write(
+            &manifest,
+            sections.replace(
+                "/sbin/first f 0755 inherit=required",
+                "/sbin/second-alias l 0777 target=/sbin/second",
+            ),
+        )
+        .unwrap();
+        let (image, _) = apply().unwrap();
+        let described = describe_container(&image, "overlaid image").unwrap();
+        let dir = described
+            .entries
+            .iter()
+            .find(|entry| entry.path == "/sbin")
+            .unwrap();
+        assert_eq!(dir.mode & 0o7777, 0o755);
+        assert!(
+            described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/sbin/second-alias")
+        );
+        assert!(
+            !described
+                .entries
+                .iter()
+                .any(|entry| entry.path == "/bin/unused")
+        );
+    }
+
+    #[test]
+    fn rejects_missing_required_files_and_invalid_imports() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("image.kandelo-manifest");
+        fs::write(&path, "# @include ../shared.kandelo-manifest#files\n").unwrap();
+        assert!(
+            read_sectioned_manifest(&path)
+                .err()
+                .unwrap()
+                .contains("canonical relative")
+        );
+        fs::write(
+            &path,
+            "# @section files\n/bin/tool f 0644 inherit=required\n",
+        )
+        .unwrap();
+        assert!(
+            read_manifest(&[path.to_str().unwrap()])
+                .err()
+                .unwrap()
+                .contains("requires an imported base image")
+        );
+        rootfs::reset();
+        let mut stages = vec![read_entries(path.to_str().unwrap(), Some("files")).unwrap()];
+        assert!(
+            super::super::inherit::resolve(&mut stages)
+                .unwrap_err()
+                .contains("base image must provide /bin/tool")
+        );
+        for entry in [
+            "/bin/tool f 0644 inherit=prefer",
+            "/bin/tool f 0644 inherit=required src=other",
+            "/bin/tool f 0644 inherit=set:../escape src=other",
+            "/bin/tool f 0644 chmod=always",
+        ] {
+            assert!(super::super::parse_entry(entry, "fixture".into()).is_err());
+        }
     }
 }

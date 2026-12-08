@@ -142,6 +142,8 @@ pub(super) fn retained_original(
         requires: Vec::new(),
         replaces: Vec::new(),
         materialize: false,
+        inheritance: None,
+        chmod: false,
         content: Content::Lazy {
             url: format!("kandelo-lazy:{}", original.rel_path),
             size: original.size,

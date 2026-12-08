@@ -17,6 +17,7 @@ mod artifact;
 mod compose;
 mod derived;
 mod eager_budget;
+mod inherit;
 mod lazy_state;
 mod ordered_json;
 mod resolver_inputs;
@@ -31,7 +32,7 @@ mod staged_tree;
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
 [--max-size <bytes>] [--kernel-abi <n>] [--abi-snapshot-sha256 <sha256>] [--compress]\n\
-With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
+With --base <disk>, apply manifests in order; path#section selects one stage and path#* selects all stages.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
 Use --standalone-product to record the current ABI and validate a standalone product image.\n\
@@ -74,6 +75,7 @@ enum Content {
     InheritedLazy {
         url: String,
     },
+    InheritedResident,
     ArchiveMemberMetadata {
         url: String,
     },
@@ -93,6 +95,8 @@ struct Entry {
     requires: Vec<String>,
     replaces: Vec<String>,
     materialize: bool,
+    inheritance: Option<inherit::File>,
+    chmod: bool,
     content: Content,
 }
 
@@ -165,6 +169,8 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     requires: Vec::new(),
                     replaces: archive.replaces.clone(),
                     materialize: false,
+                    inheritance: None,
+                    chmod: false,
                     content: Content::Archive(archive),
                 })
             })
@@ -245,6 +251,15 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             Some("in-place") => true,
             Some(_) => return Err("expected materialize=in-place".into()),
         };
+        let inheritance = extras
+            .remove("inherit")
+            .map(inherit::File::parse)
+            .transpose()?;
+        let chmod = match extras.remove("chmod") {
+            None => false,
+            Some("always") if kind == "d" => true,
+            Some(_) => return Err("chmod=always applies to a directory".into()),
+        };
         let content = match kind {
             "d" if extras.contains_key("artifact") => {
                 if package.is_none() {
@@ -319,6 +334,25 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
                     .into(),
             );
         }
+        if let Some(rule) = &inheritance {
+            let has_fallback = matches!(
+                content,
+                Content::File(Some(_)) | Content::Artifact { lazy_url: None, .. }
+            );
+            if materialize
+                || !replaces.is_empty()
+                || group.is_some()
+                || match rule {
+                    inherit::File::Required => !matches!(content, Content::File(None)),
+                    _ => !has_fallback,
+                }
+            {
+                return Err("inherit=required needs a file with no source; inherit=prefer or inherit=set:<name> needs an eager source".into());
+            }
+        }
+        if chmod && !matches!(content, Content::Directory) {
+            return Err("chmod=always applies to a plain directory".into());
+        }
         Ok((
             mode,
             uid,
@@ -329,11 +363,25 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
             requires,
             replaces,
             materialize,
+            inheritance,
+            chmod,
             content,
         ))
     })();
-    let (mode, uid, gid, group, package, id, requires, replaces, materialize, content) =
-        result.map_err(|error: String| format!("{location}: {error}"))?;
+    let (
+        mode,
+        uid,
+        gid,
+        group,
+        package,
+        id,
+        requires,
+        replaces,
+        materialize,
+        inheritance,
+        chmod,
+        content,
+    ) = result.map_err(|error: String| format!("{location}: {error}"))?;
     Ok(Some(Entry {
         location,
         path: path.into(),
@@ -346,6 +394,8 @@ fn parse_entry(line: &str, location: String) -> Result<Option<Entry>, String> {
         requires,
         replaces,
         materialize,
+        inheritance,
+        chmod,
         content,
     }))
 }
@@ -357,6 +407,7 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
     }
     if let Some(entry) = entries.iter().find(|entry| {
         entry.materialize
+            || entry.inheritance.is_some()
             || !entry.replaces.is_empty()
             || entry.group.is_some()
             || matches!(entry.content, Content::ArchiveMemberMetadata { .. })
@@ -367,6 +418,8 @@ fn read_manifest(paths: &[&str]) -> Result<Vec<Entry>, String> {
             "group="
         } else if entry.materialize {
             "materialize="
+        } else if entry.inheritance.is_some() {
+            "inherit="
         } else {
             "replaces="
         };
@@ -396,22 +449,63 @@ fn section_heading(line: &str) -> Option<&str> {
         .filter(|name| section_name(name) && parts.next().is_none())
 }
 
+fn include_fields(line: &str) -> Option<impl Iterator<Item = &str>> {
+    let mut fields = line.split_whitespace();
+    if fields.next() == Some("#") && fields.next() == Some("@include") {
+        Some(fields)
+    } else {
+        None
+    }
+}
+
 fn read_sectioned_manifest(path: &Path) -> Result<Vec<(String, Vec<Entry>)>, String> {
     let source =
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut stages: Vec<(String, Vec<Entry>)> = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut in_section = false;
     for (index, line) in source.lines().enumerate() {
         let location = format!("{} line {}", path.display(), index + 1);
-        if let Some(name) = section_heading(line) {
+        if let Some(mut fields) = include_fields(line) {
+            let invalid =
+                || format!("{location}: expected # @include <relative manifest>#<section>");
+            let reference = fields
+                .next()
+                .filter(|_| fields.next().is_none())
+                .ok_or_else(invalid)?;
+            let (relative, section) = reference
+                .rsplit_once('#')
+                .filter(|(relative, section)| {
+                    relative.ends_with(".kandelo-manifest") && section_name(section)
+                })
+                .ok_or_else(invalid)?;
+            let relative = Path::new(relative);
+            artifact::portable(relative).map_err(|error| format!("{location}: {error}"))?;
+            let parent = path
+                .canonicalize()
+                .map_err(|error| format!("{location}: {error}"))?;
+            let parent = parent.parent().ok_or_else(invalid)?;
+            let included = parent.join(relative);
+            artifact::checked_absolute(&included)
+                .map_err(|error| format!("{location}: {error}"))?;
+            if !seen.insert(reference) {
+                return Err(format!("{location}: duplicate include {reference}"));
+            }
+            let entries = read_entries(artifact::text_path(&included)?, Some(section))
+                .map_err(|error| format!("{location}: {error}"))?;
+            stages.push((reference.into(), entries));
+            in_section = false;
+        } else if let Some(name) = section_heading(line) {
             if !seen.insert(name) {
                 return Err(format!("{location}: duplicate section {name}"));
             }
             stages.push((name.into(), Vec::new()));
+            in_section = true;
         } else if let Some(entry) = parse_entry(line, location)? {
-            let (_, entries) = stages
-                .last_mut()
-                .ok_or_else(|| format!("{}: declaration outside a section", entry.location))?;
+            if !in_section {
+                return Err(format!("{}: declaration outside a section", entry.location));
+            }
+            let (_, entries) = stages.last_mut().expect("current section");
             entries.push(entry);
         }
     }
@@ -428,6 +522,15 @@ fn read_entries(path: &str, section: Option<&str>) -> Result<Vec<Entry>, String>
     let mut found = selected;
     for (index, line) in source.lines().enumerate() {
         let location = format!("{path} line {}", index + 1);
+        if include_fields(line).is_some() {
+            if section.is_none() {
+                return Err(format!(
+                    "{location}: apply included stages with --base and {path}#*"
+                ));
+            }
+            selected = false;
+            continue;
+        }
         if let (Some(section), Some(name)) = (section, section_heading(line)) {
             selected = name == section;
             if selected && found {
@@ -535,7 +638,7 @@ fn apply_entries(
                 if entry.uid != 0 || entry.gid != 0 {
                     check(entry, rootfs::chown(path, entry.uid, entry.gid, false))?;
                 }
-                if entry.mode != 0o755 || entry.uid != 0 || entry.gid != 0 {
+                if entry.chmod || entry.mode != 0o755 || entry.uid != 0 || entry.gid != 0 {
                     check(entry, rootfs::chmod(path, entry.mode))?;
                 }
                 continue;
@@ -585,6 +688,12 @@ fn apply_entries(
             }
             _ => continue,
         };
+        if entry.mode & 0o111 != 0 && entry.inheritance.is_some() && bytes.is_empty() {
+            return Err(format!(
+                "{}: executable fallback for {} is empty",
+                entry.location, entry.path
+            ));
+        }
         if entry.materialize {
             compose::materialize(entry, &bytes)?;
         } else if let Some(url) = lazy_url {
@@ -853,6 +962,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
     let epoch = match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(value)
+            if shell_derived
+                && value != "0"
+                && (value.starts_with('0') || !value.bytes().all(|byte| byte.is_ascii_digit())) =>
+        {
+            return Err("SOURCE_DATE_EPOCH must be a non-negative whole second".into());
+        }
         Ok(value) => value
             .parse::<u64>()
             .map_err(|_| "invalid SOURCE_DATE_EPOCH")?,

@@ -488,9 +488,6 @@ export function addDinitInit(
   );
 
   installProductManifest(fs, "dinit#runtime");
-  // The init runtime restores these modes even when the directories came from its base.
-  fs.chmod("/var/log", 0o755);
-  fs.chmod("/run", 0o755);
 
   const bootOpt = opts.boot ?? true;
   if (bootOpt !== false) {

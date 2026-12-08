@@ -189,6 +189,8 @@ impl Tree<'_> {
                 requires: Vec::new(),
                 replaces: Vec::new(),
                 materialize: false,
+                inheritance: None,
+                chmod: false,
                 content,
             });
             if directory {

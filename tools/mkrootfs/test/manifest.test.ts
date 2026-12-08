@@ -12,6 +12,18 @@ it("selects an install section without changing source line numbers", () => {
     .toThrow("duplicate section links");
 });
 
+it("stops selecting a section when an included stage begins", () => {
+  const manifest = [
+    "# @section files",
+    "/etc/test d 0755",
+    "# @include common.kandelo-manifest#shared",
+    "/etc/not-in-files d 0755",
+  ].join("\n");
+  expect(parseManifestSection(manifest, "files", "image.kandelo-manifest")).toEqual([
+    expect.objectContaining({ path: "/etc/test", lineNumber: 2 }),
+  ]);
+});
+
 it("parses a named group and metadata for an existing lazy archive member", () => {
   const path = "/usr/bin/game f 2755 0";
   const member = "archive_member=kandelo-lazy:programs/game.zip package=game";
@@ -25,6 +37,23 @@ it("parses a named group and metadata for an existing lazy archive member", () =
   expect(() => parseManifest(`${path} ${member} src=other`)).toThrow("metadata-only file");
   expect(() => parseManifest(`${path} archive_member=game.zip package=game`)).toThrow("kandelo-lazy:");
   expect(() => parseManifest(`${path} archive_member=kandelo-lazy:game.zip`)).toThrow("package=");
+});
+
+it("parses policies for inherited regular files and directories", () => {
+  expect(parseManifest([
+    "/etc d 0755 chmod=always",
+    "/etc/passwd f 0644 src=passwd inherit=prefer",
+    "/etc/services f 0644 inherit=required",
+    "/sbin/daemon f 0755 artifact=daemon package=daemon inherit=set:daemon",
+  ].join("\n"))).toEqual([
+    expect.objectContaining({ chmod: "always" }),
+    expect.objectContaining({ inherit: "prefer" }),
+    expect.objectContaining({ inherit: "required" }),
+    expect.objectContaining({ inherit: "set:daemon" }),
+  ]);
+  expect(() => parseManifest("/etc/services f 0644 src=services inherit=required")).toThrow("needs a file with no source");
+  expect(() => parseManifest("/etc/passwd f 0644 inherit=set:../escape")).toThrow("expected inherit=");
+  expect(() => parseManifest("/etc/passwd f 0644 chmod=always")).toThrow("applies to a directory");
 });
 
 describe("manifest parser — directories, files, symlinks, devices", () => {

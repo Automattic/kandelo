@@ -131,6 +131,8 @@ fn shared_memory_entries(path: &Path, consumer: &str) -> Result<Vec<Entry>, Stri
             requires: Vec::new(),
             replaces: Vec::new(),
             materialize: false,
+            inheritance: None,
+            chmod: false,
             content: Content::Archive(Archive::shared_memory(
                 base,
                 output.package_name,
@@ -241,6 +243,8 @@ fn runtime_side_module_entries(path: &Path, consumer: &str) -> Result<Vec<Entry>
                 requires: Vec::new(),
                 replaces: Vec::new(),
                 materialize: false,
+                inheritance: None,
+                chmod: false,
                 content: Content::Lazy {
                     url: format!("kandelo-lazy:{resolver_path}"),
                     size: file.bytes as u64,

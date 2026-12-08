@@ -32,7 +32,9 @@ export function installManifestNodes(
     if (entry.type === "d") {
       ensureDirRecursive(fs, path);
       if (uid || gid) fs.chown(path, uid, gid);
-      if (mode !== 0o755 || uid || gid) fs.chmod(path, mode);
+      if (entry.chmod || mode !== 0o755 || uid || gid) fs.chmod(path, mode);
+    } else if (entry.inherit === "required") {
+      throw new Error(`inherit=required needs the Rust overlay builder: ${path}`);
     } else if (entry.type === "l") {
       symlink(fs, entry.target!, path);
     } else if (entry.type === "f" && !entry.lazyUrl) {

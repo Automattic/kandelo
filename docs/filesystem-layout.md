@@ -230,11 +230,22 @@ The bytes remain deferred. Declare the archive in an earlier stage or in the
 base. For overlay files and directories, `group=games` resolves the GID from
 the image's resident `/etc/group` in place of a numeric GID.
 
+Use `inherit=required` to require a regular file from the base image.
+`inherit=prefer` keeps a base file if present and installs the declared
+eager source if absent. `inherit=set:<name>` applies that rule to related
+files such as `dinit` and `dinitctl`. An incomplete set fails the build.
+Inherited files must be resident and must be executable when the declared
+mode has execute bits. `chmod=always` enforces a directory's declared mode
+even when the base already provides it.
+
 Each image groups its declarations in one manifest. Shared layers can have
 their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next
-section heading or the end of the file. The full manifest can still be read
-in order by tools that treat the headings as comments.
+section heading, an include, or the end of the file.
+Pass `path#*` with `--base` to apply all stages in file order. Between
+stages, `# @include shared.kandelo-manifest#section` inserts a named stage
+from a manifest in the same directory or below it. Included files and explicit
+stages participate in the same overlay collision checks.
 The native shell builder applies the shell's sections in file order. The
 early eager archive section installs terminfo before the program overlays.
 The later eager archive section installs desktop device data alongside the
