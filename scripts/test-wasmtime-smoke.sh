@@ -32,3 +32,10 @@ if [ "$status" -ne 7 ] || [ "$(cat "$work/stdout")" != 'arg with spaces' ] || \
     exit 1
 fi
 echo "Wasmtime build guest preserved arguments, environment, output streams and exit status"
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- terminate-guest || status=$?
+if [ "$status" -ne 143 ]; then
+    echo "Wasmtime build guest did not report SIGTERM (status $status)" >&2
+    exit 1
+fi
+echo "Wasmtime build guest reported the kernel's signal exit status"

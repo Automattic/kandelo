@@ -24,7 +24,7 @@ use wasm_posix_shared::{
         HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
         WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
         WPK_FORK_RESUME_IMPORT_TABLE, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        WPK_FORK_UNWIND_TAG_IMPORT_NAME, extended_syscalls,
+        WPK_FORK_UNWIND_TAG_IMPORT_NAME,
     },
     channel::*,
     clock, wait_completion_wire as wait,
@@ -37,6 +37,8 @@ use wasmtime::{
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
 const LIMIT: Duration = Duration::from_secs(10);
+const GUEST_WASM_STACK: usize = 32 << 20;
+const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
 const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
@@ -373,14 +375,21 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         .cranelift_opt_level(OptLevel::None);
     let engine = Engine::new(&config)?;
     let kernel_module = Module::from_file(&engine, kernel_path)?;
-    let guest_module = Module::from_file(&engine, guest_path)?;
     let kernel_mem = SharedMemory::new(&engine, wasm_memory(&kernel_module)?)?;
+    // Keep the kernel's stack limit. A separate guest thread can support the
+    // same large interpreter startup recursion as the Node build worker.
+    let guest_engine = Engine::new(
+        config
+            .async_stack_size(GUEST_THREAD_STACK)
+            .max_wasm_stack(GUEST_WASM_STACK),
+    )?;
+    let guest_module = Module::from_file(&guest_engine, guest_path)?;
     let guest_type = wasm_memory(&guest_module)?;
     ensure!(
         guest_type.is_shared() && !guest_type.is_64(),
         "native runner needs a wasm32 shared-memory guest"
     );
-    let guest_mem = SharedMemory::new(&engine, guest_type)?;
+    let guest_mem = SharedMemory::new(&guest_engine, guest_type)?;
     let initial = guest_mem.data().len();
     let control = initial.max(process_memory::FALLBACK_BRK_BASE as usize);
     let channel = control + process_memory::MAIN_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES;
@@ -464,13 +473,14 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
     ensure!(scratch != 0, "failed to allocate kernel channel scratch");
 
-    let guest_engine = engine.clone();
     let guest_memory = guest_mem.clone();
     let (guest_done, guest_result) = std::sync::mpsc::channel();
-    let guest_thread = thread::spawn(move || {
-        let result = run_guest(&guest_engine, &guest_module, guest_memory, channel, startup);
-        let _ = guest_done.send(result);
-    });
+    let guest_thread = thread::Builder::new()
+        .stack_size(GUEST_THREAD_STACK)
+        .spawn(move || {
+            let result = run_guest(&guest_engine, &guest_module, guest_memory, channel, startup);
+            let _ = guest_done.send(result);
+        })?;
     let bind = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_set_current_tid")?;
     let raw =
         kernel.get_typed_func::<(u32, u32, u32, i64), i32>(&mut store, "kernel_handle_channel")?;
@@ -481,7 +491,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
     let drain = kernel
         .get_typed_func::<(u32, u32, u32), i32>(&mut store, "kernel_drain_wait_completions")?;
     let next = kernel.get_typed_func::<(), i64>(&mut store, "kernel_wait_next_timeout_ns")?;
-    let exit = kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
+    let get_exit_status =
+        kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
     let deadline = Instant::now() + LIMIT;
     let mut parked = 0;
     let scalar_io = [
@@ -519,7 +530,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             stage_raw_request(&guest_mem, scratch, number, &mut request)?;
         }
         write(&kernel_mem, u64::from(scratch), &request)?;
-        check("bind task", bind.call(&mut store, (pid, pid))?)?;
+        check("bind task", bind.call(&mut store, (pid, pid))?)
+            .with_context(|| format!("dispatch guest syscall {number}"))?;
         if flags & REQUEST_FLAG_OPAQUE_RECORD != 0 {
             record.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid))?;
         } else if via_guest_io {
@@ -587,7 +599,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             channel + ERRNO_OFFSET as u64,
             &errno.to_le_bytes(),
         )?;
-        let exiting = number == extended_syscalls::SYS_EXIT_GROUP;
+        let exit_status = get_exit_status.call(&mut store, pid)?;
+        let exiting = exit_status >= 0;
         let status = if exiting {
             ChannelStatus::Teardown
         } else {
@@ -596,8 +609,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         atomic_status(&guest_mem, channel).store(status as u32, Ordering::Release);
         guest_mem.atomic_notify(channel, 1)?;
         if exiting {
-            let status = exit.call(&mut store, pid)?;
-            check("get exit status", status)?;
             let result = guest_result
                 .recv_timeout(LIMIT)
                 .context("guest did not unwind after exit_group")?;
@@ -611,7 +622,10 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             guest_thread
                 .join()
                 .map_err(|_| anyhow::anyhow!("guest thread panicked"))?;
-            return Ok(GuestExit { status, parked });
+            return Ok(GuestExit {
+                status: exit_status,
+                parked,
+            });
         }
     }
 }

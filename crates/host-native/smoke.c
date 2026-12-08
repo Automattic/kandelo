@@ -1,5 +1,6 @@
 #include <fcntl.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -7,6 +8,10 @@
 
 int main(int argc, char **argv)
 {
+    if (argc == 1 && !strcmp(argv[0], "terminate-guest")) {
+        raise(SIGTERM);
+        return 8;
+    }
     if (argc == 2 && !strcmp(argv[0], "build-guest")) {
         const char *environment = getenv("KANDELO_BUILD_TEST");
         if (strcmp(argv[1], "arg with spaces") || !environment || strcmp(environment, "guest environment"))
