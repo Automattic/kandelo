@@ -1,0 +1,1 @@
+Rust programs start child processes with `posix_spawn`, as on Linux, instead of forking, and the Rust compilers are built without fork instrumentation.
