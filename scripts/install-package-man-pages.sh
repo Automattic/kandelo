@@ -42,10 +42,11 @@
 #       record what each command prints for --help and --version
 #       (images/vfs/scripts/capture-help-output.ts documents the spec).
 #
-#   kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir>
-#       Capture a single Wasm program that prints both documents to stdout
-#       and exits successfully. Use the declared kernel and rootfs and stage
-#       the program at /usr/bin/<name> before running it with Wasmtime.
+#   kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir> [stdout|stderr]
+#       Capture a single Wasm program that exits successfully. Help defaults
+#       to stdout, and version always uses stdout. Use the declared kernel
+#       and rootfs and stage the program at /usr/bin/<name> before running it
+#       with Wasmtime.
 #
 #   kandelo_man_pages_help2man <capture-dir> <name> <out> [help2man-arg]...
 #       Format one captured command with help2man. help2man runs a replay
@@ -223,13 +224,17 @@ kandelo_man_pages_capture_help() {
 }
 
 kandelo_man_pages_capture_native_program() {
-    if [ "$#" -ne 4 ]; then
-        echo "Usage: kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir>" >&2
+    if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+        echo "Usage: kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir> [stdout|stderr]" >&2
         return 2
     fi
-    local package="$1" name="$2" program="$3" out="$4"
+    local package="$1" name="$2" program="$3" out="$4" help_stream="${5:-stdout}"
     if ! [[ "$package" =~ ^[a-z0-9][a-z0-9._-]*$ && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
         echo "Invalid package or command name for native help capture" >&2
+        return 2
+    fi
+    if [ "$help_stream" != stdout ] && [ "$help_stream" != stderr ]; then
+        echo "Invalid native help capture stream: $help_stream" >&2
         return 2
     fi
     local repo_root kernel rootfs work host_target runner action
@@ -257,10 +262,19 @@ kandelo_man_pages_capture_native_program() {
     "${xtask[@]}" vfs-image build "$work/capture.kandelo-manifest" "$repo_root/images/rootfs" \
         --repo-root "$repo_root" --base "$rootfs" --artifact "command=$program" \
         -o "$work/rootfs.kandelo-disk" || return
+    local stream status
     for action in help version; do
-        "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$program" \
+        if "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$program" \
             --env PATH=/usr/local/bin:/usr/bin:/bin -- "$name" "--$action" \
-            > "$out/$name.$action" || return
+            > "$work/stdout" 2> "$work/stderr"; then
+            stream=stdout
+            if [ "$action" = help ]; then stream="$help_stream"; fi
+        else
+            status=$?
+            cat "$work/stdout" "$work/stderr" >&2
+            return "$status"
+        fi
+        cp "$work/$stream" "$out/$name.$action" || return
         [ -s "$out/$name.$action" ] || { echo "$name --$action produced no output" >&2; return 1; }
     done
 }
