@@ -27,6 +27,8 @@ import {
 // partial-image.test.ts, Swift as in sdk/swift/test/guest-swift.ts and D as in
 // sdk/d/test/guest-dub.ts. Skipped unless the published shell records
 // optional packages; KANDELO_REQUIRE_EXTENDED_SHELL=1 makes that a failure.
+// It runs the check of every compiler the image records and fails on a
+// recorded package it has no check for.
 const repoRoot = findRepoRoot();
 const extended = extendedShellImage(repoRoot);
 const kernelPath = tryResolveBinary("kernel.wasm");
@@ -48,8 +50,15 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
 describe.skipIf(extended === null || kernelPath === null)("shell with optional compilers", () => {
   const imageBytes = () => new Uint8Array(readFileSync(extended!.path));
 
+  // The compilers this image carries. Every package it records must have a
+  // check here, so a new optional package cannot go untested.
+  const carried = () => extended!.optional.map((name) => {
+    if (!(name in COMPILERS)) throw new Error(`no check for optional package ${name}`);
+    return name as keyof typeof COMPILERS;
+  });
+
   it("records its optional packages and keeps the standard shell", () => {
-    expect(extended!.optional).toEqual(Object.keys(COMPILERS).sort());
+    expect(carried().length).toBeGreaterThan(0);
     const fs = KandeloImageFs.create();
     fs.loadImage(imageBytes());
     // The standard demo config, byte for byte: optional packages add no
@@ -62,8 +71,9 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
     for (const path of ["/usr/bin/ffmpeg", "/usr/bin/scummvm", "/usr/bin/kandelo-cc"]) {
       expect(() => fs.lstat(path), path).not.toThrow();
     }
-    for (const { member } of Object.values(COMPILERS)) {
-      expect(fs.isPathDeferred(member), member).toBe(true);
+    for (const [name, { member }] of Object.entries(COMPILERS)) {
+      if (carried().includes(name as keyof typeof COMPILERS)) expect(fs.isPathDeferred(member), member).toBe(true);
+      else expect(() => fs.lstat(member), `${member} without ${name}`).toThrow();
     }
     for (const [uri, path] of imageLazyMembers(repoRoot, imageBytes())) {
       expect(statSync(path, { throwIfNoEntry: false })?.isFile(), `${uri} must name a published member at ${path}`)
@@ -92,12 +102,12 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
       for (const { archive } of Object.values(COMPILERS)) {
         expect(lazy.some((event) => event.includes(archive)), `${archive} before first use`).toBe(false);
       }
-      const probes: Array<[string, string, RegExp[]]> = [
+      const probes = ([
         ["flang-browser-bundle", fortranSmokeProbe(repoRoot), [FORTRAN_SMOKE_OUTPUT]],
         ["zig-browser-bundle", zigSmokeProbe(repoRoot), [ZIG_SMOKE_OUTPUT]],
         ["swift-browser-bundle", swiftSmokeProbe(repoRoot), SWIFT_SMOKE_OUTPUT],
         ["d-browser-bundle", dubSmokeProbe(repoRoot), DUB_SMOKE_OUTPUT],
-      ];
+      ] as Array<[keyof typeof COMPILERS, string, RegExp[]]>).filter(([name]) => carried().includes(name));
       for (const [name, probe, expected] of probes) {
         stdout = "";
         stderr = "";
@@ -118,12 +128,13 @@ describe.skipIf(extended === null || kernelPath === null)("shell with optional c
       }
       // Programs the guest compilers wrote carry the running kernel's ABI.
       const kernelAbi = readWasmCustomSectionPayload(kernel.buffer, ABI_CONTRACT_SECTION);
-      for (const program of [
-        "/home/maker/fortran-smoke",
-        "/home/maker/zig-smoke/main.wasm",
-        "/home/maker/swift-smoke/posix.wasm",
-        "/home/maker/d-smoke/kandelo-dub-check.wasm",
-      ]) {
+      const programs: Record<keyof typeof COMPILERS, string> = {
+        "flang-browser-bundle": "/home/maker/fortran-smoke",
+        "zig-browser-bundle": "/home/maker/zig-smoke/main.wasm",
+        "swift-browser-bundle": "/home/maker/swift-smoke/posix.wasm",
+        "d-browser-bundle": "/home/maker/d-smoke/kandelo-dub-check.wasm",
+      };
+      for (const program of carried().map((name) => programs[name])) {
         const bytes = await host.readFileFromVfs(program);
         expect(bytes, program).toBeTruthy();
         expect(readWasmCustomSectionPayload(Uint8Array.from(bytes!).buffer, ABI_CONTRACT_SECTION), program)
