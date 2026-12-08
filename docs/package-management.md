@@ -378,6 +378,9 @@ and standard library before running the build guest.
 The standalone Kandelo SDK stages the verified sysroot and matching Clang
 resource headers, then uses the manifest to install them alongside libc++,
 the driver, and the SDK's command aliases.
+Both standalone MariaDB architectures use the same contents manifest and
+shared dinit stages. They reuse the shell's coreutils aliases with resident
+coreutils and install bootstrap SQL from the exact MariaDB dependency.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

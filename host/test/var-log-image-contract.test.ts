@@ -67,6 +67,12 @@ describe("/var/log is provided by the image", () => {
     );
   });
 
+  it("installs /var/log and MariaDB's writable directories through shared stages", () => {
+    const manifest = readFileSync(join(root, "images/vfs/manifests/products/mariadb.kandelo-manifest"), "utf8");
+    expect(manifest).toContain("# @include dinit.kandelo-manifest#runtime");
+    expect(manifest).toContain("# @include mariadb-writable.kandelo-manifest#writable");
+  });
+
   for (const name of mentioning.filter((n) => !(n in notRoots))) {
     it(`${name} creates /var/log itself`, () => {
       expect(readFileSync(join(scripts, name), "utf8")).toMatch(creates);
@@ -84,7 +90,6 @@ describe("/var/log is provided by the image", () => {
   it("finds the image builders that call the MariaDB and WordPress helpers", () => {
     expect(helperCallers).toEqual(expect.arrayContaining([
       "build-lamp-vfs-image.ts",
-      "build-mariadb-vfs-image.ts",
       "build-mariadb-test-vfs-image.ts",
       "build-wp-vfs-image.ts",
     ]));

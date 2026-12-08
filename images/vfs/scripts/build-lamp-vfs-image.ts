@@ -67,7 +67,7 @@ const BROWSER_DIR = join(REPO_ROOT, "apps", "browser-demos");
 // fetch-only checkout. The mariadbd binary comes from the resolver;
 // the system_tables SQL files are shipped only in the upstream MariaDB
 // source tarball, so we extract them on demand the same way
-// build-mariadb-vfs-image.ts does.
+// the standalone MariaDB build does.
 const MARIADB_LEGACY_INSTALL = join(REPO_ROOT, "packages", "registry", "mariadb", "mariadb-install");
 const OUT_FILE = join(BROWSER_DIR, "public", "lamp.kandelo-disk");
 const LAMP_IMAGE_MAX_BYTES = SHELL_DERIVED_VFS_PROFILE_MAX_BYTES;

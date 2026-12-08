@@ -15,6 +15,7 @@ inputs = [
   "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/init/shell-manifest-files.ts",
   "images/vfs/manifests/shell/shell.kandelo-manifest",
+  "images/vfs/manifests/shell/coreutils-aliases.kandelo-manifest",
   "tools/mkrootfs/src/manifest-files.ts",
   "tools/mkrootfs/src/manifest.ts",
 

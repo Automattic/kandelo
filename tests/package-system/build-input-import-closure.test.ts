@@ -210,7 +210,7 @@ describe("package build input import closure", () => {
   it("makes every MariaDB VFS input deterministic", () => {
     for (const [packageName, builderPath, minimumRevision] of [
       ["mariadb-test", "images/vfs/scripts/build-mariadb-test-vfs-image.ts", 4],
-      ["mariadb-vfs", "images/vfs/scripts/build-mariadb-vfs-image.ts", 5],
+      ["mariadb-vfs", "images/vfs/scripts/build-mariadb-vfs-image.sh", 5],
     ] as const) {
       const manifest = readFileSync(
         join(repoRoot, "packages", "registry", packageName, "package.toml"),
@@ -229,7 +229,6 @@ describe("package build input import closure", () => {
         /^depends_on\s*=\s*\[[\s\S]*?"coreutils@9\.6"[\s\S]*?\]/m,
       );
       expect(revision).toBeGreaterThanOrEqual(minimumRevision);
-      expect(builder).toContain("coreutils: Uint8Array;");
       const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
       const entries = loadManifestFile(
         join(repoRoot, "images/vfs/manifests/products", `${image}.kandelo-manifest`), "commands",
@@ -238,6 +237,14 @@ describe("package build input import closure", () => {
         kind: "node", type: "f", path: "/bin/coreutils", mode: 0o755,
         package: "coreutils", artifact: "coreutils",
       }));
+      if (packageName === "mariadb-vfs") {
+        expect(buildToml).toContain('"cargo:xtask"');
+        expect(builder).toContain('build-deps resolve "$package" --arch "$dep_arch"');
+        expect(builder).toContain('WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm');
+        expect(builder).toContain('coreutils-aliases.kandelo-manifest#aliases');
+        continue;
+      }
+      expect(builder).toContain("coreutils: Uint8Array;");
       expect(builder).toContain(`installProductManifest(fs, "${image}#commands", { dash: inputs.dash, coreutils: inputs.coreutils })`);
       expect(builder).toContain(
         "const coreutilsRoot = process.env.WASM_POSIX_DEP_COREUTILS_DIR;",
