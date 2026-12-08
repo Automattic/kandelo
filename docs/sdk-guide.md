@@ -1768,7 +1768,8 @@ Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
 SDK. `programs` may name only programs that select a delegable tool:
 `cc`, `c89`, `c99`, `clang`, `c++`, `clang++` and
-`wasm32posix-{cc,c++,ar,ranlib,nm}`. Shells, `uname`, interpreters, `git`,
+`wasm32posix-{cc,c++,ar,ranlib,nm}`. The host asks the native driver to
+check the list when the machine boots, and refuses to boot otherwise. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
 `wasm32posix-configure`, `wasm32posix-pkg-config` and `wasm32posix-strip`.
 The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
@@ -1783,9 +1784,11 @@ reports each run that stayed in the guest and a count at the end.
 ### What decides each run
 
 Every time the guest runs a listed program, the driver asks the host before
-doing anything else. The run stays in the guest, exactly as it would
-without delegation, when any of these is true; the host reports why
-through `onDecision`:
+doing anything else. The Node host passes the request to the native
+driver's supervisor (`kandelo-cc delegate`), which makes the decision; the
+host only relays the connection and reports each decision through
+`onDecision`. The run stays in the guest, exactly as it would without
+delegation, when any of these is true:
 
 - The host has no delegation service (the default, and every browser): the
   driver's connection is refused at once.

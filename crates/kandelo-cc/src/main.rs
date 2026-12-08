@@ -143,6 +143,18 @@ fn main() -> ExitCode {
             Some("delegate") if args.len() == 1 => {
                 return exit(kandelo_cc::delegate::supervisor::supervisor_main());
             }
+            // The host service checks its operator's program list here, so
+            // which programs may be delegated is decided in one place.
+            #[cfg(not(target_os = "kandelo"))]
+            Some("delegate") if args.get(1).map(String::as_str) == Some("--check-programs") => {
+                return match kandelo_cc::delegate::supervisor::check_programs(&args[2..]) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             Some("--help") => {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;

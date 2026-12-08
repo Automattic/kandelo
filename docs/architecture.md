@@ -5888,13 +5888,16 @@ The host runtime uses two services of its own on `192.0.2.1`: linux-run
 SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
 host to run a compile, link, archive or symbol-listing command natively. The
 guest process stays the tool's process, and its pid, standard streams,
-signals and exit status are the guest's. The service decides from the
-operator's configuration and starts the native driver's supervisor
-(`kandelo-cc delegate`). That supervisor maps guest paths onto the
-host-backed mounts or refuses. A refusal, or no service at all, runs the
-tool in the guest. The policy for whether a command can run natively lives
-in the Rust driver (`crates/kandelo-cc/src/delegate/`), and the service only
-carries requests and streams. See
+signals and exit status are the guest's. For each connection the service
+starts the native driver's supervisor (`kandelo-cc delegate`) and passes
+the connection's bytes through without reading them. The supervisor
+decides everything the guest sees: whether the operator listed the
+program, whether every guest path maps onto a host-backed mount, the
+tool's output and its exit status. A refusal, or no service at all, runs
+the tool in the guest. The protocol and the policy live in the Rust driver
+(`crates/kandelo-cc/src/delegate/`). The service supplies only what the
+host owns: the connection, a native copy of the guest SDK, the operator's
+configuration, and killing native processes when the machine goes away. See
 [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 Both ends use `RemoteTcpEngine` over a MessagePort bounded by

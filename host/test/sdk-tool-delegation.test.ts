@@ -35,6 +35,7 @@ import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-h
 import { parseGuestBuildArgs, validateGuestBuildRequest } from "../src/guest-build-request";
 import {
   SDK_DRIVER_PROGRAMS,
+  SdkToolDelegationService,
   validateSdkToolDelegationOptions,
   type SdkToolDecision,
 } from "../src/sdk-tool-delegation";
@@ -249,12 +250,19 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  it("validates operator options", () => {
+  it("validates operator options", async () => {
     expect(() => validateSdkToolDelegationOptions({ programs: [], driver: nativeDriver })).toThrow(/at least one/);
-    expect(() => validateSdkToolDelegationOptions({ programs: ["/bin/sh"], driver: nativeDriver }))
-      .toThrow(/does not name a delegable SDK tool/);
-    expect(() => validateSdkToolDelegationOptions({ programs: ["/usr/bin/git"], driver: nativeDriver }))
-      .toThrow(/does not name a delegable SDK tool/);
+    // Which programs may be delegated is the native driver's decision, made
+    // before the service listens.
+    const unusedHost = {
+      serveHostTcp: () => { throw new Error("the service must not listen"); },
+      readDirFromVfs: () => { throw new Error("unused"); },
+      readFileRangeFromVfs: () => { throw new Error("unused"); },
+    };
+    for (const program of ["/bin/sh", "/usr/bin/git"]) {
+      await expect(SdkToolDelegationService.start(unusedHost, { programs: [program], driver: nativeDriver }, []))
+        .rejects.toThrow(/does not name a delegable SDK tool/);
+    }
     expect(() => validateSdkToolDelegationOptions({ programs: ["usr/bin/cc"], driver: nativeDriver }))
       .toThrow(/absolute guest path/);
     expect(() => validateSdkToolDelegationOptions({ programs: ["/usr/bin/cc"], driver: "kandelo-cc" }))

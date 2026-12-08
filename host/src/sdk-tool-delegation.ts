@@ -3,16 +3,19 @@
  * or symbol lister as the build machine's native SDK tool.
  *
  * The guest SDK driver (`kandelo-cc`, crates/kandelo-cc/src/delegate/client.rs)
- * connects to this machine-local service before it does anything else. When
- * the operator enabled delegation for the program it was started as, the
- * service starts the native driver's supervisor (`kandelo-cc delegate`,
- * crates/kandelo-cc/src/delegate/supervisor.rs), which maps the command's
- * guest paths onto the host-backed mounts or refuses. A refusal, or no
- * service at all, means the tool runs in the guest exactly as it would have.
+ * connects to this machine-local service before it does anything else. For
+ * each connection the service starts the native driver's supervisor
+ * (`kandelo-cc delegate`, crates/kandelo-cc/src/delegate/supervisor.rs) and
+ * passes the connection's bytes to it and back without reading them. The
+ * supervisor decides everything the guest sees: whether the operator listed
+ * the program, whether every path maps onto a host-backed mount, and how
+ * the tool ran. A refusal, or no service at all, means the tool runs in the
+ * guest exactly as it would have.
  *
- * The guest process stays a real guest process with its pid: its parent
- * waits for it, it relays the native tool's output to its own descriptors,
- * forwards the signals it receives, and exits the way the tool exited.
+ * This service provides what only the host can: the connection, a native
+ * copy of the guest's SDK read out of the guest filesystem, the operator's
+ * configuration, the supervisor's reports to `onDecision`, and killing
+ * native processes when the machine goes away.
  *
  * Trust boundary: a delegated tool acts with the host user's permissions on
  * the host-backed mounts, not with the guest's credentials, and any guest
@@ -21,7 +24,7 @@
  * tool modes of the native driver, with every path confined to the mounts.
  * See docs/sdk-guide.md, "Running SDK tools natively".
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
@@ -34,23 +37,6 @@ import type { VfsDirEntrySnapshot } from "./vfs/vfs";
 /** The service address and port the guest driver asks (delegate/mod.rs). */
 export const SDK_TOOL_DELEGATION_ADDRESS = "192.0.2.1";
 export const SDK_TOOL_DELEGATION_PORT = 7024;
-const PROTOCOL_VERSION = "1";
-
-const FRAME = {
-  open: 1, stdin: 2, stdinEof: 3, signal: 4,
-  accept: 16, refuse: 17, stdout: 18, stderr: 19, exit: 20,
-} as const;
-const MAX_FRAME_PAYLOAD = 4 * 1024 * 1024;
-/** Output is sent in frames no larger than this. */
-const OUTPUT_FRAME_BYTES = 64 * 1024;
-
-/** Driver names whose tool may run natively, by the tool they select. */
-const DELEGABLE_NAMES: Record<string, string> = {
-  cc: "cc", c89: "cc", c99: "cc", clang: "cc", "wasm32posix-cc": "cc",
-  "c++": "c++", "clang++": "c++", "wasm32posix-c++": "c++",
-  "wasm32posix-ar": "ar", "wasm32posix-ranlib": "ranlib", "wasm32posix-nm": "nm",
-};
-
 /**
  * The SDK driver programs a Kandelo SDK image installs in /usr/bin that
  * select a delegable tool. Programs missing from an image are skipped.
@@ -59,19 +45,6 @@ export const SDK_DRIVER_PROGRAMS: readonly string[] = [
   "cc", "c89", "c99", "c++", "clang", "clang++",
   "wasm32posix-cc", "wasm32posix-c++", "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm",
 ].map((name) => `/usr/bin/${name}`);
-
-/** Request fields a guest may send; the service adds the rest. */
-const GUEST_FIELDS = new Set(["version", "name", "program", "cwd", "umask", "rlimit-cpu", "rlimit-fsize", "arg", "env"]);
-
-/** Guest signal numbers (Linux numbering) the guest may forward, by name. */
-const FORWARDED_SIGNALS: Record<number, NodeJS.Signals> = {
-  1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 10: "SIGUSR1", 12: "SIGUSR2", 15: "SIGTERM",
-};
-/** Guest numbers for the signals the supervisor reports by name. */
-const GUEST_SIGNAL_NUMBERS: Record<string, number> = {
-  HUP: 1, INT: 2, QUIT: 3, ILL: 4, TRAP: 5, ABRT: 6, BUS: 7, FPE: 8, KILL: 9, USR1: 10,
-  SEGV: 11, USR2: 12, PIPE: 13, ALRM: 14, TERM: 15, XCPU: 24, XFSZ: 25, SYS: 31,
-};
 
 /** The guest SDK the native SDK must match (docs/filesystem-layout.md). */
 const GUEST_SDK_DIR = "/usr/lib/kandelo/wasm32posix";
@@ -87,7 +60,8 @@ export interface SdkToolDelegationOptions {
    * Guest paths of the SDK driver programs whose runs may be delegated, for
    * example `/usr/bin/cc`. Each name must select an SDK compile, link,
    * archive or symbol tool (`cc`, `c89`, `c99`, `clang`, `c++`, `clang++`,
-   * `wasm32posix-{cc,c++,ar,ranlib,nm}`).
+   * `wasm32posix-{cc,c++,ar,ranlib,nm}`); the native driver checks the list
+   * when the service starts.
    */
   programs: readonly string[];
   /** The build machine's SDK driver: kandelo-cc built for this host. */
@@ -127,7 +101,11 @@ export interface SdkToolDelegationHost {
   readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null>;
 }
 
-/** Validate operator options before the machine boots. */
+/**
+ * Check the shape of operator options before the machine boots. Which
+ * programs may be delegated is the native driver's decision: the service
+ * asks it when it starts (`kandelo-cc delegate --check-programs`).
+ */
 export function validateSdkToolDelegationOptions(options: SdkToolDelegationOptions): void {
   if (!Array.isArray(options.programs) || options.programs.length === 0) {
     throw new Error("sdkToolDelegation.programs must list at least one guest program");
@@ -136,25 +114,32 @@ export function validateSdkToolDelegationOptions(options: SdkToolDelegationOptio
     if (typeof program !== "string" || !program.startsWith("/") || program.includes("\0")) {
       throw new Error(`sdkToolDelegation.programs: ${JSON.stringify(program)} is not an absolute guest path`);
     }
-    if (!(posix.basename(program) in DELEGABLE_NAMES)) {
-      throw new Error(`sdkToolDelegation.programs: ${program} does not name a delegable SDK tool`);
-    }
   }
   if (typeof options.driver !== "string" || !options.driver.startsWith("/")) {
     throw new Error("sdkToolDelegation.driver must be an absolute host path to the native SDK driver");
   }
 }
 
-interface PreparedSdk {
-  /** Real guest path of each listed program, by driver name. */
-  programs: Map<string, Set<string>>;
-  /** Supervisor request fields the service adds to every request. */
-  fields: [string, string][];
+/** Ask the native driver whether every listed program may be delegated. */
+function checkPrograms(options: SdkToolDelegationOptions, env: Record<string, string>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      options.driver, ["delegate", "--check-programs", ...options.programs],
+      { env: { ...env, WASM_POSIX_INVOKED_AS: "kandelo-cc" } },
+      (error, _stdout, stderr) => {
+        if (error === null) resolve();
+        else reject(new Error(`sdkToolDelegation.programs: ${String(stderr).trim() || error.message}`));
+      },
+    );
+  });
 }
+
+/** Configuration fields the service gives every supervisor. */
+type SupervisorConfig = [string, string][];
 
 export class SdkToolDelegationService {
   private service?: HostTcpService;
-  private prepared?: Promise<PreparedSdk>;
+  private prepared?: Promise<SupervisorConfig>;
   private readonly work: string;
   private readonly running = new Set<Run>();
   private closed = false;
@@ -174,6 +159,12 @@ export class SdkToolDelegationService {
   ): Promise<SdkToolDelegationService> {
     validateSdkToolDelegationOptions(options);
     const service = new SdkToolDelegationService(host, options, mounts);
+    try {
+      await checkPrograms(options, service.operatorEnv);
+    } catch (error) {
+      service.removeWork();
+      throw error;
+    }
     try {
       service.service = await host.serveHostTcp(
         SDK_TOOL_DELEGATION_ADDRESS, SDK_TOOL_DELEGATION_PORT, (connection) => service.accept(connection),
@@ -211,8 +202,8 @@ export class SdkToolDelegationService {
     try { this.options.onDecision?.(decision); } catch { /* the operator's callback */ }
   }
 
-  /** @internal The SDK facts every request needs, gathered on first use. */
-  prepare(): Promise<PreparedSdk> {
+  /** @internal The configuration every supervisor needs, gathered on first use. */
+  prepare(): Promise<SupervisorConfig> {
     this.prepared ??= this.prepareSdk();
     return this.prepared;
   }
@@ -229,14 +220,14 @@ export class SdkToolDelegationService {
     return env;
   }
 
-  private async prepareSdk(): Promise<PreparedSdk> {
-    const programs = new Map<string, Set<string>>();
+  private async prepareSdk(): Promise<SupervisorConfig> {
+    // The guest program each listed path is, since a guest driver names the
+    // program it runs as by its resolved path (/proc/self/exe).
+    const fields: SupervisorConfig = [];
     for (const program of this.options.programs) {
       const real = await resolveGuestPath(this.host, program);
       if (real === null) continue; // Not in this machine's image: nothing to match.
-      const name = posix.basename(program);
-      if (!programs.has(name)) programs.set(name, new Set());
-      programs.get(name)!.add(real);
+      fields.push(["program", `${posix.basename(program)} ${real}`]);
     }
 
     // The native SDK compiles against a copy of the guest's own sysroot and
@@ -267,7 +258,6 @@ export class SdkToolDelegationService {
 
     const tmp = join(this.work, "tmp");
     mkdirSync(tmp, { recursive: true });
-    const fields: [string, string][] = [];
     for (const mount of this.mounts) {
       fields.push(["mount", `${mount.readonly ? "ro" : "rw"} ${mount.mountPoint} ${mount.hostPath}`]);
     }
@@ -283,7 +273,7 @@ export class SdkToolDelegationService {
         fields.push(["tool-env", `${key}=${value}`]);
       }
     }
-    return { programs, fields };
+    return fields;
   }
 
   private nativeResourceDir(): Promise<string> {
@@ -371,103 +361,21 @@ async function copyGuestTree(host: SdkToolDelegationHost, guest: string, destina
   return true;
 }
 
-function encodeFrame(kind: number, payload: Uint8Array = new Uint8Array()): Uint8Array {
-  const frame = new Uint8Array(5 + payload.byteLength);
-  frame[0] = kind;
-  new DataView(frame.buffer).setUint32(1, payload.byteLength, true);
-  frame.set(payload, 5);
-  return frame;
-}
-
+/** Encode configuration fields as the supervisor reads them (delegate/mod.rs). */
 function encodeFields(fields: readonly (readonly [string, string])[]): Uint8Array {
   return Buffer.concat(fields.map(([key, value]) => Buffer.from(`${key}=${value}\0`, "utf8")));
 }
 
-function decodeFields(bytes: Uint8Array): [string, string][] | null {
-  if (bytes.byteLength === 0) return [];
-  if (bytes[bytes.byteLength - 1] !== 0) return null;
-  const text = new TextDecoder("utf-8", { fatal: true });
-  const fields: [string, string][] = [];
-  let start = 0;
-  for (let i = 0; i < bytes.byteLength; i++) {
-    if (bytes[i] !== 0) continue;
-    let field: string;
-    try { field = text.decode(bytes.subarray(start, i)); } catch { return null; }
-    const split = field.indexOf("=");
-    if (split <= 0) return null;
-    fields.push([field.slice(0, split), field.slice(split + 1)]);
-    start = i + 1;
-  }
-  return fields;
-}
-
-/** Reads frames from the guest's half of the connection. */
-class FrameReader {
-  private buffer = new Uint8Array(0);
-  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-  constructor(stream: ReadableStream<Uint8Array>) { this.reader = stream.getReader(); }
-
-  /** The next frame, or `null` at the end of the stream. Throws on a malformed one. */
-  async next(): Promise<{ kind: number; payload: Uint8Array } | null> {
-    for (;;) {
-      if (this.buffer.byteLength >= 5) {
-        const length = new DataView(this.buffer.buffer, this.buffer.byteOffset).getUint32(1, true);
-        if (length > MAX_FRAME_PAYLOAD) throw new Error("oversized frame");
-        if (this.buffer.byteLength >= 5 + length) {
-          const kind = this.buffer[0]!;
-          const payload = this.buffer.slice(5, 5 + length);
-          this.buffer = this.buffer.subarray(5 + length);
-          return { kind, payload };
-        }
-      }
-      const { value, done } = await this.reader.read();
-      if (done) {
-        if (this.buffer.byteLength !== 0) throw new Error("truncated frame");
-        return null;
-      }
-      const joined = new Uint8Array(this.buffer.byteLength + value.byteLength);
-      joined.set(this.buffer);
-      joined.set(value, this.buffer.byteLength);
-      this.buffer = joined;
-    }
-  }
-
-  cancel(): void { void this.reader.cancel().catch(() => {}); }
-}
-
-/** One guest request, from OPEN to the native tool's EXIT. */
+/** One guest connection, served by one native supervisor. */
 class Run {
   readonly finished: Promise<void>;
   private resolveFinished!: () => void;
-  private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
-  private sending: Promise<void> = Promise.resolve();
   private supervisor?: ChildProcess;
-  /** The native tool's process group, once it runs. */
+  /** The native tool's process group, while it runs. */
   private toolGroup?: number;
-  private pendingSignals: NodeJS.Signals[] = [];
-  private ended = false;
 
   constructor(private readonly connection: HostTcpConnection, private readonly owner: SdkToolDelegationService) {
     this.finished = new Promise((resolve) => { this.resolveFinished = resolve; });
-    this.writer = connection.writable.getWriter();
-  }
-
-  /** Send one frame, after every frame sent before it. */
-  private send(kind: number, payload?: Uint8Array): Promise<void> {
-    this.sending = this.sending.then(() => this.writer.write(encodeFrame(kind, payload))).catch(() => {});
-    return this.sending;
-  }
-
-  private async sendOutput(kind: number, data: Uint8Array): Promise<void> {
-    for (let offset = 0; offset < data.byteLength; offset += OUTPUT_FRAME_BYTES) {
-      await this.send(kind, data.subarray(offset, offset + OUTPUT_FRAME_BYTES));
-    }
-  }
-
-  private async finish(): Promise<void> {
-    this.ended = true;
-    await this.sending;
-    await this.writer.close().catch(() => {});
   }
 
   kill(): void {
@@ -479,159 +387,100 @@ class Run {
   }
 
   async serve(): Promise<void> {
-    const reader = new FrameReader(this.connection.readable);
     const pid = this.connection.peer.pid;
-    let name = "";
-    let args: string[] = [];
-    const refuse = async (reason: string) => {
-      this.owner.decide({ pid, name, args, delegated: false, reason });
-      await this.send(FRAME.refuse, Buffer.from(reason, "utf8"));
-      await this.finish();
-    };
+    const unanswered = (reason: string) =>
+      this.owner.decide({ pid, name: "", args: [], delegated: false, reason });
     try {
-      let open;
-      try { open = await reader.next(); } catch { open = null; }
-      if (open === null || open.kind !== FRAME.open) {
+      let config: SupervisorConfig;
+      try { config = await this.owner.prepare(); } catch (error) {
+        // The supervisor refuses with this reason, naming the command.
+        config = [["unavailable", error instanceof Error ? error.message : String(error)]];
+      }
+      const child = spawn(this.owner.driver, ["delegate"], {
+        env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
+        stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
+      });
+      this.supervisor = child;
+      const startError = await new Promise<Error | null>((resolve) => {
+        child.once("spawn", () => resolve(null));
+        child.once("error", (error) => resolve(error));
+      });
+      if (startError !== null) {
+        // Closing the connection before an answer runs the tool in the guest.
         this.connection.abort();
+        unanswered(`cannot start the native SDK driver: ${startError.message}`);
         return;
       }
-      const fields = decodeFields(open.payload);
-      if (fields === null) return await refuse("malformed request");
-      args = fields.filter(([key]) => key === "arg").map(([, value]) => value);
-      name = fields.find(([key]) => key === "name")?.[1] ?? "";
-      const unknown = fields.find(([key]) => !GUEST_FIELDS.has(key));
-      if (unknown) return await refuse(`unknown request field ${unknown[0]}`);
-      if (fields.find(([key]) => key === "version")?.[1] !== PROTOCOL_VERSION) {
-        return await refuse("the guest driver speaks another delegation protocol version");
-      }
-      const program = fields.find(([key]) => key === "program")?.[1] ?? "";
-      let prepared: PreparedSdk;
-      try { prepared = await this.owner.prepare(); } catch (error) {
-        return await refuse(`delegation is unavailable: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      const allowed = prepared.programs.get(name);
-      if (allowed === undefined) return await refuse(`${name} is not a delegated program`);
-      if (!allowed.has(program)) return await refuse(`${program} is not the delegated ${name}`);
+      const exited = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
+      (child.stdio[3] as Writable).end(Buffer.from(encodeFields(config)));
 
-      await this.runSupervisor(encodeFields([...fields.filter(([key]) => key !== "version" && key !== "program"), ...prepared.fields]), reader, {
-        pid, name, args,
-        refuse,
-      });
+      const [toGuest, fromGuest] = this.relay(child);
+      let decided = false;
+      let failure: string | undefined;
+      const lines = lineReader(child.stdio[4] as Readable);
+      for (let line = await lines.next(); line !== null; line = await lines.next()) {
+        let report: { group?: number; error?: string } & Partial<Omit<SdkToolDecision, "pid">>;
+        try { report = JSON.parse(line); } catch { continue; }
+        if (typeof report.group === "number") {
+          this.toolGroup = report.group;
+        } else if (typeof report.error === "string") {
+          failure = report.error;
+        } else if (typeof report.delegated === "boolean") {
+          decided = true;
+          this.owner.decide({
+            pid,
+            name: report.name ?? "",
+            args: report.args ?? [],
+            delegated: report.delegated,
+            ...(report.reason === undefined ? {} : { reason: report.reason }),
+            ...(report.exit === undefined ? {} : { exit: report.exit }),
+          });
+        }
+      }
+      const code = await exited;
+      this.toolGroup = undefined;
+      await toGuest;
+      fromGuest.cancel();
+      if (!decided && (failure !== undefined || code !== 0)) {
+        unanswered(`the native SDK driver failed: ${failure ?? `exit ${code}`}`);
+      }
     } catch (error) {
       this.kill();
-      this.owner.decide({ pid, name, args, delegated: false, reason: `delegation failed: ${error instanceof Error ? error.message : String(error)}` });
+      unanswered(`delegation failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      reader.cancel();
       this.resolveFinished();
     }
   }
 
-  private async runSupervisor(
-    request: Uint8Array,
-    reader: FrameReader,
-    context: { pid: number; name: string; args: string[]; refuse: (reason: string) => Promise<void> },
-  ): Promise<void> {
-    const child = spawn(this.owner.driver, ["delegate"], {
-      env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
-      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-    });
-    this.supervisor = child;
-    const spawned = new Promise<Error | null>((resolve) => {
-      child.once("spawn", () => resolve(null));
-      child.once("error", (error) => resolve(error));
-    });
-    const startError = await spawned;
-    if (startError !== null) return context.refuse(`cannot start the native SDK driver: ${startError.message}`);
-    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-    (child.stdio[3] as Writable).end(Buffer.from(request));
+  /**
+   * Pass the connection's bytes to the supervisor and back. The supervisor's
+   * output is read to its end even once the guest is gone, so it never
+   * blocks writing to it.
+   */
+  private relay(child: ChildProcess): [Promise<void>, { cancel(): void }] {
+    const writer = this.connection.writable.getWriter();
+    const toGuest = (async () => {
+      let open = true;
+      for await (const chunk of child.stdout!) {
+        if (!open) continue;
+        try { await writer.write(chunk as Buffer); } catch { open = false; }
+      }
+      await writer.close().catch(() => {});
+    })();
+    const reader = this.connection.readable.getReader();
     const stdin = child.stdin!;
     stdin.on("error", () => {});
-
-    // Report lines: refuse | accept | pid | exit | signal | error.
-    const lines = lineReader(child.stdio[4] as Readable);
-    const first = await lines.next();
-    if (first === null || !first.startsWith("accept ")) {
-      await exited;
-      const reason = first?.startsWith("refuse ") ? first.slice(7)
-        : first?.startsWith("error ") ? `the native SDK driver failed: ${first.slice(6)}`
-          : "the native SDK driver ended without an answer";
-      return context.refuse(reason);
-    }
-    const consume = first === "accept stdin=consume";
-    await this.send(FRAME.accept, encodeFields([["stdin", consume ? "consume" : "none"]]));
-    if (!consume) stdin.end();
-
-    const pump = async (stream: Readable, kind: number) => {
-      for await (const chunk of stream) await this.sendOutput(kind, chunk as Buffer);
-    };
-    const output = Promise.all([pump(child.stdout!, FRAME.stdout), pump(child.stderr!, FRAME.stderr)]);
-
-    // Frames from the guest: standard input and signals, until it ends.
-    let guestGone = false;
-    const fromGuest = (async () => {
-      for (;;) {
-        let frame;
-        try { frame = await reader.next(); } catch { frame = null; }
-        if (frame === null) {
-          // The guest process is gone (killed, or its connection reset)
-          // before the tool finished: nothing waits for the tool any more.
-          if (!this.ended) { guestGone = true; this.kill(); }
-          return;
+    void (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!stdin.write(value)) await new Promise<void>((resolve) => stdin.once("drain", () => resolve()));
         }
-        if (frame.kind === FRAME.stdin && consume) {
-          if (!stdin.writableEnded && !stdin.write(frame.payload)) {
-            await new Promise<void>((resolve) => stdin.once("drain", () => resolve()));
-          }
-        } else if (frame.kind === FRAME.stdinEof) {
-          stdin.end();
-        } else if (frame.kind === FRAME.signal && frame.payload.byteLength === 4) {
-          const signal = FORWARDED_SIGNALS[new DataView(frame.payload.buffer, frame.payload.byteOffset).getUint32(0, true)];
-          if (signal === undefined) continue;
-          if (this.toolGroup === undefined) this.pendingSignals.push(signal);
-          else { try { process.kill(-this.toolGroup, signal); } catch { /* already gone */ } }
-        }
-      }
+      } catch { /* the connection was reset: the supervisor sees its end */ }
+      stdin.end();
     })();
-
-    let outcome: SdkToolDecision["exit"];
-    let failure: string | undefined;
-    for (let line = await lines.next(); line !== null; line = await lines.next()) {
-      if (line.startsWith("pid ")) {
-        this.toolGroup = Number(line.slice(4));
-        for (const signal of this.pendingSignals.splice(0)) {
-          try { process.kill(-this.toolGroup, signal); } catch { /* already gone */ }
-        }
-      } else if (line.startsWith("exit ")) {
-        outcome = { status: Number(line.slice(5)) };
-      } else if (line.startsWith("signal ")) {
-        outcome = { signal: line.slice(7) };
-      } else if (line.startsWith("error ")) {
-        failure = line.slice(6);
-      }
-    }
-    await output;
-    await exited;
-    this.toolGroup = undefined;
-    if (guestGone) {
-      this.owner.decide({ ...context, delegated: true, exit: { signal: "KILL" } });
-      return;
-    }
-    if (failure !== undefined) {
-      await this.sendOutput(FRAME.stderr, Buffer.from(`${context.name}: the native SDK tool failed: ${failure}\n`));
-      if (outcome === undefined || ("status" in outcome && outcome.status === 0)) outcome = { status: 1 };
-    }
-    outcome ??= { status: 1 };
-    const exit = new Uint8Array(5);
-    if ("signal" in outcome) {
-      exit[0] = 1;
-      new DataView(exit.buffer).setUint32(1, GUEST_SIGNAL_NUMBERS[outcome.signal] ?? 9, true);
-    } else {
-      new DataView(exit.buffer).setUint32(1, outcome.status & 0xff, true);
-    }
-    this.owner.decide({ ...context, delegated: true, exit: outcome });
-    await this.send(FRAME.exit, exit);
-    await this.finish();
-    void fromGuest;
+    return [toGuest, { cancel: () => { void reader.cancel().catch(() => {}); } }];
   }
 }
 

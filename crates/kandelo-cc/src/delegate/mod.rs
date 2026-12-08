@@ -18,14 +18,18 @@
 //! - `mapping`: whether every path the command names can be translated to a
 //!   host path on a host-backed mount, and the translated command. It refuses
 //!   instead of guessing.
-//! - `supervisor` (on the build machine): applies the mapping, runs the tool
-//!   with the guest's umask and resource limits, and rewrites the host paths
-//!   a tool prints (diagnostics, preprocessor line markers, dependency files)
-//!   back to the guest paths the guest tool would have printed.
+//! - `supervisor` (on the build machine): answers the guest. It checks the
+//!   program against the operator's list, applies the mapping, runs the tool
+//!   with the guest's umask and resource limits, forwards the guest's
+//!   signals, and rewrites the host paths a tool prints (diagnostics,
+//!   preprocessor line markers, dependency files) back to the guest paths
+//!   the guest tool would have printed.
 //!
-//! The host service in `host/src/sdk-tool-delegation.ts` connects the two
-//! and decides, from its operator's configuration, which guest programs may
-//! be delegated at all.
+//! The host service in `host/src/sdk-tool-delegation.ts` provides what only
+//! the host can: the connection, a native copy of the guest's SDK read out
+//! of the guest filesystem, the operator's configuration, and cleanup of
+//! native processes when the machine goes away. It passes the connection's
+//! bytes through without reading them.
 
 pub mod mapping;
 pub mod translate;
