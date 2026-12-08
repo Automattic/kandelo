@@ -1,30 +1,8 @@
-# @section config
-/var/lib/wordpress-sites/sqlite/wp-content/db.php l 0777 target=/etc/wordpress/sqlite-db.php
-/etc/kandelo/wordpress-backends f 0644 src=images/vfs/manifests/products/wordpress-family/files/etc/kandelo/wordpress-backends
-/etc/wp-config-template.php f 0644 artifact=wp-template package=wordpress-family-vfs
-/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress-family-vfs
-/usr/bin/kandelo-wordpress-select f 0755 src=images/vfs/manifests/products/wordpress-family/files/usr/bin/kandelo-wordpress-select
+# @section plugin
+copy /srv/www/html/wp-content/plugins/sqlite-database-integration image=wordpress src=/srv/www/html/wp-content/plugins/sqlite-database-integration type=d package=wordpress
 
 # @section db-file
-/etc/wordpress/sqlite-db.php f 0644 artifact=component-image artifact_src=srv/www/html/wp-content/db.php package=wordpress
-
-# @section demo
-/etc/kandelo d 0755
-/etc/kandelo/demo.json f 0644 src=packages/registry/wordpress-family-vfs/demo.json
-
-# @section nginx
-/etc/nginx/wordpress-sqlite.conf f 0644 artifact=sqlite package=wordpress-family-vfs
-/etc/nginx/wordpress-mariadb.conf f 0644 artifact=mariadb package=wordpress-family-vfs
-
-# @section plugin
-/srv/www/html/wp-content/plugins/sqlite-database-integration d 0755 artifact=component-image artifact_src=srv/www/html/wp-content/plugins/sqlite-database-integration package=wordpress
-
-# @section router
-/srv/www/wordpress-family-router.php f 0644 artifact=component-image artifact_src=srv/www/fpm-router.php package=lamp
-
-# @section services
-/etc/dinit.d/wordpress-sqlite f 0644 artifact=sqlite package=wordpress-family-vfs
-/etc/dinit.d/wordpress-mariadb f 0644 artifact=mariadb package=wordpress-family-vfs
+/etc/wordpress/sqlite-db.php f 0644 artifact=sqlite-db package=wordpress-family-vfs
 
 # @section sites
 /var/lib/wordpress-sites/sqlite/wp-content d 0755 65534 65534
@@ -39,8 +17,47 @@
 /var/lib/wordpress-sites/mariadb/wp-content/uploads d 0775 65534 65534
 
 # @section sqlite-data
-/var/lib/wordpress-sites/sqlite/wp-content/database d 0755 artifact=component-image artifact_src=var/lib/wordpress/sqlite package=wordpress
+copy /var/lib/wordpress-sites/sqlite/wp-content/database image=wordpress src=/var/lib/wordpress/sqlite type=d package=wordpress
+
+# @section config
+/var/lib/wordpress-sites/sqlite/wp-content/db.php l 0777 target=/etc/wordpress/sqlite-db.php
+/etc/kandelo/wordpress-backends f 0644 src=images/vfs/manifests/products/wordpress-family/files/etc/kandelo/wordpress-backends
+/etc/wp-config-template.php f 0644 artifact=wp-template package=wordpress-family-vfs replaces=/etc/wp-config-template.php
+/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress-family-vfs replaces=/srv/www/html/wp-config.php
+/usr/bin/kandelo-wordpress-select f 0755 src=images/vfs/manifests/products/wordpress-family/files/usr/bin/kandelo-wordpress-select
+
+# @section router
+/srv/www/wordpress-family-router.php f 0644 artifact=router package=wordpress-family-vfs
+
+# @section nginx
+/etc/nginx/wordpress-sqlite.conf f 0644 artifact=sqlite-config package=wordpress-family-vfs
+/etc/nginx/wordpress-mariadb.conf f 0644 artifact=mariadb-config package=wordpress-family-vfs
+
+# @section service-config
+/etc/php-opcache-blacklist.txt f 0644 artifact=blacklist package=wordpress-family-vfs replaces=/etc/php-opcache-blacklist.txt
+/etc/dinit.d/php-fpm f 0644 artifact=php-fpm-service package=wordpress-family-vfs replaces=/etc/dinit.d/php-fpm
+
+# @section services
+/etc/dinit.d/wordpress-sqlite f 0644 artifact=wordpress-sqlite package=wordpress-family-vfs
+/etc/dinit.d/wordpress-mariadb f 0644 artifact=wordpress-mariadb package=wordpress-family-vfs
+
+# @section obsolete
+remove /srv/www/fpm-router.php package=wordpress-family-vfs
+remove /etc/dinit.d/nginx package=wordpress-family-vfs
+remove /usr/share/kandelo/sessions/lamp.json package=wordpress-family-vfs
 
 # @section sessions
 /usr/share/kandelo/sessions d 0755
 /usr/share/kandelo/sessions/wordpress-family-vfs.json f 0644 src=packages/registry/wordpress-family-vfs/sessions.json package=wordpress-family-vfs
+
+# @include service-activities.kandelo-manifest#layout
+
+# @include service-activities.kandelo-manifest#control
+
+# @include service-activities.kandelo-manifest#syslog
+
+# @include service-activities.kandelo-manifest#scripts
+
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 replaces=/etc/kandelo/demo.json src=packages/registry/wordpress-family-vfs/demo.json

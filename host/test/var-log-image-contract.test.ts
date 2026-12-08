@@ -39,7 +39,6 @@ describe("/var/log is provided by the image", () => {
     "dinit-image-helpers.ts": "the helper that creates the directory",
     "smtp-capture-helpers.ts": "adds a service to an image whose builder ran addDinitInit",
     "wordpress-first-boot.ts": "adds a service to an image whose builder ran addDinitInit",
-    "build-image-families.ts": "derives from images built with addDinitInit (nginx-php, redis, ...)",
     "mariadb-image-helpers.ts":
       "checks against the shared MariaDB writable layout",
     "wordpress-preinstall.ts":

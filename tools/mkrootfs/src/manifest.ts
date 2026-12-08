@@ -33,6 +33,13 @@
 // chmod=always applies the declared directory mode to inherited directories.
 // Rust overlay plans selected with path#* apply sections in order. Between
 // sections, "# @include relative.kandelo-manifest#section" adds a shared stage.
+// The Rust composer also supports these component overlay directives:
+//   copy /target image=<artifact> src=/source type=f|d package=<owner>
+//        [replaces=/path[,/path...]]
+//   remove /path [package=<owner>]
+//   replace-archive kandelo-lazy:<address> [package=<owner>]
+// These copy resident component entries, remove inherited resident leaves,
+// and declare a stage that supplies all members of a deferred base archive.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)

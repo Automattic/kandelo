@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { copyImageTree, installServiceActivities } from "../../images/vfs/scripts/service-activities";
+import { installServiceActivities } from "../../images/vfs/scripts/service-activities";
 import { ensureDirRecursive, writeVfsFile } from "../../images/vfs/scripts/vfs-image-helpers";
 
 const decode = (fs: KandeloImageFs, path: string) => new TextDecoder().decode(fs.readFile(path));
@@ -104,18 +104,5 @@ describe("image-owned service activities", () => {
   it("requires real service definitions and valid endpoint declarations", () => {
     expect(() => installServiceActivities(KandeloImageFs.create(), [{ target: "web-php", port: 8080 }], new Uint8Array([0]))).toThrow();
     expect(() => installServiceActivities(KandeloImageFs.create(), [{ target: "web-php", port: 0 }], new Uint8Array([0]))).toThrow();
-  });
-  it("copies payloads, file modes, ownership and symbolic links through the Rust image writer", () => {
-    const source = KandeloImageFs.create();
-    const target = KandeloImageFs.create();
-    ensureDirRecursive(source, "/app");
-    writeVfsFile(source, "/app/file", "payload", 0o640);
-    source.chown("/app/file", 1000, 1000);
-    source.symlink("file", "/app/alias");
-    copyImageTree(source, target, "/app", "/installed");
-    expect(decode(target, "/installed/file")).toBe("payload");
-    expect(target.stat("/installed/file")).toMatchObject({ uid: 1000, gid: 1000, mode: 0o100640 });
-    expect(target.readlink("/installed/alias")).toBe("file");
-    expect(decode(target, "/installed/alias")).toBe("payload");
   });
 });
