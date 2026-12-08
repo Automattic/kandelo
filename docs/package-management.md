@@ -384,6 +384,9 @@ coreutils and install bootstrap SQL from the exact MariaDB dependency.
 The upstream SQLite test image uses the same coreutils aliases when it
 embeds coreutils. Its manifest excludes generated build files from the
 staged tests and checks the remaining tree for collisions with tool aliases.
+WordPress composes its service configuration and staged source on the shell.
+The build guest prepares the SQLite database and opcode cache, which the
+final manifest imports with their guest permissions and ownership.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit

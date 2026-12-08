@@ -1,5 +1,24 @@
 import { describe, it, expect } from "vitest";
-import { parseManifest, parseManifestSection } from "../src/manifest.ts";
+import { matchesTreeExclusion, parseManifest, parseManifestSection } from "../src/manifest.ts";
+
+it("parses staged tree exclusions and matches their declared scope", () => {
+  const entries = parseManifest("/var/test d 0755 artifact=source package=demo tree_exclude=.git,build/,*.o");
+  expect(entries).toEqual([expect.objectContaining({ treeExclude: [".git", "build/", "*.o"] })]);
+  expect(matchesTreeExclusion(".git", ".git")).toBe(true);
+  expect(matchesTreeExclusion("nested/.git", ".git")).toBe(false);
+  expect(matchesTreeExclusion("build", "build/")).toBe(false);
+  expect(matchesTreeExclusion("build/output", "build/")).toBe(true);
+  expect(matchesTreeExclusion("nested/discard.o", "*.o")).toBe(true);
+});
+
+it("rejects staged tree exclusions on other nodes and invalid relative paths", () => {
+  expect(() => parseManifest("/var/test f 0644 artifact=source package=demo tree_exclude=.git"))
+    .toThrow("tree_exclude=");
+  for (const pattern of ["../source", "/source", "build//", "test,,foo", "**/*.o"]) {
+    expect(() => parseManifest(`/var/test d 0755 artifact=source package=demo tree_exclude=${pattern}`))
+      .toThrow("tree_exclude=");
+  }
+});
 
 it("selects an install section without changing source line numbers", () => {
   const manifest = "# @section files\n/etc/test d 0755\n# @section links\n/bin/test l 0777 target=/usr/bin/test\n";

@@ -79,27 +79,21 @@ describe("package build input import closure", () => {
       ).not.toContain("packages/registry/wordpress/setup.sh");
     }
 
-    for (const imageBuilder of [
-      "images/vfs/scripts/build-lamp-vfs-image.ts",
-      "images/vfs/scripts/build-wp-vfs-image.ts",
-    ]) {
-      const source = readFileSync(join(repoRoot, imageBuilder), "utf8");
-      expect(source).toContain("resolveWordPressCoreSource(REPO_ROOT)");
-      expect(source).toContain(
-        "copyWordPressCoreSource(fs, inputs.wordpressDirectory)",
-      );
-    }
+    const lamp = readFileSync(join(repoRoot, "images/vfs/scripts/build-lamp-vfs-image.ts"), "utf8");
+    expect(lamp).toContain("resolveWordPressCoreSource(REPO_ROOT)");
+    expect(lamp).toContain("copyWordPressCoreSource(fs, inputs.wordpressDirectory)");
 
-    const sqliteImageBuilder = readFileSync(
-      join(repoRoot, "images/vfs/scripts/build-wp-vfs-image.ts"),
-      "utf8",
-    );
-    expect(sqliteImageBuilder).toContain(
-      "resolveWordPressSqlitePluginSource(REPO_ROOT)",
-    );
-    expect(sqliteImageBuilder).toMatch(
-      /materializeWordPressSqlitePlugin\(\s*fs,\s*inputs\.sqliteDirectory,\s*\)/,
-    );
+    const manifest = join(repoRoot, "images/vfs/manifests/products/wordpress-source.kandelo-manifest");
+    expect(loadManifestFile(manifest, "core")).toContainEqual(expect.objectContaining({
+      artifact: "wordpress-source",
+      treeExclude: expect.arrayContaining(["wp-content/plugins/sqlite-database-integration"]),
+    }));
+    expect(loadManifestFile(manifest, "sqlite")).toContainEqual(expect.objectContaining({
+      artifact: "sqlite-source",
+      package: "wordpress-sqlite-integration-source",
+    }));
+    const sqliteBuilder = readFileSync(join(repoRoot, "images/vfs/scripts/build-wp-vfs-image.sh"), "utf8");
+    expect(sqliteBuilder).toContain('--artifact "sqlite-source=');
 
     const localBuildScript = readFileSync(
       join(repoRoot, "packages/registry/wordpress/demo/build.sh"),

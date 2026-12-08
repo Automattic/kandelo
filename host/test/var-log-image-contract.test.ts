@@ -44,6 +44,8 @@ describe("/var/log is provided by the image", () => {
       "a helper the MariaDB, LAMP and MariaDB-test builders call; each runs addDinitInit",
     "wordpress-preinstall.ts":
       "boots the image build-wp/build-lamp already built with addDinitInit",
+    "stage-wordpress-build.ts":
+      "boots the build snapshot with the WordPress manifest's dinit stages",
   };
   const creates = /addDinit(?:Init|Manifest)\(|ensureDirRecursive\(\s*fs,\s*"\/var\/log"\s*\)/;
 
@@ -73,6 +75,11 @@ describe("/var/log is provided by the image", () => {
     expect(manifest).toContain("# @include mariadb-writable.kandelo-manifest#writable");
   });
 
+  it("installs /var/log through the WordPress image's dinit layer", () => {
+    const manifest = readFileSync(join(root, "images/vfs/manifests/products/wordpress.kandelo-manifest"), "utf8");
+    expect(manifest).toContain("# @include dinit.kandelo-manifest#runtime");
+  });
+
   for (const name of mentioning.filter((n) => !(n in notRoots))) {
     it(`${name} creates /var/log itself`, () => {
       expect(readFileSync(join(scripts, name), "utf8")).toMatch(creates);
@@ -91,7 +98,6 @@ describe("/var/log is provided by the image", () => {
     expect(helperCallers).toEqual(expect.arrayContaining([
       "build-lamp-vfs-image.ts",
       "build-mariadb-test-vfs-image.ts",
-      "build-wp-vfs-image.ts",
     ]));
   });
 

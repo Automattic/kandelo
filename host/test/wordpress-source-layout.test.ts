@@ -10,13 +10,10 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   copyWordPressCoreSource,
-  isExcludedWordPressCoreSourceEntry,
-  isWordPressSetupOnlySourceEntry,
   materializeWordPressSqlitePlugin,
   resolveWordPressCoreSource,
   resolveWordPressSqlitePluginSource,
   WORDPRESS_CORE_GUEST_PATH,
-  WORDPRESS_SETUP_SQLITE_PLUGIN_ALIAS,
   WORDPRESS_SQLITE_PLUGIN_GUEST_PATH,
 } from "../../images/vfs/scripts/wordpress-source-layout";
 import { resolveLampSystemTablesDirectory } from "../../images/vfs/scripts/build-lamp-vfs-image";
@@ -126,12 +123,6 @@ describe("WordPress product source layout", () => {
       expect(() =>
         fs.lstat(`${WORDPRESS_CORE_GUEST_PATH}/wp-content/db.php`)
       ).toThrow();
-      expect(isWordPressSetupOnlySourceEntry(
-        `${WORDPRESS_SETUP_SQLITE_PLUGIN_ALIAS}/load.php`,
-      )).toBe(false);
-      expect(isExcludedWordPressCoreSourceEntry(
-        "wp-content/plugins/sqlite-database-integration-copy",
-      )).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(pluginRoot, { recursive: true, force: true });

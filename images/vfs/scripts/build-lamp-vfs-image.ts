@@ -193,7 +193,7 @@ export async function buildLampVfsImage(
 
   await preinstallWordPressMariaDb(fs, inputs.buildPrograms);
 
-  // Prewarm opcache: see build-wp-vfs-image.ts for context.
+  // Prewarm opcache so PHP-FPM can load the compiled files on its first request.
   await prewarmOpcache(fs, {
     sourceRoots: ["/srv/www"],
     label: "lamp",

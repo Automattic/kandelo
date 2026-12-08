@@ -96,6 +96,7 @@ export interface ManifestNode {
   src?: string;
   artifact?: string;
   artifactSource?: string;
+  treeExclude?: string[];
   requires?: string[];
   package?: string;
   id?: string;
@@ -311,6 +312,19 @@ function isRelativeArchivePath(path: string): boolean {
     path.split("/").every(part => part && part !== "." && part !== "..");
 }
 
+function isTreeExclusion(pattern: string): boolean {
+  if (pattern.startsWith("*")) return /^\*\.[^/\\*\0]+$/.test(pattern);
+  const path = pattern.replace(/\/$/, "");
+  return !path.includes("*") && path[1] !== ":" && isRelativeArchivePath(path);
+}
+
+/** Match a path below the staged tree's root before opening the entry. */
+export function matchesTreeExclusion(relative: string, pattern: string): boolean {
+  if (pattern.startsWith("*")) return relative.endsWith(pattern.slice(1));
+  if (pattern.endsWith("/")) return relative.startsWith(pattern);
+  return relative === pattern;
+}
+
 function parseArchiveFileModePolicy(
   value: string,
   lineNumber: number,
@@ -388,6 +402,7 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
         break;
       case "artifact": node.artifact = value; break;
       case "artifact_src": node.artifactSource = value; break;
+      case "tree_exclude": node.treeExclude = value.split(","); break;
       case "src": node.src = value; break;
       case "lazy_url": node.lazyUrl = value; break;
       case "lazy_size": node.lazySize = parseDecimal(value, lineNumber, sourcePath, "lazy_size"); break;
@@ -449,6 +464,10 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
       /[\\\0]/.test(node.artifactSource) ||
       node.artifactSource.split("/").some(part => !part || part === "." || part === ".."))) {
     throw err(lineNumber, sourcePath, "artifact_src= requires a canonical package-relative path, artifact=, and package=");
+  }
+  if (node.treeExclude && (node.type !== "d" || !node.artifact || !node.package ||
+      !node.treeExclude.every(isTreeExclusion))) {
+    throw err(lineNumber, sourcePath, "tree_exclude= requires a named staged tree and canonical paths or suffixes");
   }
   if (node.artifact !== undefined && (!node.artifact || (node.type !== "f" && node.type !== "d") || node.src !== undefined ||
       node.lazySize !== undefined || node.lazyDigest !== undefined)) {

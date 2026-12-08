@@ -1,5 +1,6 @@
 # @section core
-/srv/www/html d 0755 artifact=wordpress-source package=wordpress
+# Exclude generated configuration and the local setup tool's plugin alias.
+/srv/www/html d 0755 artifact=wordpress-source tree_exclude=*.db,wp-config.php,wp-content/db.php,wp-content/plugins/sqlite-database-integration package=wordpress
 
 # @section first-boot
 /srv/www/html/wp-content/mu-plugins d 0755
@@ -10,4 +11,4 @@
 /etc/kandelo/wordpress-secrets.php f 0640 0 65534 artifact=secrets-placeholder package=wordpress
 
 # @section sqlite
-/srv/www/html/wp-content/plugins/sqlite-database-integration d 0755 artifact=sqlite-source package=wordpress-sqlite-integration-source
+/srv/www/html/wp-content/plugins/sqlite-database-integration d 0755 artifact=sqlite-source tree_exclude=*.db package=wordpress-sqlite-integration-source
