@@ -534,7 +534,7 @@ What each producer step does to keep its bytes a function of its inputs:
   upstream's shared-memory path), so allocator padding cannot leak into
   cache files. It also clears the unused user-function argument-default field
   in the serialized copy. Actual defaults remain in their bytecode. The Nginx
-  with PHP-FPM image and the standalone WordPress image also seed the build
+  with PHP-FPM, standalone WordPress and LAMP images also seed the build
   guest's entropy at the image epoch. Repeated compiles with real entropy
   changed bytes and checksums in their `.bin` files.
   `host/test/opcache-prewarm.test.ts`

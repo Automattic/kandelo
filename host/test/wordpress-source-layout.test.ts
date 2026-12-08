@@ -16,7 +16,6 @@ import {
   WORDPRESS_CORE_GUEST_PATH,
   WORDPRESS_SQLITE_PLUGIN_GUEST_PATH,
 } from "../../images/vfs/scripts/wordpress-source-layout";
-import { resolveLampSystemTablesDirectory } from "../../images/vfs/scripts/build-lamp-vfs-image";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
 const O_RDONLY = 0;
@@ -66,19 +65,6 @@ describe("WordPress product source layout", () => {
       ["wordpress", "/repo"],
       ["wordpress-sqlite-integration-source", "/repo"],
     ]);
-  });
-
-  it("uses MariaDB's declared runtime root before the direct-build fallback", () => {
-    const fallback = vi.fn(() => "/legacy/mysql");
-
-    expect(
-      resolveLampSystemTablesDirectory("/resolver/mariadb", fallback),
-    ).toBe("/resolver/mariadb/share/mysql");
-    expect(fallback).not.toHaveBeenCalled();
-    expect(resolveLampSystemTablesDirectory(undefined, fallback)).toBe(
-      "/legacy/mysql",
-    );
-    expect(fallback).toHaveBeenCalledOnce();
   });
 
   it("copies core while explicitly omitting only reviewed generated entries", () => {

@@ -79,9 +79,11 @@ describe("package build input import closure", () => {
       ).not.toContain("packages/registry/wordpress/setup.sh");
     }
 
-    const lamp = readFileSync(join(repoRoot, "images/vfs/scripts/build-lamp-vfs-image.ts"), "utf8");
-    expect(lamp).toContain("resolveWordPressCoreSource(REPO_ROOT)");
-    expect(lamp).toContain("copyWordPressCoreSource(fs, inputs.wordpressDirectory)");
+    const lamp = readFileSync(join(repoRoot, "images/vfs/scripts/build-lamp-vfs-image.sh"), "utf8");
+    expect(lamp).toContain('"$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"');
+    expect(lamp).toContain('--artifact "wordpress-source=');
+    const lampManifest = readFileSync(join(repoRoot, "images/vfs/manifests/products/lamp.kandelo-manifest"), "utf8");
+    expect(lampManifest).toContain("# @include wordpress-source.kandelo-manifest#core");
 
     const manifest = join(repoRoot, "images/vfs/manifests/products/wordpress-source.kandelo-manifest");
     expect(loadManifestFile(manifest, "core")).toContainEqual(expect.objectContaining({

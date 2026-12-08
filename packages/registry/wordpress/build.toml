@@ -58,6 +58,7 @@ inputs = [
   "images/vfs/scripts/wordpress-first-boot.ts",
   "images/vfs/scripts/wordpress-source-layout.ts",
   "apps/browser-demos/lib/init/wordpress-runtime-config.ts",
+  "apps/browser-demos/lib/init/mysql-benchmark.ts",
   "host/src",
   "web-libs/kandelo-session/src/demo-config.ts",
   "web-libs/kandelo-session/src/demo-config-vfs.ts",

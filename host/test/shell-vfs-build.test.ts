@@ -298,15 +298,9 @@ describe("shell VFS base composition", () => {
       )
       .sort();
 
-    expect(builders).toEqual([
-      "build-lamp-vfs-image.ts",
-    ]);
-    for (const builder of builders) {
-      const source = readFileSync(join(scriptsDir, builder), "utf8");
-      expect(source, builder).toContain("saveShellDerivedVfsImage(");
-      expect(source, builder).not.toMatch(/\bsaveImage\(/);
-    }
+    expect(builders).toEqual([]);
     const nativeBuilders = {
+      lamp: "build-lamp-vfs-image.sh",
       "nginx-vfs": "build-nginx-vfs-image.sh",
       "nginx-php-vfs": "build-nginx-php-vfs-image.sh",
       "nginx-python-vfs": "build-nginx-python-vfs-image.sh",
