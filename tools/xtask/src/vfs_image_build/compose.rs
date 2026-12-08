@@ -1,6 +1,6 @@
 use super::{
-    Content, Entry, apply_entries, archives, artifact, export_image, read_entries, read_manifest,
-    resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
+    Content, Entry, apply_entries, archives, artifact, derived, export_image, read_entries,
+    read_manifest, resolver_inputs::ResolverInputs, rootfs_packages, section_name, valid_name,
     validate_manifest_entries,
 };
 use super::{
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{self, BufRead, Read};
 use std::path::Path;
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
@@ -52,30 +52,43 @@ impl Selection {
     }
 }
 
-fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
-    fn read(path: &Path) -> std::io::Result<Vec<u8>> {
-        // Same expanded limit as the host's image transport.
-        const MAX_BYTES: u64 = (1 << 30) + 3 * (16 << 20) + (64 << 10) + 32;
-        let file = fs::File::open(path)?;
-        let mut input = std::io::BufReader::new(file);
-        let compressed =
-            std::io::BufRead::fill_buf(&mut input)?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
-        let mut bytes = Vec::new();
-        if compressed {
-            let mut decoder = zstd::stream::Decoder::with_buffer(input)?;
-            decoder.window_log_max(30)?;
-            decoder.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        } else {
-            input.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        }
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(std::io::Error::other(
-                "base image exceeds the expanded size limit",
-            ));
-        }
-        Ok(bytes)
+// Same limit as the host's image transport.
+const MAX_IMAGE_BYTES: u64 = (1 << 30) + 3 * (16 << 20) + (64 << 10) + 32;
+
+fn read_image_bytes(input: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(io::Error::other("base image exceeds the size limit"));
     }
-    read(path).map_err(|error| format!("{}: {error}", path.display()))
+    Ok(bytes)
+}
+
+fn decode_image(mut input: impl BufRead) -> io::Result<Vec<u8>> {
+    if input.fill_buf()?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let mut decoder = zstd::stream::Decoder::with_buffer(input)?;
+        decoder.window_log_max(30)?;
+        read_image_bytes(decoder)
+    } else {
+        read_image_bytes(input)
+    }
+}
+
+fn read_disk(
+    path: &Path,
+    bind_shell: bool,
+) -> Result<(Vec<u8>, Option<derived::BaseImage>), String> {
+    let read = || {
+        let file = fs::File::open(path)?;
+        if bind_shell {
+            let encoded = read_image_bytes(file)?;
+            let base_image = derived::BaseImage::new(&encoded);
+            Ok((decode_image(encoded.as_slice())?, Some(base_image)))
+        } else {
+            Ok((decode_image(io::BufReader::new(file))?, None))
+        }
+    };
+    read().map_err(|error: io::Error| format!("{}: {error}", path.display()))
 }
 
 pub(super) struct Inputs<'a> {
@@ -99,6 +112,7 @@ pub(super) enum Metadata<'a> {
     Inherited,
     Json(&'a Path),
     Shell(Option<&'a Selection>),
+    ShellDerived,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +122,11 @@ struct AbiMetadata {
     abi_snapshot_sha256: Option<String>,
 }
 
-fn export_metadata(source: &Metadata<'_>) -> Result<Vec<u8>, String> {
+fn export_metadata(
+    source: &Metadata<'_>,
+    inherited_disk: Option<&derived::BaseImage>,
+    capacity: u64,
+) -> Result<Vec<u8>, String> {
     let read_error = |error| format!("read base image metadata: {error:?}");
     let mut inherited = vec![0; rootfs::copy_image_metadata(None).map_err(read_error)?];
     rootfs::copy_image_metadata(Some(&mut inherited)).map_err(read_error)?;
@@ -122,6 +140,14 @@ fn export_metadata(source: &Metadata<'_>) -> Result<Vec<u8>, String> {
         Metadata::Shell(selection) => {
             label = "shell".to_owned();
             super::shell::image_metadata(&inherited, *selection)?
+        }
+        Metadata::ShellDerived => {
+            label = "shell-derived image".to_owned();
+            derived::metadata(
+                &inherited,
+                inherited_disk.ok_or("missing exact base shell identity")?,
+                capacity,
+            )?
         }
     };
     if !output.trim_ascii_start().starts_with(b"{") {
@@ -281,7 +307,8 @@ pub(super) fn assemble(
     inputs: Inputs<'_>,
     output: Export<'_>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
-    let disk = read_disk(base)?;
+    let derived = matches!(output.metadata, Metadata::ShellDerived);
+    let (disk, identity) = read_disk(base, derived)?;
     let handoffs = inputs
         .resolver_handoffs
         .then(ResolverInputs::load)
@@ -331,8 +358,17 @@ pub(super) fn assemble(
         stages.push(handoffs.shared_memory);
     }
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
-    let result = compose(&disk, &mut stages, inputs, output);
+    let budget = rootfs::io_budget_usage().1;
+    if derived {
+        rootfs::set_io_budget_bytes(derived::IO_BUDGET)
+            .map_err(|error| format!("set derived image I/O budget: {error:?}"))?;
+    }
+    let result = compose(&disk, &mut stages, inputs, output, identity.as_ref());
     rootfs::reset();
+    if derived {
+        rootfs::set_io_budget_bytes(budget)
+            .map_err(|error| format!("restore image I/O budget: {error:?}"))?;
+    }
     result
 }
 
@@ -354,8 +390,9 @@ fn compose(
     stages: &mut [Vec<Entry>],
     inputs: Inputs<'_>,
     output: Export<'_>,
+    base_image: Option<&derived::BaseImage>,
 ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
-    let source = image_source(disk);
+    let mut source = image_source(disk);
     rootfs::load_image_for_composition(disk.len() as u64, source)
         .map_err(|error| format!("load base image: {error:?}"))?;
     let capacity = output
@@ -363,9 +400,16 @@ fn compose(
         .or_else(rootfs::loaded_image_capacity_bytes)
         .filter(|capacity| *capacity != 0 && *capacity <= i64::MAX as u64)
         .ok_or("image capacity must be positive and fit in i64")?;
-    let metadata = export_metadata(&output.metadata)?;
+    let metadata = export_metadata(&output.metadata, base_image, capacity)?;
     let shell = matches!(output.metadata, Metadata::Shell(_));
-    let inherited_lazy = shell.then(|| LazyState::inherited(stages)).transpose()?;
+    let derived = matches!(output.metadata, Metadata::ShellDerived);
+    if derived {
+        super::shell_checks::check_terminal(source)?;
+    }
+    let inherits_shell = shell || derived;
+    let inherited_lazy = inherits_shell
+        .then(|| LazyState::inherited(stages))
+        .transpose()?;
     let inherited_programs = if shell {
         super::shell_checks::check_base(source)?;
         Some(EagerContent::measure()?.wasm_programs(source)?)
@@ -412,12 +456,15 @@ fn compose(
             &mut lazy_inode,
         )?;
         archives::install(archives, &mut lazy_inode, &mut archive_id)?;
-        if shell {
+        if inherits_shell {
             reused_files.extend(reused);
         }
     }
     if shell {
         super::shell_checks::check_result(source)?;
+    }
+    if derived {
+        super::shell_checks::check_terminal(source)?;
     }
     let eager_content = output
         .eager_budget
@@ -443,6 +490,10 @@ fn compose(
         None
     };
     let bytes = export_image(capacity, output.timestamp, &metadata, source)?;
+    if derived {
+        derived::check_headroom(&mut source)?;
+        derived::check_image(&bytes, capacity)?;
+    }
     if let Some(expected) = composed_lazy {
         rootfs::load_image_for_composition(bytes.len() as u64, image_source(&bytes))
             .map_err(|error| format!("verify exported shell image: {error:?}"))?;

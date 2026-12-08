@@ -106,16 +106,23 @@ fn check_bash_aliases(deferred: bool) -> Result<(), String> {
 pub(super) fn check_base(
     source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), String> {
-    let (_, bytes) = read_resident(TERMINAL_SESSION, 65_536, source)?;
-    for program in TerminalSession::programs(&bytes)? {
-        executable(&program.path)?;
-    }
+    check_terminal(source)?;
     let dir = rootfs::lstat(EXCHANGE_DIRECTORY.as_bytes())
         .map_err(|error| format!("source rootfs is missing {EXCHANGE_DIRECTORY}: {error:?}"))?;
     if dir.st_mode & mode::S_IFMT != mode::S_IFDIR {
         return Err(format!("{EXCHANGE_DIRECTORY} must be a directory"));
     }
     check_bash_aliases(true)
+}
+
+pub(super) fn check_terminal(
+    source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+) -> Result<(), String> {
+    let (_, bytes) = read_resident(TERMINAL_SESSION, 65_536, source)?;
+    for program in TerminalSession::programs(&bytes)? {
+        executable(&program.path)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_stage(

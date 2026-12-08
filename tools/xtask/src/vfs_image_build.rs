@@ -15,6 +15,7 @@ use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 mod archives;
 mod artifact;
 mod compose;
+mod derived;
 mod eager_budget;
 mod lazy_state;
 mod ordered_json;
@@ -32,6 +33,7 @@ const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <o
 With --base <disk>, apply manifests in order; use path#section to select a named section.\n\
 Use --selection <json> to apply only entries owned by selected packages.\n\
 Use --metadata-json <file> and --inode-capacity <inodes> for product export settings.\n\
+Use --shell-derived with --base to bind a product to its exact shell input and verify its profile.\n\
 Use --eager-budget <file> with --base and compression to enforce the image's eager-content limits.\n\
 Use --reuse-inherited to keep matching standalone lazy files and symlinks from the base.\n\
 Use --inherited-manifest <file> to keep files owned by the base's package graph.\n\
@@ -692,6 +694,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut selection = None;
     let mut inherited_manifest = None;
     let mut overlay_metadata = None;
+    let mut shell_derived = false;
     let mut inode_capacity = None;
     let mut eager_budget_path = None;
     let mut resolver_artifacts = false;
@@ -720,6 +723,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--reuse-inherited" => {
                 reuse_inherited = true;
+                continue;
+            }
+            "--shell-derived" => {
+                shell_derived = true;
                 continue;
             }
             _ => {}
@@ -751,6 +758,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let output = output.ok_or("missing -o <output>")?;
     let compress = compress || output.ends_with(".zst");
+    let compose_metadata = if shell_derived {
+        if base.is_none() || overlay_metadata.is_some() {
+            return Err("--shell-derived requires --base and generates its own metadata".into());
+        }
+        let value = capacity.unwrap_or(derived::STANDARD_CAPACITY);
+        if !(derived::STANDARD_CAPACITY..=(1u64 << 53) - 1).contains(&value) {
+            return Err("--shell-derived capacity must be at least the standard profile and fit in a safe integer".into());
+        }
+        capacity = Some(value);
+        compose::Metadata::ShellDerived
+    } else {
+        overlay_metadata.map_or(compose::Metadata::Inherited, compose::Metadata::Json)
+    };
     let eager_budget = eager_budget_path
         .map(|path| {
             if base.is_none() || !compress {
@@ -813,8 +833,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             compose::Export {
                 capacity,
                 inode_capacity,
-                metadata: overlay_metadata
-                    .map_or(compose::Metadata::Inherited, compose::Metadata::Json),
+                metadata: compose_metadata,
                 eager_budget,
                 timestamp: epoch * 1000,
             },
