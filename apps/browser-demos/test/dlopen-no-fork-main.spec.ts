@@ -13,7 +13,8 @@ import {
 // that can dlopen without fork makes no function resumable, so the browser
 // host must load plain and instrumented side modules, refuse ones that fork,
 // and let each pthread Worker call a module another thread mapped.
-const REFUSED = "refused: side module activation failed";
+const refused = (library: string): string =>
+  `refused: ${library}: this program cannot fork, so it cannot load a library that imports env.fork`;
 let fixture: NoForkDlopenFixture | undefined;
 
 test.beforeAll(() => {
@@ -66,8 +67,8 @@ test("a main program without fork loads plain and instrumented side modules and 
   expect(lines).toHaveLength(4);
   expect(lines[0]).toBe(`${NO_FORK_DLOPEN_PLAIN} value 42`);
   expect(lines[1]).toBe(`${NO_FORK_DLOPEN_INSTRUMENTED} value 42`);
-  expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${REFUSED}`);
-  expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${REFUSED}`);
+  expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${refused(NO_FORK_DLOPEN_FORKS)}`);
+  expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${refused(NO_FORK_DLOPEN_FORKS_RAW)}`);
 });
 
 for (const [mode, library, expected] of [
@@ -75,7 +76,7 @@ for (const [mode, library, expected] of [
   ["early", NO_FORK_DLOPEN_INSTRUMENTED, "early value 42"],
   ["peer", NO_FORK_DLOPEN_INSTRUMENTED, "peer value 42"],
   ["late", NO_FORK_DLOPEN_PLAIN, "late value 42"],
-  ["late", NO_FORK_DLOPEN_FORKS, `late ${REFUSED}`],
+  ["late", NO_FORK_DLOPEN_FORKS, `late ${refused(NO_FORK_DLOPEN_FORKS)}`],
 ] as const) {
   test(`threads call a side module across Workers without fork (${mode}, ${library})`, async ({ page }) => {
     const result = await run(page, fixture!.threadsPath, ["no-fork-dlopen-threads", mode, library]);

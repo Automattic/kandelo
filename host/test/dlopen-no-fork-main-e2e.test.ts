@@ -18,9 +18,11 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const hasPrerequisites =
   existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
   && tryResolveBinary("kernel.wasm") !== null;
-// The loader reports a generic dlerror; host/test/dylink.test.ts checks the
-// host's reason ("this program cannot fork ...") for each refusal.
-const REFUSED = "refused: side module activation failed";
+// dlerror() carries the host's reason for the refusal (libc's set_refusal
+// reads it back through KANDELO_LOADER_REASON); host/test/dylink.test.ts
+// checks the same reason in the loader directly.
+const refused = (library: string): string =>
+  `refused: ${library}: this program cannot fork, so it cannot load a library that imports env.fork`;
 
 // WHY: a program that can dlopen keeps the fork entry only when linked with
 // -ldl. Without it, wasm-fork-instrument makes no function resumable and
@@ -78,8 +80,8 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     expect(lines).toHaveLength(4);
     expect(lines[0]).toBe(`${NO_FORK_DLOPEN_PLAIN} value 42`);
     expect(lines[1]).toBe(`${NO_FORK_DLOPEN_INSTRUMENTED} value 42`);
-    expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${REFUSED}`);
-    expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${REFUSED}`);
+    expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${refused(NO_FORK_DLOPEN_FORKS)}`);
+    expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${refused(NO_FORK_DLOPEN_FORKS_RAW)}`);
   }, 60_000);
 
   for (const [mode, library, expected] of [
@@ -87,7 +89,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     ["early", NO_FORK_DLOPEN_INSTRUMENTED, "early value 42"],
     ["peer", NO_FORK_DLOPEN_INSTRUMENTED, "peer value 42"],
     ["late", NO_FORK_DLOPEN_PLAIN, "late value 42"],
-    ["late", NO_FORK_DLOPEN_FORKS, `late ${REFUSED}`],
+    ["late", NO_FORK_DLOPEN_FORKS, `late ${refused(NO_FORK_DLOPEN_FORKS)}`],
   ] as const) {
     it(`threads call a side module across Workers (${mode}, ${library})`, async () => {
       const result = await runCentralizedProgram({
