@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cross-build the Swift compiler (swift-frontend) and its standard library to
 # run inside Kandelo. Run from the repository dev shell. The script prints its
-# output, swift.zip, a /usr tree with bin/swift-frontend and the standard
-# library.
+# output, <work-dir>/install/usr, a /usr tree with bin/swift-frontend and the
+# standard library.
 #
 # usage: sdk/swift/build-guest.sh <checkout> <host-build> <libcxx-package-dir> \
 #            <libuuid-package-dir> <work-dir>
@@ -187,7 +187,7 @@ cmake -S "$checkout/swift" -B "$swift_build" "${cross[@]}" \
 ninja -C "$swift_build" -j "$jobs" swift-frontend stdlib sdk-overlay
 
 # --- Guest output -----------------------------------------------------------
-# swift.zip, rooted at /usr: bin/swift-frontend, prepared like every Kandelo
+# A tree rooted at /usr: bin/swift-frontend, prepared like every Kandelo
 # executable (fork instrumentation and the program ABI stamp), the standard
 # library, its overlays, Clang's builtin headers, share/swift/swiftc-target.args,
 # which Swift compiles for Kandelo pass, and the upstream licenses.
@@ -210,6 +210,4 @@ source scripts/abi-contract-stamp.sh
 abi_contract_stamp_prepare
 abi_contract_stamp "$stage/usr/bin/swift-frontend"
 chmod 0755 "$stage/usr/bin/swift-frontend"
-rm -f "$work/swift.zip"
-bash images/vfs/scripts/create-deterministic-zip.sh "$stage/usr" "$work/swift.zip"
-printf '%s\n' "$work/swift.zip"
+printf '%s\n' "$stage/usr"

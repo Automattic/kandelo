@@ -1,31 +1,10 @@
-script_path = "packages/registry/swift-browser-bundle/build.sh"
+script_path = "packages/registry/swift-browser-bundle/build-swift-browser-bundle.sh"
 inputs = [
-  # The recipe realizes the flake's swift-bootstrap package (Swift 6.4.2).
-  "flake.lock",
-  "flake.nix",
+  "packages/registry/swift-browser-bundle/build-swift-browser-bundle.sh",
   "images/vfs/scripts/create-deterministic-zip.sh",
-  "libc/glue",
-  "packages/registry/clang/patches/0004-wasm-path-statvfs.patch",
-  "scripts/abi-contract-stamp.sh",
   "scripts/install-local-binary.sh",
-  "scripts/package-build-roots.sh",
-  "scripts/package-source-metadata.py",
-  "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
-  "sdk/activate.sh",
-  "sdk/cmake",
-  "sdk/swift/apply-patches.sh",
-  "sdk/swift/build-guest.sh",
-  "sdk/swift/build-host.sh",
-  "sdk/swift/llvm-project-swift-6.4.2-kandelo-spawn.patch",
-  "sdk/swift/llvm-project-swift-6.4.2-kandelo.patch",
-  "sdk/swift/swift-6.4.2-kandelo-host.patch",
-  "sdk/swift/swift-6.4.2-kandelo-musl.patch",
-  "sdk/swift/swift-6.4.2-kandelo-runtime.patch",
-  "sdk/swift/swift-6.4.2-kandelo-sdk.patch",
-  "sdk/swift/swift-6.4.2-kandelo-target.patch",
-  "sdk/swift/swiftc-target.args",
 ]
-repo_url = "https://github.com/swiftlang/swift.git"
-commit = "83eb12448e4323abbf81b0153dced2faff02d22f"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
 revision = 1

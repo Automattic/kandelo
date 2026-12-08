@@ -81,9 +81,10 @@ planning in the patched driver checkout with
 
 ## Build the compiler
 
-The optional `swift-browser-bundle` package builds everything below through
-the normal resolver from pinned tag archives; see its
-[README](../../packages/registry/swift-browser-bundle/README.md). To build
+The optional `swift` package builds everything below through the normal
+resolver from pinned tag archives, and `swift-browser-bundle` stages its
+output as `swift.zip`; see the
+[`swift` README](../../packages/registry/swift/README.md). To build
 by hand, unpack `swift`, `llvm-project` and `cmark` (`swift-cmark`) at
 `swift-6.4.2-RELEASE` side by side in one directory and apply the patches
 with `sdk/swift/apply-patches.sh "$checkout"`.
@@ -134,17 +135,20 @@ real POSIX pipe. `test/target.swift` checks the platform conditions with
 
 `build-guest.sh` cross-builds Swift's LLVM and Clang libraries, cmark,
 `swift-frontend` and the standard library for Kandelo. It prints its
-output, `swift.zip`, a `/usr` tree with `bin/swift-frontend`
+output, `$work_dir/install/usr`, a `/usr` tree with `bin/swift-frontend`
 (fork-instrumented and stamped like every Kandelo program), the standard
 library, Clang's builtin headers, `share/swift/swiftc-target.args` and the
 upstream licenses. It needs `build-host.sh`'s output from the same patched
 sources (its TableGen, `swiftc` and build tools run on the build machine)
-and the wasm32 `libcxx` and `libuuid` packages. The `swift-browser-bundle`
-package runs both scripts.
+and the wasm32 `libcxx` and `libuuid` packages. The `swift` package runs
+both scripts and installs that tree; `swift-browser-bundle` stages it as
+`swift.zip`. By hand, archive the tree the same way:
 
 ```sh
 scripts/dev-shell.sh sdk/swift/build-guest.sh "$checkout" \
     "$checkout/build" "$libcxx" "$libuuid" "$work_dir"
+bash images/vfs/scripts/create-deterministic-zip.sh \
+    "$work_dir/install/usr" "$work_dir/swift.zip"
 ```
 
 Swift 6 requires the compiler's Swift-written parts, the SIL optimizer

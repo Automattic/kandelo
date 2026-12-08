@@ -1,7 +1,8 @@
 // A guest image with the Swift compiler, its standard library and the
 // Kandelo C/C++ SDK, shared by the Node.js and browser guest Swift tests.
-// The swift-browser-bundle package (sdk/swift/build-guest.sh) builds swift.zip,
-// which the image mounts at /usr as a lazy archive.
+// The swift package (sdk/swift/build-guest.sh) builds the compiler and
+// swift-browser-bundle stages it as swift.zip, which the image mounts at /usr
+// as a lazy archive.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";

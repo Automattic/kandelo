@@ -2,7 +2,7 @@ kind = "source"
 name = "swift-llvm-project-source"
 version = "6.4.2"
 # Swift's fork of llvm-project at its swift-6.4.2-RELEASE tag, built for the
-# build machine and for the guest by swift-browser-bundle. The Swift compiler
+# build machine and for the guest by the swift package. The Swift compiler
 # links this fork's LLVM and Clang APIs, so the SDK's LLVM cannot replace it.
 # The project publishes no source archive, so the pin is the tag archive.
 

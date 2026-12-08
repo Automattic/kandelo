@@ -35,7 +35,8 @@ registry_non_roots = [
   { name = "d-browser-bundle", reason = "lazy ZIP of the optional D compiler and DUB; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "zig", reason = "optional in-guest Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "zig-browser-bundle", reason = "lazy ZIP of the optional Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
-  { name = "swift-browser-bundle", reason = "optional Swift compiler; builds two LLVM trees and a Nix Swift bootstrap, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "swift", reason = "optional in-guest Swift compiler; builds two LLVM trees and a Nix Swift bootstrap, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "swift-browser-bundle", reason = "lazy ZIP of the optional Swift compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
 ]
 
 [[packages]]

@@ -8,8 +8,8 @@ The [D development SDK](../sdk/d/README.md) cross-compiles with LDC and
 links DRuntime and Phobos against the wasm32 musl sysroot. The
 [Swift port](../sdk/swift/README.md) is a prototype that builds the Swift
 runtime and standard library for the same sysroot. The optional
-`swift-browser-bundle` package builds the Swift compiler to run inside
-Kandelo.
+`swift` package builds the Swift compiler to run inside Kandelo, and
+`swift-browser-bundle` stages it as `swift.zip`.
 
 The C/C++ tool entry points share the SDK driver (`crates/kandelo-cc`), which
 decides from the name it runs as whether to be `cc`, `c++`, `ar`, `configure`
