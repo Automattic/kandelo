@@ -123,6 +123,7 @@ fn outputs() -> Vec<(&'static str, String)> {
     ts.push_str(&format!("export const MEMORY_GROUP_COW_VERSION = {} as const;\n", cow::VERSION));
     group_header.push_str(&format!("#define KANDELO_MG_GROWTH_MODULE {:?}\n#define KANDELO_MG_GROWTH_IMPORT {:?}\n", growth::MODULE, growth::IMPORT));
     group_header.push_str(&format!("#define KANDELO_MG_COW_MODULE {:?}\n#define KANDELO_MG_COW_IMPORT {:?}\n", cow::MODULE, cow::IMPORT));
+    group_header.push_str(&format!("#define KANDELO_MG_PTE_COPY_ON_WRITE {}u\n", group::PTE_COPY_ON_WRITE));
     for (name,value) in group::WIRE {
         ts.push_str(&format!("export const MEMORY_GROUP_{name} = {value} as const;\n"));
         group_header.push_str(&format!("#define KANDELO_MG_{name} {value}u\n"));

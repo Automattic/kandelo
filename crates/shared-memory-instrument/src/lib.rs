@@ -22,9 +22,6 @@ use wasm_posix_program_abi::program_extensions::{
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
 pub const EXTENSION_IMPORT: &str = layout::IMPORT;
-/// Page-table-entry bit 2: `fork()` left the page's frame shared with another
-/// image (`COPY_ON_WRITE` in helpers.c and the kernel's storage).
-const COPY_ON_WRITE: u32 = 4;
 
 type E = reencode::Error<anyhow::Error>;
 type R<T> = std::result::Result<T, E>;
@@ -703,7 +700,7 @@ impl Rewrite<'_> {
         // granted, and for a store, an atomic read-modify-write, a wait or
         // a notify (rights bit 1 or bit 2), bit 2 must be clear.
         let required = a.rights & 3;
-        let copy_on_write = (a.rights | a.rights << 1) & COPY_ON_WRITE;
+        let copy_on_write = (a.rights | a.rights << 1) & layout::PTE_COPY_ON_WRITE;
         f.instruction(&I::LocalTee(entry));
         f.instruction(&I::I32Const((required | copy_on_write) as i32));
         f.instruction(&I::I32And);

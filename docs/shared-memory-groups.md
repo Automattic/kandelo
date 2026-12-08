@@ -935,7 +935,7 @@ page count rather than loading the root's count with an acquire load at
 every access, which was about half of translated time on SpiderMonkey. The
 bound is the per-access checks themselves (the root and page-count globals,
 the page-entry load and their compares), not calls. Measured on CPU-bound work in the same
-LÖVE, grouped time over ordinary time:
+LÖVE, grouped time over ordinary time: The translator, C helper and Rust kernel share the same copy-on-write bit. A byte store at the end of a shared page breaks only that page. The following page keeps its permissions.
 
 | Workload | Before, Node / Chromium | After, Node / Chromium / Firefox / WebKit |
 |---|---:|---:|

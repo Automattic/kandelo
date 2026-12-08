@@ -17,6 +17,8 @@ pub const WAIT_FREE: u32 = 0;
 pub const WAIT_WAITING: u32 = 1;
 pub const WAIT_NOTIFIED: u32 = 2;
 pub const WAIT_STOPPED: u32 = 3;
+/// PTE flag marking a private frame shared by fork until its next write.
+pub const PTE_COPY_ON_WRITE: u32 = 1 << 2;
 pub const ROOT_HEADER_BYTES: u32 = 64;
 pub const ROOT_GROW_LOCK: u32 = 52;
 pub const ROOT_RUN: u32 = 56;

@@ -18,7 +18,7 @@ use wasm_posix_shared::{program_extensions::memory_group_v3 as layout, Errno};
 const PAGE: u32 = layout::PAGE_BYTES;
 /// Page-table-entry bit 2: the frame is aliased copy-on-write. Bits 0-1 are
 /// the access rights; bits 3-15 are reserved and must stay clear.
-pub(super) const COPY_ON_WRITE: u32 = 4;
+pub(super) const COPY_ON_WRITE: u32 = layout::PTE_COPY_ON_WRITE;
 mod device_io;
 mod fork;
 mod growth;
