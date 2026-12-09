@@ -1024,7 +1024,7 @@ if [ ! -f Makefile ]; then
     LDFLAGS="$DEP_LDFLAGS -ldl -Wl,--export-all \
 -u setgid -u setuid -u initgroups -u writev -u asctime \
 -u rand -u srand -u remove \
--u inet_pton -u inet_ntop -u sched_yield -u alarm -u basename \
+-u inet_pton -u inet_ntop -u sched_yield -u alarm -u basename -u fnmatch \
 -u OCSP_basic_verify -u OCSP_cert_status_str -u OCSP_crl_reason_str \
 -u OCSP_response_status_str -u SSL_alert_desc_string_long \
 -u aligned_alloc -u div -u modf -u round -u tanhf \

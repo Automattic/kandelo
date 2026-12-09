@@ -1,0 +1,1 @@
+Fix loading PHP's shared cURL extension by exporting the libc pattern matcher from the PHP executables.
