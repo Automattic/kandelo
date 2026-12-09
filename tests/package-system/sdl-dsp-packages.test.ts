@@ -36,7 +36,8 @@ describe("SDL OSS package recipes", () => {
     const sdl2Patch = source(
       "packages/registry/sdl2/patches/0001-recognize-kandelo-as-unix.patch",
     );
-    expect(sdl2Patch).toContain("wasm32-*-none*");
+    expect(sdl2Patch).toContain("wasm32-*-kandelo");
+    expect(sdl2Patch).not.toContain("+    *-*-kandelo");
     expect(sdl2Patch).not.toContain("+    *-*-none*");
   });
 
