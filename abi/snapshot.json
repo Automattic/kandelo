@@ -5730,6 +5730,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_signal_dequeue_has_work",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_socket",
       "signature": "(i32,i32,i32) -> (i32)"
     },
