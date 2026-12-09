@@ -1536,6 +1536,15 @@ impl ProcessTable {
         Some(ProcessRemovalState { had_framebuffer_binding, adopted_zombies })
     }
 
+    /// Whether process group `pgid` exists in session `sid`: some live or
+    /// zombie process belongs to it. A Limbo record is a reaped leader's
+    /// identity, not a member, so it alone does not keep the group alive.
+    pub fn process_group_in_session(&self, pgid: u32, sid: u32) -> bool {
+        self.processes.values().any(|proc| {
+            proc.pgid == pgid && proc.sid == sid && proc.state != ProcessState::Limbo
+        })
+    }
+
     fn group_has_member(&self, pgid: u32) -> bool {
         self.processes.iter().any(|(&pid, proc)| {
             pid != pgid && proc.pgid == pgid && proc.state != ProcessState::Limbo
@@ -4085,6 +4094,33 @@ mod wait_tests {
         table.processes.get_mut(&102).unwrap().state = ProcessState::Exited;
         table.reap_process(102).expect("reap final member");
         assert!(table.get(101).is_none(), "empty limbo group is pruned");
+    }
+
+    #[test]
+    fn a_process_group_exists_while_a_live_or_zombie_member_remains() {
+        let mut table = ProcessTable::new();
+        assert_eq!(table.create_process().unwrap(), 100);
+        assert_eq!(table.fork_process_for_caller(100, 100).unwrap(), 101);
+        assert_eq!(table.fork_process_for_caller(100, 100).unwrap(), 102);
+        let sid = table.get(100).unwrap().sid;
+
+        // 101 is still in 100's group, so no group 101 exists yet.
+        assert!(table.process_group_in_session(100, sid));
+        assert!(!table.process_group_in_session(101, sid));
+        assert!(!table.process_group_in_session(100, sid + 1), "another session's group");
+
+        table.processes.get_mut(&101).unwrap().pgid = 101;
+        table.processes.get_mut(&102).unwrap().pgid = 101;
+        assert!(table.process_group_in_session(101, sid));
+
+        // A zombie leader still makes the group exist; after its reap the
+        // Limbo identity does not, only the remaining member does.
+        table.processes.get_mut(&101).unwrap().state = ProcessState::Exited;
+        assert!(table.process_group_in_session(101, sid));
+        table.reap_process(101).expect("reap group leader");
+        assert!(table.process_group_in_session(101, sid));
+        table.processes.get_mut(&102).unwrap().pgid = 100;
+        assert!(!table.process_group_in_session(101, sid));
     }
 
     #[test]
