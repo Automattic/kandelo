@@ -1790,7 +1790,12 @@ Linux 5.13 or later with Landlock enabled. A build machine without one
 delegates nothing; every run stays in the guest, and `onDecision` reports
 why. On Windows, run the Node host in WSL 2, whose Linux kernel has
 Landlock enabled; `dmesg | grep -i landlock` shows whether a Linux kernel
-started it.
+started it. Landlock's rules may not match files on every filesystem. In a
+Linux container under Docker Desktop on macOS, clang could not load the
+compiler plugin from a bind mount of a macOS directory (`Permission
+denied`), so every delegated compile failed; the same files on the
+container's own disk worked. Keep the SDK, its compiler plugin and the
+mounts on a local Linux filesystem.
 
 `exclusiveNativeWriters` promises that nothing on the host writes the mount
 while the guest runs, so the guest's `O_APPEND` writes report exact
