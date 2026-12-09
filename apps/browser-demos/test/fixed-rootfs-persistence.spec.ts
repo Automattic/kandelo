@@ -9,6 +9,7 @@ import { expect, test, type BrowserContext, type Page } from "../playwright-test
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import type { OpfsImageIntegrity } from "../../../host/src/vfs/opfs-image-reader";
+import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const testDirectory = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = resolve(testDirectory, "../../..");
@@ -24,7 +25,7 @@ const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
 const sourceStagePath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image.ts");
 const persistenceImagePath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/fixed-persistence-image.ts");
 const overlaySelectionPath = resolve(repoRoot, "host/src/vfs/overlay-generation-selection.ts");
-const guestProgramPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const guestProgramPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const largeImageFixture = process.env.KANDELO_LARGE_VFSI_FIXTURE;
 
 test.skip(kernelPath === null || imageModulePath === null, "kernel and standalone image module artifacts are required");
@@ -579,7 +580,7 @@ test("browser boots an extended VFSI container from OPFS and reopens its journal
     });
     try {
       const page = context.pages()[0] ?? await context.newPage();
-      await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(directKernelPath) }));
+      await page.route(kernelUrl, (route) => route.fulfill({ body: readFileSync(kernelPath!) }));
       await page.route(imageUrl, (route) => route.fulfill({ body: Buffer.from(extended) }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async ({ moduleUrl, kernelUrl, imageUrl }) => {

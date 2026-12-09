@@ -12,13 +12,14 @@ import { routeCurrentImageModules } from "./support/current-image-module";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import type { OpfsImageIntegrity } from "../../../host/src/vfs/opfs-image-reader";
+import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const repoRoot = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 const imageModulePath = [
   resolve(repoRoot, "local-binaries/kandelo_image_module32.wasm"),
   resolve(repoRoot, "target/wasm32-unknown-unknown/release/kandelo_image_module.wasm"),
 ].find((path) => existsSync(path) && WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path))).length === 0) ?? null;
-const programPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const programPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const composerPath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/image-composer-client.ts");
 const sourceStagePath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/opfs-source-image.ts");
 const pagesLoaderPath = resolve(repoRoot, "apps/browser-demos/pages/kandelo/kernel-host/pages-vfs-product-loader.ts");

@@ -4,6 +4,7 @@ import { expect } from "../playwright-test";
 import { opfsTest as test } from "./support/opfs-page";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
@@ -13,7 +14,7 @@ for (const damage of ["magic", "version", "checksum", "short"] as const) {
     const filesystem = KandeloImageFs.create();
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.mkdir("/bin", 0o755);
-    filesystem.writeFile("/bin/persistence-overwrite", readFileSync(resolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm")), 0o755);
+    filesystem.writeFile("/bin/persistence-overwrite", readFileSync(persistenceOverwriteProgramPath), 0o755);
     filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
     const image = await filesystem.saveImage();
     const kernelUrl = new URL("/header-policy-kernel.wasm", baseURL).href;
@@ -86,7 +87,7 @@ for (const mode of ["fixed", "resizable"] as const) {
       const filesystem = KandeloImageFs.create();
       filesystem.setImageCapacity(8 * 1024 * 1024);
       filesystem.mkdir("/bin", 0o755);
-      filesystem.writeFile("/bin/persistence-overwrite", readFileSync(resolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm")), 0o755);
+      filesystem.writeFile("/bin/persistence-overwrite", readFileSync(persistenceOverwriteProgramPath), 0o755);
       filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"), 0o644);
       const image = await filesystem.saveImage();
       const kernelUrl = new URL("/activation-kernel.wasm", baseURL).href;

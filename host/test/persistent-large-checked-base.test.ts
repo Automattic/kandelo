@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
+import { persistenceOverwriteProgramPath } from "./fixtures/persistence-overwrite-program";
 
 const prefix = process.env.KANDELO_LARGE_CHECKED_BASE_PREFIX;
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
@@ -21,7 +22,7 @@ describe("checked image wider than wasm32 memory", () => {
     expect(statSync(fixture.path).blocks * 512).toBeLessThanOrEqual(512 * 1024 * 1024);
     const directory = mkdtempSync(join(tmpdir(), "kandelo-large-checked-"));
     const marker = new Uint8Array(fixture.marker);
-    const program = readFileSync(resolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm"));
+    const program = readFileSync(persistenceOverwriteProgramPath);
     const tailOffset = fixture.largeBytes - 2 * 1024 * 1024 - 13;
     const tailMarker = Uint8Array.from({ length: 4096 }, (_, index) => index & 0xff);
     const pages: number[] = [];

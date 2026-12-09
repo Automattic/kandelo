@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import type { WorkerOptions } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
 import { hostFileReadImage } from "./fixtures/host-file-read-image";
+import { resolveBinary } from "../src/binary-resolver";
 
 vi.mock("node:worker_threads", async importOriginal => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
@@ -19,8 +20,7 @@ vi.mock("node:worker_threads", async importOriginal => {
 
 import { NodeKernelHost } from "../src/node-kernel-host";
 
-const repository = resolve(import.meta.dirname, "../..");
-const kernelBytes = readFileSync(join(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm"));
+const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 
 it("bounds checked whole-file reads without truncating links, short reads or executable loading", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-read-budget-"));

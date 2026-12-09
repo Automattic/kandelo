@@ -1,12 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
+import { resolveBinary } from "../src/binary-resolver";
 import { persistentBaseFixture } from "./fixtures/persistent-base-image";
 
-const repository = resolve(import.meta.dirname, "../..");
-const kernelBytes = readFileSync(join(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm"));
+const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 const fixtureUrl = new URL("./fixtures/inspection-admission-worker.ts", import.meta.url).href;
 const registration = new URL("../node_modules/tsx/dist/esm/api/index.mjs", import.meta.url).href;
 
