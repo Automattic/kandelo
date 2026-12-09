@@ -328,6 +328,11 @@ direnv is only an interactive convenience.
 Build missing artifacts and continue: fresh worktrees inherit no sysroots,
 kernel, programs, package binaries or images. Missing producible artifacts
 are provisioning work; actual build failures are boundaries to report.
+Build only what the task uses: `./run.sh build <target>...` or
+`cargo xtask build-deps resolve <pkg>` for the kernel and the packages
+involved. `setup` and `local-build` build every package the products demand,
+so use them only for claims about those products; see
+[build only what the task needs](docs/agent-guidance/build-docs-and-prs.md#build-only-what-the-task-needs).
 `./run.sh setup` checks both musl cores for freshness. After libc edits, run
 `setup --all` to refresh linked packages and `scripts/build-programs.sh` for
 example/test fixtures; rebuilding libc alone leaves stale linked programs.
