@@ -87,6 +87,7 @@ host/test/dinit-image-helpers.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
+host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/dri-cleanup-status.test.ts	source-only
 host/test/dri-dumb-roundtrip.test.ts	prepared-product
 host/test/dri-import-lifetime.test.ts	prepared-product
@@ -169,6 +170,7 @@ host/test/fork-resume-catalog.test.ts	source-only
 host/test/fork-save-buffer-overrun.test.ts	source-only
 host/test/fork-side-module-contract.test.ts	source-only
 host/test/fork-static-root-catalog.test.ts	source-only
+host/test/fork-tables-extension.test.ts	source-only
 host/test/fork-unwind-transport.test.ts	source-only
 host/test/fork-worker-import-exceptions.test.ts	source-only
 host/test/framebuffer-browser-controls.test.ts	source-only

@@ -1,0 +1,17 @@
+/* A side module for no-fork-dlopen-main.c. Built with -DPLUGIN_FORKS it
+ * imports fork, so a main program without the fork entry must refuse it. */
+#include "abi_constants.h"
+
+#ifdef PLUGIN_FORKS
+extern int fork(void);
+#endif
+
+int plugin_value(int x) {
+#ifdef PLUGIN_FORKS
+    if (fork() < 0) return -1;
+#endif
+    return x + 22;
+}
+
+__attribute__((export_name("__abi_version")))
+unsigned __abi_version(void) { return WASM_POSIX_ABI_VERSION; }

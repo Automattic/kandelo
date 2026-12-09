@@ -62,7 +62,7 @@ function createRun(failAt = 0) {
       assert.equal(Number(size), pendingReplay[0].size);
       return pointer(pendingReplay[0].address);
     },
-    __wpk_fork_resume_peek: () => pendingReplay.length ? pendingReplay[0].functionOrdinal : 0,
+    __kandelo_fork_resume_peek_v1: () => pendingReplay.length ? pendingReplay[0].functionOrdinal : 0,
   };
   const imports = {
     h: {
@@ -109,14 +109,14 @@ function createRun(failAt = 0) {
 
   instance = new WebAssembly.Instance(wasmModule, imports);
   const exports = instance.exports;
-  for (const namespace of Object.values(imports)) {
-    for (const value of Object.values(namespace)) {
-      if (value instanceof WebAssembly.Table) {
-        value.set(1, exports.resume_child);
-        value.set(2, exports.resume_root);
-      }
-    }
-  }
+  // kandelo.fork-tables.v1: the module owns its resume table; no table is
+  // imported, so the host fills the exported one.
+  assert(!WebAssembly.Module.imports(wasmModule).some(entry => entry.kind === 'table'));
+  const resumeTable = exports.__kandelo_fork_resume_table_v1;
+  assert(resumeTable instanceof WebAssembly.Table);
+  resumeTable.grow(3 - resumeTable.length);
+  resumeTable.set(1, exports.resume_child);
+  resumeTable.set(2, exports.resume_root);
   return {
     exports, events, trace, committed,
     disableCapture() { capture = false; },

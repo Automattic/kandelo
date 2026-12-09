@@ -26,8 +26,8 @@ import {
   getTableEntry,
   tableLength,
   type GroupedSideModuleBinding,
-  FORK_CAP_DYLINK_MAIN,
-  forkInstrumentRoleAvailable,
+  dylinkActivationOwnerRole,
+  dylinkRefusesMapping,
   parseDylinkSection,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
@@ -212,6 +212,9 @@ import {
   STACK_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
+  FORK_TABLES_GC_TRANSIT_GET,
+  FORK_TABLES_GC_TRANSIT_SET,
+  FORK_TABLES_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
@@ -824,6 +827,8 @@ interface ProcessDylinkActivationOwnerOptions {
     typedReferenceProvider: ForkGcCodecProvider,
   ) => void;
   readonly isForkChild: boolean;
+  /** See `DylinkForkActivationOwner.processForks`. */
+  readonly processForks: boolean;
   readonly invokeProcessFork: () => number;
   readonly label: string;
 }
@@ -877,6 +882,8 @@ function createProcessDylinkActivationOwner(
   };
 
   return {
+    processForks: options.processForks,
+    programExtensionImports: options.coordinator.forkTablesImports(),
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
       const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
@@ -1264,6 +1271,8 @@ export function buildDlopenImports(
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
   importFailures?: ProcessImportFailures,
+  /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
+  refusesMapping = false,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1326,6 +1335,10 @@ export function buildDlopenImports(
     }
   };
   const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
+    // `kandelo.fork-tables.v1`, served by the Worker's fork coordinator.
+    // Without a coordinator the namespace is absent and a module requiring
+    // it is refused as unsupported.
+    ...forkActivationOwner?.programExtensionImports,
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
@@ -1353,9 +1366,17 @@ export function buildDlopenImports(
       },
     }),
   };
+  // WHY: the fork-tables GC transit accessors are the transit provider's own
+  // Wasm functions and run no host code. A JavaScript wrapper would move every
+  // GC reference across the embedding boundary, which their table form never
+  // did, so they stay direct.
+  const directForkTablesImport = (name: string): boolean =>
+    name === FORK_TABLES_GC_TRANSIT_GET || name === FORK_TABLES_GC_TRANSIT_SET;
   const extensionImports: WebAssembly.Imports = importFailures
     ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) =>
-        [name, importFailures.wrapModule(imports)]))
+        [name, name === FORK_TABLES_MODULE
+          ? importFailures.wrapModule(imports, directForkTablesImport)
+          : importFailures.wrapModule(imports)]))
     : extensionModules;
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const decoder = new TextDecoder();
@@ -2063,6 +2084,9 @@ export function buildDlopenImports(
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
 
   function mapGuestModule(packetPtr: WasmGuestPointer, packetLength: number, action: number): number {
+    // libc's dlopen() reports this code as a threaded program that needs
+    // table barriers (libc/glue/dlopen.c).
+    if (refusesMapping) return -ERRNO.EOPNOTSUPP;
     if (!acquireMainDlopenLock()) return -22;
     let transaction = 0;
     try {
@@ -3696,9 +3720,10 @@ export async function centralizedWorkerMain(
     // and reject stale legacy fork artifacts before they can run.
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       forkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     // Fork state — captured by kernel_fork closure
     let forkResult = 0;
@@ -4276,8 +4301,9 @@ export async function centralizedWorkerMain(
         return 0; // ignored during unwind
       };
 
-      const dylinkForkActivationOwner = hasDylinkForkRole
+      const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -4326,7 +4352,7 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         dylinkForkActivationOwner,
-        hasDylinkForkRole
+        dylinkOwnerRole
           ? undefined
           : `pid=${pid}: main artifact lacks the dylink fork role capability`,
         processForkUnwindTag,
@@ -4536,7 +4562,10 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         forkEnvImports,
-        dlopenSupport.extensionImports,
+        {
+          ...dlopenSupport.extensionImports,
+          ...processContinuation.forkTablesImports(),
+        },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
         programBytes,
@@ -4923,6 +4952,7 @@ export async function centralizedWorkerMain(
         grouped?.wait32,
         installedGroupedSideModule(grouped),
         importFailures,
+        dylinkRefusesMapping(module, false),
       );
       const importObject = buildImportObject(
         importFailures,
@@ -6041,9 +6071,10 @@ export async function centralizedThreadWorkerMain(
       );
     }
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       threadForkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     let forkBufAddr = 0;
     const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
@@ -6367,11 +6398,12 @@ export async function centralizedThreadWorkerMain(
     const threadCppExceptionTag = createCppExceptionTag(ptrWidth);
     const threadForkUnwindTag = createForkUnwindTag();
     const replicaActivationOwner =
-      hasDylinkForkRole &&
+      dylinkOwnerRole &&
       threadProcessContinuation &&
       threadActivationRegistry &&
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -6412,7 +6444,7 @@ export async function centralizedThreadWorkerMain(
       threadLongjmpTag,
       threadCppExceptionTag,
       replicaActivationOwner,
-      hasDylinkForkRole
+      dylinkOwnerRole
         ? undefined
         : `pid=${pid} tid=${tid}: main artifact lacks the dylink fork role capability`,
       threadForkUnwindTag,
@@ -6428,6 +6460,7 @@ export async function centralizedThreadWorkerMain(
       grouped?.wait32,
       installedGroupedSideModule(grouped),
       importFailures,
+      dylinkRefusesMapping(module, hasForkInstrumentation),
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
@@ -6505,7 +6538,10 @@ export async function centralizedThreadWorkerMain(
         } satisfies WorkerToHostMessage);
       },
       threadForkEnvImports,
-      threadDlopenSupport.extensionImports,
+      {
+        ...threadDlopenSupport.extensionImports,
+        ...threadCoordinator?.forkTablesImports(),
+      },
     );
     const routedThreadImportObject = threadHostImportRuntime
       ? threadHostImportRuntime.routeImportObject(

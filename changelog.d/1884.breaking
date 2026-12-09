@@ -1,0 +1,9 @@
+**Link with `-ldl` if your program's plugins call `fork`.** A program that
+loads plugins with `dlopen` now keeps `fork` only when it is linked with
+`-ldl`. Before, starting threads was enough to keep it, so a threaded
+program without `-ldl` could load a plugin that forks. It now refuses such
+a plugin, and `dlerror()` reports that its activation failed. Add `-ldl` to
+the program's link to load plugins that fork again. Programs without `fork`
+can now load plugins built through the package system, which they used to
+refuse, and they need no resumable fork code, so they are smaller.
+[Plugins and fork](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md).

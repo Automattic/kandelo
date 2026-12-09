@@ -6,7 +6,6 @@ module.exports = function createFrameJournal(wide, wasmModule, { requireIndirect
   const committed = [];
   const bindings = [];
   function bind(getInstance, memory, publication, mode, failAt = 0) {
-    const resume = new WebAssembly.Table({ element: 'anyfunc', initial: 8 });
     const reserved = new Map();
     let pending = mode === 'rewind' ? committed.slice().reverse() : [];
     const state = { reservations: 0, calls: 0, consumed: 0, mode };
@@ -14,7 +13,6 @@ module.exports = function createFrameJournal(wide, wasmModule, { requireIndirect
     const descriptor = pointer(512);
     function header(address, offset) { return new DataView(memory.buffer).getUint32(address + offset, true); }
     const imports = {
-      __wpk_fork_resume_table: resume,
       __wpk_fork_frame_reserve(size) {
         state.reservations++;
         if (state.reservations === failAt) {
@@ -48,12 +46,19 @@ module.exports = function createFrameJournal(wide, wasmModule, { requireIndirect
         assert.equal(Number(size), pending[0].size);
         return pointer(pending[0].address);
       },
-      __wpk_fork_resume_peek() {
+    };
+    // kandelo.fork-tables.v1: the slot indexes the module's own exported table.
+    const forkTables = {
+      __kandelo_fork_resume_peek_v1() {
         if (requireIndirectGuard) assert(publication.reconciles > 0, 'generated indirect transport reconciles before replay routing');
         return pending.length ? pending[0].ordinal + 1 : 0;
       },
     };
     state.link = instance => {
+      const resume = instance.exports.__kandelo_fork_resume_table_v1;
+      assert(resume instanceof WebAssembly.Table, 'the module exports its resume table');
+      assert(!WebAssembly.Module.imports(wasmModule).some(entry => entry.name === '__wpk_fork_resume_table'),
+        'a fork-tables module does not import the ABI-56 resume table');
       const catalog = instance.exports.__wpk_fork_resume_catalog;
       const sections = WebAssembly.Module.customSections(wasmModule, 'kandelo.wpk_fork.resume_catalog');
       assert.equal(sections.length, 1);
@@ -86,7 +91,11 @@ module.exports = function createFrameJournal(wide, wasmModule, { requireIndirect
       }
       return 13;
     };
-    return { env: imports, h: { fork: state.fork, same: (left, right) => Number(left === right) } };
+    return {
+      env: imports,
+      'kandelo.fork-tables.v1': forkTables,
+      h: { fork: state.fork, same: (left, right) => Number(left === right) },
+    };
   }
   return { committed, bindings, bind };
 };

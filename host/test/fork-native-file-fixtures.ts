@@ -118,6 +118,7 @@ function assertProductionReplay(tool: string, directory: string): void {
     label: "native file smoke",
   });
   const instance = new WebAssembly.Instance(module, {
+    ...runtime.extensionImports,
     env: { memory, ...runtime.envImports },
     kernel: {
       kernel_fork() {

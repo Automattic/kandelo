@@ -308,4 +308,60 @@ describe("ForkResumeTable", () => {
       expect(table.table.get(slot)).toBe(thunk);
     }
   });
+
+  it("mirrors every slot into module-owned fork-tables resume tables", () => {
+    const table = new ForkResumeTable();
+    const legacy = wasmFunction();
+    const mainThunk = wasmFunction();
+    const sideThunk = wasmFunction();
+    const ownedMain = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+    const ownedSide = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+    // An ABI-56 activation dispatches through the shared imported table.
+    table.registerActivation(0, [{ functionOrdinal: 1, thunk: legacy }]);
+    table.registerActivation(1, [{ functionOrdinal: 4, thunk: mainThunk }], ownedMain);
+    table.registerActivation(2, [{ functionOrdinal: 2, thunk: sideThunk }], ownedSide);
+    const slots = [
+      [table.slotFor({ activationId: 0, functionOrdinal: 1 }), legacy],
+      [table.slotFor({ activationId: 1, functionOrdinal: 4 }), mainThunk],
+      [table.slotFor({ activationId: 2, functionOrdinal: 2 }), sideThunk],
+    ] as const;
+    // One slot names the same thunk in every table, so replay from any
+    // module can resume a frame of any other module.
+    for (const view of [table.table, ownedMain, ownedSide]) {
+      expect(view.length).toBe(table.table.length);
+      for (const [slot, thunk] of slots) expect(view.get(slot)).toBe(thunk);
+    }
+    expect(table.tableFor(1)).toBe(ownedMain);
+    expect(table.tableFor(0)).toBe(table.table);
+
+    table.unregisterActivation(2);
+    const [sideSlot] = slots[2];
+    expect(table.table.get(sideSlot)).toBeNull();
+    expect(ownedMain.get(sideSlot)).toBeNull();
+    // A reused slot is published to every remaining table.
+    const replacement = wasmFunction();
+    table.registerActivation(3, [{ functionOrdinal: 8, thunk: replacement }]);
+    expect(table.slotFor({ activationId: 3, functionOrdinal: 8 })).toBe(sideSlot);
+    expect(ownedMain.get(sideSlot)).toBe(replacement);
+  });
+
+  it("refuses a module table it cannot grow or that another activation owns", () => {
+    const table = new ForkResumeTable();
+    const thunk = wasmFunction();
+    const owned = new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+    table.registerActivation(1, [{ functionOrdinal: 1, thunk }], owned);
+    expect(() => table.registerActivation(2, [{ functionOrdinal: 1, thunk }], owned))
+      .toThrow("another activation owns");
+    const bounded = new WebAssembly.Table({ element: "anyfunc", initial: 1, maximum: 1 });
+    expect(() => table.registerActivation(3, [{ functionOrdinal: 1, thunk }], bounded))
+      .toThrow(RangeError);
+    expect(() => table.slotFor({ activationId: 3, functionOrdinal: 1 })).toThrow("not registered");
+    // The failed registration left no thunk behind in the surviving tables.
+    for (let slot = 2; slot < table.table.length; slot++) {
+      expect(table.table.get(slot)).toBeNull();
+      if (slot < owned.length) expect(owned.get(slot)).toBeNull();
+    }
+    table.registerActivation(3, [{ functionOrdinal: 1, thunk }]);
+    expect(owned.get(table.slotFor({ activationId: 3, functionOrdinal: 1 }))).toBe(thunk);
+  });
 });

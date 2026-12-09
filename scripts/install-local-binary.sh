@@ -523,6 +523,7 @@ install_local_binary() {
     case "$declared_policy" in
         auto)
             local artifact_role=executable role_status=0 imports_kernel_fork=0
+            local maps_modules=0
             wasm_imports_kernel_fork "$src" && imports_kernel_fork=1
             # `dylink.0` is an exact Wasm custom-section name, so it is present
             # as plain bytes. Use that only as a cheap prefilter: structural
@@ -543,7 +544,17 @@ install_local_binary() {
                 echo "install_local_binary: fork optimization requires a raw fork executable: $src" >&2
                 return 1
             fi
-            if { [ "$imports_kernel_fork" = 1 ] || [ "$artifact_role" = side-module ]; } \
+            # A program that can map modules needs the instrumenter's table
+            # barriers even without fork: each pthread Worker has its own
+            # function table, and the hosts refuse to map modules into an
+            # uninstrumented program that can start threads
+            # (docs/fork-instrumentation.md, "Fork sinks and compiler facts").
+            if [ "$artifact_role" = executable ] && [ "$imports_kernel_fork" = 0 ] \
+                && wasm_imports_module_mapper "$src"; then
+                maps_modules=1
+            fi
+            if { [ "$imports_kernel_fork" = 1 ] || [ "$maps_modules" = 1 ] \
+                    || [ "$artifact_role" = side-module ]; } \
                 && ! wasm_has_complete_fork_instrumentation "$src"; then
                 # WHY reject every partial ABI marker before reinstrumenting:
                 # adding a second copy can turn one stale descriptor or frame

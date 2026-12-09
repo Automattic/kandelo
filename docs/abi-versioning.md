@@ -663,6 +663,20 @@ never kernel heap that a Wasm memory cannot give back: at most
 `MAX_MARKER_WRAPPER_DEPTH + 1` passes over a file of at most 64 MiB
 (`crates/runtime-core/src/side_module_variant.rs`, `admit_variant`).
 
+### Fork continuation tables extension
+
+`kandelo.fork-tables.v1` replaces the two tables ABI-56 fork
+instrumentation imports, `env.__wpk_fork_resume_table` and
+`env.__wpk_fork_ref_gc_transit`, with a module-defined, exported resume
+table and two transit accessor functions. Imported tables moved the
+program's function table off index 0. The instrumenter now emits this form,
+and every newly instrumented module requires the extension. The `env`
+entries stay in the snapshot's fork contract because existing artifacts
+still import them and both hosts still serve them. Every program-surface
+section, the program digest and `HOST_ADAPTER_VERSION` are unchanged. See
+[program extensions](program-extensions.md#fork-continuation-tables-version-1)
+and [fork instrumentation](fork-instrumentation.md#resume-and-transit-tables).
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

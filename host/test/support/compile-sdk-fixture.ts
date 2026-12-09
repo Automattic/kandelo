@@ -2,6 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stampFixtureAbiContract } from "./stamp-abi-contract";
+
+export { stampFixtureAbiContract };
 
 interface FixtureOptions {
   forkInstrument?: boolean;
@@ -19,17 +22,6 @@ function makeFixtureScratch(): string {
   const base = join(root, "target", "host-fs-test-scratch");
   mkdirSync(base, { recursive: true });
   return mkdtempSync(join(base, "sdk-fixture-"));
-}
-
-/** Apply the same ABI digest as the normal package and fixture builders. */
-export function stampFixtureAbiContract(programPath: string): void {
-  const configured = process.env.WASM_POSIX_XTASK_BIN;
-  const target = configured ? undefined
-    : execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
-  execFileSync(configured ?? "cargo", [
-    ...(configured ? [] : ["run", "-p", "xtask", "--target", target!, "--quiet", "--"]),
-    "stamp-abi-contract", programPath,
-  ], { cwd: root, stdio: "pipe" });
 }
 
 /** Build and stamp a test-owned guest using the current SDK and ABI contract. */

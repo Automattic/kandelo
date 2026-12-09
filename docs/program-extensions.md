@@ -501,6 +501,13 @@ are defined.
 | Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
 | TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
 
+A negative result is a negated errno. `ENOEXEC` means the module is
+not a loader v1 side module for the program's pointer width.
+`EOPNOTSUPP` means the program cannot map modules: it can start threads
+but lacks the instrumenter's table barriers
+([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
+Libc's `dlerror()` names both causes.
+
 Inspection returns the module's needed names, import rows and symbol
 index in one transfer. Libc selects providers and builds a binding
 vector before calling Map. The stable record contains addresses for
@@ -698,6 +705,48 @@ do not receive `EINTR` from these operations.
 The host-to-kernel request, argument descriptors and image registration are
 adapter-versioned. A program discovers the request number from the packet.
 The ABI-56 program digest does not include any of these adapter details.
+
+## Fork continuation tables version 1
+
+Module `kandelo.fork-tables.v1` lets a fork-instrumented module import no
+tables. ABI-56 fork instrumentation imports two: the resume table
+`env.__wpk_fork_resume_table` (funcref) and the Wasm-GC transit table
+`env.__wpk_fork_ref_gc_transit` (anyref). Imported tables take the lowest
+table indices, so the program's own function table moved from index 0 to 2.
+Some engines compile `call_indirect` through a nonzero table much more
+slowly; Chromium's baseline tier made every C function-pointer call in an
+instrumented program pay for it. With this interface the program's
+function table keeps its index.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_resume_peek_v1` | `(i32) -> i32` | Slot of the next replay frame's resume thunk, or 0 |
+| `__kandelo_fork_gc_transit_get_v1` | `(i32) -> anyref` | Read one Wasm-GC transit slot |
+| `__kandelo_fork_gc_transit_set_v1` | `(i32, anyref) -> ()` | Write one Wasm-GC transit slot |
+
+The peek's argument is a diagnostic type index, as for the ABI-56
+`env.__wpk_fork_resume_peek`. A module importing the peek must export one
+32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
+maximum. The returned slot indexes that table. The host grows it and keeps
+every slot identical to the process-wide resume table, so a slot names the
+same thunk in every main and side module of the Worker. A thunk may belong
+to another module because replay can resume a side module's frame from the
+main program's transport, and the reverse. A module imports only the
+functions it calls: one without Wasm-GC state has no transit imports.
+
+The transit accessors read and write the same host-owned slots that ABI-56
+modules import as a table. The host's fixed provider module exports both the
+table and the accessors, so a GC reference never crosses the JavaScript
+boundary in either form. Slot contents and their transaction lifetime are
+unchanged.
+
+The instrumenter emits this form for every module it instruments. Existing
+ABI-56 artifacts keep their `env` tables and run unchanged; neither the base
+snapshot nor the program digest changes. Admission refuses a module that
+mixes the `env` resume table, peek or transit table with this interface,
+imports an unknown name or signature, or imports the peek without the
+exported table. A host without the interface refuses the module before
+instantiation.
 
 ## Shared-memory execution and private growth
 

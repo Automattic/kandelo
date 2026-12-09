@@ -262,13 +262,23 @@ impl NativeRuntime {
                 budget,
             )?))
         };
-        let mut function =
-            |source, name, ty| provider(source, module, name, EntityType::Function(ty));
-        let reserve = function(local.map(|p| p.reserve), names::IMPORT_FRAME_RESERVE, pp)?;
-        let commit = function(local.map(|p| p.commit), names::IMPORT_FRAME_COMMIT, pv)?;
-        let next = function(local.map(|p| p.next), names::IMPORT_FRAME_NEXT, pp)?;
-        let peek = function(local.map(|p| p.peek), names::IMPORT_FRAME_PEEK, pp)?;
-        let resume_peek = function(local.map(|p| p.resume_peek), names::IMPORT_RESUME_PEEK, ii)?;
+        let mut function_in = |source, module, name, ty| {
+            provider(source, module, name, EntityType::Function(ty))
+        };
+        let reserve = function_in(local.map(|p| p.reserve), module, names::IMPORT_FRAME_RESERVE, pp)?;
+        let commit = function_in(local.map(|p| p.commit), module, names::IMPORT_FRAME_COMMIT, pv)?;
+        let next = function_in(local.map(|p| p.next), module, names::IMPORT_FRAME_NEXT, pp)?;
+        let peek = function_in(local.map(|p| p.peek), module, names::IMPORT_FRAME_PEEK, pp)?;
+        // WHY: the resume slot indexes this module's own exported table, so
+        // the peek comes from the interface that defines that contract rather
+        // than the ABI-56 `env` import paired with an imported table.
+        let resume_peek = function_in(
+            local.map(|p| p.resume_peek),
+            names::IMPORT_FORK_TABLES_MODULE,
+            names::IMPORT_RESUME_PEEK,
+            ii,
+        )?;
+        let mut function = |source, name, ty| function_in(source, module, name, ty);
         let vector_begin = function(
             local.map(|p| p.vector_begin),
             names::IMPORT_REFERENCE_VECTOR_BEGIN,
@@ -304,15 +314,12 @@ impl NativeRuntime {
             Some(LocalContinuationEntities::Linked {
                 resume_table,
                 unwind_tag,
-            }) => Some((Provider::Source(resume_table), Provider::Source(unwind_tag))),
+            }) => Some((Some(Provider::Source(resume_table)), Provider::Source(unwind_tag))),
             Some(LocalContinuationEntities::Generated { .. }) => None,
+            // The resume table is defined below, after any source tables, so
+            // the program's function table keeps its index.
             None => Some((
-                provider(
-                    None,
-                    module,
-                    names::IMPORT_RESUME_TABLE,
-                    EntityType::Table(table_type(1, None)),
-                )?,
+                None,
                 provider(
                     None,
                     names::IMPORT_UNWIND_TAG_MODULE,
@@ -488,10 +495,17 @@ impl NativeRuntime {
             }
         }
         let (resume_table, unwind_tag) = if let Some((table, tag)) = linked {
-            (
-                table.resolve(&mut imports, Reencode::table_index)?,
-                tag.resolve(&mut imports, Reencode::tag_index)?,
-            )
+            let table = match table {
+                Some(table) => table.resolve(&mut imports, Reencode::table_index)?,
+                None => {
+                    // The host grows this table and mirrors every activation's
+                    // resume slots into it, so it has no maximum.
+                    let table = declarations.table(table_type(1, None), None)?;
+                    declarations.export(names::EXPORT_RESUME_TABLE, ExportKind::Table, table)?;
+                    table
+                }
+            };
+            (table, tag.resolve(&mut imports, Reencode::tag_index)?)
         } else {
             let Some(LocalContinuationEntities::Generated { resume_slots }) =
                 local.map(|p| p.entities)

@@ -6,6 +6,7 @@ import { describe, it, expect } from "vitest";
 import {
   createCppExceptionTag,
   createLongjmpTag,
+  dylinkRefusesMapping,
   parseDylinkSection,
   loadSharedLibrary,
   loadSharedLibrarySync,
@@ -31,6 +32,10 @@ import { fileURLToPath } from "node:url";
 import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
+import {
+  FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+} from "../src/generated/program-extensions";
 import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -234,7 +239,9 @@ interface TestForkActivationOwner {
  *
  * The real worker binds state arenas and typed codecs. These fixtures never
  * execute a continuation, so inert functions are sufficient; tables and the
- * private exception tag still use their exact WebAssembly types.
+ * private exception tag still use their exact WebAssembly types. The owner
+ * serves both fork-table forms: ABI-56 `env` tables and the
+ * `kandelo.fork-tables.v1` namespace that current instrumentation imports.
  */
 function createTestForkActivationOwner(
   firstActivationId = 1,
@@ -254,6 +261,15 @@ function createTestForkActivationOwner(
   let nextActivationId = firstActivationId;
 
   const owner: DylinkForkActivationOwner = {
+    processForks: true,
+    programExtensionImports: {
+      [FORK_TABLES_MODULE]: {
+        [FORK_TABLES_RESUME_PEEK]: () => {
+          throw new Error("test fork owner never replays a continuation");
+        },
+        ...gcTransit.accessors,
+      },
+    },
     prepare(request) {
       const activationId = request.replayActivationId ?? nextActivationId++;
       prepares.push(request);
@@ -829,8 +845,15 @@ describe.skipIf(!hasCompiler())("synchronous loading (loadSharedLibrarySync)", (
 
 });
 
+/**
+ * Loader options whose extension imports come from the assigned activation
+ * owner, as `buildDlopenImports` composes them for a process Worker.
+ */
 function createSideForkLoadOptions(): LoadSharedLibraryOptions {
   return {
+    get programExtensionImports() {
+      return this.forkActivationOwner?.programExtensionImports;
+    },
     memory: new WebAssembly.Memory({ initial: 1, maximum: 100, shared: true }),
     table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
     stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
@@ -1351,6 +1374,62 @@ describe("side-module fork contract", () => {
     ]);
   });
 
+  // A program that can dlopen but has no fork entry owns activations without
+  // fork (dylinkActivationOwnerRole): side modules load whether or not they
+  // are fork-instrumented, and none may import env.fork.
+  it("loads a raw side module in a process without fork", () => {
+    const wasmBytes = buildDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (func (export "raw_value") (result i32) i32.const 17))
+    `, "raw-side-without-fork");
+    const testOwner = createTestForkActivationOwner();
+    const options = createSideForkLoadOptions();
+    options.forkActivationOwner = { ...testOwner.owner, processForks: false };
+
+    const loaded = loadSharedLibrarySync("libraw-no-fork.so", wasmBytes, options);
+    expect((loaded.exports.raw_value as () => number)()).toBe(17);
+    expect(loaded.activationId).toBeUndefined();
+    expect(testOwner.prepares).toEqual([]);
+  });
+
+  it("loads a fork-instrumented side module in a process without fork", () => {
+    const wasmBytes = buildInstrumentedDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (import "env" "host_value" (func $host_value (result i32)))
+        (func (export "side_value") (result i32)
+          call $host_value
+          i32.const 1
+          i32.add))
+    `, "side-boundary-without-fork-process");
+    const testOwner = createTestForkActivationOwner(22);
+    const options = createSideForkLoadOptions();
+    options.globalSymbols.set("host_value", () => 16);
+    options.forkActivationOwner = { ...testOwner.owner, processForks: false };
+
+    const loaded = loadSharedLibrarySync("libside-no-fork.so", wasmBytes, options);
+    expect(loaded.activationId).toBe(22);
+    expect((loaded.exports.side_value as () => number)()).toBe(17);
+  });
+
+  it("refuses a side module that imports env.fork in a process without fork", () => {
+    const wasmBytes = buildInstrumentedDylinkWat(`
+      (module
+        (import "env" "memory" (memory 1 100 shared))
+        (import "env" "fork" (func $fork (result i32)))
+        (func (export "side_fork") (result i32) call $fork))
+    `, "side-fork-without-fork-process");
+    const testOwner = createTestForkActivationOwner();
+    const options = createSideForkLoadOptions();
+    options.forkActivationOwner = { ...testOwner.owner, processForks: false };
+
+    expect(() => loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options))
+      .toThrow(/this program cannot fork, so it cannot load a library that imports env\.fork/);
+    expect(testOwner.prepares).toEqual([]);
+    expect(options.loadedLibraries.size).toBe(0);
+  });
+
   it("validates ABI 43 reconstruction metadata before side-module instantiation", () => {
     // Export every reserved function name so the loader takes the complete
     // ABI-43 path. Deliberately give the stubs the wrong signatures and omit
@@ -1366,6 +1445,7 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     let prepareCalls = 0;
     options.forkActivationOwner = {
+      processForks: true,
       prepare() {
         prepareCalls++;
         throw new Error("must not prepare an invalid artifact");
@@ -1424,6 +1504,7 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     let prepareCalls = 0;
     options.forkActivationOwner = {
+      processForks: true,
       prepare() {
         prepareCalls++;
         throw new Error("must not prepare an ABI-mismatched artifact");
@@ -1577,6 +1658,8 @@ describe("side-module fork contract", () => {
     const observedGlobals: unknown[] = [];
     const observedTables: unknown[] = [];
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1642,6 +1725,8 @@ describe("side-module fork contract", () => {
     options.table.grow(1);
     options.globalSymbols.set("main_callback", callback);
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1692,6 +1777,8 @@ describe("side-module fork contract", () => {
     options.table.set(1, callback);
     options.globalSymbols.set("main_callback", callback);
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1726,6 +1813,8 @@ describe("side-module fork contract", () => {
     options.table.grow(2);
     const index = options.table.length;
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1768,6 +1857,8 @@ describe("side-module fork contract", () => {
     options.globalSymbols.set("main_callback", callback);
     options.got.set("main_callback", new WebAssembly.Global({ value: "i32", mutable: true }, 0));
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return { ...testOwner.owner.prepare(request), replayImportState: "resolved" };
       },
@@ -1798,6 +1889,8 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     options.globalSymbols.set("main_callback", () => 0);
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         return {
           ...testOwner.owner.prepare(request),
@@ -1846,6 +1939,8 @@ describe("side-module fork contract", () => {
     const testOwner = createTestForkActivationOwner(62);
     const options = createSideForkLoadOptions();
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -1883,6 +1978,8 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     options.table.grow(1);
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         return {
@@ -2013,6 +2110,8 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     options.globalSymbols.set("fork", () => 123);
     options.forkActivationOwner = {
+      processForks: true,
+      programExtensionImports: testOwner.owner.programExtensionImports,
       prepare(request) {
         const prepared = testOwner.owner.prepare(request);
         const { fork: _fork, ...envWithoutFork } = prepared.env;
@@ -3461,5 +3560,29 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
             (catch $exc))))
     `, "tag"), createLoadOptions());
     expect((lib.exports.throw_and_catch as Function)()).toBe(42);
+  });
+});
+
+describe("dylinkRefusesMapping", () => {
+  // A module whose only content is one function import of type () -> ().
+  const importing = (module: string, name: string): WebAssembly.Module => {
+    const encoder = new TextEncoder();
+    const moduleName = encoder.encode(module);
+    const fieldName = encoder.encode(name);
+    const body = [1, moduleName.length, ...moduleName, fieldName.length, ...fieldName, 0, 0];
+    return new WebAssembly.Module(new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+      0x02, body.length, ...body,
+    ]));
+  };
+
+  it("refuses mappings in an uninstrumented program that can start threads", () => {
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), false)).toBe(true);
+  });
+
+  it("allows mappings with table barriers or a single table", () => {
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_clone"), true)).toBe(false);
+    expect(dylinkRefusesMapping(importing("kernel", "kernel_exit"), false)).toBe(false);
   });
 });

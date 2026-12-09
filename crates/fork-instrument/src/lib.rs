@@ -118,6 +118,10 @@ pub enum PlanSource {
     Builtin,
     /// The sink analysis with compiler facts.
     Facts,
+    /// A main program that can dlopen but has no fork entry, under
+    /// traced-entries: no function is instrumented, because the hosts only
+    /// coordinate a side module's fork in a main program with the fork entry.
+    NoForkEntry,
 }
 
 impl PlanSource {
@@ -126,6 +130,7 @@ impl PlanSource {
             PlanSource::Closure => "closure",
             PlanSource::Builtin => "builtin",
             PlanSource::Facts => "facts",
+            PlanSource::NoForkEntry => "no-fork-entry",
         }
     }
 }

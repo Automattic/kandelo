@@ -117,7 +117,9 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1")(
   { timeout: 120_000 },
   async () => {
     const linked = new WebAssembly.Module(readFileSync(join(fixtureDir, "process-dynsym-threaded.linked.wasm")));
-    expect(WebAssembly.Module.imports(linked)).toContainEqual({
+    // Threads alone no longer keep fork: the instrumenter's table barriers
+    // reconcile each Worker's table (docs/fork-instrumentation.md).
+    expect(WebAssembly.Module.imports(linked)).not.toContainEqual({
       module: "kernel", name: "kernel_fork", kind: "function",
     });
     const path = "/lib/threaded-plugin.so";

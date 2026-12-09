@@ -21,12 +21,18 @@ import {
   MEMORY_GROUP_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
   MEMORY_GROUP_GROWTH_IMPORT,
+  FORK_TABLES_FUNCTIONS,
+  FORK_TABLES_MODULE,
 } from "./generated/program-extensions";
 
 interface Import { readonly module: string; readonly name: string; readonly kind: string }
+interface ValueType { readonly code: number; readonly heapType?: number; readonly shared: boolean }
 interface FunctionImport {
   readonly module: string; readonly name: string;
-  readonly signature: { readonly params: readonly number[]; readonly results: readonly number[] };
+  readonly signature: {
+    readonly params: readonly number[]; readonly results: readonly number[];
+    readonly paramTypes?: readonly ValueType[]; readonly resultTypes?: readonly ValueType[];
+  };
 }
 /** Each implemented extension module and its single `(pointer, i32, i32) -> i32` import. */
 const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
@@ -38,8 +44,36 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [PSYNC_MODULE, PSYNC_IMPORT],
   [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
 ]);
-const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT]);
-const implemented = new Set<string>(EXTENSION_IMPORTS.keys());
+const FORK_TABLES_SIGNATURES: ReadonlyMap<string, (typeof FORK_TABLES_FUNCTIONS)[number]> =
+  new Map(FORK_TABLES_FUNCTIONS.map((entry) => [entry.name, entry]));
+/** The ABI-56 `env` imports that `kandelo.fork-tables.v1` replaces. */
+const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
+  "__wpk_fork_resume_table", "__wpk_fork_resume_peek", "__wpk_fork_ref_gc_transit",
+]);
+const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
+  ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
+]);
+const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), FORK_TABLES_MODULE]);
+
+/** Nullable abstract `any`, in either binary spelling. */
+function isAnyref(type: ValueType | undefined, code: number | undefined): boolean {
+  if (type === undefined) return code === 0x6e;
+  return !type.shared && (type.code === 0x6e || (type.code === 0x63 && type.heapType === -0x12));
+}
+
+function matchesForkTablesSignature(
+  actual: FunctionImport["signature"],
+  expected: (typeof FORK_TABLES_FUNCTIONS)[number],
+): boolean {
+  const same = (
+    codes: readonly number[],
+    types: readonly ValueType[] | undefined,
+    wanted: readonly number[],
+  ) => codes.length === wanted.length && wanted.every((code, index) =>
+    code === 0x6e ? isAnyref(types?.[index], codes[index]) : codes[index] === code);
+  return same(actual.params, actual.paramTypes, expected.params)
+    && same(actual.results, actual.resultTypes, expected.results);
+}
 
 /** Artifact policy for the explicitly selected shared-memory backend. */
 export const GROUPED_WORKER_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -70,7 +104,26 @@ export function describeProgramExtensionFailures(
     failures.push("artifact mixes the ABI-56 loader with the process-owned loader");
   }
 
+  if (supported.has(FORK_TABLES_MODULE)
+      && imports.some((entry) => entry.module === FORK_TABLES_MODULE)
+      && imports.some((entry) => entry.module === "env" && ABI56_FORK_TABLE_IMPORTS.has(entry.name))) {
+    failures.push(`artifact mixes ABI-56 fork table imports with ${FORK_TABLES_MODULE}`);
+  }
+
   for (const entry of imports) {
+    if (entry.module === FORK_TABLES_MODULE && supported.has(FORK_TABLES_MODULE)) {
+      const identity = `${entry.module}.${entry.name}`;
+      const expected = FORK_TABLES_SIGNATURES.get(entry.name);
+      if (expected === undefined || entry.kind !== "function") {
+        failures.push(`unsupported import in program extension ${identity} (${entry.kind})`);
+        continue;
+      }
+      const matches = functions.filter(candidate => candidate.module === entry.module && candidate.name === entry.name);
+      if (matches.length !== 1 || !matchesForkTablesSignature(matches[0]!.signature, expected)) {
+        failures.push(`${identity} has an incompatible function signature`);
+      }
+      continue;
+    }
     if (entry.module === MEMORY_GROUP_MODULE && supported.has(MEMORY_GROUP_MODULE)) {
       if (entry.name !== MEMORY_GROUP_IMPORT || entry.kind !== "memory"
           || memoryPointerWidths.length !== 1 || memoryPointerWidths[0] !== 4) {

@@ -442,6 +442,52 @@ pub mod stack_fault_v1 {
     pub const IMPORT: &str = "__kandelo_stack_fault_v1";
 }
 
+/// Fork-continuation tables owned without table imports.
+///
+/// WHY: an imported table takes the lowest table indices, which moves the
+/// program's own function table from index 0. Some engines compile
+/// `call_indirect` through a nonzero table much more slowly (Chromium's
+/// baseline tier), so every C function-pointer call paid for the two
+/// ABI-56 fork tables, `env.__wpk_fork_resume_table` and
+/// `env.__wpk_fork_ref_gc_transit`. A module importing this interface
+/// defines and exports its own resume table instead, and reaches the
+/// host-owned Wasm-GC transit slots through function imports, which do not
+/// shift table indices. Programs built before it keep the `env` tables.
+pub mod fork_tables_v1 {
+    pub const MODULE: &str = "kandelo.fork-tables.v1";
+    /// `(type_diagnostic: i32) -> i32`. The process-wide resume slot of the
+    /// next replay frame, or 0 when none is selected. The slot indexes the
+    /// caller's own exported [`RESUME_TABLE_EXPORT`], which the host keeps
+    /// identical to every other activation's resume table.
+    pub const RESUME_PEEK: &str = "__kandelo_fork_resume_peek_v1";
+    /// `(slot: i32) -> anyref`. Read one transaction-local Wasm-GC transit slot.
+    pub const GC_TRANSIT_GET: &str = "__kandelo_fork_gc_transit_get_v1";
+    /// `(slot: i32, value: anyref) -> ()`. Write one transit slot.
+    pub const GC_TRANSIT_SET: &str = "__kandelo_fork_gc_transit_set_v1";
+    /// A module importing [`RESUME_PEEK`] exports a nullable funcref table
+    /// with 32-bit indices and no maximum under this name. The host grows it
+    /// and fills its slots before the module can fork or replay.
+    pub const RESUME_TABLE_EXPORT: &str = "__kandelo_fork_resume_table_v1";
+
+    /// The value types of each function, in the binary shorthand encoding:
+    /// i32 `0x7f`, nullable `anyref` `0x6e`.
+    pub const I32: u8 = 0x7f;
+    pub const ANYREF: u8 = 0x6e;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (RESUME_PEEK, &[I32], &[I32]),
+        (GC_TRANSIT_GET, &[I32], &[ANYREF]),
+        (GC_TRANSIT_SET, &[I32, ANYREF], &[]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -464,7 +510,9 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 
 /// Whether a name is one of the extension functions, imported from any module.
 pub fn is_extension_import_name(name: &str) -> bool {
-    name == memory_group_growth_v1::IMPORT || EXTENSIONS.iter().any(|(_, import)| *import == name)
+    name == memory_group_growth_v1::IMPORT
+        || fork_tables_v1::function(name).is_some()
+        || EXTENSIONS.iter().any(|(_, import)| *import == name)
 }
 
 /// Independently versioned trusted-group memory layout. Not a base env import.
