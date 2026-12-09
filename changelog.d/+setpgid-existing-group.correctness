@@ -1,0 +1,1 @@
+`setpgid()` no longer lets a process join a process group that does not exist. Joining another group now needs a process in that group in the caller's session, as POSIX requires; otherwise the call fails with `EPERM`, which is what Ruby's `spawn(pgroup:)` tests expect.

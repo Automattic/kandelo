@@ -157,6 +157,7 @@ const TEST_PROGRAMS = [
   "mmap_file_test.c",
   "mremap_madvise_test.c",
   "clock_getcpuclockid_test.c",
+  "setpgid_group_test.c",
   "cpu_time_test.c",
   "syscall_cp_offset_test.c",
   "select_signal_test.c",
@@ -240,6 +241,7 @@ const WASM64_TEST_PROGRAMS = [...new Set([
 
 const FORK_INSTRUMENTED_PROGRAMS = new Set([
   "channel_request_validation_test.c",
+  "setpgid_group_test.c",
   "cpu_time_test.c",
   "shm_mapping_fence_test.c",
   "epoll_semantics_test.c",

@@ -7798,60 +7798,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         }
 
         // UID/GID
-        90 => {
-            // SYS_SETPGID
-            let pid = a1 as u32;
-            let pgid = a2 as u32;
-            let _gkl = GklGuard::acquire();
-            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            let caller_pid = table.current_pid();
-            let effective_pid = if pid == 0 { caller_pid } else { pid };
-            if effective_pid == caller_pid {
-                // Self — use syscalls::sys_setpgid
-                match table.current_process_and_advisory_locks() {
-                    Some((proc, advisory_locks)) => match syscalls::sys_setpgid(proc, pid, pgid) {
-                        Ok(()) => {
-                            let mut host = WasmHostIO;
-                            deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-                            0
-                        }
-                        Err(e) => -(e as i32),
-                    },
-                    None => -(Errno::ESRCH as i32),
-                }
-            } else if (pgid as i32) < 0 {
-                -(Errno::EINVAL as i32)
-            } else {
-                let new_pgid = if pgid == 0 { effective_pid } else { pgid };
-                let caller_sid = match table.get(caller_pid) {
-                    Some(caller) => caller.sid,
-                    None => return -(Errno::ESRCH as i32),
-                };
-                match table.get_mut(effective_pid) {
-                    Some(target) => {
-                        // POSIX: can only setpgid on a child of the calling process
-                        if target.ppid != caller_pid {
-                            -(Errno::ESRCH as i32)
-                        } else if target.has_exec {
-                            // POSIX: cannot setpgid on a child that has called exec
-                            -(Errno::EACCES as i32)
-                        } else if target.sid != caller_sid {
-                            // POSIX: both processes must be in the same session
-                            -(Errno::EPERM as i32)
-                        } else if target.is_session_leader {
-                            // POSIX: cannot change pgid of a session leader
-                            -(Errno::EPERM as i32)
-                        } else {
-                            target.pgid = new_pgid;
-                            table.prune_empty_limbo_groups();
-                            crate::wait_park::note_children_changed();
-                            0
-                        }
-                    }
-                    None => -(Errno::ESRCH as i32),
-                }
-            }
-        }
+        90 => kernel_setpgid(a1 as u32, a2 as u32), // SYS_SETPGID
         91 => {
             // SYS_GETSID
             let _gkl = GklGuard::acquire();
@@ -11742,16 +11689,71 @@ pub extern "C" fn kernel_getpgrp() -> u32 {
 }
 
 /// Set the process group ID. Returns 0 on success, or negative errno.
+///
+/// POSIX: a process may join only a group that already exists in the
+/// caller's session, unless the group is its own new one (pgid == pid).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_setpgid(pid: u32, pgid: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_setpgid(proc, pid, pgid) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let caller_pid = table.current_pid();
+    let effective_pid = if pid == 0 { caller_pid } else { pid };
+    if (pgid as i32) < 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    let new_pgid = if pgid == 0 { effective_pid } else { pgid };
+    let caller_sid = match table.get(caller_pid) {
+        Some(caller) => caller.sid,
+        None => return -(Errno::ESRCH as i32),
     };
-    let mut host = WasmHostIO;
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
+    let joins_missing_group =
+        new_pgid != effective_pid && !table.process_group_in_session(new_pgid, caller_sid);
+    if effective_pid == caller_pid {
+        match table.current_process_and_advisory_locks() {
+            Some((proc, advisory_locks)) => {
+                let result = if proc.is_session_leader {
+                    -(Errno::EPERM as i32)
+                } else if joins_missing_group {
+                    -(Errno::EPERM as i32)
+                } else {
+                    match syscalls::sys_setpgid(proc, pid, pgid) {
+                        Ok(()) => 0,
+                        Err(e) => -(e as i32),
+                    }
+                };
+                let mut host = WasmHostIO;
+                deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+                result
+            }
+            None => -(Errno::ESRCH as i32),
+        }
+    } else {
+        match table.get_mut(effective_pid) {
+            Some(target) => {
+                // POSIX: can only setpgid on a child of the calling process
+                if target.ppid != caller_pid {
+                    -(Errno::ESRCH as i32)
+                } else if target.has_exec {
+                    // POSIX: cannot setpgid on a child that has called exec
+                    -(Errno::EACCES as i32)
+                } else if target.sid != caller_sid {
+                    // POSIX: both processes must be in the same session
+                    -(Errno::EPERM as i32)
+                } else if target.is_session_leader {
+                    // POSIX: cannot change pgid of a session leader
+                    -(Errno::EPERM as i32)
+                } else if joins_missing_group {
+                    -(Errno::EPERM as i32)
+                } else {
+                    target.pgid = new_pgid;
+                    table.prune_empty_limbo_groups();
+                    crate::wait_park::note_children_changed();
+                    0
+                }
+            }
+            None => -(Errno::ESRCH as i32),
+        }
+    }
 }
 
 /// Get the session ID. Returns session ID on success, or negative errno.
