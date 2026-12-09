@@ -1511,11 +1511,11 @@ the compiler entry point, which prepares Rust executable outputs before
 Cargo runs build scripts or programs. C/C++ links retain their normal
 explicit preparation step.
 
-The experimental wasm32 Fortran toolchain is built by
-`flang-browser-bundle`. Its `flang.zip` contains the compiler, the
-`flang(1)` manual, the static runtime and the intrinsic modules.
-The canonical shell currently omits this bundle, so it is unavailable
-through `./run.sh partial shell`.
+The experimental wasm32 Fortran toolchain is built by the optional `flang`
+package, and `flang-browser-bundle` stages its output as `flang.zip`. That
+archive contains the compiler, the `flang(1)` manual, the static runtime and
+the intrinsic modules. The canonical shell currently omits this bundle, so it
+is unavailable through `./run.sh partial shell`.
 
 Programs linked here carry the `kandelo.abi.contract` digest, as programs
 linked by the build machine's SDK do: `cc` stamps it on every executable

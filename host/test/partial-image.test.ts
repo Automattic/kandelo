@@ -34,7 +34,7 @@ const manifest: PartialManifest | null = existsSync(manifestPath)
   : null;
 
 function fortranSmokeProbe(): string {
-  const fixtures = join(repoRoot, "packages/registry/flang-browser-bundle/fixtures");
+  const fixtures = join(repoRoot, "packages/registry/flang/fixtures");
   return [
     "flang --version",
     "cat > interop.c <<'KANDELO_C_SOURCE'",
