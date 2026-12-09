@@ -35306,42 +35306,11 @@ libs = ["lib/libF3b.a"]
 
     #[test]
     fn kernel_key_changes_when_cargo_config_changes() {
-        // Regression test for the reported bug: the kernel's cache key did
-        // not fold `.cargo/config.toml`, so editing kernel codegen/link
-        // flags there (e.g. rustflags) left a stale kernel cached under an
-        // unchanged key. Copy the real repo into a temp dir, compute the
-        // kernel's cache key, mutate `.cargo/config.toml`, recompute, and
-        // assert the key moved. All build-input resolution (including
-        // `cargo:<crate>` expansion) is anchored at the process-wide
-        // `repo_root()`, not at the manifest's own directory, so the repo
-        // root override is installed to point at the temp copy for the
-        // duration of both computations.
-        let src = crate::repo_root();
-        let tmp = tempdir("kernel-cargo-config");
-        // Copy inputs, not unrelated mutable build products. In particular,
-        // private musl scratch trees may disappear during SDK publication.
-        let mut inputs = BTreeSet::new();
-        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS {
-            match input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX) {
-                Some(name) => inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, name).unwrap()),
-                None => { inputs.insert(input.to_string()); }
-            }
-        }
-        inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, "kandelo").unwrap());
-        inputs.extend(fork_instrument_tool_input_paths(&src).unwrap());
-        inputs.extend(["Cargo.toml", "Cargo.lock", "crates", "tools/xtask", "packages/registry/kernel"]
-            .into_iter().map(str::to_string));
-        for relative in inputs {
-            let source = src.join(&relative);
-            let destination = tmp.join(&relative);
-            if source.is_dir() {
-                copy_dir_recursive(&source, &destination).expect("copy declared input directory");
-            } else {
-                fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                fs::copy(source, destination).expect("copy declared input file");
-            }
-        }
-        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        // Changes to Cargo codegen flags must invalidate the kernel's cache key.
+        // Cargo metadata loads the whole workspace, so copy its members as well
+        // as the kernel's transitive build inputs before changing the config.
+        let tmp = checkout_copy_for_key_measurement("kernel-cargo-config");
+        let repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
 
         let reg = Registry {
             roots: vec![tmp.join("packages/registry")],
@@ -35357,10 +35326,10 @@ libs = ["lib/libF3b.a"]
         .expect("key before");
 
         // Append a harmless comment to .cargo/config.toml (codegen input).
-        let cfg = tmp.join(".cargo/config.toml");
-        let mut contents = std::fs::read_to_string(&cfg).unwrap();
-        contents.push_str("\n# staleness-regression-probe\n");
-        std::fs::write(&cfg, contents).unwrap();
+        append_to(
+            &tmp.join(".cargo/config.toml"),
+            "\n# staleness-regression-probe\n",
+        );
 
         let after = compute_cache_key_sha_for_package(
             &kernel.dir,
@@ -35374,6 +35343,9 @@ libs = ["lib/libF3b.a"]
             before, after,
             ".cargo/config.toml must be a kernel cache input"
         );
+
+        drop(repo_root);
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     /// A copy of this checkout's files for cache-key measurements that edit
@@ -36964,6 +36936,17 @@ printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 .join(package)
                 .join(&script_name),
             package_dir.join(&script_name),
+        )
+        .unwrap();
+        fs::copy(
+            crate::repo_root().join("packages/registry/kernel/required-host-exports.sh"),
+            package_dir.join("required-host-exports.sh"),
+        )
+        .unwrap();
+        fs::create_dir_all(fixture.join("abi")).unwrap();
+        fs::copy(
+            crate::repo_root().join("abi/snapshot.json"),
+            fixture.join("abi/snapshot.json"),
         )
         .unwrap();
         fs::write(

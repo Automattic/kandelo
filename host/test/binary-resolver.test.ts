@@ -249,11 +249,8 @@ function groupedSideModuleWasm(): Uint8Array {
 
 function kernelWasmWithExports(
   abi: number,
-  extraExports: readonly string[] = [],
+  exportNames: readonly string[] = HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
 ): Uint8Array {
-  const exportNames = [
-    ...new Set([...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS, ...extraExports]),
-  ];
   const bytes: number[] = [
     0x00, 0x61, 0x73, 0x6d,
     0x01, 0x00, 0x00, 0x00,
@@ -417,7 +414,25 @@ function writeFixturePackageIdentity(
 }
 
 describe("kernel artifact exec authority", () => {
-  it("rejects a hybrid kernel that exports target-aware and legacy exec entrypoints", () => {
+  it.each([
+    {
+      description: "exports legacy exec entrypoints alongside target-aware ones",
+      exports: [
+        ...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
+        "kernel_exec_prepare",
+        "kernel_exec_setup",
+        "kernel_exec_setup_for_thread",
+        "kernel_execve",
+        "kernel_execveat",
+      ],
+    },
+    {
+      description: "lacks a required child-allocation export",
+      exports: HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS.filter(
+        (name) => name !== "kernel_fork_process",
+      ),
+    },
+  ])("rejects a kernel that $description", ({ exports }) => {
     const sourceRepo = mkdtempSync(join(tmpdir(), "kandelo-kernel-resolver-"));
     cleanupDirs.add(sourceRepo);
     writeFileSync(join(sourceRepo, "Cargo.toml"), "[workspace]\n");
@@ -427,16 +442,10 @@ describe("kernel artifact exec authority", () => {
     );
     process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = sourceRepo;
 
-    const hybrid = writeCandidate(
+    writeCandidate(
       join(sourceRepo, "local-binaries"),
       "kernel.wasm",
-      kernelWasmWithExports(ABI_VERSION, [
-        "kernel_exec_prepare",
-        "kernel_exec_setup",
-        "kernel_exec_setup_for_thread",
-        "kernel_execve",
-        "kernel_execveat",
-      ]),
+      kernelWasmWithExports(ABI_VERSION, exports),
     );
     const targetAware = writeCandidate(
       join(sourceRepo, "binaries"),
@@ -444,7 +453,6 @@ describe("kernel artifact exec authority", () => {
       kernelWasmWithExports(ABI_VERSION),
     );
 
-    expect(hybrid).not.toBe(targetAware);
     expect(resolveBinary("kernel.wasm")).toBe(targetAware);
   });
 });
