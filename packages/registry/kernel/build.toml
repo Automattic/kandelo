@@ -1,7 +1,9 @@
 script_path = "packages/registry/kernel/build-kernel.sh"
 inputs = [
     "packages/registry/kernel/build-kernel.sh",
+    "packages/registry/kernel/required-host-exports.sh",
     "scripts/wasm-artifact-guards.sh",
+    "abi/snapshot.json",
     "Cargo.toml",
     "Cargo.lock",
     "cargo:kandelo",

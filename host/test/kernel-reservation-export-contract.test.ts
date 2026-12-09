@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,71 +18,27 @@ const ABI_43_RESERVATION_EXPORTS = [
   "kernel_transfer_scratch_capacity",
   "kernel_transfer_scratch_pointer",
 ] as const;
-function continuedShellWords(source: string, firstLine: string): string[] {
-  const lines = source.split("\n");
-  const start = lines.indexOf(firstLine);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const words: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    const continued = line.endsWith(" \\");
-    const word = (continued ? line.slice(0, -2) : line).trim();
-    expect(word).toMatch(/^[A-Za-z0-9_]+$/);
-    words.push(word);
-    if (!continued) break;
-  }
-  return words;
-}
-
-function shellArrayWords(source: string, assignment: string): string[] {
-  const lines = source.split("\n");
-  const start = lines.indexOf(`${assignment}=(`);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const words: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    const word = line.trim();
-    if (word === ")") return words;
-    expect(word).toMatch(/^[A-Za-z0-9_]+$/);
-    words.push(word);
-  }
-  throw new Error(`unterminated shell array ${assignment}`);
-}
 
 describe("kernel reservation export contract", () => {
-  it("makes the complete ABI 43 reservation protocol mandatory", () => {
+  it("requires the same kernel exports in packaging and host initialization", () => {
     const buildGuard = readFileSync(
       join(repoRoot, "packages", "registry", "kernel", "build-kernel.sh"),
       "utf8",
     );
-    const runtimeGuard = readFileSync(join(repoRoot, "run.sh"), "utf8");
-    const guardedExports = continuedShellWords(
-      buildGuard,
-      'wasm_require_exports "$OUT" \\',
-    );
-    const runtimeGuardedExports = shellArrayWords(
-      runtimeGuard,
-      "KERNEL_REQUIRED_EXPORTS",
-    );
+    expect(buildGuard).toMatch(/^wasm_require_kernel_host_exports "\$OUT" "\$REPO_ROOT\/abi\/snapshot\.json"$/m);
+
+    // Capture the package guard's decoded inventory without a Wasm product.
+    const required = execFileSync("bash", [
+      "-c",
+      'source "$1"; wasm_require_exports() { shift; printf "%s\\n" "$@"; }; wasm_require_kernel_host_exports fixture.wasm "$2"',
+      "kernel-reservation-export-contract",
+      join(repoRoot, "packages", "registry", "kernel", "required-host-exports.sh"),
+      join(repoRoot, "abi", "snapshot.json"),
+    ], { encoding: "utf8" }).trimEnd().split("\n");
 
     for (const exportName of ABI_43_RESERVATION_EXPORTS) {
-      // WHY: both runtime validation and packaged-kernel validation must reject
-      // an artifact that exposes only part of a tokenized reservation protocol.
-      expect(HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS).toContain(exportName);
-      expect(guardedExports).toContain(exportName);
-      expect(runtimeGuardedExports).toContain(exportName);
+      expect(required).toContain(exportName);
     }
-    // WHY there is no longer a capacity-preflight export to require: POSIX MQ
-    // must resolve the queue-owned message ceiling before anything reserves
-    // space for the caller's bytes, or EMSGSIZE becomes ENOMEM. That ordering
-    // now lives inside the kernel's own dispatch, which reads the caller's
-    // buffer through the cross-memory primitives after checking `mq_msgsize`,
-    // so no host-visible query can be missing from a packaged kernel.
-
-    // WHY: startup and package installation are two entrances to the same host
-    // adapter. Comparing the complete generated ABI list prevents a future
-    // required export from being enforced by only one of those entrances.
-    expect(guardedExports).toEqual([...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS]);
-    expect(runtimeGuardedExports).toEqual([
-      ...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
-    ]);
+    expect(required).toEqual([...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS]);
   });
 });
