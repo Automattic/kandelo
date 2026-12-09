@@ -93,8 +93,8 @@ async function compileAndRun(
   run: GuestRun,
   sample: CompilerCase,
   compiler: Parameters<typeof guestCompileCommand>[1] = sample.compiler,
-  output: string = sample.name,
 ): Promise<Uint8Array> {
+  const output = sample.name;
   const command = guestCompileCommand(sample, compiler, output);
   console.info(`Guest compiler acceptance: compiling ${sample.name} with ${compiler}`);
   const compiled = await run(`set -eu\n${command}`);
@@ -111,7 +111,8 @@ async function compileAndRun(
 async function checkCompilerCase(host: NodeKernelHost, run: GuestRun, sample: CompilerCase): Promise<void> {
   const original = await compileAndRun(host, run, sample);
   if ("alias" in sample) {
-    const alias = await compileAndRun(host, run, sample, sample.alias, `${sample.name}-alias`);
+    // Keep both paths identical so the byte comparison isolates the driver name.
+    const alias = await compileAndRun(host, run, sample, sample.alias);
     expect(Buffer.from(alias).equals(original), `${sample.alias} and ${sample.compiler} output`).toBe(true);
   }
 }
