@@ -2,6 +2,7 @@ import { ERRNO } from './generated/abi';
 import { GROUP_MEMORY_SCAN_BYTES } from './generated/group-memory-scan';
 let scanModule: WebAssembly.Module | undefined;
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_PAGE_BYTES as PAGE } from './generated/program-extensions';
+import { fillMemoryBytes } from './memory-fill';
 import { prepareMemoryGroupPhysicalStore, prepareMemoryGroupQueueUnlock } from './memory-group-notification';
 
 export class GroupMemoryResourceError extends Error {
@@ -68,7 +69,10 @@ export class GroupMemoryResources {
   }
   fill(id: bigint, address: number, length: number, byte: number): void {
     if (!Number.isInteger(byte) || byte < 0 || byte > 255) fail(ERRNO.EINVAL);
-    this.#bytes(id, address, length).fill(byte);
+    // The kernel zeroes every frame it hands out here. V8 fills a shared
+    // typed array a byte at a time, so use Wasm memory.fill after the check.
+    const bytes = this.#bytes(id, address, length);
+    fillMemoryBytes(this.memory(id), address, length, byte, bytes.buffer);
   }
   copy(id: bigint, destination: number, source: number, length: number): void {
     // Preflight both intervals before the overlap-safe physical copy.
