@@ -719,6 +719,33 @@ and `catclose` checks exercise the generated catalogs through musl.
 
 ---
 
+## Math library (libm)
+
+`long double` is IEEE binary128 (113-bit significand) on wasm32 and wasm64.
+WebAssembly has no binary128 instructions, so `libc/glue/compiler_rt.c`
+implements its arithmetic and conversions in software.
+
+musl 1.2.5 implements most binary128 math functions, but leaves `expl`,
+`expm1l`, `logl`, `log1pl`, `log2l`, `log10l`, `powl`, `sinhl`, `coshl`,
+`tanhl`, `asinhl`, `acoshl`, `erfl`, `erfcl`, `lgammal` and `tgammal` as
+placeholders that return the `double` result, about 2^60 units in the last
+place (ulps) off. Kandelo's musl overlay (`libc/musl-overlay/src/math/`)
+replaces them with FreeBSD msun's binary128 implementations, and `tgammal`
+with Arm optimized-routines' `tgamma128`. `exp10l` (through `powl`) and
+`atanhl` (through `log1pl`) gain full precision with them.
+`tests/sortix/os-test-local/basic/math/binary128-transcendental.c` checks
+these functions against correctly rounded references within 4 ulps; the
+largest error observed is 2 ulps.
+
+Remaining gaps:
+
+| Gap | Description |
+|-----|-------------|
+| Complex `long double` functions | musl's `cacosl`, `casinl`, `ccoshl`, `cexpl`, `clogl`, `csinhl`, `csqrtl` and `ctanhl` still return the `double complex` result, as do `casinhl`, `cacoshl`, `ccosl`, `csinl`, `ctanl` and `cpowl`, which call them. `catanl` and `catanhl` compute in `long double`. |
+| Floating-point environment | No exception flags and no rounding modes other than round-to-nearest; see [Known Unfixable Failures](#known-unfixable-failures). |
+
+---
+
 ## Known POSIX Gaps
 
 Systematic audit of all subsystems against POSIX specifications. Gaps are categorized by severity and actionability.
@@ -1149,7 +1176,7 @@ All tests pass (0 unexpected failures). XFAIL (expected failures) and TIME (time
 
 These require features fundamentally unavailable in the Wasm architecture:
 
-- **Wasm FP exceptions (110 math tests):** WebAssembly has no floating-point exception flags (`fenv.h`). All `fe*` math tests fail. `long double` variants pass because they use software fp128.
+- **Wasm FP exceptions (110 math tests):** WebAssembly has no floating-point exception flags (`fenv.h`). All `fe*` math tests fail. The `long double` math tests pass without checking anything: libc-test ships test data only for 53- and 64-bit `long double` mantissas, and Kandelo's is 113-bit. Binary128 accuracy is covered by the Sortix-local test described in [Math library](#math-library-libm).
 - **No asynchronous (preemptive) thread cancellation:** `pthread_create` and
   deferred `pthread_cancel` both work. Cancellation is delivered at
   cancellation points: the `wasm32posix` overlay's
