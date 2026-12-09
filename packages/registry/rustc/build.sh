@@ -27,8 +27,20 @@ python3 "$here/prepare-tools.py" "$src"
 export WASM_POSIX_DEP_WORK_DIR="$work" WASM_POSIX_DEP_LIBCXX_DIR="$libcxx"
 export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysroot" libcxx)"
+# Guest programs get the ordinary Kandelo std, which keeps fork for commands
+# posix_spawn cannot express. Build it before the compiler's Cargo config
+# exists, which would redirect its dependencies to the compiler's vendor tree.
 (
   source "$repo/scripts/package-rust-build-env.sh"
+  kandelo_package_rust_guest_env "$repo" "$work"
+  KANDELO_RUST_DIR="$work/guest-std" bash "$repo/scripts/build-rust-sysroot.sh"
+)
+(
+  source "$repo/scripts/package-rust-build-env.sh"
+  # The compilers launch the linker and doctests with posix_spawn only, so
+  # they carry no fork call to instrument (sdk/rust/std-kandelo.patch,
+  # "Process spawning"). rust-llvm likewise has no fork fallback.
+  export CARGO_ENCODED_RUSTFLAGS=--cfg=kandelo_spawn_only
   kandelo_package_rust_build_env "$repo" "$src" "$work" "$here/patches"
   export CFG_VERSION='1.97.0-nightly (ca9a134e0 2026-04-26)'
   export CFG_RELEASE=1.97.0-nightly CFG_RELEASE_CHANNEL=nightly
@@ -60,25 +72,27 @@ WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rustc "$repo/sysro
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
-# The conservative mode instruments the complete fork-reachable graph. The
-# optional parameter/sink refinement does not currently finish promptly on
-# rustc's large structured functions; no continuation coverage is omitted.
-# Keep post-link optimization and validation, with bounded host concurrency.
-export BINARYEN_CORES=1
+source "$repo/scripts/wasm-artifact-guards.sh"
 for tool in rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
   binary="$tool"
   case "$tool" in
     rustc) binary=rustc-main ;;
     rustdoc) binary=rustdoc_tool_binary ;;
   esac
-  # Retain real function names so compiler failures can be diagnosed.
-  "$repo/scripts/run-wasm-fork-instrument.sh" \
-    "$work/target/wasm32-unknown-kandelo-std/release/$binary.wasm" \
-    --no-sinks --keep-names -o "$work/$tool.wasm"
-  install_local_binary rustc "$work/$tool.wasm" "$tool.wasm"
+  output="$work/target/wasm32-unknown-kandelo-std/release/$binary.wasm"
+  # The tools are built without fork (see above), so they install unchanged
+  # and keep their function names. A fork import would make the fork
+  # instrumentation keep nearly every compiler function resumable again.
+  if wasm_imports_kernel_fork "$output"; then
+    echo "rustc: $tool imports kernel.kernel_fork; shortest call chain from main:" >&2
+    "$repo/scripts/run-wasm-fork-instrument.sh" "$output" --sink-report --no-sinks \
+      --explain main | grep '^W' >&2 || true
+    exit 1
+  fi
+  install_local_binary rustc "$output" "$tool.wasm"
 done
 # Ship the matching prebuilt std separately; projects do not need rust-src.
-python3.14 - "$src/.kandelo-rust/sysroot/lib/rustlib/wasm32-unknown-kandelo-std" "$work/rust-std.zip" <<'PY'
+python3.14 - "$work/guest-std/sysroot/lib/rustlib/wasm32-unknown-kandelo-std" "$work/rust-std.zip" <<'PY'
 from pathlib import Path
 import sys, zipfile
 root = Path(sys.argv[1])
