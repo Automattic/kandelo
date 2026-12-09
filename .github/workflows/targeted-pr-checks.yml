@@ -51,7 +51,7 @@ jobs:
       - uses: ./.github/actions/setup-nix
         if: matrix.check == 'workflow' || matrix.check == 'changelog' || startsWith(matrix.check, 'sdk-sandbox-')
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit"]'), matrix.check)
+        if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit", "test-classes"]'), matrix.check)
         with:
           node-version: "24"
       - name: Run selected check

@@ -208,7 +208,10 @@ CI-shaped Vitest run collects has exactly one row. Each failure names the file
 and says whether to delete, move, or add a row. Every `ci-run-test-suite.sh
 vitest` group runs this check before any test, and
 `tests/package-system/vitest-evidence-classes.test.ts` runs it inside a plain
-`npx vitest run`.
+`npx vitest run`. Pull requests run it too: the targeted `test-classes` check
+is selected whenever a test file, the registry, the check or
+`host/vitest.config.ts` changes, because the Vitest suites themselves are not
+part of per-PR CI.
 
 The optional group reproduces CI's deterministic suite partitions. Vitest
 accepts `1/2`, `2/2`, or `resource-isolated`; libc accepts

@@ -23,6 +23,13 @@ case "$check" in
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
         ;;
+    test-classes)
+        # Listing files needs Vitest and its config's imports, but no built
+        # artifact: the check stops before any test or global setup runs.
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        bash scripts/check-vitest-evidence-classes.sh
+        ;;
     browser-unit)
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund

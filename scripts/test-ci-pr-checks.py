@@ -46,6 +46,16 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("sdk", checks("sdk/test/config-site.test.ts")[0])
         self.assertNotIn("sdk", checks("sdk/test/integration.test.ts")[0])
 
+    def test_vitest_files_select_the_evidence_class_check(self):
+        # Adding, changing or deleting a test file, and editing the registry
+        # or the rules that decide what Vitest collects, all select it.
+        for path in ("host/test/new-thing.test.ts", "scripts/new-thing.test.mjs",
+                     "packages/registry/vim/test/vim.test.ts",
+                     "scripts/ci-vitest-evidence-classes.tsv", "host/vitest.config.ts"):
+            self.assertIn("test-classes", checks(path)[0], path)
+        self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
+        self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
+
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"
         matrix, matched_paths, unmatched = selector["select"]([path])
