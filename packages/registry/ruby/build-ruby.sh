@@ -470,7 +470,12 @@ EOF
 }
 
 # ─── Phase 1: Build host-native Ruby ─────────────────────────────────
-if [ ! -x "$HOST_BUILD_DIR/miniruby" ]; then
+# The cross build runs the host miniruby as its BASERUBY. Ruby's installer
+# (tool/rbinstall.rb) also loads RubyGems to install default and bundled gems
+# and their executables, which needs a full Ruby with native extensions such as
+# monitor, so the host build is completed and installed too.
+HOST_RUBY="$HOST_BUILD_DIR/install/bin/ruby"
+if [ ! -x "$HOST_RUBY" ]; then
     echo "==> Building host Ruby (native build)..."
     mkdir -p "$HOST_BUILD_DIR"
     cd "$HOST_BUILD_DIR"
@@ -480,13 +485,15 @@ if [ ! -x "$HOST_BUILD_DIR/miniruby" ]; then
         --disable-install-rdoc \
         --disable-jit-support \
         --with-out-ext=openssl,fiddle,readline
-    make miniruby -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+    make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+    make install
     cd "$REPO_ROOT"
 fi
 
 HOST_MINIRUBY="$HOST_BUILD_DIR/miniruby"
 echo "==> Host miniruby: $HOST_MINIRUBY"
 "$HOST_MINIRUBY" -e 'puts "Ruby #{RUBY_VERSION} miniruby OK"'
+"$HOST_RUBY" -e 'require "monitor"; puts "Ruby #{RUBY_VERSION} host ruby OK"'
 
 # ─── Phase 2: Cross-compile Ruby for wasm32-posix ────────────────────
 echo "==> Cross-compiling Ruby for wasm32-posix..."
@@ -787,21 +794,21 @@ echo "==> Installing Ruby runtime..."
 mkdir -p "$INSTALL_DIR"
 RUBY_INSTALL_ROOT="$INSTALL_DIR$GUEST_PREFIX"
 RUBY_LIB_DIR="$RUBY_INSTALL_ROOT/lib/ruby/${RUBY_MAJOR_MINOR}.0"
-make install \
-    DESTDIR="$INSTALL_DIR" 2>/dev/null || {
-    echo "==> make install failed, copying lib manually..."
-    mkdir -p "$RUBY_LIB_DIR"
-    cp -r "$SRC_DIR/lib/"* "$RUBY_LIB_DIR/" 2>/dev/null || true
-}
-if [ -d "$CROSS_BUILD_DIR/.ext/common" ]; then
-    cp -R "$CROSS_BUILD_DIR/.ext/common"/. "$RUBY_LIB_DIR"/
-fi
-cp -R "$SRC_DIR/ext/openssl/lib/." "$RUBY_LIB_DIR/"
-for ext_lib_dir in "$SRC_DIR/ext/monitor/lib" "$SRC_DIR/ext/socket/lib"; do
-    if [ -d "$ext_lib_dir" ]; then
-        cp -R "$ext_lib_dir"/. "$RUBY_LIB_DIR"/
-    fi
-done
+# Ruby's own installer places the stdlib, the default gems and their
+# specifications, the bundled gems, and RubyGems-generated executables (gem,
+# bundle, irb, ...), as it does natively. It runs the host Ruby: BASERUBY for
+# RubyGems, and MINIRUBY with the target's fake rbconfig so the installed
+# paths and executables are the wasm32 target's. `-o main` keeps make from
+# relinking ruby without the static extension and encoding objects linked
+# above. Bundled gems with C extensions are skipped, as their extensions are
+# not cross-built.
+make install -o main \
+    DESTDIR="$INSTALL_DIR" \
+    "BASERUBY=$HOST_RUBY" \
+    "MINIRUBY=$HOST_RUBY -I. -r$RUBY_ARCH-fake"
+# The installed interpreter is the unprocessed link output; the package ships
+# the root-spilled, fork-instrumented ruby.wasm instead.
+rm -f "$RUBY_INSTALL_ROOT/bin/ruby"
 # Install the sqlite3 gem's Ruby-side library (the C ext is linked in above).
 if [ -d "$SQLITE_WORK/gem/lib" ]; then
     echo "==> Installing sqlite3 gem Ruby library..."
@@ -824,63 +831,16 @@ canonicalize_rbconfig_paths() {
         perl -pi -e "s{\Q$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT\E}{/usr/src/kandelo-build-deps}g" "$f"
     fi
 }
-canonicalize_rbconfig_paths rbconfig.rb
-
 RUBY_ARCH_DIR="$RUBY_LIB_DIR/$RUBY_ARCH"
-mkdir -p "$RUBY_ARCH_DIR"
-cp rbconfig.rb "$RUBY_ARCH_DIR/rbconfig.rb"
+canonicalize_rbconfig_paths "$RUBY_ARCH_DIR/rbconfig.rb"
 
-if [ ! -d "$RUBY_LIB_DIR/rubygems" ]; then
-    echo "ERROR: Ruby runtime tree is missing rubygems at $RUBY_LIB_DIR/rubygems" >&2
-    exit 1
-fi
-mkdir -p "$RUBY_INSTALL_ROOT/bin"
-cat >"$RUBY_INSTALL_ROOT/bin/gem" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems/gem_runner"
-Gem::GemRunner.new.run(ARGV)
-EOF
-cat >"$RUBY_INSTALL_ROOT/bin/bundle" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems"
-require "bundler"
-require "bundler/friendly_errors"
-Bundler.with_friendly_errors do
-  require "bundler/cli"
-  Bundler::CLI.start(ARGV, debug: true)
-end
-EOF
-cat >"$RUBY_INSTALL_ROOT/bin/bundler" <<'EOF'
-#!/usr/bin/env ruby
-load File.expand_path("bundle", __dir__)
-EOF
-chmod 755 "$RUBY_INSTALL_ROOT/bin/gem" "$RUBY_INSTALL_ROOT/bin/bundle" "$RUBY_INSTALL_ROOT/bin/bundler"
-
-# irb + reline are bundled default gems. `make install` would place them, but
-# it fails on this cross target (it runs the wasm ruby) and the manual fallback
-# above only copies lib/, so irb was missing from the runtime entirely. Install
-# the extracted bundled-gem lib trees onto the default load path and add a
-# bin/irb stub so the irb REPL works. reline provides irb's line editing atop
-# the statically-linked io/console extension.
-for gem_lib in "$SRC_DIR"/.bundle/gems/irb-*/lib "$SRC_DIR"/.bundle/gems/reline-*/lib; do
-    [ -d "$gem_lib" ] && cp -R "$gem_lib"/. "$RUBY_LIB_DIR"/
+for installed in "$RUBY_ARCH_DIR/rbconfig.rb" "$RUBY_LIB_DIR/rubygems.rb" \
+    "$RUBY_INSTALL_ROOT/bin/gem" "$RUBY_INSTALL_ROOT/bin/bundle" "$RUBY_INSTALL_ROOT/bin/irb"; do
+    if [ ! -f "$installed" ]; then
+        echo "ERROR: Ruby's make install did not install $installed" >&2
+        exit 1
+    fi
 done
-if [ ! -f "$RUBY_LIB_DIR/irb.rb" ]; then
-    echo "ERROR: irb library not installed to $RUBY_LIB_DIR (bundled irb gem missing under $SRC_DIR/.bundle/gems)" >&2
-    exit 1
-fi
-# This Ruby does not auto-load RubyGems at startup (like bin/gem, scripts must
-# require it explicitly). irb's locale loader calls Gem.try_activate to find
-# localized message files, so without RubyGems it dies with "undefined method
-# 'try_activate' for module Gem" whenever LANG is set (as the shell demo sets
-# LANG=en_US.UTF-8). Require rubygems first so Gem is fully defined.
-cat >"$RUBY_INSTALL_ROOT/bin/irb" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems"
-require "irb"
-IRB.start(__FILE__)
-EOF
-chmod 755 "$RUBY_INSTALL_ROOT/bin/irb"
 
 rm -f "$RUNTIME_ZIP"
 RUNTIME_STAGE="$(mktemp -d)"

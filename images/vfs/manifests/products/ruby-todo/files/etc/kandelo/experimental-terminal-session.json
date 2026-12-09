@@ -5,6 +5,7 @@
     "path": "/usr/bin/ruby",
     "argv": [
       "ruby",
+      "-rrubygems",
       "-e",
       "require 'irb'; IRB.start"
     ],

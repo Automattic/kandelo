@@ -61,11 +61,11 @@ chmod 755 "$STAGING/bin/"*
 
 # Normalize wrapper shebangs to absolute /usr/bin/ruby so they resolve
 # without a working /usr/bin/env (the kernel does no PATH search for the
-# shebang interpreter). gem/bundle/bundler ship as #!/usr/bin/env ruby;
-# make-install stubs already use #!/usr/bin/ruby (harmless to re-apply).
-for w in gem bundle bundler irb erb racc rdoc ri; do
-    f="$STAGING/bin/$w"
-    [ -f "$f" ] || continue
+# shebang interpreter). Ruby's make install writes its executables with the
+# configured prefix's ruby, which is already #!/usr/bin/ruby for a /usr build
+# (harmless to re-apply).
+for f in "$STAGING/bin/"*; do
+    [ "$(basename "$f")" = ruby ] && continue
     # only rewrite text scripts (skip if somehow binary)
     if head -c2 "$f" | grep -q '#!'; then
         sed -i.bak '1s|^#!.*ruby.*$|#!/usr/bin/ruby|' "$f" && rm -f "$f.bak"
