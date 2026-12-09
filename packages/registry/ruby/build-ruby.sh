@@ -260,6 +260,90 @@ done
 perl -0pi -e 's/^#if defined\(__wasm__\)$/#if defined(__wasm__) && !defined(RUBY_KANDELO_POSIX)/mg' "$SRC_DIR/gc.c"
 perl -0pi -e 's/^#elif defined\(__wasm__\)$/#elif defined(__wasm__) && !defined(RUBY_KANDELO_POSIX)/mg' "$SRC_DIR/gc.c"
 
+# With sigaltstack, Ruby's fatal-signal handlers (sigsegv, sigbus, sigill,
+# sigabrt) take (int, siginfo_t *, void *); its other handlers take (int).
+# Natively, ruby_signal() installs both kinds with SA_SIGINFO, since extra
+# arguments are harmless there. On wasm it installs both as one-argument
+# handlers. A Wasm indirect call checks the signature, so either way one kind
+# traps ("null function or function signature mismatch"). Kandelo delivers
+# SA_SIGINFO handlers, and a stack-overflow SIGSEGV on the sigaltstack, so give
+# each handler the form it was written for.
+if ! grep -q 'Kandelo installs each Ruby signal handler' "$SRC_DIR/signal.c"; then
+    echo "==> Patching signal.c: SA_SIGINFO only for three-argument handlers..."
+    python3 - "$SRC_DIR/signal.c" <<'PY'
+import sys
+
+path = sys.argv[1]
+content = open(path, "r", encoding="utf-8").read()
+
+decl_old = """
+#ifdef POSIX_SIGNAL
+static sighandler_t
+ruby_signal(int signum, sighandler_t handler)
+"""
+decl_new = """
+#if defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+static int ruby_kandelo_sigaction_p(sighandler_t handler);
+#endif
+#ifdef POSIX_SIGNAL
+static sighandler_t
+ruby_signal(int signum, sighandler_t handler)
+"""
+install_old = """#else
+    sigact.sa_handler = handler;
+    sigact.sa_flags = 0;
+#endif
+"""
+install_new = """#elif defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+    /* Kandelo installs each Ruby signal handler with the signature it has:
+     * a Wasm indirect call traps on a mismatch. */
+    if (ruby_kandelo_sigaction_p(handler)) {
+        sigact.sa_sigaction = (ruby_sigaction_t*)handler;
+        sigact.sa_flags = SA_SIGINFO;
+    }
+    else {
+        sigact.sa_handler = handler;
+        sigact.sa_flags = 0;
+    }
+#else
+    sigact.sa_handler = handler;
+    sigact.sa_flags = 0;
+#endif
+"""
+def_old = """    rb_bug_for_fatal_signal(default_sigill_handler, sig, SIGINFO_CTX, "Illegal instruction" MESSAGE_FAULT_ADDRESS);
+}
+#endif
+"""
+def_new = def_old + """
+#if defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+static int
+ruby_kandelo_sigaction_p(sighandler_t handler)
+{
+#ifdef SIGBUS
+    if (handler == (sighandler_t)sigbus) return 1;
+#endif
+#ifdef SIGSEGV
+    if (handler == (sighandler_t)sigsegv) return 1;
+#endif
+#ifdef SIGABRT
+    if (handler == (sighandler_t)sigabrt) return 1;
+#endif
+#ifdef SIGILL
+    if (handler == (sighandler_t)sigill) return 1;
+#endif
+    return 0;
+}
+#endif
+"""
+
+for old, new in ((decl_old, decl_new), (install_old, install_new), (def_old, def_new)):
+    if content.count(old) != 1:
+        raise SystemExit("signal.c pattern not found exactly once:\n" + old)
+    content = content.replace(old, new, 1)
+open(path, "w", encoding="utf-8").write(content)
+PY
+fi
+
 if ! grep -q 'Kandelo initializes Ruby stack roots' "$SRC_DIR/thread_none.c"; then
     echo "==> Patching thread_none.c: Kandelo stack base without Ruby wasm runtime..."
     perl -0pi -e 's/\n#if defined\(RUBY_KANDELO_POSIX\)\nstatic volatile VALUE \*ruby_kandelo_stack_start;\n#endif\n/\n/g' "$SRC_DIR/thread_none.c"
@@ -430,363 +514,6 @@ end
 RBCONFIG_EOF
 
 if [ ! -f Makefile ]; then
-    # Create config.site with cross-compilation overrides
-    CONFIG_SITE="$CROSS_BUILD_DIR/config.site-wasm32-posix"
-    cat > "$CONFIG_SITE" << 'SITE_EOF'
-# config.site for Ruby wasm32-posix-kernel cross compilation
-#
-# --allow-undefined means ALL link-based function detection passes.
-# We must explicitly disable everything we don't have.
-
-# ─── Type sizes (wasm32 ILP32) ──────────────────────────────────────
-ac_cv_sizeof_int=4
-ac_cv_sizeof_short=2
-ac_cv_sizeof_long=4
-ac_cv_sizeof_long_long=8
-ac_cv_sizeof_voidp=4
-ac_cv_sizeof___int64=0
-ac_cv_sizeof_off_t=8
-ac_cv_sizeof_size_t=4
-ac_cv_sizeof_time_t=8
-ac_cv_sizeof_clock_t=8
-ac_cv_sizeof_dev_t=8
-ac_cv_sizeof_ino_t=8
-ac_cv_sizeof_nlink_t=4
-ac_cv_sizeof_struct_stat_st_size=8
-ac_cv_sizeof_struct_stat_st_blocks=8
-ac_cv_sizeof_struct_stat_st_ino=8
-
-# ─── Endianness ─────────────────────────────────────────────────────
-ac_cv_c_bigendian=no
-
-# ─── Memory functions ───────────────────────────────────────────────
-ac_cv_func_malloc_0_nonnull=yes
-ac_cv_func_realloc_0_nonnull=yes
-
-# ─── Functions we have ──────────────────────────────────────────────
-ac_cv_func_fork=yes
-ac_cv_func_pipe2=yes
-ac_cv_func_dup=yes
-ac_cv_func_dup2=yes
-ac_cv_func_dup3=yes
-ac_cv_func_fcntl=yes
-ac_cv_func_ftruncate=yes
-ac_cv_func_truncate=yes
-ac_cv_func_lseek=yes
-ac_cv_func_select=yes
-ac_cv_func_select_large_fdset=no
-ac_cv_func_poll=yes
-ac_cv_func_getcwd=yes
-ac_cv_func_chdir=yes
-ac_cv_func_fchdir=yes
-ac_cv_func_mkdir=yes
-ac_cv_func_rmdir=yes
-ac_cv_func_unlink=yes
-ac_cv_func_rename=yes
-ac_cv_func_link=yes
-ac_cv_func_symlink=yes
-ac_cv_func_readlink=yes
-ac_cv_func_stat=yes
-ac_cv_func_fstat=yes
-ac_cv_func_lstat=yes
-ac_cv_func_access=yes
-ac_cv_func_umask=yes
-ac_cv_func_chmod=yes
-ac_cv_func_fchmod=yes
-ac_cv_func_kill=yes
-ac_cv_func_killpg=yes
-ac_cv_func_waitpid=yes
-ac_cv_func_nanosleep=yes
-ac_cv_func_clock_gettime=yes
-ac_cv_func_clock_getres=yes
-ac_cv_func_mmap=yes
-ac_cv_func_munmap=yes
-ac_cv_func_socket=yes
-ac_cv_func_socketpair=yes
-ac_cv_func_bind=yes
-ac_cv_func_listen=yes
-ac_cv_func_connect=yes
-ac_cv_func_accept=yes
-ac_cv_func_shutdown=yes
-ac_cv_func_getpeername=yes
-ac_cv_func_getsockname=yes
-ac_cv_func_getsockopt=yes
-ac_cv_func_setsockopt=yes
-ac_cv_func_getpid=yes
-ac_cv_func_getppid=yes
-ac_cv_func_getuid=yes
-ac_cv_func_geteuid=yes
-ac_cv_func_getgid=yes
-ac_cv_func_getegid=yes
-ac_cv_func_sigaction=yes
-ac_cv_func_sigprocmask=yes
-ac_cv_func_sigfillset=yes
-ac_cv_func_setpgid=yes
-ac_cv_func_getpgrp=yes
-ac_cv_func_getpgid=yes
-ac_cv_func_setsid=yes
-ac_cv_func_setitimer=yes
-ac_cv_func_getitimer=yes
-ac_cv_func_alarm=yes
-ac_cv_func_flock=yes
-ac_cv_func_mkfifo=yes
-ac_cv_func_openat=yes
-ac_cv_func_fstatat=yes
-ac_cv_func_utimensat=yes
-ac_cv_func_futimens=yes
-ac_cv_func_readlinkat=yes
-ac_cv_func_symlinkat=yes
-ac_cv_func_linkat=yes
-ac_cv_func_unlinkat=yes
-ac_cv_func_renameat=yes
-ac_cv_func_mkdirat=yes
-ac_cv_func_faccessat=yes
-ac_cv_func_fchmodat=yes
-ac_cv_func_gethostname=yes
-ac_cv_func_getaddrinfo=yes
-ac_cv_func_getnameinfo=yes
-ac_cv_func_inet_pton=yes
-ac_cv_func_inet_ntoa=yes
-ac_cv_func_inet_aton=yes
-ac_cv_func_execv=yes
-ac_cv_func_execve=yes
-ac_cv_func_preadv=yes
-ac_cv_func_pwritev=yes
-ac_cv_func_readv=yes
-ac_cv_func_writev=yes
-ac_cv_func_eventfd=yes
-ac_cv_func_pipe=yes
-ac_cv_func_sigpending=yes
-ac_cv_func_recvfrom=yes
-ac_cv_func_sendto=yes
-ac_cv_func_gethostbyname=yes
-ac_cv_func_usleep=yes
-ac_cv_func_sigwait=yes
-ac_cv_func_sigtimedwait=yes
-ac_cv_func_sigwaitinfo=yes
-
-# ─── Pthread and functions we DON'T have ────────────────────────────
-# Kandelo implements pthread_create via clone() and host thread workers.
-# Keep higher-level pthread feature probes conservative, but use Ruby's real
-# pthread backend instead of thread_none so Thread.new and Process.detach work.
-ac_cv_func_pthread_create=yes
-ac_cv_func_pthread_attr_setinheritsched=yes
-ac_cv_func_pthread_attr_init=yes
-ac_cv_func_pthread_condattr_setclock=no
-ac_cv_func_pthread_getcpuclockid=no
-ac_cv_func_pthread_setname_np=no
-ac_cv_func_pthread_set_name_np=no
-ac_cv_func_pthread_getattr_np=no
-ac_cv_func_pthread_attr_get_np=no
-ac_cv_func_pthread_attr_getstack=no
-ac_cv_func_pthread_get_stackaddr_np=no
-ac_cv_func_pthread_get_stacksize_np=no
-ac_cv_func_thr_stksegment=no
-ac_cv_func_pthread_stackseg_np=no
-ac_cv_func_pthread_getthrds_np=no
-ac_cv_func_sem_open=no
-ac_cv_func_sem_close=no
-ac_cv_func_sem_unlink=no
-ac_cv_func_sem_getvalue=no
-ac_cv_func_sem_init=no
-ac_cv_func_sem_destroy=no
-ac_cv_func_sem_wait=no
-ac_cv_func_sem_trywait=no
-ac_cv_func_sem_post=no
-ac_cv_func_posix_spawn=no
-ac_cv_func_posix_spawnp=no
-ac_cv_func_dlopen=no
-ac_cv_lib_dl_dlopen=no
-ac_cv_func_dladdr=no
-ac_cv_func_sigaltstack=no
-ac_cv_func_statvfs=no
-ac_cv_func_fstatvfs=no
-ac_cv_func_mknod=no
-ac_cv_func_mknodat=no
-ac_cv_func_shm_open=no
-ac_cv_func_shm_unlink=no
-ac_cv_func_getentropy=no
-ac_cv_func_getrandom=no
-ac_cv_func_mprotect=no
-ac_cv_func_memfd_create=no
-ac_cv_func_sendfile=no
-ac_cv_func_splice=no
-ac_cv_func_copy_file_range=no
-ac_cv_func_epoll_create=no
-ac_cv_func_epoll_create1=no
-ac_cv_func_timerfd_create=no
-ac_cv_func_inotify_init=no
-ac_cv_func_inotify_init1=no
-ac_cv_func_kqueue=no
-ac_cv_func_kevent=no
-ac_cv_func_sched_setaffinity=no
-ac_cv_func_sched_yield=no
-ac_cv_func_sched_get_priority_max=no
-ac_cv_func_setns=no
-ac_cv_func_unshare=no
-ac_cv_func_prlimit=no
-ac_cv_func_getrlimit=no
-ac_cv_func_setrlimit=no
-ac_cv_func_forkpty=no
-ac_cv_func_openpty=no
-ac_cv_func_grantpt=no
-ac_cv_func_ptsname=no
-ac_cv_func_ptsname_r=no
-ac_cv_func_posix_openpt=no
-ac_cv_func_unlockpt=no
-ac_cv_func_login_tty=no
-ac_cv_func_setproctitle=no
-ac_cv_func_prctl=no
-ac_cv_func_fopencookie=no
-ac_cv_func_close_range=no
-ac_cv_func_closefrom=no
-ac_cv_func_getxattr=no
-ac_cv_func_fgetxattr=no
-ac_cv_func_setxattr=no
-ac_cv_func_chown=no
-ac_cv_func_fchown=no
-ac_cv_func_fchownat=no
-ac_cv_func_lchown=no
-ac_cv_func_chroot=no
-ac_cv_func_setuid=no
-ac_cv_func_seteuid=no
-ac_cv_func_setreuid=no
-ac_cv_func_setresuid=no
-ac_cv_func_setgid=no
-ac_cv_func_setegid=no
-ac_cv_func_setregid=no
-ac_cv_func_setresgid=no
-ac_cv_func_initgroups=no
-ac_cv_func_setgroups=no
-ac_cv_func_getgroups=no
-ac_cv_func_getgrouplist=no
-ac_cv_func_getrusage=no
-ac_cv_func_confstr=no
-ac_cv_func_fdatasync=no
-ac_cv_func_futimes=no
-ac_cv_func_lutimes=no
-ac_cv_func_strlcpy=no
-ac_cv_func_strlcat=no
-ac_cv_func_strsignal=no
-# Kandelo provides real vfork semantics. These cross-compile cache answers let
-# AC_FUNC_FORK define both HAVE_VFORK and HAVE_WORKING_VFORK instead of
-# rewriting vfork to fork. Runtime tests cover the semantic claim.
-ac_cv_func_vfork=yes
-ac_cv_func_vfork_works=yes
-ac_cv_func_tcgetattr=no
-ac_cv_func_tcsetattr=no
-ac_cv_func_tcflush=no
-ac_cv_func_tcgetpgrp=no
-ac_cv_func_tcsetpgrp=no
-ac_cv_func_clock_settime=no
-ac_cv_func_clock_nanosleep=no
-ac_cv_func_getpriority=no
-ac_cv_func_setpriority=no
-ac_cv_func_nice=no
-ac_cv_func_getloadavg=no
-ac_cv_func_wait3=no
-ac_cv_func_wait4=no
-ac_cv_func_waitid=no
-ac_cv_func_system=no
-ac_cv_func_sync=no
-ac_cv_func_fdwalk=no
-ac_cv_func_chflags=no
-ac_cv_func_lchflags=no
-ac_cv_func_lockf=no
-ac_cv_func_ctermid=no
-ac_cv_func_fexecve=no
-ac_cv_func_sethostname=no
-ac_cv_func_if_nameindex=no
-ac_cv_func_mkfifoat=no
-ac_cv_func_siginterrupt=no
-# CRuby's upstream vfork privilege guard needs saved IDs. Kandelo libc exposes
-# the POSIX getres* interfaces; the AIX get*idx substitutes do not exist.
-ac_cv_func_getresgid=yes
-ac_cv_func_getresuid=yes
-ac_cv_func_getgidx=no
-ac_cv_func_getuidx=no
-ac_cv_func_getsid=no
-ac_cv_func_posix_fadvise=no
-ac_cv_func_posix_fallocate=no
-ac_cv_func_syslog=no
-ac_cv_func_openlog=no
-ac_cv_func_closelog=no
-ac_cv_func_getlogin=no
-ac_cv_func_getpwent=no
-ac_cv_func_getpwnam_r=no
-ac_cv_func_getpwuid=no
-ac_cv_func_getpwuid_r=no
-ac_cv_func_getgrent=no
-ac_cv_func_getgrgid=no
-ac_cv_func_getgrgid_r=no
-ac_cv_func_getgrnam_r=no
-ac_cv_func_getspent=no
-ac_cv_func_getspnam=no
-ac_cv_func_hstrerror=no
-ac_cv_func_gethostbyaddr=no
-ac_cv_func_gethostbyname_r=no
-ac_cv_func_getprotobyname=no
-ac_cv_func_getservbyname=no
-ac_cv_func_getservbyport=no
-ac_cv_func_daemon=no
-# ucontext functions — declared in header but not implemented in our musl
-ac_cv_func_getcontext=no
-ac_cv_func_setcontext=no
-ac_cv_func_makecontext=no
-ac_cv_func_swapcontext=no
-# glibc-specific
-ac_cv_func_malloc_trim=no
-# macOS/BSD-specific (don't leak from build host)
-ac_cv_func_getattrlist=no
-ac_cv_func_fgetattrlist=no
-ac_cv_header_sys_attr_h=no
-ac_cv_func___cospi=no
-ac_cv_func___sinpi=no
-ac_cv_func_fcopyfile=no
-ac_cv_header_copyfile_h=no
-ac_cv_func_setruid=no
-ac_cv_func_setrgid=no
-ac_cv_func_getpwnam=no
-ac_cv_func_getgrnam=no
-ac_cv_header_sys_prctl_h=no
-
-# ─── Headers we don't have ──────────────────────────────────────────
-ac_cv_header_sys_resource_h=no
-ac_cv_header_sys_epoll_h=no
-ac_cv_header_sys_timerfd_h=no
-ac_cv_header_sys_sendfile_h=no
-ac_cv_header_sys_random_h=no
-ac_cv_header_sys_statvfs_h=no
-ac_cv_header_spawn_h=no
-ac_cv_header_shadow_h=no
-ac_cv_header_utmp_h=no
-ac_cv_header_syslog_h=no
-ac_cv_header_pty_h=no
-ac_cv_header_sys_auxv_h=no
-ac_cv_header_sys_syscall_h=no
-ac_cv_header_libintl_h=no
-ac_cv_header_sys_xattr_h=no
-ac_cv_header_linux_random_h=no
-ac_cv_header_grp_h=no
-ac_cv_header_pwd_h=no
-
-# ─── Headers we have ────────────────────────────────────────────────
-ac_cv_header_sys_un_h=yes
-ac_cv_header_pthread_h=yes
-
-# ─── Cross-compilation run checks ──────────────────────────────────
-rb_cv_negative_time_t=yes
-rb_cv_stack_grow_dir_wasm32=-1
-rb_cv_stack_grow_direction=-1
-ac_cv_func_getpgrp_void=yes
-ac_cv_func_setpgrp_void=yes
-
-# ─── Compiler features (can't link-test in cross-compilation) ─────
-rb_cv_function_name_string=__func__
-SITE_EOF
-
-    echo "==> Created config.site: $CONFIG_SITE"
-
     # Configure as Kandelo's wasm32-posix host, not upstream WASI. Ruby's
     # wasi target wires in wasm/asyncify setjmp/fiber sources and a POSTLINK
     # asyncify transform; Kandelo uses libc's wasm SJLJ lowering, the
@@ -800,6 +527,13 @@ SITE_EOF
     # PROT_NONE and relies on the fault to fix references; Kandelo has no page
     # protection, so a "protected" page would be read silently and compaction
     # would corrupt the heap. GC.compact raises NotImplementedError instead.
+    #
+    # Ruby's M:N thread scheduler is off (USE_MN_THREADS=0). thread_pthread.c
+    # turns it on whenever <sys/epoll.h> exists, and it runs Ruby threads as
+    # coroutines that move between native threads. Kandelo's coroutine backend
+    # (coroutine/kandelo above) cannot switch stacks, so a Ractor's thread
+    # trapped on a null function. Ruby disables M:N the same way for its
+    # pthread coroutine backend.
     # This is also what keeps the declared mprotect fiction (package.toml) to
     # fiber stack guards: heap pages and guard pages are both 64 KiB, so the
     # fiction's length limit alone could not tell them apart.
@@ -808,7 +542,11 @@ SITE_EOF
     # RECVMSG_WITH_MSG_PEEK_ALLOCATE_FD_TEST (ext/socket/extconf.rb) exits 0
     # inside Kandelo, so recvmsg() with MSG_PEEK allocates passed descriptors
     # (--enable-close-fds-by-recvmsg-with-peek).
-    CONFIG_SITE="$CONFIG_SITE" \
+    #
+    # Configure answers come from sdk/config.site, as for every SDK build.
+    # config.site-wasm32-posix layers Ruby's own run-test answers on top.
+    WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
     CC="$RUBY_CC_COMMAND" \
     LD=wasm32posix-cc \
     AR=wasm32posix-ar \
@@ -820,7 +558,7 @@ SITE_EOF
     BASERUBY="$BASERUBY_COMMAND" \
     WASM_POSIX_CROSS_COMPILE=1 \
     CFLAGS="-O2" \
-    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
+    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -DUSE_MN_THREADS=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
     LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
     "$SRC_DIR/configure" \
         --host="$(wasm32posix-configure --print-host)" \
@@ -856,149 +594,18 @@ SITE_EOF
         perl -0pi -e 's/^POSTLINK\s*=.*$/POSTLINK = :/mg' Makefile
     fi
 
-    # Patch config.h: disable HAVE_* that slipped through link-based detection
-    echo "==> Patching config.h..."
     RUBY_ARCH="$(sed -n 's/^arch = //p' Makefile)"
     : "${RUBY_ARCH:?Ruby configure did not select an architecture}"
-    # Find the generated config.h for the architecture Ruby selected.
-    CONFIG_H=""
-    for candidate in \
-        ".ext/include/$RUBY_ARCH/ruby/config.h" \
-        "config.h"; do
-        if [ -f "$candidate" ]; then
-            CONFIG_H="$candidate"
-            break
-        fi
-    done
-
-    if [ -z "$CONFIG_H" ]; then
-        echo "WARNING: config.h not found, skipping patch"
-    else
-        echo "==> Patching $CONFIG_H..."
-        python3 -c "
-import re
-
-with open('$CONFIG_H', 'r') as f:
-    content = f.read()
-
-# Add HAVE_PTHREAD_H — our sysroot provides pthread.h with full type
-# definitions. Ruby needs this for mutex/cond type definitions in
-# thread_native.h even without actual thread creation support.
-if 'HAVE_PTHREAD_H' not in content:
-    content += '\n/* Added by build-ruby.sh — wasm32-posix has pthread.h */\n'
-    content += '#define HAVE_PTHREAD_H 1\n'
-
-content = re.sub(
-    r'^#define STACK_GROW_DIRECTION\b.*$',
-    '#define STACK_GROW_DIRECTION -1',
-    content,
-    flags=re.MULTILINE,
-)
-
-# Force-disable functions/features not available in wasm32-posix
-disable = {
-    'HAVE_DLOPEN', 'HAVE_DYNAMIC_LOADING',
-    'HAVE_PTHREAD_CONDATTR_SETCLOCK', 'HAVE_PTHREAD_GETCPUCLOCKID',
-    'HAVE_PTHREAD_SETNAME_NP', 'HAVE_PTHREAD_SET_NAME_NP',
-    'HAVE_PTHREAD_GETATTR_NP',
-    'HAVE_PTHREAD_ATTR_GET_NP', 'HAVE_PTHREAD_ATTR_GETSTACK',
-    'HAVE_PTHREAD_GET_STACKADDR_NP', 'HAVE_PTHREAD_GET_STACKSIZE_NP',
-    'HAVE_THR_STKSEGMENT', 'HAVE_PTHREAD_STACKSEG_NP',
-    'HAVE_PTHREAD_GETTHRDS_NP', 'HAVE_PTHREAD_NP_H',
-    'HAVE_SEM_OPEN', 'HAVE_SEM_CLOSE', 'HAVE_SEM_UNLINK',
-    'HAVE_SEM_INIT', 'HAVE_SEM_DESTROY', 'HAVE_SEM_WAIT',
-    'HAVE_SEM_TRYWAIT', 'HAVE_SEM_POST', 'HAVE_SEM_GETVALUE',
-    'HAVE_FORKPTY', 'HAVE_OPENPTY', 'HAVE_LOGIN_TTY',
-    'HAVE_GRANTPT', 'HAVE_PTSNAME', 'HAVE_PTSNAME_R',
-    'HAVE_POSIX_OPENPT', 'HAVE_UNLOCKPT',
-    'HAVE_POSIX_SPAWN', 'HAVE_POSIX_SPAWNP',
-    'HAVE_SIGALTSTACK', 'HAVE_GETENTROPY', 'HAVE_GETRANDOM',
-    'HAVE_SHM_OPEN', 'HAVE_SHM_UNLINK',
-    'HAVE_MPROTECT', 'HAVE_MEMFD_CREATE',
-    'HAVE_SENDFILE', 'HAVE_SPLICE', 'HAVE_COPY_FILE_RANGE',
-    'HAVE_EPOLL_CREATE', 'HAVE_EPOLL_CREATE1',
-    'HAVE_TIMERFD_CREATE', 'HAVE_INOTIFY_INIT', 'HAVE_INOTIFY_INIT1',
-    'HAVE_KQUEUE', 'HAVE_KEVENT',
-    'HAVE_SCHED_SETAFFINITY', 'HAVE_SCHED_YIELD',
-    'HAVE_SETNS', 'HAVE_UNSHARE', 'HAVE_PRLIMIT',
-    'HAVE_GETRLIMIT', 'HAVE_SETRLIMIT',
-    'HAVE_GETRUSAGE', 'HAVE_CONFSTR', 'HAVE_FDATASYNC',
-    'HAVE_STRLCPY', 'HAVE_STRLCAT', 'HAVE_STRSIGNAL',
-    'HAVE_TCGETATTR', 'HAVE_TCSETATTR',
-    'HAVE_TCFLUSH', 'HAVE_TCGETPGRP', 'HAVE_TCSETPGRP',
-    'HAVE_CLOCK_SETTIME', 'HAVE_CLOCK_NANOSLEEP',
-    'HAVE_GETPRIORITY', 'HAVE_SETPRIORITY', 'HAVE_NICE',
-    'HAVE_WAIT3', 'HAVE_WAIT4', 'HAVE_WAITID',
-    'HAVE_SYSTEM', 'HAVE_SYNC', 'HAVE_LOCKF',
-    'HAVE_CHOWN', 'HAVE_FCHOWN', 'HAVE_FCHOWNAT', 'HAVE_LCHOWN',
-    'HAVE_CHROOT', 'HAVE_SETUID', 'HAVE_SETEUID',
-    'HAVE_SETREUID', 'HAVE_SETRESUID',
-    'HAVE_SETGID', 'HAVE_SETEGID', 'HAVE_SETREGID', 'HAVE_SETRESGID',
-    'HAVE_INITGROUPS', 'HAVE_SETGROUPS', 'HAVE_GETGROUPS',
-    'HAVE_SYSLOG', 'HAVE_DAEMON',
-    'HAVE_CLOSE_RANGE', 'HAVE_CLOSEFROM',
-    'HAVE_GETPWENT', 'HAVE_GETPWUID', 'HAVE_GETPWNAM_R', 'HAVE_GETPWUID_R',
-    'HAVE_GETGRENT', 'HAVE_GETGRGID', 'HAVE_GETGRGID_R', 'HAVE_GETGRNAM_R',
-    'HAVE_GRP_H', 'HAVE_PWD_H',
-    'HAVE_SYS_RESOURCE_H', 'HAVE_SYS_EPOLL_H', 'HAVE_SYS_TIMERFD_H',
-    'HAVE_SYS_SENDFILE_H', 'HAVE_SYS_RANDOM_H', 'HAVE_SYS_STATVFS_H',
-    'HAVE_SPAWN_H', 'HAVE_SHADOW_H', 'HAVE_UTMP_H', 'HAVE_SYSLOG_H',
-    'HAVE_PTY_H', 'HAVE_SYS_AUXV_H', 'HAVE_SYS_SYSCALL_H',
-    'HAVE_LIBINTL_H', 'HAVE_SYS_XATTR_H', 'HAVE_LINUX_RANDOM_H',
-    'HAVE_GETLOGIN',
-    'HAVE_PRCTL', 'HAVE_SETPROCTITLE',
-    'USE_ELF',
-    # ucontext — header exists but no implementation
-    'HAVE_GETCONTEXT', 'HAVE_SETCONTEXT', 'HAVE_MAKECONTEXT', 'HAVE_SWAPCONTEXT',
-    # glibc-specific
-    'HAVE_MALLOC_TRIM',
-    # macOS/BSD-specific (leaks through from build host detection)
-    'HAVE_GETATTRLIST', 'HAVE_FGETATTRLIST', 'HAVE_SYS_ATTR_H',
-    'HAVE___COSPI', 'HAVE___SINPI',
-    'HAVE_FCOPYFILE', 'HAVE_COPYFILE_H',
-    'HAVE_SETRUID', 'HAVE_SETRGID',
-    'HAVE_GETPWNAM', 'HAVE_GETGRNAM',
-    'HAVE_SYS_PRCTL_H',
-}
-
-disabled = 0
-for name in disable:
-    new_content = re.sub(
-        rf'^#define {name}\b.*$',
-        f'/* #undef {name} */',
-        content,
-        flags=re.MULTILINE,
-    )
-    if new_content != content:
-        disabled += 1
-        content = new_content
-
-content = re.sub(
-    r'^#define SET_CURRENT_THREAD_NAME\\(name\\)\\b.*$',
-    '/* #undef SET_CURRENT_THREAD_NAME */',
-    content,
-    flags=re.MULTILINE,
-)
-content = re.sub(
-    r'^#define SET_ANOTHER_THREAD_NAME\\(thid,name\\)\\b.*$',
-    '/* #undef SET_ANOTHER_THREAD_NAME */',
-    content,
-    flags=re.MULTILINE,
-)
-
-with open('$CONFIG_H', 'w') as f:
-    f.write(content)
-print(f'Disabled {disabled} HAVE_* defines in $CONFIG_H')
-"
-        grep -Eq '^#define HAVE_VFORK 1$' "$CONFIG_H" || {
-            echo "ERROR: Ruby configure did not retain HAVE_VFORK" >&2
-            exit 1
-        }
-        grep -Eq '^#define HAVE_WORKING_VFORK 1$' "$CONFIG_H" || {
-            echo "ERROR: Ruby configure did not select working vfork" >&2
-            exit 1
-        }
-    fi
+    CONFIG_H=".ext/include/$RUBY_ARCH/ruby/config.h"
+    [ -f "$CONFIG_H" ] || { echo "ERROR: Ruby configure did not write $CONFIG_H" >&2; exit 1; }
+    grep -Eq '^#define HAVE_VFORK 1$' "$CONFIG_H" || {
+        echo "ERROR: Ruby configure did not retain HAVE_VFORK" >&2
+        exit 1
+    }
+    grep -Eq '^#define HAVE_WORKING_VFORK 1$' "$CONFIG_H" || {
+        echo "ERROR: Ruby configure did not select working vfork" >&2
+        exit 1
+    }
 fi
 
 reject_asyncify_coroutine
@@ -1007,6 +614,11 @@ if [ -f Makefile ]; then
     grep -Eq '^CPPFLAGS = .*-DGC_CAN_COMPILE_COMPACTION=0' Makefile || {
         echo "ERROR: Ruby's Makefile lost -DGC_CAN_COMPILE_COMPACTION=0; GC compaction" >&2
         echo "       needs page protection Kandelo does not have (see package.toml)" >&2
+        exit 1
+    }
+    grep -Eq '^CPPFLAGS = .*-DUSE_MN_THREADS=0' Makefile || {
+        echo "ERROR: Ruby's Makefile lost -DUSE_MN_THREADS=0; M:N threads need" >&2
+        echo "       coroutine stack switching Kandelo's backend does not have" >&2
         exit 1
     }
     perl -0pi -e 's/^(CPPFLAGS = )(?!.*RUBY_KANDELO_POSIX)/$1-DRUBY_KANDELO_POSIX=1 /m' Makefile
