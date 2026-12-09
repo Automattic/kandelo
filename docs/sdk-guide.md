@@ -1915,6 +1915,17 @@ pipe, a terminal on standard error and teardown. With
 `KANDELO_GNU_HELLO_TARBALL` set to the GNU hello 2.12.2 release tarball it
 also compares `./configure && make` of GNU hello.
 
+`crates/kandelo-cc/tests/delegate_sandbox.rs` tests the sandbox without a
+guest: it drives `kandelo-cc delegate` as the host service does, with the
+real clang and compiler plugin, and checks that a compile succeeds under
+the policy the supervisor builds and that a symbolic link, an absolute
+`#include` and an `#embed` cannot read a host file outside the mounts.
+The targeted PR checks run it, with the supervisor's unit tests, on Linux
+(Landlock) and macOS (`sandbox-exec`) whenever a pull request changes
+`crates/kandelo-cc`, the compiler plugin or the toolchain that builds them
+(`bash scripts/ci-pr-check.sh sdk-sandbox-linux` or `sdk-sandbox-macos`
+runs the same check locally).
+
 ### Trust boundary
 
 A delegated tool runs as the host user, in a sandbox the supervisor builds
