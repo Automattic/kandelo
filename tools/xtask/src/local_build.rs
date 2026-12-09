@@ -9468,6 +9468,11 @@ materialization = "lazy"
                 loader_text.contains(artifact),
                 "{loader} no longer loads {artifact}; update this table"
             );
+            let required: BTreeSet<String> = module
+                .closure_crates
+                .iter()
+                .flat_map(|name| crate::cargo_closure::cargo_closure_paths(&repo, name).unwrap())
+                .collect();
 
             for entry in fs::read_dir(repo.join("packages/registry")).unwrap() {
                 let dir = entry.unwrap().path();
@@ -9479,19 +9484,25 @@ materialization = "lazy"
                 if !build.inputs.iter().any(|input| input == loader) {
                     continue;
                 }
-                let mut want: Vec<String> = module
-                    .closure_crates
+                // A declared Cargo root can cover the required crate through
+                // a path dependency, as it does when hashing this build.
+                let covered: BTreeSet<String> = build
+                    .inputs
                     .iter()
-                    .map(|name| format!("{}{name}", crate::cargo_closure::CARGO_INPUT_PREFIX))
+                    .filter_map(|input| input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX))
+                    .flat_map(|name| crate::cargo_closure::cargo_closure_paths(&repo, name).unwrap())
                     .collect();
-                want.push(module.script.to_string());
-                for input in want {
-                    if !build.inputs.contains(&input) {
-                        failures.push(format!(
-                            "{}: declares {loader}, which loads {artifact}, but not {input:?}",
-                            dir.display()
-                        ));
-                    }
+                for input in required.difference(&covered) {
+                    failures.push(format!(
+                        "{}: declares {loader}, which loads {artifact}, but its Cargo inputs omit {input:?}",
+                        dir.display()
+                    ));
+                }
+                if !build.inputs.iter().any(|input| input == module.script) {
+                    failures.push(format!(
+                        "{}: declares {loader}, which loads {artifact}, but not {:?}",
+                        dir.display(), module.script
+                    ));
                 }
             }
         }
