@@ -1,0 +1,1 @@
+Programs that write large shared mappings on a saved computer no longer fail with `ENOMEM`. Publishing a large `MAP_SHARED` file now persists its dirty pages in batches once half the I/O budget is in use, so linkers can write outputs of tens of megabytes in the browser.
