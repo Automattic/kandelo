@@ -2185,6 +2185,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The clock import binds the nanoseconds pointer formal to its fixed eight-byte result before consulting the clock backend.",
   },
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(userPtr, 8, "host_task_cpu_time user destination")',
+    disposition: "rust-lent",
+    why: "The task CPU-time import binds the user-time pointer formal to its fixed eight-byte result before consulting the accounting source.",
+  },
+  {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(systemPtr, 8, "host_task_cpu_time system destination")',
+    disposition: "rust-lent",
+    why: "The task CPU-time import binds the system-time pointer formal to its fixed eight-byte result before consulting the accounting source.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_getrandom destination", )',
     disposition: "rust-lent",
     why: "The random import authenticates the untouched Rust pointer and capacity before the entropy producer runs.",

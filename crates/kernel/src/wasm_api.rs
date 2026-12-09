@@ -256,6 +256,9 @@ unsafe extern "C" {
     fn host_fpathconf(handle: i64, name: i32, value_ptr: *mut i64) -> i32;
     fn host_readdir(dir_handle: i64, dirent_ptr: *mut u8, name_ptr: *mut u8, name_len: u32) -> i32;
     fn host_clock_gettime(clock_id: u32, sec_ptr: *mut i64, nsec_ptr: *mut i64) -> i32;
+    /// Writes live task (pid, tid)'s (user, system) CPU nanoseconds
+    /// (`HostIO::task_cpu_time`). ESRCH when the host has no channel for it.
+    fn host_task_cpu_time(pid: u32, tid: u32, user_ns_ptr: *mut u64, system_ns_ptr: *mut u64) -> i32;
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
@@ -903,6 +906,16 @@ impl HostIO for WasmHostIO {
             unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
         i32_to_result(result)?;
         Ok((sec, nsec))
+    }
+
+    fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
+        let mut user_ns: u64 = 0;
+        let mut system_ns: u64 = 0;
+        let result = unsafe {
+            host_task_cpu_time(pid, tid, &mut user_ns as *mut u64, &mut system_ns as *mut u64)
+        };
+        i32_to_result(result)?;
+        Ok((user_ns, system_ns))
     }
 
 
@@ -12365,9 +12378,22 @@ pub fn kernel_sigprocmask(how: u32, set_lo: u32, set_hi: u32) -> i64 {
 /// Writes a WasmTimespec struct to ts_ptr.
 /// Returns 0 on success, or negative errno on error.
 pub fn kernel_clock_gettime(clock_id: u32, ts_ptr: *mut u8) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let mut host = WasmHostIO;
-    let result = match syscalls::sys_clock_gettime(proc, &mut host, clock_id) {
+    // Another process's CPU clock (clock_getcpuclockid): look it up here,
+    // where the process table is. A missing process is EINVAL, as on Linux.
+    let reading = match syscalls::cpu_clock(proc, tid, clock_id) {
+        Some(syscalls::CpuClock::Process(pid)) if pid != proc.pid => {
+            let table = unsafe { &*PROCESS_TABLE.0.get() };
+            match table.get(pid) {
+                Some(other) => crate::cpu_time::process_cpu(other, &mut host)
+                    .map(syscalls::cpu_timespec),
+                None => Err(Errno::EINVAL),
+            }
+        }
+        _ => syscalls::sys_clock_gettime(proc, &mut host, tid, clock_id),
+    };
+    let result = match reading {
         Ok(ts) => {
             let ts_bytes = unsafe {
                 slice::from_raw_parts(
@@ -15663,13 +15689,13 @@ pub extern "C" fn kernel_getrusage(who: i32, buf_ptr: *mut u8, buf_len: u32) -> 
     if buf_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_getrusage(proc, who, buf) {
+    let mut host = WasmHostIO;
+    let result = match syscalls::sys_getrusage(proc, &mut host, tid, who, buf) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

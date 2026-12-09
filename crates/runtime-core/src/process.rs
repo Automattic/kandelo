@@ -291,6 +291,15 @@ pub trait HostIO {
         name_buf: &mut [u8],
     ) -> Result<Option<(u64, u32, usize)>, Errno>;
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno>;
+    /// The live thread `tid` of process `pid`'s CPU time so far, as
+    /// (user, system) nanoseconds. The host measures it: user time runs from
+    /// a syscall's completion to the thread's next syscall, system time is
+    /// the time the kernel spends serving that thread's syscalls, and time
+    /// parked in a blocking syscall counts as neither. Defaults to
+    /// unsupported so mock hosts compile unchanged.
+    fn task_cpu_time(&mut self, _pid: u32, _tid: u32) -> Result<(u64, u64), Errno> {
+        Err(Errno::ENOSYS)
+    }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno>;
@@ -1175,6 +1184,9 @@ pub struct Process {
     /// Used as a regression guardrail by the spawn test suite to confirm
     /// non-forking spawn doesn't sneak through the fork path.
     pub fork_count: u64,
+    /// CPU time no live thread carries any more (`crate::cpu_time`). A new
+    /// process, including a fork child, starts at zero.
+    pub cpu: crate::cpu_time::ProcessCpu,
 }
 
 impl Deref for Process {
@@ -1558,6 +1570,7 @@ impl Process {
             pending_grouped_exec: None,
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
+            cpu: crate::cpu_time::ProcessCpu::default(),
         }
     }
 
@@ -1686,13 +1699,21 @@ impl Process {
 
     fn set_wait_event(&mut self, event_mask: u32, wait_status: i32, si_code: i32, si_status: i32) {
         crate::wait_park::note_children_changed();
+        // An exit reports the process's own and reaped children's CPU time,
+        // all folded by exit cleanup (`crate::cpu_time`). A stop or continue
+        // report carries no resource usage.
+        let rusage = if event_mask == wasm_posix_shared::wait::EVENT_EXITED {
+            self.cpu.gone.saturating_add(self.cpu.children).to_rusage()
+        } else {
+            KernelRusage::default()
+        };
         self.wait_event = Some(ChildWaitEvent {
             event_mask,
             wait_status,
             si_code,
             si_status,
             child_uid: self.real_uid(),
-            rusage: KernelRusage::default(),
+            rusage,
         });
     }
 

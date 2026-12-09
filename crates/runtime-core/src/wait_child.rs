@@ -418,6 +418,32 @@ mod tests {
     }
 
     #[test]
+    fn a_reaped_childs_cpu_time_reaches_the_parent_once() {
+        use crate::cpu_time::CpuTime;
+        let (mut table, parent, child) = family();
+        let mut host = crate::syscalls::tests::MockHostIO::new();
+        let worker = child + 1000;
+        host.task_cpu.insert((child, child), (2_000_000_000, 1_000));
+        host.task_cpu.insert((child, worker), (500_000_000, 0));
+        {
+            let process = table.get_mut(child).unwrap();
+            process.add_thread(crate::process::ThreadInfo::new(worker, 0, 0, 0));
+            // What the child itself reaped earlier.
+            process.cpu.children = CpuTime::new(1_000_000_000, 0);
+            crate::syscalls::sys_exit(process, &mut host, 0);
+        }
+        let whole = CpuTime::new(3_500_000_000, 1_000);
+        let task = GuestTask::wasm32(parent, parent);
+        let peek = ChildWait::waitid(P_PID, i64::from(child), WEXITED | WNOWAIT, 8, 0).unwrap();
+        let (_, event) = peek.poll(&mut table, task).unwrap().unwrap();
+        assert_eq!(event.rusage, whole.to_rusage(), "the exit reports self and reaped children");
+        assert_eq!(table.get(parent).unwrap().cpu.children, CpuTime::default(), "a peek adds nothing");
+        let wait = ChildWait::wait4(child as i32, 0, 0, 0).unwrap();
+        wait.poll(&mut table, task).unwrap().unwrap();
+        assert_eq!(table.get(parent).unwrap().cpu.children, whole);
+    }
+
+    #[test]
     fn a_stop_is_reported_only_to_a_wait_that_asked_for_it() {
         let (mut table, parent, child) = family();
         table.get_mut(child).unwrap().record_stop(wasm_posix_shared::signal::SIGSTOP);

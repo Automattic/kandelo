@@ -2750,6 +2750,14 @@ impl ProcessTable {
         if let Some((child_pid, event)) = selected {
             if flags & WNOWAIT == 0 {
                 self.processes.get_mut(&child_pid).expect("selected wait child disappeared").wait_event = None;
+                // Reaping a child adds its CPU time to the parent's
+                // RUSAGE_CHILDREN and tms_c*, as on Linux.
+                if event.event_mask == EVENT_EXITED {
+                    if let Some(parent) = self.processes.get_mut(&parent_pid) {
+                        let child = crate::cpu_time::CpuTime::from_rusage(&event.rusage);
+                        parent.cpu.children = parent.cpu.children.saturating_add(child);
+                    }
+                }
             }
             return Ok(Some((child_pid, event)));
         }
