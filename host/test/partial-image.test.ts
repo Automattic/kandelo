@@ -5,6 +5,7 @@ import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
+import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   parseKandeloDemoConfig,
@@ -32,46 +33,6 @@ interface PartialManifest {
 const manifest: PartialManifest | null = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8"))
   : null;
-
-function fortranSmokeProbe(): string {
-  const fixtures = join(repoRoot, "packages/registry/flang/fixtures");
-  return [
-    "flang --version",
-    "cat > interop.c <<'KANDELO_C_SOURCE'",
-    readFileSync(join(fixtures, "interop.c"), "utf8").trimEnd(),
-    "KANDELO_C_SOURCE",
-    "cat > smoke.f90 <<'KANDELO_FORTRAN_SOURCE'",
-    readFileSync(join(fixtures, "smoke.f90"), "utf8").trimEnd(),
-    "KANDELO_FORTRAN_SOURCE",
-    "cc -c interop.c -o interop.o",
-    "flang smoke.f90 interop.o -o fortran-smoke",
-    "./fortran-smoke",
-  ].join("\n");
-}
-
-/**
- * The guest Zig smoke project (sdk/zig/guest/smoke): a single-file build and a
- * `zig build` project, each linked through the guest SDK and run.
- */
-function zigSmokeProbe(): string {
-  const smoke = join(repoRoot, "sdk/zig/guest/smoke");
-  return [
-    "mkdir -p zig-smoke",
-    "cd zig-smoke",
-    ...["main.zig", "build.zig"].flatMap((name) => [
-      `cat > ${name} <<'KANDELO_ZIG_SOURCE'`,
-      readFileSync(join(smoke, name), "utf8").trimEnd(),
-      "KANDELO_ZIG_SOURCE",
-    ]),
-    "command -v zig",
-    "zig version",
-    "zig build-exe main.zig -femit-bin=main.wasm",
-    "./main.wasm",
-    "zig build -j1",
-    "./zig-out/bin/guest-zig-smoke.wasm",
-    "cd ..",
-  ].join("\n");
-}
 
 /** A program each package installs, to prove it runs from the image. */
 const PROBES: Record<string, string> = {
@@ -168,10 +129,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       ...manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!),
     ];
     if (manifest!.selection.includes("flang-browser-bundle")) {
-      probes.push(fortranSmokeProbe());
+      probes.push(fortranSmokeProbe(repoRoot));
     }
     if (manifest!.selection.includes("zig-browser-bundle")) {
-      probes.push(zigSmokeProbe());
+      probes.push(zigSmokeProbe(repoRoot));
     }
     const script = [
       "set -eu",

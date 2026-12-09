@@ -4,7 +4,7 @@ use super::{
     Content, Entry, MAX_TIMESTAMP_SECONDS, artifact,
     compose::{self, Selection},
     compress_image,
-    eager_budget::Budget,
+    eager_budget::{Budget, EagerContent},
     ordered_json::{Object, Value},
     parse_entry, read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
@@ -14,13 +14,15 @@ use std::io::Write;
 use std::path::Path;
 use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
-const USAGE: &str = "usage: xtask vfs-image build-shell -o <output> [--selection <json>]";
+const USAGE: &str = "usage: xtask vfs-image build-shell -o <output> \
+     [--selection <json> | --optional-packages <name,...>]";
 const INODE_CAPACITY: u32 = 64 * 1024;
 const MIN_FREE_INODES: u64 = 32 * 1024;
 
 pub(super) fn image_metadata(
     inherited: &[u8],
     selection: Option<&Selection>,
+    optional: &BTreeSet<String>,
 ) -> Result<Vec<u8>, String> {
     let mut metadata: Object = serde_json::from_slice(inherited)
         .map_err(|error| format!("rootfs dependency has invalid metadata: {error}"))?;
@@ -64,6 +66,21 @@ pub(super) fn image_metadata(
             ])),
         );
     }
+    // Likewise only a shell with optional packages added records them, so it
+    // can never pass for the standard shell; without them the standard
+    // shell's metadata is unchanged.
+    if !optional.is_empty() {
+        metadata.insert(
+            "optionalPackages".into(),
+            Value::Object(Object(vec![
+                ("schema".into(), one()),
+                (
+                    "packages".into(),
+                    Value::Array(optional.iter().cloned().map(Value::String).collect()),
+                ),
+            ])),
+        );
+    }
     serde_json::to_vec(&metadata).map_err(|error| error.to_string())
 }
 
@@ -100,26 +117,57 @@ struct ShellPlan {
     omitted: BTreeMap<String, String>,
 }
 
+/// The lazy archives of the optional packages this shell carries: those a
+/// partial `selection` names, or the `optional` ones added to the standard
+/// shell. Each needs the shell packages it requires at run time; an image
+/// that carried it without them would ship a tool that cannot run.
 fn optional_archives(
     repo: &Path,
     selection: Option<&Selection>,
+    optional: &BTreeSet<String>,
     dependencies: &BTreeSet<&str>,
 ) -> Result<Vec<Entry>, String> {
-    let Some(selection) = selection else {
+    if selection.is_none() && optional.is_empty() {
         return Ok(Vec::new());
-    };
+    }
+    if selection.is_some() && !optional.is_empty() {
+        return Err("--optional-packages extends the standard shell; \
+             a partial --selection names its optional packages itself"
+            .into());
+    }
+    let list = crate::shell_optional::OptionalPackages::read(repo)?;
+    list.require_outside_shell(|name| dependencies.contains(name))?;
+    if let Some(unknown) = optional
+        .iter()
+        .find(|name| !list.specs.iter().any(|spec| &spec.name == *name))
+    {
+        return Err(format!(
+            "{unknown} is not an optional shell package ({})",
+            crate::shell_optional::OPTIONAL_PACKAGES
+        ));
+    }
     let mut entries = Vec::new();
-    for spec in crate::partial_image::read_optional_package_specs(repo, |name| {
-        dependencies.contains(name)
-    })? {
-        if !selection.packages.contains(&spec.name) {
-            continue;
-        }
-        if let Some(missing) = spec.requires.difference(&selection.packages).next() {
-            return Err(format!(
-                "{} needs {missing} in the partial shell selection",
-                spec.name
-            ));
+    for spec in list.specs {
+        if let Some(selection) = selection {
+            if !selection.packages.contains(&spec.name) {
+                continue;
+            }
+            if let Some(missing) = spec.requires.difference(&selection.packages).next() {
+                return Err(format!(
+                    "{} needs {missing} in the partial shell selection",
+                    spec.name
+                ));
+            }
+        } else {
+            if !optional.contains(&spec.name) {
+                continue;
+            }
+            if let Some(missing) = spec.requires.iter().find(|dep| !dependencies.contains(dep.as_str())) {
+                return Err(format!(
+                    "{} needs {missing}, which the standard shell does not carry",
+                    spec.name
+                ));
+            }
         }
         let base = spec.mount_prefix.strip_suffix('/').unwrap_or(&spec.mount_prefix);
         let base = if base.is_empty() { "/" } else { base };
@@ -133,7 +181,11 @@ fn optional_archives(
     Ok(entries)
 }
 
-fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<ShellPlan, String> {
+fn prepare_stages(
+    repo: &Path,
+    selection: Option<&Selection>,
+    optional: &BTreeSet<String>,
+) -> Result<ShellPlan, String> {
     let manifest = repo.join("images/vfs/manifests/shell/shell.kandelo-manifest");
     let config = repo.join("packages/registry/shell");
     let mut sections = read_sectioned_manifest(&manifest)?;
@@ -143,13 +195,14 @@ fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<ShellPla
         .iter()
         .map(|dep| dep.name.as_str())
         .collect::<BTreeSet<_>>();
-    let optional = optional_archives(repo, selection, &dependencies)?;
-    if !optional.is_empty() {
-        let archives = sections
+    let archives = optional_archives(repo, selection, optional, &dependencies)?;
+    if !archives.is_empty() {
+        sections
             .iter_mut()
             .find(|(section, _)| section == "archives")
-            .ok_or("shell manifest is missing its archives section")?;
-        archives.1.extend(optional);
+            .ok_or("shell manifest is missing its archives section")?
+            .1
+            .extend(archives);
     }
     for (_, entries) in &sections {
         validate_manifest_entries(entries)?;
@@ -261,7 +314,37 @@ fn check_image(image: &[u8], omitted: &BTreeMap<String, String>) -> Result<(), S
     Ok(())
 }
 
-fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Result<(), String> {
+/// Hold the shell to its eager-content budget. The compressed ceiling is what
+/// every visitor of the standard shell downloads. Optional packages are lazy
+/// archives, so they add no eager file bytes (those limits still hold), but
+/// their path catalogs must be present at boot and so add compressed bytes. A
+/// build that names them chose that cost: report it rather than fail.
+fn check_budget(
+    budget: &Budget,
+    path: &Path,
+    eager: &EagerContent,
+    compressed: u64,
+    optional: &BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    let Some(over) = budget.compressed_overage(compressed).filter(|_| !optional.is_empty()) else {
+        budget.check(path, eager, Some(compressed))?;
+        return Ok(None);
+    };
+    budget.check(path, eager, None)?;
+    Ok(Some(format!(
+        "Optional packages ({}) take the compressed image to {compressed} bytes, \
+         {over} over the standard shell's {}-byte ceiling, which they do not change.",
+        optional.iter().cloned().collect::<Vec<_>>().join(", "),
+        compressed - over,
+    )))
+}
+
+fn build_shell(
+    repo: &Path,
+    output: &Path,
+    selection: Option<&Selection>,
+    optional: &BTreeSet<String>,
+) -> Result<(), String> {
     let env = |key: &str| std::env::var_os(key);
     let base = artifact::resolve(Path::new("rootfs.kandelo-disk"), None, "rootfs", env)?;
     let budget_path = repo.join("packages/registry/shell/eager-budget.json");
@@ -282,7 +365,13 @@ fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Res
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let ShellPlan { stages, omitted } = prepare_stages(repo, selection)?;
+    let ShellPlan { stages, omitted } = prepare_stages(repo, selection, optional)?;
+    if !optional.is_empty() {
+        println!(
+            "Adding optional packages to the standard shell: {}",
+            optional.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     let (image, eager) = compose::assemble(
         Some(&base),
         stages,
@@ -297,18 +386,17 @@ fn build_shell(repo: &Path, output: &Path, selection: Option<&Selection>) -> Res
         compose::Export {
             capacity: None,
             inode_capacity: Some(INODE_CAPACITY),
-            metadata: compose::Metadata::Shell(selection),
+            metadata: compose::Metadata::Shell(selection, optional),
             eager_budget: Some((&budget_path, &budget)),
             timestamp: epoch * 1000,
         },
     )?;
     check_image(&image, &omitted)?;
     let bytes = compress_image(&image).map_err(|error| format!("compress shell image: {error}"))?;
-    budget.check(
-        &budget_path,
-        &eager.expect("measured shell content"),
-        Some(bytes.len() as u64),
-    )?;
+    let eager = eager.expect("measured shell content");
+    if let Some(report) = check_budget(&budget, &budget_path, &eager, bytes.len() as u64, optional)? {
+        println!("{report}");
+    }
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -340,12 +428,28 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if flag != "-o" {
         return Err(USAGE.into());
     }
-    let selection = match rest {
-        [] => None,
-        [flag, path] if flag == "--selection" => Some(Selection::load(Path::new(path))?),
+    let (selection, optional) = match rest {
+        [] => (None, BTreeSet::new()),
+        [flag, path] if flag == "--selection" => (Some(Selection::load(Path::new(path))?), BTreeSet::new()),
+        [flag, names] if flag == "--optional-packages" => (None, parse_optional_packages(names)?),
         _ => return Err(USAGE.into()),
     };
-    build_shell(&crate::repo_root(), Path::new(output), selection.as_ref())
+    build_shell(&crate::repo_root(), Path::new(output), selection.as_ref(), &optional)
+}
+
+/// `--optional-packages a,b`: distinct package names. Whether each is an
+/// optional shell package is checked against the list when the shell is
+/// planned.
+fn parse_optional_packages(value: &str) -> Result<BTreeSet<String>, String> {
+    let mut names = BTreeSet::new();
+    for name in value.split(',') {
+        if !crate::shell_optional::is_name(name) || !names.insert(name.to_string()) {
+            return Err(format!(
+                "--optional-packages must list distinct package names: {value:?}"
+            ));
+        }
+    }
+    Ok(names)
 }
 
 #[cfg(test)]
@@ -358,7 +462,7 @@ mod tests {
             r#"{"schema":1,"packages":["bash","ca-certificates","less","ncurses","rootfs"]}"#,
         )
         .unwrap();
-        let plan = prepare_stages(&crate::repo_root(), Some(&selection)).unwrap();
+        let plan = prepare_stages(&crate::repo_root(), Some(&selection), &BTreeSet::new()).unwrap();
         let entries: Vec<_> = plan.stages.iter().flatten().collect();
         assert_eq!(entries[0].path, "/bin/bash");
         assert!(entries[0].materialize);
@@ -383,31 +487,32 @@ mod tests {
         ));
     }
 
+    fn has_archive(plan: &ShellPlan, owner: &str, path: &str) -> bool {
+        plan.stages.iter().flatten().any(|entry| {
+            entry.package.as_deref() == Some(owner)
+                && matches!(&entry.content, Content::Archive(archive)
+                    if archive.required_deferred_paths().any(|member| member == path))
+        })
+    }
+
     #[test]
     fn plans_selected_optional_archives_only_with_their_requirements() {
         let repo = crate::repo_root();
-        assert!(optional_archives(&repo, None, &BTreeSet::new()).unwrap().is_empty());
+        assert!(optional_archives(&repo, None, &BTreeSet::new(), &BTreeSet::new()).unwrap().is_empty());
         let mut selection: Selection = serde_json::from_str(
             r#"{"schema":1,"packages":["bash","ca-certificates","ncurses","rootfs","flang-browser-bundle"]}"#,
         )
         .unwrap();
-        let error = prepare_stages(&repo, Some(&selection)).err().unwrap();
+        let error = prepare_stages(&repo, Some(&selection), &BTreeSet::new()).err().unwrap();
         assert!(error.contains("flang-browser-bundle needs kandelo-sdk-browser-bundle"));
 
         selection.packages.insert("kandelo-sdk-browser-bundle".into());
-        let partial = prepare_stages(&repo, Some(&selection)).unwrap();
-        let has_archive = |plan: &ShellPlan, owner: &str, path: &str| {
-            plan.stages.iter().flatten().any(|entry| {
-                entry.package.as_deref() == Some(owner)
-                    && matches!(&entry.content, Content::Archive(archive)
-                        if archive.required_deferred_paths().any(|member| member == path))
-            })
-        };
+        let partial = prepare_stages(&repo, Some(&selection), &BTreeSet::new()).unwrap();
         assert!(has_archive(&partial, "flang-browser-bundle", "/usr/bin/flang"));
         assert!(!has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
 
         selection.packages.extend(["zig-browser-bundle".into(), "wasm-fork-instrument".into()]);
-        let partial = prepare_stages(&repo, Some(&selection)).unwrap();
+        let partial = prepare_stages(&repo, Some(&selection), &BTreeSet::new()).unwrap();
         assert!(has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
     }
 
@@ -419,15 +524,111 @@ mod tests {
         let expected = format!(
             r#"{{"version":1,"kernelAbi":{ABI_VERSION},"createdBy":"build-source-rootfs-shell-image","extra":true,"shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}}"#
         );
-        let canonical = image_metadata(inherited.as_bytes(), None).unwrap();
+        let none = BTreeSet::new();
+        let canonical = image_metadata(inherited.as_bytes(), None, &none).unwrap();
         assert_eq!(canonical, format!("{expected}}}").as_bytes());
         let selection = serde_json::from_str(r#"{"schema":1,"packages":["less","bash"]}"#).unwrap();
-        let partial = image_metadata(inherited.as_bytes(), Some(&selection)).unwrap();
+        let partial = image_metadata(inherited.as_bytes(), Some(&selection), &none).unwrap();
         assert_eq!(
             partial,
             format!(r#"{expected},"partialSelection":{{"schema":1,"packages":["bash","less"]}}}}"#)
                 .as_bytes()
         );
-        assert!(image_metadata(br#"{"version":1}"#, None).is_err());
+        let optional = ["zig-browser-bundle".to_string(), "d-browser-bundle".to_string()].into();
+        let extended = image_metadata(inherited.as_bytes(), None, &optional).unwrap();
+        assert_eq!(
+            extended,
+            format!(
+                r#"{expected},"optionalPackages":{{"schema":1,"packages":["d-browser-bundle","zig-browser-bundle"]}}}}"#
+            )
+            .as_bytes()
+        );
+        assert!(image_metadata(br#"{"version":1}"#, None, &none).is_err());
+    }
+
+    #[test]
+    fn adds_optional_archives_to_the_standard_shell() {
+        let repo = crate::repo_root();
+        let recipe =
+            crate::pkg_manifest::DepsManifest::load(&repo.join("packages/registry/shell/package.toml"))
+                .unwrap();
+        let dependencies = recipe.depends_on.iter().map(|dep| dep.name.as_str()).collect();
+        let archives = |optional: &[&str]| {
+            let optional = optional.iter().map(|name| name.to_string()).collect();
+            optional_archives(&repo, None, &optional, &dependencies)
+        };
+        let paths = |entries: Vec<Entry>| {
+            entries
+                .into_iter()
+                .map(|entry| match entry.content {
+                    Content::Archive(archive) => (
+                        entry.package.unwrap(),
+                        archive.required_deferred_paths().collect::<Vec<_>>(),
+                    ),
+                    _ => panic!("optional package is not an archive"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(archives(&[]).unwrap().is_empty());
+        assert_eq!(
+            paths(archives(&["zig-browser-bundle", "flang-browser-bundle"]).unwrap()),
+            [
+                ("flang-browser-bundle".to_string(), vec!["/usr/bin/flang".to_string()]),
+                ("zig-browser-bundle".to_string(), vec!["/usr/bin/zig".to_string()]),
+            ]
+        );
+        let error = archives(&["ffmpeg"]).err().unwrap();
+        assert!(error.contains("ffmpeg is not an optional shell package"), "{error}");
+        let error = archives(&["zig-browser-bundle"])
+            .and(optional_archives(&repo, None, &["zig-browser-bundle".into()].into(), &BTreeSet::new()))
+            .err()
+            .unwrap();
+        assert!(error.contains("which the standard shell does not carry"), "{error}");
+
+        let selection: Selection = serde_json::from_str(
+            r#"{"schema":1,"packages":["bash","ca-certificates","ncurses","rootfs"]}"#,
+        )
+        .unwrap();
+        let error = optional_archives(&repo, Some(&selection), &["zig-browser-bundle".into()].into(), &dependencies)
+            .err()
+            .unwrap();
+        assert!(error.contains("a partial --selection names its optional packages"), "{error}");
+    }
+
+    #[test]
+    fn reports_only_an_extended_shell_over_the_compressed_ceiling() {
+        let path = crate::repo_root().join("packages/registry/shell/eager-budget.json");
+        let budget = Budget::load(&path).unwrap();
+        let small = EagerContent {
+            bytes: 5,
+            files: vec![("/usr/bin/example".into(), 5)],
+        };
+        let ceiling = budget.compressed_overage(u64::MAX).map(|over| u64::MAX - over).unwrap();
+        let none = BTreeSet::new();
+        let optional = ["zig-browser-bundle".to_string()].into();
+        assert_eq!(check_budget(&budget, &path, &small, ceiling, &optional).unwrap(), None);
+        assert!(check_budget(&budget, &path, &small, ceiling + 10, &none).is_err());
+        let report = check_budget(&budget, &path, &small, ceiling + 10, &optional)
+            .unwrap()
+            .unwrap();
+        assert!(report.contains("(zig-browser-bundle)"), "{report}");
+        assert!(report.contains(&format!("10 over the standard shell's {ceiling}-byte ceiling")), "{report}");
+        // The eager limits still hold.
+        let large = EagerContent {
+            bytes: u64::MAX,
+            files: vec![],
+        };
+        assert!(check_budget(&budget, &path, &large, ceiling + 10, &optional).is_err());
+    }
+
+    #[test]
+    fn parses_the_optional_package_flag() {
+        assert_eq!(
+            parse_optional_packages("zig-browser-bundle,d-browser-bundle").unwrap(),
+            ["d-browser-bundle".to_string(), "zig-browser-bundle".to_string()].into()
+        );
+        for bad in ["", "a,,b", "a,a", "Bad"] {
+            assert!(parse_optional_packages(bad).is_err(), "{bad}");
+        }
     }
 }

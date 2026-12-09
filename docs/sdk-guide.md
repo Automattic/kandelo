@@ -182,7 +182,10 @@ within a running Kandelo guest, see the experimental [guest Zig
 compiler](../sdk/zig/README.md#compiling-zig-programs-inside-kandelo). The
 optional [`zig`](../packages/registry/zig/README.md) package builds it, and
 [`zig-browser-bundle`](../packages/registry/zig-browser-bundle/README.md)
-stages it as `zig.zip`, rooted for a lazy mount at `/usr`.
+stages it as `zig.zip`, rooted for a lazy mount at `/usr`. The standard
+shell omits it; a full build adds it with `--with-package
+zig-browser-bundle` (see
+[Optional shell packages](package-management.md#optional-shell-packages)).
 
 ### With optimization
 
@@ -1521,8 +1524,11 @@ explicit preparation step.
 The experimental wasm32 Fortran toolchain is built by the optional `flang`
 package, and `flang-browser-bundle` stages its output as `flang.zip`. That
 archive contains the compiler, the `flang(1)` manual, the static runtime and
-the intrinsic modules. The canonical shell currently omits this bundle, so it
-is unavailable through `./run.sh partial shell`.
+the intrinsic modules. The standard shell omits this bundle. A partial shell
+carries it when named, and a full build adds it with
+`--with-package flang-browser-bundle` or `--with-package-group
+compilers-extra`; see
+[Optional shell packages](package-management.md#optional-shell-packages).
 
 Programs linked here carry the `kandelo.abi.contract` digest, as programs
 linked by the build machine's SDK do: `cc` stamps it on every executable

@@ -8,14 +8,33 @@
 # docs/package-management.md "Partial images"). The recipe then requires
 # exactly the dependencies its selection names; the canonical shell (no
 # selection) requires every dependency in its contract, as before.
+#
+# `--with-package <name>` (repeatable) composes the canonical shell plus the
+# named optional packages (packages/registry/shell/optional-packages.json).
+# Only the recipe `xtask local-build --with-package` generates passes it; the
+# canonical recipe never does.
 set -euo pipefail
 
+usage() {
+    echo "build-shell: usage: build-shell.sh [--selection <selection.json> | --with-package <name>...]" >&2
+    exit 2
+}
 SELECTION_FILE=""
-if [ "$#" -gt 0 ]; then
-    [ "$#" -eq 2 ] && [ "$1" = "--selection" ] ||
-        { echo "build-shell: usage: build-shell.sh [--selection <selection.json>]" >&2; exit 2; }
-    SELECTION_FILE="$2"
-fi
+OPTIONAL_PACKAGES=()
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || usage
+    case "$1" in
+        --selection)
+            [ -z "$SELECTION_FILE" ] || usage
+            SELECTION_FILE="$2" ;;
+        --with-package)
+            [[ "$2" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || usage
+            OPTIONAL_PACKAGES+=("$2") ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[ -z "$SELECTION_FILE" ] || [ "${#OPTIONAL_PACKAGES[@]}" -eq 0 ] || usage
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -118,7 +137,7 @@ require_real_directory WASM_POSIX_DEP_OUT_DIR "$OUT_DIR"
 require_real_directory WASM_POSIX_DEP_WORK_DIR "$WORK_DIR"
 require_real_directory WASM_POSIX_DEP_ROOTFS_DIR "$ROOTFS_DIR"
 require_real_directory WASM_POSIX_DEP_BASH_DIR "$BASH_DIR"
-for dependency in "${EXTENDED_DEPENDENCIES[@]}"; do
+for dependency in "${EXTENDED_DEPENDENCIES[@]}" ${OPTIONAL_PACKAGES[@]+"${OPTIONAL_PACKAGES[@]}"}; do
     selected "$dependency" || continue
     dependency_key="$(printf '%s' "$dependency" | tr '[:lower:]-' '[:upper:]_')"
     env_key="WASM_POSIX_DEP_${dependency_key}_DIR"
@@ -134,6 +153,10 @@ BASH="$BASH_DIR/bash.wasm"
 SELECTED_INPUTS=()
 if [ -n "$SELECTION_FILE" ]; then
     SELECTED_INPUTS+=(--selection "$SELECTION_FILE")
+fi
+COMPOSER_INPUTS=(${SELECTED_INPUTS[@]+"${SELECTED_INPUTS[@]}"})
+if [ "${#OPTIONAL_PACKAGES[@]}" -gt 0 ]; then
+    COMPOSER_INPUTS+=(--optional-packages "$(IFS=,; printf '%s' "${OPTIONAL_PACKAGES[*]}")")
 fi
 AUDIT="$REPO_ROOT/scripts/check-shell-image.ts"
 TSX_LOADER="$REPO_ROOT/node_modules/tsx/dist/loader.mjs"
@@ -157,7 +180,7 @@ trap cleanup EXIT
 VFS="$BUILD_DIR/shell.kandelo-disk"
 cd "$REPO_ROOT"
 "$XTASK_BIN" vfs-image build-shell -o "$VFS" \
-    ${SELECTED_INPUTS[@]+"${SELECTED_INPUTS[@]}"}
+    ${COMPOSER_INPUTS[@]+"${COMPOSER_INPUTS[@]}"}
 
 require_regular_file "composed shell VFS" "$VFS"
 PATH="$DECLARED_TOOL_PATH" "$NODE_BIN" --import "$TSX_LOADER" "$AUDIT" "$VFS" \

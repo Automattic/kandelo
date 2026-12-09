@@ -245,6 +245,18 @@ export function saveShellDerivedVfsImage(
   ) {
     throw new Error(`${outFile} inherits an invalid partial shell selection`);
   }
+  // Likewise an image built on a shell with optional packages added
+  // (`--with-package`) keeps that record, so it can never pass for one built
+  // on the standard shell.
+  const optionalPackages = inherited.optionalPackages;
+  if (
+    optionalPackages !== undefined &&
+    (typeof optionalPackages !== "object" || optionalPackages === null ||
+      (optionalPackages as { schema?: unknown }).schema !== 1 ||
+      !Array.isArray((optionalPackages as { packages?: unknown }).packages))
+  ) {
+    throw new Error(`${outFile} inherits an invalid optional shell package record`);
+  }
 
   return saveImage(fs, outFile, {
     ...saveOptions,
@@ -258,6 +270,7 @@ export function saveShellDerivedVfsImage(
       baseImage,
       shellComposition: PACKAGE_ROOTFS_SHELL_COMPOSITION,
       ...(partialSelection === undefined ? {} : { partialSelection }),
+      ...(optionalPackages === undefined ? {} : { optionalPackages }),
     },
     normalizeTimestampsMs,
     expectedMaxByteLength,

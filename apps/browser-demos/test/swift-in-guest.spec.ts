@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -7,6 +7,9 @@ import { tryResolveBinaries } from "../../../host/src/binary-resolver";
 import {
   createSwiftCompilerImage, swiftCompileArgv, swiftCompilerEnv, swiftLinkArgv,
 } from "../../../host/test/fixtures/swift-compiler";
+import {
+  extendedShellImage, imageLazyMembers, withGuestFiles,
+} from "../../../host/test/fixtures/optional-shell-compilers";
 
 // The guest Swift toolchain is the optional swift-browser-bundle package
 // (swift.zip); the Kandelo C/C++ SDK archive and the guest wasm-fork-instrument
@@ -18,24 +21,58 @@ const inputs = {
   instrumenter: process.env.KANDELO_GUEST_FORK_INSTRUMENT,
   swift: process.env.KANDELO_SWIFT_BUNDLE,
 };
-const available = Object.values(inputs).every(Boolean);
+// KANDELO_EXTENDED_SHELL=1 runs the same steps on the standard shell image
+// built with the compiler (`./run.sh local-build --with-package-group
+// compilers-extra`), its lazy archives served from this worktree's packages.
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const fullImage = process.env.KANDELO_EXTENDED_SHELL === "1";
+const extended = fullImage ? extendedShellImage(repo) : null;
+const available = fullImage
+  ? kernelPath !== undefined && extended?.optional.includes("swift-browser-bundle") === true
+  : Object.values(inputs).every(Boolean);
 
 test("guest Swift compiler compiles, links and runs a POSIX program", async ({ page, baseURL }) => {
-  test.skip(!available, "Set KANDELO_SWIFT_BUNDLE, KANDELO_SDK_ZIP and KANDELO_GUEST_FORK_INSTRUMENT");
+  test.skip(!available, fullImage
+    ? "requires the shell built with the optional Swift compiler"
+    : "Set KANDELO_SWIFT_BUNDLE, KANDELO_SDK_ZIP and KANDELO_GUEST_FORK_INSTRUMENT");
   test.setTimeout(1_800_000);
   page.on("console", message => console.log(`[swift browser ${message.type()}] ${message.text()}`));
   page.on("pageerror", error => console.error(`[swift browser pageerror] ${error.message}`));
   page.on("crash", () => console.error("[swift browser] page crashed"));
   const read = (path: string) => Uint8Array.from(readFileSync(path));
-  const { image, assets } = await createSwiftCompilerImage(read(inputs.swift!), read(inputs.sdk!),
-    read(inputs.instrumenter!));
+  let image: Uint8Array;
+  let assets: Array<{ url: string; bytes: Uint8Array }> = [];
+  // Full-image mode: each kandelo-lazy reference is read from its published
+  // package member when the guest asks for it.
+  const members = new Map<string, string>();
+  if (fullImage) {
+    image = await withGuestFiles(read(extended!.path), [{
+      path: "/home/maker/posix.swift", bytes: read(fileURLToPath(new URL("../../../sdk/swift/test/posix.swift", import.meta.url))),
+      uid: 1000, gid: 1000,
+    }]);
+    for (const [uri, path] of imageLazyMembers(repo, image)) members.set(uri, path);
+  } else {
+    ({ image, assets } = await createSwiftCompilerImage(read(inputs.swift!), read(inputs.sdk!),
+      read(inputs.instrumenter!)));
+  }
+  const memberPaths = new Map([...members].map(([uri], index) => [`/member/${index}`, members.get(uri)!]));
   // Large toolchain downloads take the real HTTP path, as in a deployed image.
   const payloads = new Map<string, Uint8Array>([
     ["/kernel.wasm", read(inputs.kernel!)], ["/image.vfs", image],
     ...assets.map(asset => [new URL(asset.url).pathname, asset.bytes] as [string, Uint8Array]),
   ]);
   const server = createServer((request, response) => {
-    const bytes = payloads.get(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
+    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const member = memberPaths.get(pathname);
+    if (member !== undefined && request.method !== "OPTIONS") {
+      response.setHeader("Access-Control-Allow-Origin", "*");
+      response.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": statSync(member).size });
+      if (request.method === "HEAD") response.end();
+      else createReadStream(member).pipe(response);
+      return;
+    }
+    const bytes = payloads.get(pathname);
     response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Access-Control-Allow-Headers", "Range");
     response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
@@ -53,7 +90,10 @@ test("guest Swift compiler compiles, links and runs a POSIX program", async ({ p
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("Swift asset server has no TCP address");
     const origin = `http://127.0.0.1:${address.port}`;
-    const lazyUrlMap = Object.fromEntries(assets.map(asset => [asset.url, origin + new URL(asset.url).pathname]));
+    const lazyUrlMap = Object.fromEntries([
+      ...assets.map(asset => [asset.url, origin + new URL(asset.url).pathname]),
+      ...[...members.keys()].map((uri, index) => [uri, `${origin}/member/${index}`]),
+    ]);
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     const commands: Array<[string, string[]]> = [

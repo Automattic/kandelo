@@ -22,8 +22,10 @@ struct ShellMetadata {
     abi_snapshot_sha256: Option<String>,
     base_image: Option<BaseImage>,
     shell_composition: ShellComposition,
-    #[serde(default, deserialize_with = "read_selection")]
-    partial_selection: Option<PartialSelection>,
+    #[serde(default, deserialize_with = "read_package_list")]
+    partial_selection: Option<PackageList>,
+    #[serde(default, deserialize_with = "read_package_list")]
+    optional_packages: Option<PackageList>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,7 +65,9 @@ struct Metadata<'a> {
     base_image: &'a BaseImage,
     shell_composition: ShellComposition,
     #[serde(skip_serializing_if = "Option::is_none")]
-    partial_selection: Option<PartialSelection>,
+    partial_selection: Option<PackageList>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    optional_packages: Option<PackageList>,
 }
 
 #[derive(Serialize)]
@@ -72,16 +76,30 @@ struct Capacity {
     max_byte_length: u64,
 }
 
+/// The packages a partial shell selected (`partialSelection`) or the
+/// optional packages added to the standard shell (`optionalPackages`). An
+/// image built on such a shell keeps the record, so it can never pass for one
+/// built on the standard shell.
 #[derive(Deserialize, Serialize)]
-struct PartialSelection {
+struct PackageList {
     schema: u32,
     packages: Vec<String>,
 }
 
-fn read_selection<'de, D: serde::Deserializer<'de>>(
+impl PackageList {
+    fn is_valid(&self) -> bool {
+        self.schema == 1
+            && self
+                .packages
+                .iter()
+                .all(|name| super::valid_name(name, false))
+    }
+}
+
+fn read_package_list<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<PartialSelection>, D::Error> {
-    PartialSelection::deserialize(deserializer).map(Some)
+) -> Result<Option<PackageList>, D::Error> {
+    PackageList::deserialize(deserializer).map(Some)
 }
 
 pub(super) fn metadata(
@@ -97,14 +115,11 @@ pub(super) fn metadata(
     {
         return Err("base image must be the package shell for the current kernel ABI".into());
     }
-    if base.partial_selection.as_ref().is_some_and(|selection| {
-        selection.schema != 1
-            || !selection
-                .packages
-                .iter()
-                .all(|name| super::valid_name(name, false))
-    }) {
+    if base.partial_selection.as_ref().is_some_and(|list| !list.is_valid()) {
         return Err("invalid partial shell selection".into());
+    }
+    if base.optional_packages.as_ref().is_some_and(|list| !list.is_valid()) {
+        return Err("invalid optional shell package record".into());
     }
     let base_image = if base.created_by.as_deref() == Some(CREATED_BY) {
         let inherited = base
@@ -133,6 +148,7 @@ pub(super) fn metadata(
         base_image,
         shell_composition: base.shell_composition,
         partial_selection: base.partial_selection,
+        optional_packages: base.optional_packages,
     })
     .map_err(|error| error.to_string())
 }
@@ -179,5 +195,23 @@ mod tests {
             actual
         );
         assert!(metadata(b"{}", &base, STANDARD_CAPACITY).is_err());
+    }
+
+    #[test]
+    fn preserves_the_optional_packages_of_an_extended_shell() {
+        let base = BaseImage::new(b"extended");
+        let abi = base.kernel_abi;
+        let record = r#""optionalPackages":{"schema":1,"packages":["zig-browser-bundle"]}"#;
+        let inherited = format!(
+            r#"{{"version":1,"kernelAbi":{abi},"shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}},{record}}}"#
+        );
+        let actual = metadata(inherited.as_bytes(), &base, STANDARD_CAPACITY).unwrap();
+        let expected = format!(
+            r#"{{"version":1,"kernelAbi":{abi},"createdBy":"images/vfs/scripts/savePackageShellDerivedVfsImage","capacity":{{"maxByteLength":{STANDARD_CAPACITY}}},"baseImage":{{"sha256":"{}","bytes":{},"kernelAbi":{abi}}},"shellComposition":{{"schema":1,"kind":"package-rootfs-shell"}},{record}}}"#,
+            base.sha256, base.bytes
+        );
+        assert_eq!(actual, expected.as_bytes());
+        let invalid = inherited.replace(r#""schema":1,"packages""#, r#""schema":2,"packages""#);
+        assert!(metadata(invalid.as_bytes(), &base, STANDARD_CAPACITY).is_err());
     }
 }

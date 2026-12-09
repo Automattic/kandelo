@@ -21,6 +21,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::build_deps::Registry;
+use crate::shell_optional::{OPTIONAL_PACKAGES, OptionalPackages};
 
 /// Where partial artifacts live, relative to the repository root.
 pub(crate) const PARTIAL_DIR: &str = "local-binaries/partial";
@@ -29,8 +30,6 @@ pub(crate) const MANIFEST_NAME: &str = "partial.json";
 const SHELL_CONTENTS: &str = "images/vfs/manifests/shell";
 const SHELL_MANIFEST: &str = "packages/registry/shell/package.toml";
 const SHELL_BUILD: &str = "packages/registry/shell/build.toml";
-/// Bundles the canonical shell never carries but a partial shell may.
-const OPTIONAL_PACKAGES: &str = "packages/registry/shell/optional-packages.json";
 const DESCRIBER: &str = "images/vfs/scripts/describe-partial-image.ts";
 /// The registry root that shadows `shell` with the partial selection.
 const OVERLAY_ROOT: &str = "local-binaries/partial/registry";
@@ -73,8 +72,9 @@ pub(crate) struct Request {
     pub jobs: Option<String>,
 }
 
-const USAGE: &str = "usage: xtask partial-image <image> [<package>...] [--with-tests] [--jobs <n>]\n\
-     images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family";
+const USAGE: &str = "usage: xtask partial-image <image> [<package>|<optional-group>...] [--with-tests] [--jobs <n>]\n\
+     images: shell, nginx, nginx-php, nginx-python, wordpress, lamp, web-stack, wordpress-family\n\
+     optional packages and groups: packages/registry/shell/optional-packages.json";
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Request, String> {
     let mut positional = Vec::new();
@@ -122,73 +122,29 @@ fn read_shell_packages(registry: &Registry) -> Result<BTreeSet<String>, String> 
     Ok(registry.load("shell")?.depends_on.iter().map(|dep| dep.name.clone()).collect())
 }
 
-/// Includes the install declaration used by the shell composer.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OptionalPackage {
-    pub(crate) name: String,
-    role: String,
-    pub(crate) id: String,
-    pub(crate) resolver_path: String,
-    pub(crate) mount_prefix: String,
-    pub(crate) required_member: String,
-    pub(crate) requires: BTreeSet<String>,
-}
-
-pub(crate) fn read_optional_package_specs(
-    repo: &Path,
-    is_canonical: impl Fn(&str) -> bool,
-) -> Result<Vec<OptionalPackage>, String> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Document {
-        schema: u32,
-        packages: Vec<OptionalPackage>,
-    }
-
-    let path = repo.join(OPTIONAL_PACKAGES);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let document: Document = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    if document.schema != 1 {
-        return Err(format!("{}: unsupported optional package schema", path.display()));
-    }
-    let mut seen = BTreeSet::new();
-    for package in &document.packages {
-        let name = &package.name;
-        let flat_zip = package.resolver_path.strip_prefix("programs/wasm32/")
-            .is_some_and(|name| !name.contains('/') && name.ends_with(".zip"));
-        if package.role != "lazy-archive"
-            || !flat_zip
-            || !package.mount_prefix.ends_with('/')
-            || [&package.name, &package.id, &package.resolver_path, &package.mount_prefix, &package.required_member]
-                .iter()
-                .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
-            || package.required_member.starts_with('/')
-            || package.required_member.contains(',')
-        {
-            return Err(format!("{}: invalid optional archive for {name}", path.display()));
-        }
-        if is_canonical(name) {
-            return Err(format!("{name} is both a shell dependency ({SHELL_MANIFEST}) and optional ({OPTIONAL_PACKAGES})"));
-        }
-        if !seen.insert(name) {
-            return Err(format!("{} lists {name} twice", path.display()));
-        }
-    }
-    Ok(document.packages)
-}
-
 /// The optional packages a partial shell may carry, with their run-time requirements.
 pub(crate) fn read_optional_packages(
     repo: &Path,
     shell_packages: &BTreeSet<String>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    Ok(read_optional_package_specs(repo, |name| shell_packages.contains(name))?
-        .into_iter()
-        .map(|spec| (spec.name, spec.requires))
-        .collect())
+) -> Result<OptionalPackages, String> {
+    let optional = OptionalPackages::read(repo)?;
+    optional.require_outside_shell(|name| shell_packages.contains(name))?;
+    Ok(optional)
+}
+
+/// The named packages with each optional package group
+/// (`packages/registry/shell/optional-packages.json`) replaced by its
+/// members, in order and without repeats.
+pub(crate) fn expand_groups(named: &[String], optional: &OptionalPackages) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    named
+        .iter()
+        .flat_map(|name| match optional.groups.get(name) {
+            Some(members) => members.clone(),
+            None => vec![name.clone()],
+        })
+        .filter(|name| seen.insert(name.clone()))
+        .collect()
 }
 
 /// Every package a partial shell carries before anything is named.
@@ -205,9 +161,10 @@ pub(crate) fn base_packages(registry: &Registry) -> Result<BTreeSet<String>, Str
 pub(crate) fn check_named_packages(
     named: &[String],
     shell_packages: &BTreeSet<String>,
-    optional: &BTreeMap<String, BTreeSet<String>>,
+    optional: &OptionalPackages,
     base: &BTreeSet<String>,
 ) -> Result<(), String> {
+    let optional = &optional.requirements();
     let unknown: Vec<&String> = named
         .iter()
         .filter(|name| {
@@ -382,9 +339,10 @@ fn write_overlay(
     repo: &Path,
     registry: &Registry,
     shell_packages: &BTreeSet<String>,
-    optional: &BTreeMap<String, BTreeSet<String>>,
+    optional: &OptionalPackages,
     selection: &BTreeSet<String>,
 ) -> Result<PathBuf, String> {
+    let optional = &optional.requirements();
     let root = repo.join(OVERLAY_ROOT);
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("shell");
@@ -525,11 +483,12 @@ fn xtask_with_overlay(repo: &Path, overlay: &Path, args: &[&str]) -> Result<Stri
 }
 
 pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
-    let request = parse_args(&args)?;
+    let mut request = parse_args(&args)?;
     let repo = crate::repo_root();
     let registry = Registry::from_env(&repo);
     let shell_packages = read_shell_packages(&registry)?;
     let optional = read_optional_packages(&repo, &shell_packages)?;
+    request.packages = expand_groups(&request.packages, &optional);
     let base = base_packages(&registry)?;
     check_named_packages(&request.packages, &shell_packages, &optional, &base)?;
 
@@ -717,8 +676,21 @@ mod tests {
         ["fbdoom", "tmux", "ncurses"].into_iter().map(str::to_string).collect()
     }
 
-    fn optional() -> BTreeMap<String, BTreeSet<String>> {
-        [("big-compiler".to_string(), ["tmux".to_string()].into())].into()
+    fn optional() -> OptionalPackages {
+        let entry = |name: &str, requires: &str| {
+            format!(
+                r#"{{"name": "{name}", "role": "lazy-archive", "id": "{name}",
+                    "resolverPath": "programs/wasm32/{name}.zip", "mountPrefix": "/usr/",
+                    "requiredMember": "bin/{name}", "requires": [{requires}]}}"#
+            )
+        };
+        OptionalPackages::parse(&format!(
+            r#"{{"schema": 1, "packages": [{}, {}],
+                "groups": {{"compilers": ["big-compiler", "other-compiler"]}}}}"#,
+            entry("big-compiler", r#""tmux""#),
+            entry("other-compiler", ""),
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -766,6 +738,7 @@ mod tests {
         let repo = crate::repo_root();
         let shell_packages = read_shell_packages(&Registry::from_env(&repo)).unwrap();
         let optional = read_optional_packages(&repo, &shell_packages).unwrap();
+        let optional = optional.requirements();
         assert!(optional.contains_key("flang-browser-bundle"));
         assert!(!shell_packages.contains("flang-browser-bundle"));
         for (name, requires) in &optional {
@@ -773,6 +746,14 @@ mod tests {
                 assert!(shell_packages.contains(dep), "{name} requires {dep}, which is not a shell package");
             }
         }
+    }
+
+    #[test]
+    fn expands_an_optional_package_group() {
+        let expanded = expand_groups(&args(&["tmux", "compilers", "big-compiler"]), &optional());
+        assert_eq!(expanded, args(&["tmux", "big-compiler", "other-compiler"]));
+        let base: BTreeSet<String> = ["coreutils".to_string()].into();
+        assert!(check_named_packages(&expanded, &shell_packages(), &optional(), &base).is_ok());
     }
 
     #[test]

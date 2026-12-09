@@ -49,6 +49,7 @@ Most readers want one of these. Detailed sections follow further down.
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Add a new package to the registry             | [Schema: `package.toml`](#schema-packagetoml) + [docs/porting-guide.md](porting-guide.md#adding-a-new-package-to-the-registry) for the end-to-end workflow.                                                                                                        |
 | Try a package in a machine without building the whole shell | [Partial images](#partial-images) — `./run.sh partial shell <pkg>...` composes the rootfs base plus only the named packages. |
+| Add an optional compiler to the full shell    | [Optional shell packages](#optional-shell-packages) — `./run.sh local-build --with-package-group compilers-extra` (or `--with-package <name>`) builds the standard shell plus the named bundles. |
 | Resolve one package on demand                 | `cargo xtask build-deps resolve <name>` — source-builds if needed, populates the local cache.                                                                                                                                                                      |
 | Build every local VFS product                 | [Local DAG build](#local-dag-build) — one parallel, resumable command for all seven products and their package dependencies.                                                                                                                                       |
 | Find where an output lands                    | `cargo xtask build-deps output-path <name> <declared-artifact>` — single source of truth for the layout convention (flat for a one-member output/runtime closure, nested under `<pkg>/` for two or more members). A basename is accepted only when unique.         |
@@ -2625,17 +2626,14 @@ Add the content with `package=` ownership to the shell manifest
 and lock the dependency in `packages/registry/shell/package.toml`.
 Naming a base package is a no-op.
 
-**Optional packages** are the exception. Large bundles that most visitors
-never use, such as the Fortran and Zig compilers, stay out of the canonical
-shell entirely: they are not in its `depends_on` or the shell manifest, so
-the canonical image does not change. Each is declared once in
-`packages/registry/shell/optional-packages.json` with the lazy archive's
-address, mount point and required member, and the shell packages it needs at
-run time (`requires`). A partial shell carries one only when it is named,
-together with everything it requires:
+**Optional packages** are the exception: bundles the canonical shell never
+carries (see [Optional shell packages](#optional-shell-packages)). A partial
+shell carries one only when it is named, together with everything it
+requires. A group name stands for its members:
 
 ```bash
 ./run.sh partial shell flang-browser-bundle kandelo-sdk-browser-bundle
+./run.sh partial shell compilers-extra kandelo-sdk-browser-bundle wasm-fork-instrument
 ```
 
 The narrowed `shell` recipe depends on the registry's current version of each
@@ -2684,6 +2682,84 @@ Node tests can boot it: `host/test/partial-image.test.ts` boots the
 worktree's partial image, runs the named packages' programs (fetched as lazy
 files from this worktree's package view), and checks that unselected
 programs are absent. It is skipped when no partial image is built.
+
+## Optional shell packages
+
+Some bundles are too large, or too rarely used, for every visitor's shell:
+the Zig, Fortran (Flang), Swift and D compilers. They stay out of the
+standard shell entirely. They are not in `packages/registry/shell/package.toml`,
+the shell manifest or its dependency contract, the set lists them as
+`registry_non_roots`, and a build without them never resolves them. The
+standard shell image is the same with or without this mechanism.
+
+`packages/registry/shell/optional-packages.json` is the one list. Each entry
+names the package, the lazy archive it installs (address, mount point and a
+member that must be present), and the shell packages it needs at run time
+(`requires`). `groups` names sets of entries:
+
+| Group | Packages |
+|---|---|
+| `compilers-extra` | `zig-browser-bundle`, `flang-browser-bundle`, `swift-browser-bundle`, `d-browser-bundle` |
+
+A [partial shell](#partial-images) takes optional packages and groups by
+name. A full build takes them with two repeatable flags:
+
+```bash
+./run.sh local-build --plan --with-package-group compilers-extra   # preview it
+./run.sh local-build --with-package-group compilers-extra
+./run.sh local-build --with-package zig-browser-bundle --with-package d-browser-bundle
+./run.sh browser --with-package-group compilers-extra              # build, then serve it
+./run.sh prepare-browser --with-package-group compilers-extra
+./run.sh build-browser --with-package-group compilers-extra --base /kandelo/
+```
+
+`xtask bootstrap packages` and `xtask local-build run` and `plan --status`
+take the same flags. An unknown package or group fails before anything
+builds, listing what the file declares.
+
+How it is built: the engine writes a `shell` recipe for the named set under
+`local-binaries/shell-extension/registry-<digest>/shell/`
+(`tools/xtask/src/shell_optional.rs`). It is the standard recipe with each
+optional package, at the registry's current version, added to `depends_on`,
+and its build pointed at a generated wrapper that runs
+`packages/registry/shell/build-shell.sh --with-package <name>...`. For that
+run the recipe shadows the registry's `shell` (the
+[registry search path](#registry-search-path) with that root first); every
+other package resolves from `packages/registry` as usual. The engine snapshots
+the generated `package.toml` into its graph authority, so the plan, its
+authority hash and every child build agree on the extended graph. The
+optional packages and their closures build with the rest of the tree, and the
+shell composer (`xtask vfs-image build-shell --optional-packages <name,...>`,
+`tools/xtask/src/vfs_image_build/shell.rs`) installs each one exactly as it
+does for a partial shell, with every canonical completeness check still
+applied.
+
+Identity: the extended recipe has its own cache key (its `depends_on` and
+its wrapper's text differ), and so does every image built on it (`lamp`,
+`wordpress`, the nginx images and the image families embed the shell). They
+sit in the shared cache beside the standard entries and never replace them.
+The published program view (`local-binaries/source-only-v1/`) records those
+keys and the extended graph authority. The image itself records the
+additions in its metadata, `optionalPackages: {schema: 1, packages: [...]}`,
+and an image derived from it inherits that record, so an extended image
+cannot pass for a standard one. The standard shell's metadata is unchanged.
+
+The shell's [eager-content budget](#image-eager-content-budgets) still
+limits an extended image's eager bytes and files: an optional package is a
+lazy archive and adds none. Its path catalog must be present at boot, though,
+so it adds compressed bytes. The compressed ceiling stays the standard
+shell's; an extended image that exceeds it reports by how much instead of
+failing (`check_budget` in `tools/xtask/src/vfs_image_build/shell.rs`).
+
+A build without the flags (including `./run.sh test` and a later plain
+`./run.sh browser`) publishes the standard shell again, from the cache when
+it is current. To keep serving an extended shell, pass the same flags to
+`./run.sh browser`.
+
+To add an optional package: build its lazy ZIP as a package, list it in
+`registry_non_roots` in `packages/sets/local-supported.toml`, add an entry
+(and group membership, if any) to `optional-packages.json`, and check it in a
+partial shell and a full extended build on Node and in the browser.
 
 ## Atomic cache install
 
