@@ -307,6 +307,17 @@ pub fn push_advisory_lock() {
 /// Returns the number of events written.
 ///
 /// Each event uses [`wakeup_event_wire`]: idx (u32 LE) + wake_type (u8).
+/// Number of queued wake records, without draining them.
+pub fn pending() -> u32 {
+    #[cfg(test)]
+    {
+        return TEST_WAKEUP_EVENTS.with(|events| events.borrow().len() as u32);
+    }
+
+    #[cfg(not(test))]
+    return unsafe { &*WAKEUP_BUFFER.events.get() }.len() as u32;
+}
+
 pub fn drain(out: &mut [u8], max_events: u32) -> u32 {
     #[cfg(test)]
     {

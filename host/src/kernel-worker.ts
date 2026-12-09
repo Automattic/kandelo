@@ -20639,10 +20639,16 @@ export class CentralizedKernelWorker {
         .kernel_exchange_take_pending as (() => number) | undefined;
       if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
     }
-    const drainFn = this.#kernelInstanceForEntry(entry).exports.kernel_drain_wakeup_events as
+    const exports = this.#kernelInstanceForEntry(entry).exports;
+    const drainFn = exports.kernel_drain_wakeup_events as
       | ((outPtr: KernelPointer, outLen: number, maxEvents: number) => number)
       | undefined;
     if (!drainFn) return;
+    // Rust settles parked waits and reports whether any record is queued.
+    // Lease scratch for the drain only when it is, which is rare: most
+    // syscalls change no wait and queue nothing.
+    const settleFn = exports.kernel_settle_wakeup_events as (() => number) | undefined;
+    const queued = settleFn ? settleFn() : 1;
 
     const MAX_EVENTS = 256;
     const bufSize = MAX_EVENTS * WAKEUP_EVENT_RECORD_BYTES;
@@ -20651,7 +20657,7 @@ export class CentralizedKernelWorker {
     // processing can send SIGCHLD and complete a parent wait, both of which
     // reuse this scratch allocation.
     const events: OwnedKernelWakeEvent[] = [];
-    for (;;) {
+    for (; queued !== 0;) {
       const batch = this.#requireMainScratchRegion().withLease((lease) => {
         const count = this.#invokeEntryScratchExport(
           entry,
