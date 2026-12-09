@@ -48,7 +48,8 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // `process-lifecycle.ts` (so both entries share one implementation) and takes
 // the worker as a `CentralizedKernelWorker` parameter it uses only through
 // public ingress: `configureRootfsOverlayFromImage` calls
-// `configureRootfsOverlay`, `readRootfsFileWithRetry` calls
+// `configureRootfsOverlay`, `prepareProcessPty` sets up and subscribes
+// to a PTY through its public operations, `readRootfsFileWithRetry` calls
 // `rootfsReadFile`, and `readNamespaceFileWithRetry` calls
 // `rootfsInspectFile`; the ranged reader calls `rootfsInspectFileRange` through
 // the same entry-gated retry path; and `prepareProcessPty` calls `setupPty`,
@@ -56,6 +57,7 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // where both entries share them.
 const REVIEWED_KERNEL_WORKER_HELPERS = new Set([
   "configureRootfsOverlayFromImage",
+  "prepareProcessPty",
   "readRootfsFileWithRetry",
   "readNamespaceFileWithRetry",
   "readNamespaceFileRangeWithRetry",
