@@ -3,7 +3,7 @@ use crate::{Analysis, Options, SinkReport, call_graph::FuncEntry, native};
 use anyhow::{Result, ensure};
 
 pub(crate) fn sinks(input: &[u8], options: &Options) -> Result<SinkReport> {
-    let local = crate::streaming::local_continuation::prepare(input, Default::default())?;
+    let local = crate::streaming::combined::lower(input, options, Default::default())?;
     let input = local.as_ref().map_or(input, |artifact| artifact.bytes());
     let analysis = native::analyze(input, options, Default::default())?;
     let names = |set: &std::collections::BTreeSet<u32>| {
@@ -24,7 +24,7 @@ pub(crate) fn sinks(input: &[u8], options: &Options) -> Result<SinkReport> {
     })
 }
 pub(crate) fn discover(input: &[u8], options: &Options) -> Result<Analysis> {
-    let local = crate::streaming::local_continuation::prepare(input, Default::default())?;
+    let local = crate::streaming::combined::lower(input, options, Default::default())?;
     let input = local.as_ref().map_or(input, |artifact| artifact.bytes());
     let analysis = native::analyze(
         input,
@@ -58,7 +58,7 @@ pub(crate) fn explain(
     options: &Options,
     targets: &[String],
 ) -> Result<Vec<(String, Option<Vec<(String, &'static str)>>)>> {
-    let local = crate::streaming::local_continuation::prepare(input, Default::default())?;
+    let local = crate::streaming::combined::lower(input, options, Default::default())?;
     let input = local.as_ref().map_or(input, |artifact| artifact.bytes());
     let analysis = native::analyze(input, options, Default::default())?;
     let seeds: std::collections::BTreeSet<u32> =

@@ -18,11 +18,40 @@ for its Ruby-focused rationale, risk profile, and extension limits.
 
 The tool also lowers guest-local continuations when a linked input carries
 private `__kandelo_local_continuation_*` exports. Those exports identify
-the dispatcher, suspend function, and guest-owned frame providers. The local
-pass consumes the exports, lowers suspension up to the dispatcher, and
-restores the selected linear stack pointer on resume. It then passes the
-rewritten module to the ordinary process-fork analysis. Compiler facts and
-source offsets describe the original input and are discarded for that rewrite.
+the dispatcher, suspend function, and guest-owned frame providers. The tool
+consumes the exports, lowers suspension up to the dispatcher, and restores
+the selected linear stack pointer on resume. How it lowers depends on
+whether the program can fork:
+
+- A main program that imports the fork entry (`kernel.kernel_fork`) and
+  links the SDK provider is instrumented once, for fork and continuations
+  together. A pre-pass rewrites the provider's trapping placeholders into
+  ordinary code: `dispatch_v2` becomes the stack switch described below and
+  calls a private `enter_v3(record, entry, argument, resume)` that runs the
+  entry, and the typed tables that hold references saved by a suspended
+  continuation are added, with their codecs, as module tables and globals.
+  The fork pass then instruments the union of the fork and suspend
+  closures. A capture-kind global, set by the controls that start an unwind
+  or rewind, sends saved frames to the host's fork transport or to the
+  provider. The call from `dispatch_v2` to `enter_v3` is where a local
+  capture stops; a fork capture continues through it. So `fork()` inside a
+  running continuation saves the dispatcher like any other frame, and the
+  forked child can suspend and resume that continuation again. Because the
+  reference tables belong to the fork pass's input, the fork pass captures
+  them like any source table, and a child can resume a continuation that
+  was suspended holding a reference. When a fork sink (see
+  [Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
+  stack, the fork closure is not pruned to sinks, because a continuation
+  running there can still suspend to a dispatcher above the sink.
+- Any other module keeps the local-only lowering and then passes the result
+  to the ordinary fork analysis. This covers a program that cannot fork
+  (the fork pass copies it unchanged, so each function is still
+  instrumented once and it carries no fork runtime), a side module, and the
+  raw link protocol, whose hand-written `dispatch` catches the capture's
+  exception tag itself and so cannot let a fork capture pass through.
+
+Compiler facts and source offsets describe the original input and are
+discarded for either rewrite.
 
 The wasm32 SDK continuation provider supplies the active record through
 pthread TLS and owns the saved activation payloads in guest memory. The
@@ -43,6 +72,18 @@ pthread has its own Wasm instance and reference tables. See
 Rust static library that C and D programs link through `continuation.h`, and
 its C pthread and fork fixture, which `host/test/local-continuation.test.ts`
 builds and runs.
+
+The provider and the instrumenter share a fixed contract, versioned by the
+`dispatch_v2` link symbol: the capture record starts with a 16-byte prefix
+holding the active frame pointer at offset 0 and the saved stack pointer at
+offset 8 (a compile-time assertion in the provider checks this); the first word
+of every saved frame is the zero-based activation ordinal; and
+`resume_peek` returns that ordinal plus one, or 0 when no frame remains.
+Changing any of these requires a new dispatch symbol version. The tool
+refuses a provider whose link symbols have other signatures, naming the
+symbol, and refuses an input that already exports `enter_v3` or the
+generated reference codecs. Saved local frames live in guest memory, which
+fork copies like any other memory, so the host's fork contract is unchanged.
 
 For motivation, tradeoffs, and the rollout plan that led here, read
 [`plans/2026-04-20-fork-instrumentation-design.md`](plans/2026-04-20-fork-instrumentation-design.md);

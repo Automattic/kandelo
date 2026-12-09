@@ -26,6 +26,21 @@ impl Reencode for Emitter<'_, '_> {
     remap!(memory_index, components.runtime);
     remap!(global_index, components.runtime);
     remap!(tag_index, components.runtime);
+    fn parse_export_section(
+        &mut self,
+        exports: &mut wasm_encoder::ExportSection,
+        section: wasmparser::ExportSectionReader<'_>,
+    ) -> Result<(), Error<Self::Error>> {
+        let combined = self.components.runtime.combined().is_some();
+        for export in section {
+            let export = export?;
+            // This pass consumes the provider's private link symbols.
+            if !(combined && export.name.starts_with(super::super::combined::PREFIX)) {
+                self.parse_export(exports, export)?;
+            }
+        }
+        Ok(())
+    }
 }
 impl FunctionTransform for Emitter<'_, '_> {
     fn place_function(&mut self, code_relative_body_start: u64) -> Result<()> {
@@ -50,6 +65,16 @@ impl FunctionTransform for Emitter<'_, '_> {
         Some(self.ir)
     }
     fn transform_ir(&mut self, source: &FunctionIr<'_>, limit: usize) -> Result<Function> {
+        if let Some(combined) = self.components.runtime.combined() {
+            // The provider's unwind and rewind placeholders become calls to
+            // the local controls.
+            let output = source.function;
+            if let Some((target, params)) = combined.alias(output) {
+                return Ok(super::super::combined::CombinedRuntime::emit_alias(
+                    target, params,
+                ));
+            }
+        }
         let components = &mut self.components;
         components.activations.emit_function(
             self.scan,

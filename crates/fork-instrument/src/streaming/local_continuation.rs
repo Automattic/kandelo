@@ -104,6 +104,9 @@ impl<'s, 'a> Emitter<'s, 'a> {
              (sdk/kandelo/continuation) for dispatch_v2"
         );
         let sdk = exported("dispatch_v2");
+        if sdk {
+            super::combined::check_sdk_provider(scan)?;
+        }
         let dispatch = local_fn(if sdk { "dispatch_v2" } else { "dispatch" })?;
         // These callbacks drive capture/replay and are entered with the
         // corresponding runtime state already set. Capturing their own

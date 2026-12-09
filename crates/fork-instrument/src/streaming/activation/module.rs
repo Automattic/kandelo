@@ -89,6 +89,15 @@ impl<'a> NativeActivations<'a> {
             .map(|(&function, &entry)| (function, entry))
     }
     fn can_replay_lexically(&self, function: u32) -> bool {
+        // The enter transport is where a local capture stops, so it is
+        // always generated, never replayed lexically.
+        if self
+            .runtime
+            .combined
+            .is_some_and(|combined| combined.enter_source == function)
+        {
+            return false;
+        }
         // WHY: a materialized callee restores its parameters on entry and
         // throws the private unwind itself. Routing it through two helpers
         // multiplies native stack depth, especially during abort replay.
