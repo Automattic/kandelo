@@ -84,8 +84,9 @@ for tool in rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
   # and keep their function names. A fork import would make the fork
   # instrumentation keep nearly every compiler function resumable again.
   if wasm_imports_kernel_fork "$output"; then
-    echo "rustc: $tool imports kernel.kernel_fork; find the caller with" \
-      "scripts/run-wasm-fork-instrument.sh $output --sink-report" >&2
+    echo "rustc: $tool imports kernel.kernel_fork; shortest call chain from main:" >&2
+    "$repo/scripts/run-wasm-fork-instrument.sh" "$output" --sink-report --no-sinks \
+      --explain main | grep '^W' >&2 || true
     exit 1
   fi
   install_local_binary rustc "$output" "$tool.wasm"
