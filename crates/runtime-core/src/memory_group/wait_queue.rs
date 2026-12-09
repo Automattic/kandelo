@@ -241,28 +241,34 @@ pub(crate) fn visit_pins(
     mut visit: impl FnMut(u32, u32, u32),
 ) -> Result<(), Errno> {
     locked(memory, |memory| {
+        // Every writer of a node (the SDK helpers, the host notifier and this
+        // kernel) holds Q. While this scan holds it, chunked plain copies are
+        // a coherent snapshot of the whole array; a per-word atomic load would
+        // cross into the host for each of the array's nodes.
+        let limit = u64::from(memory.current_pages()?) * u64::from(L::PAGE_BYTES);
+        let mut bytes = [0u8; 4096];
         let mut count = 0;
-        for at in (FIRST..L::PAGE_BYTES).step_by(STEP as usize) {
-            let state = memory.atomic_load(at)?;
-            if state == L::WAIT_FREE {
-                continue;
+        for chunk in (FIRST..L::PAGE_BYTES).step_by(bytes.len()) {
+            let length = (L::PAGE_BYTES - chunk).min(bytes.len() as u32) as usize;
+            memory.read(chunk, &mut bytes[..length])?;
+            for node in bytes[..length].chunks_exact(STEP as usize) {
+                let word = |offset: usize| {
+                    u32::from_le_bytes(node[offset..offset + 4].try_into().unwrap())
+                };
+                let state = word(0);
+                if state == L::WAIT_FREE {
+                    continue;
+                }
+                if !(L::WAIT_WAITING..=L::WAIT_STOPPED).contains(&state) {
+                    return Err(Errno::EIO);
+                }
+                count += 1;
+                let target = word(8);
+                if target % 4 != 0 || u64::from(target) + 4 > limit {
+                    return Err(Errno::EIO);
+                }
+                visit(word(12), word(16), target);
             }
-            if !(L::WAIT_WAITING..=L::WAIT_STOPPED).contains(&state) {
-                return Err(Errno::EIO);
-            }
-            count += 1;
-            let target = memory.atomic_load(at + 8)?;
-            if target % 4 != 0
-                || u64::from(target) + 4
-                    > u64::from(memory.current_pages()?) * u64::from(L::PAGE_BYTES)
-            {
-                return Err(Errno::EIO);
-            }
-            visit(
-                memory.atomic_load(at + 12)?,
-                memory.atomic_load(at + 16)?,
-                target,
-            );
         }
         if count != memory.atomic_load(Q + 16)? {
             return Err(Errno::EIO);
