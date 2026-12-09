@@ -319,7 +319,8 @@ export interface PreparedExecLaunchOptions {
   readonly argv: string[];
   readonly envp: string[];
   readonly expectedAbi: number;
-  readonly prepareInitialTarget: () => number;
+  /** May wait for a persistent checkpoint the kernel requested first. */
+  readonly prepareInitialTarget: () => number | Promise<number>;
   readonly prepareInterpreterTarget: (interpreterPath: string) => number;
   readonly commitTarget: (
     target: number,

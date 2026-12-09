@@ -3003,6 +3003,66 @@ export class CentralizedKernelWorker {
     return take?.() === 1 && this.#rootfsCompactionHandler !== null;
   }
 
+  /** Run the requested persistent checkpoint once for every waiter; resolves
+   * with 0 or the errno the checkpoint failed with. */
+  #awaitRootfsCompaction(): Promise<number> {
+    let wait = this.#rootfsCompactionWait;
+    if (wait === null) {
+      let resolve!: (errno: number) => void;
+      wait = new Promise<number>(done => { resolve = done; });
+      this.#rootfsCompactionWait = wait;
+      const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
+      void Promise.resolve().then(() => {
+        if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
+        return this.#rootfsCompactionHandler();
+      }).then(() => finish(0), error => {
+        const errno = typeof error === "object" && error !== null
+          ? "code" in error && error.code === "ENOSPC" ? ERRNO.ENOSPC
+            : "errno" in error && typeof error.errno === "number" && error.errno > 0 && error.errno !== EAGAIN
+              ? error.errno : ERRNO.EIO
+          : ERRNO.EIO;
+        finish(errno);
+      });
+    }
+    return wait;
+  }
+
+  /**
+   * A mapping publication (munmap, mremap, MAP_FIXED, msync) whose writeback
+   * met a full persistent journal: the kernel kept the pages dirty and asked
+   * for a checkpoint. Wait for it and run the whole call again, as ordinary
+   * calls do for the same EAGAIN. False when the kernel asked for nothing.
+   */
+  #retryPublicationAfterCompaction(
+    channel: ChannelInfo, syscallNr: number, origArgs: number[], status: number, entry: KernelWorkerEntryContext,
+  ): boolean {
+    if (status !== -EAGAIN || !this.#takeRootfsCompactionRequest(entry)) return false;
+    if (!this.interruptPendingCancellationBeforeRegistration(
+      channel, syscallNr, this.#cancellationPointIdentity(channel), entry,
+    )) {
+      this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
+    }
+    return true;
+  }
+
+  /**
+   * Prepare an exec or spawn target, waiting for a requested persistent
+   * checkpoint when the target's mapped-file fence met a full journal.
+   */
+  #prepareTargetAfterCompaction(prepare: () => number): number | Promise<number> {
+    const result = prepare();
+    if (result !== -EAGAIN) return result;
+    let requested = false;
+    this.#runImmediateKernelEntry("take KIFS compaction request", entry => {
+      requested = this.#takeRootfsCompactionRequest(entry);
+      return undefined;
+    });
+    if (!requested) return result;
+    return this.#awaitRootfsCompaction().then(async errno => errno === 0
+      ? await retryKernelEntryResult(() => this.#prepareTargetAfterCompaction(prepare))
+      : -errno);
+  }
+
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
     const pending = { ...this.#cancellationPointIdentity(channel), timer: null, channel, pipeIndices: [] };
     this.pendingPollRetries.set(channel, pending);
@@ -3012,25 +3072,7 @@ export class CentralizedKernelWorker {
     entry.deferProtocolEffect(() => {
       this.#scheduleMicrotaskListenerRoot("persistent compaction", () => {
         if (this.pendingPollRetries.get(channel) !== pending || this.#kernelFatalError !== null) return;
-        let wait = this.#rootfsCompactionWait;
-        if (wait === null) {
-          let resolve!: (errno: number) => void;
-          wait = new Promise<number>(done => { resolve = done; });
-          this.#rootfsCompactionWait = wait;
-          const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
-          void Promise.resolve().then(() => {
-            if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
-            return this.#rootfsCompactionHandler();
-          }).then(() => finish(0), error => {
-            const errno = typeof error === "object" && error !== null
-              ? "code" in error && error.code === "ENOSPC" ? ERRNO.ENOSPC
-                : "errno" in error && typeof error.errno === "number" && error.errno > 0 && error.errno !== EAGAIN
-                  ? error.errno : ERRNO.EIO
-              : ERRNO.EIO;
-            finish(errno);
-          });
-        }
-        void wait.then(errno => {
+        void this.#awaitRootfsCompaction().then(errno => {
           // A signal, cancellation or teardown may have retired this exact wait.
           if (this.pendingPollRetries.get(channel) !== pending) return;
           this.pendingPollRetries.delete(channel);
@@ -17481,6 +17523,7 @@ export class CentralizedKernelWorker {
         const flushStatus = this.flushSharedMappings(channel,
           [origArgs[0], alignWasmPageLength(origArgs[1])], entry);
         if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           this.completeChannel(channel, syscallNr, origArgs, undefined,
             -1, -flushStatus, [], undefined, entry);
@@ -17527,6 +17570,7 @@ export class CentralizedKernelWorker {
           if (destinationError === 0) {
             const flushStatus = this.flushSharedMappings(channel, destination, entry);
             if (this.hostReaped?.has(channel.pid)) return;
+            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
             if (flushStatus < 0) destinationError = -flushStatus;
           }
           if (destinationError !== 0) {
@@ -17592,6 +17636,7 @@ export class CentralizedKernelWorker {
               );
               fileSharedMmapPreparation = null;
             }
+            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushedReplacement, entry)) return;
             this.completeChannel(
               channel,
               syscallNr,
@@ -18095,6 +18140,7 @@ export class CentralizedKernelWorker {
       // --- msync: flush MAP_SHARED regions back to file ---
       if (syscallNr === SYS_MSYNC && retVal === 0) {
         const flushStatus = this.flushSharedMappings(channel, origArgs, entry, true);
+        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           retVal = -1;
           publicationRetVal = -1;
@@ -25713,7 +25759,7 @@ export class CentralizedKernelWorker {
       argv,
       envp,
       expectedAbi: this.getKernelAbiVersion(),
-      prepareInitialTarget: () => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0),
+      prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0)),
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
@@ -25748,8 +25794,8 @@ export class CentralizedKernelWorker {
         argv,
         envp,
         expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () =>
-          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath),
+        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
+          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath)),
         prepareInterpreterTarget: (interpreterPath) =>
           this.spawnExecTargetPrepare(parentPid, childPid, interpreterPath),
         commitTarget: (target, expectedSize, markTargetConsumed) =>
@@ -25815,14 +25861,14 @@ export class CentralizedKernelWorker {
         argv,
         envp,
         expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () =>
+        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
           this.execTargetPrepare(
             pid,
             callerTid,
             dirfd,
             authorityPath,
             flags,
-          ),
+          )),
         prepareInterpreterTarget: (interpreterPath) =>
           this.execTargetPrepare(
             pid,
