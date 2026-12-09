@@ -1,0 +1,20 @@
+[package]
+name = "kandelo-stacker-demo"
+version = "0.0.0"
+edition = "2021"
+
+[[bin]]
+name = "kandelo-stacker-demo"
+path = "src/main.rs"
+
+# Registry crates the SDK replaces with its Kandelo ports: stacker depends on
+# libc and psm. Cargo.lock is committed and locks libc newer than the port.
+[dependencies]
+stacker = "=0.1.21"
+
+[profile.dev]
+panic = "abort"
+[profile.release]
+panic = "abort"
+
+[workspace]

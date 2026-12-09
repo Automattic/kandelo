@@ -40,6 +40,16 @@ export KANDELO_GUEST_PROGRAM_ABI_DIGEST="$digest"
   cd "$project"
   cargo build --locked --release --target wasm32-unknown-kandelo-std --target-dir "$work/target"
 )
+# The SDK's crate ports, which the Cargo entry point selects for projects
+# that lock registry libc or psm (src/sdk_crates.rs): the Kandelo libc this
+# build's std uses, assembled by scripts/build-rust-sysroot.sh from
+# sdk/rust/libc-upstream and libc-kandelo.patch, and the psm ports.
+ports="$work/crate-ports/share/kandelo/rust-sdk/crates"
+mkdir -p "$ports/patches"
+cp -R "$project/.kandelo-rust/sysroot/libc-kandelo" "$ports/libc"
+cp "$repo"/sdk/rust/crate-patches/*.patch "$ports/patches/"
+bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$work/crate-ports" "$work/rust-crate-ports.zip"
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo/scripts/install-local-binary.sh"
 install_local_binary kandelo-rustc "$work/target/wasm32-unknown-kandelo-std/release/kandelo-rustc.wasm" kandelo-rustc.wasm
+install_local_runtime_file kandelo-rustc "$work/rust-crate-ports.zip" rust-crate-ports.zip

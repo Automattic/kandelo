@@ -21,3 +21,7 @@ script_path = "packages/registry/kandelo-rustc/build.sh"
 name = "kandelo-rustc"
 wasm = "kandelo-rustc.wasm"
 fork_instrumentation = "auto"
+
+[[runtime_files]]
+artifact = "rust-crate-ports.zip"
+guest_path = "/usr/share/kandelo/rust-crate-ports.zip"
