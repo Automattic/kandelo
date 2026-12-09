@@ -173,6 +173,7 @@ import {
   type SendHttpRequestOptions,
 } from "./networking/in-kernel-http";
 import { HttpRequestAdmission } from "./networking/http-request-admission";
+import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
@@ -3197,6 +3198,18 @@ export class CentralizedKernelWorker {
   #rootfsChecksum: "crc32c" | undefined;
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
+  /**
+   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Runs while a
+   * process is registered. Every channel listener is an unbounded
+   * `Atomics.waitAsync`, and WebKit can strand its result in an idle worker
+   * until an unrelated event runs there; this timer is that event.
+   */
+  readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
+    setInterval: (callback, delayMs) => this.#registerInterval(callback, delayMs),
+    clearInterval: (timer) => {
+      this.#cancelRegisteredInterval(timer as ReturnType<typeof setInterval>);
+    },
+  });
   #positionedRootfs: {
     storage: PersistentOverlayStorage;
     identity: readonly number[];
@@ -5383,6 +5396,9 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.fail(error);
     this.#kernelFatalError = error;
     this.stopRootfsWriteback();
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] A failed
+    // instance dispatches nothing, so no listener needs bounded delivery.
+    this.#waitAsyncDeliveryBound.stop();
     this.#httpAdmission.close(error);
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
@@ -10733,6 +10749,9 @@ export class CentralizedKernelWorker {
           if (this.usePolling) {
             this.startPolling();
           } else {
+            // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Bound
+            // delivery before the first listener below is armed.
+            this.#waitAsyncDeliveryBound.start();
             for (const channel of channels) {
               this.listenOnChannel(channel);
             }
@@ -11831,6 +11850,9 @@ export class CentralizedKernelWorker {
     if (this.usePolling && this.processes.size === 0) {
       this.stopPolling();
     }
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
+    // means no channel listener is left to deliver to.
+    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
 
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
@@ -12321,6 +12343,9 @@ export class CentralizedKernelWorker {
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
     this.processes.delete(pid);
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
+    // means no channel listener is left to deliver to.
+    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
     this.execHandoffPids?.delete(pid);
     this.committedExecSecureExec.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
