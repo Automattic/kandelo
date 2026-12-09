@@ -2,7 +2,10 @@
  * The SDK inside Kandelo builds what the build machine's SDK builds.
  *
  * Both SDKs run one driver (crates/kandelo-cc): natively on the build
- * machine, as a Kandelo program in kandelo-sdk.zip. The guest's clang has the
+ * machine, as a Kandelo program in kandelo-sdk.zip. That is what lets a Node
+ * host run a guest's compiler, archiver or symbol lister natively (SDK tool
+ * delegation, host/test/sdk-tool-delegation.test.ts): every tool it may
+ * delegate is compared here. The guest's clang has the
  * compiler-facts plugin compiled in, and the guest ships the build machine's
  * Binaryen release. So each command below must produce the same bytes in both
  * places: objects, archives, linked programs (with clang's post-link
@@ -39,6 +42,7 @@ import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
+import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const hostCc = join(repoRoot, "sdk/bin/wasm32posix-cc");
@@ -60,9 +64,10 @@ const artifacts = sourceOnly
     .map((snapshot) => snapshot?.bytes ?? null)
   : tryResolveBinaries(artifactNames).map((path) =>
       path === null ? null : new Uint8Array(readFileSync(path)));
+artifacts[1] ??= partialGuestCompilerShell(repoRoot);
 const available = artifacts.every((bytes) => bytes !== null);
 if (!available && (sourceOnly || process.env.KANDELO_REQUIRE_GUEST_COMPILER === "1")) {
-  throw new Error("Build the current kernel and browser-main-shell product before SDK equivalence");
+  throw new Error("Build the current kernel and browser-main-shell product before SDK equivalence (or a partial shell image with kandelo-sdk-browser-bundle)");
 }
 
 const sources: Record<string, string> = {
@@ -151,8 +156,10 @@ int main(void) {
 
 interface Step {
   /** Tool: an SDK tool name. */
-  tool: "cc" | "c++" | "ar";
+  tool: "cc" | "c++" | "ar" | "ranlib" | "nm";
   args: string[];
+  /** Write the tool's standard output to this file. */
+  stdout?: string;
 }
 
 interface Case {
@@ -178,10 +185,12 @@ const cases: Case[] = [
     name: "objects-and-archive",
     steps: [
       { tool: "cc", args: ["-O2", "-c", "util.c", "main.c"] },
-      { tool: "ar", args: ["rcs", "libutil3.a", "util.o"] },
+      { tool: "ar", args: ["rc", "libutil3.a", "util.o"] },
+      { tool: "ranlib", args: ["libutil3.a"] },
+      { tool: "nm", args: ["libutil3.a", "main.o"], stdout: "symbols.txt" },
       { tool: "cc", args: ["-O2", "main.o", "-L.", "-lutil3", "-o", "archive.wasm"] },
     ],
-    outputs: ["util.o", "main.o", "libutil3.a", "archive.wasm"],
+    outputs: ["util.o", "main.o", "libutil3.a", "symbols.txt", "archive.wasm"],
     runs: [{ program: "archive.wasm", stdout: "12\n" }],
   },
   { name: "response-file", steps: [{ tool: "cc", args: ["@link.rsp"] }], outputs: ["rsp.wasm"] },
@@ -281,16 +290,14 @@ function extractSdkData(zip: Uint8Array, destination: string): void {
 }
 
 function hostStep(step: Step, cwd: string, env: NodeJS.ProcessEnv): void {
-  const program = step.tool === "cc"
-    ? hostCc
-    : step.tool === "c++"
-      ? join(repoRoot, "sdk/bin/wasm32posix-c++")
-      : hostAr;
-  execFileSync(program, step.args, { cwd, env, stdio: "pipe" });
+  const program = step.tool === "cc" ? hostCc : step.tool === "ar" ? hostAr : join(repoRoot, `sdk/bin/wasm32posix-${step.tool}`);
+  const stdout = execFileSync(program, step.args, { cwd, env, stdio: "pipe" });
+  if (step.stdout !== undefined) writeFileSync(join(cwd, step.stdout), stdout);
 }
 
 function guestCommand(step: Step): string {
-  return [`wasm32posix-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
+  const command = [`wasm32posix-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
+  return step.stdout === undefined ? command : `${command} > '${step.stdout}'`;
 }
 
 describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build machine", () => {

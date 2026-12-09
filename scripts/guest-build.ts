@@ -5,6 +5,7 @@
  *   guest-build.ts --kernel <kernel.wasm> --image <build.kandelo-disk>
  *     --workspace <dir> [--input <guest>=<host>]... [--env K=V]...
  *     --timeout-ms <n> --source-date-epoch <n> [--log <file>]
+ *     [--delegate-sdk-tools <native kandelo-cc>]
  *     -- <argv...>
  *
  * Recipes reach this through scripts/guest-build.sh rather than directly.
@@ -40,6 +41,11 @@ async function main(): Promise<number> {
         if (logFd !== undefined) writeSync(logFd, chunk);
       },
     });
+    if (result.sdkTools !== undefined) {
+      process.stderr.write(
+        `guest-build: SDK tools ran natively ${result.sdkTools.native} times, in the guest ${result.sdkTools.guest} times\n`,
+      );
+    }
     if (result.timedOut) {
       process.stderr.write(
         `guest-build: command exceeded ${cli.request.timeoutMs} ms and was stopped\n`,

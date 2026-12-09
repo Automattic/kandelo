@@ -44,9 +44,25 @@ CHECK_NAMES = {
     "rust": "Check or test affected Rust crates",
     "scope": "Test shared CI change-scope rules",
     "sdk": "Test SDK configure defaults",
+    "sdk-sandbox-linux": "Test the SDK delegation sandbox on Linux",
+    "sdk-sandbox-macos": "Test the SDK delegation sandbox on macOS",
     "selector": "Test PR check selection",
     "shell-syntax": "Check package script syntax",
     "workflow": "Lint GitHub Actions workflows",
+}
+# Checks that need a runner other than ubuntu-24.04.
+CHECK_RUNNERS = {"sdk-sandbox-macos": "macos-15"}
+# What a delegated SDK tool runs under the sandbox, and the checks' own
+# toolchain: the whole SDK driver crate (the sandboxed program; any change
+# to it can make a compile need what the policy does not allow), the
+# compiler plugin, the Nix shell and Rust that pick the versions, and how
+# the checks run. Workspace Cargo files are left out: a kandelo-cc
+# dependency change also changes the crate's own Cargo.toml.
+SDK_SANDBOX_PREFIXES = ("crates/kandelo-cc/", "sdk/src/plugin/", ".github/actions/setup-nix/")
+SDK_SANDBOX_PATHS = {
+    "flake.lock", "flake.nix", "rust-toolchain.toml",
+    "scripts/ci-pr-check.sh", "scripts/dev-shell.sh",
+    ".github/workflows/targeted-pr-checks.yml",
 }
 MAX_PATH_EXAMPLES = 5
 
@@ -96,6 +112,8 @@ def select(paths):
             "sdk/package.json", "sdk/package-lock.json",
         }:
             selected.add(("sdk", ""))
+        if path.startswith(SDK_SANDBOX_PREFIXES) or path in SDK_SANDBOX_PATHS:
+            selected.update({("sdk-sandbox-linux", ""), ("sdk-sandbox-macos", "")})
         if path.startswith("apps/spacefast-cors-proxy/"):
             selected.add(("proxy-unit", ""))
         if path in {"package.json", "package-lock.json"}:
@@ -130,6 +148,7 @@ def select(paths):
         matrix.append({
             "check": lane,
             "name": CHECK_NAMES[lane],
+            "runner": CHECK_RUNNERS.get(lane, "ubuntu-24.04"),
             "arguments": [arg for key, arg in sorted(tasks) if key == lane and arg],
         })
     return matrix, matched_paths, unmatched

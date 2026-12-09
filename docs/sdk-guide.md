@@ -1533,6 +1533,8 @@ rollout.
 DWARF from `-g` builds records clang's resource directory, which is
 `/usr/lib/llvm/lib/clang/23` here and a different path on the build
 machine, so `-g` outputs are not byte-identical between the two SDKs.
+[Running SDK tools natively](#running-sdk-tools-natively) maps the
+directory and so produces the guest's `-g` bytes.
 
 Running the build machine's jobs costs time inside Kandelo: a link runs
 about eight clang processes (job traces, the glue compile and the link
@@ -1762,6 +1764,252 @@ download at configure time.
 configures, builds, tests and packages a C and C++ project with a static
 library, a pkg-config module, configure checks that run, a `SHARED` library
 that falls back to static, `ctest` and `cpack`, in the build image.
+
+## Running SDK tools natively
+
+A Node host can run a guest's SDK compiler, linker, archiver and symbol
+lister as the build machine's native SDK tool. A build inside Kandelo then
+runs configure, make, shells and every program it builds in the guest, and
+only the compile and link steps leave it. Both SDKs run the same driver
+(`crates/kandelo-cc`) against the same sysroot, so the outputs are the same
+bytes. The difference is time: each in-guest clang start costs seconds (see
+[Compile inside the base shell](#compile-inside-the-base-shell)).
+
+Measured on an Apple Silicon Mac with the Node host (December 2026), in
+one run, a small program's link took 4.4 s in the guest and 0.62 s
+delegated, of which 0.51 s is the native link itself; a compile took
+0.38 s and 0.15 s. In three runs of GNU hello 2.12.2, `./configure` took
+657 s, 1,191 s and 713 s in the guest and 248 s, 392 s and 282 s
+delegated, and `make` 74 s, 149 s and 88 s, and 39 s, 57 s and 39 s. The
+later runs were on a busy machine, so the absolute times say little;
+delegated, configure was 2.5 to 3.0 times faster and make 1.9 to 2.6
+times. What remains is mostly starting
+guest processes, about 78 ms each: delegated, configure still starts 2,716
+of them (shells, `sed`, the test programs it builds), and each delegated
+call starts one. Those runs predate the sandbox described below, which
+added about 5 ms to each delegated call on macOS (`sandbox-exec`). On
+Linux it is a few system calls before the tool starts (Landlock); that
+has not been measured.
+
+This is SDK tool delegation. It is off by default and only the host
+operator can turn it on. The browser host has no such service.
+
+### Turning it on
+
+With `NodeKernelHost`, list the guest programs and name the native driver:
+
+```ts
+import { NodeKernelHost, SDK_DRIVER_PROGRAMS } from "wasm-posix-host";
+
+const host = new NodeKernelHost({
+  rootfsImage,
+  extraMounts: [{ mountPoint: "/build", hostPath: workspace, exclusiveNativeWriters: true }],
+  sdkToolDelegation: {
+    programs: SDK_DRIVER_PROGRAMS,         // /usr/bin/cc, /usr/bin/c++, /usr/bin/wasm32posix-ar, ...
+    driver: "/path/to/kandelo/sdk/.build/bin/kandelo-cc",
+    onDecision: (decision) => log(decision), // why each run ran where it did
+  },
+});
+```
+
+`driver` is `kandelo-cc` built for the build machine
+(`scripts/build-kandelo-cc.sh` installs it at `sdk/.build/bin/kandelo-cc`).
+Its environment, by default the host process's, chooses the native LLVM
+(`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
+SDK. `programs` may name only programs that select a delegable tool:
+`cc`, `c89`, `c99`, `clang`, `c++`, `clang++` and
+`wasm32posix-{cc,c++,ar,ranlib,nm}`. The host asks the native driver to
+check the list when the machine boots, and refuses to boot otherwise. Shells, `uname`, interpreters, `git`,
+build drivers and every other program always run in the guest, and so do
+`wasm32posix-configure`, `wasm32posix-pkg-config` and `wasm32posix-strip`.
+The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
+not the SDK driver, so they also run in the guest; a build can use
+`AR=wasm32posix-ar RANLIB=wasm32posix-ranlib NM=wasm32posix-nm` instead.
+
+The native tool always runs in an operating system sandbox (see
+[Trust boundary](#trust-boundary)): `sandbox-exec` on macOS, and Landlock on
+Linux 5.13 or later with Landlock enabled. A build machine without one
+delegates nothing; every run stays in the guest, and `onDecision` reports
+why. On Windows, run the Node host in WSL 2, whose Linux kernel has
+Landlock enabled; `dmesg | grep -i landlock` shows whether a Linux kernel
+started it. Landlock's rules may not match files on every filesystem. In a
+Linux container under Docker Desktop on macOS, clang could not load the
+compiler plugin from a bind mount of a macOS directory (`Permission
+denied`), so every delegated compile failed; the same files on the
+container's own disk worked. Keep the SDK, its compiler plugin and the
+mounts on a local Linux filesystem.
+
+`exclusiveNativeWriters` promises that nothing on the host writes the mount
+while the guest runs, so the guest's `O_APPEND` writes report exact
+outcomes. A delegated tool is a native writer of the mount, but only of the
+files its command names as outputs, and only while the guest process that
+ran it waits for it, as a guest tool would write them. The promise holds as
+long as no guest process appends to a file a delegated tool is writing at
+the same time, which a guest tool writing that file would make a race too.
+
+The [guest build runner](package-management.md#building-inside-kandelo)
+turns it on with `kandelo_guest_build --delegate-sdk-tools`, which builds
+the checkout's native driver if needed, lists every SDK driver program, and
+reports each run that stayed in the guest and a count at the end.
+
+### What decides each run
+
+Every time the guest runs a listed program, the driver asks the host before
+doing anything else. The Node host passes the request to the native
+driver's supervisor (`kandelo-cc delegate`), which makes the decision; the
+host only relays the connection and reports each decision through
+`onDecision`. The run stays in the guest, exactly as it would without
+delegation, when any of these is true:
+
+- The host has no delegation service (the default, and every browser): the
+  driver's connection is refused at once.
+- The build machine cannot confine the native tool (no `sandbox-exec`, or
+  no Landlock).
+- The program is not listed, or the driver is a different protocol version.
+- A file the command names (inputs, outputs, `-I`, `-L`, `-MF`, `@file`
+  response files and the files they name, the working directory) is not on
+  a host-backed mount (`extraMounts`), the SDK sysroot or the SDK glue. A
+  write must go to a writable mount, and a host symlink that leads outside
+  its mount is refused.
+- The command uses something only the guest can resolve or that changes how
+  the toolchain itself runs: `-fplugin=`, `-B`, `-Xclang`, `--sysroot`,
+  `-resource-dir`, `-fuse-ld=`, `-save-temps`, prefix maps, an option with
+  a path the driver does not know how to translate, an option that writes a
+  file the supervisor does not rewrite (`-dependency-file`,
+  `--serialize-diagnostics`), clang's long spellings of short options
+  (`--output`, `--write-dependencies`), or an `ar` thin archive or plugin.
+- An input the command names does not exist. An argument the driver takes
+  for an input may be the value of an option it does not know, which could
+  be an output; the guest's tool reports a missing input in its own words.
+- The command asks about the toolchain (`-v`, `--version`, `-###`,
+  `-print-*`, `-dump*`, `--help`): the answer describes the guest's.
+- The guest environment sets a toolchain location or search path
+  (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `LIBRARY_PATH`,
+  `COMPILER_PATH`, `CCC_*` and similar).
+
+Otherwise the native driver runs the tool with every guest path replaced by
+its host path, and the guest process becomes its proxy.
+
+### What the guest sees
+
+The guest process keeps its pid and its parent waits for it as usual. It
+writes the native tool's standard output and error to its own descriptors,
+so pipes, files and terminals work unchanged. Each of its standard streams
+that is a terminal is a terminal of the same size for the native tool, so
+the compiler colours its diagnostics (standard error) and wraps them to the
+window (the width of standard output) as it would in the guest. The
+supervisor passes the tool's terminal output through unchanged, and holds
+the terminals open until the tool exits so that macOS does not discard
+output the tool wrote just before exiting. Standard input is a terminal
+only when the command does not read it. When a reader of the guest process's standard output or error goes
+away (`cc -E big.c | head`), the native tool's pipe is closed too, so the
+tool meets the closed pipe at its next write, as the guest tool would. More
+of the tool's output may be buffered on the way than in the guest, so it
+can meet the closed pipe later. It reads its standard input
+only when the command reads standard input (an input named `-`), so input
+meant for a later command is never consumed. SIGHUP, SIGINT, SIGQUIT,
+SIGTERM, SIGUSR1 and SIGUSR2 it receives go to the native tool's process
+group, unless the guest process started with the signal ignored. When the
+tool ends, the guest process exits with its status or dies of the same
+signal, so `wait` reports it. If the guest process is killed (SIGKILL), or
+the machine is destroyed, the host kills the native tool.
+
+The native tool runs in the guest's working directory with the guest's
+umask, and with the guest's `RLIMIT_CPU` and `RLIMIT_FSIZE` where they are
+lower than the host's. They apply to the tool alone, not to the supervisor
+that relays its output; dependency files and preprocessed output that the
+supervisor rewrites after the tool ends are not held to `RLIMIT_FSIZE`. Its environment is built from the operator's, plus
+the guest's `SOURCE_DATE_EPOCH`, `TZ`, `LANG`, `LC_*`, `TERM` and
+`KANDELO_FICTIONS`. A host timeout that ends the guest process ends the
+native tool too.
+
+A compiler that a signal ends, for example SIGXFSZ when an object passes
+`ulimit -f`, fails with the same status either way, because the driver
+reports a compiler's death as status 1. Its standard error differs: the
+native clang prints LLVM's crash report and stack dump first, and the
+guest's clang prints nothing.
+
+Every path the tool writes stays a guest path: diagnostics, preprocessor
+line markers, `-M` output, dependency files and `nm` listings are rewritten
+from host to guest paths, and debug info and `__FILE__` use prefix maps.
+Dependency rules are then laid out again as clang lays them out, because
+clang breaks their lines by the length of the paths they name.
+The host compiles against a copy of the guest's own SDK sysroot and glue,
+taken from the guest filesystem the first time a run is delegated, and
+requires the native clang to be the guest SDK's clang version. Clang's
+resource directory is mapped to the guest's, so `-g` objects are also the
+same bytes.
+
+Files the native tool creates are host files with the guest's umask
+applied, so the guest sees the same mode as for a file it created itself.
+Their owner is the mount's default owner (`extraMounts` `uid` and `gid`,
+root unless set), so give the mount the build user's owner when the build
+does not run as root. The [0600 host mode](package-management.md#building-inside-kandelo)
+of guest-created files is unchanged; natively created files have their
+real mode on the host.
+
+`host/test/sdk-tool-delegation.test.ts` builds C, C++, debug objects,
+archives, symbol listings, dependency files, preprocessor output,
+diagnostics and response-file builds with delegation off and on and
+requires identical bytes, runs the programs in the guest, and checks
+fallback, refusals, the sandbox, signals, standard streams, a closed output
+pipe, a terminal on standard error and teardown. With
+`KANDELO_GNU_HELLO_TARBALL` set to the GNU hello 2.12.2 release tarball it
+also compares `./configure && make` of GNU hello.
+
+`crates/kandelo-cc/tests/delegate_sandbox.rs` tests the sandbox without a
+guest: it drives `kandelo-cc delegate` as the host service does, with the
+real clang and compiler plugin, and checks that a compile succeeds under
+the policy the supervisor builds and that a symbolic link, an absolute
+`#include` and an `#embed` cannot read a host file outside the mounts.
+The targeted PR checks run it, with the supervisor's unit tests, on Linux
+(Landlock) and macOS (`sandbox-exec`) whenever a pull request changes
+`crates/kandelo-cc`, the compiler plugin or the toolchain that builds them
+(`bash scripts/ci-pr-check.sh sdk-sandbox-linux` or `sdk-sandbox-macos`
+runs the same check locally).
+
+### Trust boundary
+
+A delegated tool runs as the host user, in a sandbox the supervisor builds
+for each run. The sandbox lets it:
+
+- read and write the writable host-backed mounts, and read the read-only
+  ones;
+- read the native copy of the guest SDK, clang's own headers, the native
+  LLVM installation and compiler plugin, the driver itself, and the system
+  libraries a native program needs (`/usr/lib` and `/System` on macOS;
+  `/usr`, `/lib` and the dynamic loader's files on Linux; the Nix store
+  where it exists);
+- write the service's private temporary directory and `/dev/null`;
+- look up the metadata of any host path. Neither sandbox confines `stat`
+  separately from reading a directory, so a guest can learn that a host
+  path exists, and its size and times, but not what it holds.
+
+Everything else is refused, including files a command reaches without
+naming them: an `#include` or `#embed` of a host path, or a symbolic link
+on a mount that leads out of it. The command then fails ("Operation not
+permitted", or "file not found"), as it would in the guest, which cannot
+see those files either. The compiler plugin is prepared before the sandbox
+starts, because the tool may not write the plugin cache.
+
+Within that, a guest reaches the mounts with the host user's permissions,
+not the guest user's: through a delegated tool it can read any file on a
+mount that the host user can read, whatever the file's guest mode. It
+cannot write a read-only mount.
+
+The program list decides which runs are eligible for delegation, not who
+may ask. A listed program's guest process names its program when it asks,
+and any guest process can send the same request; what it can obtain is a
+run of one of the native driver's compile, link, archive and
+symbol-listing modes, confined as above. A defect in clang, lld or the
+driver reached through crafted input runs with those same limits. Enable
+delegation for builds whose mounts you would let the host user's compiler
+read.
+
+Delegation reads the guest SDK once, the first time it is used. A build
+that changes the guest's SDK sysroot afterwards, for example by installing
+headers into `/usr/lib/kandelo/wasm32posix/sysroot`, compiles against the
+earlier copy natively; do not enable delegation for such a build.
 
 ## Experimental memory-group translation
 

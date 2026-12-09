@@ -95,6 +95,27 @@ fn recipe_work_prefix_map_flags() -> Vec<String> {
     flags
 }
 
+/// The host-to-guest maps of a delegated run (`crate::delegate`): when the
+/// build machine runs this tool for a Kandelo guest, debug info and
+/// `__FILE__` name the guest's paths, as the guest's own compile would.
+/// Only the build machine's driver reads them; the supervisor that sets them
+/// builds the tool's environment itself.
+#[cfg(not(target_os = "kandelo"))]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    let Ok(maps) = std::env::var(crate::delegate::supervisor::PREFIX_MAPS_ENV) else {
+        return Vec::new();
+    };
+    maps.lines()
+        .filter_map(|line| line.split_once('='))
+        .flat_map(|(host, guest)| source_prefix_map_flags(host, guest))
+        .collect()
+}
+
+#[cfg(target_os = "kandelo")]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    Vec::new()
+}
+
 /// Decode a response file as LLVM does: UTF-16 with a byte-order mark,
 /// otherwise UTF-8.
 pub fn decode_llvm_response_file(bytes: &[u8]) -> Result<String> {
@@ -501,6 +522,7 @@ fn glue_compile_base(toolchain: &Toolchain, arch: WasmArch) -> Vec<String> {
     args.push(format!("--sysroot={}", toolchain.sysroot));
     args.extend(sdk_source_prefix_map_flags(toolchain, arch));
     args.extend(recipe_work_prefix_map_flags());
+    args.extend(delegated_prefix_map_flags());
     args
 }
 
@@ -656,6 +678,7 @@ fn build_clang_args_internal(
     let mut sdk_compile_args = if may_run_compile {
         let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
         maps.extend(recipe_work_prefix_map_flags());
+        maps.extend(delegated_prefix_map_flags());
         maps
     } else {
         Vec::new()

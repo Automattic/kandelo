@@ -2213,6 +2213,17 @@ The contract:
   digest (see [the SDK guide](sdk-guide.md#compile-inside-the-base-shell)).
   A program built this way that calls `fork()` cannot run until it is
   instrumented on the build machine.
+- `--delegate-sdk-tools` runs the guest's compiler, linker, archiver and
+  symbol lister as this checkout's native SDK driver whenever every path a
+  command names is on `/build` or an `--input`, and in the guest otherwise.
+  The outputs are the same bytes; configure, make and the programs the
+  build runs stay in the guest. The runner builds the native driver with
+  `scripts/build-kandelo-cc.sh` if needed, logs every SDK run that stayed in
+  the guest with the reason, and ends with a count. The native tools act
+  with the host user's permissions on the mounts, in a sandbox that
+  confines them to the mounts, the SDK and the native toolchain (macOS and
+  Linux only). See
+  [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 This is a Node host facility. The browser host has no host-directory mount
 backend, and package builds do not run in browsers.

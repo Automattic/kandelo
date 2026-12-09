@@ -5131,6 +5131,13 @@ linear-memory C stack. The compiler browser test verifies actual program
 output when compilation succeeds and records the specific stack diagnostic
 and exit status when this limit occurs. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
 
+The browser host never runs SDK tools natively. A Node host can run a
+guest's compiler, linker and archiver as the build machine's SDK tool
+([Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively)),
+because it has host directories to mount and a native SDK to run. In the
+browser the SDK driver's request is refused at once and every compile runs
+in the guest.
+
 ### Engine stack depth
 
 Guest Wasm calls run on the browser engine's native stack, separately from

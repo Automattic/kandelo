@@ -466,6 +466,36 @@
         devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
         devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);
 
+        # The targeted PR checks for SDK tool delegation's sandbox
+        # (scripts/ci-pr-check.sh sdk-sandbox-linux|sdk-sandbox-macos). They
+        # compile with the SDK driver and its KandeloCallTypes plugin under
+        # Landlock or sandbox-exec, so they need the default shell's Rust,
+        # host compiler and LLVM, and nothing else. The LLVM tree takes
+        # nixpkgs' lld in place of kandeloLld, which has no binary cache and
+        # would build from source on every run; these checks do not link.
+        devShells.sdk-sandbox =
+          let
+            packages = [ rustToolchain llvmPkg.clang ];
+            llvm = pkgs.symlinkJoin {
+              name = "llvm-${llvmVersion}-sdk-sandbox";
+              paths = [ llvmPkg.clang-unwrapped llvmPkg.llvm llvmPkg.lld ];
+            };
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export LLVM_BIN=${llvm}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+            '';
+          };
+
         devShells.default = pkgs.mkShell {
           packages = devShellPackages;
 

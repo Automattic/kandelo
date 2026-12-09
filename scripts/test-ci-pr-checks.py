@@ -27,6 +27,20 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected, {"package-inputs": []})
         self.assertEqual(unmatched, ["unknown.txt"])
 
+    def test_sdk_delegation_sandbox_runs_on_linux_and_macos(self):
+        sandbox = {"sdk-sandbox-linux": [], "sdk-sandbox-macos": []}
+        self.assertEqual(checks("crates/kandelo-cc/src/delegate/sandbox.rs")[0],
+                         {"package-inputs": [], "rust": ["kandelo-cc"], **sandbox})
+        self.assertEqual(checks("sdk/src/plugin/KandeloCallTypes.cpp"), ({"package-inputs": [], **sandbox}, []))
+        self.assertLessEqual(sandbox.items(), checks("flake.lock")[0].items())
+        # Other crates and workspace dependency changes do not select it.
+        self.assertNotIn("sdk-sandbox-macos", checks("crates/runtime-core/src/lib.rs")[0])
+        self.assertNotIn("sdk-sandbox-macos", checks("Cargo.lock")[0])
+        matrix, _, _ = selector["select"](["sdk/src/plugin/build.sh"])
+        runners = {item["check"]: item["runner"] for item in matrix}
+        self.assertEqual((runners["sdk-sandbox-linux"], runners["sdk-sandbox-macos"]),
+                         ("ubuntu-24.04", "macos-15"))
+
     def test_sdk_check_only_uses_configure_inputs(self):
         self.assertIn("sdk", checks("sdk/config.site")[0])
         self.assertIn("sdk", checks("sdk/test/config-site.test.ts")[0])
@@ -35,12 +49,21 @@ class SelectionTests(unittest.TestCase):
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"
         matrix, matched_paths, unmatched = selector["select"]([path])
+        linux = "ubuntu-24.04"
         self.assertEqual(matrix, [
-            {"check": "changelog", "name": "Verify changelog rendering and publication", "arguments": []},
-            {"check": "selector", "name": "Test PR check selection", "arguments": []},
-            {"check": "workflow", "name": "Lint GitHub Actions workflows", "arguments": [path]},
+            {"check": "changelog", "name": "Verify changelog rendering and publication",
+             "runner": linux, "arguments": []},
+            {"check": "sdk-sandbox-linux", "name": "Test the SDK delegation sandbox on Linux",
+             "runner": linux, "arguments": []},
+            {"check": "sdk-sandbox-macos", "name": "Test the SDK delegation sandbox on macOS",
+             "runner": "macos-15", "arguments": []},
+            {"check": "selector", "name": "Test PR check selection", "runner": linux, "arguments": []},
+            {"check": "workflow", "name": "Lint GitHub Actions workflows", "runner": linux, "arguments": [path]},
         ])
-        self.assertEqual(matched_paths, {"changelog": [path], "selector": [path], "workflow": [path]})
+        self.assertEqual(matched_paths, {
+            "changelog": [path], "sdk-sandbox-linux": [path], "sdk-sandbox-macos": [path],
+            "selector": [path], "workflow": [path],
+        })
         self.assertEqual(unmatched, [])
 
     def test_changelog_tools_are_selected_for_tooling_changes(self):
