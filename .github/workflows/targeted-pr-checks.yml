@@ -60,5 +60,7 @@ jobs:
           ARGUMENTS: ${{ toJSON(matrix.arguments) }}
         run: |
           jq --raw-output0 '.[]' <<<"$ARGUMENTS" > "$RUNNER_TEMP/pr-check-args"
-          mapfile -d '' -t args < "$RUNNER_TEMP/pr-check-args"
-          bash scripts/ci-pr-check.sh "$CHECK" "${args[@]}"
+          # A read loop, not mapfile: macOS runners have Bash 3.2.
+          args=()
+          while IFS= read -r -d '' arg; do args+=("$arg"); done < "$RUNNER_TEMP/pr-check-args"
+          bash scripts/ci-pr-check.sh "$CHECK" ${args[@]+"${args[@]}"}
