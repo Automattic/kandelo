@@ -48,6 +48,7 @@ CHECK_NAMES = {
     "sdk-sandbox-macos": "Test the SDK delegation sandbox on macOS",
     "selector": "Test PR check selection",
     "shell-syntax": "Check package script syntax",
+    "test-classes": "Check that every Vitest file has an evidence class",
     "workflow": "Lint GitHub Actions workflows",
 }
 # Checks that need a runner other than ubuntu-24.04.
@@ -63,6 +64,19 @@ SDK_SANDBOX_PATHS = {
     "flake.lock", "flake.nix", "rust-toolchain.toml",
     "scripts/ci-pr-check.sh", "scripts/dev-shell.sh",
     ".github/workflows/targeted-pr-checks.yml",
+}
+# The Vitest evidence-class registry must list exactly the files Vitest
+# collects (scripts/check-vitest-evidence-classes.sh). The suites that run
+# that check are not part of per-PR CI, so a test added or removed without
+# its row went unnoticed until someone ran them. Select the check whenever a
+# file Vitest may collect changes, or the registry, the check or the
+# collection rules do. Any ".test." file counts: asking Vitest is cheap, and
+# a narrower list here would have to track host/vitest.config.ts.
+TEST_CLASSES_PATHS = {
+    "host/vitest.config.ts",
+    "scripts/check-vitest-evidence-classes.sh",
+    "scripts/ci-pr-check.sh",
+    "scripts/ci-vitest-evidence-classes.tsv",
 }
 MAX_PATH_EXAMPLES = 5
 
@@ -114,6 +128,8 @@ def select(paths):
             selected.add(("sdk", ""))
         if path.startswith(SDK_SANDBOX_PREFIXES) or path in SDK_SANDBOX_PATHS:
             selected.update({("sdk-sandbox-linux", ""), ("sdk-sandbox-macos", "")})
+        if path in TEST_CLASSES_PATHS or path.endswith((".test.ts", ".test.mjs")):
+            selected.add(("test-classes", ""))
         if path.startswith("apps/spacefast-cors-proxy/"):
             selected.add(("proxy-unit", ""))
         if path in {"package.json", "package-lock.json"}:
