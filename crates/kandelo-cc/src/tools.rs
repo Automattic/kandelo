@@ -76,10 +76,14 @@ pub fn configure(arch: WasmArch, user_args: &[String]) -> Result<i32> {
 }
 
 /// Anything under `kandelo/...` (the dep cache root) or a sysroot is
-/// wasm-targeted; everything else is host-targeted (Nix-store host .pc
-/// files, /usr/lib/pkgconfig, …) and is dropped.
+/// wasm-targeted, and so is a relative path: it names the caller's own build
+/// tree (Ruby's `make install` checks its generated `ruby.tmp.pc` with
+/// `PKG_CONFIG_PATH=.`), never a host package, which Nix lists by absolute
+/// store path. Everything else is host-targeted (Nix-store host .pc files,
+/// /usr/lib/pkgconfig, …) and is dropped.
 fn is_wasm_posix_path(p: &str) -> bool {
-    p.contains("kandelo/")
+    !p.starts_with('/')
+        || p.contains("kandelo/")
         || p.contains("/sysroot/")
         || p.contains("/sysroot64/")
         || p.ends_with("/sysroot/lib/pkgconfig")

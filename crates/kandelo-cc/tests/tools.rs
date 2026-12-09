@@ -95,6 +95,16 @@ fn pkg_config_libdir_is_the_sysroot_lib_and_share_dirs() {
 }
 
 #[test]
+fn pkg_config_keeps_the_callers_relative_build_tree_paths() {
+    // Ruby's install checks its generated .pc with PKG_CONFIG_PATH=.
+    assert_eq!(pc_path(".", ""), ".");
+    assert_eq!(
+        pc_path("/nix/store/abc-zlib-dev/lib/pkgconfig:build/pkgconfig", ""),
+        "build/pkgconfig"
+    );
+}
+
+#[test]
 fn pkg_config_keeps_wasm_cache_paths() {
     let cache = "/Users/x/.cache/kandelo/libs/zlib-1.3.1-rev1-9acb9405/lib/pkgconfig";
     assert_eq!(pc_path(cache, ""), cache);
