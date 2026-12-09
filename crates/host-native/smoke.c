@@ -44,5 +44,12 @@ int main(int argc, char **argv)
     const struct timespec delay = { .tv_nsec = 10000000 };
     if (nanosleep(&delay, 0) != 0)
         return 3;
+    struct timespec thread_time, process_time;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_time) != 0 ||
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &process_time) != 0)
+        return 9;
+    if (process_time.tv_sec < thread_time.tv_sec ||
+        (process_time.tv_sec == thread_time.tv_sec && process_time.tv_nsec < thread_time.tv_nsec))
+        return 10;
     return 0;
 }

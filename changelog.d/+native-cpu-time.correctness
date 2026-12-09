@@ -1,0 +1,3 @@
+Wasmtime-backed package documentation builds can finish when guest programs
+exit. The native runner now supplies the same CPU-time estimate as the browser
+and Node.js hosts and excludes time spent parked in a syscall.
