@@ -130,6 +130,36 @@ assignment would fail again, so the trampoline calls the import with
 `may_catch` 0 and the process dies with `SIGSEGV`. `reserved` must be 0.
 A non-zero result is a negative errno and the trampoline traps.
 
+## Signal safepoint version 1
+
+Module `kandelo.signal-safepoint.v1` supplies `__kandelo_signal_safepoint_v1`.
+
+```text
+(reserved_address: pointer, reserved_1: i32, reserved_2: i32) -> i32
+```
+
+All three arguments must be zero. The libc trampoline calls this import to
+send channel request 608 on the executing task's own channel. The executable
+declares the extension at admission, so Rust can publish the initial work
+hint before the guest runs.
+The import returns zero or a negative errno. Invalid reserved arguments
+return `-EINVAL`. A `vfork` child sharing the parent's control storage keeps
+the poll disabled. If it calls the import directly, it receives `-EOPNOTSUPP`.
+
+The read-only work hint is an atomic 32-bit word at channel offset 65,608.
+Zero means no work observed. One requests a check for a deliverable
+signal or a job-control stop. Rust owns the pending sets, masks, stop
+state and work decision. For grouped executions Rust stores the hint
+through the task's translated channel copy-out. The grouped guest can
+bind the translated private word once at initialization, then read it
+atomically at each poll.
+
+The completion owner uses ordinary signal selection and writes a caught
+signal to `CH_SIG`. Libc runs the handler after the transport import
+returns. This preserves the guest continuation for fork and nonlocal
+jumps. Current SDK coverage is limited to explicitly designated functions
+in main executables with a libc trampoline.
+
 ## Kernel log version 1
 
 Module `kandelo.klog.v1` supplies `__kandelo_klogctl_v1`:

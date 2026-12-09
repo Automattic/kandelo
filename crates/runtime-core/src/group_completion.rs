@@ -216,6 +216,42 @@ impl ProcessTable {
         self.group_completions().bindings.publish_io(prepared);
         Ok(())
     }
+    pub(crate) fn publish_group_signal_work(
+        &mut self,
+        receipt: ReceiptRecord,
+        work: bool,
+        stopped: bool,
+        host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        let binding = match self.completion_binding(receipt) {
+            Ok(binding) if !(binding.detached || binding.fatal || binding.exec_retired
+                || binding.natural_exit || binding.process_exit) => binding,
+            Ok(_) | Err(Errno::ESRCH) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let (store, admission) = self.memory_groups().storage_owner(receipt)?;
+        let mut memory = HostMemory { resource: store.resource(), host };
+        if store.write_signal_work(&mut memory, admission, binding.channel, work).is_err() {
+            self.fail_group_completion_image(receipt, host)?;
+            return Ok(());
+        }
+        if stopped {
+            let status = store.completion_word(&memory, admission, binding.channel + C::STATUS_OFFSET as u32);
+            match status {
+                Ok(status) if status == ChannelStatus::Pending as u32 => self.note_group_job_stop_task_held(receipt),
+                Ok(_) => (),
+                Err(_) => { self.fail_group_completion_image(receipt, host)?; }
+            }
+        }
+        Ok(())
+    }
+
+    fn note_group_job_stop_task_held(&mut self, receipt: ReceiptRecord) {
+        if let Some(process) = self.get_mut(receipt.pid) {
+            process.note_job_stop_task_held(receipt.tid, receipt.generation);
+        }
+    }
+
     pub fn capture_group_channel_request(
         &mut self,
         receipt: ReceiptRecord,
@@ -323,6 +359,7 @@ impl ProcessTable {
             self.fail_group_completion_image(receipt, host)?;
             return Err(Errno::EIO);
         }
+        self.note_group_job_stop_task_held(receipt);
         Ok(Captured {
             token,
             syscall,
@@ -659,6 +696,7 @@ impl ProcessTable {
         if store.status(admission)? & (S::STOPPING | S::STOPPED) != 0
             || store.status(admission)? & S::SOURCE_LIVE == 0 { return Ok(NativeStart::Dead); }
         if self.get(receipt.pid).is_some_and(|process| process.state == ProcessState::Stopped) {
+            self.note_group_job_stop_task_held(receipt);
             return Ok(NativeStart::Stopped);
         }
         // A newly constructed image has no result carrying a caught handler.
@@ -667,6 +705,7 @@ impl ProcessTable {
         let (process, locks) = self.task_and_advisory_locks(receipt.pid, receipt.tid).ok_or(Errno::ESRCH)?;
         crate::signal::deliver_pending_signals_for_tid_with_locks(process, locks, host, receipt.tid)?;
         self.preflight_group_completion_signals(receipt, host, false)?;
+        self.note_group_job_stop_task_held(receipt);
         Ok(match self.get(receipt.pid) {
             Some(process) if process.exec_generation == receipt.generation && process.exit_signal == 0 =>
                 match process.state { ProcessState::Running => NativeStart::Ready,
@@ -987,6 +1026,10 @@ impl ProcessTable {
         match request.command {
             C::BIND => {
                 self.bind_group_completion_channel(record, request.channel)?;
+                if let Some(work) = self.signal_work_on_attach(record.pid, record.tid, record.generation)? {
+                    let stopped = self.get(record.pid).is_some_and(|process| process.state == ProcessState::Stopped);
+                    self.publish_group_signal_work(record, work, stopped, host)?;
+                }
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
             C::CAPTURE => {

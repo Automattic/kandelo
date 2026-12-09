@@ -1,0 +1,1 @@
+**Detached pthreads can exit cleanly in memory groups.** Libc switches to a temporary stack before it unmaps a detached worker’s stack. This fixes a crash during MariaDB bootstrap.

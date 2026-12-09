@@ -178,6 +178,7 @@ pub(crate) fn stop(
     control: u32,
 ) -> Result<(), Errno> {
     replica(memory, root, control)?;
+    memory.atomic_store(control + L::REPLICA_CHECKPOINT_IDLE, 0)?;
     memory.atomic_store(control + L::REPLICA_RUN, 0)?;
     // A paused SDK checkpoint can pass its final alive check before this
     // stop, then enter wait32 after our notify. Change the wait predicate

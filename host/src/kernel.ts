@@ -772,7 +772,8 @@ export interface KmsDisplayReportResult {
 }
 
 export interface KernelCallbacks {
-  onAlarm?: (seconds: number) => number;
+  onAlarm?: (delayMs: bigint) => number;
+  publishOrdinarySignalWork?: (pid: number, tid: number, generation: bigint, work: number, holdForStop: boolean) => number;
   onPosixTimer?: (timerId: number, signo: number, valueMs: number, intervalMs: number) => number;
   onNetListen?: (fd: number, port: number, addr: [number, number, number, number]) => number;
   /** Packed IPv4 source in network byte order, or a negative errno. */
@@ -2261,8 +2262,8 @@ export class WasmPosixKernel {
         host_fchown: (handle: bigint, uid: number, gid: number): number => {
           return this.#hostFchown(handle, uid, gid);
         },
-        host_set_alarm: (seconds: number): number => {
-          return this.#hostSetAlarm(seconds);
+        host_set_alarm: (delayMs: bigint): number => {
+          return this.#hostSetAlarm(delayMs);
         },
         host_set_posix_timer: (timerId: number, signo: number, valueMsLo: number, valueMsHi: number, intervalMsLo: number, intervalMsHi: number): number => {
           const valueMs = (valueMsHi >>> 0) * 0x100000000 + (valueMsLo >>> 0);
@@ -2512,6 +2513,9 @@ export class WasmPosixKernel {
         // so an out-of-range address is rejected by the buffer it misses
         // rather than by an assumed pointer width — a truer check, and one
         // that needs no new callback on this class.
+        host_proc_publish_signal_work: (pid: number, tid: number, generation: bigint, work: number, holdForStop: number): number =>
+          this.callbacks.publishOrdinarySignalWork?.(pid >>> 0, tid >>> 0, BigInt.asUintN(64, generation), work, holdForStop !== 0)
+            ?? NEG_ERRNO_BY_NAME.ESRCH,
         host_proc_write_bytes: (
           pid: number,
           addr: bigint,
@@ -4122,9 +4126,9 @@ export class WasmPosixKernel {
 
   // ---- Phase 14: Alarm ----
 
-  #hostSetAlarm(seconds: number): number {
+  #hostSetAlarm(delayMs: bigint): number {
     if (this.callbacks.onAlarm) {
-      return this.callbacks.onAlarm(seconds);
+      return this.callbacks.onAlarm(delayMs);
     }
     return 0;
   }

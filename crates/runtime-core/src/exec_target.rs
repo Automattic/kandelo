@@ -1239,6 +1239,7 @@ fn finish_commit(
     let image = target.observed_bytes()?;
     let image_pointer_width = wasm_artifact::detect_pointer_width(image);
     let grouped_artifact = crate::group_layout::Artifact::read(image).ok();
+    let signal_safepoints = wasm_artifact::program_extensions::declares_signal_safepoint(image);
     // The outgoing image still needs its own held-mutex list during teardown.
     // Reserve a fresh head before committing so ENOMEM leaves that image live.
     let psync_head = wasm_artifact::program_extensions::declares_psync(image)
@@ -1267,6 +1268,7 @@ fn finish_commit(
     proc.main_channel_addr = 0;
     proc.grouped_main_entry = None;
     proc.exec_generation = next_generation;
+    proc.signal_safepoints_generation = signal_safepoints.then_some(next_generation);
     proc.entropy_reads.clear();
 
     // A committed image cannot recover from a descriptor-sized allocation

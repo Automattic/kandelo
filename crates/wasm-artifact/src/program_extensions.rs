@@ -6,7 +6,7 @@ use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v1 as stack,
     GROUPED_KERNEL_IMPORTS, stat_cache_v1 as stat_cache,
-    loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
+    loader_v1 as loader, psync_v1 as psync, signal_safepoint_v1 as signal_safepoint, stack_fault_v1 as stack_fault,
     ABI56_LOADER_IMPORTS,
     RESERVED_MODULE_PREFIX,
 };
@@ -25,17 +25,27 @@ pub const IMPLEMENTED: &[&str] = &[
     psync::MODULE,
     stat_cache::MODULE,
     stack_fault::MODULE,
+    signal_safepoint::MODULE,
 ];
 
 /// Read the psync declaration from an executable that already passed
 /// artifact policy. Only the import section is needed at exec commit.
 pub fn declares_psync(bytes: &[u8]) -> bool {
+    declares_function(bytes, psync::MODULE, psync::IMPORT)
+}
+
+/// Read the signal safepoint declaration from an admitted executable.
+pub fn declares_signal_safepoint(bytes: &[u8]) -> bool {
+    declares_function(bytes, signal_safepoint::MODULE, signal_safepoint::IMPORT)
+}
+
+fn declares_function(bytes: &[u8], module: &str, name: &str) -> bool {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload {
             Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
             Ok(Payload::ImportSection(reader)) => {
                 return reader.into_iter().flatten().flatten().flatten().any(|(_, import)| {
-                    import.module == psync::MODULE && import.name == psync::IMPORT
+                    import.module == module && import.name == name
                         && matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_))
                 });
             }

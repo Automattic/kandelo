@@ -281,8 +281,9 @@ inputs and the check that catches drift or verifies a frozen fixture's provenanc
 
 **Detail belongs elsewhere.** Put the implementation notes a future reader
 needs in commit message bodies, longer evidence such as logs and measurements
-in a linked doc or PR comment, and durable lessons in the relevant agent guide
-and architecture reflections; keep dated investigation reports as evidence.
+in a PR comment or attachment, and durable lessons in the relevant agent guide
+and architecture reflections. Follow the [performance guidance](performance.md)
+before adding measurement artifacts to Git.
 Historical results must not be presented as current readiness. See
 [architecture reflections](../architecture-reflections.md).
 

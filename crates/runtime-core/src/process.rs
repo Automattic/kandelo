@@ -164,6 +164,20 @@ pub trait HostIO {
     fn group_memory_atomic_notify(&mut self, _resource: u64, _address: u32, _count: u32) -> Result<u32, Errno> {
         Err(Errno::EOPNOTSUPP)
     }
+
+    /// Release-store the poll hint for an exact ordinary task registration.
+    /// Close the completion gate when requested and return whether that gate
+    /// is holding the task at a pending mailbox.
+    fn publish_ordinary_signal_work(
+        &mut self,
+        _pid: u32,
+        _tid: u32,
+        _generation: u64,
+        _work: bool,
+        _hold_for_stop: bool,
+    ) -> Result<bool, Errno> {
+        Err(Errno::ESRCH)
+    }
     /// Read up to `buf.len()` bytes at `offset` from the raw bytes of the VFS
     /// image this kernel booted from. This is the seam that lets the kernel
     /// parse its own image (`rootfs::load_image`) rather than consume a tree the
@@ -295,7 +309,8 @@ pub trait HostIO {
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno>;
     fn host_fchown(&mut self, handle: i64, uid: u32, gid: u32) -> Result<(), Errno>;
-    fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno>;
+    /// Replace the real timer's transport wakeup. Zero cancels the wakeup.
+    fn host_set_alarm(&mut self, delay_ms: u64) -> Result<(), Errno>;
     /// Arm/disarm a POSIX timer on the host.
     /// `timer_id` is the per-process timer slot index.
     /// `signo` is the signal to deliver on expiry.
@@ -706,6 +721,7 @@ pub struct ThreadState {
     /// Per-thread signal state: directed-pending set + blocked mask + RT queue.
     /// Handlers remain process-wide and live on [`Process::signals`].
     pub signals: PerThreadSignalState,
+    held_for_job_stop: bool,
 }
 
 /// A kernel-owned thread identity paired with its mutable non-identity state.
@@ -745,6 +761,7 @@ impl ThreadInfo {
                     tls_ptr,
                     tidptr: 0,
                     signals: PerThreadSignalState::new(),
+                    held_for_job_stop: false,
                 },
             },
         }
@@ -990,6 +1007,11 @@ pub struct ProcessIdentity {
     pub threads: crate::IoBuffer<ThreadInfo>,
 }
 
+struct PendingJobStop {
+    signal: u32,
+    leader_held: bool,
+}
+
 /// Per-process kernel state: file descriptor table, OFD table, pipes, cwd, and directory streams.
 pub struct Process {
     identity: ProcessIdentity,
@@ -1032,6 +1054,8 @@ pub struct Process {
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
     pub exec_generation: u64,
+    /// Image generation that declares asynchronous signal safepoints.
+    pub(crate) signal_safepoints_generation: Option<u64>,
     /// Admission of kandelo.psync.v1 for this exact executable image.
     pub psync_admitted: bool,
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
@@ -1086,6 +1110,7 @@ pub struct Process {
     pub exit_signal: u32,
     /// Latest consumable parent wait status, if any.
     pub wait_event: Option<ChildWaitEvent>,
+    pending_job_stop: Option<PendingJobStop>,
     pub fd_table: FdTable,
     pub ofd_table: OfdTable,
     /// Exact kernel-owned resources retained across host-driven blocking
@@ -1517,6 +1542,7 @@ impl Process {
             exit_status: 0,
             exit_signal: 0,
             wait_event: None,
+            pending_job_stop: None,
             fd_table,
             ofd_table,
             blocked_retries: crate::blocked_retry::BlockingRetryState::new(),
@@ -1527,6 +1553,7 @@ impl Process {
             dir_streams: crate::IoBuffer::new(),
             signals: SignalState::new(),
             main_thread_signals: PerThreadSignalState::new(),
+            signal_safepoints_generation: None,
             memory: MemoryManager::new(),
             terminal,
             environ: ProcessStrings::new(),
@@ -1703,6 +1730,22 @@ impl Process {
             return false;
         }
         self.state = ProcessState::Stopped;
+        self.note_signal_work_changed();
+        if self.signal_safepoints_enabled() {
+            self.pending_job_stop = Some(PendingJobStop {
+                signal: signum,
+                leader_held: false,
+            });
+            for thread in self.thread_states_mut() {
+                thread.held_for_job_stop = false;
+            }
+        } else {
+            self.publish_job_stop(signum);
+        }
+        true
+    }
+
+    fn publish_job_stop(&mut self, signum: u32) {
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_STOPPED,
             ((signum as i32) << 8) | 0x7f,
@@ -1713,6 +1756,38 @@ impl Process {
             self.pid,
             wasm_posix_shared::wait::WAKE_PROCESS_STOPPED,
         );
+    }
+
+    /// Account for a task whose next guest instruction is gated by this
+    /// stop. Observations must be made synchronously while the gate owns the
+    /// task. A result from an earlier host turn cannot acknowledge a stop.
+    pub(crate) fn note_job_stop_task_held(&mut self, tid: u32, generation: u64) -> bool {
+        if self.exec_generation != generation || self.state != ProcessState::Stopped {
+            return false;
+        }
+        let leader = tid == self.pid;
+        let Some(stop) = self.pending_job_stop.as_mut() else {
+            return false;
+        };
+        if leader {
+            stop.leader_held = true;
+        } else if let Some(thread) = self.get_thread_mut(tid) {
+            thread.held_for_job_stop = true;
+        } else {
+            return false;
+        }
+        self.finish_job_stop_if_held()
+    }
+
+    fn finish_job_stop_if_held(&mut self) -> bool {
+        if self.state != ProcessState::Stopped
+            || self.pending_job_stop.as_ref().is_none_or(|stop| !stop.leader_held)
+            || self.threads.iter().any(|thread| !thread.held_for_job_stop)
+        {
+            return false;
+        }
+        let stop = self.pending_job_stop.take().unwrap();
+        self.publish_job_stop(stop.signal);
         true
     }
 
@@ -1723,6 +1798,8 @@ impl Process {
             return false;
         }
         self.state = ProcessState::Running;
+        self.pending_job_stop = None;
+        self.note_signal_work_changed();
         self.set_wait_event(
             wasm_posix_shared::wait::EVENT_CONTINUED,
             0xffff,
@@ -1784,6 +1861,7 @@ impl Process {
     pub fn clear_signal_everywhere(&mut self, signum: u32) {
         self.signals.clear_pending(signum);
         self.clear_directed_signal(signum);
+        self.note_signal_work_changed();
     }
 
     /// Apply process-control effects when a signal is generated, before the
@@ -1799,6 +1877,7 @@ impl Process {
         // decision is made later, by `wait_park::Parks::sweep_signals`, once
         // the generating syscall has finished and the target is final.
         crate::wait_park::note_signal_generated();
+        self.note_signal_work_changed();
         if signum == SIGCONT {
             for stop in [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU] {
                 self.clear_signal_everywhere(stop);
@@ -1910,7 +1989,9 @@ impl Process {
             if self.signals.pending != 0 {
                 crate::wait_park::note_signal_generated();
             }
-            Some(self.identity.threads.swap_remove(idx).into_state())
+            let removed = self.identity.threads.swap_remove(idx).into_state();
+            self.finish_job_stop_if_held();
+            Some(removed)
         } else {
             None
         }
@@ -1950,6 +2031,7 @@ impl Process {
     /// Remove all non-leader tasks during exec replacement.
     pub fn clear_threads(&mut self) {
         self.identity.threads.clear();
+        self.finish_job_stop_if_held();
     }
 
     /// Record one SysV shared-memory attachment after the host commits mmap.
@@ -2151,6 +2233,9 @@ impl Process {
         // kernel-owned parks. Blocking a directed signal changes no target.
         if (old_blocked ^ new_blocked) & self.signals.pending != 0 {
             crate::wait_park::note_signal_generated();
+        }
+        if old_blocked != new_blocked {
+            self.note_signal_work_changed();
         }
         true
     }
@@ -2453,12 +2538,15 @@ impl Process {
             None
         };
         if directed.is_some() {
+            self.note_signal_work_changed();
             return directed;
         }
         if self.signals.pending & crate::signal::sig_bit(signum) == 0 {
             return None;
         }
-        Some(self.signals.consume_one(signum))
+        let entry = self.signals.consume_one(signum);
+        self.note_signal_work_changed();
+        Some(entry)
     }
 
     /// Mark a timer notification as accepted and snapshot its overrun count.
@@ -2523,6 +2611,7 @@ impl Process {
         for timer_id in timer_ids {
             self.accept_posix_timer_notification(timer_id);
         }
+        self.note_signal_work_changed();
     }
 
     /// Purge a deleted timer's queued notification before its slot is reused.
@@ -2971,7 +3060,7 @@ pub mod test_host {
         fn host_fchown(&mut self, _h: i64, _u: u32, _g: u32) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
+        fn host_set_alarm(&mut self, _s: u64) -> Result<(), Errno> {
             Ok(())
         }
         fn host_set_posix_timer(
@@ -3170,7 +3259,7 @@ pub mod test_host {
         fn host_fchown(&mut self, h: i64, u: u32, g: u32) -> Result<(), Errno> {
             NoopHost.host_fchown(h, u, g)
         }
-        fn host_set_alarm(&mut self, s: u32) -> Result<(), Errno> {
+        fn host_set_alarm(&mut self, s: u64) -> Result<(), Errno> {
             NoopHost.host_set_alarm(s)
         }
         fn host_set_posix_timer(&mut self, t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno> {

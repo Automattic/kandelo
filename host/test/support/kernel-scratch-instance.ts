@@ -61,6 +61,10 @@ function signatures(
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },
+    kernel_signal_work_on_attach: {
+      parameters: [i32, i32, i64],
+      result: i32,
+    },
     kernel_drain_audio: {
       parameters: [pointer, i32],
       result: i32,
@@ -940,6 +944,10 @@ export function createKernelScratchTestInstance(
       // readiness to consume. Explicit mocks still support fault injection.
       if (name === "kernel_take_pty_readiness_changed" && implementation === undefined) {
         return 0;
+      }
+      // Registration fixtures default to executables without safepoints.
+      if (name === "kernel_signal_work_on_attach" && implementation === undefined) {
+        return -2; // ENOENT
       }
       // Neutral fresh-process generation for fixtures not modeling exec.
       // Generation/exec tests override this real scratch-writing export;

@@ -167,6 +167,38 @@ arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
 kernel would refuse the unclamped count, so rebuild the kernel and host
 together. Program ABI 56 and its digest are unchanged.
 
+## Real interval timer wakeups
+
+Host-adapter 52 passes a millisecond delay to `host_set_alarm` as an i64.
+The host schedules a wakeup and reports it through
+`kernel_real_timer_wake(pid)`. For successful reports, the result's low bit
+indicates SIGALRM generation and the remaining bits give the delay until
+the next wakeup. Rust owns the monotonic deadline and periodic phase.
+Rebuild the kernel and host together. Program ABI 56 and its digest are
+unchanged.
+
+## Signal safepoint transport
+
+Host-adapter 52 supports extension request 608 for
+[`kandelo.signal-safepoint.v1`](program-extensions.md#signal-safepoint-version-1).
+`host_proc_publish_signal_work(pid, tid, generation, work, hold_for_stop)`
+applies Rust's hint to an exact ordinary task channel. The stop argument
+closes the ordinary channel completion gate. A return value of 1 reports
+that the task has already published a request under the closed gate.
+`kernel_note_job_stop_task_held(pid, tid, generation)` reports an ordinary
+mailbox or worker start held later. Rust counts each task once. The host
+obtains its initial hint from `kernel_signal_work_on_attach(pid, tid, generation)`.
+Rust writes grouped hints through the grouped completion owner. The ordinary host
+reports the extension declaration for a transient executable through
+`kernel_signal_safepoint_admit_image(pid)`. Retained executables declare it
+through their committed bytes. The opt-in extension
+preserves the ABI-56 base program digest. The required changes for the next
+program ABI are tracked below.
+
+On SIGCONT, the ordinary host uses `kernel_dequeue_signal` with a null output
+and zero capacity to apply defaults for a safepoint-aware task without a
+pending completion. Its caught signals remain queued for the next boundary.
+
 ## Synchronous stack-fault request
 
 Host-adapter 48 transports extension request 603, the channel request behind

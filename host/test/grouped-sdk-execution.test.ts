@@ -48,6 +48,7 @@ const availableProbes = [
   { name: "pthread-launch-rollback", source: "grouped-sdk-pthread-launch-rollback.c", markers: ["grouped-sdk-pthread-launch-rollback PASS 16"], partial: "", groupedOnly: true },
   { name: "pthread-constructor-failure", source: "grouped-sdk-pthread-launch-rollback.c", markers: [], partial: "", groupedOnly: true },
   { name: "pthread-rollback", source: "grouped-sdk-pthread-rollback.c", markers: ["grouped-sdk-pthread-rollback PASS"], partial: "", groupedOnly: true },
+  { name: "pthread-detached", source: "grouped-sdk-pthread-detached.c", markers: ["grouped-sdk-pthread-detached PASS"], partial: "", groupedOnly: true },
   { name: "pthread-churn", source: "grouped-sdk-pthread-churn.c", markers: ["grouped-sdk-pthread-churn PASS 256"], partial: "", groupedOnly: true },
 ];
 const selectedProbe = process.env.KANDELO_GROUPED_SDK_PROBE;
@@ -78,7 +79,9 @@ beforeAll(() => {
 }, 180_000);
 afterAll(() => { for (const fixture of fixtures.values()) fixture.ordinary.cleanup(); });
 
-if (!selectedProbe || ['fork', 'shared-copy-out', 'pthread', 'pthread-churn'].includes(selectedProbe)) it.each(['fork', 'shared-copy-out', 'pthread', 'pthread-churn'].filter(name => probes.some(probe => probe.name === name)))('runs the same %s C program through the normal ordinary Node host', async probe => {
+const ordinaryNodeProbes = ['fork', 'shared-copy-out', 'pthread', 'pthread-churn', 'pthread-detached']
+  .filter(name => probes.some(probe => probe.name === name));
+if (ordinaryNodeProbes.length) it.each(ordinaryNodeProbes)('runs the same %s C program through the normal ordinary Node host', async probe => {
   const fixture = fixtures.get(probe)!;
   const result = await runCentralizedProgram({ programPath: fixture.ordinary.programPath,
     argv: [`grouped-sdk-${probe}`, 'ordinary'], timeout: 30_000, maxPages: 2048, useDefaultRootfs: false });

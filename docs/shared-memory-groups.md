@@ -99,6 +99,25 @@ Process-exit stopping and publication use a kernel continuation as well. It reta
 A reaped process-group leader retained in `Limbo` carries identity, not live execution, so it cannot block retirement of its already stopped image. Cooperative stop changes the SDK pause wait predicate before notifying; a task entering its wait after the notification must observe the changed predicate instead of sleeping indefinitely.
 A stop can also land while a Worker is inside a host import, for example while a sibling thread follows its exit-retirement marker into `kernel_exit` during process exit. The Worker's address-space accessor treats the replica's cleared run word as that stop and unwinds the Worker, as the native checkpoint does, instead of reading the stopped address space. Import failure classification counts that unwind as retirement. A replica whose serial, generation or root names another image is still a protocol fault.
 
+The SDK translator emits a checkpoint at each source function entry and loop
+header. A direct call just after one of those checkpoints can use a private
+copy of a short integer-only leaf that needs no second checkpoint. The
+translator limits the combined caller and leaf work to 16 units, counting
+scalar operations, the call, its parameters and results, and leaf local
+initialization. Control-flow joins, other calls, memory effects, and potentially
+trapping instructions end the proof. Exported and indirect entries still reach
+the original checked function, and every loop header still polls. When the
+translator redirects any calls, its report includes an `elidedEntryPolls` count.
+
+A source loop loads the replica's checkpoint word and calls the full
+checkpoint when the word is zero. Rust clears it before requesting a
+pause or retiring execution. It restores the idle value only for a
+resumed, live replica after clearing the old wait predicate. Function
+entries still perform the full check. The added word occupies previously
+zeroed replica storage. A new executable on an older grouped kernel takes
+the full checkpoint at every loop, and an older executable on a new
+kernel continues to read its existing run and request words.
+
 Grouped completion authority also belongs to the actual `ProcessTable`. It retains the exact task/channel/request, full-width result, prepared signal and native observation identity. Rust consumes flags and grants dispatch, publication, stop holds, interruption, discard and the terminal unwind selected by actual thread exit, process exit or exec commit. Native Promise settlement grants no publication or reuse permission. A completion holds physical controls independently of native pins until Rust accepts its final acknowledgement; physical release prunes idle metadata without a later host callback. Ordinary signal dequeue and direct host transfer publication cannot bypass this owner for grouped tasks.
 
 Rust preflights all destination words before writing a signal record or publishing a result. Consecutive words on the same virtual page reuse the private-frame translation for that synchronous operation. Publication validates the entire locked SDK wait queue, records the first matching waiter, then writes the result and wakes that waiter. An unlinked node stays allocated until its waiting task returns.
@@ -172,7 +191,7 @@ refusal. A grouped artifact without either exact import is rejected. These
 identities come from `crates/program-abi/src/program_extensions.rs` and the
 normal SDK translator; readers must validate them, rather than infer
 compatibility from a report title.
-Program ABI 56, host adapter 51, kernel group protocol 1 and mapping-description
+Program ABI 56, host adapter 52, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the
@@ -916,7 +935,7 @@ page count rather than loading the root's count with an acquire load at
 every access, which was about half of translated time on SpiderMonkey. The
 bound is the per-access checks themselves (the root and page-count globals,
 the page-entry load and their compares), not calls. Measured on CPU-bound work in the same
-LÖVE, grouped time over ordinary time:
+LÖVE, grouped time over ordinary time: The translator, C helper and Rust kernel share the same copy-on-write bit. A byte store at the end of a shared page breaks only that page. The following page keeps its permissions.
 
 | Workload | Before, Node / Chromium | After, Node / Chromium / Firefox / WebKit |
 |---|---:|---:|

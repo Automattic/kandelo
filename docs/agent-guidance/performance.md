@@ -5,6 +5,13 @@ and host parity. A faster path that weakens syscall semantics, hides wakeups,
 drops diagnostics, changes observable process behavior, or diverges Node and
 browser is not an acceptable optimization.
 
+Keep raw benchmark runs and profiles in `.scratch/` and selected evidence in
+`.context/` or an accessible PR attachment. Put the result, workload, and
+limitations in the PR description. Before committing measurement artifacts,
+document the enduring need (for example, a baseline consumed by a regression
+test) and obtain explicit maintainer approval for those files. This applies
+to reports and charts as well as raw samples.
+
 Do not make performance claims without benchmark evidence. "Faster," "no
 regression," "neutral," and "harmless" are claims when presented as facts. If
 you did not measure, say that performance was not measured.

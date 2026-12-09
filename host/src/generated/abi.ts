@@ -810,7 +810,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 51 as const;
+export const HOST_ADAPTER_VERSION = 52 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -903,6 +903,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_kgpu_watchdog",
   "kernel_kms_report_display",
   "kernel_mark_process_signaled",
+  "kernel_note_job_stop_task_held",
   "kernel_pcm_claim_transport",
   "kernel_pcm_clock_update",
   "kernel_pcm_reconcile",
@@ -912,6 +913,9 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_pick_tcp_listener_target",
   "kernel_pipe_has_readers",
   "kernel_posix_timer_fire",
+  "kernel_real_timer_wake",
+  "kernel_signal_work_on_attach",
+  "kernel_signal_safepoint_admit_image",
   "kernel_process_attach_exe_handle",
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_begin",
@@ -2429,6 +2433,10 @@ export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
 export const EXTENSION_REQUEST_STACK_FAULT_V1 = 603 as const;
 
+export const EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1 = 608 as const;
+
+export const SIGNAL_WORK_OFFSET = 65608 as const;
+
 export function kernelRetryResultIsFinal(request: number): boolean {
   return request === 200 || request === 207 || request === 121 || request === 10 || request === 602;
 }
@@ -2944,5 +2952,7 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   606: [
     { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
     { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
+  ],
+  608: [
   ],
 };

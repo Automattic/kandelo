@@ -12,6 +12,7 @@ mod analysis;
 mod instrument;
 mod metadata;
 pub(crate) mod reports;
+mod signal_polls;
 pub use analysis::analyze;
 pub use instrument::{
     Artifact, Limits, instrument, instrument_side_module_with_storage, instrument_with_debug,

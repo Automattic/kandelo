@@ -6,6 +6,8 @@ static volatile uint32_t initialized=0x2468ace;
 EXPORT("initialized") uint32_t initial_data(void){return initialized;}
 EXPORT("set_initialized") void set_initialized(uint32_t value){initialized=value;}
 EXPORT("read32") uint32_t read32(uint32_t p){return *(uint32_t*)(uintptr_t)p;}
+EXPORT("read8") uint32_t read8(uint32_t p){return *(uint8_t*)(uintptr_t)p;}
+EXPORT("write8") void write8(uint32_t p,uint32_t v){*(uint8_t*)(uintptr_t)p=(uint8_t)v;}
 EXPORT("write32") void write32(uint32_t p,uint32_t v){*(uint32_t*)(uintptr_t)p=v;}
 EXPORT("read64") uint64_t read64(uint32_t p){return *(uint64_t*)(uintptr_t)p;}
 EXPORT("write64") void write64(uint32_t p,uint64_t v){*(uint64_t*)(uintptr_t)p=v;}

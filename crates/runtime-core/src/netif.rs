@@ -304,7 +304,7 @@ mod tests {
         fn host_fchown(&mut self, _: i64, _: u32, _: u32) -> Result<(), wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_set_alarm(&mut self, _: u32) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_set_alarm(&mut self, _: u64) -> Result<(), wasm_posix_shared::Errno> {
             unimplemented!()
         }
         fn host_set_posix_timer(

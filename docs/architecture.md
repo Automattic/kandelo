@@ -10111,7 +10111,9 @@ internal retry is still blocked, the host publishes `EINTR` without discarding
 the prepared `CH_SIG` record. Libc runs the handler before deciding whether
 `SA_RESTART` permits resubmitting that syscall.
 
-Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm` via host timers.
+Features include RT signal queuing with `si_value`, cross-process
+`kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend` and
+`sigtimedwait`.
 
 The exception is a channel request whose completion is owned by
 process-worker JavaScript. Its ABI 43 request flag tells the kernel not to
@@ -10126,7 +10128,14 @@ Exact-thread delivery never degrades into process-wide delivery. `tkill` and
 process; TID 0 and unknown or exited TIDs return `ESRCH`. Cross-process
 exact-thread delivery is not yet supported.
 
-POSIX timer scheduling is split at an explicit ownership boundary. The shared
+`alarm()` and `setitimer(ITIMER_REAL)` share one monotonic timer in Rust.
+The shared Node/browser host schedules wakeups and calls
+`kernel_real_timer_wake`. Rust checks whether the deadline has passed,
+queues `SIGALRM` and advances a periodic timer to the next deadline on its
+original phase. Fork children start with the timer disarmed. Exec keeps
+the live timer.
+
+Scheduling for timers created by `timer_create()` uses a separate path. The shared
 Node/browser host owns wall-clock `setTimeout`/`setInterval` scheduling, while
 the kernel owns the timer object, notification-pending state, exact
 `SIGEV_THREAD_ID` target, `SI_TIMER` metadata, overrun accounting, and queued

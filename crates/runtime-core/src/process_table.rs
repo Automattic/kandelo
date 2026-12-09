@@ -2192,6 +2192,11 @@ impl ProcessTable {
         child.main_thread_signals.alt_stack = caller_alt_stack;
         child.caught_handler_depth = caller_handler_depth;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        if !child.vfork_child
+            && self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.signal_safepoints_enabled()
+        {
+            child.signal_safepoints_generation = Some(child.exec_generation);
+        }
         if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
             child.admit_psync()?;
         }

@@ -4059,6 +4059,10 @@ fixedSize: {}, maxCallerSize: {} }},\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
         shared::extension_requests::STACK_FAULT_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_SIGNAL_SAFEPOINT_V1 = {} as const;\n\n",
+        shared::extension_requests::SIGNAL_SAFEPOINT_V1));
+    out.push_str(&format!("export const SIGNAL_WORK_OFFSET = {} as const;\n\n",
+        shared::extension_requests::SIGNAL_WORK_OFFSET));
     out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
     out.push_str("  return ");
     for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
@@ -7520,6 +7524,7 @@ fn extension_requests() -> Value {
     requests.insert("MEMORY_GROUP_BREAK_COW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
+    requests.insert("SIGNAL_SAFEPOINT_V1".into(), json!(shared::extension_requests::SIGNAL_SAFEPOINT_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),

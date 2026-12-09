@@ -16,6 +16,7 @@ import {
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_STATE_RUNNING,
+  SIGNAL_WORK_OFFSET,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
@@ -33,6 +34,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_set_mmap_base",
   "kernel_set_process_pointer_width",
   "kernel_set_main_channel_addr",
+  "kernel_signal_work_on_attach",
   "kernel_vblank",
 ] as const;
 
@@ -139,6 +141,7 @@ describe("kernel process registration entry authority", () => {
     const setBrkLimit = vi.fn(() => 0);
     const setMaxAddr = vi.fn(() => 0);
     const setMmapBase = vi.fn(() => 0);
+    const signalWorkOnAttach = vi.fn(() => 1);
     const pushed: Array<{
       readonly kind: number;
       readonly bytes: Uint8Array;
@@ -186,6 +189,7 @@ describe("kernel process registration entry authority", () => {
       kernel_set_mmap_base: setMmapBase,
       kernel_set_process_pointer_width: setPointerWidth,
       kernel_set_main_channel_addr: () => 0,
+      kernel_signal_work_on_attach: signalWorkOnAttach,
       kernel_vblank: () => 0,
     }, pointerWidth);
 
@@ -225,6 +229,8 @@ describe("kernel process registration entry authority", () => {
     expect(setBrkLimit).toHaveBeenCalledWith(pid, kernelPointer(120_000));
     expect(setMaxAddr).toHaveBeenCalledWith(pid, kernelPointer(130_000));
     expect(setMmapBase).toHaveBeenCalledWith(pid, kernelPointer(80_000));
+    expect(signalWorkOnAttach).toHaveBeenCalledWith(pid, pid, 0n);
+    expect(Atomics.load(new Int32Array(memory.buffer, 65_536 + SIGNAL_WORK_OFFSET, 1), 0)).toBe(1);
     expect(harness.worker.getProcessMemory(pid)).toBe(memory);
     },
   );
