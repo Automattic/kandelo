@@ -142,7 +142,15 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
         expect(arrived && status === null, `${level}:\n${screen}`).toBe(true);
         expect(screen, level).not.toMatch(/impossible opcode|Program in disorder|panic/i);
         depth[level] = Number(/Dlvl:?\s*(\d+)/.exec(screen)![1]);
-        if (level === "medusa") expect(screen, level).toContain("}}}}");
+        if (level === "medusa") {
+          // The arrival square does not always have a line of sight to the
+          // water. Ask the wizard command to reveal the loaded level.
+          pty = "";
+          key("\x06"); // ^F: map the level
+          await until(() => status !== null || screenText(pty).includes("}}}}"), 60_000);
+          expect(status, level).toBeNull();
+          expect(screenText(pty), level).toContain("}}}}");
+        }
       }
       expect(depth.oracle).toBeGreaterThanOrEqual(5);
       expect(depth.oracle).toBeLessThanOrEqual(9);
