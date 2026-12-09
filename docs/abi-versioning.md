@@ -29,7 +29,9 @@ import. The kernel gives the page a frame only this image names and returns
 the physical address. When it refuses, the result is -1 with `ENOMEM` (no free
 frame) or `EFAULT` (the page lost its read rights) in the channel errno, and
 the program traps. Nothing changes on refusal. Plain and atomic loads never
-call it.
+call it. Like a growth request, a break completes inside dispatch, so the
+fused `captureDispatch` and `captureExecute` commands stop at `captured` for
+it and return the caller's token to the host first.
 
 The normal translator adds this import and `kernelCopyOnWrite: 1` metadata.
 Existing grouped artifacts have neither, so they cannot break an alias:

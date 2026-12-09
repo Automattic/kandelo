@@ -1013,12 +1013,14 @@ impl ProcessTable {
                     Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
                     Err(error) => return Err(error),
                 };
-                // The intrinsic can complete during dispatch and select a
-                // different task's interrupt token. Expose the caller's token
-                // to the host first for that path and automatic completion.
+                // The intrinsics (growth and copy-on-write break) complete
+                // during dispatch and can select a different task's interrupt
+                // token. Expose the caller's token to the host first for
+                // those paths and automatic completion.
                 if request.command != C::CAPTURE
                     && !call.automatic
                     && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1
+                    && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1
                 {
                     return self.group_channel_dispatch_reply(record, call.token, host);
                 }

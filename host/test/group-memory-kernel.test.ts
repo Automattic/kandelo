@@ -10,7 +10,10 @@ import { VirtualPlatformIO } from '../src/vfs/vfs';
 import { NodeTimeProvider } from '../src/vfs/time';
 import { FixedTreeBackend } from './support/fixed-tree-backend';
 import { MEMORY_GROUP_CONTROL, MEMORY_GROUP_REPLICA_REQUEST, MEMORY_GROUP_REPLICA_ACK, MEMORY_GROUP_ROOT_HEADER_BYTES, MEMORY_GROUP_WAIT_HEADER } from '../src/generated/program-extensions';
-import { CH_STATUS, CH_SYSCALL, CH_REQUEST_FLAGS, CH_RETURN, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE } from '../src/generated/abi';
+import {
+  CH_ARGS, CH_STATUS, CH_SYSCALL, CH_REQUEST_FLAGS, CH_RETURN, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE,
+  EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1, EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1,
+} from '../src/generated/abi';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupCompletionRequest } from '../src/group-memory-transport';
 
 it('uses the real Rust kernel for storage preparation, exposure and exact pinned retirement', async () => {
@@ -184,6 +187,22 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
       .toBe(cp.effects.published);
     completion(cp.commands.ack, { token: executed.token });
     expect(completionHolds()).toBe(0);
+
+    // The kernel intrinsics complete inside dispatch, which can select another
+    // task's interrupt token, so the fused command must stop at capture and
+    // hand the caller's token to the host first.
+    for (const intrinsic of [EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1, EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1]) {
+      pending();
+      Atomics.store(completionWord(mailbox + CH_SYSCALL), 0, intrinsic);
+      Atomics.store(completionWord(mailbox + CH_ARGS), 0, 0);
+      Atomics.store(completionWord(mailbox + CH_ARGS + 4), 0, 0);
+      const fused = completion(cp.commands.captureDispatch);
+      expect(fused.effect).toBe(cp.effects.captured);
+      expect(fused.flags & cp.flags.automatic).toBe(0);
+      expect(completion(cp.commands.dispatch, { token: fused.token }).effect).toBe(cp.effects.published);
+      completion(cp.commands.ack, { token: fused.token });
+      expect(completionHolds()).toBe(0);
+    }
 
     pending();
     Atomics.store(completionWord(mailbox + CH_REQUEST_FLAGS), 0, 0x80000000);
