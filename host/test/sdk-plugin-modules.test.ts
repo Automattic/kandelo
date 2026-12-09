@@ -152,7 +152,7 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
       .filter((i) => i.module === "env" && i.kind === "function")
       .map((i) => i.name);
     expect(fromProgram.filter((name) => own.has(name))).toEqual([]);
-    expect(fromProgram.sort()).toEqual(["host_callback", "printf"]);
+    expect(fromProgram.sort()).toEqual(["__kandelo_stack_overflow", "host_callback", "printf"]);
 
     const result = await run(host, pluginCxx);
     expect(result.stderr).toBe("");

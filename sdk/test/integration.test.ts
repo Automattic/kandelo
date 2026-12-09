@@ -667,14 +667,19 @@ describe('integration: compile C program', () => {
       const pack = sdk(AR, ['rcs', archive, object]);
       expect(pack.exitCode, pack.stderr).toBe(0);
       const cases = [
-        { used: false, threaded: false, flags: [] },
-        { used: true, threaded: false, flags: [] },
-        { used: false, threaded: true, flags: [] },
-        { used: true, threaded: true, flags: [] },
-        { used: false, threaded: false, flags: ['-ldl'] },
-        { used: true, threaded: false, flags: ['-ldl'] },
+        { used: false, threaded: false, flags: [], needsFork: false },
+        { used: true, threaded: false, flags: [], needsFork: false },
+        { used: false, threaded: true, flags: [], needsFork: false },
+        { used: true, threaded: true, flags: [], needsFork: false },
+        { used: false, threaded: false, flags: ['-ldl'], needsFork: false },
+        { used: true, threaded: false, flags: ['-ldl'], needsFork: true },
+        { used: true, threaded: true, flags: ['-ldl'], needsFork: true },
+        {
+          used: true, threaded: true,
+          flags: ['-ldl', '-Wl,--no-kandelo-fork-for-plugins'], needsFork: false,
+        },
       ];
-      for (const { used, threaded, flags } of cases) {
+      for (const { used, threaded, flags, needsFork } of cases) {
         writeFileSync(main, `
           #include <pthread.h>
           void *open_plugin(const char *);
@@ -691,9 +696,9 @@ describe('integration: compile C program', () => {
         const imports = WebAssembly.Module.imports(module);
         expect(imports.some(({ module }) => module === 'kandelo.loader.v1')).toBe(used);
         expect(imports.some(({ name }) => name === 'kernel_clone')).toBe(threaded);
-        const needsFork = used && (threaded || flags.includes('-ldl'));
-        expect(imports.some(({ name }) => name === 'kernel_fork')).toBe(needsFork);
-        expect(WebAssembly.Module.exports(module).some(({ name }) => name === 'fork')).toBe(needsFork);
+        const description = JSON.stringify({ used, threaded, flags });
+        expect(imports.some(({ name }) => name === 'kernel_fork'), description).toBe(needsFork);
+        expect(WebAssembly.Module.exports(module).some(({ name }) => name === 'fork'), description).toBe(needsFork);
       }
     } finally {
       for (const file of [member, object, archive, main, output]) {
