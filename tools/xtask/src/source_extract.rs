@@ -102,9 +102,11 @@ pub fn extract_verified_archive(
 /// Extract a verified archive while omitting an exact, manifest-authorized
 /// set of pre-flatten archive members. This exists for upstream archives that
 /// cannot be represented on the host filesystem (for example, `BUILD` and
-/// `build/` on case-insensitive macOS volumes). Exclusions are fail-closed:
-/// every path must be portable, sorted, unique, present exactly once, and name
-/// a regular file rather than a directory or link.
+/// `build/` on case-insensitive macOS volumes, or a symbolic link into a
+/// sibling upstream checkout that would leave the extraction destination).
+/// Exclusions are fail-closed: every path must be portable, sorted, unique,
+/// present exactly once, and name a regular file or a symbolic link rather
+/// than a directory, hard link or special file.
 #[allow(dead_code)]
 pub fn extract_verified_archive_with_excluded_members(
     archive: &Path,
@@ -374,7 +376,7 @@ fn validate_excluded_members(members: &[String]) -> Result<BTreeSet<String>, Str
 
 fn should_exclude_archive_member(
     relative: &Path,
-    is_regular: bool,
+    is_excludable_type: bool,
     expected: &BTreeSet<String>,
     seen: &mut BTreeSet<String>,
 ) -> Result<bool, String> {
@@ -384,9 +386,9 @@ fn should_exclude_archive_member(
     if !expected.contains(relative) {
         return Ok(false);
     }
-    if !is_regular {
+    if !is_excludable_type {
         return Err(format!(
-            "excluded archive member {relative:?} must be a regular file"
+            "excluded archive member {relative:?} must be a regular file or a symbolic link"
         ));
     }
     if !seen.insert(relative.to_string()) {
@@ -403,7 +405,7 @@ fn require_all_excluded_members_seen(
 ) -> Result<(), String> {
     if let Some(missing) = expected.difference(seen).next() {
         return Err(format!(
-            "excluded archive member {missing:?} was not present exactly once as a regular file"
+            "excluded archive member {missing:?} was not present exactly once as a regular file or symbolic link"
         ));
     }
     Ok(())
@@ -440,7 +442,7 @@ fn extract_tar_reader_with_excluded_members<R: Read>(
         }
         if should_exclude_archive_member(
             &relative,
-            entry.header().entry_type().is_file(),
+            entry.header().entry_type().is_file() || entry.header().entry_type().is_symlink(),
             excluded_members,
             &mut seen_excluded_members,
         )? {
@@ -606,7 +608,7 @@ fn extract_zip_with_excluded_members(
         let unix_type = entry.unix_mode().unwrap_or(0) & 0o170000;
         if should_exclude_archive_member(
             &relative,
-            !entry.is_dir() && (unix_type == 0 || unix_type == 0o100000),
+            !entry.is_dir() && matches!(unix_type, 0 | 0o100000 | 0o120000),
             excluded_members,
             &mut seen_excluded_members,
         )? {
@@ -1212,6 +1214,83 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains("was not present"),
+            "unexpected error: {error}"
+        );
+    }
+
+    fn sibling_link_archive(root: &Path) -> PathBuf {
+        // Mirrors swift-6.4.2-RELEASE.tar.gz: a link into a sibling upstream
+        // checkout is contained only while the single wrapper directory is
+        // present, and leaves the destination once the wrapper is flattened.
+        let archive = root.join("swift.tar");
+        let mut bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut bytes);
+            let mut directory = tar::Header::new_gnu();
+            directory.set_path("swift-6/lib/ASTGen/").unwrap();
+            directory.set_entry_type(tar::EntryType::Directory);
+            directory.set_size(0);
+            directory.set_mode(0o755);
+            directory.set_cksum();
+            builder.append(&directory, std::io::empty()).unwrap();
+            let mut readme = tar::Header::new_gnu();
+            readme.set_path("swift-6/lib/ASTGen/README").unwrap();
+            readme.set_size(6);
+            readme.set_mode(0o644);
+            readme.set_cksum();
+            builder.append(&readme, &b"astgen"[..]).unwrap();
+            let mut link = tar::Header::new_gnu();
+            link.set_path("swift-6/lib/ASTGen/_RegexParser_Sources").unwrap();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_mode(0o777);
+            link.set_link_name("../../../string-processing/Sources/_RegexParser")
+                .unwrap();
+            link.set_cksum();
+            builder.append(&link, std::io::empty()).unwrap();
+            builder.finish().unwrap();
+        }
+        fs::write(&archive, bytes).unwrap();
+        archive
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verified_extraction_skips_a_manifest_bound_link_that_leaves_after_flattening() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = sibling_link_archive(root.path());
+        let url = "https://example.test/swift.tar";
+
+        let error = extract_verified_archive(&archive, url, &root.path().join("unlisted"))
+            .expect_err("sibling link must not be materialized");
+        assert!(
+            error.contains("leaves the extraction destination"),
+            "unexpected error: {error}"
+        );
+
+        let destination = root.path().join("out");
+        extract_verified_archive_with_excluded_members(
+            &archive,
+            url,
+            &destination,
+            &["swift-6/lib/ASTGen/_RegexParser_Sources".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(destination.join("lib/ASTGen/README")).unwrap(),
+            b"astgen"
+        );
+        assert!(fs::symlink_metadata(destination.join("lib/ASTGen/_RegexParser_Sources")).is_err());
+
+        let error = extract_verified_archive_with_excluded_members(
+            &archive,
+            url,
+            &root.path().join("directory"),
+            &["swift-6/lib/ASTGen".to_string()],
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("must be a regular file or a symbolic link"),
             "unexpected error: {error}"
         );
     }

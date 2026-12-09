@@ -81,21 +81,27 @@ planning in the patched driver checkout with
 
 ## Build the compiler
 
-Check out the release sources with Swift's `utils/update-checkout --clone
---skip-history --tag swift-6.4.2-RELEASE`, apply the patches, and build the
-host compiler. On an ARM64 Mac with Xcode:
+The optional `swift` package builds everything below through the normal
+resolver from pinned tag archives, and `swift-browser-bundle` stages its
+output as `swift.zip`; see the
+[`swift` README](../../packages/registry/swift/README.md). To build
+by hand, unpack `swift`, `llvm-project` and `cmark` (`swift-cmark`) at
+`swift-6.4.2-RELEASE` side by side in one directory and apply the patches
+with `sdk/swift/apply-patches.sh "$checkout"`.
+
+Swift's compiler is partly written in Swift, so building it needs an existing
+Swift compiler. The flake's `swift-bootstrap` package is Swift 6.4.2 from
+Nix; it is not part of the dev shell. `build-host.sh` builds Swift's LLVM and
+Clang libraries with the dev shell's C++ compiler, then the patched
+`swift-frontend` for the build machine, with the bootstrap compiler compiling
+its Swift-written parts (Swift's `HOSTTOOLS` bootstrapping). The result only
+targets WebAssembly and has no host standard library.
 
 ```sh
-swift/utils/build-script --release --assertions --skip-build-benchmarks \
-    --skip-ios --skip-tvos --skip-watchos --skip-xros \
-    --build-embedded-stdlib=0 --swift-darwin-supported-archs=arm64 \
-    --llvm-targets-to-build="AArch64;ARM;WebAssembly" \
-    "--extra-llvm-cmake-options=-DBUILTINS_arm64-apple-darwin_COMPILER_RT_FORCE_BUILD_BAREMETAL_MACHO_BUILTINS_ARCHS:STRING=" \
-    --bootstrapping=hosttools --build-subdir=kandelo
+nix build --out-link .scratch/swift-bootstrap .#swift-bootstrap
+scripts/dev-shell.sh sdk/swift/build-host.sh "$checkout" \
+    .scratch/swift-bootstrap "$checkout/build"
 ```
-
-This host build uses Xcode's toolchain, outside `scripts/dev-shell.sh`.
-Building the compiler from the dev shell is still to be done.
 
 ## Build the runtime and standard library
 
@@ -104,8 +110,8 @@ With the Kandelo wasm32 sysroot built and the `libcxx` package resolved
 shell. The script prints the install tree.
 
 ```sh
-scripts/dev-shell.sh sdk/swift/build-stdlib.sh "$swift_source" \
-    "$swift_source/../build/kandelo" "$libcxx" "$build_dir" "$install_dir"
+scripts/dev-shell.sh sdk/swift/build-stdlib.sh "$checkout/swift" \
+    "$checkout/build" "$libcxx" "$build_dir" "$install_dir"
 ```
 
 ## Build and run a program
@@ -116,7 +122,7 @@ instrumentation and the program ABI stamp.
 
 ```sh
 scripts/dev-shell.sh sdk/swift/build-program.sh \
-    "$swift_source/../build/kandelo/swift-macosx-arm64/bin" "$install_dir/usr" \
+    "$checkout/build/swift-host/bin" "$install_dir/usr" \
     "$libcxx" posix.wasm -parse-as-library -O sdk/swift/test/posix.swift
 scripts/dev-shell.sh npx tsx examples/run-wasm.ts posix.wasm
 ```
@@ -128,17 +134,21 @@ real POSIX pipe. `test/target.swift` checks the platform conditions with
 ## The compiler inside a guest
 
 `build-guest.sh` cross-builds Swift's LLVM and Clang libraries, cmark,
-`swift-frontend` and the standard library for Kandelo. It prints its two
-outputs: `swift-frontend.wasm`, fork-instrumented and stamped like every
-Kandelo program, and `swift-usr.zip`, a `/usr` tree with the standard
-library, Clang's builtin headers and `share/swift/swiftc-target.args`. It
-needs the host build above from the same patched checkout (its TableGen,
-`swiftc` and build tools run on the build machine) and the wasm32 `libcxx`
-and `libuuid` packages.
+`swift-frontend` and the standard library for Kandelo. It prints its
+output, `$work_dir/install/usr`, a `/usr` tree with `bin/swift-frontend`
+(fork-instrumented and stamped like every Kandelo program), the standard
+library, Clang's builtin headers, `share/swift/swiftc-target.args` and the
+upstream licenses. It needs `build-host.sh`'s output from the same patched
+sources (its TableGen, `swiftc` and build tools run on the build machine)
+and the wasm32 `libcxx` and `libuuid` packages. The `swift` package runs
+both scripts and installs that tree; `swift-browser-bundle` stages it as
+`swift.zip`. By hand, archive the tree the same way:
 
 ```sh
 scripts/dev-shell.sh sdk/swift/build-guest.sh "$checkout" \
-    "$checkout/build/kandelo" "$libcxx" "$libuuid" "$work_dir"
+    "$checkout/build" "$libcxx" "$libuuid" "$work_dir"
+bash images/vfs/scripts/create-deterministic-zip.sh \
+    "$work_dir/install/usr" "$work_dir/swift.zip"
 ```
 
 Swift 6 requires the compiler's Swift-written parts, the SIL optimizer
@@ -151,20 +161,19 @@ scanner library for the separate `swift-driver`, is not built either.
 The guest compiler is the first 32-bit Swift compiler host in this tree:
 `swift-6.4.2-kandelo-host.patch` fixes the 64-bit assumptions it hit.
 
-`host/test/fixtures/swift-compiler.ts` builds a guest image with the
-compiler, `swift-usr.zip`, the Kandelo C/C++ SDK (`kandelo-sdk.zip` from
-`kandelo-sdk-browser-bundle`) and `wasm-fork-instrument`, all as lazy files.
-`test/guest-swift.ts` (Node.js) and
+`host/test/fixtures/swift-compiler.ts` builds a guest image that mounts
+`swift.zip` and the Kandelo C/C++ SDK (`kandelo-sdk.zip` from
+`kandelo-sdk-browser-bundle`) at `/usr` as lazy archives, with
+`wasm-fork-instrument` as a lazy file. `test/guest-swift.ts` (Node.js) and
 `apps/browser-demos/test/swift-in-guest.spec.ts` (Chromium, Firefox and
 WebKit) compile `test/posix.swift` with the guest `swift-frontend`, link it
 with the guest `wasm32posix-cc` and run it.
 
 ```sh
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/swift/test/guest-swift.ts \
-    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" \
-    "$work_dir/swift-frontend.wasm" "$work_dir/swift-usr.zip"
+    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$swift_zip"
 cd apps/browser-demos
-../../scripts/dev-shell.sh env KANDELO_SWIFT_GUEST_DIR="$work_dir" \
+../../scripts/dev-shell.sh env KANDELO_SWIFT_BUNDLE="$swift_zip" \
     KANDELO_SDK_ZIP="$kandelo_sdk_zip" \
     KANDELO_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" \
     npx playwright test test/swift-in-guest.spec.ts
@@ -177,26 +186,35 @@ it on an ephemeral one.
 
 Status: the guest compiles, links and runs `test/posix.swift` on Node.js
 and in Chromium, Firefox and WebKit, on ephemeral and persistent root
-filesystems. Times in seconds; compile and run times are from the
-ephemeral runs, and the Node.js test runs only the ephemeral case:
+filesystems, from the `swift-browser-bundle` package's `swift.zip`. Times
+in seconds, on an ARM64 Mac; compile and run times are from the ephemeral
+runs, and the Node.js test runs only the ephemeral case:
 
 | Host | Compile | Link (ephemeral) | Link (persistent) | Run |
 |---|---|---|---|---|
-| Node.js | 3.3 | 11.2 | not run | 0.2 |
-| Chromium | 3.0 | 9.7 | 20.8 | 0.1 |
-| Firefox | 3.1 | 14.1 | 27.2 | 0.1 |
-| WebKit | 3.6 | 11.1 | 22.2 | 0.1 |
+| Node.js | 3.4 | 12.1 | not run | 0.1 |
+| Chromium | 3.7 | 12.6 | 24.7 | 0.1 |
+| Firefox | 4.3 | 18.2 | 33.1 | 0.1 |
+| WebKit | 3.8 | 14.0 | 25.9 | 0.1 |
 
 Limits:
 
-- `swift-frontend.wasm` imports no fork entry. It can `dlopen` and start
-  threads, so `wasm-fork-instrument` adds its module state and the table
-  guards that keep each thread's function table current, but makes no
-  function resumable (see "Plugins and fork" in `docs/sdk-guide.md`). This
-  needs the fork-instrumentation change "Fork instrument: Let programs load
-  plugins without keeping fork". Instrumentation, including the
-  instrumenter's final `wasm-opt -Os`, takes about 40 seconds and turns the
-  93 MB link output into a 74 MB module.
+- `swift-frontend` imports no fork entry. Swift's CMake links it with
+  `-ldl`, so `build-guest.sh` declares `-Wl,--no-kandelo-fork-for-plugins`:
+  the compiler loads no plugin (macros are not built) and starts its tools
+  with `posix_spawn`. It can still `dlopen` and start threads, so
+  `wasm-fork-instrument` adds its module state and the table guards that
+  keep each thread's function table current, but makes no function
+  resumable (see "Plugins and fork" in `docs/sdk-guide.md`). This needs the
+  fork-instrumentation changes "Fork instrument: Let programs load plugins
+  without keeping fork" and "SDK: Let builds declare that plugins never
+  fork". Instrumentation, including the instrumenter's final `wasm-opt
+  -Os`, turns the 100 MB link output (without its custom sections) into an
+  87 MB module.
+- LLVM's mapped-memory support calls `mprotect`, which libc.a does not
+  define, so the compiler links the SDK's opt-in `-lkandelo-mprotect`, as
+  the clang package does. It refuses executable requests; the compiler
+  does not JIT.
 - On a persistent root filesystem, linking needs the kernel change
   "Kernel: Persist large mapping publications in batches". Without it,
   `wasm-ld`'s 46 MB output mapping exhausts the kernel's I/O budget, and

@@ -829,13 +829,15 @@ separately reviewed reparse-safe handle traversal. This boundary does not
 restrict Archive providers or the Default resolution policy.
 
 `source.extract_exclude_members` is an exceptional Archive-only compatibility
-boundary for a verified upstream archive whose members cannot coexist on the
-host filesystem, such as a root `BUILD` file alongside a `build/` directory on
-case-insensitive macOS volumes. Each value is the exact normalized portable
+boundary for a verified upstream archive whose members cannot be materialized
+safely on the host filesystem. Examples are a root `BUILD` file alongside a
+`build/` directory on case-insensitive macOS volumes, and a symbolic link into
+a sibling upstream checkout that leaves the extraction destination once the
+wrapper directory is flattened. Each value is the exact normalized portable
 member path before single-wrapper-directory flattening. Values must be sorted,
-unique, and may name only regular files. Extraction fails if an authorized
-member is absent, duplicated, or has another type; no unlisted member is
-omitted. The verified archive bytes remain unchanged in the shared source
+unique, and may name only regular files or symbolic links; the recipe must not
+use the excluded member. Extraction fails if an authorized member is absent,
+duplicated, or has another type; no unlisted member is omitted. The verified archive bytes remain unchanged in the shared source
 cache, while the nonempty exclusion list participates in the SourceOnly cache
 identity. Do not use this field to remove ordinary unwanted upstream content.
 

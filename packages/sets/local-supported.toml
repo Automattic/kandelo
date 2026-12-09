@@ -23,6 +23,8 @@ dependency_only = [
   "snes9x-source",
   "sqlite-amalgamation-source",
   "sqlite3-ruby-source",
+  "swift-cmark-source",
+  "swift-llvm-project-source",
   "wordpress-sqlite-integration-source",
 ]
 registry_non_roots = [
@@ -33,6 +35,8 @@ registry_non_roots = [
   { name = "d-browser-bundle", reason = "lazy ZIP of the optional D compiler and DUB; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "zig", reason = "optional in-guest Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "zig-browser-bundle", reason = "lazy ZIP of the optional Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "swift", reason = "optional in-guest Swift compiler; builds two LLVM trees and a Nix Swift bootstrap, so resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "swift-browser-bundle", reason = "lazy ZIP of the optional Swift compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
 ]
 
 [[packages]]

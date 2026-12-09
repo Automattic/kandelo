@@ -11,16 +11,15 @@ import {
 } from "../../../host/test/fixtures/swift-compiler";
 
 const args = process.argv.slice(2);
-if (args.length !== 5) {
-  console.error("Usage: guest-swift.ts <kernel.wasm> <kandelo-sdk.zip> <wasm-fork-instrument.wasm> " +
-    "<swift-frontend.wasm> <swift-usr.zip>");
+if (args.length !== 4) {
+  console.error("Usage: guest-swift.ts <kernel.wasm> <kandelo-sdk.zip> <wasm-fork-instrument.wasm> <swift.zip>");
   process.exit(2);
 }
-const [kernelFile, sdk, instrumenter, frontend, swiftUsr] = args.map(path => Uint8Array.from(readFileSync(path!)));
+const [kernelFile, sdk, instrumenter, swift] = args.map(path => Uint8Array.from(readFileSync(path!)));
 const kernel = kernelFile!.buffer;
 const kernelAbi = readWasmCustomSectionPayload(kernel, ABI_CONTRACT_SECTION);
 assert.equal(kernelAbi?.byteLength, 32, "kernel is missing its program ABI contract");
-const { image, assets } = await createSwiftCompilerImage(frontend!, swiftUsr!, sdk!, instrumenter!);
+const { image, assets } = await createSwiftCompilerImage(swift!, sdk!, instrumenter!);
 
 let sequence = 0;
 async function run(host: NodeKernelHost, path: string, argv: string[]) {
