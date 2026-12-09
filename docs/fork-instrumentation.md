@@ -39,8 +39,9 @@ replaces it. A suspended continuation can be
 resumed by its originating pthread. The caller owns the shadow stack and can
 visit conservative root ranges while the owner is quiescent. A different
 pthread has its own Wasm instance and reference tables. See
-[`sdk/kandelo/continuation`](../sdk/kandelo/continuation) for the C provider
-and its pthread and fork fixture, which `host/test/local-continuation.test.ts`
+[`sdk/kandelo/continuation`](../sdk/kandelo/continuation) for the provider, a
+Rust static library that C and D programs link through `continuation.h`, and
+its C pthread and fork fixture, which `host/test/local-continuation.test.ts`
 builds and runs.
 
 For motivation, tradeoffs, and the rollout plan that led here, read

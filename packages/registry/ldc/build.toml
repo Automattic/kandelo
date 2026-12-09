@@ -30,7 +30,12 @@ inputs = [
   "sdk/d/lib.sh",
   "sdk/d/llvm-22.1.8-kandelo-spawn.patch",
   "sdk/d/test/quad_precision.d",
-  "sdk/kandelo/continuation",
+  # The continuation provider is a Rust static library that its
+  # build-archive.sh builds for the Kandelo no_std target. The cargo
+  # closure covers the crate directory, root manifest, lock file, Cargo
+  # config and toolchain pin.
+  "cargo:kandelo-continuation",
+  "sdk/rust/wasm32-unknown-kandelo.json",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "6cb69d76fc8645e46239a18b6c4962b33b898912"

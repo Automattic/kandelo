@@ -82,6 +82,26 @@ Demos are consumers of Kandelo, not alternate implementations of Kandelo. Demo
 code must not bypass, simulate, or paper over runtime, VFS, package, libc,
 syscall, kernel, or host defects.
 
+## Implementation Language Contract
+
+All code in this repository should be Rust unless there is a structural,
+maintainability, or contextual reason it must be written in another
+language. Typical reasons: the code belongs to an upstream project in its
+own language (musl, package sources and patches, LLVM plugins); it runs
+where only another language reaches (browser and Node.js host JavaScript,
+the D runtime); a test must use an interface the way its C or D consumers
+do; or it is a thin shell entry point that runs a Rust tool. Familiarity,
+speed of writing, or existing code in another language nearby are not
+reasons.
+
+This rule is deliberately strict, and that is the intent: choosing another
+language should start a conversation. Before writing new non-Rust code, or
+substantially extending existing non-Rust code, name the reason. If it is not
+one of the reasons above, confirm it with the maintainer first. State the
+reason in a `WHY` comment where the code lives and in the PR description.
+When a change substantially rewrites existing non-Rust code, raise whether
+to port it.
+
 ## Worktree Storage
 
 Keep retained notes, checkpoints, and attachments in `.context/`. Conductor
@@ -112,7 +132,13 @@ For nontrivial work:
 3. Trace root causes through the normal platform path.
 4. Preserve Node.js/browser parity unless a documented platform boundary says
    otherwise.
-5. Update the authoritative docs for any changed behavior.
+5. Update the authoritative docs for any changed behavior, and fix every
+   comment and doc your change makes wrong in the same change. Rebuild
+   cost (cache keys, world rebuilds, ABI bumps) never justifies leaving
+   code or docs wrong or shaping a design around it. Make the correct
+   change and state the rebuild it triggers in the PR. Batch work to share
+   a rebuild only for optional improvements, and only when the maintainer
+   chooses to.
 6. Derive data from its authoritative inputs. Commit a derived copy only when
    a concrete requirement cannot reasonably be met by deriving it at use time
    or during the build. Document the requirement and the authoritative inputs.
