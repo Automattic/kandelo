@@ -419,8 +419,8 @@ Run-owned homes and browser temporary profiles now live below
 changes only its own `TMPDIR`. Retained local roots can be explicitly
 released with `scripts/agent-job release <run-uuid>` after the runner exits;
 removing the worktree removes these roots even if teardown was skipped.
-Conductor preserves `.context/` on archive, so browser storage belongs in
-`.scratch/`. Existing registered roots under `.context/` remain releasable.
+A workspace manager may preserve `.context/` on archive, so browser storage
+belongs in `.scratch/`. Existing registered roots under `.context/` remain releasable.
 This does not redirect Darwin-managed staging files described above.
 
 `rm -rf .scratch` must always work. macOS adds a `group:everyone deny delete`
