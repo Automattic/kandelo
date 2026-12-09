@@ -303,10 +303,6 @@ pub fn push_advisory_lock() {
     crate::wait_park::note_advisory_lock_changed();
 }
 
-/// Drain all pending wakeup events, writing them to the output buffer.
-/// Returns the number of events written.
-///
-/// Each event uses [`wakeup_event_wire`]: idx (u32 LE) + wake_type (u8).
 /// Number of queued wake records, without draining them.
 pub fn pending() -> u32 {
     #[cfg(test)]
@@ -318,6 +314,10 @@ pub fn pending() -> u32 {
     return unsafe { &*WAKEUP_BUFFER.events.get() }.len() as u32;
 }
 
+/// Drain all pending wakeup events, writing them to the output buffer.
+/// Returns the number of events written.
+///
+/// Each event uses [`wakeup_event_wire`]: idx (u32 LE) + wake_type (u8).
 pub fn drain(out: &mut [u8], max_events: u32) -> u32 {
     #[cfg(test)]
     {
