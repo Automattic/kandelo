@@ -22,6 +22,7 @@ import { verifyOverlayGenerationSeal, writeOverlayGenerationSeal } from "./fixtu
 import { NoValidOverlayGenerationError } from "../src/vfs/overlay-generation-selection";
 import { decodeOverlayActivation, encodeOverlayActivation } from "./fixtures/native-overlay-activation";
 import { appendUnusedBlockTombstones } from "./fixtures/journal-block-tombstones";
+import { persistenceOverwriteProgramPath } from "./fixtures/persistence-overwrite-program";
 
 const directKernelPath = join(import.meta.dirname, "../../target/wasm32-unknown-unknown/release/kandelo_kernel.wasm");
 const directImageModulePath = join(import.meta.dirname, "../../target/wasm32-unknown-unknown/release/kandelo_image_module.wasm");
@@ -31,7 +32,7 @@ const imageModulePath = [publishedImageModulePath, directImageModulePath].find((
   if (!existsSync(path)) return false;
   return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path))).length === 0;
 }) ?? null;
-const guestProgramPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const guestProgramPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const guestProgramName = "/bin/persistence-overwrite";
 const crashWriterPath = join(import.meta.dirname, "fixtures/persistent-rootfs-crash-writer.ts");
 const tsxLoaderPath = join(import.meta.dirname, "../node_modules/tsx/dist/loader.mjs");
