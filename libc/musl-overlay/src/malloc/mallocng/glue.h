@@ -35,7 +35,14 @@
 
 #define brk(p) ((uintptr_t)__syscall(SYS_brk, p))
 
-#define mmap __mmap
+/* Kandelo: mallocng maps and unmaps through a bounded retention list,
+ * because each anonymous mmap/munmap is a kernel round trip here and an
+ * unmapped page frees no memory (see kandelo_retain.c). */
+hidden void *__malloc_mmap(void *, size_t, int, int, int, off_t);
+hidden int __malloc_munmap(void *, size_t);
+hidden void __malloc_retain_atfork(int);
+#define mmap __malloc_mmap
+#define munmap __malloc_munmap
 #define madvise __madvise
 #define mremap __mremap
 /* Kandelo: libc.a defines no public mprotect (see
@@ -91,9 +98,11 @@ static inline void resetlock()
 
 static inline void malloc_atfork(int who)
 {
-	if (who<0) rdlock();
-	else if (who>0) resetlock();
-	else unlock();
+	/* Kandelo: the retention list has its own lock, taken after the
+	 * malloc lock, the same order free() and alloc_group() use. */
+	if (who<0) { rdlock(); __malloc_retain_atfork(who); }
+	else if (who>0) { resetlock(); __malloc_retain_atfork(who); }
+	else { __malloc_retain_atfork(who); unlock(); }
 }
 
 #endif
