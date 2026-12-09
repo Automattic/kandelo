@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { resolveBinary } from "../src/binary-resolver";
 import { NET_READINESS } from "../src/generated/abi";
 import { FetchNetworkBackend } from "../src/networking/fetch-backend";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
@@ -247,7 +246,7 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
     const peers: HostTcpConnection["peer"][] = [];
     const echoes: Promise<void>[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: readFileSync(resolveBinary("programs/wasm32/rootfs.vfs.zst")),
+      rootfsImage: "default",
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
