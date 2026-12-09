@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../lib/init/shell-program-manifests";
+import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { installManifestNodes } from "./install-manifest-nodes";
 import { SHELL_LAZY_ARCHIVE_SPECS, type ShellLazyArchiveResolver } from "./shell-lazy-archives";
-import { ensureDirRecursive, writeVfsFile } from "./vfs-image-helpers";
 
 /** Match the standalone SDK's real component identity in every shell family. */
 export function registerShellRustSdkManifest(
@@ -34,7 +35,9 @@ export function registerShellRustSdkManifest(
   const args = [...components].flatMap(([name, path]) => ["--component", name, path]);
   const manifest = execFileSync("python3", [
     fileURLToPath(new URL("./rust-sdk-manifest.py", import.meta.url)), ...args,
-  ], { encoding: "utf8" });
-  ensureDirRecursive(fs, "/usr/share/kandelo/rust-sdk");
-  writeVfsFile(fs, "/usr/share/kandelo/rust-sdk/manifest.json", manifest, 0o644);
+  ]);
+  installManifestNodes(fs, readShellManifestFragment("rust-sdk"), undefined, artifact => {
+    if (artifact !== "rust-sdk-identity") throw new Error(`Unknown shell SDK artifact ${artifact}`);
+    return manifest;
+  });
 }

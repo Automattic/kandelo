@@ -165,13 +165,24 @@ its guest path. `src=` on a file names a repository-relative source.
 `artifact=` names a built output that the builder resolves using its
 `package=` owner. `artifact_src=` can specify a canonical path inside the
 producer's staged output when it differs from the artifact name. Product
-overlays can use `artifact=` on a directory to install a staged tree at that
+manifests can use `artifact=` on a directory to install a staged tree at that
 guest path. They validate expanded tree members against the fragment before
 writing them. For example, a recipe can bind `runtime` to a staged directory.
 
 ```text
 /usr/share/tool d 0755 artifact=runtime artifact_src=share/tool package=tool
 ```
+
+For Rust image builds, pass `--artifact runtime=/path/to/staged-runtime` to
+bind that name. The same binding can supply regular files from the tree with
+`artifact_src=`. Tree members default to 0755 for directories and 0644 for
+files. `tree_modes=preserve-executable` also gives executable files mode
+0755, and `tree_modes=preserve` keeps the staged permission bits. Set
+`tree_symlinks=preserve` to copy links or `tree_symlinks=dereference` to
+follow links inside the bound artifact. The default rejects symlinks.
+`tree_exclude=` takes a comma-separated list of paths relative to the staged
+tree and suffixes such as `*.o`. A path ending in `/` keeps the directory
+and excludes its contents. An exact path excludes that entry and its subtree.
 
 ```text
 /usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
@@ -207,18 +218,69 @@ of files or symlinks. An explicit file with `src=` may override an eager
 archive file, with an audit message. Shared directories can be supplied by
 several archives. For an overlay on an existing image, supported shell
 entries use `replaces=` to name inherited paths they supersede. Those paths
-must belong to the replacement entry. `id=` gives an entry a stable name for
+must belong to the replacement entry. Use `replaces_archive=kandelo-lazy:<address>`
+on an eager archive to supersede matching entries from that deferred archive.
+The overlay must replace the whole inherited archive. `id=` gives an entry a stable name for
 builder lookups, and `package=` controls whether the same entry is installed
 in a partial shell. A node can also specify `requires=package-a,package-b`
 when it needs those packages as well as its owner.
 
+The native builder accepts `remove /path [package=<owner>]` in an overlay.
+It requires a resident file or symlink at that path in the base image. A
+removal declaration collides with other declarations of the same path.
+
+Use `copy /target image=<artifact> src=/source type=f package=<owner>`
+to copy a resident regular file from another disk, or `type=d` to copy
+a directory tree. Bind the exact component disk with `--artifact`. Copies
+keep the component's modes, ownership, and symlink targets. List any
+destination files the copy replaces using `replaces=`.
+Use `replace-archive kandelo-lazy:<address> [package=<owner>]` when
+resident nodes in a stage take the place of a deferred archive. The
+builder requires the overlay to replace every member of the named archive.
+
+Use `--product-overlay` to assemble and validate a product over a base
+disk while preserving the base's inode timestamps and any larger growth
+ceiling. With `--eager-overlay`, lazy artifact declarations install
+resident files, and lazy ZIP archives unpack into the disk. The eager
+overlay requires a fully resident base and validates the resulting image.
+
+With `materialize=in-place`, a file overlay makes an inherited standalone
+lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
+builder checks the inherited size, SHA-256, mode, and ownership. It writes
+through a symlink at the declared path and preserves the inode and its aliases.
+
+An overlay file with `archive_member=kandelo-lazy:...` sets the mode and
+ownership of an existing regular member from the named verified lazy archive.
+The bytes remain deferred. Declare the archive in an earlier stage or in the
+base. For overlay files and directories, `group=games` resolves the GID from
+the image's resident `/etc/group` in place of a numeric GID.
+
+Use `inherit=required` to require a regular file from the base image.
+`inherit=prefer` keeps a base file if present and installs the declared
+eager source if absent. `inherit=set:<name>` applies that rule to related
+files such as `dinit` and `dinitctl`. An incomplete set fails the build.
+Inherited files must be resident and must be executable when the declared
+mode has execute bits. `chmod=always` enforces a directory's declared mode
+even when the base already provides it.
+
 Each image groups its declarations in one manifest. Shared layers can have
 their own manifests. A builder can select an install stage with a
 `# @section name` heading. Entries in that section extend to the next
-section heading or the end of the file. The full manifest can still be read
-in order by tools that treat the headings as comments.
+section heading, an include, or the end of the file.
+Pass `path#*` with `--base` or `--standalone-product` to apply all stages
+in file order. A standalone product starts from an empty filesystem, so
+shared stages use their declared fallbacks. Between stages,
+`# @include shared.kandelo-manifest#section` inserts a named stage from a
+manifest in the same directory or below it. Included files and explicit stages
+participate in the same overlay collision checks.
+The native shell builder applies the shell's sections in file order. The
+early eager archive section installs terminfo before the program overlays.
+The later eager archive section installs desktop device data alongside the
+data overlays.
 
 The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
-for its resident SDK, interpreters, and unpacking tools. It also reads the
-shell's LLVM and developer-tool sections and installs their artifacts
-resident so package builds can boot offline.
+for its resident SDK, interpreters, and unpacking tools. Its includes reuse
+the shell's LLVM and developer-tool sections in order. The native builder
+with `--eager-overlay` expands their archives and installs their program
+files as resident entries so package builds can boot offline. This mode
+requires a base without deferred entries and inherits its growth floor.

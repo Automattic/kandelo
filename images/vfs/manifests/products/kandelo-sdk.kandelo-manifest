@@ -9,11 +9,11 @@
 /usr/lib/kandelo/wasm32posix d 0755
 /home d 0755
 /home/maker d 0755 1000 1000
-/usr/lib/kandelo/wasm32posix/sysroot d 0755 artifact=sysroot package=musl
+/usr/lib/kandelo/wasm32posix/sysroot d 0755 artifact=sysroot tree_modes=preserve-executable tree_symlinks=preserve package=musl
 /usr/lib/kandelo/wasm32posix/sysroot/lib/libc++.a f 0644 artifact=libcxx artifact_src=lib/libc++.a package=libcxx
 /usr/lib/kandelo/wasm32posix/sysroot/lib/libc++abi.a f 0644 artifact=libcxx artifact_src=lib/libc++abi.a package=libcxx
-/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1 d 0755 artifact=libcxx artifact_src=include/c++/v1 package=libcxx
-/usr/lib/kandelo/wasm32posix/glue d 0755 artifact=glue package=kandelo-sdk
+/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1 d 0755 artifact=libcxx artifact_src=include/c++/v1 tree_modes=preserve-executable tree_symlinks=dereference package=libcxx
+/usr/lib/kandelo/wasm32posix/glue d 0755 artifact=glue tree_modes=preserve-executable tree_symlinks=preserve package=kandelo-sdk
 /usr/bin/kandelo-cc f 0755 artifact=driver package=kandelo-sdk
 /usr/bin/wasm-opt f 0755 artifact=wasm-opt package=binaryen
 /usr/bin/wasm32posix-cc l 0777 target=kandelo-cc
@@ -33,7 +33,7 @@
 /usr/lib/kandelo/wasm32posix/config.site f 0644 artifact=config-site package=kandelo-sdk
 
 # @section clang-resources
-/usr/lib/llvm/lib/clang d 0755 artifact=resource-headers package=clang
+/usr/lib/llvm/lib/clang d 0755 artifact=resource-headers tree_modes=preserve-executable tree_symlinks=dereference package=clang
 
 # @section files
 /usr/share/licenses/kandelo d 0755

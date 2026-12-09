@@ -1,16 +1,16 @@
 import { readProductManifest } from "./product-manifest";
-import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import {
+  copyFileSync,
+  existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
+  writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import {
-  ensureDirRecursive,
-  walkAndWrite,
-  writeVfsBinary,
-} from "./vfs-image-helpers";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { ensureSourceExtract } from "./source-extract-helper";
 
 export interface MariaDbTestSourceCopyOptions {
   includeAll: boolean;
@@ -52,7 +52,10 @@ function adjustLegacyInnoDbFixture(source: Uint8Array): Uint8Array {
   return new TextEncoder().encode(text.replace(expected, () => assertion));
 }
 
-const fixtureMounts = readProductManifest("mariadb-test#fixtures").map(entry => {
+const fixtureMounts = [
+  ...readProductManifest("mariadb-test#all"),
+  ...readProductManifest("mariadb-test#fixtures"),
+].map(entry => {
   if (entry.kind !== "node" || entry.type !== "d" || !entry.artifactSource) {
     throw new Error("MariaDB test manifest needs staged fixture directories");
   }
@@ -78,16 +81,35 @@ export function curatedMariaDbTestNames(): string[] {
   });
 }
 
+function copyFixtureTree(source: string, destination: string): number {
+  if (!lstatSync(source).isDirectory()) throw new Error(`Invalid MariaDB test fixture tree: ${source}`);
+  mkdirSync(destination, { recursive: true });
+  let files = 0;
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name);
+    const to = join(destination, entry.name);
+    if (entry.isDirectory()) {
+      files += copyFixtureTree(from, to);
+    } else if (entry.isFile()) {
+      copyFileSync(from, to);
+      files++;
+    } else {
+      throw new Error(`MariaDB test fixture entry is not a regular file: ${from}`);
+    }
+  }
+  return files;
+}
+
 /**
- * Install the declared MariaDB test closure without best-effort omissions.
+ * Stage the declared MariaDB test closure without best-effort omissions.
  *
  * The upstream source is pinned, so a missing curated test or fixture tree is
  * a broken build input rather than an optional feature. Any host read, source
- * type, or VFS write failure must abort the artifact build.
+ * type, or write failure must abort the artifact build.
  */
-export function copyMariaDbTestSources(
-  fs: VfsImageFilesystem,
+export function stageMariaDbTestSources(
   mysqlTestDir: string,
+  destination: string,
   options: MariaDbTestSourceCopyOptions,
 ): number {
   const mainDir = join(mysqlTestDir, testSource);
@@ -101,23 +123,39 @@ export function copyMariaDbTestSources(
     throw new Error("MariaDB test source selection contains duplicate entries");
   }
 
-  ensureDirRecursive(fs, testRoot);
+  const stagedTests = join(destination, testSource);
+  mkdirSync(stagedTests, { recursive: true });
   for (const fileName of testFiles) {
     const source = requireRegularTestSource(join(mainDir, fileName));
-    writeVfsBinary(
-      fs,
-      `${testRoot}/${fileName}`,
+    writeFileSync(
+      join(stagedTests, fileName),
       fileName === "bad_frm_crash_5029.test" ? adjustLegacyInnoDbFixture(source) : source,
-      0o644,
     );
   }
 
   for (const mount of fixtureMounts) {
     if (mount === testMount) continue;
     const source = join(mysqlTestDir, mount.source);
-    if (walkAndWrite(fs, source, mount.path) === 0) {
+    if (copyFixtureTree(source, join(destination, mount.source)) === 0) {
       throw new Error(`Required MariaDB test fixture tree is empty: ${source}`);
     }
   }
   return testFiles.length;
+}
+
+const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
+if (import.meta.url === invokedPath) {
+  const [destination, mode] = process.argv.slice(2);
+  if (!destination || (mode !== "curated" && mode !== "all")) {
+    throw new Error("Usage: mariadb-test-source-copy.ts DESTINATION curated|all");
+  }
+  const repo = fileURLToPath(new URL("../../..", import.meta.url));
+  const installed = join(repo, "packages/registry/mariadb/mariadb-install/mysql-test");
+  const suite = existsSync(installed) ? installed : join(ensureSourceExtract("mariadb", repo), "mysql-test");
+  const includeAll = mode === "all";
+  const count = stageMariaDbTestSources(suite, destination, {
+    includeAll,
+    curatedTests: includeAll ? [] : curatedMariaDbTestNames(),
+  });
+  console.log(`Staged ${count} MariaDB .test fixtures`);
 }

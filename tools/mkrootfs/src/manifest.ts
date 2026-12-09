@@ -19,6 +19,27 @@
 // requires=<package>[,<package>...] guards a node in package-selected overlays.
 // replaces=<path>[,<path>...] identifies inherited paths an overlay replaces.
 // Replacements apply to the imported base, never to another fragment.
+// An eager archive may use replaces_archive=<kandelo-lazy:address> to replace
+// members of that inherited archive. The overlay must replace every member.
+// materialize=in-place installs an eager source into a matching inherited
+// standalone lazy inode, keeping its mode, ownership, and aliases.
+// archive_member=<kandelo-lazy:address> applies the declared mode and owner
+// to an existing regular member of a verified lazy archive in an overlay.
+// group=<name> takes the GID for an overlay directory or file from /etc/group
+// instead of a numeric GID in the declaration.
+// inherit=required checks that a regular file is resident in the base.
+// inherit=prefer keeps a resident file and installs an eager source if absent.
+// inherit=set:<name> applies that choice to a whole set of related files.
+// chmod=always applies the declared directory mode to inherited directories.
+// Rust overlay plans selected with path#* apply sections in order. Between
+// sections, "# @include relative.kandelo-manifest#section" adds a shared stage.
+// The Rust composer also supports these component overlay directives:
+//   copy /target image=<artifact> src=/source type=f|d package=<owner>
+//        [replaces=/path[,/path...]]
+//   remove /path [package=<owner>]
+//   replace-archive kandelo-lazy:<address> [package=<owner>]
+// These copy resident component entries, remove inherited resident leaves,
+// and declare a stage that supplies all members of a deferred base archive.
 //
 // Where:
 //   <type>   one of d (dir), f (file), l (symlink), c (char dev), b (block dev)
@@ -35,6 +56,10 @@
 //       — override the package staging path when it differs from artifact=
 //   d   artifact=<input tree> [artifact_src=<relative path>]
 //       — mount a staged directory tree in a product overlay
+//       Rust builders also accept tree_modes=default|preserve-executable|preserve
+//       and tree_symlinks=reject|preserve|dereference on these directories.
+//       tree_exclude=<relative paths, directory/ contents, or *.suffix>
+//       omits matching entries from a staged tree before checking collisions.
 //   l   target=<symlink target path>   — required
 //   c|b major=<n>  minor=<n>           — both required
 //
@@ -71,16 +96,22 @@ export interface ManifestNode {
   mode: number;
   uid: number;
   gid: number;
+  group?: string;
   /** 1-indexed line number in the source manifest; used for downstream error reporting. */
   lineNumber: number;
   source?: string;
   src?: string;
   artifact?: string;
   artifactSource?: string;
+  treeExclude?: string[];
   requires?: string[];
   package?: string;
   id?: string;
   replaces?: string[];
+  materialize?: "in-place";
+  inherit?: string;
+  chmod?: "always";
+  archiveMember?: string;
   lazyUrl?: string;
   lazySize?: number;
   /**
@@ -105,6 +136,7 @@ export interface ManifestArchive {
   package?: string;
   id?: string;
   replaces?: string[];
+  replacesArchive?: string;
   src?: string;
   requiredMembers?: string[];
   format?: "zip" | "zstd";
@@ -147,6 +179,8 @@ export function parseManifestSection(text: string, section: string, sourcePath: 
       selected = heading[1] === section;
       if (selected && found) throw err(index + 1, sourcePath, `duplicate section ${section}`);
       found ||= selected;
+    } else if (/^\s*#\s+@include(?:\s|$)/.test(line)) {
+      selected = false;
     }
     return selected ? line : "";
   });
@@ -189,6 +223,16 @@ function parseArchive(
       case "replaces":
         archive.replaces = parseReplacements(value, lineNumber, sourcePath);
         break;
+      case "replaces_archive": {
+        const prefix = "kandelo-lazy:";
+        const path = value.slice(prefix.length);
+        if (kind !== "archive" || !value.startsWith(prefix) || path[1] === ":" ||
+            /\p{Cc}/u.test(path) || !isRelativeArchivePath(path)) {
+          throw err(lineNumber, sourcePath, "replaces_archive= expects an eager archive and a kandelo-lazy: reference");
+        }
+        archive.replacesArchive = value;
+        break;
+      }
       case "package":
         archive.package = parseName("package", value, lineNumber, sourcePath);
         break;
@@ -199,9 +243,7 @@ function parseArchive(
       case "required":
         archive.requiredMembers = value.split(",");
         if (new Set(archive.requiredMembers).size !== archive.requiredMembers.length ||
-            archive.requiredMembers.some((member) =>
-              /[\\\0]/.test(member) || /^[A-Za-z]:\//.test(member) ||
-              member.split("/").some(part => !part || part === "." || part === ".."))) {
+            archive.requiredMembers.some((member) => !isRelativeArchivePath(member))) {
           throw err(lineNumber, sourcePath, "required= must list unique canonical relative member paths");
         }
         break;
@@ -272,6 +314,24 @@ function parseArchive(
   return archive;
 }
 
+function isRelativeArchivePath(path: string): boolean {
+  return !/[\\\0]/.test(path) && !/^[A-Za-z]:\//.test(path) &&
+    path.split("/").every(part => part && part !== "." && part !== "..");
+}
+
+function isTreeExclusion(pattern: string): boolean {
+  if (pattern.startsWith("*")) return /^\*\.[^/\\*\0]+$/.test(pattern);
+  const path = pattern.replace(/\/$/, "");
+  return !path.includes("*") && path[1] !== ":" && isRelativeArchivePath(path);
+}
+
+/** Match a path below the staged tree's root before opening the entry. */
+export function matchesTreeExclusion(relative: string, pattern: string): boolean {
+  if (pattern.startsWith("*")) return relative.endsWith(pattern.slice(1));
+  if (pattern.endsWith("/")) return relative.startsWith(pattern);
+  return relative === pattern;
+}
+
 function parseArchiveFileModePolicy(
   value: string,
   lineNumber: number,
@@ -322,6 +382,24 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
     switch (key) {
       case "id": node.id = parseName(key, value, lineNumber, sourcePath); break;
       case "replaces": node.replaces = parseReplacements(value, lineNumber, sourcePath); break;
+      case "materialize":
+        if (value !== "in-place") throw err(lineNumber, sourcePath, "expected materialize=in-place");
+        node.materialize = value;
+        break;
+      case "archive_member": node.archiveMember = value; break;
+      case "inherit":
+        if (value !== "required" && value !== "prefer" && !/^set:[a-z0-9][a-z0-9._-]*$/.test(value)) {
+          throw err(lineNumber, sourcePath, "expected inherit=required, inherit=prefer, or inherit=set:<name>");
+        }
+        node.inherit = value;
+        break;
+      case "chmod":
+        if (value !== "always" || type !== "d") {
+          throw err(lineNumber, sourcePath, "chmod=always applies to a directory");
+        }
+        node.chmod = value;
+        break;
+      case "group": node.group = parseName(key, value, lineNumber, sourcePath); break;
       case "package": node.package = parseName("package", value, lineNumber, sourcePath); break;
       case "requires":
         node.requires = value.split(",").map(name => parseName(key, name, lineNumber, sourcePath));
@@ -331,6 +409,7 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
         break;
       case "artifact": node.artifact = value; break;
       case "artifact_src": node.artifactSource = value; break;
+      case "tree_exclude": node.treeExclude = value.split(","); break;
       case "src": node.src = value; break;
       case "lazy_url": node.lazyUrl = value; break;
       case "lazy_size": node.lazySize = parseDecimal(value, lineNumber, sourcePath, "lazy_size"); break;
@@ -341,6 +420,9 @@ function parseNode(tokens: string[], lineNumber: number, sourcePath: string | un
       default:
         throw err(lineNumber, sourcePath, `unknown field "${key}"`);
     }
+  }
+  if (node.group && (gidStr !== undefined || (node.type !== "d" && node.type !== "f"))) {
+    throw err(lineNumber, sourcePath, "group= requires a directory or file without a numeric GID");
   }
   validateRequiredExtras(node, lineNumber, sourcePath);
   return node;
@@ -358,6 +440,30 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
   if (node.src === "") {
     throw err(lineNumber, sourcePath, `"${node.path}" has empty src=`);
   }
+  if (node.materialize && (node.type !== "f" || (!node.src && !node.artifact) ||
+      node.lazyUrl !== undefined || node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces)) {
+    throw err(lineNumber, sourcePath, "materialize=in-place requires an eager src= or artifact= file without replaces=");
+  }
+  if (node.inherit !== undefined && (
+    node.type !== "f" || node.group !== undefined || node.replaces || node.materialize ||
+    node.archiveMember !== undefined || node.lazyUrl !== undefined || node.lazySize !== undefined ||
+    node.lazyDigest !== undefined ||
+    (node.inherit === "required" ? !!(node.src || node.artifact) : !(node.src || node.artifact))
+  )) {
+    throw err(lineNumber, sourcePath,
+      "inherit=required needs a file with no source; inherit=prefer or inherit=set:<name> needs an eager source");
+  }
+  if (node.chmod && node.artifact) {
+    throw err(lineNumber, sourcePath, "chmod=always applies to a plain directory");
+  }
+  if (node.archiveMember !== undefined && (
+    node.type !== "f" || !/^kandelo-lazy:.+$/.test(node.archiveMember) || !node.package ||
+    node.src !== undefined || node.artifact !== undefined || node.lazyUrl !== undefined ||
+    node.lazySize !== undefined || node.lazyDigest !== undefined || node.replaces ||
+    node.target !== undefined || node.major !== undefined || node.minor !== undefined
+  )) {
+    throw err(lineNumber, sourcePath, "archive_member= requires a kandelo-lazy: address and package= on a metadata-only file");
+  }
   if (node.requires && !node.package) {
     throw err(lineNumber, sourcePath, "requires= needs an owning package=");
   }
@@ -365,6 +471,10 @@ function validateRequiredExtras(node: ManifestNode, lineNumber: number, sourcePa
       /[\\\0]/.test(node.artifactSource) ||
       node.artifactSource.split("/").some(part => !part || part === "." || part === ".."))) {
     throw err(lineNumber, sourcePath, "artifact_src= requires a canonical package-relative path, artifact=, and package=");
+  }
+  if (node.treeExclude && (node.type !== "d" || !node.artifact || !node.package ||
+      !node.treeExclude.every(isTreeExclusion))) {
+    throw err(lineNumber, sourcePath, "tree_exclude= requires a named staged tree and canonical paths or suffixes");
   }
   if (node.artifact !== undefined && (!node.artifact || (node.type !== "f" && node.type !== "d") || node.src !== undefined ||
       node.lazySize !== undefined || node.lazyDigest !== undefined)) {

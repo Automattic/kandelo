@@ -328,10 +328,15 @@ package rebuild unless they are package build inputs.
 ### Current package-backed root and shell images
 
 The base rootfs composes the repository's `rootfs.kandelo-manifest` and
-`images/rootfs/packages.kandelo-manifest`. The rootfs generator resolves the latter's
-declared artifacts and writes a build-local fragment with their exact lazy
-addresses, sizes, and digests. The shell extends the resolved rootfs artifact
-and preserves its kernel ABI.
+`images/rootfs/packages.kandelo-manifest`. The rootfs package recipe uses
+`xtask vfs-image prepare-rootfs` to stage exact dependency artifacts and
+record lazy addresses, sizes, digests, and original-program companions in a
+build-local fragment. It passes the base manifest and that fragment to
+`xtask vfs-image build`. Both commands run in the resolver's own executable.
+Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
+and preserve its kernel ABI. The same command accepts the package selection
+for a partial shell.
 
 The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use
@@ -355,6 +360,36 @@ can add independently. Recipe code supplies exact build inputs and
 generates state such as database bootstrap files. The product definitions
 in `images/vfs/products/` identify the output and its build and boot contracts.
 
+`xtask vfs-image build` accepts named eager outputs and staged trees through
+`--artifact <name>=<path>`. For a shell-derived product, `--shell-derived`
+binds the output to the digest and size of its exact shell input, inherits the
+ABI and partial selection, and checks the product's runtime headroom.
+For a standalone product, `--standalone-product` records the current ABI and
+checks the output's capacity and resident programs. The opt-in Python image
+uses this path with `--resolver-artifacts` to install the CPython interpreter
+and expand its runtime ZIP from the exact CPython dependency. Redis uses
+ordered stages on an empty filesystem and includes the shared dinit stages.
+Nginx uses the shell-derived path and includes the shared dinit stages at the
+points declared in its manifest. The image keeps resident account files and
+requires either a complete inherited dinit pair or both resolver-provided
+binaries. Nginx with PHP-FPM also assembles a temporary build image and
+imports the generated opcode cache as a staged tree during final composition.
+Nginx with Python uses the same staging process for bytecode. Its manifest
+replaces the shell's deferred Python archive with the resident interpreter
+and standard library before running the build guest.
+The standalone Kandelo SDK stages the verified sysroot and matching Clang
+resource headers, then uses the manifest to install them alongside libc++,
+the driver, and the SDK's command aliases.
+Both standalone MariaDB architectures use the same contents manifest and
+shared dinit stages. They reuse the shell's coreutils aliases with resident
+coreutils and install bootstrap SQL from the exact MariaDB dependency.
+The upstream SQLite test image uses the same coreutils aliases when it
+embeds coreutils. Its manifest excludes generated build files from the
+staged tests and checks the remaining tree for collisions with tool aliases.
+WordPress composes its service configuration and staged source on the shell.
+The build guest prepares the SQLite database and opcode cache, which the
+final manifest imports with their guest permissions and ownership.
+
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
 `WASM_POSIX_BINARY_RESOLVER_REPO_ROOT` keeps resolution in that repository;
@@ -369,6 +404,11 @@ effect. The image-owned experimental terminal declaration starts
 `login -p -f maker` once and then uses `login -p` after logout.
 
 The browser shell embeds Bash because the default login immediately runs it.
+Its manifest uses `materialize=in-place` to keep the inherited Bash inode and
+its `/bin/sh` alias.
+NetHack's manifest assigns the setgid mode to the verified deferred executable
+with `archive_member=` and resolves the shared playground's `group=games`
+from the inherited account database.
 Optional eSpeak voice data and desktop assets are verified lazy ZIP archives
 at `/usr/share/espeak-ng-data` and `/usr/share/kandelo`; ordinary file reads
 fetch the complete archive on first use and inflate members as needed. The
@@ -400,9 +440,8 @@ shell did exactly that: an eager copy of the xkeyboard-config keymap tree
 1,047,839 to 1,436,395 bytes, and no check noticed. Moving that tree to a
 lazy archive brought it back down.
 
-The shell composer
-(`images/vfs/scripts/build-source-rootfs-shell-image.ts`) now enforces a
-checked-in budget, `packages/registry/shell/eager-budget.json`. It fails
+The shell composer, `xtask vfs-image build-shell`, enforces the budget in
+`packages/registry/shell/eager-budget.json`. It fails
 the package build, writing no image, when any of three limits is exceeded:
 
 | Limit | Measures | Why this number |
@@ -495,11 +534,13 @@ What each producer step does to keep its bytes a function of its inputs:
   the serialized copy and zeroes the file-cache persistence arena (matching
   upstream's shared-memory path), so allocator padding cannot leak into
   cache files. It also clears the unused user-function argument-default field
-  in the serialized copy; actual defaults remain in their bytecode. The
-  prewarm is reproducible in both validation modes. `host/test/opcache-prewarm.test.ts` ("writes byte-identical cache
-  files when run again later") runs the prewarm twice, more than a second
-  apart, and requires identical `.bin` files; it fails against the unpatched
-  OPcache implementation (built into PHP since 8.5). OPcache also records each source file's mtime, and a runtime
+  in the serialized copy. Actual defaults remain in their bytecode. The Nginx
+  with PHP-FPM, standalone WordPress and LAMP images also seed the build
+  guest's entropy at the image epoch. Repeated compiles with real entropy
+  changed bytes and checksums in their `.bin` files.
+  `host/test/opcache-prewarm.test.ts`
+  runs the prewarm twice, more than a second apart, and requires identical
+  `.bin` files. OPcache also records each source file's mtime, and a runtime
   with `opcache.validate_timestamps=1` (`nginx-php-vfs`) unlinks any entry
   whose recorded mtime differs from the shipped file's; "writes entries a
   timestamp-validating runtime accepts" in the same file covers that.
@@ -2181,7 +2222,10 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `images/vfs/manifests/shell/shell.kandelo-manifest`).
+  `images/vfs/manifests/shell/shell.kandelo-manifest`). The native image
+  builder reads `images/vfs/manifests/build-image.kandelo-manifest`, which
+  includes the shell's LLVM and developer-tool sections and binds them to
+  the recipe's exact resolver outputs.
   It is never served to browsers.
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
@@ -2595,9 +2639,8 @@ together with everything it requires:
 ```
 
 The narrowed `shell` recipe depends on the registry's current version of each
-named optional package, and the composer installs it exactly like a
-`lazy-archive` entry of the shell manifest
-(`images/vfs/scripts/shell-optional-packages.ts`). The command refuses an
+named optional package. The Rust shell composer registers it through the same
+path as a `lazy-archive` entry in the shell manifest. The command refuses an
 optional package whose requirements are not also named.
 
 How it is built: `xtask partial-image` builds the kernel, SDK and member
@@ -2607,9 +2650,8 @@ writes a registry root, `local-binaries/partial/registry/`, whose only
 package is a `shell` recipe narrowed to the selection, and builds the image
 package through the ordinary resolver with that root first on the
 [registry search path](#registry-search-path). The narrowed recipe runs
-`packages/registry/shell/build-shell.sh --selection`, which hands the shell
-composer (`images/vfs/scripts/build-source-rootfs-shell-image.ts`) an
-explicit package selection (`images/vfs/scripts/shell-selection.ts`).
+`packages/registry/shell/build-shell.sh --selection`, which passes the
+explicit package selection to `xtask vfs-image build-shell`.
 Without a selection the composer builds the canonical shell with every
 completeness check unchanged; with one it holds the image to that
 selection: every file a selected package owns is present, every file an

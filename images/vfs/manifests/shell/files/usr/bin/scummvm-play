@@ -1,11 +1,8 @@
-export const SCUMMVM_PLAY_CATALOG = "/usr/share/scummvm-play/games.tsv";
-
-export function scummvmPlayScript(program: "scummvm"): string {
-  return `#!/bin/sh
+#!/bin/sh
 set -e
-CATALOG=${SCUMMVM_PLAY_CATALOG}
+CATALOG=/usr/share/scummvm-play/games.tsv
 GAMES=/var/games/scummvm
-TAB=$(printf '\\t')
+TAB=$(printf '\t')
 RANGE_LIMIT=$((100 * 1024 * 1024))
 RANGE_SIZE=$((32 * 1024 * 1024))
 FALLBACK_SIZE=$((16 * 1024 * 1024))
@@ -28,7 +25,7 @@ download() {
             if [ -f "$ZIP.part" ]; then got=$((got + $(wc -c < "$ZIP.part"))); fi
             percent=$((got * 100 / BYTES))
             if [ "$percent" -gt 99 ]; then percent=99; fi
-            printf '#### %d%%\\r' "$percent" >&2
+            printf '#### %d%%\r' "$percent" >&2
             sleep 1
         done
         status=0
@@ -79,11 +76,11 @@ download_ranges() {
         fi
     done
 }
-if [ "\${1:-}" = "--list" ]; then
+if [ "${1:-}" = "--list" ]; then
     cut -f1,3,6 "$CATALOG"
     exit 0
 fi
-case "\${1:-}" in
+case "${1:-}" in
     ""|*[!a-z0-9-]*)
         echo "usage: scummvm-play GAME (scummvm-play --list shows the games)" >&2
         exit 2
@@ -123,7 +120,7 @@ if [ ! -f "$DIR/.targets" ]; then
         exit 1
     fi
     rm -f "$ZIP.status"
-    printf '#### 100%%\\n' >&2
+    printf '#### 100%%\n' >&2
     say "Verifying the download (SHA-256)..."
     if ! echo "$SHA256  $ZIP" | sha256sum -c - >/dev/null 2>&1; then
         rm -f "$ZIP"
@@ -140,16 +137,13 @@ if [ ! -f "$DIR/.targets" ]; then
     fi
     rm -f "$ZIP"
     say "Adding it to ScummVM..."
-    /usr/bin/${program} --add --recursive -p "$DIR" \\
+    /usr/bin/scummvm --add --recursive -p "$DIR" \
         | sed -n 's/^  Target: *//p' > "$DIR/.targets.partial"
     mv "$DIR/.targets.partial" "$DIR/.targets"
 fi
 if [ "$(grep -c . "$DIR/.targets" || true)" = 1 ]; then
     say "Starting $TITLE..."
-    exec /usr/bin/${program} "$(cat "$DIR/.targets")"
+    exec /usr/bin/scummvm "$(cat "$DIR/.targets")"
 fi
 say "Opening the ScummVM launcher; $TITLE is in its game list"
-exec /usr/bin/${program}
-`;
-}
-export const SCUMMVM_PLAY_SCRIPT = scummvmPlayScript("scummvm");
+exec /usr/bin/scummvm

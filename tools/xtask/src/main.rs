@@ -79,6 +79,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+mod vfs_image_build;
 mod vfs_image_describe;
 mod vfs_products;
 mod archive_extract_member;

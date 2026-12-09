@@ -23,27 +23,12 @@ fi
 # remains the local unpacked-demo entrypoint and creates a checkout-specific
 # plugin symlink that is not a product-image input.
 
-# Build-time opcache prewarming boots NodeKernelHost against the half-built VFS,
-# so package builds need a host kernel even though wordpress itself is a
-# wasm32 package. Build the local kernel artifact on demand; do not let the
-# nested kernel build install into wordpress's package output directory.
-if [ -n "${WASM_POSIX_DEP_KERNEL_DIR:-}" ] && \
-   [ -f "$WASM_POSIX_DEP_KERNEL_DIR/kandelo-kernel.wasm" ]; then
-    :
-elif ! "$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm >/dev/null 2>&1; then
-    echo "==> Building kernel.wasm for WordPress opcache prewarm..."
-    env -u WASM_POSIX_DEP_OUT_DIR bash "$REPO_ROOT/packages/registry/kernel/build-kernel.sh"
-fi
-
-WORDPRESS_VFS_TSX_TMP="$(mktemp -d /tmp/kandelo-wordpress-vfs.XXXXXX)"
-trap 'rm -rf -- "$WORDPRESS_VFS_TSX_TMP"' EXIT
 VFS="$REPO_ROOT/apps/browser-demos/public/wordpress.kandelo-disk"
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     : "${WASM_POSIX_DEP_WORK_DIR:?resolver VFS builds require WASM_POSIX_DEP_WORK_DIR}"
     VFS="$WASM_POSIX_DEP_WORK_DIR/wordpress.kandelo-disk"
 fi
-TMPDIR="$WORDPRESS_VFS_TSX_TMP" \
-    bash "$REPO_ROOT/images/vfs/scripts/build-wp-vfs-image.sh" "$VFS"
+bash "$REPO_ROOT/images/vfs/scripts/build-wp-vfs-image.sh" "$VFS"
 
 [ -f "$VFS" ] || { echo "ERROR: $VFS not produced by builder" >&2; exit 1; }
 

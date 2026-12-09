@@ -4,6 +4,8 @@ archive url=programs/wasm32/kandelo-sdk.zip base=/usr fmode_policy=preserve pack
 archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=perl-browser-bundle
 archive url=programs/wasm32/python-browser-bundle/python.zip base=/usr fmode_policy=preserve package=python-browser-bundle
 
+# @include shell/shell.kandelo-manifest#llvm-programs
+
 # @section archive-tools
 # Resident source-unpacking tools used by package builds and gettext's autopoint.
 /bin/tar f 0755 artifact=tar.wasm package=tar
@@ -19,3 +21,7 @@ archive url=programs/wasm32/python-browser-bundle/python.zip base=/usr fmode_pol
 /usr/bin/lzma l 0777 target=/usr/bin/xz package=xz
 /usr/bin/unlzma l 0777 target=/usr/bin/xz package=xz
 /usr/bin/lzcat l 0777 target=/usr/bin/xz package=xz
+
+# @include shell/shell.kandelo-manifest#dev-archives
+
+# @include shell/shell.kandelo-manifest#dev-programs

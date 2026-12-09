@@ -20,19 +20,23 @@ inputs = [
   "images/rootfs/etc/passwd",
   "images/rootfs/etc/group",
   "images/vfs/scripts/filesystem-layout.ts",
+  "scripts/check-image-layout.ts",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "cargo:xtask",
 
   "host/src/native-artifact-identity.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
-  "images/vfs/scripts/image-session-files.ts",
   "packages/registry/wordpress/sessions.json",
   "packages/registry/wordpress/build-wordpress.sh",
   "packages/registry/wordpress/package.toml",
   "packages/registry/wordpress-sqlite-integration-source/package.toml",
   "scripts/package-build-roots.sh",
   "images/vfs/scripts/build-wp-vfs-image.sh",
-  "images/vfs/scripts/build-wp-vfs-image.ts",
+  "images/vfs/scripts/stage-wordpress-build.ts",
+  "images/vfs/scripts/build-guest-image.ts",
   "images/vfs/scripts/dinit-image-helpers.ts",
   "images/rootfs/etc/services",
   "images/vfs/scripts/tracked-demo-config.ts",
@@ -40,9 +44,6 @@ inputs = [
   "images/vfs/scripts/opcache-prewarm.ts",
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
-  "images/vfs/scripts/source-rootfs-shell-overlay.ts",
-  "images/vfs/scripts/shell-optional-packages.ts",
-  "packages/registry/shell/optional-packages.json",
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
   "images/vfs/scripts/read-build-inputs.ts",
@@ -56,8 +57,10 @@ inputs = [
   "images/vfs/scripts/wordpress-first-boot.ts",
   "images/vfs/scripts/wordpress-source-layout.ts",
   "apps/browser-demos/lib/init/wordpress-runtime-config.ts",
+  "apps/browser-demos/lib/init/mysql-benchmark.ts",
   "host/src",
   "web-libs/kandelo-session/src/demo-config.ts",
+  "web-libs/kandelo-session/src/demo-config-vfs.ts",
   "web-libs/kandelo-session/src/experimental-terminal-session.ts",
   "web-libs/kandelo-session/src/vfs-capacity.ts",
   "images/vfs/scripts/shell-runtime-layout.ts",
@@ -71,8 +74,10 @@ inputs = [
   "crates/kandelo-image-module/build-wasm.sh",
   "images/vfs/lib/positioned-image-targets.ts",
   "images/vfs/scripts/shell-rust-sdk-manifest.ts",
+  "package.json",
+  "package-lock.json",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision = 32
+revision = 33
 publication_state = "pending"

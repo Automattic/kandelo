@@ -979,8 +979,7 @@ export class KandeloImageFs {
    * Register a file fetched STANDALONE: no archive behind it, and `url` is the
    * whole of what says where its bytes are.
    *
-   * This positional form is what builder recipes call —
-   * `build-perl-vfs-image.ts` and `source-rootfs-shell-overlay.ts` both do.
+   * Builder recipes use this positional form for standalone lazy files.
    * The object form below
    * registers an ARCHIVE MEMBER, which is a different operation that wore this
    * same name until now.

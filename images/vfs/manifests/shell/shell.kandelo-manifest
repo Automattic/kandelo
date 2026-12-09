@@ -1,12 +1,83 @@
+# The native shell builder applies these sections in file order.
+
 # @section eager-files
 # Materialize bash in place to preserve the base image's inode and aliases.
-/bin/bash f 0755 artifact=programs/wasm32/bash/bash.wasm package=bash id=bash
+/bin/bash f 0755 artifact=programs/wasm32/bash/bash.wasm materialize=in-place package=bash id=bash
+
+# @section runtime-layout
+/bin d 0755 0 0
+/usr d 0755 0 0
+/usr/bin d 0755 0 0
+/usr/local d 0755 0 0
+/usr/local/bin d 0755 0 0
+/usr/share d 0755 0 0
+/usr/share/misc d 0755 0 0
+/usr/share/file d 0755 0 0
+/etc d 0755 0 0
+/root d 0700 0 0
+/tmp d 01777 0 0
+/home d 0755 0 0
+/home/maker d 0755 1000 1000
+/home/projects d 0755 1000 1000
+/dev d 0755 0 0
+/sbin d 0755 0 0
+/lib d 0755 0 0
+/usr/sbin d 0755 0 0
+/usr/lib d 0755 0 0
+/usr/libexec d 0755 0 0
+/srv d 0755 0 0
+/run d 0755 0 0
+/run/lock d 0755 0 0
+/run/user d 0755 0 0
+/run/user/1000 d 0700 1000 1000
+/var d 0755 0 0
+/var/lib d 0755 0 0
+/var/log d 0755 0 0
+/var/cache d 0755 0 0
+/var/tmp d 01777 0 0
+/media d 0755 0 0
+/mnt d 0755 0 0
+/opt d 0755 0 0
+/usr/local/sbin d 0755 0 0
+/usr/local/lib d 0755 0 0
+/usr/local/share d 0755 0 0
+/var/run l 0777 0 0 target=/run
+/var/lock l 0777 0 0 target=/run/lock
+/etc/gitconfig f 0644 0 0 src=images/vfs/manifests/shell/files/etc/gitconfig
+/usr/bin/kandelo-preview f 0755 0 0 src=images/vfs/manifests/shell/files/usr/bin/kandelo-preview
+/etc/elinks d 0755 0 0
+/etc/elinks/elinks.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/elinks/elinks.conf
+/etc/profile f 0644 0 0 replaces=/etc/profile src=images/vfs/manifests/shell/files/etc/profile
+
+# @section session-clients
+# Client-only activity descriptions for machines built from other images.
+/usr/share/kandelo/session-clients/nginx-vfs.json f 0644 src=packages/registry/nginx-vfs/sessions.json id=nginx-vfs
+/usr/share/kandelo/session-clients/nginx-php-vfs.json f 0644 src=packages/registry/nginx-php-vfs/sessions.json id=nginx-php-vfs
+/usr/share/kandelo/session-clients/nginx-python-vfs.json f 0644 src=packages/registry/nginx-python-vfs/sessions.json id=nginx-python-vfs
+/usr/share/kandelo/session-clients/wordpress.json f 0644 src=packages/registry/wordpress/sessions.json id=wordpress
+/usr/share/kandelo/session-clients/lamp.json f 0644 src=packages/registry/lamp/sessions.json id=lamp
+/usr/share/kandelo/session-clients/ruby-todo-vfs.json f 0644 src=packages/registry/ruby-todo-vfs/sessions.json id=ruby-todo-vfs
+/usr/share/kandelo/session-clients/redis-vfs.json f 0644 src=packages/registry/redis-vfs/sessions.json id=redis-vfs
+/usr/share/kandelo/session-clients/web-stack-vfs.json f 0644 src=packages/registry/web-stack-vfs/sessions.json id=web-stack-vfs
+/usr/share/kandelo/session-clients/wordpress-family-vfs.json f 0644 src=packages/registry/wordpress-family-vfs/sessions.json id=wordpress-family-vfs
+
+# @section sessions
+# Activity procedures installed with their owning packages.
+/usr/share/kandelo/sessions/fbdoom.json f 0644 artifact=programs/fbdoom/sessions.json package=fbdoom
+/usr/share/kandelo/sessions/termchat.json f 0644 artifact=programs/termchat/sessions.json package=termchat
+/usr/share/kandelo/sessions/tyrquake.json f 0644 artifact=programs/tyrquake/sessions.json package=tyrquake
+/usr/share/kandelo/sessions/freeciv-browser-bundle.json f 0644 artifact=programs/freeciv-browser-bundle/sessions.json package=freeciv-browser-bundle
+/usr/share/kandelo/sessions/netcat.json f 0644 artifact=programs/netcat/sessions.json package=netcat
+/usr/share/kandelo/sessions/python-browser-bundle.json f 0644 artifact=programs/python-browser-bundle/sessions.json package=python-browser-bundle
+/usr/share/kandelo/sessions/php.json f 0644 artifact=programs/php/sessions.json package=php
 
 # @section eager-archives
-# Terminfo is needed by every terminal application. The compositor reads
-# libinput's small device-quirk database at startup.
+# Terminfo is needed by every terminal application.
 archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve required=share/terminfo/x/xterm-256color package=ncurses id=terminfo
-archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput fmode=0644 package=desktop-data id=libinput-quirks
+
+# @section init
+# Run the optional syslog daemon before entering the ordinary login.
+/sbin/kandelo-shell-init f 0755 src=images/vfs/manifests/shell/files/sbin/kandelo-shell-init
 
 # @section programs
 # Deferred programs, helpers and individual data files.
@@ -32,107 +103,6 @@ archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput f
 /usr/bin/mariadb f 0755 artifact=programs/mariadb/mariadb.wasm lazy_url=kandelo-lazy:programs/mariadb/mariadb.wasm package=mariadb id=mariadb
 /usr/bin/mysql l 0777 target=/usr/bin/mariadb package=mariadb
 /bin/coreutils f 0755 artifact=programs/coreutils/coreutils.wasm lazy_url=kandelo-lazy:programs/coreutils/coreutils.wasm package=coreutils id=coreutils
-/usr/bin/arch l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/b2sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/base32 l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/base64 l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/basename l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/basenc l 0777 target=/bin/coreutils package=coreutils
-/bin/cat l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/chcon l 0777 target=/bin/coreutils package=coreutils
-/bin/chgrp l 0777 target=/bin/coreutils package=coreutils
-/bin/chmod l 0777 target=/bin/coreutils package=coreutils
-/bin/chown l 0777 target=/bin/coreutils package=coreutils
-/usr/sbin/chroot l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/cksum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/comm l 0777 target=/bin/coreutils package=coreutils
-/bin/cp l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/csplit l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/cut l 0777 target=/bin/coreutils package=coreutils
-/bin/date l 0777 target=/bin/coreutils package=coreutils
-/bin/dd l 0777 target=/bin/coreutils package=coreutils
-/bin/df l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/dir l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/dircolors l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/dirname l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/du l 0777 target=/bin/coreutils package=coreutils
-/bin/echo l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/env l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/expand l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/expr l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/factor l 0777 target=/bin/coreutils package=coreutils
-/bin/false l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/fmt l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/fold l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/groups l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/head l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/hostid l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/id l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/install l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/join l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/link l 0777 target=/bin/coreutils package=coreutils
-/bin/ln l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/logname l 0777 target=/bin/coreutils package=coreutils
-/bin/ls l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/md5sum l 0777 target=/bin/coreutils package=coreutils
-/bin/mkdir l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/mkfifo l 0777 target=/bin/coreutils package=coreutils
-/bin/mknod l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/mktemp l 0777 target=/bin/coreutils package=coreutils
-/bin/mv l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/nice l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/nl l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/nohup l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/nproc l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/numfmt l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/od l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/paste l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/pathchk l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/pr l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/printenv l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/printf l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/ptx l 0777 target=/bin/coreutils package=coreutils
-/bin/pwd l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/readlink l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/realpath l 0777 target=/bin/coreutils package=coreutils
-/bin/rm l 0777 target=/bin/coreutils package=coreutils
-/bin/rmdir l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/runcon l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/seq l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sha1sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sha224sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sha256sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sha384sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sha512sum l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/shred l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/shuf l 0777 target=/bin/coreutils package=coreutils
-/bin/sleep l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sort l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/split l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/stat l 0777 target=/bin/coreutils package=coreutils
-/bin/stty l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/sum l 0777 target=/bin/coreutils package=coreutils
-/bin/sync l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tac l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tail l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tee l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/test l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/timeout l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/touch l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tr l 0777 target=/bin/coreutils package=coreutils
-/bin/true l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/truncate l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tsort l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/tty l 0777 target=/bin/coreutils package=coreutils
-/bin/uname l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/unexpand l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/uniq l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/unlink l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/vdir l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/wc l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/whoami l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/yes l 0777 target=/bin/coreutils package=coreutils
-/usr/bin/[ l 0777 target=/bin/coreutils package=coreutils
 /bin/grep f 0755 artifact=programs/grep/grep.wasm lazy_url=kandelo-lazy:programs/grep/grep.wasm package=grep id=grep
 /bin/egrep l 0777 target=/bin/grep package=grep
 /bin/fgrep l 0777 target=/bin/grep package=grep
@@ -269,6 +239,8 @@ archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput f
 /usr/bin/dmesg f 0755 artifact=programs/toybox/dmesg.wasm lazy_url=kandelo-lazy:programs/toybox/dmesg.wasm package=toybox id=dmesg
 /usr/bin/logger f 0755 artifact=programs/toybox/logger.wasm lazy_url=kandelo-lazy:programs/toybox/logger.wasm package=toybox id=logger
 /usr/sbin/syslogd f 0755 artifact=programs/sysklogd/syslogd.wasm lazy_url=kandelo-lazy:programs/sysklogd/syslogd.wasm package=sysklogd id=syslogd
+
+# @include coreutils-aliases.kandelo-manifest#aliases
 
 # @section llvm-programs
 # LLVM binary tools shared with the resident build image.
@@ -467,96 +439,20 @@ lazy-archive url=kandelo-lazy:programs/wasm32/bison/bison-data.zip base=/usr req
 lazy-archive url=kandelo-lazy:programs/wasm32/meson.zip base=/usr required=bin/meson package=meson id=meson
 lazy-archive url=kandelo-lazy:programs/wasm32/cmake/cmake-data.zip base=/usr required=share/cmake-4.5/Modules/Platform/Kandelo.cmake package=cmake id=cmake-data
 
+# @section nethack-state
+# Apply the setgid mode only to the verified deferred executable.
+/usr/bin/nethack f 2755 0 group=games archive_member=kandelo-lazy:programs/wasm32/nethack.zip package=nethack-browser-bundle
+# perm must exist because NetHack hard-links it to lock the playground.
+/var/games/nethack d 2775 0 group=games package=nethack-browser-bundle
+/var/games/nethack/save d 2775 0 group=games package=nethack-browser-bundle
+/var/games/nethack/perm f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/record f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/logfile f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+/var/games/nethack/xlogfile f 0664 0 group=games package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
+
 # @section archive-links
 # Aliases installed after their archive members.
 /usr/bin/vi l 0777 target=/usr/bin/vim package=vim-browser-bundle
-
-# @section data
-# Deferred data registered after the imported rootfs and shell overlay.
-lazy-archive url=kandelo-lazy:programs/wasm32/bibata-cursor-theme.zip base=/usr/share required=icons/default/index.theme package=bibata-cursor-theme id=cursor-theme
-lazy-archive url=kandelo-lazy:programs/ca-certificates.zip base=/ required=etc/ssl/cert.pem,etc/ssl/certs/ca-certificates.crt package=ca-certificates id=ca-certificates replaces=/etc/ssl/cert.pem,/etc/ssl/certs/ca-certificates.crt
-lazy-archive url=kandelo-lazy:programs/espeak-ng/espeak-ng-data.zip base=/usr/share/espeak-ng-data required=phondata package=espeak-ng id=espeak-ng-data
-lazy-archive url=kandelo-lazy:programs/desktop-data/desktop-data.zip src=programs/desktop-data/kandelo-desktop-data.zip base=/usr/share/kandelo required=sway/config package=desktop-data id=desktop-data
-lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/usr/share/X11/xkb required=rules/evdev package=desktop-data id=xkeyboard-config
-
-# @section game-data
-/usr/share/quake d 0755 package=tyrquake id=quake
-/usr/share/doom d 0755 package=fbdoom id=doom
-
-# @section game-state
-/var/games/quake d 0755 1000 1000 package=tyrquake
-/var/games/quake/id1 d 0755 1000 1000 package=tyrquake
-/var/games/doom d 0755 1000 1000 package=fbdoom
-
-# @section exchange-rules
-/etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
-/etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake
-/etc/kandelo/exchange-handlers.d/60-game-content.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/60-game-content.handler package=game-import requires=python-browser-bundle
-/etc/kandelo/exchange-handlers.d/90-retro-rom.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/90-retro-rom.handler package=retro-emulators
-
-# @section scummvm-launchers
-/usr/bin/scummvm f 0755 artifact=launch package=scummvm
-/usr/bin/scummvm-play f 0755 artifact=play package=scummvm
-
-# @section scummvm-data
-/usr/share/scummvm-play d 0755
-/usr/share/scummvm-play/games.tsv f 0644 artifact=catalog package=shell
-/var/games/scummvm d 0755 1000 1000
-
-# @section nethack-state
-# The tables use the rootfs games GID. The composer resolves it from /etc/group.
-# perm must exist because NetHack hard-links it to lock the playground.
-/var/games/nethack d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/save d 2775 0 60 package=nethack-browser-bundle
-/var/games/nethack/perm f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/record f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/logfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-/var/games/nethack/xlogfile f 0664 0 60 package=nethack-browser-bundle src=images/vfs/manifests/shell/files/empty
-
-# @section runtime-layout
-/bin d 0755 0 0
-/usr d 0755 0 0
-/usr/bin d 0755 0 0
-/usr/local d 0755 0 0
-/usr/local/bin d 0755 0 0
-/usr/share d 0755 0 0
-/usr/share/misc d 0755 0 0
-/usr/share/file d 0755 0 0
-/etc d 0755 0 0
-/root d 0700 0 0
-/tmp d 01777 0 0
-/home d 0755 0 0
-/home/maker d 0755 1000 1000
-/home/projects d 0755 1000 1000
-/dev d 0755 0 0
-/sbin d 0755 0 0
-/lib d 0755 0 0
-/usr/sbin d 0755 0 0
-/usr/lib d 0755 0 0
-/usr/libexec d 0755 0 0
-/srv d 0755 0 0
-/run d 0755 0 0
-/run/lock d 0755 0 0
-/run/user d 0755 0 0
-/run/user/1000 d 0700 1000 1000
-/var d 0755 0 0
-/var/lib d 0755 0 0
-/var/log d 0755 0 0
-/var/cache d 0755 0 0
-/var/tmp d 01777 0 0
-/media d 0755 0 0
-/mnt d 0755 0 0
-/opt d 0755 0 0
-/usr/local/sbin d 0755 0 0
-/usr/local/lib d 0755 0 0
-/usr/local/share d 0755 0 0
-/var/run l 0777 0 0 target=/run
-/var/lock l 0777 0 0 target=/run/lock
-/etc/gitconfig f 0644 0 0 src=images/vfs/manifests/shell/files/etc/gitconfig
-/usr/bin/kandelo-preview f 0755 0 0 src=images/vfs/manifests/shell/files/usr/bin/kandelo-preview
-/etc/elinks d 0755 0 0
-/etc/elinks/elinks.conf f 0644 0 0 src=images/vfs/manifests/shell/files/etc/elinks/elinks.conf
-/etc/profile f 0644 0 0 replaces=/etc/profile src=images/vfs/manifests/shell/files/etc/profile
 
 # @section profiles
 /etc/profile.d d 0755 0 0
@@ -566,9 +462,51 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 /etc/profile.d/man.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/man.sh package=mandoc-browser-bundle
 /etc/profile.d/rust.sh f 0644 0 0 src=images/vfs/manifests/shell/files/etc/profile.d/rust.sh package=kandelo-rustc
 
+# @section rust-sdk
+# Generated from the selected components when the complete SDK is present.
+/usr/share/kandelo/rust-sdk d 0755
+/usr/share/kandelo/rust-sdk/manifest.json f 0644 artifact=rust-sdk-identity package=shell
+
+# @section data
+# Deferred data registered after the imported rootfs and shell overlay.
+lazy-archive url=kandelo-lazy:programs/wasm32/bibata-cursor-theme.zip base=/usr/share required=icons/default/index.theme package=bibata-cursor-theme id=cursor-theme
+lazy-archive url=kandelo-lazy:programs/ca-certificates.zip base=/ required=etc/ssl/cert.pem,etc/ssl/certs/ca-certificates.crt package=ca-certificates id=ca-certificates replaces=/etc/ssl/cert.pem,/etc/ssl/certs/ca-certificates.crt
+lazy-archive url=kandelo-lazy:programs/espeak-ng/espeak-ng-data.zip base=/usr/share/espeak-ng-data required=phondata package=espeak-ng id=espeak-ng-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/desktop-data.zip src=programs/desktop-data/kandelo-desktop-data.zip base=/usr/share/kandelo required=sway/config package=desktop-data id=desktop-data
+lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/usr/share/X11/xkb required=rules/evdev package=desktop-data id=xkeyboard-config
+
+# @section late-eager-archives
+# The compositor reads libinput's small device-quirk database at startup.
+archive url=programs/desktop-data/libinput-quirks.zip base=/usr/share/libinput fmode=0644 package=desktop-data id=libinput-quirks
+
+# @section game-data
+/usr/share/quake d 0755 package=tyrquake id=quake
+/usr/share/doom d 0755 package=fbdoom id=doom
+
+# @section scummvm-launchers
+# Run the deferred engine under a supervisor and provide the freeware launcher.
+/usr/bin/scummvm f 0755 src=images/vfs/manifests/shell/files/usr/bin/scummvm package=scummvm
+/usr/bin/scummvm-play f 0755 src=images/vfs/manifests/shell/files/usr/bin/scummvm-play package=scummvm
+
+# @section scummvm-data
+/usr/share/scummvm-play d 0755 package=scummvm
+/usr/share/scummvm-play/games.tsv f 0644 artifact=catalog package=scummvm
+/var/games/scummvm d 0755 1000 1000 package=scummvm
+
 # @section page-terminal
 # The ROM exchange handler asks the browser to open a terminal through this command.
 /usr/bin/kandelo-page-terminal f 0755 src=images/vfs/manifests/shell/files/usr/bin/kandelo-page-terminal
+
+# @section exchange-rules
+/etc/kandelo/exchange-handlers.d/50-doom-wad.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-doom-wad.handler package=fbdoom
+/etc/kandelo/exchange-handlers.d/50-quake-pak.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/50-quake-pak.handler package=tyrquake
+/etc/kandelo/exchange-handlers.d/60-game-content.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/60-game-content.handler package=game-import requires=python-browser-bundle
+/etc/kandelo/exchange-handlers.d/90-retro-rom.handler f 0644 src=images/vfs/manifests/shell/files/etc/kandelo/exchange-handlers.d/90-retro-rom.handler package=retro-emulators
+
+# @section game-state
+/var/games/quake d 0755 1000 1000 package=tyrquake
+/var/games/quake/id1 d 0755 1000 1000 package=tyrquake
+/var/games/doom d 0755 1000 1000 package=fbdoom
 
 # @section sdl2-presets
 # Repository-owned shader presets used by the SDL2 playground.
@@ -583,28 +521,6 @@ lazy-archive url=kandelo-lazy:programs/desktop-data/xkeyboard-config.zip base=/u
 /usr/share/shaders/sound/noise_sweep.frag f 0644 src=programs/sdl2/presets/sound/noise_sweep.frag package=sdl2-demo
 /usr/share/shaders/sound/chord.frag f 0644 src=programs/sdl2/presets/sound/chord.frag package=sdl2-demo
 
-# @section init
-# Run the optional syslog daemon before entering the ordinary login.
-/sbin/kandelo-shell-init f 0755 src=images/vfs/manifests/shell/files/sbin/kandelo-shell-init
-
-# @section sessions
-# Activity procedures installed with their owning packages.
-/usr/share/kandelo/sessions/fbdoom.json f 0644 artifact=programs/fbdoom/sessions.json package=fbdoom
-/usr/share/kandelo/sessions/termchat.json f 0644 artifact=programs/termchat/sessions.json package=termchat
-/usr/share/kandelo/sessions/tyrquake.json f 0644 artifact=programs/tyrquake/sessions.json package=tyrquake
-/usr/share/kandelo/sessions/freeciv-browser-bundle.json f 0644 artifact=programs/freeciv-browser-bundle/sessions.json package=freeciv-browser-bundle
-/usr/share/kandelo/sessions/netcat.json f 0644 artifact=programs/netcat/sessions.json package=netcat
-/usr/share/kandelo/sessions/python-browser-bundle.json f 0644 artifact=programs/python-browser-bundle/sessions.json package=python-browser-bundle
-/usr/share/kandelo/sessions/php.json f 0644 artifact=programs/php/sessions.json package=php
-
-# @section session-clients
-# Client-only activity descriptions for machines built from other images.
-/usr/share/kandelo/session-clients/nginx-vfs.json f 0644 src=packages/registry/nginx-vfs/sessions.json id=nginx-vfs
-/usr/share/kandelo/session-clients/nginx-php-vfs.json f 0644 src=packages/registry/nginx-php-vfs/sessions.json id=nginx-php-vfs
-/usr/share/kandelo/session-clients/nginx-python-vfs.json f 0644 src=packages/registry/nginx-python-vfs/sessions.json id=nginx-python-vfs
-/usr/share/kandelo/session-clients/wordpress.json f 0644 src=packages/registry/wordpress/sessions.json id=wordpress
-/usr/share/kandelo/session-clients/lamp.json f 0644 src=packages/registry/lamp/sessions.json id=lamp
-/usr/share/kandelo/session-clients/ruby-todo-vfs.json f 0644 src=packages/registry/ruby-todo-vfs/sessions.json id=ruby-todo-vfs
-/usr/share/kandelo/session-clients/redis-vfs.json f 0644 src=packages/registry/redis-vfs/sessions.json id=redis-vfs
-/usr/share/kandelo/session-clients/web-stack-vfs.json f 0644 src=packages/registry/web-stack-vfs/sessions.json id=web-stack-vfs
-/usr/share/kandelo/session-clients/wordpress-family-vfs.json f 0644 src=packages/registry/wordpress-family-vfs/sessions.json id=wordpress-family-vfs
+# @section demo
+# Activity profiles merged and selected from the shell's tracked JSON.
+/etc/kandelo/demo.json f 0644 artifact=demo-config package=shell

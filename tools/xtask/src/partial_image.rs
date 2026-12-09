@@ -122,44 +122,73 @@ fn read_shell_packages(registry: &Registry) -> Result<BTreeSet<String>, String> 
     Ok(registry.load("shell")?.depends_on.iter().map(|dep| dep.name.clone()).collect())
 }
 
-/// The optional packages a partial shell may carry, with their run-time
-/// requirements. The shell composer reads the same file for how to install
-/// each one (images/vfs/scripts/shell-optional-packages.ts).
+/// Includes the install declaration used by the shell composer.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OptionalPackage {
+    pub(crate) name: String,
+    role: String,
+    pub(crate) id: String,
+    pub(crate) resolver_path: String,
+    pub(crate) mount_prefix: String,
+    pub(crate) required_member: String,
+    pub(crate) requires: BTreeSet<String>,
+}
+
+pub(crate) fn read_optional_package_specs(
+    repo: &Path,
+    is_canonical: impl Fn(&str) -> bool,
+) -> Result<Vec<OptionalPackage>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Document {
+        schema: u32,
+        packages: Vec<OptionalPackage>,
+    }
+
+    let path = repo.join(OPTIONAL_PACKAGES);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let document: Document = serde_json::from_str(&text)
+        .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    if document.schema != 1 {
+        return Err(format!("{}: unsupported optional package schema", path.display()));
+    }
+    let mut seen = BTreeSet::new();
+    for package in &document.packages {
+        let name = &package.name;
+        let flat_zip = package.resolver_path.strip_prefix("programs/wasm32/")
+            .is_some_and(|name| !name.contains('/') && name.ends_with(".zip"));
+        if package.role != "lazy-archive"
+            || !flat_zip
+            || !package.mount_prefix.ends_with('/')
+            || [&package.name, &package.id, &package.resolver_path, &package.mount_prefix, &package.required_member]
+                .iter()
+                .any(|field| field.is_empty() || field.chars().any(char::is_whitespace))
+            || package.required_member.starts_with('/')
+            || package.required_member.contains(',')
+        {
+            return Err(format!("{}: invalid optional archive for {name}", path.display()));
+        }
+        if is_canonical(name) {
+            return Err(format!("{name} is both a shell dependency ({SHELL_MANIFEST}) and optional ({OPTIONAL_PACKAGES})"));
+        }
+        if !seen.insert(name) {
+            return Err(format!("{} lists {name} twice", path.display()));
+        }
+    }
+    Ok(document.packages)
+}
+
+/// The optional packages a partial shell may carry, with their run-time requirements.
 pub(crate) fn read_optional_packages(
     repo: &Path,
     shell_packages: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let path = repo.join(OPTIONAL_PACKAGES);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    let packages = value
-        .get("packages")
-        .and_then(|packages| packages.as_array())
-        .filter(|_| value.get("schema").and_then(|schema| schema.as_u64()) == Some(1))
-        .ok_or_else(|| format!("{} must be {{\"schema\": 1, \"packages\": [...]}}", path.display()))?;
-    let mut optional = BTreeMap::new();
-    for package in packages {
-        let name = package
-            .get("name")
-            .and_then(|name| name.as_str())
-            .ok_or_else(|| format!("{} has a package without a name", path.display()))?;
-        let requires = package
-            .get("requires")
-            .and_then(|requires| requires.as_array())
-            .ok_or_else(|| format!("{}: {name} has no requires list", path.display()))?
-            .iter()
-            .map(|dep| dep.as_str().map(str::to_string).ok_or_else(|| format!("{}: {name} requires a non-string", path.display())))
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        if shell_packages.contains(name) {
-            return Err(format!("{name} is both a shell dependency ({SHELL_MANIFEST}) and optional ({OPTIONAL_PACKAGES})"));
-        }
-        if optional.insert(name.to_string(), requires).is_some() {
-            return Err(format!("{} lists {name} twice", path.display()));
-        }
-    }
-    Ok(optional)
+    Ok(read_optional_package_specs(repo, |name| shell_packages.contains(name))?
+        .into_iter()
+        .map(|spec| (spec.name, spec.requires))
+        .collect())
 }
 
 /// Every package a partial shell carries before anything is named.

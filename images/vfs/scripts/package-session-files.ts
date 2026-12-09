@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parsePackageSessions } from "../../../web-libs/kandelo-session/src/package-sessions";
+import { MAX_SESSION_MANIFEST_BYTES, parsePackageSessions } from "../../../web-libs/kandelo-session/src/package-sessions";
 import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
 import { ensureDirRecursive, writeVfsBinary } from "./vfs-image-helpers";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
@@ -44,10 +44,32 @@ function installSessionFile(
   source: string,
 ): void {
   const bytes = readFileSync(source);
+  validateSessionFile(bytes, entry, source);
+  ensureDirRecursive(fs, dirname(entry.path));
+  writeVfsBinary(fs, entry.path, bytes, entry.mode);
+}
+
+function validateSessionFile(
+  bytes: Uint8Array,
+  entry: { path: string; owner: string },
+  source: string,
+): void {
   const manifest = parsePackageSessions(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (manifest.package !== entry.owner) {
     throw new Error(`${source} has the wrong activity owner for ${entry.path}`);
   }
-  ensureDirRecursive(fs, dirname(entry.path));
-  writeVfsBinary(fs, entry.path, bytes, entry.mode);
+}
+
+/** Check the shell's mounted activity files with the same parser as the installer. */
+export function requireShellSessionFiles(
+  fs: KandeloImageFs,
+  includesPackage: (pkg: string) => boolean,
+): void {
+  for (const entry of [...clients, ...sessions.filter(({ owner }) => includesPackage(owner))]) {
+    const { mode, size, deferred } = fs.lstat(entry.path);
+    if (mode !== (0o100000 | entry.mode) || deferred || size > MAX_SESSION_MANIFEST_BYTES) {
+      throw new Error(`${entry.path} must be a resident regular activity file with mode ${entry.mode.toString(8)}`);
+    }
+    validateSessionFile(fs.readFile(entry.path), entry, entry.path);
+  }
 }

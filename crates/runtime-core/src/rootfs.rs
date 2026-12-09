@@ -6314,7 +6314,7 @@ const SYMLOOP_MAX: usize = 40;
 ///
 /// A relative link target resolves against the symlink's parent directory; an
 /// absolute target restarts at the mount root; `.`/`..` components collapse.
-fn resolve_read_symlinks(path: &[u8]) -> Result<Vec<u8>, Errno> {
+pub fn resolve_read_symlinks(path: &[u8]) -> Result<Vec<u8>, Errno> {
     let mut comps: Vec<Vec<u8>> = split_components(path).iter().map(|c| c.to_vec()).collect();
     for _ in 0..SYMLOOP_MAX {
         let refs: Vec<&[u8]> = comps.iter().map(|component| component.as_slice()).collect();

@@ -107,8 +107,20 @@ export async function buildImage(opts: BuildOptions): Promise<Uint8Array> {
   // Phase 1: text-only validation (no FS). Catches duplicate manifest paths.
   validateManifestEntries(entries);
   for (const entry of entries) {
+    if (entry.kind === "node" && entry.materialize) {
+      throw new Error("materialize=in-place requires an overlay builder with an imported base image");
+    }
+    if (entry.kind === "node" && (entry.archiveMember !== undefined || entry.group !== undefined)) {
+      throw new Error("archive_member= and group= require an overlay builder with an imported base image");
+    }
+    if (entry.kind === "node" && entry.inherit !== undefined) {
+      throw new Error(`inherit= requires an imported base image: ${entry.path}`);
+    }
     if (entry.kind === "node" && entry.type === "d" && entry.artifact) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: directory artifacts require a product overlay builder`);
+    }
+    if (entry.kind === "archive" && entry.replacesArchive !== undefined) {
+      throw new Error("replaces_archive= requires an overlay builder with an imported base image");
     }
   }
   if (entries.some(entry => entry.replaces !== undefined)) {

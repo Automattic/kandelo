@@ -8,7 +8,7 @@
 # after the command's name instead.
 #
 # The program has no upstream manual page, so this is the third tier of
-# docs/porting-guide.md "Shipping man pages": kandelo_man_pages_capture_help
+# docs/porting-guide.md "Shipping man pages": the native build guest
 # runs it inside Kandelo for --help and --version, and help2man lays out
 # exactly what it printed. The page is dated with the release date of the
 # source the program is built from.
@@ -26,15 +26,9 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 3.49.1=2025-02-18)"
 
-SPEC="$WORK/help-capture.json"
-cat > "$SPEC" <<EOF
-{
-  "files": [{"from": "${WASM_POSIX_DEP_SQLITE_CLI_DIR:?}/sqlite3.wasm", "to": "/usr/bin/sqlite3"}],
-  "commands": [{"name": "sqlite3", "path": "/usr/bin/sqlite3", "stream": "stderr"}]
-}
-EOF
 CAP="$WORK/help-capture"
-kandelo_man_pages_capture_help "$SPEC" "$CAP"
+kandelo_man_pages_capture_native_program sqlite-cli sqlite3 \
+    "${WASM_POSIX_DEP_SQLITE_CLI_DIR:?}/sqlite3.wasm" "$CAP" stderr
 
 PAGES="$WORK/pages"
 rm -rf "$PAGES"

@@ -42,13 +42,11 @@ grep -Eq '^publication_state[[:space:]]*=[[:space:]]*"pending"$' \
 for canonical_input in \
     packages/registry/shell/build-shell.sh \
     images/vfs/manifests/shell \
+    scripts/check-shell-image.ts \
     packages/registry/shell/source-rootfs-shell-demo-profiles.json \
     packages/registry/shell/source-rootfs-shell-dependency-contract.mjs \
-    images/vfs/scripts/build-source-rootfs-shell-image.ts \
-    images/vfs/scripts/source-rootfs-shell-overlay.ts \
     images/vfs/scripts/package-session-files.ts \
     web-libs/kandelo-session/src/package-sessions.ts \
-    images/vfs/scripts/shell-lazy-archives.ts \
     images/vfs/scripts/vfs-image-helpers.ts \
     images/vfs/lib/init/shell-manifest-files.ts \
     host/src/binary-resolver.ts \
@@ -68,6 +66,8 @@ do
     grep -Fq "\"$canonical_input\"" "$BUILD_TOML" ||
         fail "canonical shell cache identity omits $canonical_input"
 done
+
+grep -Fq '"cargo:xtask"' "$BUILD_TOML" || fail "canonical shell cache identity omits xtask"
 
 for forbidden in \
     prepare-build-tools.sh \
@@ -111,6 +111,16 @@ set -euo pipefail
 if [[ "${1:-}" == */source-rootfs-shell-dependency-contract.mjs ]]; then
     exec "$REAL_NODE" "$@"
 fi
+[ "$1" = --import ]
+[[ "$2" == */node_modules/tsx/dist/loader.mjs ]]
+[[ "$3" == */scripts/check-shell-image.ts ]]
+[ -f "$4" ]
+FAKE_NODE
+chmod 0755 "$FAKE_BIN/node"
+
+cat >"$FAKE_BIN/xtask" <<'FAKE_XTASK'
+#!/bin/bash
+set -euo pipefail
 for name in \
     GH_TOKEN GITHUB_TOKEN \
     NPM_TOKEN NODE_AUTH_TOKEN NODE_OPTIONS NODE_PATH \
@@ -128,36 +138,19 @@ done
     echo "shell wrapper did not pin SOURCE_DATE_EPOCH" >&2
     exit 82
 }
-tsx="${1:-}"
-composer="${2:-}"
-shift 2
-[[ "$tsx" == */node_modules/tsx/dist/cli.mjs ]] || exit 83
-[[ "$composer" == */images/vfs/scripts/build-source-rootfs-shell-image.ts ]] || exit 84
+[ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
+[ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
+[ -f "$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
+[ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
 printf '%s\n' "$*" >>"$FAKE_LOG"
-out=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --rootfs|--ca-bundle|--bash|--fbdoom|--modeset|--demo-config|\
-        --demo-profile-overlay|--dependency-contract|--eager-budget|--desktop-data|\
-        --libinput-quirks|--xkeyboard-config|--espeak-ng-data)
-            [ -f "${2:-}" ] || { echo "missing input for $1" >&2; exit 85; }
-            shift 2
-            ;;
-        --out)
-            out="${2:-}"
-            shift 2
-            ;;
-        *) echo "unexpected composer argument: $1" >&2; exit 86 ;;
-    esac
-done
-[ -n "$out" ] || exit 87
+out="$4"
 if [ "${FAKE_COMPOSER_FAILURE:-0}" = 1 ]; then
     echo "simulated source shell build failure" >&2
     exit 88
 fi
 printf 'source shell\n' >"$out"
-FAKE_NODE
-chmod 0755 "$FAKE_BIN/node"
+FAKE_XTASK
+chmod 0755 "$FAKE_BIN/xtask"
 
 make_fixture() {
     local name="$1"
@@ -188,6 +181,7 @@ run_fixture() {
     local env_args=(
         "REAL_NODE=$REAL_NODE"
         "FAKE_LOG=$FAKE_LOG"
+        "WASM_POSIX_XTASK_BIN=$FAKE_BIN/xtask"
         "FAKE_COMPOSER_FAILURE=$fail_composer"
         "KANDELO_DEV_SHELL_TOOL_PATH=$FAKE_BIN"
         "WASM_POSIX_DEP_TARGET_ARCH=wasm32"
@@ -231,12 +225,8 @@ for name in parallel-one parallel-two; do
 done
 [ "$(wc -l <"$FAKE_LOG" | tr -d '[:space:]')" -eq 2 ] ||
     fail "concurrent builds did not make two isolated composer invocations"
-if grep -Fq -- "--shell-config" "$FAKE_LOG"; then
-    fail "wrapper still passes the removed shell-config input"
-fi
-grep -Fq -- \
-    "--demo-profile-overlay $SCRIPT_DIR/source-rootfs-shell-demo-profiles.json" \
-    "$FAKE_LOG" || fail "wrapper omitted canonical demo profile overlay"
+grep -Fq -- "vfs-image build-shell -o " "$FAKE_LOG" ||
+    fail "wrapper omitted the native shell composer"
 
 make_fixture missing-desktop-data
 rmdir_path="$TMP_ROOT/missing-desktop-data/dependencies/desktop-data"

@@ -441,6 +441,12 @@ export interface SyslogServiceOptions {
  * that has no config rather than quietly supplying a second one, because a
  * daemon with no rules writes nothing and reports nothing.
  */
+export const SYSLOG_DINIT_SERVICE = {
+  name: "syslogd",
+  command: "/usr/sbin/syslogd -F -s",
+  restart: true,
+} satisfies DinitService;
+
 export function addSyslogService(
   fs: VfsImageFilesystem,
   opts: SyslogServiceOptions,
@@ -462,11 +468,7 @@ export function addSyslogService(
   installProductManifest(fs, "dinit#syslog", { syslogd: opts.binary });
   fs.chmod("/var/log", 0o755);
 
-  return {
-    name: "syslogd",
-    command: "/usr/sbin/syslogd -F -s",
-    restart: true,
-  };
+  return { ...SYSLOG_DINIT_SERVICE };
 }
 
 export function addDinitInit(
@@ -488,9 +490,6 @@ export function addDinitInit(
   );
 
   installProductManifest(fs, "dinit#runtime");
-  // The init runtime restores these modes even when the directories came from its base.
-  fs.chmod("/var/log", 0o755);
-  fs.chmod("/run", 0o755);
 
   const bootOpt = opts.boot ?? true;
   if (bootOpt !== false) {

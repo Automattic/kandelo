@@ -47,7 +47,10 @@ export const SHELL_CA_BUNDLE = {
   guestPaths: caArchive.manifest!.replaces!,
 };
 
-export const SHELL_EAGER_ARCHIVES = readShellManifestFragment("eager-archives").map(entry => {
+export const SHELL_EAGER_ARCHIVES = [
+  ...readShellManifestFragment("eager-archives"),
+  ...readShellManifestFragment("late-eager-archives"),
+].map(entry => {
   if (entry.kind !== "archive" || !entry.package || !entry.id) {
     throw new Error(`${entry.source} line ${entry.lineNumber}: expected a named package-owned eager archive`);
   }

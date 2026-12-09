@@ -32,16 +32,12 @@ describe("package build input import closure", () => {
       "host/src/process.ts",
       "host/src/kernel-worker.ts",
     ]) {
-      // Images whose builders boot NodeKernelHost (opcache prewarm for the
-      // PHP family, Python bytecode prewarm for nginx-python, the staged
-      // product path for ruby-todo) carry the whole host runtime in their
-      // cache identity. The nginx-only and Redis images use just the
-      // narrower VFS/resolver boundaries and therefore must not appear here.
+      // Build guests and the legacy family builders track the host runtime.
+      // The Rust assemblers that only run a layout audit track its VFS reader.
       expect(packagesAffectedBy(changedPath)).toEqual([
         "lamp",
         "nginx-php-vfs",
         "nginx-python-vfs",
-        "ruby-todo-vfs",
         "web-stack-vfs",
         "wordpress",
         "wordpress-family-vfs",
@@ -58,7 +54,7 @@ describe("package build input import closure", () => {
 
     expect(
       packagesAffectedBy(
-        "images/vfs/scripts/build-source-rootfs-shell-image.ts",
+        "scripts/check-shell-image.ts",
       ),
     ).toContain("shell");
     expect(packagesAffectedBy("host/src/vfs/tar.ts")).toContain("shell");
@@ -83,27 +79,23 @@ describe("package build input import closure", () => {
       ).not.toContain("packages/registry/wordpress/setup.sh");
     }
 
-    for (const imageBuilder of [
-      "images/vfs/scripts/build-lamp-vfs-image.ts",
-      "images/vfs/scripts/build-wp-vfs-image.ts",
-    ]) {
-      const source = readFileSync(join(repoRoot, imageBuilder), "utf8");
-      expect(source).toContain("resolveWordPressCoreSource(REPO_ROOT)");
-      expect(source).toContain(
-        "copyWordPressCoreSource(fs, inputs.wordpressDirectory)",
-      );
-    }
+    const lamp = readFileSync(join(repoRoot, "images/vfs/scripts/build-lamp-vfs-image.sh"), "utf8");
+    expect(lamp).toContain('"$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"');
+    expect(lamp).toContain('--artifact "wordpress-source=');
+    const lampManifest = readFileSync(join(repoRoot, "images/vfs/manifests/products/lamp.kandelo-manifest"), "utf8");
+    expect(lampManifest).toContain("# @include wordpress-source.kandelo-manifest#core");
 
-    const sqliteImageBuilder = readFileSync(
-      join(repoRoot, "images/vfs/scripts/build-wp-vfs-image.ts"),
-      "utf8",
-    );
-    expect(sqliteImageBuilder).toContain(
-      "resolveWordPressSqlitePluginSource(REPO_ROOT)",
-    );
-    expect(sqliteImageBuilder).toMatch(
-      /materializeWordPressSqlitePlugin\(\s*fs,\s*inputs\.sqliteDirectory,\s*\)/,
-    );
+    const manifest = join(repoRoot, "images/vfs/manifests/products/wordpress-source.kandelo-manifest");
+    expect(loadManifestFile(manifest, "core")).toContainEqual(expect.objectContaining({
+      artifact: "wordpress-source",
+      treeExclude: expect.arrayContaining(["wp-content/plugins/sqlite-database-integration"]),
+    }));
+    expect(loadManifestFile(manifest, "sqlite")).toContainEqual(expect.objectContaining({
+      artifact: "sqlite-source",
+      package: "wordpress-sqlite-integration-source",
+    }));
+    const sqliteBuilder = readFileSync(join(repoRoot, "images/vfs/scripts/build-wp-vfs-image.sh"), "utf8");
+    expect(sqliteBuilder).toContain('--artifact "sqlite-source=');
 
     const localBuildScript = readFileSync(
       join(repoRoot, "packages/registry/wordpress/demo/build.sh"),
@@ -213,8 +205,8 @@ describe("package build input import closure", () => {
 
   it("makes every MariaDB VFS input deterministic", () => {
     for (const [packageName, builderPath, minimumRevision] of [
-      ["mariadb-test", "images/vfs/scripts/build-mariadb-test-vfs-image.ts", 4],
-      ["mariadb-vfs", "images/vfs/scripts/build-mariadb-vfs-image.ts", 5],
+      ["mariadb-test", "images/vfs/scripts/build-mariadb-test-vfs-image.sh", 4],
+      ["mariadb-vfs", "images/vfs/scripts/build-mariadb-vfs-image.sh", 5],
     ] as const) {
       const manifest = readFileSync(
         join(repoRoot, "packages", "registry", packageName, "package.toml"),
@@ -233,7 +225,6 @@ describe("package build input import closure", () => {
         /^depends_on\s*=\s*\[[\s\S]*?"coreutils@9\.6"[\s\S]*?\]/m,
       );
       expect(revision).toBeGreaterThanOrEqual(minimumRevision);
-      expect(builder).toContain("coreutils: Uint8Array;");
       const image = packageName === "mariadb-vfs" ? "mariadb" : packageName;
       const entries = loadManifestFile(
         join(repoRoot, "images/vfs/manifests/products", `${image}.kandelo-manifest`), "commands",
@@ -242,16 +233,10 @@ describe("package build input import closure", () => {
         kind: "node", type: "f", path: "/bin/coreutils", mode: 0o755,
         package: "coreutils", artifact: "coreutils",
       }));
-      expect(builder).toContain(`installProductManifest(fs, "${image}#commands", { dash: inputs.dash, coreutils: inputs.coreutils })`);
-      expect(builder).toContain(
-        "const coreutilsRoot = process.env.WASM_POSIX_DEP_COREUTILS_DIR;",
-      );
-      expect(builder).toMatch(
-        /coreutils:\s*new Uint8Array\(\s*readFileSync\(coreutilsRoot\s*\?\s*join\(coreutilsRoot, "coreutils\.wasm"\)\s*:\s*resolveBinary\("programs\/coreutils\/coreutils\.wasm"\)\)/,
-      );
-      expect(builder).not.toContain(
-        'tryResolveBinary("programs/coreutils/coreutils.wasm")',
-      );
+      expect(buildToml).toContain('"cargo:xtask"');
+      expect(builder).toContain('build-deps resolve "$package"');
+      expect(builder).toContain('WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm');
+      expect(builder).toContain('coreutils-aliases.kandelo-manifest#aliases');
     }
   });
 });

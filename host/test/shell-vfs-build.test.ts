@@ -298,17 +298,16 @@ describe("shell VFS base composition", () => {
       )
       .sort();
 
-    expect(builders).toEqual([
-      "build-lamp-vfs-image.ts",
-      "build-nginx-php-vfs-image.ts",
-      "build-nginx-python-vfs-image.ts",
-      "build-nginx-vfs-image.ts",
-      "build-wp-vfs-image.ts",
-    ]);
-    for (const builder of builders) {
-      const source = readFileSync(join(scriptsDir, builder), "utf8");
-      expect(source, builder).toContain("saveShellDerivedVfsImage(");
-      expect(source, builder).not.toMatch(/\bsaveImage\(/);
+    expect(builders).toEqual([]);
+    const nativeBuilders = {
+      lamp: "build-lamp-vfs-image.sh",
+      "nginx-vfs": "build-nginx-vfs-image.sh",
+      "nginx-php-vfs": "build-nginx-php-vfs-image.sh",
+      "nginx-python-vfs": "build-nginx-python-vfs-image.sh",
+      wordpress: "build-wp-vfs-image.sh",
+    };
+    for (const wrapper of Object.values(nativeBuilders)) {
+      expect(readFileSync(join(scriptsDir, wrapper), "utf8")).toContain("--shell-derived");
     }
 
     const packageRegistry = join(import.meta.dirname, "../../packages/registry");
@@ -327,7 +326,7 @@ describe("shell VFS base composition", () => {
         /^commit\s*=\s*"UNPUBLISHED"$/m,
       );
       for (const input of [
-        "images/vfs/scripts/package-shell-vfs-build.ts",
+        Object.hasOwn(nativeBuilders, name) ? "cargo:xtask" : "images/vfs/scripts/package-shell-vfs-build.ts",
         "web-libs/kandelo-session/src/demo-config.ts",
       ]) {
         expect(build, `${name} cache input`).toContain(`"${input}"`);

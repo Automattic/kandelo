@@ -10,24 +10,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  copyMariaDbTestSources,
+  stageMariaDbTestSources,
   curatedMariaDbTestNames,
 } from "../../images/vfs/scripts/mariadb-test-source-copy";
-import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 
-// The fixture is the producer that ships. `copyMariaDbTestSources` writes into
-// whatever image filesystem a builder hands it, and every builder hands it a
-// `KandeloImageFs`; the suite was proving the copier against a filesystem no
-// builder uses.
-function createFs(): KandeloImageFs {
-  return KandeloImageFs.create();
-}
-
-function readVfsText(fs: KandeloImageFs, path: string): string {
-  return new TextDecoder().decode(fs.readFile(path));
-}
-
-function withMariaDbSource(run: (root: string) => void): void {
+function withMariaDbSource(run: (root: string, stage: string) => void): void {
   const root = mkdtempSync(join(tmpdir(), "mariadb-test-source-"));
   try {
     mkdirSync(join(root, "main"));
@@ -38,7 +25,7 @@ function withMariaDbSource(run: (root: string) => void): void {
     writeFileSync(join(root, "main", "README"), "not a test");
     writeFileSync(join(root, "include", "helper.inc"), "include");
     writeFileSync(join(root, "std_data", "fixture.dat"), "fixture");
-    run(root);
+    run(root, join(root, "staged"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -58,41 +45,37 @@ describe("MariaDB test source closure", () => {
   });
 
   it("copies every curated test and both required fixture trees", () => {
-    withMariaDbSource((root) => {
-      const fs = createFs();
-
-      expect(copyMariaDbTestSources(fs, root, {
+    withMariaDbSource((root, stage) => {
+      expect(stageMariaDbTestSources(root, stage, {
         includeAll: false,
         curatedTests: ["selected"],
       })).toBe(1);
 
-      expect(readVfsText(fs, "/var/lib/kandelo-tests/mariadb/main/selected.test")).toBe("selected");
-      expect(() => fs.stat("/var/lib/kandelo-tests/mariadb/main/other.test")).toThrow();
-      expect(readVfsText(fs, "/var/lib/kandelo-tests/mariadb/include/helper.inc")).toBe("include");
-      expect(readVfsText(fs, "/var/lib/kandelo-tests/mariadb/std_data/fixture.dat")).toBe("fixture");
+      expect(readFileSync(join(stage, "main/selected.test"), "utf8")).toBe("selected");
+      expect(() => readFileSync(join(stage, "main/other.test"))).toThrow();
+      expect(readFileSync(join(stage, "include/helper.inc"), "utf8")).toBe("include");
+      expect(readFileSync(join(stage, "std_data/fixture.dat"), "utf8")).toBe("fixture");
     });
   });
 
   it("copies every .test entry in all-tests mode and ignores unrelated files", () => {
-    withMariaDbSource((root) => {
-      const fs = createFs();
-
-      expect(copyMariaDbTestSources(fs, root, {
+    withMariaDbSource((root, stage) => {
+      expect(stageMariaDbTestSources(root, stage, {
         includeAll: true,
         curatedTests: [],
       })).toBe(2);
 
-      expect(readVfsText(fs, "/var/lib/kandelo-tests/mariadb/main/selected.test")).toBe("selected");
-      expect(readVfsText(fs, "/var/lib/kandelo-tests/mariadb/main/other.test")).toBe("other");
-      expect(() => fs.stat("/var/lib/kandelo-tests/mariadb/main/README")).toThrow();
+      expect(readFileSync(join(stage, "main/selected.test"), "utf8")).toBe("selected");
+      expect(readFileSync(join(stage, "main/other.test"), "utf8")).toBe("other");
+      expect(() => readFileSync(join(stage, "main/README"))).toThrow();
     });
   });
 
   it("rejects a missing declared curated test", () => {
-    withMariaDbSource((root) => {
+    withMariaDbSource((root, stage) => {
       unlinkSync(join(root, "main", "selected.test"));
 
-      expect(() => copyMariaDbTestSources(createFs(), root, {
+      expect(() => stageMariaDbTestSources(root, stage, {
         includeAll: false,
         curatedTests: ["selected"],
       })).toThrow(/selected\.test/);
@@ -100,11 +83,11 @@ describe("MariaDB test source closure", () => {
   });
 
   it("rejects a non-regular .test source", () => {
-    withMariaDbSource((root) => {
+    withMariaDbSource((root, stage) => {
       unlinkSync(join(root, "main", "selected.test"));
       mkdirSync(join(root, "main", "selected.test"));
 
-      expect(() => copyMariaDbTestSources(createFs(), root, {
+      expect(() => stageMariaDbTestSources(root, stage, {
         includeAll: false,
         curatedTests: ["selected"],
       })).toThrow(/MariaDB test source entry is not a regular file/);
@@ -114,10 +97,10 @@ describe("MariaDB test source closure", () => {
   it.each(["include", "std_data"] as const)(
     "rejects a missing required %s fixture tree",
     (fixtureName) => {
-      withMariaDbSource((root) => {
+      withMariaDbSource((root, stage) => {
         rmSync(join(root, fixtureName), { recursive: true });
 
-        expect(() => copyMariaDbTestSources(createFs(), root, {
+        expect(() => stageMariaDbTestSources(root, stage, {
           includeAll: false,
           curatedTests: ["selected"],
         })).toThrow();
@@ -128,11 +111,11 @@ describe("MariaDB test source closure", () => {
   it.each(["include", "std_data"] as const)(
     "rejects an empty required %s fixture tree",
     (fixtureName) => {
-      withMariaDbSource((root) => {
+      withMariaDbSource((root, stage) => {
         rmSync(join(root, fixtureName), { recursive: true });
         mkdirSync(join(root, fixtureName));
 
-        expect(() => copyMariaDbTestSources(createFs(), root, {
+        expect(() => stageMariaDbTestSources(root, stage, {
           includeAll: false,
           curatedTests: ["selected"],
         })).toThrow(/Required MariaDB test fixture tree is empty/);

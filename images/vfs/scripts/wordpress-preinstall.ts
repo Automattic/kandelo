@@ -31,8 +31,8 @@ export const WORDPRESS_DEFAULT_ADMIN_EMAIL = "admin@example.com";
 
 const PHP_FPM_UID = 65534;
 const PHP_FPM_GID = 65534;
-const MYSQL_UID = 101;
-const MYSQL_GID = 101;
+export const MYSQL_UID = 101;
+export const MYSQL_GID = 101;
 const MARIADB_PREINSTALL_SOCKET_PATH = "/run/mysqld/mysql.sock";
 const MARIADB_ARIA_LOG_FILE_SIZE = 16 * 1024 * 1024;
 const MARIADB_ARIA_PAGECACHE_SIZE = 1024 * 1024;

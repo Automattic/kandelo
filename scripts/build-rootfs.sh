@@ -17,13 +17,11 @@ if [ "$#" -ne 0 ]; then
 fi
 
 # Build the canonical rootfs.kandelo-disk image from the top-level rootfs.kandelo-manifest +
-# images/rootfs/ source tree, using the mkrootfs CLI under tools/mkrootfs/.
+# images/rootfs/ source tree. Resolver-owned builds use the native image builder.
 # Output defaults to the compressed host/wasm/rootfs.kandelo-disk artifact.
 # Set ROOTFS_OUT to select another output path.
 #
-# This is a Node.js/TypeScript invocation, not a wasm cross-compile,
-# so it does not need scripts/dev-shell.sh — only `node` and `npx`
-# from PATH (npx pulls tsx via the host package's devDeps).
+# Standalone builds use the mkrootfs CLI, which also accepts custom manifests.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -115,8 +113,30 @@ elif [ -n "${ROOTFS_RESOLVED_OUTPUT_MAP:-}" ]; then
     resolver_mode=0
 fi
 
+native_builder=()
+if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        native_builder=("$WASM_POSIX_XTASK_BIN" vfs-image)
+    else
+        # Direct invocations of the package wrapper may supply staged
+        # dependencies without running inside the resolver.
+        HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
+        [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
+        native_builder=(cargo run --quiet -p xtask --target "$HOST_TARGET" -- vfs-image)
+    fi
+fi
+
 generate_package_fragment() {
-    node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    if [ "${#native_builder[@]}" -gt 0 ] && [[ "$ROOTFS_PACKAGES" != *.toml ]]; then
+        local install_args=()
+        if [ -n "$rootfs_default_install" ]; then
+            install_args=(--default-install "$rootfs_default_install")
+        fi
+        "${native_builder[@]}" prepare-rootfs "$ROOTFS_PACKAGES" "$ROOTFS_BINARIES_DIR" "$PKG_MANIFEST" ${install_args[@]+"${install_args[@]}"}
+        echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs"
+    else
+        node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    fi
 }
 
 # The exact input set for host/wasm/rootfs.kandelo-disk.
@@ -150,6 +170,9 @@ rootfs_input_hash() {
         "$ROOTFS_MANIFEST_PATH" \
         "$ROOTFS_SOURCE_TREE_PATH" \
         tools/mkrootfs/src \
+        tools/xtask/src/vfs_image_build.rs \
+        tools/xtask/src/vfs_image_build \
+        Cargo.lock \
         images/vfs/lib/kandelo-image-fs.ts \
         images/vfs/scripts/program-originals.ts \
         images/vfs/scripts/dependency-original-inputs.ts \
@@ -253,15 +276,18 @@ generate_package_fragment
 ROOTFS_INPUT_HASH="$(rootfs_input_hash)"
 
 echo "==> Building $OUT from $ROOTFS_MANIFEST_PATH + images/rootfs/ + packages..."
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
+if [ "${#native_builder[@]}" -gt 0 ] && [ "$ROOTFS_MANIFEST_PATH" = rootfs.kandelo-manifest ]; then
+    echo "==> Assembling rootfs with xtask vfs-image build"
+    builder=("${native_builder[@]}")
+elif [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     # WHY: the wrapper uses npx, which is allowed to install missing tools.
     # Package builds instead execute the already-installed lockfile version so
     # an undeclared network fetch can never become build authority.
     ROOTFS_TSX_TMP="$(mktemp -d /tmp/kandelo-rootfs.XXXXXX)"
     trap 'rm -rf -- "$ROOTFS_TSX_TMP"' EXIT
-    mkrootfs=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
+    builder=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
 else
-    mkrootfs=(node tools/mkrootfs/bin/mkrootfs.mjs)
+    builder=(node tools/mkrootfs/bin/mkrootfs.mjs)
 fi
 metadata_args=(--kernel-abi "$ABI_VERSION")
 if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ]; then
@@ -270,7 +296,7 @@ fi
 case "$OUT" in
     *.kandelo-disk) metadata_args+=(--compress) ;;
 esac
-"${mkrootfs[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
+"${builder[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
     -o "$OUT" \
     --repo-root "$ROOTFS_BUILD_REPO_ROOT" \
     --manifest-fragment "$PKG_MANIFEST" \

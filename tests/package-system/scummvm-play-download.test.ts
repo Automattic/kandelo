@@ -4,7 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { SCUMMVM_PLAY_SCRIPT } from "../../images/vfs/scripts/scummvm-play-script";
+const SCUMMVM_PLAY_SCRIPT = readFileSync(
+  new URL("../../images/vfs/manifests/shell/files/usr/bin/scummvm-play", import.meta.url),
+  "utf8",
+);
 
 const roots: string[] = [];
 afterEach(() => {

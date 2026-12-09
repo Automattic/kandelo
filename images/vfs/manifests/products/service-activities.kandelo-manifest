@@ -1,7 +1,3 @@
-# @section control
-/etc/kandelo/services.json f 0644 artifact=services package=service-activity-tools
-/usr/bin/kandelo-service f 4755 artifact=control package=service-activity-tools
-
 # @section layout
 /sbin d 0755
 /usr/bin d 0755
@@ -9,7 +5,17 @@
 /etc/kandelo d 0755
 /run/kandelo-services d 0700
 
+# @section control
+/etc/kandelo/services.json f 0644 artifact=services package=service-activity-tools
+/usr/bin/kandelo-service f 4755 artifact=control package=service-activity-tools
+
 # @section scripts
 /etc/dinit.d/machine f 0644 artifact=machine package=service-activity-tools
 /usr/libexec/kandelo-service f 0755 artifact=helper package=service-activity-tools
 /sbin/kandelo-init f 0755 artifact=init package=service-activity-tools
+
+# @section syslog
+/etc/syslog.conf f 0644 inherit=required
+/var/log d 0755 chmod=always
+/usr/sbin/syslogd f 0755 artifact=syslogd package=sysklogd replaces=/usr/sbin/syslogd
+/etc/dinit.d/syslogd f 0644 artifact=syslog-service package=sysklogd

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { installGuestToolchain } from "../../../images/vfs/scripts/build-kandelo-build-image";
+import { expandArchiveUnderUsr } from "../../../host/test/fixtures/install-resident-zip";
 import { walkAndWrite } from "../../../images/vfs/scripts/vfs-image-helpers";
 
 /** The guest D toolchain: a staged /usr tree, or d-browser-bundle's d.zip
@@ -49,7 +49,7 @@ export async function buildDubGuestImage(options: {
   fs.mkdir("/root", 0o755);
   fs.mkdir("/tmp", 0o1777);
   fs.mkdir(DUB_GUEST_CWD, 0o755);
-  installGuestToolchain(fs, options.cSdk);
+  expandArchiveUnderUsr(fs, options.cSdk, "toolchain archive");
   fs.writeFile("/usr/bin/wasm-fork-instrument", options.instrumenter, 0o755);
   if ("tree" in options.d) {
     walkAndWrite(fs, options.d.tree, "/usr", { preserveMode: true, preserveSymlinks: true });

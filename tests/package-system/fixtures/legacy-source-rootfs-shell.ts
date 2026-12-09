@@ -1,32 +1,24 @@
+// Legacy shell composition used to check native byte parity in the package tests.
 import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest.ts";
-import { installManifestNodes } from "./install-manifest-nodes";
-import { readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { installManifestNodes } from "../../../images/vfs/scripts/install-manifest-nodes";
+import { readShellManifestFragment } from "../../../images/vfs/lib/init/shell-manifest-files";
 import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
-import { SHELL_EAGER_ARCHIVES } from "../lib/init/shell-archive-manifests";
-import { scummvmPlayScript } from "./scummvm-play-script";
+import { SHELL_EAGER_ARCHIVES } from "../../../images/vfs/lib/init/shell-archive-manifests";
 
-export { SCUMMVM_PLAY_SCRIPT } from "./scummvm-play-script";
 
-import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from './shared-memory-outputs';
-import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from './runtime-side-modules';
-/** Compose the canonical browser shell from resolver-owned package outputs. */
+import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from '../../../images/vfs/scripts/shared-memory-outputs';
+import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from '../../../images/vfs/scripts/runtime-side-modules';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ABI_VERSION, ERRNO } from "../../../host/src/generated/abi";
-import { KandeloImageFs } from "../lib/kandelo-image-fs";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
 import {
-  KANDELO_DEMO_CONFIG_PATH,
-  MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,
   resolveDemoDockActions,
-  resolveDemoInit,
-  resolveDemoRuntime,
-  validateKandeloDemoConfig,
   type DemoDockMenuEntryConfig,
-  type KandeloDemoConfig,
 } from "../../../web-libs/kandelo-session/src/demo-config";
 import {
   EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -35,14 +27,14 @@ import {
   type ExperimentalTerminalProgram,
   type ExperimentalTerminalSession,
 } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
-import { assertKandeloFilesystemLayout } from "./filesystem-layout";
+import { assertKandeloFilesystemLayout } from "../../../images/vfs/scripts/filesystem-layout";
 import {
   ensureDirRecursive,
   serializeImage,
   sourceDateEpochMilliseconds,
   writeVfsBinary,
-} from "./vfs-image-helpers";
-import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
+} from "../../../images/vfs/scripts/vfs-image-helpers";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../../../images/vfs/lib/init/shell-program-manifests";
 import {
   NETHACK_PLAYGROUND,
   SHELL_CA_BUNDLE,
@@ -51,33 +43,34 @@ import {
   registerDeclaredShellLazyArchive,
   installEagerDataArchive,
   type ShellLazyArchiveResolver,
-} from "./shell-lazy-archives";
-import { SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS } from "./shell-optional-packages";
+} from "../../../images/vfs/scripts/shell-lazy-archives";
+import { SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS } from "../../../images/vfs/scripts/shell-optional-packages";
 import {
   describeBudgetUse,
   measureEagerContent,
   readImageEagerBudget,
   requireCompressedImageWithinBudget,
   requireEagerContentWithinBudget,
-} from "./image-eager-budget";
-import {
-  populateSourceRootfsShellOverlay,
-  PACKAGE_ROOTFS_SHELL_COMPOSITION,
-} from "./source-rootfs-shell-overlay";
-import type { ProgramOriginalResolver } from "./program-originals";
+} from "../../../images/vfs/scripts/image-eager-budget";
+import { PACKAGE_ROOTFS_SHELL_COMPOSITION } from "../../../images/vfs/scripts/package-shell-vfs-build";
+import { populateSourceRootfsShellOverlay } from "./legacy-source-rootfs-shell-overlay";
+import type { ProgramOriginalResolver } from "../../../images/vfs/scripts/program-originals";
 import {
   MAIN_SHELL_VFS_INODE_CAPACITY,
   MAIN_SHELL_VFS_MIN_FREE_INODES,
 } from "../../../web-libs/kandelo-session/src/vfs-capacity";
 import {
   CANONICAL_SHELL_SELECTION,
-  filterDemoConfigForSelection,
-  partialShellSelection,
-  readShellContractPackageNames,
-  requireProfileRequirementsDeclared,
   selectionIncludes,
   type ShellSelection,
-} from "./shell-selection";
+} from "../../../images/vfs/scripts/shell-selection";
+import {
+  composeSourceRootfsDemoConfig,
+  decodeUtf8,
+  readRegularInput,
+  requireOwnedDemoCommands,
+  selectDemoConfig,
+} from "../../../images/vfs/scripts/shell-demo-contract";
 
 const REGULAR_FILE_MODE = 0o100000;
 const DIRECTORY_MODE = 0o040000;
@@ -121,8 +114,8 @@ function requiredInput(path: string | undefined, label: string): string {
 // the sh aliases, not only the bash names, so a regression cannot pass.
 const bashEntry = (() => {
   const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
-  if (entry?.kind !== "node" || !entry.artifact) {
-    throw new Error("the eager-files section of shell.kandelo-manifest must declare the Bash artifact");
+  if (entry?.kind !== "node" || !entry.artifact || !entry.materialize) {
+    throw new Error("the eager-files section of shell.kandelo-manifest must materialize the Bash artifact in place");
   }
   return entry;
 })();
@@ -146,209 +139,6 @@ export const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES = [
 const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET = new Set<string>(
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
 );
-
-function requireRegularInput(path: string, label: string): void {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error(`${label} must be a regular non-symlink file: ${path}`);
-  }
-}
-
-function readRegularInput(path: string, label: string): Uint8Array {
-  requireRegularInput(path, label);
-  return new Uint8Array(readFileSync(path));
-}
-
-
-
-function decodeUtf8(bytes: Uint8Array, label: string): string {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch (error) {
-    throw new Error(`${label} must contain valid UTF-8`, { cause: error });
-  }
-}
-
-function loadDemoConfig(path: string, label: string): KandeloDemoConfig {
-  const bytes = readRegularInput(path, "demo config");
-  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
-    throw new Error(`${label} exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`);
-  }
-  const config = parseKandeloDemoConfig(decodeUtf8(bytes, label));
-  if (config === null) {
-    throw new Error(`${label} has an unsupported version`);
-  }
-  validateKandeloDemoConfig(config);
-  return config;
-}
-
-const SOURCE_ROOTFS_DEMO_COMMANDS = {
-  "cage": {
-    executable: "/usr/bin/cage",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
-    executionBackend: "memory-group",
-  },
-  "sway": {
-    executable: "/usr/bin/sway",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
-    executionBackend: "memory-group",
-  },
-  "sway-sfwbar": {
-    executable: "/usr/bin/sway",
-    command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config",
-    executionBackend: "memory-group",
-  },
-  "dos-games": {
-    executable: "/usr/bin/dos-play",
-    command: "/usr/bin/dos-play keen1",
-  },
-  // The four standalone GL computers are grouped kgpu display machines
-  // (Rust GPU slice 6 rulings H3 and H6): their programs link kandelo-gl.
-  freeciv: {
-    executable: "/usr/bin/freeciv-play",
-    command: "/usr/bin/freeciv-play",
-    executionBackend: "memory-group",
-  },
-  love: {
-    executable: "/usr/bin/love",
-    command: "/usr/bin/love /usr/share/love/examples/pong",
-  },
-  doom: {
-    executable: "/usr/bin/doom-launch",
-    command: "/usr/bin/doom-launch",
-  },
-  modeset: {
-    executable: "/usr/bin/modeset",
-    command: "/usr/bin/modeset",
-    executionBackend: "memory-group",
-  },
-  quake: {
-    executable: "/usr/bin/quake",
-    command: "/usr/bin/quake",
-  },
-  // ScummVM runs grouped on kgpu; its engine plugins load through their
-  // grouped variants (slice 7 Task 9).
-  scummvm: {
-    executable: "/usr/bin/scummvm",
-    command: "/usr/bin/scummvm",
-    executionBackend: "memory-group",
-  },
-  "ffmpeg-fbdev": {
-    executable: "/usr/bin/ffmpeg",
-    command: "/usr/bin/ffmpeg -nostdin -re -f lavfi -i testsrc=duration=60:size=320x240:rate=10 -f lavfi -i sine=duration=60 -map 0:v -pix_fmt bgra -f fbdev /dev/fb0 -map 1:a -f oss /dev/dsp",
-  },
-  "ffmpeg-video": {
-    executable: "/usr/bin/ffplay",
-    command: "/usr/bin/ffplay -loop 0 /usr/share/big-buck-bunny.mp4",
-  },
-  ffplay: {
-    executable: "/usr/bin/ffplay",
-    command: "/usr/bin/ffplay -autoexit -f lavfi 'testsrc=duration=60:size=320x240:rate=10[out0];sine=duration=60[out1]'",
-  },
-} as const;
-
-/**
- * The game machines' supervisor loop, shared by their launch wrappers: the
- * ScummVM wrapper below, and the DOOM and Quake wrappers the fbdoom and
- * tyrquake packages ship (packages/registry/fbdoom/doom-launch,
- * packages/registry/tyrquake/quake-launch), which carry a copy that
- * source-rootfs-shell-bridge.test.ts keeps identical to this one.
- *
- * Kandelo exchange hands a dropped WAD, pak or zip to a handler running as
- * the handler account (docs/architecture.md, "Kandelo exchange"). The handler
- * puts the file in place and asks the running game to pick it up by sending
- * SIGHUP to the wrapper, whose pid it reads from a pid file. The wrapper runs
- * the engine as its child: on SIGHUP it stops the engine (SIGTERM, then waits
- * so the display is free) and starts it again; when the engine exits for any
- * other reason the wrapper exits with its status, so the shell prompt returns
- * and the machine's dock actions, which stop the display owner and type their
- * own command, work as before. Ctrl+C is forwarded as SIGTERM, which the
- * engine does not ignore in this non-interactive shell (SIGINT is ignored in
- * an asynchronous list).
- *
- * `supervise PIDFILE ARGS...` expects a function `start_engine` that starts
- * the engine in the background with ARGS, its standard input redirected from
- * descriptor 3 (`<&3 3<&-`), and sets `engine` to its pid. Why fd 3: POSIX
- * gives an asynchronous list in a shell without job control /dev/null as its
- * standard input, and these engines read the keyboard from standard input,
- * so an engine started with a bare `&` never saw a key. supervise saves the
- * terminal on fd 3 before the first start.
- */
-export const SUPERVISE_FUNCTION = `supervise() {
-    pidfile="$1"
-    shift
-    exec 3<&0
-    echo $$ > "$pidfile"
-    restart=0
-    trap 'restart=1; kill -TERM "$engine" 2>/dev/null' HUP
-    trap 'kill -TERM "$engine" 2>/dev/null; wait "$engine"; rm -f "$pidfile"; exit 130' INT TERM
-    while :; do
-        restart=0
-        start_engine "$@"
-        status=0
-        wait "$engine" || status=$?
-        # A trapped signal ends the wait early; wait for the engine itself.
-        while kill -0 "$engine" 2>/dev/null; do wait "$engine" || status=$?; done
-        [ "$restart" = 1 ] || break
-    done
-    rm -f "$pidfile"
-    exit "$status"
-}
-`;
-
-/**
- * The ScummVM demo's launch wrapper, written eagerly to /usr/bin/scummvm.
- * It execs the lazy engine at /usr/libexec/scummvm (an absolute path, so PATH
- * cannot recurse into this wrapper) after two pieces of setup:
- *
- * - SDL's display follows where it is launched. Inside a Wayland session (a
- *   compositor's socket at $XDG_RUNTIME_DIR/wayland-0, e.g. from Omarchy's
- *   launcher or a terminal on that desktop) SDL picks its Wayland backend and
- *   ScummVM opens as a window. On a bare display (the ScummVM machine) the
- *   video driver is pinned to KMSDRM, and SDL finds the kernel's keyboard
- *   and pointer through libudev (/usr/lib/libudev.so.1, which the sdl2
- *   package's runtime_libraries installs). Audio is OSS either way.
- * - The config lives in the user's home, because ScummVM rewrites it whenever
- *   the user adds a game or changes an option. The first launch seeds it so
- *   the launcher's "Add Game" browser opens in the upload directory.
- *   gui_scale is ScummVM's own user multiplier and stays at its default of
- *   100%; the display's factor comes from SDL's display DPI, which SDL
- *   computes from the physical size the kernel reports on the connector
- *   (KMSDRM) or the compositor reports on wl_output (Wayland).
- *
- * The engine runs under the shared supervisor. The shared content importer
- * inspects uploads and starts detected games with an isolated config through
- * this wrapper. Unknown input is saved without replacing the display owner.
- *
- * Because the engine runs as an asynchronous list in a non-interactive shell,
- * POSIX has it start with SIGINT and SIGQUIT ignored, so Ctrl+C at the
- * machine's terminal (and the ScummVM machine's dock action, which sends
- * exactly that) would kill only this wrapper and orphan an engine still
- * holding the display. The supervisor forwards the interrupt as SIGTERM,
- * which the engine does not ignore (SDL turns it into a normal quit), and
- * waits for it, so the shell prompt returns only once the display is free.
- */
-function scummvmLaunchScript(program: "scummvm"): string {
-  return `#!/bin/sh
-set -e
-GAMES=/var/games/scummvm
-INI="\${HOME:-/home/maker}/${program}.ini"
-if [ ! -f "$INI" ]; then
-    printf '[scummvm]\\ngui_scale=100\\nbrowser_lastpath=%s\\n' "$GAMES" > "$INI"
-fi
-export SDL_AUDIODRIVER=dsp
-if [ -z "\${XDG_RUNTIME_DIR:-}" ] || [ ! -S "$XDG_RUNTIME_DIR/\${WAYLAND_DISPLAY:-wayland-0}" ]; then
-    export SDL_VIDEODRIVER=kmsdrm
-fi
-set +e
-${SUPERVISE_FUNCTION}
-start_engine() {
-    /usr/libexec/${program} --config="$INI" "$@" <&3 3<&- &
-    engine=$!
-}
-supervise /run/user/1000/${program}-launch.pid "$@"
-`;
-}
 
 /**
  * The freeware games the ScummVM machine can fetch: one tracked data file,
@@ -510,220 +300,6 @@ function scummvmPlayCatalogTsv(catalog: ScummvmFreewareCatalog): string {
       game.title,
     ].join("\t") + "\n")
     .join("");
-}
-
-/**
- * `/usr/bin/scummvm-play GAME`, the ScummVM machine's dock actions:
- * fetch a catalog game, verify it, unpack it, and start it. `--list` prints
- * the catalog, so the same games are a command away in the terminal.
- *
- * - Archives larger than the proxy's 100 MiB response limit start with
- *   32 MiB ranges; smaller archives start with one request. On failure both
- *   switch to 16 MiB ranges and keep every complete range. The download
- *   runs in the background so the script can report progress against the
- *   catalog's size, including the active attempt, and the trap stops it on
- *   Ctrl+C:
- *   a background job in a non-interactive shell ignores SIGINT, so the
- *   dock's interrupt would otherwise leave curl running.
- * - The SHA-256 makes a changed or truncated download a loud failure instead
- *   of a game that half-starts. The archive is deleted once unpacked, so the
- *   filesystem holds one copy, beside the game's own licence files.
- * - ScummVM itself finds the game: `--add --recursive` runs only its
- *   detection (compiled into the program, so no engine plugin loads) and
- *   records each game it adds as a launcher target. One target starts
- *   directly; a collection (the WAGE games) opens the launcher instead.
- *   `.targets` is written last, so a session that stopped partway fetches
- *   again rather than trusting a partial unpack.
- *
- * Every step announces itself as a `scummvm-play: ` line and the download
- * as a `#### N%` line: the dock shows both while the display is dark.
- */
-export function composeSourceRootfsDemoConfig(
-  basePath: string,
-  profileOverlayPath: string,
-): Uint8Array {
-  const base = loadDemoConfig(basePath, "base demo config");
-  const overlay = loadDemoConfig(
-    profileOverlayPath,
-    "source-rootfs demo profile overlay",
-  );
-  // Composition merges `profiles` and takes every other top-level field
-  // verbatim from the base, so anything else the overlay declares is silently
-  // discarded. Reject by ALLOW-LIST rather than by naming the block keys: an
-  // enumeration of known blocks rots the moment KandeloDemoConfig grows a key
-  // (it already missed `identity`, `runtime`, `init`, `web`, `display`, and
-  // `defaultProfile`), and a rotted guard is worse than none because it reads
-  // as protection.
-  const strayOverlayKeys = Object.keys(overlay)
-    .filter((key) => key !== "version" && key !== "profiles")
-    .sort();
-  if (strayOverlayKeys.length > 0) {
-    throw new Error(
-      "source-rootfs demo profile overlay must contain only named profiles, "
-        + `but declares: ${strayOverlayKeys.join(", ")}`,
-    );
-  }
-  const baseProfiles = base.profiles ?? {};
-  const overlayProfiles = overlay.profiles ?? {};
-  if (Object.keys(overlayProfiles).length === 0) {
-    throw new Error("source-rootfs demo profile overlay has no profiles");
-  }
-  const expectedProfileIds = Object.keys(SOURCE_ROOTFS_DEMO_COMMANDS).sort();
-  const actualProfileIds = Object.keys(overlayProfiles).sort();
-  if (
-    actualProfileIds.length !== expectedProfileIds.length ||
-    actualProfileIds.some(
-      (profileId, index) => profileId !== expectedProfileIds[index],
-    )
-  ) {
-    throw new Error(
-      "source-rootfs demo profile overlay must contain exactly the " +
-        `image-owned profiles: ${expectedProfileIds.join(", ")}`,
-    );
-  }
-  for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
-    if ("executionBackend" in expected && resolveDemoRuntime(overlay, id).executionBackend !== expected.executionBackend) {
-      throw new Error(`source-rootfs profile ${id} must request the memory-group backend`);
-    }
-  }
-  const composedProfiles = { ...baseProfiles };
-  for (const profileId of Object.keys(overlayProfiles)) {
-    if (Object.hasOwn(baseProfiles, profileId)) {
-      // WHY: a package-owned base may already carry these profiles. Accept
-      // only an exact structural match so the overlay can neither override nor
-      // silently drift from the shared product contract.
-      if (
-        !isDeepStrictEqual(baseProfiles[profileId], overlayProfiles[profileId])
-      ) {
-        throw new Error(
-          `source-rootfs demo profile overlay drifts from base profile ${profileId}`,
-        );
-      }
-      continue;
-    }
-    const overlayProfile = overlayProfiles[profileId];
-    if (overlayProfile === undefined) {
-      throw new Error(
-        `source-rootfs demo profile overlay omits profile ${profileId}`,
-      );
-    }
-    composedProfiles[profileId] = overlayProfile;
-  }
-  const composed: KandeloDemoConfig = {
-    ...base,
-    profiles: composedProfiles,
-  };
-  validateKandeloDemoConfig(composed);
-  // The other direction: a profile that draws on the KMS display must be
-  // pinned too, so a later edit that drops its feature is caught (Task 9
-  // review M7). Adding a KMS computer means adding it to the list.
-  const pinned = new Set<string>(SOURCE_ROOTFS_KMS_PROFILES);
-  for (const id of Object.keys(composed.profiles ?? {})) {
-    if (resolveDemoRuntime(composed, id).features.includes("kms") && !pinned.has(id)) {
-      throw new Error(`source-rootfs profile ${id} draws on the KMS display but is not in `
-        + `SOURCE_ROOTFS_KMS_PROFILES; pin it there`);
-    }
-  }
-  for (const id of SOURCE_ROOTFS_KMS_PROFILES) {
-    if (composed.profiles?.[id] === undefined) {
-      throw new Error(`source-rootfs demo config has no ${id} profile, a KMS computer`);
-    }
-    const runtime = resolveDemoRuntime(composed, id);
-    if (!runtime.features.includes("kms") || runtime.executionBackend !== "memory-group") {
-      throw new Error(`source-rootfs profile ${id} must draw on the KMS display grouped `
-        + `(the kms feature and the memory-group backend)`);
-    }
-  }
-  const bytes = new TextEncoder().encode(
-    `${JSON.stringify(composed, null, 2)}\n`,
-  );
-  if (bytes.byteLength > MAX_KANDELO_DEMO_CONFIG_BYTES) {
-    throw new Error(
-      `composed demo config exceeds ${MAX_KANDELO_DEMO_CONFIG_BYTES} bytes`,
-    );
-  }
-  return bytes;
-}
-
-/**
- * The shell image's KMS computers (Rust GPU slice 6 rulings H3, H6; slice 7
- * J2 and J6): their programs link the kgpu driver, which serves only
- * memory-group processes, so composition refuses a profile here that does
- * not draw on the KMS display or does not launch grouped (Task 4 review
- * m6). Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
- * profile is in the package-owned base, the others in the image overlay;
- * both are checked.
- *
- * WHY a list and not the profiles' own `kms` feature: the pin exists to
- * catch a profile that lost that feature, which a set derived from it would
- * silently drop. Composition also refuses a `kms` profile missing from the
- * list, so a new KMS computer cannot skip the pin. Nor can it come from the
- * packages: the ffmpeg-fbdev profile requires the ffmpeg package, which
- * links the kgpu driver for ffplay, yet runs ffmpeg on /dev/fb0 as an
- * ordinary machine.
- */
-export const SOURCE_ROOTFS_KMS_PROFILES = [
-  "freeciv", "modeset", "scummvm", "sdl2", "love", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
-] as const;
-
-/**
- * The composed demo config filtered to `selection`, as the bytes to bake.
- *
- * Every profile's `requires` is first checked against the shell contract, so
- * a requirement can never name a package the shell does not have. The
- * canonical selection bakes exactly the composed bytes.
- */
-function selectDemoConfig(
-  composed: Uint8Array,
-  selection: ShellSelection,
-): { bytes: Uint8Array; included: string[] } {
-  const config = parseKandeloDemoConfig(decodeUtf8(composed, "composed demo config"));
-  if (config === null) throw new Error("composed demo config has an unsupported version");
-  requireProfileRequirementsDeclared(config, readShellContractPackageNames());
-  const filtered = filterDemoConfigForSelection(config, selection);
-  if (selection.kind === "canonical") {
-    return { bytes: composed, included: filtered.included };
-  }
-  return {
-    bytes: new TextEncoder().encode(`${JSON.stringify(filtered.config, null, 2)}\n`),
-    included: filtered.included,
-  };
-}
-
-function requireOwnedDemoCommands(
-  fs: KandeloImageFs,
-  demoBytes: Uint8Array,
-  includedProfiles: ReadonlySet<string>,
-): void {
-  const config = parseKandeloDemoConfig(
-    decodeUtf8(demoBytes, "composed demo config"),
-  );
-  if (config === null) {
-    throw new Error("composed demo config has an unsupported version");
-  }
-  for (const [profileId, expected] of Object.entries(
-    SOURCE_ROOTFS_DEMO_COMMANDS,
-  )) {
-    // A partial shell leaves out profiles whose packages it lacks; those it
-    // keeps are held to the same check as the canonical shell's.
-    if (!includedProfiles.has(profileId)) continue;
-    const init = resolveDemoInit(config, profileId);
-    if (init === null || !("shellCommand" in init)
-      || init.shellCommand !== expected.command) {
-      throw new Error(
-        `source-rootfs demo profile ${profileId} must launch ${expected.command}`,
-      );
-    }
-    const stat = fs.stat(expected.executable);
-    if (
-      (stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE ||
-      (stat.mode & EXECUTE_BITS) === 0
-    ) {
-      throw new Error(
-        `source-rootfs demo profile ${profileId} does not own executable ${expected.executable}`,
-      );
-    }
-  }
 }
 
 /**
@@ -1160,45 +736,6 @@ function requireLazyShellData(fs: KandeloImageFs, selection: ShellSelection): vo
   }
 }
 
-function dependencyEnvKey(name: string): string {
-  return name.replaceAll("-", "_").toUpperCase();
-}
-
-export function strictResolverFromDependencyEnvironment(
-  env: NodeJS.ProcessEnv,
-  declaredDependencies = SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET,
-): ShellLazyArchiveResolver {
-  return (resolverPath, requestedDependency) => {
-    const dependency =
-      requestedDependency === "git-remote-http" ? "git" : requestedDependency;
-    if (!declaredDependencies.has(dependency)) {
-      throw new Error(
-        `source-rootfs shell requested undeclared dependency ${dependency}`,
-      );
-    }
-    const key = `WASM_POSIX_DEP_${dependencyEnvKey(dependency)}_DIR`;
-    const root = env[key];
-    if (!root) {
-      throw new Error(`source-rootfs shell requires resolver directory ${key}`);
-    }
-    const rootStat = lstatSync(root);
-    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-      throw new Error(
-        `${key} must be a real resolver-owned directory: ${root}`,
-      );
-    }
-    // A package's program is its output root's basename; a runtime file
-    // keeps its path under the package (programs/<pkg>/share/...), which
-    // mirrors the package's output tree.
-    const packagePrefix = `programs/${dependency}/`;
-    const artifact = resolverPath.startsWith(packagePrefix)
-      ? join(root, resolverPath.slice(packagePrefix.length))
-      : join(root, basename(resolverPath));
-    requireRegularInput(artifact, `${dependency} dependency output`);
-    return artifact;
-  };
-}
-
 function readVfsBytes(fs: KandeloImageFs, path: string): Uint8Array {
   const size = fs.stat(path).size;
   const bytes = new Uint8Array(size);
@@ -1534,10 +1071,7 @@ export async function buildSourceRootfsShellImage(
   // ScummVM's engine, plugins and data are lazy. Its launchers and freeware
   // catalog are available before the engine is fetched.
   if (includes("scummvm")) {
-    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes, artifact => {
-      const script = artifact === "launch" ? scummvmLaunchScript("scummvm") : scummvmPlayScript("scummvm");
-      return new TextEncoder().encode(script);
-    });
+    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes);
     installManifestNodes(fs, readShellManifestFragment("scummvm-data"), undefined, () =>
       new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)));
   }
@@ -1609,7 +1143,10 @@ export async function buildSourceRootfsShellImage(
   requireOwnedDemoCommands(fs, demo, includedProfiles);
   if (includedProfiles.has("scummvm")) requireScummvmFreewareMenu(demo, scummvmCatalog);
   ensureDirRecursive(fs, "/etc/kandelo");
-  writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);
+  installManifestNodes(fs, readShellManifestFragment("demo"), undefined, artifact => {
+    if (artifact !== "demo-config") throw new Error(`Unknown shell demo artifact ${artifact}`);
+    return demo;
+  });
 
   // Library side modules that the image's programs dlopen by name (SDL's
   // libudev.so.1), with their grouped variants, from the resolver handoff.
@@ -1699,104 +1236,4 @@ export async function buildSourceRootfsShellImage(
   requireLazyShellData(outputFs, selection);
   readExperimentalTerminalSession(outputFs);
   return image;
-}
-
-const REQUIRED_FLAGS = [
-  "--rootfs",
-  "--ca-bundle",
-  "--bash",
-  "--demo-config",
-  "--demo-profile-overlay",
-  "--eager-budget",
-  "--out",
-] as const;
-
-/**
- * Read `--selection <file>`: `{"schema": 1, "packages": [...]}`, every
- * package a partial shell carries (the rootfs base included). Written by
- * `xtask partial-image`; the canonical recipe never passes it.
- */
-export function readShellSelectionFile(path: string): ShellSelection {
-  const value: unknown = JSON.parse(decodeUtf8(readRegularInput(path, "shell selection"), path));
-  const packages = (value as { packages?: unknown } | null)?.packages;
-  if (
-    (value as { schema?: unknown } | null)?.schema !== 1 ||
-    !Array.isArray(packages) ||
-    packages.some((name) => typeof name !== "string" || !/^[a-z0-9][a-z0-9._-]*$/.test(name))
-  ) {
-    throw new Error(`shell selection ${path} must be {"schema": 1, "packages": [names]}`);
-  }
-  return partialShellSelection(packages as string[]);
-}
-
-function parseArguments(argv: readonly string[]): SourceRootfsShellInputs {
-  const values = new Map<string, string>();
-  const allowed = new Set<string>([
-    ...REQUIRED_FLAGS,
-    "--selection",
-  ]);
-  for (let index = 0; index < argv.length; index += 2) {
-    const flag = argv[index];
-    const value = argv[index + 1];
-    if (
-      flag === undefined ||
-      !allowed.has(flag) ||
-      value === undefined ||
-      value.length === 0 ||
-      values.has(flag)
-    ) {
-      throw new Error(
-        "usage: build-source-rootfs-shell-image.ts " +
-          "--rootfs <rootfs.kandelo-disk> --ca-bundle <ca-certificates.zip> --bash <bash.wasm> " +
-          "--demo-config <demo.json> --demo-profile-overlay <profiles.json> " +
-          "--eager-budget <eager-budget.json> " +
-          "[--selection <selection.json>] " +
-          "--out <shell.kandelo-disk>",
-      );
-    }
-    values.set(flag, value);
-  }
-  const selection = values.has("--selection")
-    ? readShellSelectionFile(values.get("--selection")!)
-    : CANONICAL_SHELL_SELECTION;
-  // The canonical shell needs every input; a partial one exactly those its
-  // selected packages own, and no others, so an input it would ignore is an
-  // error rather than a silent no-op.
-  for (const flag of REQUIRED_FLAGS) {
-    if (!values.has(flag)) {
-      throw new Error(`source-rootfs shell composer is missing a required input: ${flag}`);
-    }
-  }
-  return {
-    rootfsPath: values.get("--rootfs")!,
-    caBundlePath: values.get("--ca-bundle")!,
-    bashPath: values.get("--bash")!,
-    demoConfigPath: values.get("--demo-config")!,
-    demoProfileOverlayPath: values.get("--demo-profile-overlay")!,
-    eagerBudgetPath: values.get("--eager-budget")!,
-    outFile: values.get("--out")!,
-    selection,
-    // A partial shell may resolve only the packages it selected, so a step
-    // that reached for anything else fails here instead of pulling it in.
-    resolveArtifact: strictResolverFromDependencyEnvironment(
-      process.env,
-      new Set(
-        [...SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS.map(({ dependency }) => dependency)]
-          .filter(name => selectionIncludes(selection, name)),
-      ),
-    ),
-  };
-}
-
-const entrypoint = process.argv[1];
-if (
-  entrypoint !== undefined &&
-  import.meta.url === pathToFileURL(resolve(entrypoint)).href
-) {
-  buildSourceRootfsShellImage(parseArguments(process.argv.slice(2))).catch(
-    (error: unknown) => {
-      console.error(error);
-      process.exitCode = 1;
-    },
-  );
 }

@@ -42,12 +42,18 @@
 #       record what each command prints for --help and --version
 #       (images/vfs/scripts/capture-help-output.ts documents the spec).
 #
+#   kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir> [stdout|stderr]
+#       Capture a single Wasm program that exits successfully. Help defaults
+#       to stdout, and version always uses stdout. Use the declared kernel
+#       and rootfs and stage the program at /usr/bin/<name> before running it
+#       with Wasmtime.
+#
 #   kandelo_man_pages_help2man <capture-dir> <name> <out> [help2man-arg]...
 #       Format one captured command with help2man. help2man runs a replay
 #       wrapper that prints the captured bytes, so it only lays out text
 #       the program printed inside Kandelo.
 #
-#   kandelo_man_pages_own_commands <docs-pkg> <owner-pkg> <version>
+#   kandelo_man_pages_own_commands [--native] <docs-pkg> <owner-pkg> <version>
 #           <name.section>=<host-file>... [<alias.section>=><name.section>]...
 #       Pages for Kandelo's own commands, which Kandelo writes --help for:
 #       capture each command installed at /usr/bin/<name> (with bash as
@@ -217,6 +223,62 @@ kandelo_man_pages_capture_help() {
     return "$status"
 }
 
+kandelo_man_pages_capture_native_program() {
+    if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+        echo "Usage: kandelo_man_pages_capture_native_program <package> <name> <wasm> <capture-dir> [stdout|stderr]" >&2
+        return 2
+    fi
+    local package="$1" name="$2" program="$3" out="$4" help_stream="${5:-stdout}"
+    if ! [[ "$package" =~ ^[a-z0-9][a-z0-9._-]*$ && "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+        echo "Invalid package or command name for native help capture" >&2
+        return 2
+    fi
+    if [ "$help_stream" != stdout ] && [ "$help_stream" != stderr ]; then
+        echo "Invalid native help capture stream: $help_stream" >&2
+        return 2
+    fi
+    local repo_root kernel rootfs work host_target runner action
+    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
+    rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
+    work="${KANDELO_PACKAGE_WORK_DIR:?package work dir required}/native-help-capture"
+    host_target="$(rustc -vV | awk '/^host: / {print $2}')"
+    [ -n "$host_target" ] || { echo "rustc did not report its host target" >&2; return 1; }
+    mkdir -p "$work" "$out" || return
+    (
+        cd "$repo_root" || exit
+        unset CC CXX AR RANLIB CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+        export CARGO_PROFILE_INSTRUMENTER_LTO=false
+        cargo build --locked --profile instrumenter --target "$host_target" \
+            --target-dir "$work/target" -p host-native
+    ) || return
+    runner="$work/target/$host_target/instrumenter/host-native"
+    local xtask
+    xtask=("${WASM_POSIX_XTASK_BIN:-}")
+    if [ -z "${xtask[0]}" ]; then
+        xtask=(cargo run --locked --quiet --manifest-path "$repo_root/Cargo.toml" -p xtask --target "$host_target" --)
+    fi
+    printf '%s\n' "/usr/bin/$name f 0755 artifact=command package=$package replaces=/usr/bin/$name" > "$work/capture.kandelo-manifest" || return
+    "${xtask[@]}" vfs-image build "$work/capture.kandelo-manifest" "$repo_root/images/rootfs" \
+        --repo-root "$repo_root" --base "$rootfs" --artifact "command=$program" \
+        -o "$work/rootfs.kandelo-disk" || return
+    local stream status
+    for action in help version; do
+        if "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$program" \
+            --env PATH=/usr/local/bin:/usr/bin:/bin -- "$name" "--$action" \
+            > "$work/stdout" 2> "$work/stderr"; then
+            stream=stdout
+            if [ "$action" = help ]; then stream="$help_stream"; fi
+        else
+            status=$?
+            cat "$work/stdout" "$work/stderr" >&2
+            return "$status"
+        fi
+        cp "$work/$stream" "$out/$name.$action" || return
+        [ -s "$out/$name.$action" ] || { echo "$name --$action produced no output" >&2; return 1; }
+    done
+}
+
 kandelo_man_pages_help2man() {
     local capture="${1:-}" name="${2:-}" out="${3:-}"
     if [ "$#" -lt 3 ] || [ -z "$capture" ] || [ -z "$name" ] || [ -z "$out" ]; then
@@ -246,10 +308,15 @@ kandelo_man_pages_help2man() {
 }
 
 kandelo_man_pages_own_commands() {
+    local native=0
+    if [ "${1:-}" = --native ]; then
+        native=1
+        shift
+    fi
     local pkg="${1:-}" owner="${2:-}" version="${3:-}"
     if [ "$#" -lt 4 ] || [ -z "$pkg" ] || [ -z "$owner" ] || [ -z "$version" ]; then
         echo "kandelo_man_pages_own_commands: usage:" \
-            "kandelo_man_pages_own_commands <docs-pkg> <owner-pkg> <version>" \
+            "kandelo_man_pages_own_commands [--native] <docs-pkg> <owner-pkg> <version>" \
             "<name.section>=<host-file>..." >&2
         return 2
     fi
@@ -262,10 +329,12 @@ kandelo_man_pages_own_commands() {
     epoch="$(sed -nE 's/^pub const KANDELO_REFERENCE_EPOCH_SECONDS: u64 = ([0-9_]+);$/\1/p' \
         "$repo_root/crates/shared/src/lib.rs" | tr -d _)"
     [ -n "$epoch" ] || { echo "kandelo_man_pages_own_commands: no reference epoch" >&2; return 1; }
-    # Scripts run under /bin/sh and use coreutils (cat, ...), which the base
-    # rootfs keeps as lazy files the capture cannot fetch.
-    files="{\"from\": \"${WASM_POSIX_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
-    files="$files, {\"from\": \"${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
+    if [ "$native" = 0 ]; then
+        # Script commands also need resident Bash and coreutils.
+        files="{\"from\": \"${WASM_POSIX_DEP_BASH_DIR:?bash dependency dir required}/bash.wasm\", \"to\": \"/bin/bash\"}"
+        files="$files, {\"from\": \"${WASM_POSIX_DEP_COREUTILS_DIR:?coreutils dependency dir required}/coreutils.wasm\", \"to\": \"/bin/coreutils\"}"
+    fi
+    cap="$work/help-capture"
     local aliases=()
     for entry in "$@"; do
         case "$entry" in
@@ -275,15 +344,20 @@ kandelo_man_pages_own_commands() {
         file="${entry#*=}"
         name="${page%.*}"
         [ -f "$file" ] || { echo "kandelo_man_pages_own_commands: no $file" >&2; return 1; }
+        if [ "$native" = 1 ]; then
+            kandelo_man_pages_capture_native_program "$owner" "$name" "$file" "$cap" || return
+            continue
+        fi
         files="$files, {\"from\": \"$file\", \"to\": \"/usr/bin/$name\"}"
         commands="$commands$sep{\"name\": \"$name\", \"path\": \"/usr/bin/$name\"}"
         sep=", "
     done
-    spec="$work/help-capture.json"
-    cap="$work/help-capture"
-    printf '{"files": [%s],\n "env": ["PATH=/usr/bin:/bin", "HOME=/tmp"],\n "commands": [%s]}\n' \
-        "$files" "$commands" > "$spec"
-    kandelo_man_pages_capture_help "$spec" "$cap" || return
+    if [ "$native" = 0 ]; then
+        spec="$work/help-capture.json"
+        printf '{"files": [%s],\n "env": ["PATH=/usr/bin:/bin", "HOME=/tmp"],\n "commands": [%s]}\n' \
+            "$files" "$commands" > "$spec"
+        kandelo_man_pages_capture_help "$spec" "$cap" || return
+    fi
     pages="$work/pages"
     rm -rf "$pages"
     local specs=() expected summary

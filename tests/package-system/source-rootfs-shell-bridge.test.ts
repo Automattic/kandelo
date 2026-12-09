@@ -19,6 +19,8 @@ import { zipSync } from "fflate";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { measureEagerContent } from "../../images/vfs/scripts/image-eager-budget";
+import { loadManifestFile } from "../../tools/mkrootfs/src/manifest-files";
 import {
   ensureDirRecursive,
   writeVfsBinary,
@@ -26,14 +28,12 @@ import {
 import type { ZipEntry } from "../../host/src/vfs/zip";
 import {
   buildSourceRootfsShellImage,
-  composeSourceRootfsDemoConfig,
-  SOURCE_ROOTFS_KMS_PROFILES,
   formatDownloadSize,
   loadScummvmFreewareCatalog,
   scummvmFreewareMenuEntries,
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
-  SUPERVISE_FUNCTION,
-} from "../../images/vfs/scripts/build-source-rootfs-shell-image";
+} from "./fixtures/legacy-source-rootfs-shell";
+import { composeSourceRootfsDemoConfig, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
 import {
@@ -142,8 +142,9 @@ async function writeRootfs(
   fs.registerLazyFile(
     "/bin/bash",
     "binaries/programs/wasm32/bash/bash.wasm",
-    3_348_482,
+    sdkFixture.ordinary.length,
     0o755,
+    fixtureDigest(sdkFixture.ordinary),
   );
   ensureDirRecursive(fs, "/bin");
   ensureDirRecursive(fs, "/etc/kandelo");
@@ -204,6 +205,11 @@ async function writeRootfs(
       0o755,
       fixtureDigest(sdkFixture.ordinary),
     );
+  }
+  for (const entry of loadManifestFile(join(repoRoot, "images/rootfs/packages.kandelo-manifest"))) {
+    if (entry.kind !== "node" || entry.type !== "l" || !ROOTFS_LAZY_IDS.has(entry.package ?? "")) continue;
+    ensureDirRecursive(fs, dirname(entry.path));
+    fs.symlink(entry.target!, entry.path);
   }
   const lazyTreeEntry: ZipEntry = {
     fileName: "opt/base/preserved.txt",
@@ -478,6 +484,46 @@ describe("canonical source-rootfs shell", () => {
     await buildSourceRootfsShellImage({ ...paths, outFile: join(root, "warm-up.vfs.zst"), sourceDateEpoch: "0" });
   }, 300_000);
 
+  it("produces identical full shell disks from the same staged dependency outputs", async () => {
+    const root = realpathSync(tempRoot());
+    const paths = fixturePaths(root);
+    await writeRootfs(paths.rootfsPath);
+    const legacy = await buildSourceRootfsShellImage({
+      ...paths,
+      outFile: join(root, "legacy.kandelo-disk"),
+      sourceDateEpoch: "0",
+    });
+    for (const [owner, archive] of [
+      ["desktop-data", paths.desktopDataPath],
+      ["desktop-data", paths.libinputQuirksPath],
+      ["desktop-data", paths.xkeyboardConfigPath],
+      ["espeak-ng", paths.espeakNgDataPath],
+    ]) {
+      writeFileSync(join(paths.dependencyRoots.get(owner)!, basename(archive)), readFileSync(archive));
+    }
+    const dependencies = new Map(paths.dependencyRoots);
+    for (const owner of ["rootfs", "bash", "ca-certificates"]) dependencies.set(owner, root);
+    const env = Object.fromEntries(Array.from(dependencies, ([owner, dir]) => [
+      `WASM_POSIX_DEP_${owner.replaceAll("-", "_").toUpperCase()}_DIR`, dir,
+    ]));
+    const xtask = process.env.WASM_POSIX_XTASK_BIN;
+    const nativePath = join(root, "native.kandelo-disk");
+    const build = ["vfs-image", "build-shell", "-o", nativePath];
+    const options = { cwd: repoRoot, encoding: "utf8" as const, env: { ...process.env, ...env, SOURCE_DATE_EPOCH: "0" } };
+    let report: string;
+    if (xtask) {
+      report = execFileSync(xtask, build, options);
+    } else {
+      const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))![1];
+      report = execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...build], options);
+    }
+    expect(fixtureDigest(readFileSync(nativePath))).toEqual(fixtureDigest(legacy));
+    const filesystem = KandeloImageFs.create();
+    filesystem.loadImage(legacy);
+    const { eagerBytes, eagerFiles } = measureEagerContent(filesystem);
+    expect(report).toMatch(new RegExp(`budget: ${eagerBytes} / \\d+ eager bytes, ${eagerFiles} / \\d+ eager files`));
+  }, 120_000);
+
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
       version: 1 as const,
@@ -554,7 +600,7 @@ describe("canonical source-rootfs shell", () => {
       "utf8",
     );
     const composer = readFileSync(
-      join(repoRoot, "images/vfs/scripts/build-source-rootfs-shell-image.ts"),
+      join(repoRoot, "tools/xtask/src/vfs_image_build/shell.rs"),
       "utf8",
     );
 
@@ -576,12 +622,10 @@ describe("canonical source-rootfs shell", () => {
       "packages/registry/shell/source-rootfs-shell-demo-profiles.json",
       "packages/registry/shell/scummvm-freeware-games.json",
       "packages/registry/shell/eager-budget.json",
-      "images/vfs/scripts/build-source-rootfs-shell-image.ts",
-      "images/vfs/scripts/image-eager-budget.ts",
-      "images/vfs/scripts/source-rootfs-shell-overlay.ts",
-      "images/vfs/scripts/shell-lazy-archives.ts",
       "images/vfs/lib/init/shell-manifest-files.ts",
       "images/vfs/manifests/shell",
+      "scripts/check-shell-image.ts",
+      "cargo:xtask",
 
       "web-libs/kandelo-session/src/experimental-terminal-session.ts",
       "web-libs/kandelo-session/src/demo-config.ts",
@@ -593,9 +637,8 @@ describe("canonical source-rootfs shell", () => {
       expect(wrapper).toContain(`WASM_POSIX_DEP_${name}_DIR`);
     }
     expect(wrapper).toContain("EXTENDED_DEPENDENCIES=(");
-    expect(composer).toContain(
-      "populateSourceRootfsShellOverlay(fs, inputs.resolveArtifact, {",
-    );
+    expect(wrapper).toContain("vfs-image build-shell -o");
+    expect(composer).toContain("resolver_artifacts: true");
     for (const forbidden of [
       "WASM_POSIX_BUILD_GIT_",
       "prepare-build-tools.sh",
@@ -1119,9 +1162,12 @@ describe("canonical source-rootfs shell", () => {
     expect(fbdoomWrapper).toContain(`printf 'screenblocks 10\\n' > "$HOME/.fdoom.tar/default.cfg"`);
     expect(fbdoomWrapper).toContain('exec /usr/libexec/fbdoom "$@"');
     // The DOOM and Quake wrappers carry a copy of the shell's supervisor.
+    const scummvm = readFileSync(join(repoRoot, "images/vfs/manifests/shell/files/usr/bin/scummvm"), "utf8");
+    const supervisor = scummvm.match(/^supervise\(\) \{\n[\s\S]*?^\}\n/m);
+    expect(supervisor).not.toBeNull();
     for (const wrapper of ["fbdoom/doom-launch", "tyrquake/quake-launch"]) {
       expect(readFileSync(join(repoRoot, "packages/registry", wrapper), "utf8"), wrapper)
-        .toContain(SUPERVISE_FUNCTION);
+        .toContain(supervisor![0]);
     }
     // Retired desktop programs and launchers are absent, not hidden entries
     // that retain their build dependencies.
@@ -1830,21 +1876,30 @@ if [[ "\${1:-}" == */packages/registry/shell/source-rootfs-shell-dependency-cont
   ).join(" ")}
   exit 0
 fi
-[ "\${SOURCE_DATE_EPOCH:-}" = 0 ]
-shift 2
-out=""
-printf '%s\\n' "$*" >"\${FAKE_SHELL_LOG:?}"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --out) out="$2"; shift 2 ;;
-    *) shift 2 ;;
-  esac
+[ "$1" = --import ]
+[[ "$3" == */scripts/check-shell-image.ts ]]
+[ -f "$4" ]
+`,
+    );
+    const fakeXtask = join(toolDir, "xtask");
+    writeFileSync(
+      fakeXtask,
+      `#!/bin/bash
+set -euo pipefail
+for name in GH_TOKEN GITHUB_TOKEN NODE_OPTIONS NODE_PATH HTTP_PROXY HTTPS_PROXY; do
+  [ "\${!name+x}" != x ] || { echo "ambient variable leaked: $name" >&2; exit 81; }
 done
-[ -n "$out" ]
-printf '%s\\n' "source-rootfs-shell" >"$out"
+[ "\${SOURCE_DATE_EPOCH:-}" = 0 ]
+[ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
+[ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
+[ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
+[ -f "$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
+printf '%s\\n' "$*" >"\${FAKE_SHELL_LOG:?}"
+printf '%s\\n' "source-rootfs-shell" >"$4"
 `,
     );
     chmodSync(fakeNode, 0o755);
+    chmodSync(fakeXtask, 0o755);
 
     const dependencyEnv = Object.fromEntries(
       Array.from(extendedDependencyDirs, ([dependency, dir]) => [
@@ -1857,6 +1912,7 @@ printf '%s\\n' "source-rootfs-shell" >"$out"
       env: {
         ...process.env,
         FAKE_SHELL_LOG: logPath,
+        WASM_POSIX_XTASK_BIN: fakeXtask,
         GH_TOKEN: "forbidden",
         GITHUB_TOKEN: "forbidden",
         NODE_OPTIONS: "--trace-warnings",
@@ -1879,33 +1935,7 @@ printf '%s\\n' "source-rootfs-shell" >"$out"
     );
     expect(readdirSync(workDir)).toEqual([]);
     const invocation = readFileSync(logPath, "utf8");
-    expect(invocation).toContain(`--rootfs ${rootfsDir}/rootfs.kandelo-disk`);
-    expect(invocation).toContain(`--ca-bundle ${extendedDependencyDirs.get("ca-certificates")}/ca-certificates.zip`);
-    expect(invocation).toContain(`--bash ${bashDir}/bash.wasm`);
-    for (const lazyProgram of [
-      "--fbdoom",
-      "--modeset",
-      "--sdl2",
-      "--espeak-ng ",
-      "--wlcompositor",
-      "--wlterm",
-      "--wlclock",
-      "--wlpaint",
-      "--klauncher",
-      "--notify-send",
-    ]) {
-      expect(invocation).not.toContain(lazyProgram);
-    }
-
-    expect(invocation).not.toContain("--wldesktop");
-    expect(invocation).not.toContain("--omarchydesktop");
-
-
-
-    expect(invocation).toContain(
-      `--demo-profile-overlay ${join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json")}`,
-    );
-    expect(invocation).toContain(`--eager-budget ${canonicalEagerBudget}`);
+    expect(invocation.trim()).toMatch(/^vfs-image build-shell -o .*\/shell\.kandelo-disk$/);
   });
 });
 

@@ -15031,6 +15031,11 @@ fn build_into_cache(
         if policy == ResolvePolicy::SourceOnlyV1 {
             scrub_source_only_recipe_environment(&mut cmd);
         }
+        // Recipes that use native xtask commands must use the resolver's
+        // executable, including when Cargo's cache is private to the recipe.
+        let xtask = std::env::current_exe()
+            .map_err(|error| format!("{}: locate recipe xtask: {error}", target.spec()))?;
+        cmd.env("WASM_POSIX_XTASK_BIN", xtask);
         cmd.arg(&script);
         configure_primary_source_environment(&mut cmd, target, policy, primary_source.as_ref())?;
         configure_package_toolchain_environment(&mut cmd, repo_root, target.build.toolchain)?;

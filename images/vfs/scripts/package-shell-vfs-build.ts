@@ -30,7 +30,10 @@ import {
   MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES,
   parseExperimentalTerminalSession,
 } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
-import { PACKAGE_ROOTFS_SHELL_COMPOSITION } from "./source-rootfs-shell-overlay";
+export const PACKAGE_ROOTFS_SHELL_COMPOSITION = {
+  schema: 1,
+  kind: "package-rootfs-shell",
+} as const;
 
 const SHELL_DERIVED_CREATED_BY =
   "images/vfs/scripts/savePackageShellDerivedVfsImage";

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { loadManifestFile } from "../../../tools/mkrootfs/src/manifest-files";
-import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest";
+import { matchesTreeExclusion, type ManifestNode } from "../../../tools/mkrootfs/src/manifest";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate";
 import { installManifestNodes } from "./install-manifest-nodes";
 import { loadTrackedDemoConfig } from "./tracked-demo-config";
@@ -117,11 +117,11 @@ function indexTree(
   if (tree.sort) names.sort();
   for (const name of names) {
     const rel = parent ? `${parent}/${name}` : name;
-    if (tree.exclude?.(rel)) continue;
+    if (tree.exclude?.(rel) || entry.treeExclude?.some(pattern => matchesTreeExclusion(rel, pattern))) continue;
     const src = join(sourceRoot, rel);
     const path = `${entry.path}/${rel}`;
     const stat = tree.dereferenceSymlinks ? statSync(src) : lstatSync(src);
-    const node = { ...entry, path, artifact: undefined, artifactSource: undefined };
+    const node = { ...entry, path, artifact: undefined, artifactSource: undefined, treeExclude: undefined };
     if (stat.isDirectory()) {
       if (!treeDirectories.has(path)) {
         nodes.push({ ...node, type: "d", mode: tree.preserveMode ? stat.mode & 0o7777 : 0o755 });

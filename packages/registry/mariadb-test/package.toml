@@ -2,25 +2,11 @@ kind = "program"
 name = "mariadb-test"
 version = "0.1.0"
 kernel_abi = 7
-# Implicit deps: build-mariadb-test-vfs-image.ts
-#   - reads mariadbd via `resolveBinary("programs/mariadb/mariadbd.wasm")`.
-#   - reads mysql-test + system-table SQL from
-#     `packages/registry/mariadb/mariadb-install/` when a local source build
-#     has populated it, otherwise extracts them from the MariaDB source tarball
-#     on demand.
-#   - calls `resolveBinary("programs/dash.wasm")` (strict — throws if missing)
-#     to bake `/bin/dash` + `/bin/sh` symlink
-#   - calls `resolveBinary("programs/coreutils/coreutils.wasm")` (strict — throws if
-#     missing) so the reviewed utility set cannot depend on ambient binaries
-#   - calls `addDinitInit(...)` which calls `resolveDinitBinaries()` (strict —
-#     throws if neither tryResolveBinary nor the source-tree path resolves)
-#     to bake the init system that boots the test runner.
-# Without these declarations a clean source-build (e.g., during manual
-# force-rebuild) fails. Folds each prereq's cache_key into ours.
+# The image contents manifest uses declared program outputs and system-table
+# SQL from the MariaDB package. The source tarball supplies mysql-test fixtures.
 depends_on = [
   "mariadb@10.5.28",
-  # bash is /bin/sh in the image (installBashAsPosixShell); dash stays an
-  # ordinary command at its own name.
+  # bash provides /bin/sh. dash is also installed.
   "bash@5.2.37",
   "dash@0.5.12",
   "dinit@0.19.4",
@@ -29,8 +15,7 @@ depends_on = [
 
 # Pre-built VFS image for the MariaDB test runner: mariadbd binary,
 # mysql-test test files (curated 184 tests), system-table SQL,
-# and init descriptors. Source at
-# images/vfs/scripts/build-mariadb-test-vfs-image.ts. Used by
+# and init descriptors. Used by
 # apps/browser-demos/pages/mariadb-test/main.ts (Playwright harness).
 #
 # The page imports this via

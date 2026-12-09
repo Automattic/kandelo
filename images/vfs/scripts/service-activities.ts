@@ -1,7 +1,7 @@
 import { installProductManifest } from "./product-manifest";
 import type { KandeloImageFs } from "../lib/kandelo-image-fs";
-import { ensureDirRecursive, writeVfsFile } from "./vfs-image-helpers";
-import { addSyslogService, renderService } from "./dinit-image-helpers";
+import { writeVfsFile } from "./vfs-image-helpers";
+import { addSyslogService, renderService, SYSLOG_DINIT_SERVICE } from "./dinit-image-helpers";
 import { parseComputerServices } from "../../../web-libs/kandelo-session/src/computer-services";
 import type { DemoGuideConfig } from "../../../web-libs/kandelo-session/src/demo-config";
 
@@ -13,52 +13,54 @@ export interface ServiceActivity {
 }
 
 export function installServiceActivities(fs: KandeloImageFs, activities: readonly ServiceActivity[], control: Uint8Array, preflight = "", syslogd?: Uint8Array): void {
+  const files = renderServiceActivityFiles(activities, preflight, syslogd !== undefined);
+  for (const activity of activities) fs.stat(`/etc/dinit.d/${activity.target}`);
+  installProductManifest(fs, "service-activities#layout");
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  installProductManifest(fs, "service-activities#control", {
+    services: bytes(files.services),
+    control,
+  });
+  if (syslogd !== undefined) {
+    const syslogService = addSyslogService(fs, { binary: syslogd });
+    writeVfsFile(fs, `/etc/dinit.d/${syslogService.name}`, renderService(syslogService));
+    for (const activity of activities) {
+      const path = `/etc/dinit.d/${activity.target}`;
+      const current = new TextDecoder().decode(fs.readFile(path));
+      const updated = withSyslogWait(current);
+      if (updated !== current) writeVfsFile(fs, path, updated);
+    }
+  }
+  installProductManifest(fs, "service-activities#scripts", {
+    machine: bytes(files.machine),
+    helper: bytes(files.helper),
+    init: bytes(files.init),
+  });
+}
+
+export function withSyslogWait(current: string): string {
+  if (/^waits-for = syslogd$/m.test(current)) return current;
+  return `${current.endsWith("\n") ? current : `${current}\n`}waits-for = ${SYSLOG_DINIT_SERVICE.name}\n`;
+}
+
+export function renderServiceActivityFiles(
+  activities: readonly ServiceActivity[],
+  preflight: string,
+  syslog: boolean,
+) {
   if (!activities.length || new Set(activities.map(activity => activity.target)).size !== activities.length) throw new Error("Service activities must be nonempty and unique");
   for (const activity of activities) {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(activity.target) || !Number.isInteger(activity.port) || activity.port < 1 || activity.port > 65535) throw new Error("Invalid service activity");
-    fs.stat(`/etc/dinit.d/${activity.target}`);
   }
   const targets = activities.map(activity => activity.target).join(" ");
   const ports = activities.map(activity => `  ${activity.target}) port=${activity.port} ;;`).join("\n");
-  installProductManifest(fs, "service-activities#layout");
   const services = parseComputerServices(JSON.stringify({ version: 1, services: activities.map(activity => ({
     id: activity.target, title: activity.title ?? activity.target, port: activity.port,
     ...(activity.shortcuts ? { shortcuts: activity.shortcuts } : {}),
   })) }));
-  const encode = new TextEncoder();
-  installProductManifest(fs, "service-activities#control", {
-    services: encode.encode(JSON.stringify({ version: 1, services })),
-    control,
-  });
-  // The syslog daemon is infrastructure, not an activity: it has no port and
-  // no page, and it must be running before the activity it collects messages
-  // from. `machine` is what kandelo-init always starts, so waiting for it here
-  // means it runs on every boot whichever activity is enabled.
-  //
-  // `waits-for`, not `depends-on`: a machine whose logging failed should still
-  // serve. Losing the log is worth reporting, not worth refusing to boot.
-  const syslogService = syslogd === undefined ? undefined : addSyslogService(fs, { binary: syslogd });
-  if (syslogService !== undefined) {
-    writeVfsFile(fs, `/etc/dinit.d/${syslogService.name}`, renderService(syslogService));
-    // Each activity waits for the daemon too, not just `machine`. kandelo-init
-    // passes both `machine` and the enabled activity as dinit targets, so they
-    // start in parallel: without this, nginx or PHP-FPM can log before the
-    // daemon has bound /dev/log, and those messages are dropped silently --
-    // syslog(3) cannot report a missing receiver. The earliest messages are
-    // the ones worth having when a service fails to come up.
-    for (const activity of activities) {
-      const path = `/etc/dinit.d/${activity.target}`;
-      const current = new TextDecoder().decode(fs.readFile(path));
-      if (!/^waits-for = syslogd$/m.test(current)) {
-        writeVfsFile(
-          fs,
-          path,
-          `${current.endsWith("\n") ? current : `${current}\n`}waits-for = ${syslogService.name}\n`,
-        );
-      }
-    }
-  }
-  const machine = `type = internal\nrestart = false\n${syslogService ? `waits-for = ${syslogService.name}\n` : ""}`;
+  // Both machine and each activity wait for syslogd. A failed logger must
+  // still let the services start.
+  const machine = `type = internal\nrestart = false\n${syslog ? `waits-for = ${SYSLOG_DINIT_SERVICE.name}\n` : ""}`;
   const helper = `#!/bin/sh
 set -eu
 action=\${1:-}
@@ -173,35 +175,5 @@ target=$enabled
 ${preflight}
 exec /sbin/dinit --container -p /run/kandelo-services/dinitctl machine "$enabled"
 `;
-  installProductManifest(fs, "service-activities#scripts", {
-    machine: encode.encode(machine),
-    helper: encode.encode(helper),
-    init: encode.encode(init),
-  });
-}
-
-export function copyImageTree(source: KandeloImageFs, destination: KandeloImageFs, sourcePath: string, destinationPath = sourcePath): void {
-  const stat = source.lstat(sourcePath);
-  const kind = stat.mode & 0o170000;
-  if (kind === 0o040000) {
-    ensureDirRecursive(destination, destinationPath);
-    for (const name of source.readDirNames(sourcePath).sort()) {
-      if (name === "." || name === "..") continue;
-      copyImageTree(source, destination, `${sourcePath}/${name}`, `${destinationPath}/${name}`);
-    }
-  } else if (kind === 0o120000) {
-    ensureDirRecursive(destination, destinationPath.slice(0, destinationPath.lastIndexOf("/")) || "/");
-    try { destination.lstat(destinationPath); destination.unlink(destinationPath); }
-    catch (error) { if ((error as { errno?: number }).errno !== 2) throw error; }
-    destination.symlink(source.readlink(sourcePath), destinationPath);
-    return;
-  } else if (kind === 0o100000) {
-    if (stat.deferred) throw new Error(`Cannot eagerly copy deferred image entry ${sourcePath}`);
-    ensureDirRecursive(destination, destinationPath.slice(0, destinationPath.lastIndexOf("/")) || "/");
-    destination.writeFile(destinationPath, source.readFile(sourcePath), stat.mode & 0o7777);
-  } else {
-    throw new Error(`Unsupported image composition entry ${sourcePath}`);
-  }
-  destination.chmod(destinationPath, stat.mode & 0o7777);
-  destination.chown(destinationPath, stat.uid, stat.gid);
+  return { services: JSON.stringify({ version: 1, services }), machine, helper, init };
 }

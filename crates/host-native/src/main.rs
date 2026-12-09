@@ -1,6 +1,7 @@
 //! Dedicated kernel and guest threads, using the same shared mailbox as the
 //! JavaScript hosts. This runner serves the capabilities exercised by the
-//! smoke fixture. Reaching any other import fails the run.
+//! smoke fixture and short, single-process build commands. Reaching any
+//! unimplemented import fails the run.
 
 use anyhow::{Context, Result, bail, ensure};
 use runtime_core::kandelo_image_write::{
@@ -8,28 +9,37 @@ use runtime_core::kandelo_image_write::{
 };
 use runtime_core::vfsi_container::{self, ContainerSections};
 use std::env;
+use std::ffi::OsString;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use wasm_posix_shared::process_memory;
+use wasm_posix_shared::{platform_limits, process_memory};
 
 use wasm_posix_shared::{
     ABI_VERSION, ChannelStatus, Errno, ProcessMemoryAccess, Syscall,
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-        HostAdapterManifest, extended_syscalls,
+        HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
+        WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
+        WPK_FORK_RESUME_IMPORT_TABLE, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+        WPK_FORK_UNWIND_TAG_IMPORT_NAME,
     },
     channel::*,
     clock, wait_completion_wire as wait,
 };
 use wasmtime::{
-    Caller, Config, Engine, ExternType, Global, GlobalType, Linker, Module, Mutability,
-    SharedMemory, Store, Val, ValType,
+    Caller, Config, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker, Module,
+    Mutability, OptLevel, Ref, RefType, SharedMemory, Store, Table, TableType, Tag, TagType, Val,
+    ValType,
 };
 
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
 const LIMIT: Duration = Duration::from_secs(10);
+const GUEST_WASM_STACK: usize = 32 << 20;
+const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--env KEY=VALUE]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -60,18 +70,98 @@ fn main() -> Result<()> {
             std::fs::write(path, image)?;
         }
         [command, kernel, image, guest] if command == "run" => {
-            let parked = run(Path::new(kernel), &std::fs::read(image)?, Path::new(guest))?;
+            let result = run(
+                Path::new(kernel),
+                &std::fs::read(image)?,
+                Path::new(guest),
+                Startup::default(),
+            )?;
             ensure!(
-                parked > 0,
+                result.status == 0,
+                "fixture exited with status {}",
+                result.status
+            );
+            ensure!(
+                result.parked > 0,
                 "fixture completed without exercising kernel-owned parking"
             );
-            println!("Wasmtime guest exited successfully after {parked} kernel-owned wait(s)");
+            println!(
+                "Wasmtime guest exited successfully after {} kernel-owned wait(s)",
+                result.parked
+            );
         }
-        _ => bail!(
-            "usage: host-native image <rootfs.kandelo-disk> | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm>"
-        ),
+        [command, kernel, image, guest, startup @ ..] if command == "exec" => {
+            let result = run(
+                Path::new(kernel),
+                &std::fs::read(image)?,
+                Path::new(guest),
+                Startup::parse(startup)?,
+            )?;
+            io::stdout().flush()?;
+            io::stderr().flush()?;
+            std::process::exit(result.status);
+        }
+        _ => bail!(USAGE),
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Startup {
+    argv: Vec<Vec<u8>>,
+    env: Vec<Vec<u8>>,
+}
+
+impl Startup {
+    fn parse(args: &[OsString]) -> Result<Self> {
+        let mut args = args.iter().map(|value| {
+            value
+                .to_str()
+                .context("guest command metadata must be UTF-8")
+        });
+        let mut env = Vec::new();
+        loop {
+            match args.next().transpose()? {
+                Some("--") => break,
+                Some("--env") => {
+                    let entry = args.next().transpose()?.context("missing --env value")?;
+                    ensure!(
+                        entry
+                            .split_once('=')
+                            .is_some_and(|(key, _)| !key.is_empty()),
+                        "expected --env KEY=VALUE"
+                    );
+                    env.push(entry.as_bytes().to_vec());
+                }
+                _ => bail!(USAGE),
+            }
+        }
+        let argv = args
+            .map(|arg| Ok(arg?.as_bytes().to_vec()))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!argv.is_empty(), "guest command requires argv0");
+        ensure!(
+            argv.len() <= platform_limits::PROCESS_STARTUP_MAX_ARGV_COUNT,
+            "too many guest arguments"
+        );
+        ensure!(
+            env.len() <= platform_limits::PROCESS_STARTUP_MAX_ENVP_COUNT,
+            "too many guest environment entries"
+        );
+        let mut size = (argv.len() + env.len() + 2) * size_of::<u32>();
+        for entry in argv.iter().chain(&env) {
+            ensure!(
+                entry.len() <= platform_limits::PROCESS_METADATA_ENTRY_MAX_BYTES,
+                "guest argument or environment entry is too large"
+            );
+            size += entry.len() + 1;
+        }
+        ensure!(
+            size <= platform_limits::ARG_MAX_BYTES,
+            "guest startup metadata exceeds ARG_MAX"
+        );
+        Ok(Self { argv, env })
+    }
 }
 
 fn wasm_memory(module: &Module) -> Result<wasmtime::MemoryType> {
@@ -139,6 +229,36 @@ fn link_kernel(
     let memory = store.data().memory.clone();
     linker.define(&mut *store, "env", "memory", memory)?;
     linker.func_wrap("env", "host_is_thread_worker", || -> i32 { 0 })?;
+    linker.func_wrap(
+        "env",
+        "host_read",
+        |handle: i64, _ptr: u32, _len: u32| -> i32 {
+            if handle == 0 {
+                0
+            } else {
+                -(Errno::EBADF as i32)
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "host_write",
+        |caller: Caller<'_, KernelHost>, handle: i64, ptr: u32, len: u32| -> i32 {
+            let Ok(bytes) = read(&caller.data().memory, u64::from(ptr), len as usize) else {
+                return -(Errno::EFAULT as i32);
+            };
+            let written = match handle {
+                1 => io::stdout().lock().write_all(&bytes),
+                2 => io::stderr().lock().write_all(&bytes),
+                _ => return -(Errno::EBADF as i32),
+            };
+            match written {
+                Ok(()) => len as i32,
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => -(Errno::EPIPE as i32),
+                Err(_) => -(Errno::EIO as i32),
+            }
+        },
+    )?;
     linker.func_wrap(
         "env",
         "host_image_read",
@@ -240,22 +360,36 @@ fn check(label: &str, result: i32) -> Result<i32> {
     Ok(result)
 }
 
-fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
+struct GuestExit {
+    status: i32,
+    parked: usize,
+}
+
+fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) -> Result<GuestExit> {
     let mut config = Config::new();
     config
         .wasm_threads(true)
         .shared_memory(true)
-        .wasm_exceptions(true);
+        .wasm_exceptions(true)
+        // Each command builds an engine and runs once. Favor startup cost.
+        .cranelift_opt_level(OptLevel::None);
     let engine = Engine::new(&config)?;
     let kernel_module = Module::from_file(&engine, kernel_path)?;
-    let guest_module = Module::from_file(&engine, guest_path)?;
     let kernel_mem = SharedMemory::new(&engine, wasm_memory(&kernel_module)?)?;
+    // Keep the kernel's stack limit. A separate guest thread can support the
+    // same large interpreter startup recursion as the Node build worker.
+    let guest_engine = Engine::new(
+        config
+            .async_stack_size(GUEST_THREAD_STACK)
+            .max_wasm_stack(GUEST_WASM_STACK),
+    )?;
+    let guest_module = Module::from_file(&guest_engine, guest_path)?;
     let guest_type = wasm_memory(&guest_module)?;
     ensure!(
         guest_type.is_shared() && !guest_type.is_64(),
-        "smoke runner needs a wasm32 shared-memory guest"
+        "native runner needs a wasm32 shared-memory guest"
     );
-    let guest_mem = SharedMemory::new(&engine, guest_type)?;
+    let guest_mem = SharedMemory::new(&guest_engine, guest_type)?;
     let initial = guest_mem.data().len();
     let control = initial.max(process_memory::FALLBACK_BRK_BASE as usize);
     let channel = control + process_memory::MAIN_CHANNEL_PRIMARY_PAGE as usize * PAGE_BYTES;
@@ -339,13 +473,14 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
         .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
     ensure!(scratch != 0, "failed to allocate kernel channel scratch");
 
-    let guest_engine = engine.clone();
     let guest_memory = guest_mem.clone();
     let (guest_done, guest_result) = std::sync::mpsc::channel();
-    let guest_thread = thread::spawn(move || {
-        let result = run_guest(&guest_engine, &guest_module, guest_memory, channel);
-        let _ = guest_done.send(result);
-    });
+    let guest_thread = thread::Builder::new()
+        .stack_size(GUEST_THREAD_STACK)
+        .spawn(move || {
+            let result = run_guest(&guest_engine, &guest_module, guest_memory, channel, startup);
+            let _ = guest_done.send(result);
+        })?;
     let bind = kernel.get_typed_func::<(u32, u32), i32>(&mut store, "kernel_set_current_tid")?;
     let raw =
         kernel.get_typed_func::<(u32, u32, u32, i64), i32>(&mut store, "kernel_handle_channel")?;
@@ -356,10 +491,17 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
     let drain = kernel
         .get_typed_func::<(u32, u32, u32), i32>(&mut store, "kernel_drain_wait_completions")?;
     let next = kernel.get_typed_func::<(), i64>(&mut store, "kernel_wait_next_timeout_ns")?;
-    let exit = kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
+    let get_exit_status =
+        kernel.get_typed_func::<u32, i32>(&mut store, "kernel_get_process_exit_status")?;
     let deadline = Instant::now() + LIMIT;
     let mut parked = 0;
-    let mut calls = Vec::new();
+    let scalar_io = [
+        Syscall::Read,
+        Syscall::Write,
+        Syscall::Pread,
+        Syscall::Pwrite,
+    ]
+    .map(|call| call as u32);
     loop {
         while atomic_status(&guest_mem, channel).load(Ordering::Acquire)
             != ChannelStatus::Pending as u32
@@ -383,12 +525,13 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
         )?);
         let number = u32_at(&request, SYSCALL_OFFSET);
         let flags = u32_at(&request, REQUEST_FLAGS_OFFSET);
-        let via_guest_io = number == Syscall::Read as u32;
+        let via_guest_io = scalar_io.contains(&number);
         if flags & REQUEST_FLAG_OPAQUE_RECORD == 0 && !via_guest_io {
             stage_raw_request(&guest_mem, scratch, number, &mut request)?;
         }
         write(&kernel_mem, u64::from(scratch), &request)?;
-        check("bind task", bind.call(&mut store, (pid, pid))?)?;
+        check("bind task", bind.call(&mut store, (pid, pid))?)
+            .with_context(|| format!("dispatch guest syscall {number}"))?;
         if flags & REQUEST_FLAG_OPAQUE_RECORD != 0 {
             record.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid))?;
         } else if via_guest_io {
@@ -456,8 +599,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
             channel + ERRNO_OFFSET as u64,
             &errno.to_le_bytes(),
         )?;
-        calls.push((number, value, errno));
-        let exiting = number == extended_syscalls::SYS_EXIT_GROUP;
+        let exit_status = get_exit_status.call(&mut store, pid)?;
+        let exiting = exit_status >= 0;
         let status = if exiting {
             ChannelStatus::Teardown
         } else {
@@ -466,11 +609,6 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
         atomic_status(&guest_mem, channel).store(status as u32, Ordering::Release);
         guest_mem.atomic_notify(channel, 1)?;
         if exiting {
-            let status = exit.call(&mut store, pid)?;
-            ensure!(
-                status == 0,
-                "smoke guest exited with status {status}; syscall number, result, errno: {calls:?}"
-            );
             let result = guest_result
                 .recv_timeout(LIMIT)
                 .context("guest did not unwind after exit_group")?;
@@ -484,7 +622,10 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path) -> Result<usize> {
             guest_thread
                 .join()
                 .map_err(|_| anyhow::anyhow!("guest thread panicked"))?;
-            return Ok(parked);
+            return Ok(GuestExit {
+                status: exit_status,
+                parked,
+            });
         }
     }
 }
@@ -524,22 +665,86 @@ fn stage_raw_request(
     Ok(())
 }
 
-fn run_guest(engine: &Engine, module: &Module, memory: SharedMemory, channel: u64) -> Result<()> {
-    let mut store = Store::new(engine, ());
+struct GuestHost {
+    memory: SharedMemory,
+    startup: Startup,
+}
+
+fn startup_entry(
+    memory: &SharedMemory,
+    entries: &[Vec<u8>],
+    index: u32,
+    ptr: u32,
+    capacity: i32,
+) -> i32 {
+    let Some(entry) = entries.get(index as usize) else {
+        return -(Errno::EINVAL as i32);
+    };
+    if capacity < 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    let length = entry.len() as i32;
+    if capacity == 0 {
+        return length;
+    }
+    if capacity < length {
+        return -(Errno::ERANGE as i32);
+    }
+    if ptr == 0 || write(memory, u64::from(ptr), entry).is_err() {
+        return -(Errno::EFAULT as i32);
+    }
+    length
+}
+
+fn run_guest(
+    engine: &Engine,
+    module: &Module,
+    memory: SharedMemory,
+    channel: u64,
+    startup: Startup,
+) -> Result<()> {
+    let mut store = Store::new(
+        engine,
+        GuestHost {
+            memory: memory.clone(),
+            startup,
+        },
+    );
     let mut linker = Linker::new(engine);
     linker.define(&mut store, "env", "memory", memory)?;
+    link_process_objects(engine, module, &mut store, &mut linker)?;
     let base = Global::new(
         &mut store,
         GlobalType::new(ValType::I32, Mutability::Var),
         Val::I32(channel.try_into()?),
     )?;
     linker.define(&mut store, "env", "__channel_base", base)?;
-    for name in [
+    linker.func_wrap(
+        "kernel",
         "kernel_get_argc",
+        |caller: Caller<'_, GuestHost>| -> i32 { caller.data().startup.argv.len() as i32 },
+    )?;
+    linker.func_wrap(
+        "kernel",
         "kernel_environ_count",
-        "kernel_get_secure_exec",
-        "kernel_is_fork_child",
-    ] {
+        |caller: Caller<'_, GuestHost>| -> i32 { caller.data().startup.env.len() as i32 },
+    )?;
+    for (name, argv) in [("kernel_argv_read", true), ("kernel_environ_get", false)] {
+        linker.func_wrap(
+            "kernel",
+            name,
+            move |caller: Caller<'_, GuestHost>, index: u32, ptr: u32, capacity: i32| -> i32 {
+                let host = caller.data();
+                let entries = if argv {
+                    &host.startup.argv
+                } else {
+                    &host.startup.env
+                };
+                startup_entry(&host.memory, entries, index, ptr, capacity)
+            },
+        )?;
+    }
+    for name in ["kernel_get_secure_exec", "kernel_is_fork_child"] {
         linker.func_wrap("kernel", name, || -> i32 { 0 })?;
     }
     use wasm_posix_shared::program_extensions::stat_cache_v1;
@@ -552,4 +757,64 @@ fn run_guest(engine: &Engine, module: &Module, memory: SharedMemory, channel: u6
     let instance = linker.instantiate(&mut store, module)?;
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     Ok(start.call(&mut store, ())?)
+}
+
+fn link_process_objects(
+    engine: &Engine,
+    module: &Module,
+    store: &mut Store<GuestHost>,
+    linker: &mut Linker<GuestHost>,
+) -> Result<()> {
+    for import in module.imports() {
+        let name = import.name();
+        let namespace = import.module();
+        let binding = match (namespace, name, import.ty()) {
+            ("env", "__c_longjmp" | "__cpp_exception", ExternType::Tag(_)) => {
+                let ty = TagType::new(FuncType::new(engine, [ValType::I32], []));
+                Extern::Tag(Tag::new(&mut *store, &ty)?)
+            }
+            (
+                WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
+                WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+                ExternType::Tag(_),
+            ) => {
+                let ty = TagType::new(FuncType::new(engine, [], []));
+                Extern::Tag(Tag::new(&mut *store, &ty)?)
+            }
+            (
+                "env",
+                WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT | WPK_FORK_RESUME_IMPORT_TABLE,
+                ExternType::Table(_),
+            ) => {
+                let element = if name == WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT {
+                    RefType::ANYREF
+                } else {
+                    RefType::FUNCREF
+                };
+                let initial = Ref::null(element.heap_type());
+                Extern::Table(Table::new(
+                    &mut *store,
+                    TableType::new(element, 1, None),
+                    initial,
+                )?)
+            }
+            ("env", WPK_FORK_EXCEPTION_IMPORT_ACTIVATION, ExternType::Global(_)) => {
+                Extern::Global(Global::new(
+                    &mut *store,
+                    GlobalType::new(ValType::I32, Mutability::Const),
+                    Val::I32(0),
+                )?)
+            }
+            ("env", WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, ExternType::Global(_)) => {
+                Extern::Global(Global::new(
+                    &mut *store,
+                    GlobalType::new(ValType::I64, Mutability::Const),
+                    Val::I64(0),
+                )?)
+            }
+            _ => continue,
+        };
+        linker.define(&mut *store, namespace, name, binding)?;
+    }
+    Ok(())
 }

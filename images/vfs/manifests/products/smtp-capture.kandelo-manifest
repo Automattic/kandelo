@@ -1,3 +1,4 @@
+# @section files
 /usr/bin d 0755
 /var/mail/smtp-capture d 0755
 /var/mail/smtp-capture/tmp d 0755
