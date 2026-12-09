@@ -1001,6 +1001,11 @@ export class ForkActivationRegistry {
   }
 
   /** Host-owned typed scratch table imported by every activation codec. */
+  /** `kandelo.fork-tables.v1` accessors for the same transit slots. */
+  gcTransitAccessors(): Readonly<Record<string, WebAssembly.ImportValue>> {
+    return this.gcTransit.accessors;
+  }
+
   gcTransitTable(): WebAssembly.Table {
     return this.gcTransit.table;
   }

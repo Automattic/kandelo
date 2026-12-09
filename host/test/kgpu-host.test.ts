@@ -4,7 +4,7 @@
 // executor over a WebGL 2 test double, and completions come back the same
 // way. Each case runs its own disposable kernel Worker
 // (fixtures/kgpu-host-worker.ts) so a crash case cannot leak into the next.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -277,13 +277,18 @@ describe('kgpu host', () => {
   }, 240_000);
 
   it('node_kernel_host_reports_gpu_status (Task 5 review M8)', async () => {
-    // The embedder's inspection call, over the kernel worker protocol: a
-    // machine without a renderer has a GPU host that has started nothing.
+    // A build-time guest has its declared kernel before the program
+    // projection exists. Reporting an idle GPU must not open that index.
+    const kernel = Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer;
+    const emptyRoot = mkdtempSync(join(directory, 'unpublished-'));
     const host = new NodeKernelHost({ maxWorkers: 2 });
     try {
-      await host.init();
+      vi.stubEnv('WASM_POSIX_RESOLUTION_POLICY', 'source-only-v1');
+      vi.stubEnv('WASM_POSIX_SOURCE_ONLY_BINARY_ROOT', emptyRoot);
+      await host.init(kernel);
       expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
     } finally {
+      vi.unstubAllEnvs();
       await host.destroy().catch(() => {});
     }
   }, 120_000);

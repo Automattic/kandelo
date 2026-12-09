@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import type { Fs, NetBackend } from "unkernel/node";
-import distroCatalog from "./distros.json";
+import distroCatalog from "./distros.json" with { type: "json" };
 import type { OpenRequest, WindowSize } from "./protocol";
 import type { AgentDiskFile } from "./file-agent";
 

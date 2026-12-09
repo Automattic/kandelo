@@ -16,6 +16,9 @@ import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
+import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
+import { createClosedLazyAssetFetcher } from '../../src/vfs/closed-lazy-assets';
+import { imageReadFromContainer } from '../../src/vfs/rootfs-lazy-archives';
 import { NodeWorkerAdapter, type WorkerHandle } from '../../src/worker-adapter';
 import { createNodeGpuWorker, nodeKgpuConfig } from '../../src/kgpu-node';
 
@@ -132,12 +135,13 @@ async function execute() {
     onGpuDeviceState: state => deviceStates.push({ ...state, ms: Math.round(performance.now()) }),
   });
   const image: Uint8Array = readFileSync(workerData.image);
-  kernel.configureRootfsOverlay(() => -2, [], false, image.byteLength, (offset, destination) => {
-    const n = Math.min(destination.length, Math.max(0, image.length - offset));
-    destination.set(image.subarray(offset, offset + n)); return n;
+  const finishRootfs = configureRootfsOverlayFromImage(kernel, {
+    imageLength: image.byteLength, imageRead: imageReadFromContainer(image),
+    foreignPrefixes: [], nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
   });
   note('init');
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
+  finishRootfs();
   kernel.setProcessOutputCallbacks({
     onStdout: (pid, b) => stdout.set(pid, (stdout.get(pid) ?? '') + new TextDecoder().decode(b)),
     onStderr: (_pid, b) => { stderr += new TextDecoder().decode(b); },

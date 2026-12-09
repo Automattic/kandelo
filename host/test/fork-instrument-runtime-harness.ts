@@ -43,6 +43,8 @@ export class SingleActivationForkRuntime {
   readonly registry: ForkActivationRegistry;
   readonly coordinator: ForkProcessContinuationCoordinator;
   readonly envImports: Record<string, WebAssembly.ImportValue>;
+  /** `kandelo.fork-tables.v1`, served by the same coordinator. */
+  readonly extensionImports: WebAssembly.Imports;
 
   private readonly unwindTag = createForkUnwindTag();
   private instance: WebAssembly.Instance | null = null;
@@ -82,6 +84,7 @@ export class SingleActivationForkRuntime {
       this.registry,
       `${label}: exception broker`,
     );
+    this.extensionImports = this.coordinator.forkTablesImports();
     this.envImports = {
       [FORK_UNWIND_TAG_IMPORT_NAME]:
         this.unwindTag as unknown as WebAssembly.ImportValue,

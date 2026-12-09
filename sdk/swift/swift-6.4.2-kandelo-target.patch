@@ -1,0 +1,52 @@
+--- a/include/swift/Basic/Platform.h
++++ b/include/swift/Basic/Platform.h
+@@ -76,6 +76,9 @@
+   /// that enforces BTCFI by default.
+   bool tripleBTCFIByDefaultInOpenBSD(const llvm::Triple &triple);
+
++  /// Return whether the triple targets Kandelo’s wasm32 musl SDK.
++  bool tripleIsKandelo(const llvm::Triple &triple);
++
+   /// Returns the platform name for a given target triple.
+   ///
+   /// For example, the iOS simulator has the name "iphonesimulator", while real
+--- a/lib/Basic/Platform.cpp
++++ b/lib/Basic/Platform.cpp
+@@ -216,7 +216,16 @@
+   llvm_unreachable("Unsupported Darwin platform");
+ }
+
++bool swift::tripleIsKandelo(const llvm::Triple &triple) {
++  return triple.getArch() == llvm::Triple::wasm32 &&
++         triple.getOSName() == "kandelo" &&
++         triple.getEnvironment() == llvm::Triple::Musl;
++}
++
+ StringRef swift::getPlatformNameForTriple(const llvm::Triple &triple) {
++  if (tripleIsKandelo(triple))
++    return "kandelo";
++
+   switch (triple.getOS()) {
+   case llvm::Triple::AIX:
+   case llvm::Triple::AMDHSA:
+--- a/lib/Basic/LangOptions.cpp
++++ b/lib/Basic/LangOptions.cpp
+@@ -87,6 +87,7 @@
+   "Cygwin",
+   "Haiku",
+   "WASI",
++  "Kandelo",
+   "Emscripten",
+   "none",
+ };
+@@ -583,6 +584,10 @@
+     addPlatformConditionValue(PlatformConditionKind::OS, "Emscripten");
+     break;
+   case llvm::Triple::UnknownOS:
++    if (tripleIsKandelo(Target)) {
++      addPlatformConditionValue(PlatformConditionKind::OS, "Kandelo");
++      break;
++    }
+     if (Target.getOSName() == "none") {
+       addPlatformConditionValue(PlatformConditionKind::OS, "none");
+       break;

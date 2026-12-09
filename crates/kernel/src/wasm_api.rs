@@ -23,7 +23,6 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::slice;
-use core::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use wasm_posix_shared::{
@@ -109,19 +108,41 @@ unsafe extern "C" {
     // An image-backed file is NOT deferred and never reaches here: the kernel
     // reads its bytes out of the image through its own KIFS reader.
     //
-    // `offset` is a 64-bit value split into 32-bit words for the JS boundary,
-    // matching the host_pread offset convention.
-    fn host_fetch_deferred(
+    // Resolve a deferred resource into bytes, by whatever means the host
+    // has (network, cache, a local or bundled file): the kernel names the
+    // reference its image recorded, the most bytes it may have (`size`, split
+    // into 32-bit words) and whether an earlier result was refused
+    // (`reload`, nonzero: bypass caches). Returns 0 once started or a negated
+    // errno. The host then hands every byte to `kernel_resolve_data`, in
+    // order, and reports the outcome through `kernel_resolve_end`; storage,
+    // checking and readiness are the kernel's (`runtime_core::resolved`).
+    // Resolving bytes and checking them are separate: checking runs in the
+    // kernel's own background steps (see `host_kernel_wake`).
+    fn host_resolve_resource(
+        request: u32,
         uri_ptr: *const u8,
         uri_len: u32,
-        buf_ptr: *mut u8,
-        buf_len: u32,
-        offset_lo: u32,
-        offset_hi: u32,
+        size_lo: u32,
+        size_hi: u32,
+        reload: u32,
     ) -> i32;
-    // Native validation rejected these transport bytes. Eviction only;
-    // the failed read still returns EIO and does not automatically retry.
-    fn host_discard_deferred(uri_ptr: *const u8, uri_len: u32);
+    // Stop delivering a resolution the kernel no longer wants.
+    fn host_resolve_cancel(request: u32);
+    // Resolved bytes failed their check; the host reports it to the
+    // operator. The failed read still returns EIO.
+    fn host_resolution_rejected(uri_ptr: *const u8, uri_len: u32);
+    // The scratch store resolved bytes are kept in: plain positioned storage
+    // the host provides and discards with its transport. The kernel decides
+    // its layout. Returns the bytes transferred or a negated errno.
+    fn host_resolved_store_read(offset_lo: u32, offset_hi: u32, buf_ptr: *mut u8, buf_len: u32) -> i32;
+    fn host_resolved_store_write(offset_lo: u32, offset_hi: u32, buf_ptr: *const u8, buf_len: u32) -> i32;
+    // The kernel needs the host's attention. Bit 1: background work is
+    // pending, so the host runs `kernel_background_step` on its task queue,
+    // yielding between steps, until a step no longer reports bit 1. Bit 2:
+    // something a parked reader waits on settled, so readers should retry.
+    // The host only records the events here and must not call into the
+    // kernel before this import returns.
+    fn host_kernel_wake(events: u32);
     fn host_resolve_export_lazy_url(
         uri_ptr: *const u8, uri_len: u32, out_ptr: *mut u8, out_len: u32,
     ) -> i32;
@@ -235,6 +256,9 @@ unsafe extern "C" {
     fn host_fpathconf(handle: i64, name: i32, value_ptr: *mut i64) -> i32;
     fn host_readdir(dir_handle: i64, dirent_ptr: *mut u8, name_ptr: *mut u8, name_len: u32) -> i32;
     fn host_clock_gettime(clock_id: u32, sec_ptr: *mut i64, nsec_ptr: *mut i64) -> i32;
+    /// Writes live task (pid, tid)'s (user, system) CPU nanoseconds
+    /// (`HostIO::task_cpu_time`). ESRCH when the host has no channel for it.
+    fn host_task_cpu_time(pid: u32, tid: u32, user_ns_ptr: *mut u64, system_ns_ptr: *mut u64) -> i32;
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
@@ -414,42 +438,43 @@ fn checked_host_transfer_result(result: i32, capacity: usize) -> Result<usize, E
     Ok(transferred)
 }
 
-/// One positioned read of a deferred resource, named by its URI.
-///
-/// An address-less resource never reaches here: `rootfs::fetch_at` refuses one
-/// before any request is made, because the filesystem is the layer that knows
-/// an image described a file and said nothing about where its bytes are. A
-/// second check here would be a guard that cannot fail.
-fn fetch_deferred_uri(uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
-    let capacity = checked_host_buffer_len(buf.len())?;
-    let uri_len = u32::try_from(uri.len()).map_err(|_| Errno::EIO)?;
-    if size == u64::MAX {
-        return Err(Errno::EOVERFLOW);
+/// The kernel's resolution ports: the resolution and scratch-store imports.
+struct ImportResolutionPorts;
+
+impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
+    fn resolve(&mut self, request: u32, uri: &[u8], size: u64, reload: bool) -> Result<(), Errno> {
+        let uri_len = u32::try_from(uri.len()).map_err(|_| Errno::EIO)?;
+        let result = unsafe {
+            host_resolve_resource(request, uri.as_ptr(), uri_len, size as u32, (size >> 32) as u32, u32::from(reload))
+        };
+        checked_host_transfer_result(result, 0).map(|_| ())
     }
-    DEFERRED_TRANSFER_SIZE.store(size, Ordering::Relaxed);
-    let result = unsafe {
-        host_fetch_deferred(
-            uri.as_ptr(),
-            uri_len,
-            buf.as_mut_ptr(),
-            capacity,
-            offset as u32,
-            (offset >> 32) as u32,
-        )
-    };
-    DEFERRED_TRANSFER_SIZE.store(u64::MAX, Ordering::Relaxed);
-    checked_host_transfer_result(result, buf.len())
-}
 
-static DEFERRED_TRANSFER_SIZE: AtomicU64 = AtomicU64::new(u64::MAX);
+    fn cancel(&mut self, request: u32) {
+        unsafe { host_resolve_cancel(request) };
+    }
 
-/// Publish the address of a read-only transport word during host setup.
-/// The owning worker serializes kernel entry. This little-endian u64 holds the
-/// exact transfer bound for the synchronous deferred read, or MAX when idle.
-/// Reading it during the import needs no second entry into the kernel.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_deferred_transfer_size_address() -> *const u64 {
-    DEFERRED_TRANSFER_SIZE.as_ptr()
+    fn rejected(&mut self, uri: &[u8]) {
+        if let Ok(len) = u32::try_from(uri.len()) {
+            unsafe { host_resolution_rejected(uri.as_ptr(), len) };
+        }
+    }
+
+    fn store_read(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
+        let capacity = checked_host_buffer_len(dst.len())?;
+        let result = unsafe { host_resolved_store_read(offset as u32, (offset >> 32) as u32, dst.as_mut_ptr(), capacity) };
+        checked_host_transfer_result(result, dst.len())
+    }
+
+    fn store_write(&mut self, offset: u64, src: &[u8]) -> Result<usize, Errno> {
+        let capacity = checked_host_buffer_len(src.len())?;
+        let result = unsafe { host_resolved_store_write(offset as u32, (offset >> 32) as u32, src.as_ptr(), capacity) };
+        checked_host_transfer_result(result, src.len())
+    }
+
+    fn wake(&mut self, events: i32) {
+        unsafe { host_kernel_wake(events as u32) };
+    }
 }
 
 fn checked_host_i64_result(result: i64) -> Result<i64, Errno> {
@@ -554,13 +579,11 @@ impl HostIO for WasmHostIO {
     }
 
     fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
-        fetch_deferred_uri(uri, buf, offset, size)
+        crate::resolved::read(&mut ImportResolutionPorts, uri, size, offset, buf)
     }
 
     fn discard_deferred(&mut self, uri: &[u8]) {
-        if let Ok(len) = u32::try_from(uri.len()) {
-            unsafe { host_discard_deferred(uri.as_ptr(), len) };
-        }
+        crate::resolved::discard(&mut ImportResolutionPorts, uri);
     }
 
     fn exchange_source_read(&mut self, source: u64, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -883,6 +906,16 @@ impl HostIO for WasmHostIO {
             unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
         i32_to_result(result)?;
         Ok((sec, nsec))
+    }
+
+    fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
+        let mut user_ns: u64 = 0;
+        let mut system_ns: u64 = 0;
+        let result = unsafe {
+            host_task_cpu_time(pid, tid, &mut user_ns as *mut u64, &mut system_ns as *mut u64)
+        };
+        i32_to_result(result)?;
+        Ok((user_ns, system_ns))
     }
 
 
@@ -1841,6 +1874,55 @@ pub extern "C" fn kernel_transfer_scratch_cancel(token: i64) -> i32 {
     }
 }
 
+/// The next resolved bytes of `request` (see `host_resolve_resource`), in
+/// order. The kernel stores them; checking hashes stored bytes separately, in
+/// the kernel's own background steps. Returns 0, or a negated errno when the
+/// resolution has failed (it exceeded its declared size, or the store refused
+/// it) and the host should stop it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_resolve_data(request: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+    let bytes = if bytes_len == 0 {
+        &[][..]
+    } else if bytes_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    } else {
+        unsafe { core::slice::from_raw_parts(bytes_ptr, bytes_len as usize) }
+    };
+    match crate::resolved::data(&mut ImportResolutionPorts, request, bytes) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The host retries `request` from its first byte.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_resolve_restart(request: u32) -> i32 {
+    match crate::resolved::restart(request) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// `request` ended: `status` 0 delivered every byte, or a negated errno.
+/// Returns 0 or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
+    match crate::resolved::end(&mut ImportResolutionPorts, request, status) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Run one bounded step of the kernel's background work, which today is
+/// checking stored resources (at most `resolved::STEP_BYTES` per step).
+/// Returns the `host_kernel_wake` bits: 1, more work is pending; 2,
+/// something readers may be waiting on settled. The host runs steps on its
+/// task queue, yielding between them, while 1 is set.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_background_step() -> i32 {
+    crate::resolved::step(&mut ImportResolutionPorts)
+}
+
 /// Read the approximate Wasm stack pointer for debugging.
 /// Returns the address of a stack variable, which is close to the current SP.
 #[unsafe(no_mangle)]
@@ -2381,11 +2463,15 @@ pub extern "C" fn kernel_rootfs_prepare_kifs_journal_checkpoint(
     id0: u32, id1: u32, id2: u32, id3: u32, id4: u32, id5: u32, id6: u32, id7: u32,
 ) -> i32 {
     let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
-    let result = fence_all_mapped_files().and_then(|()| {
-        crate::rootfs::prepare_kifs_journal_checkpoint(
+    // A full log refuses the fence's writeback with EAGAIN, and only this
+    // checkpoint can empty it. Pages that could not be written stay dirty in
+    // their backings and reach the successor log after the handoff.
+    let result = match fence_all_mapped_files() {
+        Ok(()) | Err(Errno::EAGAIN) => crate::rootfs::prepare_kifs_journal_checkpoint(
             Box::new(HostOverlayTargetStorage), identity, Box::new(HostOverlayStorage),
-        )
-    });
+        ),
+        Err(error) => Err(error),
+    };
     match result { Ok(()) => 0, Err(error) => -(error as i32) }
 }
 
@@ -2938,8 +3024,8 @@ pub extern "C" fn kernel_set_image_build_determinism(
 /// bytes `path_ptr..path_len`, into kernel memory `buf_ptr..buf_len`. Host-facing
 /// because the kernel owns `/`: the host reads current `/` bytes through the
 /// overlay (copy-on-written bytes directly; an unmodified base file's bytes
-/// from the image via `host_image_read`, or a deferred file's via
-/// `host_fetch_deferred`). `offset` is split into lo/hi
+/// from the image via `host_image_read`, or a deferred file's from the
+/// kernel's resolved-resource store). `offset` is split into lo/hi
 /// words (host convention: no i64 crosses the boundary). Returns bytes read (>=0,
 /// 0 at EOF) or a negative errno. See `rootfs::read_file_at`.
 #[unsafe(no_mangle)]
@@ -4439,11 +4525,41 @@ pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, 
     if input_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
     if input_len as usize != W::REQUEST_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
     let request=match W::Request::decode(unsafe{core::slice::from_raw_parts(input_ptr,W::REQUEST_BYTES)}) { Ok(request)=>request,Err(error)=>return -(error as i32) };
-    let _gkl=GklGuard::acquire();
-    let table=unsafe{&mut *PROCESS_TABLE.0.get()};
-    table.group_completion_control(request,&mut WasmHostIO)
-        .and_then(|reply|reply.encode(unsafe{core::slice::from_raw_parts_mut(out_ptr,W::REPLY_BYTES)}))
-        .map(|()|W::REPLY_BYTES as i32).unwrap_or_else(|error|-(error as i32))
+    let result = (|| {
+        let mut reply = {
+            let _gkl = GklGuard::acquire();
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.group_completion_control(request, &mut WasmHostIO)?
+        };
+        // Only this raw scalar call can reuse its existing handler without
+        // scratch arguments or result copy-out. The exact receipt was
+        // admitted and dispatched by group completion before this binding.
+        if request.command == W::command::CAPTURE_EXECUTE
+            && reply.effect == W::effect::DISPATCH
+            && reply.syscall == wasm_posix_shared::Syscall::Getpid as u32
+            && reply.request_flags == 0
+            && request.receipt.pid == request.receipt.tid
+        {
+            let _ = crate::rootfs::take_compaction_request();
+            let receipt = request.receipt;
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.bind_current_tid(receipt.pid, receipt.tid)?;
+            let result = match activate_blocking_retry_for_current_task(reply.syscall, 0) {
+                Ok(()) => kernel_getpid(),
+                Err(error) => -(error as i32),
+            };
+            let _ = crate::wait_park::take_parked_result();
+            let _ = crate::wait_park::take_eagain_final();
+            finish_channel_dispatch(true);
+            let outcome = ChannelDispatchOutcome::narrow(result);
+            reply.value = outcome.channel_result;
+            reply.errno = outcome.channel_errno;
+            reply.flags |= W::flags::EXECUTED;
+        }
+        reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) })?;
+        Ok(W::REPLY_BYTES as i32)
+    })();
+    result.unwrap_or_else(|error: Errno| -(error as i32))
 }
 
 #[unsafe(no_mangle)]
@@ -6073,6 +6189,30 @@ enum ChannelTransport {
     Record,
 }
 
+fn finish_channel_dispatch(has_task_binding: bool) {
+    if has_task_binding {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        if let Some(proc) = table.current_process() {
+            proc.blocked_retries.clear_active();
+            proc.blocked_retries.clear_dispatch();
+        }
+    }
+    // Consume ambient task authority before cleanup can invoke a host close
+    // callback. Cleanup needs no process identity, and a callback trap must
+    // not leave a stale binding available to a later dispatch.
+    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+    // WHY: queue mutation cannot re-enter global resource tables while those
+    // tables are borrowed. This conditional outer boundary makes every
+    // channel syscall fail-safe against a newly introduced ancillary drop,
+    // while the ordinary hot path pays only an empty-queue check.
+    finish_machine_scm_rights_cleanup_if_pending();
+    release_orphaned_ofd_locks();
+    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
+    // drain after it, so the display records it noted are queued, and the
+    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
+    queue_noted_kgpu_display();
+}
+
 // Specialize the private guest-address transport at compile time. Ordinary
 // raw/record calls retain their original transport and parking decisions.
 fn handle_owned_channel_allocation<const GUEST_IO: bool>(
@@ -6273,27 +6413,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
             outcome = ChannelDispatchOutcome::narrow(-(error as i32));
         }
     }
-    if has_task_binding {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        if let Some(proc) = table.current_process() {
-            proc.blocked_retries.clear_active();
-            proc.blocked_retries.clear_dispatch();
-        }
-    }
-    // Consume ambient task authority before cleanup can invoke a host close
-    // callback. Cleanup needs no process identity, and a callback trap must
-    // not leave a stale binding available to a later dispatch.
-    unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-    // WHY: queue mutation cannot re-enter global resource tables while those
-    // tables are borrowed. This conditional outer boundary makes every
-    // channel syscall fail-safe against a newly introduced ancillary drop,
-    // while the ordinary hot path pays only an empty-queue check.
-    finish_machine_scm_rights_cleanup_if_pending();
-    release_orphaned_ofd_locks();
-    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
-    // drain after it, so the display records it noted are queued, and the
-    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
-    queue_noted_kgpu_display();
+    finish_channel_dispatch(has_task_binding);
 
     // Write result back to channel
     let out = unsafe {
@@ -12262,9 +12382,22 @@ pub fn kernel_sigprocmask(how: u32, set_lo: u32, set_hi: u32) -> i64 {
 /// Writes a WasmTimespec struct to ts_ptr.
 /// Returns 0 on success, or negative errno on error.
 pub fn kernel_clock_gettime(clock_id: u32, ts_ptr: *mut u8) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let mut host = WasmHostIO;
-    let result = match syscalls::sys_clock_gettime(proc, &mut host, clock_id) {
+    // Another process's CPU clock (clock_getcpuclockid): look it up here,
+    // where the process table is. A missing process is EINVAL, as on Linux.
+    let reading = match syscalls::cpu_clock(proc, tid, clock_id) {
+        Some(syscalls::CpuClock::Process(pid)) if pid != proc.pid => {
+            let table = unsafe { &*PROCESS_TABLE.0.get() };
+            match table.get(pid) {
+                Some(other) => crate::cpu_time::process_cpu(other, &mut host)
+                    .map(syscalls::cpu_timespec),
+                None => Err(Errno::EINVAL),
+            }
+        }
+        _ => syscalls::sys_clock_gettime(proc, &mut host, tid, clock_id),
+    };
+    let result = match reading {
         Ok(ts) => {
             let ts_bytes = unsafe {
                 slice::from_raw_parts(
@@ -15560,13 +15693,13 @@ pub extern "C" fn kernel_getrusage(who: i32, buf_ptr: *mut u8, buf_len: u32) -> 
     if buf_ptr.is_null() {
         return -(Errno::EFAULT as i32);
     }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_getrusage(proc, who, buf) {
+    let mut host = WasmHostIO;
+    let result = match syscalls::sys_getrusage(proc, &mut host, tid, who, buf) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

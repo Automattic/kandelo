@@ -243,6 +243,7 @@ test("separate browser Worker borrows ABI 43 replay without consuming its parent
         let parentInstance: WebAssembly.Instance;
         let parentForkResult = 0;
         parentInstance = new WebAssembly.Instance(module, {
+          ...parentRuntime.extensionImports,
           env: {
             memory,
             ...parentRuntime.envImports,
@@ -617,11 +618,15 @@ test("active side activation remains owned by the browser parent", async ({
           continuation: sideContinuation,
           invokeFork: processFork,
         });
+        // kandelo.fork-tables.v1 is served once per Worker coordinator.
+        const forkTables = runtime.coordinator.forkTablesImports();
         const mainInstance = new WebAssembly.Instance(mainModule, {
+          ...forkTables,
           env: { memory, ...mainEnv },
           kernel: { kernel_fork: processFork },
         });
         const sideInstance = new WebAssembly.Instance(sideModule, {
+          ...forkTables,
           env: { memory, ...sideEnv },
         });
         runtime.registerActivation(0, mainInstance, true);

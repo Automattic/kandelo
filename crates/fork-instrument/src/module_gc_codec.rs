@@ -82,7 +82,12 @@ pub const STORAGE_REFERENCE: u8 = 8;
 
 pub const HOST_IMPORT_MODULE: &str = WPK_FORK_REFERENCE_CODEC_IMPORT_MODULE;
 
+/// The ABI-56 imported transit table; current output never imports it.
 pub const IMPORT_TRANSIT_TABLE: &str = WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT;
+pub const IMPORT_TRANSIT_GET: &str =
+    wasm_posix_program_abi::program_extensions::fork_tables_v1::GC_TRANSIT_GET;
+pub const IMPORT_TRANSIT_SET: &str =
+    wasm_posix_program_abi::program_extensions::fork_tables_v1::GC_TRANSIT_SET;
 
 pub const IMPORT_LOOKUP: &str = WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP;
 

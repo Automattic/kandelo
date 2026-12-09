@@ -10,10 +10,10 @@ use crate::exec::{
 use crate::flags::{
     MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents, THREAD_SLOT_USE_HOST_DEFAULT,
     calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags,
-    default_visibility_flags, expand_response_files, filter_args, host_imports_allowance,
-    infer_thread_slot_declaration, join, link_flags, main_thread_stack_size, needs_linking,
-    parse_args, read_text_file, requests_cfi, shared_link_flags, thread_slot_declaration_define,
-    tokenize_gnu_response_file,
+    default_visibility_flags, expand_response_files, filter_args, function_table_base,
+    host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
+    main_thread_stack_size, needs_linking, parse_args, read_text_file, requests_cfi,
+    shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
 };
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
@@ -95,6 +95,27 @@ fn recipe_work_prefix_map_flags() -> Vec<String> {
     flags
 }
 
+/// The host-to-guest maps of a delegated run (`crate::delegate`): when the
+/// build machine runs this tool for a Kandelo guest, debug info and
+/// `__FILE__` name the guest's paths, as the guest's own compile would.
+/// Only the build machine's driver reads them; the supervisor that sets them
+/// builds the tool's environment itself.
+#[cfg(not(target_os = "kandelo"))]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    let Ok(maps) = std::env::var(crate::delegate::supervisor::PREFIX_MAPS_ENV) else {
+        return Vec::new();
+    };
+    maps.lines()
+        .filter_map(|line| line.split_once('='))
+        .flat_map(|(host, guest)| source_prefix_map_flags(host, guest))
+        .collect()
+}
+
+#[cfg(target_os = "kandelo")]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    Vec::new()
+}
+
 /// Decode a response file as LLVM does: UTF-16 with a byte-order mark,
 /// otherwise UTF-8.
 pub fn decode_llvm_response_file(bytes: &[u8]) -> Result<String> {
@@ -141,13 +162,15 @@ pub enum LinkerPreparation {
     NoLink,
     ExecutableLink {
         main_thread_stack_size_bytes: u64,
+        function_table_base: u64,
     },
 }
 
 /// The internal-only third state: the provisional trace
 /// `prepare_executable_linker` takes to discover what the caller asked for.
-/// That trace must never inject a stack-size flag of its own — it would sit
-/// after, and so override, any real request forwarded from the caller.
+/// That trace must never inject a stack-size or table-base flag of its own —
+/// it would sit after, and so override, any real request forwarded from the
+/// caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Preparation {
     Prepared(LinkerPreparation),
@@ -499,6 +522,7 @@ fn glue_compile_base(toolchain: &Toolchain, arch: WasmArch) -> Vec<String> {
     args.push(format!("--sysroot={}", toolchain.sysroot));
     args.extend(sdk_source_prefix_map_flags(toolchain, arch));
     args.extend(recipe_work_prefix_map_flags());
+    args.extend(delegated_prefix_map_flags());
     args
 }
 
@@ -654,6 +678,7 @@ fn build_clang_args_internal(
     let mut sdk_compile_args = if may_run_compile {
         let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
         maps.extend(recipe_work_prefix_map_flags());
+        maps.extend(delegated_prefix_map_flags());
         maps
     } else {
         Vec::new()
@@ -696,11 +721,15 @@ fn build_clang_args_internal(
                             executable link arguments"
                     .into());
             };
-            let prepared_stack_size = match executable_linker {
+            let (prepared_stack_size, prepared_table_base) = match executable_linker {
                 Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
                     main_thread_stack_size_bytes,
-                })) => Some(main_thread_stack_size_bytes),
-                Some(Preparation::MeasureOnly) => None,
+                    function_table_base,
+                })) => (
+                    Some(main_thread_stack_size_bytes),
+                    Some(function_table_base),
+                ),
+                Some(Preparation::MeasureOnly) => (None, None),
                 _ => {
                     return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
                                 and pass its result to build_clang_args()"
@@ -785,6 +814,7 @@ fn build_clang_args_internal(
                 arch,
                 &host_imports_allowance(&toolchain.glue_dir),
                 prepared_stack_size,
+                prepared_table_base,
             ));
         }
     }
@@ -1075,9 +1105,12 @@ pub fn prepare_executable_linker(
         };
         Ok(read_llvm_response_file(path, &directory))
     };
-    let size = main_thread_stack_size(&linker_args, Some(&mut reader))?;
+    let lld_args = expand_response_files(&linker_args, &mut reader)?;
+    let size = main_thread_stack_size(&lld_args, None)?;
+    let table_base = function_table_base(&lld_args)?;
     Ok(Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: size,
+        function_table_base: table_base,
     }))
 }
 

@@ -1967,6 +1967,8 @@ pub mod rlimit {
 pub mod rusage {
     pub const RUSAGE_SELF: i32 = 0;
     pub const RUSAGE_CHILDREN: i32 = -1;
+    /// Linux's per-thread request (musl `<sys/resource.h>`).
+    pub const RUSAGE_THREAD: i32 = 1;
 }
 
 /// Process-wait event, option, result, and host-wakeup constants.
@@ -2530,7 +2532,13 @@ pub mod abi {
     ///    result may carry `wait_completion_wire::FINAL_EAGAIN_ERRNO`, an
     ///    `EAGAIN` the host completes instead of retrying
     ///    (`KGPU_SUBMIT_NONBLOCK`).
-    pub const HOST_ADAPTER_VERSION: u32 = 50;
+    /// 51: the host resolves deferred resources into bytes; the kernel owns
+    ///     their storage, checking and readiness (`host_resolve_resource`,
+    ///     `kernel_resolve_*`, `host_kernel_wake`, `kernel_background_step`).
+    /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
+    /// 53: the host reports each live task's estimated CPU time
+    ///     (`host_task_cpu_time`).
+    pub const HOST_ADAPTER_VERSION: u32 = 53;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2647,6 +2655,7 @@ pub mod abi {
     pub const HOST_ADAPTER_KERNEL_EXPORTS: &[HostAdapterKernelExport] = &[
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
+        HostAdapterKernelExport::required("kernel_background_step"),
         HostAdapterKernelExport::required("kernel_blocking_retry_release"),
         HostAdapterKernelExport::required("kernel_blocking_retry_token"),
         HostAdapterKernelExport::optional("kernel_clipboard_ack"),
@@ -2792,12 +2801,14 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
+        HostAdapterKernelExport::required("kernel_resolve_data"),
+        HostAdapterKernelExport::required("kernel_resolve_end"),
+        HostAdapterKernelExport::required("kernel_resolve_restart"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
-        HostAdapterKernelExport::required("kernel_rootfs_deferred_transfer_size_address"),
         HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),

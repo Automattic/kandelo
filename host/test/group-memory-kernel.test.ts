@@ -173,8 +173,33 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     expect(() => completion(cp.commands.poll, { token: captured.token })).toThrow(GroupMemoryStorageRefusal);
 
     pending();
-    const cancelledCompletion = completion(cp.commands.capture);
-    expect(completion(cp.commands.dispatch, { token: cancelledCompletion.token }).effect).toBe(cp.effects.dispatch);
+    Atomics.store(completionWord(mailbox + CH_SYSCALL), 0, ABI_SYSCALLS.Getpid);
+    const executed = completion(cp.commands.captureExecute);
+    expect(executed.effect).toBe(cp.effects.dispatch);
+    expect(executed.flags & cp.flags.executed).toBe(cp.flags.executed);
+    expect(executed.value).toBe(BigInt(receipt.pid));
+    expect(completionHolds()).toBe(1);
+    expect(completion(cp.commands.complete, { token: executed.token, value: executed.value }).effect)
+      .toBe(cp.effects.published);
+    completion(cp.commands.ack, { token: executed.token });
+    expect(completionHolds()).toBe(0);
+
+    pending();
+    Atomics.store(completionWord(mailbox + CH_REQUEST_FLAGS), 0, 0x80000000);
+    const invalid = completion(cp.commands.captureDispatch);
+    expect(invalid.effect).toBe(cp.effects.captured);
+    expect(invalid.flags & cp.flags.automatic).toBe(cp.flags.automatic);
+    const invalidReply = completion(cp.commands.poll, { token: invalid.token });
+    expect(invalidReply.effect).toBe(cp.effects.published);
+    expect(invalidReply.errno).toBe(ERRNO.EINVAL);
+    completion(cp.commands.ack, { token: invalid.token });
+    pending();
+    const cancelledCompletion = completion(cp.commands.captureExecute);
+    expect(cancelledCompletion.effect).toBe(cp.effects.dispatch);
+    expect(cancelledCompletion.flags & cp.flags.executed).toBe(0);
+    expect(cancelledCompletion.token).toBeGreaterThan(captured.token);
+    expect(cancelledCompletion.syscall).toBe(captured.syscall);
+    expect(completionHolds()).toBe(1);
     // The queue address below is the canonical generated WAIT_HEADER, not the
     // allocator lock. It must remain locked until after DETACH selects cancel.
     const waitHeader = new Int32Array(memory.buffer, MEMORY_GROUP_WAIT_HEADER, 1);

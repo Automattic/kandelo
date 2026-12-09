@@ -178,22 +178,20 @@ describe("a module-backed base image", () => {
     // manifest -- the kernel parses its own section -- so the observable result
     // is that asking for the archive's ADDRESS starts a fetch, and starts it at
     // the rebased URL rather than the raw one the image recorded.
-    const { buildRootfsLazyWiring } =
+    const { buildRootfsResolution } =
       await import("../src/vfs/rootfs-lazy-archives");
     const fetched: string[] = [];
-    // The pipe takes no archive list — it fetches the address the kernel
-    // names. What this still shows is that the address the reader
+    // The resolution takes no archive list: it resolves the address the
+    // kernel names. What this still shows is that the address the reader
     // produced is the one a fetch goes to, rebased and all.
-    const { deferredProvider } = buildRootfsLazyWiring(async (url) => {
+    const { resolution } = buildRootfsResolution(async (url) => {
       fetched.push(url);
-      return new Uint8Array(4242);
-    });
-    // -11 is EAGAIN: a fetch began. Asserting the address that was FETCHED is
-    // what makes this a test — a provider handed any address at all answers
-    // EAGAIN, so the return value alone would pass without the reconstruction
-    // being right.
-    expect(deferredProvider("/kandelo/archives/tool.zip", 0n, new Uint8Array(8)))
-      .toBe(-11);
+      return 0;
+    }, () => ({ resolveData: async () => 0, resolveRestart: async () => 0, resolveEnd: async () => 0 }));
+    // 0: a resolution began. Asserting the address that was FETCHED is what
+    // makes this a test — any address starts a resolution, so the return
+    // value alone would pass without the reconstruction being right.
+    expect(resolution.resolve(1, "/kandelo/archives/tool.zip", 4242, false)).toBe(0);
     expect(fetched).toEqual(["/kandelo/archives/tool.zip"]);
   });
 

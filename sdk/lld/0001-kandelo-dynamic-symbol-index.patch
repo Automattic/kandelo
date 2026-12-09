@@ -1,3 +1,32 @@
+# wasm-ld for Kandelo's process-owned dynamic loading
+#
+# Purpose:
+# - Config.h, Driver.cpp, Options.td: add --kandelo-side-dynsym, which
+#   emits a module-relative dynamic symbol index for a shared object, and
+#   --kandelo-fork-for-plugins, which the SDK driver passes for an
+#   executable linked with -ldl, and its negation, which a build passes
+#   after it to declare that the program's plugins never fork.
+# - Driver.cpp: export a linked fork when the module mapper import is live,
+#   so side modules can bind the process fork entry.
+# - MarkLive.cpp: with --kandelo-fork-for-plugins and a live module mapper,
+#   keep fork live so the program can coordinate plugins that fork. A
+#   threaded program without -ldl no longer keeps fork: the instrumenter's
+#   table barriers reconcile its Workers' tables without it.
+# - SyntheticSections.cpp, Writer.cpp: give exported functions fixed table
+#   slots and write the dynamic symbol index libc reads in guest memory.
+#
+# Reason: Kandelo's dlopen runs in libc against a process-owned symbol
+# index (docs/architecture.md, dynamic loading). Upstream wasm-ld has no
+# index of table slots that a guest loader can read, and no way to keep the
+# fork entry only for programs that load plugins.
+#
+# Justification: these are linker outputs Kandelo's loader ABI consumes;
+# no build flag of upstream wasm-ld produces them. The loader tests in
+# host/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
+# them.
+#
+# Exit: none while Kandelo's loader reads this index; revisit if upstream
+# wasm-ld gains a dynamic symbol table for executables.
 --- a/lld/wasm/Config.h
 +++ b/lld/wasm/Config.h
 @@ -62,0 +63,2 @@
@@ -5,13 +34,14 @@
 +  bool kandeloForkForPlugins;
 --- a/lld/wasm/Driver.cpp
 +++ b/lld/wasm/Driver.cpp
-@@ -540,0 +541,2 @@
+@@ -540,0 +541,3 @@
 +  ctx.arg.kandeloSideDynsym = args.hasArg(OPT_kandelo_side_dynsym);
-+  ctx.arg.kandeloForkForPlugins = args.hasArg(OPT_kandelo_fork_for_plugins);
-@@ -594,0 +597,2 @@
++  ctx.arg.kandeloForkForPlugins = args.hasFlag(
++      OPT_kandelo_fork_for_plugins, OPT_no_kandelo_fork_for_plugins, false);
+@@ -594,0 +598,2 @@
 +  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
 +    error("--kandelo-side-dynsym requires --shared");
-@@ -1520,1 +1524,10 @@
+@@ -1520,1 +1525,10 @@
    markLive();
 +
 +  // Side modules can bind the process fork entry when the main program
@@ -26,16 +56,15 @@
 +++ b/lld/wasm/MarkLive.cpp
 @@ -26,0 +27 @@
 +#include "lld/Common/ErrorHandler.h"
-@@ -143,0 +145,17 @@
+@@ -143,0 +145,16 @@
 +
-+  // A pthread Worker's table needs reconciliation after a module is
-+  // mapped. Explicit SDK -ldl also requests activation support for
-+  // instrumented plugins when named loading survives the final link.
++  // Explicit SDK -ldl requests fork support for plugins when named loading
++  // survives the final link. Threads alone do not: wasm-fork-instrument
++  // gives a program that can map modules table barriers that reconcile each
++  // pthread Worker's table, with or without fork.
 +  Symbol *map = symtab->find("__kandelo_map_module_v1");
-+  Symbol *clone = symtab->find("kernel_clone");
-+  if (!ctx.arg.shared && map && map->isLive() && isa<UndefinedFunction>(map) &&
-+      (ctx.arg.kandeloForkForPlugins ||
-+       (clone && clone->isLive() && isa<UndefinedFunction>(clone)))) {
++  if (!ctx.arg.shared && ctx.arg.kandeloForkForPlugins && map &&
++      map->isLive() && isa<UndefinedFunction>(map)) {
 +    auto *fork = dyn_cast_or_null<DefinedFunction>(symtab->find("fork"));
 +    if (!fork) {
 +      error("Kandelo plugin fork support requires the SDK fork entry");
@@ -46,11 +75,12 @@
 +  }
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
-@@ -72,0 +73,5 @@
+@@ -72,0 +73,6 @@
 +def kandelo_side_dynsym: F<"kandelo-side-dynsym">,
 +  HelpText<"Emit Kandelo's module-relative dynamic symbol index for a shared object">;
-+def kandelo_fork_for_plugins: F<"kandelo-fork-for-plugins">,
-+  HelpText<"Retain fork support when the executable uses named module loading">;
++defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
++  "Retain fork support when the executable uses named module loading",
++  "Do not retain fork support for loaded modules (default)">;
 +
 --- a/lld/wasm/SyntheticSections.cpp
 +++ b/lld/wasm/SyntheticSections.cpp

@@ -67,7 +67,7 @@ import type { LazyFetch } from "./vfs/lazy-download-event";
 import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
 import { OpfsImageReader } from "./vfs/opfs-image-reader";
 import { openOpfsFileReference } from "./vfs/opfs-file-reference";
-import { DeferredByteSpool } from "./vfs/deferred-byte-spool";
+import type { ResolvedStore } from "./vfs/resolved-store";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { OpfsOverlayStorageFile } from "./vfs/overlay-storage";
@@ -211,7 +211,7 @@ let liveOverlayCompactor: LiveFilesystemCompactor | null = null;
 let overlayGenerationMetadata: OverlayGenerationMetadata | null = null;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
-let deferredByteSpool: DeferredByteSpool | undefined;
+let resolvedStore: ResolvedStore | undefined;
 let workerAdapter: BrowserWorkerAdapter;
 let io: VirtualPlatformIO;
 const vfsChangeSubscriptions = new Map<string, () => void>();
@@ -1302,7 +1302,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   }
   if (v3Identity !== undefined || rootImage.has()) {
     if (v3Identity !== undefined || msg.experimentalFixedPersistenceName !== undefined || msg.experimentalResizablePersistenceName !== undefined) {
-      deferredByteSpool = await DeferredByteSpool.open(() => openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName), kernelWorker.rootfsTransportMetadataBudget());
+      resolvedStore = await openOpfsDeferredByteStorage(msg.experimentalResizablePersistenceName ?? msg.experimentalFixedPersistenceName);
     }
     finalizeRootfsTransport = configureRootfsOverlayFromImage(kernelWorker, {
       ...(v3Identity !== undefined ? { standaloneVolume: true as const } : {
@@ -1316,7 +1316,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       foreignPrefixes: rootfsForeignPrefixes,
       nosuid: rootImage.nosuid(),
       lazyFetcher: rootfsLazyFetcher,
-      deferredByteSpool,
+      resolvedStore,
       lazyUrlBase: msg.lazyUrlBase,
       lazyUrlMap: msg.lazyUrlMap,
       lazyAssetDirectory: msg.lazyAssetDirectory,
@@ -4745,8 +4745,8 @@ async function performDestroy() {
     storageCleanupFailure = { error };
   }
   try {
-    await deferredByteSpool?.close();
-    deferredByteSpool = undefined;
+    await resolvedStore?.close();
+    resolvedStore = undefined;
   } catch (error) {
     storageCleanupFailure = { error: storageCleanupFailure === null ? error
       : new AggregateError([storageCleanupFailure.error, error], "kernel storage cleanup failed") };
@@ -4796,7 +4796,7 @@ async function handleDestroy(
     processMemoryFactory?.dispose(
       processMemoryCreators.closedAdmissionCancellation("process memory construction"),
     );
-    deferredByteSpool?.cancelTransfers();
+    kernelWorker?.disposeRootfsDeferredTransport();
     const result = await destroy;
     respond(msg.requestId, result);
   } catch (error) {

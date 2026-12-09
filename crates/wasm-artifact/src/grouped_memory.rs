@@ -7,23 +7,22 @@ use crate::{
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use serde::Deserialize;
 use wasm_posix_program_abi::program_extensions::{
-    kgpu_v2, klog_v1, loader_v1, memory_group_growth_v1 as growth,
-    memory_group_v3 as G, psync_v1, stack_fault_v1, stack_v1, stat_cache_v1,
+    memory_group_growth_v1 as growth, memory_group_v3 as G,
 };
 use wasmparser::{Parser, Payload, TypeRef};
 
 const LIMIT: usize = 4096;
-const SUPPORTED: &[&str] = &[
-    stack_v1::MODULE,
-    klog_v1::MODULE,
-    kgpu_v2::MODULE,
-    loader_v1::MODULE,
-    psync_v1::MODULE,
-    stat_cache_v1::MODULE,
-    stack_fault_v1::MODULE,
-    G::MODULE,
-    growth::MODULE,
-];
+/// Every implemented extension plus the two grouped-memory modules, as the
+/// host's `GROUPED_WORKER_EXTENSIONS` composes them. A grouped executable is
+/// fork-instrumented like any program, so it may require
+/// `kandelo.fork-tables.v1`.
+fn supported_extensions() -> Vec<&'static str> {
+    crate::program_extensions::IMPLEMENTED
+        .iter()
+        .copied()
+        .chain([G::MODULE, growth::MODULE])
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroupedMemoryLayout {
@@ -473,7 +472,7 @@ pub fn describe_failures(
     policy: &ArtifactPolicy<'_>,
 ) -> ArtifactPolicyReport {
     let mut report =
-        describe_facts_policy_failures_with_extensions(bytes, facts, policy, SUPPORTED);
+        describe_facts_policy_failures_with_extensions(bytes, facts, policy, &supported_extensions());
     if let Err(error) = read_layout(bytes) {
         report.failures.push(error);
     }
@@ -637,6 +636,24 @@ mod tests {
                 .is_acceptable()
         );
         assert!(read_layout(&ordinary).is_err());
+    }
+    #[test]
+    fn grouped_support_admits_the_fork_tables_extension() {
+        // A fork-instrumented grouped executable owns its resume table and
+        // imports the fork-tables accessors instead of the ABI-56 env tables.
+        let bytes = module(
+            &format!(
+                r#"{IMPORT}
+                (import "kandelo.fork-tables.v1" "__kandelo_fork_resume_peek_v1" (func(param i32)(result i32)))
+                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_get_v1" (func(param i32)(result anyref)))
+                (import "kandelo.fork-tables.v1" "__kandelo_fork_gc_transit_set_v1" (func(param i32 anyref)))
+                (table(export "__kandelo_fork_resume_table_v1") 0 funcref)"#
+            ),
+            &metadata(|_| {}),
+        );
+        let facts = crate::read_artifact_facts(&bytes).unwrap();
+        let report = describe_failures(&bytes, &facts, &ArtifactPolicy::default());
+        assert!(report.is_acceptable(), "{:?}", report.failures);
     }
     #[test]
     fn rejects_layout_limits_versions_profiles_and_unknown_protocols() {

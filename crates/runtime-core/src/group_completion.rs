@@ -933,6 +933,24 @@ impl ProcessTable {
         }
         reply
     }
+    fn group_channel_dispatch_reply(
+        &mut self,
+        receipt: ReceiptRecord,
+        token: u64,
+        host: &mut dyn HostIO,
+    ) -> Result<wasm_posix_shared::group_completion::Reply, Errno> {
+        use wasm_posix_shared::group_completion::effect as E;
+        match self.dispatch_group_channel_request(receipt, token, host) {
+            Ok(effect) => Ok(self.encode_completion_effect(receipt, token, effect)),
+            Err(Errno::ENOMEM) => {
+                let mut reply = self.completion_reply(receipt, token, E::RETRY);
+                reply.delay = 10;
+                Ok(reply)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn group_completion_control(
         &mut self,
         request: wasm_posix_shared::group_completion::Request,
@@ -945,12 +963,21 @@ impl ProcessTable {
                 self.bind_group_completion_channel(record, request.channel)?;
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
-            C::CAPTURE => {
+            C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE => {
                 let call = match self.capture_group_channel_request(record, host) {
                     Ok(call) => call,
                     Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
                     Err(error) => return Err(error),
                 };
+                // The intrinsic can complete during dispatch and select a
+                // different task's interrupt token. Expose the caller's token
+                // to the host first for that path and automatic completion.
+                if request.command != C::CAPTURE
+                    && !call.automatic
+                    && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1
+                {
+                    return self.group_channel_dispatch_reply(record, call.token, host);
+                }
                 let mut reply = self.completion_reply(record, call.token, E::CAPTURED);
                 if call.automatic {
                     reply.flags |= F::AUTOMATIC;
@@ -967,17 +994,7 @@ impl ProcessTable {
                 request.errno,
             )?,
             C::POLL => {}
-            C::DISPATCH => {
-                let effect = match self.dispatch_group_channel_request(record, request.token, host) {
-                    Ok(effect) => effect,
-                    Err(Errno::ENOMEM) => {
-                        let mut reply = self.completion_reply(record, request.token, E::RETRY);
-                        reply.delay = 10; return Ok(reply);
-                    }
-                    Err(error) => return Err(error),
-                };
-                return Ok(self.encode_completion_effect(record, request.token, effect));
-            }
+            C::DISPATCH => return self.group_channel_dispatch_reply(record, request.token, host),
             C::RETURNED => {
                 let mut binding = self.completion_binding(record)?;
                 let call = binding.call.filter(|call| call.token == request.token).ok_or(Errno::ESRCH)?;

@@ -257,7 +257,8 @@ host_close(handle) → 0
 host_fstatat(dir_handle, name, flags, buf) → 0
 host_fstat(handle, buf) → 0
 host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
-host_fetch_deferred(uri, buf, len, offset, …) → bytes | -errno (a file the image only names)
+host_resolve_resource(request, uri, size, reload) → 0 | -errno (start resolving a file the image only names)
+host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
 host_getrandom(buf, len) → bytes
 host_connect(addr, port) → handle
 host_send(handle, buf, len) → bytes_sent
@@ -1942,7 +1943,8 @@ Descriptor-backing arenas retain ordinary I/O credit for their actual slot
 capacity, including free slots. A new value is published only after fallible
 arena preparation; eventfd, timerfd, signalfd, memfd, epoll, procfs, synthetic
 regular-file and PCM creation propagate refusal through their prepared
-descriptor. PCM backing admission precedes the exclusive transport claim.
+descriptor. PCM backing admission happens after a mixer voice is reserved;
+a refused backing releases that voice.
 An arena slot remains occupied while a shared mapping pins its value after the
 final descriptor closes, and cannot alias a newly created object until final
 unpin. Payload credit follows that same lifetime, independently of retained
@@ -2836,7 +2838,14 @@ write-through backing retains dirty pages, it first persists that already
 accepted prefix, releases the resulting clean cache, and retries the same
 immutable source page once against its advanced comparison snapshot. This
 avoids needing a whole mapping of dirty cache in addition to its retained
-snapshots. Ordinary publication adds no per-page flush. A failed pressure
+snapshots. Waiting for that refusal is not enough when persisting needs
+I/O memory too, as the journaled persistent root filesystem's writes do:
+the refusal leaves nothing to stage the flush in. So once the I/O budget
+is half used, publication to a write-through backing also persists each
+persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
+starts writeback at its dirty limit; a refused early flush keeps its pages
+dirty for the refusal path. Below that, publication adds no per-page
+flush. A failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
@@ -4496,8 +4505,7 @@ status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
 
 Clean journal reads evict old payloads before retrying admission. Verified reads
-reclaim local chunks and inactive verification tables, then can reclaim other
-read-cache owners while keeping the current verification identity. Journal
+reclaim their local chunks, then can reclaim other read-cache owners. Journal
 cache reclamation uses a nonblocking lock attempt so nested I/O cannot deadlock
 on a journal already borrowed by its caller. Persistent writes reclaim clean
 read caches at half ordinary I/O allowance before staging another chunk. These
@@ -4564,17 +4572,17 @@ A deferred file is one the image names but does not carry: a URL-backed lazy
 file, or a member of a lazy ZIP archive. The image records its real size, the
 URI its bytes live at, and the SHA-256 digest they must hash to. `stat` and
 directory listing never fetch. The first read or exec asks the host for the
-bytes with `host_fetch_deferred(uri, ...)`; the host fetches the URI through
-its lazy transport (`buildRootfsLazyWiring`), answers `EAGAIN` while the fetch
-is in flight, and the guest's ordinary retry finishes the read once the bytes
-land. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. A digest-declared
-member moves out of that cache into its file when the file is materialized,
-so one copy of the member stays resident, not two. When the kernel heap cannot
-hold the archive, the extracted member or the materialized file, the read
-fails with `ENOMEM`; the kernel survives and a later read can succeed once
-memory is free. Persistent roots use the bounded
-positioned path below. Archives may be sealed into atomic
+kernel to resolve the URI: it asks the host (`host_resolve_resource`), the host
+resolves it through its lazy transport (`buildRootfsResolution`) and hands
+every byte to the kernel (`kernel_resolve_data`), and reads answer `EAGAIN`
+until the kernel holds and has checked the bytes; the guest's ordinary retry
+then finishes the read. Ephemeral roots check an archive's digest before caching its whole body
+and extracted members in kernel memory, without eviction. A member moves out
+of that cache into its file when the file is materialized, so one copy of the
+member stays resident, not two. When the kernel heap cannot hold the archive,
+the extracted member or the materialized file, the read fails with `ENOMEM`;
+the kernel survives and a later read can succeed once memory is free.
+Persistent roots use the bounded positioned path below. Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -4586,27 +4594,47 @@ spools downloaded bytes into a temporary host file: an unlinked file in the
 Node session directory, or an OPFS scratch file in the browser. That cache can
 consume host storage (and browser origin quota) without reducing guest `df`
 availability. Copying the content into a guest-owned file or modifying a
-lazy file charges the resulting guest allocation normally. Ephemeral rootfs
+lazy file charges the resulting guest allocation normally. (The scratch
+store is the kernel's resolved-resource store, below.) Ephemeral rootfs
 and unlimited scratch mounts currently report nominal, constant capacity and
 free space; they do not measure live allocation or available host memory.
 
 Persistent digest-declared reads do not turn deferred descriptors into embedded
-checkpoint content. The Rust verified-read cache authenticates the complete
-file in 1 MiB windows, retaining at most 8 MiB of per-chunk SHA-256 tables
-across 64 files and four 1 MiB data chunks. A cache miss authenticates fetched
-bytes against the previously authenticated chunk hash before exposing them;
-transport bytes are not assumed immutable. Evicting a file's table requires
-whole-file verification again. A file too large for one table uses a bounded
-verified-window fallback, rehashing the file for each window; that path has
-not met a throughput acceptance gate. Rejecting a shared URI clears every
-dependent verification proof so prefetch must wait for replacement transport
-bytes.
+checkpoint content. A deferred resource belongs to the kernel from its first
+byte (`runtime-core::resolved`). The host resolves the URI the image recorded
+by whatever means it has and hands the bytes over as they arrive
+(`kernel_resolve_data`, at most 64 KiB per call, a transport limit); the
+kernel writes them into its scratch store. Checking is a separate part of
+the kernel (`runtime-core::resolved::check`) that sees only how many bytes
+are stored and whether the transfer has ended. It hashes stored bytes as
+they arrive, at most 64 KiB per background step (`kernel_background_step`),
+so a large file that arrives in one burst is still hashed in bounded steps
+and never inside a transfer call or a read. The kernel asks for steps with
+`host_kernel_wake`; the host runs one step per task on the Worker's
+immediate queue, between other work, while the kernel reports more. Every
+transfer call and every step is ordinary kernel ingress: it runs on its own
+task, through the kernel entry gate and in order behind ingress already
+queued there, such as audio frames. A transfer that called the kernel
+directly would be refused whenever other ingress was queued, and its file
+would fail to read. Each
+resource keeps its own check, reset whenever its stored bytes are
+rewritten. Every other step goes to the oldest resource with work, and the
+rest go through resources in order of age, so a stream of new files cannot
+hold up an older one. A resource becomes readable once checked; a read then compares the
+recorded digest with the one its file declared, which hashes nothing, and
+copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
+the read fails with `EIO`, the kernel forgets them and every cached chunk,
+and the next read resolves them again with `reload` set, so the host bypasses
+its caches. Archive members are decoded from an accepted archive and are not
+hashed again, and image files are covered by the image's own block checks.
+Hashing at read time, the previous design, held the shared kernel Worker for
+150 to 400 ms per file under file-heavy browser loads, and repeated the work
+on every pass over a large tree.
 
 Persistent archive reads do not retain a whole ZIP or decoded member. Rust
-authenticates raw archive bytes before interpreting their directory, using a
-separate verified-read cache with the same 8 MiB hash-table / 64-object and
-four 1 MiB chunk limits. File and archive caches have independent local
-caps, not a combined 12 MiB cache cap. Both compete for the shared admitted
+accepts raw archive bytes by their arrival digest before interpreting their
+directory, and keeps a separate cache of four 1 MiB raw archive chunks. File
+and archive chunk caches have independent local caps. Both compete for the shared admitted
 Rust I/O allowance; neither local cap reserves extra capacity outside it.
 Legacy resources without an expected
 digest remain unverified against an authoritative source identity.
@@ -4654,25 +4682,21 @@ reads preserve deferred archive identity and URI/digest metadata in snapshots;
 external resources remain an offline dependency unless separately mirrored.
 Ephemeral write-copy-on-write behavior is unchanged.
 
-Persistent roots stage deferred transport in one private temporary byte file
-per kernel worker instead of retaining completed resources as JavaScript
-arrays. `DeferredByteSpool` serializes downloads, applies the native declared
-transfer bound, and streams each response into positioned storage. Native URIs
-remain the staging identities; deployment aliases are
-resolved only at the fetch boundary and cannot share writable staging extents.
-Storage reads and writes use at most 64 KiB per storage call; OPFS uses one
-64 KiB nonshared
-bounce buffer because kernel destinations can be shared Wasm memory. Retrying
-or rejecting a URI reuses its extent rather than appending another complete
-copy. Extents grow from received bytes, not the declared maximum, so a short
-response cannot reserve a resource-sized hole before the next download. A
-growing retry can relocate its prefix with at most 64 KiB of copy scratch;
-other URI extents remain unchanged. Retired extents are reclaimed with the
-temporary store, not by journal compaction. Only completed transfers become
-readable. Rust still verifies lengths,
-whole-file digests, and authenticated chunk reads; staging is not a second
-filesystem or content authority. Node's local asset responses also stream from
-their files rather than first reading a complete asset into a buffer.
+The kernel keeps resolved resources in one scratch store per kernel worker,
+which the host provides as plain positioned storage
+(`host_resolved_store_read`/`_write`): a private temporary file for
+persistent roots, or this worker's memory when there is no scratch file. The
+kernel lays it out. Each native URI owns one extent of its declared size,
+reserved when its first byte arrives; extents never move, so resolutions may
+arrive interleaved and no call copies bytes already stored. A retried or
+refused resolution reuses its URI's extent. Deployment aliases are resolved
+only at the host's fetch boundary and cannot share an extent. Storage reads
+and writes use at most 64 KiB per call; OPFS uses one 64 KiB nonshared bounce
+buffer because kernel destinations can be shared Wasm memory. Extents are
+reclaimed with the store, not by journal compaction. The host's transport
+applies the declared transfer bound and streams each response into the
+kernel; Node's local asset responses also stream from their files rather
+than first reading a complete asset into a buffer.
 
 Node unlinks the private temporary file immediately after opening it, so its
 descriptor owns the bytes until close or process death. This requires no-follow
@@ -4999,9 +5023,9 @@ deferred descriptions through reboot and checkpoint. Host transport and
 closed-asset buffers are not covered by that kernel ceiling.
 
 If native length or digest validation rejects a deferred body, the read fails
-with `EIO` without materializing it. `host_discard_deferred` evicts that
-transport body, changes its download progress from complete to error, and
-emits a `vfs-integrity` host diagnostic (also visible on the console). This
+with `EIO` without materializing it. The kernel forgets those bytes and tells
+the host (`host_resolution_rejected`), which changes the download's progress
+from complete to error and emits a `vfs-integrity` host diagnostic (also visible on the console). This
 remains visible even if the guest library handles `EIO` by omitting a font
 or other data. No automatic retry follows an integrity failure. A later
 explicit read requests `cache: "reload"`; the browser service worker evicts
@@ -5206,10 +5230,10 @@ Lazy progress events identify the resolved transport URL on both hosts,
 including deployment mappings and relative URL bases. Their stable transfer
 ID retains the image URI; neither progress nor URL mapping mutates the image.
 
-When native length or digest validation rejects a completed download,
-`host_discard_deferred` evicts only those transport bytes. The failed read
-returns `EIO` without changing the inode or automatically fetching again;
-a later explicit read can fetch a fresh response. Stream progress remains
+When native length or digest validation rejects a completed download, the
+kernel forgets only those bytes. The failed read returns `EIO` without
+changing the inode or automatically fetching again; a later explicit read
+resolves a fresh response, bypassing host caches. Stream progress remains
 a host transfer observation, independent of native materialization.
 
 ### Default mount layout
@@ -5866,6 +5890,26 @@ registered for the destination port. The guest end of a service connection
 uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
 broadcast addresses, addresses in the session subnet, and duplicate endpoints.
 
+The host runtime uses two services of its own on `192.0.2.1`: linux-run
+(ports 7022 and 7023, [docs/linux-run.md](linux-run.md)) and, on Node only,
+SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
+host to run a compile, link, archive or symbol-listing command natively. The
+guest process stays the tool's process, and its pid, standard streams,
+signals and exit status are the guest's. For each connection the service
+starts the native driver's supervisor (`kandelo-cc delegate`) and passes
+the connection's bytes through without reading them. The supervisor
+decides everything the guest sees: whether the operator listed the
+program, whether every guest path maps onto a host-backed mount, the
+tool's output and its exit status. It runs the tool in an operating system
+sandbox (`sandbox-exec` on macOS, Landlock on Linux) that confines it to
+the mounts, the SDK copy and the native toolchain, and refuses every run
+where it cannot. A refusal, or no service at all, runs the tool in the
+guest. The protocol and the policy live in the Rust driver
+(`crates/kandelo-cc/src/delegate/`). The service supplies only what the
+host owns: the connection, a native copy of the guest SDK, the operator's
+configuration, and killing native processes when the machine goes away. See
+[Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
+
 Both ends use `RemoteTcpEngine` over a MessagePort bounded by
 `SegmentPortBridge`, sharing the session's rules for flow control, half-close
 and reset. The kernel decides readiness from the engine's reported state.
@@ -6338,36 +6382,63 @@ Audio model.
                  |
           OSS /dev/dsp frontend
                  |
-        Kandelo PCM stream core
-   format + geometry + monotonic cursors
+   Kandelo PCM core: one voice per open
+   format + geometry + volume + position
                  |
+     Rust mixer: convert, sum, clip
+                 |
+   48 kHz stereo S16 device stream in the
        shared bounded PCM transport
           /                    \
  Browser AudioWorklet      Node clocked sink
 ```
 
-The PCM core owns requested and actual format, sample rate and channel count;
-fragment geometry; 64-bit monotonic producer, consumer, and discard positions;
-started, stopped, and draining state; reset generation; underrun count; and
-write/drain waiters. The OSS frontend translates fixed-width `soundcard.h`
-arguments into that model. No Web Audio concept appears in the guest ABI.
-Configuration fields are published under a configuring flag and become visible
-as one generation. Finishing a drain also advances the generation, so host
-resamplers reset their phase before the next logical playback stream.
+Every `open()` of `/dev/dsp` gets its own virtual channel (a *voice*,
+`crates/runtime-core/src/audio/mixer.rs`), as FreeBSD's vchans do. A voice
+owns its requested and actual format, sample rate and channel count; fragment
+geometry and a bounded ring of exactly that capacity in its own format;
+played position; started, stopped and draining state;
+reset generation; underrun count; and its write/drain waiters. To its program
+it behaves like an exclusive device. The OSS frontend translates fixed-width
+`soundcard.h` arguments into that model. No Web Audio concept appears in the
+guest ABI.
 
-There is one physical/default playback device and, initially, one exclusive
-stream. Ownership belongs to the open file description (OFD): `dup()` and
-descriptors inherited through `fork()` share the stream, while a distinct
-`open()` returns `EBUSY`. A surviving non-`CLOEXEC` descriptor keeps the same
-stream across `exec`. There is no kernel mixer, routing policy, capture stream,
-or concatenation of data from unrelated writers.
+Ownership belongs to the open file description (OFD): `dup()` and descriptors
+inherited through `fork()` share one voice, and a surviving non-`CLOEXEC`
+descriptor keeps it across `exec`. A distinct `open()` gets a distinct voice.
+At most 16 voices exist (FreeBSD's default `hw.snd.maxautovchans`); the next
+`open()` returns `EBUSY`. There is no capture stream or routing policy.
+
+The Rust mixer converts each voice to one fixed **device stream** (48 kHz,
+stereo, signed 16-bit) with linear interpolation in 32.32 fixed point, sums
+in 32 bits and saturates. A 48 kHz stereo
+S16 voice passes through bit for bit. The device stream is the only thing the
+transport carries, so hosts stay transports and the same Rust runs on Node,
+the browser and Wasmtime. Its configuration is published, under a configuring
+flag as one generation, only when the device goes from closed to open; it
+never changes while anything plays.
+
+The mix commits eagerly up to the shortest horizon among running voices, so
+every committed frame holds real data from every running voice and a lone
+voice keeps the latency and stall tolerance it had with an exclusive device.
+The audio clock also advances the mix: each reconcile keeps at least 256
+frames (5.33 ms) mixed ahead, and a clock that takes more (Node's paced sink,
+the legacy pull) first mixes what it takes. A running voice with nothing
+queued when the floor reaches it plays silence for its gap and records one
+underrun episode; the others keep playing, and while it underruns it no
+longer bounds the eager mix. Nothing is mixed past the last frame any voice
+has, so an idle device underruns truthfully. A voice opened mid-playback
+starts where the already-mixed audio ends. See
+[the design record](superpowers/specs/2026-12-04-oss-virtual-channels-design.md).
 
 The transport reserves one 64 KiB PCM ring plus a 128-byte fixed-width control
-header in the kernel's shared Wasm memory: 65,664 bytes total. The active queue is latency-sized:
-four 1024-byte fragments (4096 bytes) by default, and `SETFRAGMENT` may select
-another geometry up to the 64 KiB physical bound. At the default 48 kHz,
-stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. The
-Node's sink receives a descriptor for this same memory. Browser presentation
+header in the kernel's shared Wasm memory: 65,664 bytes total. Each voice's
+queue is latency-sized: four 1024-byte fragments (4096 bytes) by default, and
+`SETFRAGMENT` may select another geometry up to 64 KiB. At the default 48 kHz,
+stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. A
+voice's delay and free space count its mixed-but-unplayed frames, so mixing
+ahead never deepens a program's buffer. Node's sink receives a descriptor for
+this same memory. Browser presentation
 uses an independent bounded mirror with the same absolute cursors and queue
 capacity, as described below. Browser-engine Float32 render buffers are
 transient.
@@ -6390,13 +6461,16 @@ monotonic cursors and wakes writers, poll waiters, and drain waiters. Running
 out of queued frames is an underrun and produces silence; it does not move the
 producer or overwrite old frames.
 
-An explicit final `close()` drains to the audio clock before releasing the
-exclusive device. `SNDCTL_DSP_RESET` is the explicit discard operation for an
-application that does not want to drain. Exit, `CLOEXEC`, and forced teardown
-cannot keep a syscall alive, so a queued tail becomes an orphan drain: the
-device remains exclusive until the host consumes that tail, then releases
-automatically. This prevents a final buffer from being truncated or joined to
-the next opener's stream. Caught signals interrupt a blocked write, `SYNC`, or
+An explicit final `close()` drains that voice to the audio clock; other voices
+keep playing. `SNDCTL_DSP_RESET` is the explicit discard operation for an
+application that does not want to drain; mixed frames are discarded from the
+device queue only when no other voice has audio there. Exit, `CLOEXEC`, and
+forced teardown cannot keep a syscall alive, so a queued tail becomes an
+orphan: it keeps playing, but it never holds the device. Once the whole tail
+is mixed into the device ring the voice is released, even while the audio
+clock is stopped (a page whose audio never started), and when all voices are
+taken the oldest orphan gives up its unmixed bytes before an `open()` fails.
+Caught signals interrupt a blocked write, `SYNC`, or
 explicit final close through the ordinary `EINTR` path. `SA_RESTART` restarts
 write and `SYNC`; an interrupted close leaves the descriptor valid for an
 explicit caller retry.
@@ -6473,15 +6547,33 @@ reproducible worklet hang class, not proof of the cause of an application
 checkpoint's missing acknowledgement.
 Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
 for headless execution, so callbacks cannot run at CPU speed. Its running tick
-follows the negotiated fragment duration, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle.
+follows the device stream's 256-frame period, preserves fractional-frame drift,
+and falls back to 10 ms polling while idle. Each clock update first lets the
+mixer supply the frames it is about to take, then consumes; it does not mix
+again until the next update, so the sink reads exactly the consumed bytes for
+its optional observer after the update returns.
+
+`SYNC` and explicit close complete only when the voice's converter has emitted
+every frame it took (with a non-48 kHz stream it holds one input frame for
+interpolation) and the clock has played them. A running stream that simply
+stops writing plays out that held frame once the clock's floor reaches the
+end of its data, so its `GETODELAY` reaches zero. A write that arrives while
+the frame is still held continues from it. The held frame is mixed only while
+the device still has audio queued ahead of the clock, so it directly follows
+the audio before it. If the device has already run dry, for example because
+the kernel was busy past the queued audio, the mixer drops the frame and
+counts it as played. Mixed on its own after silence, one frame would be a
+click, and the AudioWorklet would count the silence after it as a second
+underrun. Free space counts the held frame as consumed, so a program that
+waits for its whole buffer to be free before writing again still makes
+progress.
 
 A permanent sink failure is distinct from recoverable browser suspension. The
 host latches a shared fatal flag and wakes the kernel: writes and drains fail
 with `EIO`, polling reports `POLLERR`, and final close discards the unplayable
-tail, releases ownership, and returns `EIO`. If the failure arrives after an
+tail, releases the voice, and returns `EIO`. If the failure arrives after an
 implicit close has orphaned a tail, reconciliation discards that unplayable
-tail and releases ownership; no descriptor remains to receive `EIO`. A
+tail and releases the voice; no descriptor remains to receive `EIO`. A
 suspended or interrupted `AudioContext` does not set that flag; it stops the
 consumer clock and applies normal queue backpressure until resume.
 
@@ -7328,7 +7420,10 @@ and the device's state (see "Display machines in the session and app" and
 The GPU worker starts at the first kick, and a group's backing is
 allocated at the first grouped launch
 ([shared memory groups](shared-memory-groups.md)), so a machine that never
-draws pays only for its construction. A deployment that does not serve
+draws pays only for its construction. Node resolves the executor through
+the binary resolver on first GPU use and keeps those bytes for worker
+restarts. This lets package recipes run text commands before the build
+publishes its program projection. A deployment that does not serve
 the GPU executor boots machines without a GPU: the device goes down at
 the first kick, KMS flips complete on the kernel worker's timer vblanks,
 and GL answers `ENODEV`. The device-level contract is in
@@ -10287,9 +10382,13 @@ registration. An exec replacement inherits the history. The browser reports
 Worker failure context while the registration is still live, and detaching
 the last registration releases the history.
 
-**Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
-
-**What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
+These changes failed the application benchmarks. Attribute syscall cost to the
+actual request before choosing a layer to optimize. A phase probe of `getpid`
+found that Worker scheduling and host dispatch and completion can take
+substantially longer than the Wasm handler itself. Grouped processes add
+Rust-owned capture, signal preparation and completion operations across the
+host adapter. Application workloads also include the work of their individual
+handlers. [Syscall round-trip measurements](measurements/2026-12-06-syscall-round-trip.md).
 
 ## Build System
 

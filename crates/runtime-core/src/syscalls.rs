@@ -948,6 +948,9 @@ fn commit_exec_state_impl(
             return Err(Errno::ESRCH);
         }
     }
+    // CPU time survives exec, but the new image's threads are counted on new
+    // channels from zero, so keep what the old image's threads used.
+    crate::cpu_time::fold_all_threads(proc, host);
     // Sibling threads parked in the kernel belong to the old image. Exec keeps
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.
@@ -5178,6 +5181,7 @@ pub fn cleanup_exiting_thread_with_state(
     // Its process-shared condition and barrier waits end with it; mutexes it
     // holds stay held (PTHREAD_MUTEX_STALLED, crate::pshared).
     unsafe { crate::pshared::global_pshared_table() }.cleanup_task(tid);
+    crate::cpu_time::fold_thread(proc, host, tid);
     let thread = proc.remove_thread(tid).ok_or(Errno::ESRCH)?;
     release_result?;
     Ok(thread)
@@ -7089,8 +7093,15 @@ fn stage_transfer_input(
             let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
                 .ok_or(Errno::EBADF)?;
             let read = pipe.peek(buf);
-            if read == 0 && !pipe.read_end_has_eof() {
-                return Err(Errno::EAGAIN);
+            if read == 0 {
+                // As sys_read: a failed writer's truncated data is an error,
+                // never end-of-file.
+                if let Some(error) = pipe.read_error() {
+                    return Err(error);
+                }
+                if !pipe.read_end_has_eof() {
+                    return Err(Errno::EAGAIN);
+                }
             }
             Ok((read, StagedTransferInput::KernelPipe { pipe_idx }))
         }
@@ -7140,6 +7151,42 @@ fn commit_staged_transfer_input(
                 .ok_or(Errno::EIO)
         }
     }
+}
+
+/// Read the next chunk of a sendfile, copy_file_range or splice.
+///
+/// The output may accept fewer bytes than were read, and a transfer must leave
+/// the rest unread for the next call. So every input with a non-consuming read
+/// (a positioned read, a regular file or memfd cursor, a kernel pipe) is
+/// staged, and the caller commits only the bytes the output took. Other
+/// inputs (host-delegated pipes, sockets, devices) can only be read, which
+/// consumes them; an append output refuses them in `stage_transfer_input`.
+fn read_transfer_chunk(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    in_fd: i32,
+    offset: Option<i64>,
+    out_fd: i32,
+    output: &TransferOutput,
+    buf: &mut [u8],
+) -> Result<(usize, Option<StagedTransferInput>), Errno> {
+    let stage = offset.is_some() || matches!(output, TransferOutput::Append) || {
+        let in_idx = resolve_io_ofd(proc, in_fd)?;
+        let ofd = proc.ofd_table.get(in_idx).ok_or(Errno::EBADF)?;
+        // When input and output share one open file description, the write
+        // moves the cursor a staged read would commit, so read it instead.
+        in_idx != resolve_io_ofd(proc, out_fd)?
+            && match ofd.file_type {
+                FileType::Regular | FileType::MemFd => true,
+                FileType::Pipe => ofd.host_handle < 0,
+                _ => false,
+            }
+    };
+    if stage {
+        let (read, staged) = stage_transfer_input(proc, host, in_fd, offset, buf)?;
+        return Ok((read, Some(staged)));
+    }
+    Ok((sys_read(proc, host, in_fd, buf)?, None))
 }
 
 enum TransferOutput {
@@ -7338,42 +7385,18 @@ pub fn sys_sendfile(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                in_fd,
-                (offset >= 0).then_some(cur_offset),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if offset >= 0 {
-            match sys_pread(proc, host, in_fd, &mut buf[..to_read], cur_offset) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, in_fd, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            in_fd,
+            (offset >= 0).then_some(cur_offset),
+            out_fd,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
 
         if n == 0 {
@@ -7440,42 +7463,18 @@ pub fn sys_copy_file_range(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                fd_in,
-                off_in.map(|_| cur_off_in),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if off_in.is_some() {
-            match sys_pread(proc, host, fd_in, &mut buf[..to_read], cur_off_in) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, fd_in, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            fd_in,
+            off_in.map(|_| cur_off_in),
+            fd_out,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
         if n == 0 {
             break; // EOF
@@ -10894,6 +10893,9 @@ fn cleanup_process_for_exit(
 ) {
     assert!(!proc.prepared_exec_targets.has_retiring(),
         "uncertain executable close requires real host cleanup containment");
+    // The parent's wait reports the whole process's CPU time. Read the
+    // threads' counts before their channels go away.
+    crate::cpu_time::fold_all_threads(proc, host);
     if proc.psync_admitted {
         crate::wait_park::retire_process(proc.pid);
         let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
@@ -11084,15 +11086,40 @@ fn is_encoded_process_cpu_clock_id(clock_id: u32) -> bool {
     (clock_id as i32) < 0 && (clock_id & 7) == 2
 }
 
+/// musl/Linux encode a thread CPU clock as (-tid-1)*8 + 6
+/// (`pthread_getcpuclockid`), negative like the process encoding.
+fn is_encoded_thread_cpu_clock_id(clock_id: u32) -> bool {
+    (clock_id as i32) < 0 && (clock_id & 7) == 6
+}
+
+/// The CPU-time clock a clock ID names. An encoded ID of 0 names the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuClock {
+    Process(u32),
+    Thread(u32),
+}
+
+pub fn cpu_clock(proc: &Process, tid: u32, clock_id: u32) -> Option<CpuClock> {
+    use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+    let encoded = (!((clock_id as i32) >> 3)) as u32;
+    match clock_id {
+        CLOCK_PROCESS_CPUTIME_ID => Some(CpuClock::Process(proc.pid)),
+        CLOCK_THREAD_CPUTIME_ID => Some(CpuClock::Thread(tid)),
+        id if is_encoded_process_cpu_clock_id(id) => {
+            Some(CpuClock::Process(if encoded == 0 { proc.pid } else { encoded }))
+        }
+        id if is_encoded_thread_cpu_clock_id(id) => {
+            Some(CpuClock::Thread(if encoded == 0 { tid } else { encoded }))
+        }
+        _ => None,
+    }
+}
+
 fn host_clock_id(clock_id: u32) -> Result<u32, Errno> {
     use wasm_posix_shared::clock::*;
 
     match clock_id {
-        CLOCK_REALTIME
-        | CLOCK_MONOTONIC
-        | CLOCK_PROCESS_CPUTIME_ID
-        | CLOCK_THREAD_CPUTIME_ID
-        | CLOCK_BOOTTIME => Ok(clock_id),
+        CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME => Ok(clock_id),
         // Linux exposes coarse variants to libc consumers such as MariaDB.
         // Kandelo's hosts do not maintain separate coarse clock sources, so
         // preserve the clock domain while using the corresponding canonical
@@ -11100,25 +11127,44 @@ fn host_clock_id(clock_id: u32) -> Result<u32, Errno> {
         // first filesystem operation.
         CLOCK_REALTIME_COARSE => Ok(CLOCK_REALTIME),
         CLOCK_MONOTONIC_COARSE => Ok(CLOCK_MONOTONIC),
-        // clock_getcpuclockid() encodes a process clock as (-pid-1)*8 + 2.
-        // Kandelo does not yet account CPU time per process, so preserve the
-        // documented elapsed-time approximation without letting the host
-        // mistake an encoded ID for CLOCK_REALTIME.
-        id if is_encoded_process_cpu_clock_id(id) => Ok(CLOCK_PROCESS_CPUTIME_ID),
         _ => Err(Errno::EINVAL),
     }
 }
 
+/// clock_gettime. CPU-time clocks read `crate::cpu_time`'s accounting: the
+/// process's own, or one of its threads'. Another process's clock is looked
+/// up by the caller, which holds the process table ([`cpu_clock`]); here it
+/// is `EINVAL`, as is a thread outside this process (Linux's rule).
 pub fn sys_clock_gettime(
-    _proc: &Process,
+    proc: &Process,
     host: &mut dyn HostIO,
+    tid: u32,
     clock_id: u32,
 ) -> Result<WasmTimespec, Errno> {
+    if let Some(clock) = cpu_clock(proc, tid, clock_id) {
+        let time = match clock {
+            CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host)?,
+            CpuClock::Thread(thread) if thread == proc.pid || proc.get_thread(thread).is_some() => {
+                crate::cpu_time::thread_cpu(host, proc.pid, thread)?
+            }
+            _ => return Err(Errno::EINVAL),
+        };
+        return Ok(cpu_timespec(time));
+    }
     let (sec, nsec) = guest_clock_now(host, host_clock_id(clock_id)?)?;
     Ok(WasmTimespec {
         tv_sec: sec,
         tv_nsec: nsec,
     })
+}
+
+/// A CPU clock reading: the user and system time together.
+pub fn cpu_timespec(time: crate::cpu_time::CpuTime) -> WasmTimespec {
+    let ns = time.total_ns();
+    WasmTimespec {
+        tv_sec: (ns / 1_000_000_000) as i64,
+        tv_nsec: (ns % 1_000_000_000) as i64,
+    }
 }
 
 /// What the calling guest task reads from `host_clock_id`. An image-build
@@ -11163,8 +11209,9 @@ pub fn sys_clock_getres(_proc: &Process, clock_id: u32) -> Result<WasmTimespec, 
             tv_sec: 0,
             tv_nsec: 1_000_000,
         }), // 1ms
-        id if is_encoded_process_cpu_clock_id(id) => {
-            // Per-process CPU clock: clock_getcpuclockid encodes as (-pid-1)*8 + 2
+        id if is_encoded_process_cpu_clock_id(id) || is_encoded_thread_cpu_clock_id(id) => {
+            // clock_getcpuclockid encodes (-pid-1)*8 + 2, pthread_getcpuclockid
+            // (-tid-1)*8 + 6.
             Ok(WasmTimespec {
                 tv_sec: 0,
                 tv_nsec: 1_000_000,
@@ -20070,7 +20117,7 @@ fn epoll_backing_readiness(
             Source::Backing(FileType::PcmPlayback, h) => {
                 crate::epoll::device_generation(
                     *source,
-                    crate::audio::readiness_generation(),
+                    crate::audio::readiness_generation(h),
                     EPOLLOUT | EPOLLWRNORM | EPOLLERR,
                 );
                 if crate::audio::has_fatal_error(h).unwrap_or(false) {
@@ -20298,7 +20345,7 @@ fn epoll_interest_readiness(
     if ofd.file_type == FileType::PcmPlayback {
         crate::epoll::device_generation(
             crate::epoll::Source::Backing(FileType::PcmPlayback, ofd.host_handle),
-            crate::audio::readiness_generation(),
+            crate::audio::readiness_generation(ofd.host_handle),
             EPOLLOUT | EPOLLWRNORM | EPOLLERR,
         );
     }
@@ -22521,22 +22568,33 @@ pub fn can_query_sched(sender_euid: u32, target_uid: u32, target_euid: u32) -> b
     sender_euid == 0 || sender_euid == target_uid || sender_euid == target_euid
 }
 
-/// getrusage -- validate the request and report unavailable accounting.
+/// getrusage -- report the CPU time `crate::cpu_time` accounts.
 ///
-/// Do not publish invented zero measurements to any guest program. Real
-/// SELF/CHILDREN accounting remains required platform work; elapsed time is
-/// not a substitute for CPU time. Preserve the output buffer on failure.
-pub fn sys_getrusage(_proc: &mut Process, who: i32, buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF};
+/// `RUSAGE_SELF` is the process's live and gone threads, `RUSAGE_THREAD` the
+/// calling thread `tid`, and `RUSAGE_CHILDREN` the children it reaped with
+/// `wait`. Only the user and system times are maintained; every other field
+/// reads 0. A failed request leaves the output buffer unchanged.
+pub fn sys_getrusage(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    tid: u32,
+    who: i32,
+    buf: &mut [u8],
+) -> Result<(), Errno> {
+    use wasm_posix_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD};
     let wire_size = wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize;
 
-    if who != RUSAGE_SELF && who != RUSAGE_CHILDREN {
-        return Err(Errno::EINVAL);
-    }
     if buf.len() < wire_size {
         return Err(Errno::EINVAL);
     }
-    Err(Errno::ENOSYS)
+    let time = match who {
+        RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host)?,
+        RUSAGE_THREAD => crate::cpu_time::thread_cpu(host, proc.pid, tid)?,
+        RUSAGE_CHILDREN => proc.cpu.children,
+        _ => return Err(Errno::EINVAL),
+    };
+    buf[..wire_size].copy_from_slice(&crate::wait_child::rusage_bytes(&time.to_rusage()));
+    Ok(())
 }
 
 /// getpriority -- get scheduling priority.
@@ -24949,6 +25007,9 @@ pub(crate) mod tests {
         dri_cleanup_status: i32,
         /// Order of DRI/GL cleanup import calls.
         dri_cleanup_calls: Vec<&'static str>,
+        /// `task_cpu_time` answers, (user, system) ns per (pid, tid). A task
+        /// not listed answers ESRCH, as a host with no channel for it does.
+        pub(crate) task_cpu: std::collections::HashMap<(u32, u32), (u64, u64)>,
     }
 
     impl MockHostIO {
@@ -24995,6 +25056,7 @@ pub(crate) mod tests {
                 clock_error: None,
                 clock_gettime_calls: 0,
                 monotonic_time: None,
+                task_cpu: std::collections::HashMap::new(),
                 file_owners: std::collections::HashMap::new(),
                 file_modes: std::collections::HashMap::new(),
                 file_times: std::collections::HashMap::new(),
@@ -25448,6 +25510,10 @@ pub(crate) mod tests {
 
     impl HostIO for MockHostIO {
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
+
+        fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
+            self.task_cpu.get(&(pid, tid)).copied().ok_or(Errno::ESRCH)
+        }
 
         fn host_udp_source_address(&mut self, _dst: &[u8; 4]) -> Result<[u8; 4], Errno> {
             self.udp_source_result
@@ -35014,21 +35080,55 @@ pub(crate) mod tests {
     fn test_clock_gettime() {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let ts = sys_clock_gettime(&proc, &mut host, 0).unwrap();
+        let ts = sys_clock_gettime(&proc, &mut host, 1, 0).unwrap();
         assert_eq!(ts.tv_sec, 1234567890);
         assert_eq!(ts.tv_nsec, 123456789);
     }
 
     #[test]
-    fn test_clock_gettime_supports_boottime_and_encoded_process_clock() {
+    fn test_clock_gettime_supports_boottime() {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
-
         assert!(
-            sys_clock_gettime(&proc, &mut host, wasm_posix_shared::clock::CLOCK_BOOTTIME,).is_ok()
+            sys_clock_gettime(&proc, &mut host, 1, wasm_posix_shared::clock::CLOCK_BOOTTIME).is_ok()
         );
-        // Linux's clock_getcpuclockid() encoding for PID 1.
-        assert!(sys_clock_gettime(&proc, &mut host, (-2_i32 * 8 + 2) as u32).is_ok());
+    }
+
+    fn timespec_ns(ts: WasmTimespec) -> i64 {
+        ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+    }
+
+    #[test]
+    fn cpu_clocks_read_the_accounted_time() {
+        use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+        let mut proc = Process::new(7);
+        proc.add_thread(crate::process::ThreadInfo::new(9, 0, 0, 0));
+        proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((7, 7), (2_000_000_000, 500));
+        host.task_cpu.insert((7, 9), (300, 4_000_000_000));
+        let process = 7_000_000_800;
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_PROCESS_CPUTIME_ID).unwrap()), process);
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_THREAD_CPUTIME_ID).unwrap()), 4_000_000_300);
+        // clock_getcpuclockid(7) and pthread_getcpuclockid(main thread).
+        let encoded_process = ((-7_i32 - 1) * 8 + 2) as u32;
+        let encoded_thread = ((-7_i32 - 1) * 8 + 6) as u32;
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, encoded_process).unwrap()), process);
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, encoded_thread).unwrap()), 2_000_000_500);
+        assert!(sys_clock_getres(&proc, encoded_thread).is_ok());
+    }
+
+    #[test]
+    fn cpu_clocks_name_only_this_processs_threads() {
+        let proc = Process::new(7);
+        let mut host = MockHostIO::new();
+        let other_thread = ((-8_i32 - 1) * 8 + 6) as u32;
+        assert!(matches!(sys_clock_gettime(&proc, &mut host, 7, other_thread), Err(Errno::EINVAL)));
+        assert_eq!(
+            cpu_clock(&proc, 7, ((-3_i32 - 1) * 8 + 2) as u32),
+            Some(CpuClock::Process(3)),
+            "another process's clock is the caller's to look up"
+        );
     }
 
     #[test]
@@ -35043,7 +35143,7 @@ pub(crate) mod tests {
         assert_eq!(host_clock_id(CLOCK_REALTIME_COARSE), Ok(CLOCK_REALTIME));
         assert_eq!(host_clock_id(CLOCK_MONOTONIC_COARSE), Ok(CLOCK_MONOTONIC),);
         for clock_id in [CLOCK_REALTIME_COARSE, CLOCK_MONOTONIC_COARSE] {
-            assert!(sys_clock_gettime(&proc, &mut host, clock_id).is_ok());
+            assert!(sys_clock_gettime(&proc, &mut host, 1, clock_id).is_ok());
             assert!(sys_clock_getres(&proc, clock_id).is_ok());
         }
     }
@@ -35053,7 +35153,7 @@ pub(crate) mod tests {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
         assert!(matches!(
-            sys_clock_gettime(&proc, &mut host, 0x7fff_ffff),
+            sys_clock_gettime(&proc, &mut host, 1, 0x7fff_ffff),
             Err(Errno::EINVAL),
         ));
     }
@@ -35066,7 +35166,7 @@ pub(crate) mod tests {
         // musl computes 10 for clock_getcpuclockid(-2). The kernel must return
         // EINVAL so musl can translate that API result to ESRCH.
         assert!(matches!(
-            sys_clock_gettime(&proc, &mut host, 10),
+            sys_clock_gettime(&proc, &mut host, 1, 10),
             Err(Errno::EINVAL),
         ));
         assert!(matches!(sys_clock_getres(&proc, 10), Err(Errno::EINVAL),));
@@ -42798,40 +42898,115 @@ pub(crate) mod tests {
         assert!(!can_query_sched(99, 7, 7));
     }
 
-    // ---- Phase 12: getrusage ----
+    // ---- getrusage ----
 
-    #[test]
-    fn test_getrusage_self() {
-        let mut proc = Process::new(1);
-        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, 0, &mut buf);
-        assert_eq!(result, Err(Errno::ENOSYS));
-        assert!(buf.iter().all(|&b| b == 0xFF));
+    fn rusage_slot(buf: &[u8], slot: usize) -> i64 {
+        i64::from_le_bytes(buf[slot * 8..slot * 8 + 8].try_into().unwrap())
+    }
+
+    /// (utime sec, utime usec, stime sec, stime usec) from a wire record.
+    fn rusage_times(buf: &[u8]) -> (i64, i64, i64, i64) {
+        (rusage_slot(buf, 0), rusage_slot(buf, 1), rusage_slot(buf, 2), rusage_slot(buf, 3))
     }
 
     #[test]
-    fn test_getrusage_children() {
+    fn getrusage_self_sums_live_and_gone_threads() {
+        use wasm_posix_shared::rusage::RUSAGE_SELF;
         let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_500_000_000, 250_000_000));
+        host.task_cpu.insert((1, 2), (500_000_000, 0));
         let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, -1, &mut buf);
-        assert_eq!(result, Err(Errno::ENOSYS));
-        assert!(buf.iter().all(|&b| b == 0xFF));
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (3, 0, 0, 250_000));
+        assert!((4..18).all(|slot| rusage_slot(&buf, slot) == 0));
     }
 
     #[test]
-    fn test_getrusage_invalid_who() {
+    fn getrusage_thread_reports_only_the_caller() {
+        use wasm_posix_shared::rusage::RUSAGE_THREAD;
         let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
+        host.task_cpu.insert((1, 2), (500_000_000, 7_000));
         let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, 5, &mut buf);
-        assert_eq!(result, Err(Errno::EINVAL));
+        sys_getrusage(&mut proc, &mut host, 2, RUSAGE_THREAD, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (0, 500_000, 0, 7));
     }
 
     #[test]
-    fn test_getrusage_buffer_too_small() {
+    fn getrusage_children_reports_reaped_children_only() {
+        use wasm_posix_shared::rusage::RUSAGE_CHILDREN;
         let mut proc = Process::new(1);
-        let mut buf = [0u8; 10];
-        let result = sys_getrusage(&mut proc, 0, &mut buf);
-        assert_eq!(result, Err(Errno::EINVAL));
+        proc.cpu.children = crate::cpu_time::CpuTime::new(2_000_001_000, 3_000);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
+        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_CHILDREN, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (2, 1, 0, 3));
+    }
+
+    #[test]
+    fn getrusage_counts_a_thread_without_a_channel_as_idle() {
+        use wasm_posix_shared::rusage::RUSAGE_SELF;
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_000, 0));
+        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (0, 1, 0, 0));
+    }
+
+    #[test]
+    fn getrusage_rejects_bad_requests_without_writing() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        assert_eq!(sys_getrusage(&mut proc, &mut host, 1, 5, &mut buf), Err(Errno::EINVAL));
+        assert!(buf.iter().all(|&b| b == 0xFF));
+        let mut small = [0u8; 10];
+        assert_eq!(sys_getrusage(&mut proc, &mut host, 1, 0, &mut small), Err(Errno::EINVAL));
+    }
+
+    // ---- CPU time across thread exit, exec and fork ----
+
+    #[test]
+    fn an_exiting_thread_leaves_its_cpu_time_with_the_process() {
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_000, 0));
+        host.task_cpu.insert((1, 2), (5_000_000, 7_000));
+        let mut locks = AdvisoryLockManager::new();
+        cleanup_exiting_thread_with_state(&mut proc, &mut locks, &mut host, 2).unwrap();
+        // The host forgets the gone thread's channel; its time stays counted.
+        host.task_cpu.remove(&(1, 2));
+        assert_eq!(proc.cpu.gone, crate::cpu_time::CpuTime::new(5_000_000, 7_000));
+        assert_eq!(
+            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::CpuTime::new(5_001_000, 7_000)
+        );
+    }
+
+    #[test]
+    fn exec_keeps_the_old_images_cpu_time() {
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (3_000, 30));
+        host.task_cpu.insert((1, 2), (4_000, 40));
+        commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        // The new image's main thread starts on a new channel from zero.
+        host.task_cpu.clear();
+        host.task_cpu.insert((1, 1), (100, 0));
+        assert_eq!(
+            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::CpuTime::new(7_100, 70)
+        );
     }
 
     // ---- realpath ----
@@ -51539,6 +51714,116 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(&buf[..5], b"hello");
     }
 
+    /// Run sendfile, copy_file_range or splice with the input's own cursor.
+    fn cursor_transfer(
+        proc: &mut Process,
+        host: &mut MockHostIO,
+        operation: usize,
+        input: i32,
+        output: i32,
+        len: usize,
+    ) -> Result<usize, Errno> {
+        match operation {
+            0 => sys_sendfile(proc, host, output, input, -1, len),
+            1 => sys_copy_file_range(proc, host, input, None, output, None, len),
+            _ => sys_splice(proc, host, input, None, output, None, len, 0),
+        }
+    }
+
+    #[test]
+    fn transfer_to_full_pipe_leaves_refused_input_unread() {
+        use crate::pipe::PIPE_BUF;
+        let data: Vec<u8> = (0..2 * PIPE_BUF).map(|i| (i % 251) as u8).collect();
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let source = sys_memfd_create(&mut proc, b"transfer-source", 0).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source, &data), Ok(data.len()));
+            sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            // Room for the first chunk and 3 bytes: the pipe refuses the
+            // second chunk whole, as a write of PIPE_BUF bytes is atomic.
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - PIPE_BUF - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Err(Errno::EAGAIN),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            let queued = filler.len() + PIPE_BUF;
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(queued));
+            assert_eq!(&drained[filler.len()..queued], &data[..PIPE_BUF]);
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(PIPE_BUF));
+            assert_eq!(&drained[..PIPE_BUF], &data[PIPE_BUF..]);
+            for fd in [source, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn pipe_to_full_pipe_transfer_keeps_refused_bytes_queued() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source_writer, b"queued"), Ok(6));
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Err(Errno::EAGAIN),
+            );
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(filler.len()));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Ok(6),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(6));
+            assert_eq!(&drained[..6], b"queued");
+            for fd in [source_reader, source_writer, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn transfer_from_failed_pipe_reports_its_error_not_eof() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            let source_ofd = resolve_io_ofd(&proc, source_reader).unwrap();
+            let pipe_idx = (-(proc.ofd_table.get(source_ofd).unwrap().host_handle + 1)) as usize;
+            unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
+                .unwrap()
+                .fail_reads_after_buffered(Errno::EIO);
+            let output = sys_memfd_create(&mut proc, b"transfer-output", 0).unwrap();
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, output, 6),
+                Err(Errno::EIO),
+            );
+            for fd in [source_reader, source_writer, output] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn test_mremap_shrink_in_place() {
         let mut proc = Process::new(1);
@@ -53462,7 +53747,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn open_dsp_accepts_playback_modes_rejects_capture_and_is_exclusive() {
+    fn open_dsp_accepts_playback_modes_rejects_capture_and_gives_each_open_a_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
 
@@ -53478,24 +53763,16 @@ impl HostIO for RelSymlinkMock {
 
         let fd1 = sys_open(&mut proc1, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
 
-        // Exclusive per open description: while held, any second open — even a
-        // valid playback mode — is EBUSY (the access-mode check passes for
-        // O_RDWR, so exclusivity is what rejects it here).
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0),
-            Err(Errno::EBUSY)
-        );
-
+        // Each open is its own virtual channel, so another program's open
+        // succeeds while the first is held. The standard OSS O_RDWR open
+        // (what pcaudiolib/espeak use) opens read-write but only writes PCM.
+        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        let fd3 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 3);
         sys_close(&mut proc1, &mut host, fd1).unwrap();
-
-        // Once free, the standard OSS O_RDWR open (what pcaudiolib/espeak use)
-        // succeeds — it opens read-write but only writes PCM.
-        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
         sys_close(&mut proc2, &mut host, fd2).unwrap();
+        sys_close(&mut proc2, &mut host, fd3).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
     }
 
     #[test]
@@ -53548,18 +53825,16 @@ impl HostIO for RelSymlinkMock {
 
         sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
         let mut contender = Process::new(980_102);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
     }
 
     #[test]
-    fn duplicated_dsp_descriptor_keeps_one_ofd_and_exclusive_owner() {
+    fn duplicated_dsp_descriptor_keeps_one_ofd_and_one_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
         let mut owner = Process::new(1);
@@ -53569,11 +53844,10 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut owner, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         let alias = sys_dup(&mut owner, fd).unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, alias).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53594,11 +53868,10 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_dup2(&mut owner, &mut host, replaced_fd, replaced_fd), Ok(replaced_fd));
 
         sys_close(&mut owner, &mut host, dsp_fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, replaced_fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53618,10 +53891,7 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut owner, &mut host, pid).unwrap();
         assert!(owner.fd_table.get(fd).is_ok());
         assert_eq!(sys_write(&mut owner, &mut host, fd, &[1; 4]), Ok(4));
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
 
         crate::audio::reset_stream(
             owner
@@ -53632,6 +53902,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
@@ -53658,10 +53929,7 @@ impl HostIO for RelSymlinkMock {
 
         sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
         let mut contender = Process::new(980_202);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         assert_eq!(
             sys_write(table.get_mut(parent).unwrap(), &mut host, fd, &[7; 4]),
             Ok(4)
@@ -53686,6 +53954,8 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -53751,7 +54021,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn exec_cloexec_and_process_exit_leave_pcm_tail_to_the_audio_clock() {
+    fn exec_cloexec_and_process_exit_leave_pcm_tail_playing_without_holding_the_device() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut host = MockHostIO::new();
 
@@ -53770,14 +54040,14 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut exec_owner, &mut host, exec_pid).unwrap();
         assert!(exec_owner.fd_table.get(exec_fd).is_err());
 
+        // The orphaned tail stays queued for the audio clock, but it is its
+        // own stream: another program can open the device immediately.
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut contender = Process::new(11);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let reopened =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut contender, &mut host, reopened).unwrap();
 
         crate::audio::reset_for_test();
@@ -53788,18 +54058,8 @@ impl HostIO for RelSymlinkMock {
         sys_exit(&mut exit_owner, &mut host, 0);
         assert!(exit_owner.fd_table.get(exit_fd).is_err());
 
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut exit_contender = Process::new(21);
-        assert_eq!(
-            sys_open(
-                &mut exit_contender,
-                &mut host,
-                b"/dev/dsp",
-                O_WRONLY,
-                0,
-            ),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         let reopened = sys_open(
             &mut exit_contender,
             &mut host,
@@ -53808,6 +54068,7 @@ impl HostIO for RelSymlinkMock {
             0,
         )
         .unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut exit_contender, &mut host, reopened).unwrap();
     }
 
@@ -54013,6 +54274,8 @@ impl HostIO for RelSymlinkMock {
         );
         assert_eq!(crate::audio::pending_bytes(), 0);
 
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
+
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         assert_eq!(
@@ -54051,6 +54314,7 @@ impl HostIO for RelSymlinkMock {
         );
 
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();

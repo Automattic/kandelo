@@ -1,0 +1,243 @@
+diff --git a/Sources/SwiftDriver/Driver/Driver.swift b/Sources/SwiftDriver/Driver/Driver.swift
+index 9b386e9..375dfc0 100644
+--- a/Sources/SwiftDriver/Driver/Driver.swift
++++ b/Sources/SwiftDriver/Driver/Driver.swift
+@@ -3608,6 +3608,8 @@ extension Triple {
+       return GenericUnixToolchain.self
+     case .freeBSD, .haiku, .openbsd:
+       return GenericUnixToolchain.self
++    case .kandelo where triple == "wasm32-unknown-kandelo-musl":
++      return WebAssemblyToolchain.self
+     case .wasi:
+       return WebAssemblyToolchain.self
+     case .win32:
+diff --git a/Sources/SwiftDriver/Jobs/WebAssemblyToolchain+LinkerSupport.swift b/Sources/SwiftDriver/Jobs/WebAssemblyToolchain+LinkerSupport.swift
+index 64e559b..d393943 100644
+--- a/Sources/SwiftDriver/Jobs/WebAssemblyToolchain+LinkerSupport.swift
++++ b/Sources/SwiftDriver/Jobs/WebAssemblyToolchain+LinkerSupport.swift
+@@ -31,11 +31,12 @@ extension WebAssemblyToolchain {
+     targetInfo: FrontendTargetInfo
+   ) throws -> ResolvedTool {
+     let targetTriple = targetInfo.target.triple
++    let isKandelo = targetTriple.os == .kandelo
+     switch linkerOutputType {
+     case .dynamicLibrary:
+       throw Error.dynamicLibrariesUnsupportedForTarget(targetTriple.triple)
+     case .executable:
+-      if !targetTriple.triple.isEmpty {
++      if !isKandelo && !targetTriple.triple.isEmpty {
+         commandLine.appendFlag("-target")
+         commandLine.appendFlag(targetTriple.triple)
+       }
+@@ -66,14 +67,14 @@ extension WebAssemblyToolchain {
+       // Windows rather than msvcprt).  When C++ interop is enabled, we will need to
+       // surface this via a driver flag.  For now, opt for the simpler approach of
+       // just using `clang` and avoid a dependency on the C++ runtime.
+-      var clangPath = try getToolPath(.clang)
++      let linkerDriver = isKandelo ? "wasm32posix-cc" : "clang"
++      var linkerDriverPath = isKandelo ? try lookup(executable: linkerDriver) : try getToolPath(.clang)
+       if let toolsDirPath = parsedOptions.getLastArgument(.toolsDirectory) {
+         // FIXME: What if this isn't an absolute path?
+         let toolsDir = try AbsolutePath(validating: toolsDirPath.asSingle)
+
+-        // If there is a clang in the toolchain folder, use that instead.
+-        if let tool = lookupExecutablePath(filename: "clang", searchPaths: [toolsDir]) {
+-          clangPath = tool
++        if let tool = lookupExecutablePath(filename: linkerDriver, searchPaths: [toolsDir]) {
++          linkerDriverPath = tool
+         }
+
+         // Look for binutils in the toolchain folder.
+@@ -148,6 +149,11 @@ extension WebAssemblyToolchain {
+           throw Error.missingExternalDependency(linkFilePath.name)
+         }
+         commandLine.append(.responseFilePath(linkFilePath))
++        // The Kandelo compiler driver uses this flag to add its dynamic-loader
++        // startup support before invoking Clang.
++        if isKandelo {
++          commandLine.appendFlag("-ldl")
++        }
+       }
+
+       // Pass down an optimization level
+@@ -155,30 +161,32 @@ extension WebAssemblyToolchain {
+         commandLine.appendFlag(optArg)
+       }
+
+-      // Explicitly pass the target to the linker
+-      commandLine.appendFlag("--target=\(targetTriple.triple)")
+-
+-      // WebAssembly doesn't reserve low addresses as its ABI. But without
+-      // "extra inhabitants" of the pointer representation, runtime performance
+-      // and memory footprint are significantly degraded. So we reserve the
+-      // low addresses to use them as extra inhabitants by telling the lowest
+-      // valid address to the linker.
+-      // The value of lowest valid address, called "global base", must be always
+-      // synchronized with `SWIFT_ABI_WASM32_LEAST_VALID_POINTER` defined in
+-      // apple/swift's runtime library.
+-      let SWIFT_ABI_WASM32_LEAST_VALID_POINTER = 4096
+-      commandLine.appendFlag(.Xlinker)
+-      commandLine.appendFlag("--global-base=\(SWIFT_ABI_WASM32_LEAST_VALID_POINTER)")
+-      commandLine.appendFlag(.Xlinker)
+-      commandLine.appendFlag("--table-base=\(SWIFT_ABI_WASM32_LEAST_VALID_POINTER)")
+-
+-      // Set slightly higher than the default (64K) stack size so that basic
+-      // workflows like Swift Testing can run within this limited stack space.
+-      let SWIFT_WASM_DEFAULT_STACK_SIZE = 1024 * 128
+-      commandLine.appendFlag(.Xlinker)
+-      commandLine.appendFlag("-z")
+-      commandLine.appendFlag(.Xlinker)
+-      commandLine.appendFlag("stack-size=\(SWIFT_WASM_DEFAULT_STACK_SIZE)")
++      // Kandelo's compiler driver provides the target and its process layout.
++      if !isKandelo {
++        commandLine.appendFlag("--target=\(targetTriple.triple)")
++
++        // WebAssembly doesn't reserve low addresses as its ABI. But without
++        // "extra inhabitants" of the pointer representation, runtime performance
++        // and memory footprint are significantly degraded. So we reserve the
++        // low addresses to use them as extra inhabitants by telling the lowest
++        // valid address to the linker.
++        // The value of lowest valid address, called "global base", must be always
++        // synchronized with `SWIFT_ABI_WASM32_LEAST_VALID_POINTER` defined in
++        // apple/swift's runtime library.
++        let SWIFT_ABI_WASM32_LEAST_VALID_POINTER = 4096
++        commandLine.appendFlag(.Xlinker)
++        commandLine.appendFlag("--global-base=\(SWIFT_ABI_WASM32_LEAST_VALID_POINTER)")
++        commandLine.appendFlag(.Xlinker)
++        commandLine.appendFlag("--table-base=\(SWIFT_ABI_WASM32_LEAST_VALID_POINTER)")
++
++        // Set slightly higher than the default (64K) stack size so that basic
++        // workflows like Swift Testing can run within this limited stack space.
++        let SWIFT_WASM_DEFAULT_STACK_SIZE = 1024 * 128
++        commandLine.appendFlag(.Xlinker)
++        commandLine.appendFlag("-z")
++        commandLine.appendFlag(.Xlinker)
++        commandLine.appendFlag("stack-size=\(SWIFT_WASM_DEFAULT_STACK_SIZE)")
++      }
+
+       // Delegate to Clang for sanitizers. It will figure out the correct linker
+       // options.
+@@ -222,7 +230,7 @@ extension WebAssemblyToolchain {
+         // This should be the last option, for convenience in checking output.
+       commandLine.appendFlag(.o)
+       commandLine.appendPath(outputFile)
+-      return try resolvedTool(.clang, pathOverride: clangPath)
++      return try resolvedTool(.clang, pathOverride: linkerDriverPath)
+     case .staticLibrary:
+       // We're using 'ar' as a linker
+       commandLine.appendFlag("crs")
+diff --git a/Sources/SwiftDriver/Utilities/Triple+Platforms.swift b/Sources/SwiftDriver/Utilities/Triple+Platforms.swift
+index 94a9dc8..02ed44a 100644
+--- a/Sources/SwiftDriver/Utilities/Triple+Platforms.swift
++++ b/Sources/SwiftDriver/Utilities/Triple+Platforms.swift
+@@ -404,6 +404,8 @@ extension Triple {
+       return "ps4"
+     case .haiku:
+       return "haiku"
++    case .kandelo:
++      return "kandelo"
+     case .wasi:
+       return "wasi"
+     case .noneOS:
+diff --git a/Sources/SwiftDriver/Utilities/Triple.swift b/Sources/SwiftDriver/Utilities/Triple.swift
+index 2bd3a62..8a39d79 100644
+--- a/Sources/SwiftDriver/Utilities/Triple.swift
++++ b/Sources/SwiftDriver/Utilities/Triple.swift
+@@ -1096,6 +1096,7 @@ extension Triple {
+     case freeBSD = "freebsd"
+     case fuchsia
+     case ios
++    case kandelo
+     case kfreebsd
+     case linux
+     case lv2
+@@ -1148,6 +1149,8 @@ extension Triple {
+         return .fuchsia
+       case _ where os.hasPrefix("ios"):
+         return .ios
++      case "kandelo":
++        return .kandelo
+       case _ where os.hasPrefix("kfreebsd"):
+         return .kfreebsd
+       case _ where os.hasPrefix("linux"):
+diff --git a/Tests/SwiftDriverTests/LinkJobTests.swift b/Tests/SwiftDriverTests/LinkJobTests.swift
+index 5f55407..9518fce 100644
+--- a/Tests/SwiftDriverTests/LinkJobTests.swift
++++ b/Tests/SwiftDriverTests/LinkJobTests.swift
+@@ -24,6 +24,53 @@ import Testing
+
+   private var ld: AbsolutePath { get throws { try makeLdStub() } }
+
++  @Test func linkKandeloExecutable() throws {
++    let triple = Triple("wasm32-unknown-kandelo-musl")
++    let fs = InMemoryFileSystem()
++    let sdk = try AbsolutePath(validating: "/kandelo/sdk")
++    let resources = try AbsolutePath(validating: "/swift/resource")
++    let linker = sdk.appending(components: "bin", "wasm32posix-cc")
++    let response = resources.appending(components: "kandelo", "static-executable-args.lnk")
++    try fs.writeFileContents(response) { $0.send("-lswiftCore") }
++
++    let env: ProcessEnvironmentBlock = ["SWIFT_DRIVER_WASM32POSIX_CC_EXEC": linker.pathString]
++    let executor = try SwiftDriverExecutor(
++      diagnosticsEngine: DiagnosticsEngine(), processSet: ProcessSet(), fileSystem: fs, env: env
++    )
++    let toolchain = WebAssemblyToolchain(env: env, executor: executor, fileSystem: fs)
++    let target = FrontendTargetInfo.Target(
++      triple: triple, unversionedTriple: triple, moduleTriple: triple,
++      swiftRuntimeCompatibilityVersion: nil, compatibilityLibraries: [],
++      librariesRequireRPath: false, openbsdBTCFIEnabled: nil
++    )
++    let info = FrontendTargetInfo(
++      compilerVersion: "", target: target, targetVariant: nil,
++      paths: FrontendTargetInfo.Paths(
++        sdkPath: TextualVirtualPath(path: try VirtualPath.intern(path: sdk.pathString)),
++        runtimeLibraryPaths: [], runtimeLibraryImportPaths: [],
++        runtimeResourcePath: TextualVirtualPath(path: try VirtualPath.intern(path: resources.pathString))
++      )
++    )
++    var options = try OptionTable().parse([], for: .batch, delayThrows: true)
++    var command: [Job.ArgTemplate] = []
++    let tool = try toolchain.addPlatformSpecificLinkerArgs(
++      to: &command, parsedOptions: &options, linkerOutputType: .executable,
++      inputs: [TypedVirtualPath(file: try VirtualPath.intern(path: "main.o"), type: .object)],
++      outputFile: try VirtualPath(path: "main.wasm"), shouldUseInputFileList: false,
++      lto: nil, sanitizers: [], targetInfo: info
++    )
++    #expect(tool.path == linker)
++    #expect(command.contains(subsequence: [.flag("--sysroot"), .path(.absolute(sdk))]))
++    #expect(command.contains(.path(.absolute(resources.appending(components: "kandelo", "wasm32", "swiftrt.o")))))
++    #expect(command.contains(.responseFilePath(.absolute(response))))
++    #expect(command.contains(.flag("-ldl")))
++    #expect(!command.contains(.flag("-target")))
++    #expect(!command.contains(.flag("--target=wasm32-unknown-kandelo-musl")))
++    #expect(!command.contains(.flag("--global-base=4096")))
++    #expect(!command.contains(.flag("--table-base=4096")))
++    #expect(!command.contains(.flag("stack-size=131072")))
++  }
++
+   @Test func linking() async throws {
+     var env = ProcessEnv.block
+     env["SWIFT_DRIVER_TESTS_ENABLE_EXEC_PATH_FALLBACK"] = "1"
+diff --git a/Tests/SwiftDriverTests/TripleTests.swift b/Tests/SwiftDriverTests/TripleTests.swift
+index 6e8a69d..cdb1af7 100644
+--- a/Tests/SwiftDriverTests/TripleTests.swift
++++ b/Tests/SwiftDriverTests/TripleTests.swift
+@@ -1227,6 +1227,8 @@ import class TSCBasic.DiagnosticsEngine
+     #expect(.wasm == Triple("wasm64-unknown-unknown").objectFormat)
+     #expect(.wasm == Triple("wasm32-wasi").objectFormat)
+     #expect(.wasm == Triple("wasm64-wasi").objectFormat)
++    #expect(.wasm == Triple("wasm32-unknown-kandelo-musl").objectFormat)
++    #expect(Triple("wasm32-unknown-kandelo-musl").platformName() == "kandelo")
+     #expect(.wasm == Triple("wasm32-unknown-wasi").objectFormat)
+     #expect(.wasm == Triple("wasm64-unknown-wasi").objectFormat)
+
+@@ -1626,6 +1628,9 @@ import class TSCBasic.DiagnosticsEngine
+     assertToolchain("x86_64-unknown-fuchsia", None.self)
+     assertToolchain("x86_64-unknown-hermit", None.self)
+     assertToolchain("wasm32-unknown-unknown", None.self)
++    assertToolchain("wasm32-unknown-kandelo-musl", WebAssemblyToolchain.self)
++    assertToolchain("wasm64-unknown-kandelo-musl", None.self)
++    assertToolchain("wasm32-unknown-kandelo", None.self)
+     assertToolchain("wasm32-unknown-wasi", WebAssemblyToolchain.self)
+     assertToolchain("wasm64-unknown-unknown", None.self)
+     assertToolchain("wasm64-unknown-wasi", WebAssemblyToolchain.self)

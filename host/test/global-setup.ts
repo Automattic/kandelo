@@ -157,10 +157,12 @@ const TEST_PROGRAMS = [
   "mmap_file_test.c",
   "mremap_madvise_test.c",
   "clock_getcpuclockid_test.c",
+  "cpu_time_test.c",
   "syscall_cp_offset_test.c",
   "select_signal_test.c",
   "dsp_signal_test.c",
   "lseek_invalid_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
   "compiler_builtins_test.c",
   "environment_lifecycle_test.c",
@@ -229,6 +231,8 @@ const TEST_PROGRAMS = [
 /** Memory64 counterparts needed to prove pointer-width-neutral syscall input. */
 const WASM64_TEST_PROGRAMS = [...new Set([
   "lseek_invalid_test.c",
+  "cpu_time_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
   "compiler_builtins_test.c",
   ...readBrowserMemory64FixtureSources().map(source => basename(source)),
@@ -236,6 +240,7 @@ const WASM64_TEST_PROGRAMS = [...new Set([
 
 const FORK_INSTRUMENTED_PROGRAMS = new Set([
   "channel_request_validation_test.c",
+  "cpu_time_test.c",
   "shm_mapping_fence_test.c",
   "epoll_semantics_test.c",
   "sysv_shm_departed_peer_test.c",

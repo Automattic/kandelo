@@ -35,8 +35,11 @@ jobs:
     needs: select
     if: needs.select.outputs.has_checks == 'true'
     name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The selector names each check's runner: the SDK delegation sandbox is
+    # tested on macOS as well as Linux.
+    runs-on: ${{ matrix.runner }}
+    # The sandbox checks fetch LLVM and Rust through Nix on a cold runner.
+    timeout-minutes: ${{ startsWith(matrix.check, 'sdk-sandbox-') && 40 || 20 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
@@ -46,7 +49,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-nix
-        if: matrix.check == 'workflow' || matrix.check == 'changelog'
+        if: matrix.check == 'workflow' || matrix.check == 'changelog' || startsWith(matrix.check, 'sdk-sandbox-')
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit"]'), matrix.check)
         with:
@@ -57,5 +60,7 @@ jobs:
           ARGUMENTS: ${{ toJSON(matrix.arguments) }}
         run: |
           jq --raw-output0 '.[]' <<<"$ARGUMENTS" > "$RUNNER_TEMP/pr-check-args"
-          mapfile -d '' -t args < "$RUNNER_TEMP/pr-check-args"
-          bash scripts/ci-pr-check.sh "$CHECK" "${args[@]}"
+          # A read loop, not mapfile: macOS runners have Bash 3.2.
+          args=()
+          while IFS= read -r -d '' arg; do args+=("$arg"); done < "$RUNNER_TEMP/pr-check-args"
+          bash scripts/ci-pr-check.sh "$CHECK" ${args[@]+"${args[@]}"}

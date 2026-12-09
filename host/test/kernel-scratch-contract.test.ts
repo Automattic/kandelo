@@ -598,6 +598,21 @@ const reviewedScalarKernelExportCall = (
 
 const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::restart(request)",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_resolve_restart takes one Rust-issued resolution request id and restarts its received count; it returns an i32 status. No kernel pointer, byte range or scratch reservation crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsResolutionKernel::kernel-export-direct-use::end(request, status)",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno); Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
+    disposition: "kernel-control", count: 1,
+    why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.createMemoryGroupBacking::kernel-export-direct-use::create(group, initialPages)',
     disposition: 'kernel-control', count: 1,
     why: 'Host27 constructs the one physical resource for an already admitted group. Rust validates initial extent against its budget, retains the backing lease and owns rollback; the host receives only status and stages no kernel pointers.',
@@ -1651,19 +1666,19 @@ const auditAllowances: AuditAllowance[] = [
     why: "This browser epoll reproduction creates its test process memory, not the kernel's linear memory.",
   },
   {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(mainModule, { env: { memory, ...mainEnv }, kernel: { kernel_fork: finishBorrowedFork }, })",
+    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(mainModule, { ...forkTables, env: { memory, ...mainEnv }, kernel: { kernel_fork: finishBorrowedFork }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This isolated browser worker instantiates the user process's main fork-replay module against the request-owned process memory and wrapped continuation imports.",
   },
   {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(sideModule, { env: { memory, ...sideEnv }, })",
+    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(sideModule, { ...forkTables, env: { memory, ...sideEnv }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This isolated browser worker instantiates the user process's side module against the same request-owned process memory and activation-specific replay imports.",
   },
   {
-    key: 'apps/browser-demos/test/fixtures/borrowed-fork-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory, ...runtime.envImports, }, kernel: { kernel_fork: () => { if (runtime.coordinator.phaseName() !== "child-replay") { throw new Error( `borrowed browser child reached fork while ` + runtime.coordinator.phaseName(), ); } runtime.coordinator.finishReplay(); return 0; }, }, })',
+    key: 'apps/browser-demos/test/fixtures/borrowed-fork-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(module, { ...runtime.extensionImports, env: { memory, ...runtime.envImports, }, kernel: { kernel_fork: () => { if (runtime.coordinator.phaseName() !== "child-replay") { throw new Error( `borrowed browser child reached fork while ` + runtime.coordinator.phaseName(), ); } runtime.coordinator.finishReplay(); return 0; }, }, })',
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This isolated browser worker instantiates one user process replay activation against request-owned memory and the test runtime's wrapped fork imports.",
@@ -1936,12 +1951,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "This exact no-argument export returns the start of the versioned PCM transport; the claim path immediately applies lossless pointer conversion plus a complete current-memory range check before publishing the descriptor.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.#bindDeferredTransferSize::kernel-export-direct-use::address()",
-    disposition: "kernel-read",
-    count: 1,
-    why: "This exact no-argument export returns a pointer, not a scalar: the address of Rust's static little-endian u64 deferred-transfer size word. The bind path applies export-result pointer normalization, rejects null and range-checks all 8 bytes against the current kernel buffer before retaining the address. #hostFetchDeferred only reads those 8 bytes, range-checked again, during Rust's synchronous host_fetch_deferred import; nothing writes through it, re-enters the kernel or borrows scratch.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-memory-escape::kernelEntryIntrinsicApply( kernelEntryIntrinsicMemoryBuffer, this.#kernelMemory!, [], )",
     disposition: "kernel-control",
     why: "The trusted Node/browser audio driver must retain the shared backing for the checked PCM control-and-ring range; the exact claim entry validates the pointer, length, shared backing, and transport header before this machine-level descriptor is published.",
@@ -2146,9 +2155,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host_exchange_source_read import binds the untouched Rust pointer and capacity formals before the exchange source cache copies at most that capacity of offered bytes.",
   },
   {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_fetch_deferred destination", )',
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(bufPtr, bufLen, "host_resolved_store_read destination")',
     disposition: "rust-lent",
-    why: "The host_fetch_deferred Wasm import binds the untouched Rust pointer and capacity formals before invoking the deferred-resource byte producer.",
+    why: "The host_resolved_store_read Wasm import binds the untouched Rust pointer and capacity formals before staging at most that capacity of store bytes outside kernel memory and publishing them once.",
   },
   {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(outPtr, outLen, "host_resolve_export_lazy_url destination")',
@@ -2174,6 +2183,16 @@ const auditAllowances: AuditAllowance[] = [
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( nsecPtr, 8, "host_clock_gettime nanoseconds destination", )',
     disposition: "rust-lent",
     why: "The clock import binds the nanoseconds pointer formal to its fixed eight-byte result before consulting the clock backend.",
+  },
+  {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(userPtr, 8, "host_task_cpu_time user destination")',
+    disposition: "rust-lent",
+    why: "The task CPU-time import binds the user-time pointer formal to its fixed eight-byte result before consulting the accounting source.",
+  },
+  {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination(systemPtr, 8, "host_task_cpu_time system destination")',
+    disposition: "rust-lent",
+    why: "The task CPU-time import binds the system-time pointer formal to its fixed eight-byte result before consulting the accounting source.",
   },
   {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( bufPtr, bufLen, "host_getrandom destination", )',

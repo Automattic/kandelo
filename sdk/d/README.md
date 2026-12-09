@@ -11,12 +11,16 @@ and Phobos against Kandelo's wasm32 musl sysroot. The target is
 `wasm32-unknown-kandelo-musl`. Guest binaries use the native Kandelo ABI.
 
 Build in the repository dev shell on ARM64 Linux with `ldmd2` from the
-official LDC 1.43.0 ARM64 Linux release. The script downloads and verifies
-the pinned source archive and prints the new SDK directory. It checks
+official LDC 1.43.0 ARM64 Linux release. The script stages the LDC source
+pinned by the `ldc` package manifest and prints the new SDK
+directory. It checks
 that LDC preserves the guest's binary128 `real` during compile-time
 evaluation before building the libraries. LDC uses host `real` precision
-for this evaluation. On ARM64 macOS that rounds away valid guest values.
-An ARM64 Linux VM can build the guest binaries for a macOS development host.
+for this evaluation. On ARM64 macOS that rounds away valid guest values,
+so this script refuses that build machine. The
+[`ldc`](../../packages/registry/ldc/README.md)
+package does not have this limit: it builds DRuntime and Phobos inside
+Kandelo with the guest compiler, on any supported build machine.
 
 Realize the optional LLVM 22 compiler libraries once. LDC 1.43 supports
 LLVM 18 through 22, so the D compiler cannot use the C/C++ SDK's LLVM 23.
@@ -128,12 +132,22 @@ which falls back to parsing the whole recipe first when DRuntime has no
 
 ## DUB and LDC inside a guest
 
+The optional [`ldc`](../../packages/registry/ldc/README.md) package builds
+the guest LDC, DRuntime, Phobos and DUB through the package resolver, and
+[`d-browser-bundle`](../../packages/registry/d-browser-bundle/README.md)
+stages them as `d.zip`, which is mounted at `/usr`. The `ldc` package and
+the scripts below share `lib.sh`. The package also rebuilds DRuntime and
+Phobos inside Kandelo with the guest ldc2, so their compile-time `real`
+values are binary128 on any build machine. The scripts suit development
+with an existing host-side SDK and ship that SDK's DRuntime and Phobos.
+
 Build with the host-side D SDK above and the wasm32 resolver outputs for
 `libcxx`, `libcurl`, `openssl` and `zlib`. Use the same checkout and ABI
 contract for the D SDK, dependency builds and guest image. The guest
 compiler script builds the WebAssembly backend of LLVM 22.1.8 and LDC
 1.43.0. It prints a staged `/usr` tree with the compiler, imports, runtime
-archives and linker entry point.
+archives and linker entry point. The LLVM and DUB sources come from the
+`llvm-project-source` and `dub-source` packages through the resolver.
 
 ```sh
 scripts/dev-shell.sh env KANDELO_D_LLVM_PREFIX="$d_llvm" BINARYEN_CORES=1 \
@@ -171,6 +185,24 @@ scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/d/test/guest-dub.ts \
     "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$guest_usr"
 ```
 
+Pass the package's `d.zip` in place of `$guest_usr` to test the packaged
+toolchain. The runner mounts it at `/usr` as a lazy archive, as an image
+does. `apps/browser-demos/test/d-guest-dub.spec.ts` runs the same fetch,
+build, test and run sequence in a browser; it skips unless its inputs are
+set:
+
+```sh
+cd apps/browser-demos
+KANDELO_D_GUEST_KERNEL="$kernel_wasm" KANDELO_D_GUEST_C_SDK="$kandelo_sdk_zip" \
+KANDELO_D_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" KANDELO_D_GUEST_BUNDLE="$d_zip" \
+    npx playwright test test/d-guest-dub.spec.ts \
+    --project=chromium --project=firefox --project=webkit --workers=1
+```
+
+The kernel must carry its program ABI stamp. The engine adds it on
+`./run.sh build kernel` (`local-binaries/source-only-v1/kernel.wasm`); the
+bare resolver output does not have it.
+
 The same fetch, build, test and run sequence passed in Chromium, Firefox
 and WebKit (three of three cold WebKit runs, Playwright WebKit 26.6, macOS,
 2026-11-25) from a guest image built with these scripts.
@@ -189,6 +221,16 @@ within it; each is explained where it is made:
 
 A D package that recurses deeper than this one can still overflow on a
 first WebKit run.
+
+In the guest compiler, compile-time `exp`, `log` and `log2` of a `real`
+are only double precision for now. The D frontend evaluates them with the
+C library's `expl`, `logl` and `log2l`. Kandelo's musl still implements
+those for binary128 by calling the `double` functions. The fix belongs in
+libc, and the guest compiler needs it before code can rely on those values
+at compile time. Compile-time arithmetic, `sqrt`, `sin` and `cos` are
+exact. The compile-time uses in DRuntime and Phobos that a measurement
+inspected had exact results, such as powers of two. Run-time `exp`, `log`
+and `log2` are Phobos's own binary128 code and are not affected.
 
 `test/mixed_exceptions.d` and `test/mixed_exceptions.cpp` exercise the two
 exception handlers in one executable. With the C++ SDK libraries on the

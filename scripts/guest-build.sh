@@ -4,7 +4,7 @@
 # Source this from a recipe, then call:
 #
 #   kandelo_guest_build --workspace <dir> [--input <guest>=<host>]...
-#       [--env K=V]... [--timeout-ms <n>] -- <argv...>
+#       [--env K=V]... [--timeout-ms <n>] [--delegate-sdk-tools] -- <argv...>
 #
 # The machine boots the declared kernel and build image dependencies, so the
 # recipe's package.toml must list both:
@@ -18,6 +18,12 @@
 #
 # Files the guest creates on the workspace mount reach the host as mode 0600;
 # set modes on the host when installing outputs.
+#
+# --delegate-sdk-tools runs the guest's compiler, linker and archiver as this
+# checkout's native SDK driver whenever every path they use is on the
+# workspace or an input; they produce the same bytes either way. The native
+# tools act with the host user's permissions on those directories. See
+# docs/sdk-guide.md, "Running SDK tools natively".
 #
 # See docs/package-management.md, "Building inside Kandelo".
 
@@ -45,13 +51,31 @@ kandelo_guest_build() {
 
     # One hour unless the recipe says otherwise: a wedged guest build must
     # fail the package build rather than hold it open forever.
-    local -a args=(--timeout-ms 3600000)
-    local timeout_given=0
+    local -a args=(--timeout-ms 3600000) forwarded=()
+    local timeout_given=0 delegate=0 in_command=0
     for arg in "$@"; do
-        [ "$arg" = "--" ] && break
-        [ "$arg" = "--timeout-ms" ] && timeout_given=1
+        if [ "$in_command" -eq 0 ] && [ "$arg" = "--delegate-sdk-tools" ]; then
+            delegate=1
+            continue
+        fi
+        if [ "$in_command" -eq 0 ]; then
+            [ "$arg" = "--" ] && in_command=1
+            [ "$arg" = "--timeout-ms" ] && timeout_given=1
+        fi
+        forwarded+=("$arg")
     done
     [ "$timeout_given" -eq 1 ] && args=()
+    if [ "$delegate" -eq 1 ]; then
+        # The native SDK driver is a build-machine program: build it with the
+        # build machine's compiler, not the recipe's cross toolchain.
+        if ! env -u CC -u CXX -u AR -u RANLIB -u NM -u LD -u CPP \
+            -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
+            bash "$repo_root/scripts/build-kandelo-cc.sh" --if-stale >&2; then
+            echo "kandelo_guest_build: cannot build the native SDK driver" >&2
+            return 2
+        fi
+        args+=(--delegate-sdk-tools "$repo_root/sdk/.build/bin/kandelo-cc")
+    fi
 
     # tsx opens an IPC socket under TMPDIR; the resolver's content-hashed work
     # dir is long enough to overflow the macOS unix-socket path limit.
@@ -66,7 +90,7 @@ kandelo_guest_build() {
         --log "$work_dir/guest-build.log" \
         --source-date-epoch "$SOURCE_DATE_EPOCH" \
         "${args[@]}" \
-        "$@"; then
+        "${forwarded[@]}"; then
         status=0
     else
         status=$?

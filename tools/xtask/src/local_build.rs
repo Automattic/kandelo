@@ -125,6 +125,10 @@ pub(crate) struct LocalBuildPlanV1 {
 struct PlannedGraphV1 {
     plan: LocalBuildPlanV1,
     dependencies: BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>>,
+    /// Registry non-root package nodes. They are in `dependencies` and the
+    /// authority, so a run that names one can build and publish it, but a
+    /// complete selection (no filters, or `all`) never includes them.
+    explicit_only: BTreeSet<PlanNodeV1>,
     authority: GraphAuthorityV1,
     authority_sha256: String,
     product_execution: BTreeMap<String, ProductExecutionAuthorityV1>,
@@ -2419,7 +2423,7 @@ fn carry_forward_published_nodes(
         expected_receipt_nodes: expected_receipt_nodes.clone(),
         receipts: receipts.clone(),
     };
-    if selected.len() == graph.dependencies.len() {
+    if is_complete_selection(graph, selected) {
         return Ok(publication);
     }
     let mut memo = BTreeMap::new();
@@ -5410,6 +5414,34 @@ fn load_and_plan(
         }
     }
 
+    // Registry non-roots are resolved only when a run names one (an optional
+    // compiler and its browser bundle, a diagnostic fixture). Their closures
+    // may reach selected packages and other non-roots; nothing selected may
+    // depend on them, so they stay out of the plan's public levels and of
+    // every complete selection.
+    let mut explicit_only = BTreeSet::new();
+    let mut admitted = selected.clone();
+    admitted.extend(set.registry_non_roots.iter().map(|entry| entry.name.as_str()));
+    for non_root in &set.registry_non_roots {
+        let manifest = &manifests[&non_root.name];
+        if !is_buildable(manifest.kind) {
+            continue;
+        }
+        for arch in &manifest.target_arches {
+            let graph = resolved_dependency_graph_from_manifests(manifest, &manifests, *arch)?;
+            add_resolved_package_graph(
+                &non_root.name,
+                &graph,
+                &admitted,
+                &excluded,
+                &dependency_only,
+                &mut dependencies,
+                &mut BTreeMap::new(),
+            )?;
+            explicit_only.insert(PlanNodeV1::package(&non_root.name, arch.as_str()));
+        }
+    }
+
     for product in &set.products {
         let entry = catalog_by_id[product.id.as_str()];
         let product_node = PlanNodeV1::product(&product.id);
@@ -5718,6 +5750,7 @@ fn load_and_plan(
     }
 
     Ok(PlannedGraphV1 {
+        explicit_only,
         plan: LocalBuildPlanV1 {
             schema: LOCAL_SUPPORTED_SCHEMA,
             policy: LOCAL_SUPPORTED_POLICY.to_string(),
@@ -6069,7 +6102,7 @@ fn select_graph_dependencies_with(
         return Err("product filter 'all' may not be mixed with product IDs".to_string());
     }
     if product_filters.is_empty() || unique.contains("all") {
-        return Ok(graph.dependencies.clone());
+        return Ok(complete_selection(graph));
     }
 
     let active_products = graph
@@ -6134,6 +6167,29 @@ fn select_graph_dependencies_with(
     }
     pending.extend(extra_seeds.iter().cloned());
     close_graph_selection(graph, pending)
+}
+
+/// Every node a complete selection builds: the whole graph except the
+/// explicit-only registry non-roots.
+fn complete_selection(graph: &PlannedGraphV1) -> BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>> {
+    graph
+        .dependencies
+        .iter()
+        .filter(|(node, _)| !graph.explicit_only.contains(*node))
+        .map(|(node, dependencies)| (node.clone(), dependencies.clone()))
+        .collect()
+}
+
+/// Whether `selected` builds the complete graph (explicit-only nodes aside).
+fn is_complete_selection(
+    graph: &PlannedGraphV1,
+    selected: &BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>>,
+) -> bool {
+    graph
+        .dependencies
+        .keys()
+        .filter(|node| !graph.explicit_only.contains(*node))
+        .all(|node| selected.contains_key(node))
 }
 
 /// The dependency closure of `seeds`, as the selected subgraph.
@@ -10191,6 +10247,47 @@ materialization = "lazy"
             error.contains("reaches excluded package source-input"),
             "got: {error}",
         );
+    }
+
+    #[test]
+    fn builds_registry_non_roots_only_when_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        package(root, "selected", &[], &[]);
+        package(root, "compiler", &[], &[("selected", "1.0.0")]);
+        package(root, "compiler-bundle", &[], &[("compiler", "1.0.0")]);
+        let selected_product = product(root, "selected-product", &[]);
+        let set = authority(
+            root,
+            &[("selected", "user-software")],
+            &[("selected-product", "selected", selected_product.as_path())],
+            &[],
+            &[],
+        );
+        let mut source = fs::read_to_string(&set)
+            .unwrap()
+            .replace("registry_non_roots = []\n", "");
+        source.push_str(concat!(
+            "\n[[registry_non_roots]]\nname = \"compiler\"\nreason = \"optional compiler\"\n",
+            "\n[[registry_non_roots]]\nname = \"compiler-bundle\"\nreason = \"optional compiler bundle\"\n",
+        ));
+        write(&set, &source);
+
+        let graph = load_and_plan(root, &set, &registry(root)).unwrap();
+        let compiler = PlanNodeV1::package("compiler", "wasm32");
+        let bundle = PlanNodeV1::package("compiler-bundle", "wasm32");
+        assert_eq!(graph.explicit_only, [bundle.clone(), compiler.clone()].into());
+        assert!(graph.authority.nodes.contains(&bundle));
+        assert!(!graph.plan.packages.iter().any(|package| package.name.starts_with("compiler")));
+        for complete in [vec![], vec!["all".to_string()]] {
+            let selected = select_graph_dependencies(&graph, &complete).unwrap();
+            assert!(!selected.contains_key(&compiler) && !selected.contains_key(&bundle));
+            assert!(is_complete_selection(&graph, &selected));
+        }
+        let named = select_graph_dependencies(&graph, &["compiler-bundle".to_string()]).unwrap();
+        assert!(named.contains_key(&bundle) && named.contains_key(&compiler));
+        assert!(named.contains_key(&PlanNodeV1::package("selected", "wasm32")));
+        assert!(!is_complete_selection(&graph, &named));
     }
 
     #[test]

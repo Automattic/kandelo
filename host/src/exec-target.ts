@@ -19,8 +19,8 @@ const EOVERFLOW = 75;
 const ETIMEDOUT = 110;
 
 // An exec target the image only names (a lazy file, or a lazy-archive member)
-// is fetched by the host on first read through `host_fetch_deferred`, and the
-// kernel's read returns EAGAIN until that fetch settles, then either bytes or
+// is resolved by the host on first read (`host_resolve_resource`), and the
+// kernel's read returns EAGAIN until the kernel has it, then either bytes or
 // a terminal error. So EAGAIN here is transient and retrying is safe: the
 // kernel's exec-target read records nothing before it fails, making a
 // same-offset retry idempotent. The retry waits for the fetch to settle
@@ -319,7 +319,8 @@ export interface PreparedExecLaunchOptions {
   readonly argv: string[];
   readonly envp: string[];
   readonly expectedAbi: number;
-  readonly prepareInitialTarget: () => number;
+  /** May wait for a persistent checkpoint the kernel requested first. */
+  readonly prepareInitialTarget: () => number | Promise<number>;
   readonly prepareInterpreterTarget: (interpreterPath: string) => number;
   readonly commitTarget: (
     target: number,

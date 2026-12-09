@@ -940,9 +940,10 @@ speaker and microphone settings are never changed by the test policy.
 
 - The kernel exposes a playback-only OSS `/dev/dsp` frontend over its generic
   PCM stream core. Applications may write U8, signed 16-bit little-endian, or
-  signed 16-bit big-endian mono/stereo PCM at 8–192 kHz. The worklet converts
-  those PCM concepts to the browser output format; Web Audio types are not
-  exposed to guests.
+  signed 16-bit big-endian mono/stereo PCM at 8–192 kHz. The kernel converts
+  every stream to its 48 kHz stereo S16 device stream; the worklet converts
+  that to the browser output format. Web Audio types are not exposed to
+  guests.
 - The queue is bounded and backpressured. It defaults to four 1024-byte
   fragments (4096 active bytes), within a fixed 65,664-byte transport
   allocation (128-byte control header plus 65,536-byte ring).
@@ -1036,15 +1037,17 @@ speaker and microphone settings are never changed by the test policy.
   device after discarding only the tail that can no longer be played. A fatal
   failure during an orphan drain likewise discards the unplayable tail and
   releases ownership instead of wedging subsequent opens.
-- The one physical device is exclusive by OFD. `dup()` and inherited
-  descriptors share it; another `open()` gets `EBUSY`. Explicit final close
-  drains. Exit or `CLOEXEC` leaves any queued tail as an orphan drain and keeps
-  the device busy until the worklet reaches it. `RESET` is the explicit way to
-  discard a tail. A caught signal can interrupt a blocked write, drain, or
+- Each `open()` gets its own virtual channel, so several programs play at
+  once; `dup()` and inherited descriptors share one channel. The kernel
+  converts and mixes the channels into one 48 kHz stereo S16 device stream,
+  the only stream the worklet sees. Up to 16 channels may be open; the 17th
+  `open()` gets `EBUSY`. Explicit final close drains that channel only. Exit
+  or `CLOEXEC` leaves any queued tail playing as an orphan, which never keeps
+  the device busy: once mixed, its channel is released, even while the page's
+  audio has not started. `RESET` is the explicit way to discard a tail. A caught signal can interrupt a blocked write, drain, or
   explicit close; write and drain honor `SA_RESTART`, while interrupted close
   leaves the fd valid for the caller to retry.
-- Capture, duplex, `mmap`, OSS mixer devices, and kernel multi-client mixing
-  are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
+- Capture, duplex, `mmap` and OSS `/dev/mixer` devices are not implemented. `open(O_RDONLY)` and `open(O_RDWR)` fail with
   `ENOTSUP`, so browser software does not discover a fake recording device.
 
 Node uses the same transport and state transitions. Its default headless sink
@@ -3242,8 +3245,9 @@ Reopening a saved computer reports an OPFS restore rather than a download.
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
    loads it with `kernel_rootfs_load_image`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only
-   names (lazy files and lazy archives) are fetched by the host on first
-   read through `host_fetch_deferred`. The image is never rewritten: an
+   names (lazy files and lazy archives) are resolved by the host on first
+   read (`host_resolve_resource`) and kept and checked by the kernel. The
+   image is never rewritten: an
    address in the image-owned grammar (`binaries/programs/...` or
    `kandelo-lazy:programs/...`, each naming its package-mirror path)
    resolves to its package member under `lazyAssetDirectory`, `lazyUrlMap` can still pin an
@@ -5127,6 +5131,13 @@ linear-memory C stack. The compiler browser test verifies actual program
 output when compilation succeeds and records the specific stack diagnostic
 and exit status when this limit occurs. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
 
+The browser host never runs SDK tools natively. A Node host can run a
+guest's compiler, linker and archiver as the build machine's SDK tool
+([Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively)),
+because it has host directories to mount and a native SDK to run. In the
+browser the SDK driver's request is refused at once and every compile runs
+in the guest.
+
 ### Engine stack depth
 
 Guest Wasm calls run on the browser engine's native stack, separately from
@@ -5135,7 +5146,10 @@ exhausts it: the worker reports the engine's stack overflow and the process
 dies with SIGSEGV (status 139). Large compilers hit this first, for example
 Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
 and the guest D compiler's semantic passes when `dub` builds a package. The
-linker's stack size and Kandelo's memory profiles do not change it.
+guest Zig compiler reaches it on WebKit when `zig build` compiles the build
+runner: `zig build-exe` and the programs it links run on every engine, but
+`zig build` exits with status 139 there. The linker's stack size and
+Kandelo's memory profiles do not change it.
 
 Playwright WebKit gives far less depth than Chromium, and how much depends
 on which tier runs the code. Depth reached by small recursive functions, one

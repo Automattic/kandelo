@@ -6,7 +6,7 @@ use super::{
     compress_image,
     eager_budget::Budget,
     ordered_json::{Object, Value},
-    read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
+    parse_entry, read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
 use runtime_core::kandelo_image_fs::{KandeloImageFs, kandelo_image_span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,19 +100,60 @@ struct ShellPlan {
     omitted: BTreeMap<String, String>,
 }
 
+fn optional_archives(
+    repo: &Path,
+    selection: Option<&Selection>,
+    dependencies: &BTreeSet<&str>,
+) -> Result<Vec<Entry>, String> {
+    let Some(selection) = selection else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::new();
+    for spec in crate::partial_image::read_optional_package_specs(repo, |name| {
+        dependencies.contains(name)
+    })? {
+        if !selection.packages.contains(&spec.name) {
+            continue;
+        }
+        if let Some(missing) = spec.requires.difference(&selection.packages).next() {
+            return Err(format!(
+                "{} needs {missing} in the partial shell selection",
+                spec.name
+            ));
+        }
+        let base = spec.mount_prefix.strip_suffix('/').unwrap_or(&spec.mount_prefix);
+        let base = if base.is_empty() { "/" } else { base };
+        let line = format!(
+            "lazy-archive url=kandelo-lazy:{} base={base} required={} package={} id={}",
+            spec.resolver_path, spec.required_member, spec.name, spec.id,
+        );
+        let location = format!("optional-packages.json: {}", spec.name);
+        entries.push(parse_entry(&line, location)?.expect("archive declaration"));
+    }
+    Ok(entries)
+}
+
 fn prepare_stages(repo: &Path, selection: Option<&Selection>) -> Result<ShellPlan, String> {
     let manifest = repo.join("images/vfs/manifests/shell/shell.kandelo-manifest");
     let config = repo.join("packages/registry/shell");
-    let sections = read_sectioned_manifest(&manifest)?;
-    for (_, entries) in &sections {
-        validate_manifest_entries(entries)?;
-    }
+    let mut sections = read_sectioned_manifest(&manifest)?;
     let recipe = crate::pkg_manifest::DepsManifest::load(&config.join("package.toml"))?;
     let dependencies = recipe
         .depends_on
         .iter()
         .map(|dep| dep.name.as_str())
         .collect::<BTreeSet<_>>();
+    let optional = optional_archives(repo, selection, &dependencies)?;
+    if !optional.is_empty() {
+        let archives = sections
+            .iter_mut()
+            .find(|(section, _)| section == "archives")
+            .ok_or("shell manifest is missing its archives section")?;
+        archives.1.extend(optional);
+    }
+    for (_, entries) in &sections {
+        validate_manifest_entries(entries)?;
+    }
     let mut demo = Some(shell_demo::prepare_files(
         &config.join("source-rootfs-shell-demo.json"),
         &config.join("source-rootfs-shell-demo-profiles.json"),
@@ -340,6 +381,34 @@ mod tests {
             entries.last().unwrap().content,
             Content::Generated(_)
         ));
+    }
+
+    #[test]
+    fn plans_selected_optional_archives_only_with_their_requirements() {
+        let repo = crate::repo_root();
+        assert!(optional_archives(&repo, None, &BTreeSet::new()).unwrap().is_empty());
+        let mut selection: Selection = serde_json::from_str(
+            r#"{"schema":1,"packages":["bash","ca-certificates","ncurses","rootfs","flang-browser-bundle"]}"#,
+        )
+        .unwrap();
+        let error = prepare_stages(&repo, Some(&selection)).err().unwrap();
+        assert!(error.contains("flang-browser-bundle needs kandelo-sdk-browser-bundle"));
+
+        selection.packages.insert("kandelo-sdk-browser-bundle".into());
+        let partial = prepare_stages(&repo, Some(&selection)).unwrap();
+        let has_archive = |plan: &ShellPlan, owner: &str, path: &str| {
+            plan.stages.iter().flatten().any(|entry| {
+                entry.package.as_deref() == Some(owner)
+                    && matches!(&entry.content, Content::Archive(archive)
+                        if archive.required_deferred_paths().any(|member| member == path))
+            })
+        };
+        assert!(has_archive(&partial, "flang-browser-bundle", "/usr/bin/flang"));
+        assert!(!has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
+
+        selection.packages.extend(["zig-browser-bundle".into(), "wasm-fork-instrument".into()]);
+        let partial = prepare_stages(&repo, Some(&selection)).unwrap();
+        assert!(has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
     }
 
     #[test]

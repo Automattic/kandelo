@@ -68,7 +68,11 @@ rules, selected Rust crates, host types, browser unit tests that run without
 compiled artifacts, SDK configure defaults, proxy unit tests, package
 configuration, and shell syntax. They use the runner's Python and Bash,
 Node 24 for JavaScript, and the toolchain from `rust-toolchain.toml` for
-Rust. Workflow lint uses the tools pinned in `flake.lock`.
+Rust. Workflow lint uses the tools pinned in `flake.lock`. SDK tool
+delegation's sandbox is tested on both systems it supports, on an Ubuntu
+and a macOS runner, when a pull request changes `crates/kandelo-cc`, the
+compiler plugin or the toolchain that builds them. Those two checks use
+the flake's `sdk-sandbox` shell; every other check runs on Ubuntu.
 
 The daily gate covers ABI validation with both musl sysroots, SDK compiler
 and linker tests, browser tests that need compiled artifacts, guest tests,

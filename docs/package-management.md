@@ -870,13 +870,15 @@ separately reviewed reparse-safe handle traversal. This boundary does not
 restrict Archive providers or the Default resolution policy.
 
 `source.extract_exclude_members` is an exceptional Archive-only compatibility
-boundary for a verified upstream archive whose members cannot coexist on the
-host filesystem, such as a root `BUILD` file alongside a `build/` directory on
-case-insensitive macOS volumes. Each value is the exact normalized portable
+boundary for a verified upstream archive whose members cannot be materialized
+safely on the host filesystem. Examples are a root `BUILD` file alongside a
+`build/` directory on case-insensitive macOS volumes, and a symbolic link into
+a sibling upstream checkout that leaves the extraction destination once the
+wrapper directory is flattened. Each value is the exact normalized portable
 member path before single-wrapper-directory flattening. Values must be sorted,
-unique, and may name only regular files. Extraction fails if an authorized
-member is absent, duplicated, or has another type; no unlisted member is
-omitted. The verified archive bytes remain unchanged in the shared source
+unique, and may name only regular files or symbolic links; the recipe must not
+use the excluded member. Extraction fails if an authorized member is absent,
+duplicated, or has another type; no unlisted member is omitted. The verified archive bytes remain unchanged in the shared source
 cache, while the nonempty exclusion list participates in the SourceOnly cache
 identity. Do not use this field to remove ordinary unwanted upstream content.
 
@@ -2257,6 +2259,17 @@ The contract:
   digest (see [the SDK guide](sdk-guide.md#compile-inside-the-base-shell)).
   A program built this way that calls `fork()` cannot run until it is
   instrumented on the build machine.
+- `--delegate-sdk-tools` runs the guest's compiler, linker, archiver and
+  symbol lister as this checkout's native SDK driver whenever every path a
+  command names is on `/build` or an `--input`, and in the guest otherwise.
+  The outputs are the same bytes; configure, make and the programs the
+  build runs stay in the guest. The runner builds the native driver with
+  `scripts/build-kandelo-cc.sh` if needed, logs every SDK run that stayed in
+  the guest with the reason, and ends with a count. The native tools act
+  with the host user's permissions on the mounts, in a sandbox that
+  confines them to the mounts, the SDK and the native toolchain (macOS and
+  Linux only). See
+  [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 This is a Node host facility. The browser host has no host-directory mount
 backend, and package builds do not run in browsers.
@@ -2611,6 +2624,24 @@ A partial image can select packages already declared by the canonical shell.
 Add the content with `package=` ownership to the shell manifest
 and lock the dependency in `packages/registry/shell/package.toml`.
 Naming a base package is a no-op.
+
+**Optional packages** are the exception. Large bundles that most visitors
+never use, such as the Fortran and Zig compilers, stay out of the canonical
+shell entirely: they are not in its `depends_on` or the shell manifest, so
+the canonical image does not change. Each is declared once in
+`packages/registry/shell/optional-packages.json` with the lazy archive's
+address, mount point and required member, and the shell packages it needs at
+run time (`requires`). A partial shell carries one only when it is named,
+together with everything it requires:
+
+```bash
+./run.sh partial shell flang-browser-bundle kandelo-sdk-browser-bundle
+```
+
+The narrowed `shell` recipe depends on the registry's current version of each
+named optional package. The Rust shell composer registers it through the same
+path as a `lazy-archive` entry in the shell manifest. The command refuses an
+optional package whose requirements are not also named.
 
 How it is built: `xtask partial-image` builds the kernel, SDK and member
 packages (and, for a derived image, its packages that do not embed the
@@ -3310,7 +3341,8 @@ kept in
 | `libinput` | `patches/0003-meson-build-libinput-as-a-library.patch`: build the library with `library()` instead of `shared_library()`. | Upstream hard-codes a shared library, which ignores `default_library=static`; Kandelo links statically. | Upstreamable: honour `default_library`. |
 | `gtk3` | `src/gtklabel-queue-resize-widget.patch`: pass the `GtkWidget` pointer, not the `GtkLabel` one, to `gtk_widget_queue_resize()` in `gtk_label_style_updated()`. | Upstream type defect. Clang 23 makes `-Wincompatible-pointer-types` an error by default, so `gtklabel.c` stopped compiling. Backport of GTK commit `a3e82f20a1a1` (3.24.36). | Drop when the pinned GTK 3 release is 3.24.36 or later. |
 | `glibmm`, `fmt` | `glibmm/src/libcxx-contenttype-string.patch`, `fmt/src/include-cstdlib.patch`. | Upstream defects against current libc++ (a removed `char_traits<unsigned char>`, a missing `<cstdlib>` include). | Drop when the pinned upstream versions carry the fixes. |
-| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with `RUST_LIBC_UNSTABLE_MUSL_V1_2_3`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. A second Rust package would want a shared SDK location for crate patches. |
+| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with `RUST_LIBC_UNSTABLE_MUSL_V1_2_3`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. These stay package-local because librsvg's environment script does not apply the SDK ports in `sdk/rust/crate-patches/`. |
+| Every Rust package built through `scripts/package-rust-build-env.sh` | `sdk/rust/crate-patches/psm-0.1.21.patch`, `psm-0.1.26.patch`, `psm-0.1.32.patch`: assemble a Kandelo `wasm32` stack switch that moves `__stack_limit` and `__stack_base` with `__stack_pointer`, and restores the caller's window on return. | Upstream `psm` moves only `__stack_pointer`, so Kandelo's stack-window check raises `SIGSEGV` on the first `stacker` segment switch. `stacker` cannot read Kandelo's stack limit, so its outermost `maybe_grow` always switches. Affects `wasm-fork-instrument`, `kandelo-ffi-adapter` and `rustc`; the helper rejects a lockfile that selects an unported `psm` version. | Upstream `target_os = "kandelo"` support in `psm` with the same window protocol. See [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports). |
 
 ## Out of scope
 

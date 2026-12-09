@@ -824,11 +824,7 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           __wpk_fork_frame_commit: unreachableFrame,
           __wpk_fork_frame_next: unreachableFrame,
           __wpk_fork_frame_peek: unreachableFrame,
-          __wpk_fork_resume_peek: () => 0,
-          __wpk_fork_resume_table: new WebAssembly.Table({
-            element: "anyfunc", initial: 1,
-          }),
-          __wpk_fork_ref_gc_transit: gcTransit,
+
           __wpk_fork_module_state_record_reserve:
             mode === "capture" ? reserve : unreachableFrame,
           __wpk_fork_module_state_record_commit:
@@ -890,7 +886,25 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
           __wpk_fork_ref_scratch_reserve: (size) => allocate(Number(size)),
           __wpk_fork_ref_scratch_release: () => {},
         };
-        return new WebAssembly.Instance(module, { env });
+        // kandelo.fork-tables.v1: transit accessors over gcTransit, as the
+        // host's provider module exports them.
+        const accessors = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.of(
+          0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+          0x01, 0x0b, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x6e, 0x60, 0x02, 0x7f, 0x6e, 0x00,
+          0x02, 0x09, 0x01, 0x01, 0x74, 0x01, 0x74, 0x01, 0x6e, 0x00, 0x01,
+          0x03, 0x03, 0x02, 0x00, 0x01,
+          0x07, 0x0d, 0x02, 0x03, 0x67, 0x65, 0x74, 0x00, 0x00, 0x03, 0x73, 0x65, 0x74, 0x00, 0x01,
+          0x0a, 0x11, 0x02, 0x06, 0x00, 0x20, 0x00, 0x25, 0x00, 0x0b,
+          0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x26, 0x00, 0x0b,
+        )), { t: { t: gcTransit } }).exports;
+        return new WebAssembly.Instance(module, {
+          env,
+          "kandelo.fork-tables.v1": {
+            __kandelo_fork_resume_peek_v1: () => 0,
+            __kandelo_fork_gc_transit_get_v1: accessors.get,
+            __kandelo_fork_gc_transit_set_v1: accessors.set,
+          },
+        });
       }
 
       const parentMemory = new WebAssembly.Memory({

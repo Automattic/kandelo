@@ -6,9 +6,10 @@ use kandelo_cc::Result;
 use kandelo_cc::arch::{Language, WasmArch};
 use kandelo_cc::flags::{
     DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, MAX_RESPONSE_FILE_EXPANSIONS,
-    ResponseFileContents, THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT, compile_flags,
-    compiles_cxx, default_visibility_flags, filter_args, infer_thread_slot_declaration, link_flags,
-    main_thread_stack_size, needs_linking, parse_args, shared_link_flags,
+    MIN_FUNCTION_TABLE_BASE, ResponseFileContents, THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT,
+    compile_flags, compiles_cxx, default_visibility_flags, filter_args, function_table_base,
+    infer_thread_slot_declaration, link_flags, main_thread_stack_size, needs_linking, parse_args,
+    shared_link_flags,
 };
 use std::collections::HashMap;
 
@@ -161,6 +162,17 @@ fn filter_removes_equivalent_wasm_target_aliases_supplied_by_configure_scripts()
         "wasm32-unknown-linux-musl",
         "--target=wasm32-unknown-kandelo",
         "--target=wasm32-unknown-unknown",
+        "main.c",
+    ]);
+    assert_eq!(result, strings(&["main.c"]));
+}
+
+#[test]
+fn filter_removes_the_kandelo_target_named_by_language_toolchains() {
+    let result = filtered(&[
+        "--target=wasm32-unknown-kandelo-musl",
+        "-target",
+        "wasm32-kandelo-musl",
         "main.c",
     ]);
     assert_eq!(result, strings(&["main.c"]));
@@ -322,6 +334,7 @@ fn default_link_flags() -> Vec<String> {
         WasmArch::Wasm32,
         "/glue/kandelo-host-imports.txt",
         Some(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        Some(MIN_FUNCTION_TABLE_BASE),
     )
 }
 
@@ -388,8 +401,60 @@ fn link_flags_omit_the_stack_size_flag_entirely_for_a_null_request() {
     // measurement trace: it must not itself inject any `-z stack-size=`
     // occurrence that could shadow the caller's own, since
     // main_thread_stack_size resolves repeated occurrences last-wins.
-    let flags = link_flags(WasmArch::Wasm32, "/glue/kandelo-host-imports.txt", None);
+    let flags = link_flags(
+        WasmArch::Wasm32,
+        "/glue/kandelo-host-imports.txt",
+        None,
+        None,
+    );
     assert!(!flags.iter().any(|f| f.starts_with("-Wl,-z,stack-size=")));
+    assert!(!flags.iter().any(|f| f.starts_with("-Wl,--table-base")));
+}
+
+#[test]
+fn link_flags_keep_the_signal_constants_out_of_the_function_table() {
+    assert!(
+        default_link_flags()
+            .iter()
+            .any(|f| f == "-Wl,--table-base=3")
+    );
+    let raised = link_flags(
+        WasmArch::Wasm32,
+        "/glue/kandelo-host-imports.txt",
+        Some(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        Some(4096),
+    );
+    assert!(raised.iter().any(|f| f == "-Wl,--table-base=4096"));
+    assert!(!raised.iter().any(|f| f == "-Wl,--table-base=3"));
+}
+
+#[test]
+fn function_table_base_takes_the_last_caller_request() {
+    assert_eq!(function_table_base(&[]).unwrap(), MIN_FUNCTION_TABLE_BASE);
+    let args = strings(&["--table-base=64", "--table-base", "4096"]);
+    assert_eq!(function_table_base(&args).unwrap(), 4096);
+    assert_eq!(
+        function_table_base(&strings(&["-table-base=5"])).unwrap(),
+        5
+    );
+    let after_terminator = strings(&["--", "--table-base=4096"]);
+    assert_eq!(
+        function_table_base(&after_terminator).unwrap(),
+        MIN_FUNCTION_TABLE_BASE
+    );
+}
+
+#[test]
+fn function_table_base_rejects_the_reserved_slots_and_unreadable_values() {
+    for bad in [
+        "--table-base=2",
+        "--table-base=0x1000",
+        "--table-base=",
+        "--table-base=99999999999",
+    ] {
+        assert!(function_table_base(&strings(&[bad])).is_err(), "{bad}");
+    }
+    assert!(function_table_base(&strings(&["--table-base"])).is_err());
 }
 
 // mainThreadStackSize

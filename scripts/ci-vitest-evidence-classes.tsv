@@ -10,6 +10,7 @@ host/test/append-contract.test.ts	source-only
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product
+host/test/audio-mix.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
@@ -72,7 +73,6 @@ host/test/cxx-runtime-guest.test.ts	prepared-product
 host/test/cxx-terminate.test.ts	prepared-product
 host/test/datagram-wakeup.test.ts	source-only
 host/test/dbus-smoke.test.ts	prepared-product
-host/test/deferred-byte-spool.test.ts	source-only
 host/test/deferred-worker-start.test.ts	source-only
 host/test/demo-login-image.test.ts	source-only
 host/test/derived-vfs-symlink.test.ts	prepared-product
@@ -87,6 +87,7 @@ host/test/dinit-image-helpers.test.ts	prepared-product
 host/test/directory-mutation.test.ts	prepared-product
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	source-only
+host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/dri-cleanup-status.test.ts	source-only
 host/test/dri-dumb-roundtrip.test.ts	prepared-product
 host/test/dri-import-lifetime.test.ts	prepared-product
@@ -169,6 +170,7 @@ host/test/fork-resume-catalog.test.ts	source-only
 host/test/fork-save-buffer-overrun.test.ts	source-only
 host/test/fork-side-module-contract.test.ts	source-only
 host/test/fork-static-root-catalog.test.ts	source-only
+host/test/fork-tables-extension.test.ts	source-only
 host/test/fork-unwind-transport.test.ts	source-only
 host/test/fork-worker-import-exceptions.test.ts	source-only
 host/test/framebuffer-browser-controls.test.ts	source-only
@@ -229,10 +231,10 @@ host/test/host-adapter-manifest.test.ts	source-only
 host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
-host/test/host-fetch-deferred-provider.test.ts	source-only
 host/test/host-file-offset.test.ts	source-only
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
+host/test/host-resolution-imports.test.ts	source-only
 host/test/host-stdin-pipe.test.ts	prepared-product
 host/test/host-tcp-service.test.ts	prepared-product
 host/test/http-preview-readiness.test.ts	source-only
@@ -496,6 +498,8 @@ host/test/rootfs-image-load.test.ts	prepared-product
 host/test/rootfs-inspection-admission.test.ts	prepared-product
 host/test/rootfs-lazy-archives.test.ts	source-only
 host/test/rootfs-overlay-foreign-mounts.test.ts	prepared-product
+host/test/rootfs-resolution-entry.test.ts	source-only
+host/test/rootfs-resolution-transport.test.ts	source-only
 host/test/rootfs-snapshot-gate.test.ts	source-only
 host/test/run-example-credentials.test.ts	prepared-product
 host/test/run-example-output.test.ts	source-only
@@ -521,6 +525,7 @@ host/test/scm-rights-pipe-lifetime.test.ts	prepared-product
 host/test/scm-rights-semantics.test.ts	prepared-product
 host/test/scummvm-cli-smoke.test.ts	prepared-product
 host/test/sdk-plugin-modules.test.ts	prepared-product
+host/test/sdk-tool-delegation.test.ts	prepared-product
 host/test/sdl2-editor-unit.test.ts	source-only
 host/test/sdl2-evdev-smoke.test.ts	prepared-product
 host/test/sdl2-kmsdrm-smoke.test.ts	prepared-product
@@ -565,6 +570,7 @@ host/test/staged-rootfs-image.test.ts	source-only
 host/test/startup-crt-contract.test.ts	source-only
 host/test/startup-metadata-capacity.test.ts	source-only
 host/test/stat-lease.test.ts	source-only
+host/test/stdio-read-buffer.test.ts	prepared-product
 host/test/storage-close-ledger.test.ts	source-only
 host/test/storage-memory-budget.test.ts	source-only
 host/test/subprocess-seam-guest.test.ts	prepared-product

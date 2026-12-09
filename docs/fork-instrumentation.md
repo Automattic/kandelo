@@ -312,7 +312,12 @@ and its active control states, then discarding them. Explicit smaller budgets
 remain available to library callers and resource-failure tests. Deep structured
 control uses temporary native stack segments through `stacker` on the same
 analysis thread. Segments are acquired only when needed and released on return;
-they do not retain module instruction IR or alter the guest stack. A 2,000-level
+they do not retain module instruction IR or alter the guest stack. In the
+in-guest build `stacker` cannot read the thread's stack limit, so every
+outermost walk starts on a fresh segment, and nested walks switch again only
+when that segment runs low. The SDK's `psm` port publishes each segment as the
+thread's shadow-stack window, as the
+[SDK guide](sdk-guide.md#why-an-8-mib-main-thread-stack) requires. A 2,000-level
 fixture runs with precise frame tracking on a 256 KiB calling thread stack.
 Work includes state copies and fixed-point revisits; its default is a generous
 runaway-analysis check. Aggregate passes allow sixteen trillion units, leaving
@@ -596,10 +601,87 @@ each emitted helper enforce metadata, work and output limits.
 Dirty markers cache repeated single-page marks but publish every successful
 nonempty mutation. Empty ranges and failed grows abort the writer transaction.
 Source traps escaping a mutation still require the host's normal execution
-boundary to release active transactions. Consumer guards use an atomic fence
-load for shared process memory and a normal aligned load for unshared memory.
-They cache the exact generation returned by reconciliation, so a concurrent
-newer publication remains visible to the next guard.
+boundary to release active transactions. Guards cache the exact generation
+returned by reconciliation, so a concurrent newer publication remains visible
+to the next guard.
+
+### Inline table guards
+
+Each pthread Worker instantiates its own copy of every synchronized table,
+because Wasm cannot share a table between threads. When one Worker maps a
+module, it publishes the new entries and bumps a process-wide generation word
+in process memory. Every other Worker must apply that publication before it
+calls through an index into the new entries. So before each read of a
+synchronized table (`call_indirect`, `return_call_indirect`, `table.get` and
+`table.size`), the instrumenter writes this sequence in place
+(`InlineTableGuard` in `crates/fork-instrument/src/streaming/state.rs`):
+
+| Instruction | Bytes | Purpose |
+|---|---|---|
+| `global.get $generation_addr` | 2 | Address of the generation word (immutable i64 global import) |
+| `i32.wrap_i64` | 1 | wasm32 only: narrow the address |
+| `i64.load offset=0` | 3 | Read the process generation |
+| `global.get $last_generation` | 2 | This instance's last applied generation |
+| `i64.ne` | 1 | |
+| `if` | 2 | Taken only after another Worker published |
+| `call $reconcile` | 2 | Host import: apply the publication, return its generation |
+| `global.set $last_generation` | 2 | |
+| `end` | 1 | |
+
+That is 16 bytes on wasm32 and 15 on wasm64, followed by the original
+instruction. The normal case runs one load, one compare and one untaken
+branch, with no call.
+
+**The byte counts need small indices.** Wasm encodes every function and global
+index as LEB128: an index below 128 takes one byte, below 16,384 two, and so on.
+The sequence repeats at every guarded site (about 37,000 in the in-guest
+clang), so each extra byte of index costs tens of kilobytes. The layout keeps
+all three indices small:
+
+- The slow path calls the host import `__wpk_fork_module_state_table_reconcile`
+  directly. Function imports take the lowest indices: source imports first,
+  then the instrumenter's appended imports. A generated local helper would sit
+  after every source function and usually need three bytes (the in-guest clang
+  has about 67,000 functions). In the in-guest clang the import is function 26.
+- `$generation_addr` is an appended global import, so its index is the number
+  of source global imports plus its position among the appended ones.
+- `$last_generation` is a module global. wasm-ld output defines few globals.
+
+A program with enough function imports to push the reconcile import past 127,
+or a side module that imports many `GOT.*` globals, gets two-byte indices and
+a correspondingly longer guard. It still works. Moving these imports ahead of the source imports
+would make the indices one byte in every module, but it would renumber every
+source import; the instrumenter does not do that today.
+
+**The load is a plain load.** A Worker can only hold a table index into newly
+mapped entries after synchronizing with the Worker that mapped them: through
+the loader's process lock, or through the guest's own lock or atomic that
+handed the pointer over. The mapping Worker stores the new generation before
+that synchronization, so the Wasm memory model guarantees a plain load after it
+sees the new value. A stale value is only possible for an index this Worker
+could not have obtained without a data race. A plain load also avoids the
+acquire barrier an atomic load needs on ARM.
+
+**A guard covers every index the Worker already holds.** After a guard
+runs, any table index this Worker obtained earlier names a current entry:
+later publications only add entries the Worker has not been handed yet, or
+reuse slots of unloaded modules, which a correct program no longer calls.
+So in a function that is never resumed mid-body, the instrumenter skips the
+guard on a read whose index comes straight from `local.get L` when a guard
+has run on every path since `L` was last written
+(`crates/fork-instrument/src/streaming/state/guards.rs`). Only a write to `L`
+undoes this. Calls, atomics and locks do not, because they cannot change
+the value in `L`. A loop that reads a table index from a local it never
+writes, such as a `qsort` comparator or a callback parameter, gets one
+guard before the loop instead of one per iteration. Pointers loaded from
+memory at each use, such as C++ virtual calls and dispatch tables, keep a
+guard per call. Functions that can be resumed by fork keep every guard,
+since a fork child resumes them past guards that ran in the parent.
+
+Table mutations keep their generated helpers, which take the process writer
+lock, mark dirty pages and publish. Generated transports, activation entries
+and loader activation still call the out-of-line reconcile helper; they run
+far less often than source indirect calls.
 
 `NativeModuleState` composes the full module-state save/restore/finish exports
 and the table-only checkpoint exports. Save captures roots and canonical tables;
@@ -1139,6 +1221,37 @@ __wpk_fork_frame_next(expected_frame_size: ptr) -> ptr
   mismatches before generated code reads it.
 ```
 
+### Resume and transit tables
+
+Replay dispatches cross-module and indirect resumes with `call_indirect`
+through a resume table, and Wasm-GC codecs pass references through a
+host-owned transit table. Current output owns the first and reaches the
+second through functions, using the required program extension
+[`kandelo.fork-tables.v1`](program-extensions.md#fork-continuation-tables-version-1):
+
+```
+kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1(type: i32) -> i32
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_get_v1(slot: i32) -> anyref
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_set_v1(slot: i32, value: anyref)
+export __kandelo_fork_resume_table_v1: (table 1 funcref)
+```
+
+The instrumenter defines the resume table after every source table and
+exports it, so the module imports no table and its own function table stays
+at index 0. Imported tables take the lowest indices; with the ABI-56 imports
+`env.__wpk_fork_resume_table` and `env.__wpk_fork_ref_gc_transit` the
+program's function table was index 2, and Chromium's baseline tier compiles
+`call_indirect` on a nonzero table much more slowly. Every C function-pointer
+call paid for it, whether or not the program forked.
+
+Resume slots are process-wide. A transport in one module may resume a thunk
+another module exported, so the host mirrors each activation's thunks into
+every activation's exported table at the same slot. The resume table is not
+guest state: it is outside table tracking and module-state capture, and each
+fresh Worker fills it from the resume catalogs. Programs instrumented before
+this interface import the `env` tables and peek instead, and both hosts
+still run them; a module never mixes the two forms.
+
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
 section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
@@ -1146,9 +1259,14 @@ section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
 
 - bit 0 (`0x01`): the module was instrumented with `--entry env.fork`, so an
   `env.fork`-importing side module has complete side-entry coverage;
-- bit 1 (`0x02`): a default-entry main module imported Kandelo's dynamic-linker
-  functions and conservatively instrumented every `call_indirect` boundary
-  plus its direct callers;
+- bit 1 (`0x02`): a default-entry main module imported both Kandelo's
+  dynamic-linker functions and the fork entry, and was instrumented for
+  side-module entries as its `--side-modules` contract records. Hosts
+  coordinate a side module's `env.fork` only in a main program with this bit.
+  A fork-instrumented main program without it and without the fork entry
+  hosts side modules without fork (see "Fork sinks and compiler facts"); any
+  other main program without it refuses a fork-instrumented side module at
+  `dlopen`;
 - bit 2 (`0x04`, `WPK_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
   emitted and validated the complete ABI 43 activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
@@ -1640,8 +1758,9 @@ tail-transparent boundaries, and targets whose lexical identity is not proven
 still use the process resume catalog. Every such boundary is a generated
 `__wpk_fork_unwind_transport_*` helper, so the routing lives once in each
 helper rather than in each caller: during replay the helper asks
-`__wpk_fork_resume_peek` for the next event and either calls the resume thunk
-it names or falls through to the original operation. Callers therefore emit
+the resume peek for the next event and either calls the resume thunk it names
+through the module's resume table or falls through to the original operation.
+See [Resume and transit tables](#resume-and-transit-tables). Callers therefore emit
 one lexical call for both normal execution and replay. The lexical fast path
 adds no ordinary-activation local and no continuation bytes; the
 non-consuming event lookup runs only during replay.
@@ -2465,10 +2584,47 @@ Which analysis runs:
 |---|---|
 | wasm32 main module, `kernel.kernel_fork` entry, facts with a matching hash | with facts |
 | main module that cannot dlopen, facts absent, unsupported, unhashed or stale, or wasm64 | without facts |
-| main module that can dlopen, no usable facts | none (full closure) |
+| main module that can dlopen, no fork entry, `--side-modules=traced-entries` | none needed: no function made resumable (`no-fork-entry`) |
+| main module that can dlopen, no usable facts, or no fork entry with `assume-all-entries-fork-returning` | none (full closure) |
 | side module (`dylink.0` or `--entry env.fork`) | none (full closure) |
 
-A module that can dlopen is analysed with facts too. In such a module
+A main program that can dlopen but has no fork entry needs no analysis
+under the default `traced-entries`: no function in it can fork, and the
+hosts refuse a side module that imports `env.fork` into it. So no
+main-program frame can be on a fork path, and the instrumenter makes no
+function resumable. It still emits module state, which owns the
+activations of fork-instrumented side modules, and in a program that
+imports `kernel.kernel_clone` it emits the table barriers too: each
+pthread Worker has its own function table, and the barriers reconcile it
+before an indirect call can reach a function another thread mapped. A
+program that cannot start threads runs on one Worker, whose table the
+loader writes directly, so its indirect calls get no barrier. Each
+barrier is a load, a compare and an untaken branch written in place before
+the indirect call ([Inline table guards](#inline-table-guards)). On a
+`qsort` benchmark it cost 4-9% over an uninstrumented build across Node and
+the three browsers.
+It also rewrites historical loader imports and records the fork metadata.
+The package installer's `auto` policy therefore instruments every
+executable that imports the module mapper, with or without the fork
+entry. The hosts refuse every mapping in an uninstrumented program that
+imports `kernel.kernel_clone` (`dylinkRefusesMapping` in
+`host/src/dylink.ts`): a thread there would call an empty table slot.
+The mapper answers with `EOPNOTSUPP`, and `dlerror()` reports that the
+threaded program lacks table barriers.
+
+The linker keeps the fork entry in a program that can map modules only when
+the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked
+with `-ldl`) and no later `--no-kandelo-fork-for-plugins` cancels it;
+threads alone do not keep it. Compilers that launch their tools with
+`posix_spawn` and can load plugins, such as clang and rustc, land here:
+LLVM's CMake links with `-ldl`, so the clang recipe passes the negation. The hosts infer this role from the main program itself: it is
+fork-instrumented and imports no `kernel.kernel_fork`
+(`dylinkActivationOwnerRole` in `host/src/dylink.ts`). They then own side
+activations without fork, so fork-instrumented side modules load with
+inert instrumentation and uninstrumented ones load as before.
+
+A main program that can dlopen and has the fork entry is analysed with facts
+too. In such a module
 every function export is a possible target of indirect calls through
 `__indirect_function_table`, even with no element segment naming it:
 `dlsym(RTLD_DEFAULT, name)` and a side module's `GOT.func` relocation
@@ -2522,7 +2678,10 @@ Flags:
   and that the facts bind to at least one linked function.
 - `--no-effective-types` applies C's effective-type rule nowhere.
 - `--side-modules=traced-entries|assume-all-entries-fork-returning` (above).
-- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts>`),
+  When the module can dlopen but the analysis that honours `traced-entries`
+  cannot run (no usable facts, `--no-sinks`), the instrumenter says so on
+  stderr and instruments for every side-module entry.
+- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts|no-fork-entry>`),
   the facts' coverage, and the instrumented set and boundaries as
   `A\t<name>`/`B\t<name>` rows.
 - `--explain FUNCTION` (hidden, with `--sink-report`, repeatable) adds the

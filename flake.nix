@@ -16,6 +16,13 @@
     # nodejs/node#63323). Bump this input deliberately: flake.lock is a
     # package cache-key input, so every move rebuilds every package.
     nixpkgs-node.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Swift 6.4.2, only for the optional swift-browser-bundle package
+    # (packages.swift-bootstrap below). The toolchain pin above has Swift
+    # 6.4.0, and nothing in the default shell uses Swift. Locked to a
+    # revision whose Swift 6.4.2 is on cache.nixos.org for every system
+    # below; move it only with the Swift version the Kandelo patches in
+    # sdk/swift target.
+    nixpkgs-swift.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -23,7 +30,7 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-node, rust-overlay, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-node, nixpkgs-swift, rust-overlay, flake-utils }:
     flake-utils.lib.eachSystem [
       "aarch64-darwin"
       "x86_64-linux"
@@ -35,6 +42,7 @@
           overlays = [ (import rust-overlay) ];
         };
         nodePkgs = import nixpkgs-node { inherit system; };
+        swiftPkgs = import nixpkgs-swift { inherit system; };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
@@ -462,9 +470,48 @@
           name = "kandelo-d-llvm-${pkgs.llvmPackages_22.llvm.version}";
           paths = [ pkgs.llvmPackages_22.llvm pkgs.llvmPackages_22.llvm.dev ];
         };
+        # The Swift compiler that bootstraps the Kandelo-patched host Swift
+        # compiler in packages/registry/swift-browser-bundle. Swift's
+        # compiler is partly written in Swift, so building it needs an
+        # existing Swift compiler (Swift's HOSTTOOLS bootstrapping). It is a
+        # separate output, not a dev-shell package: its closure is several
+        # GiB and its bin/ carries its own clang. The recipe realizes it
+        # through the dev shell's KANDELO_NIX_BIN.
+        packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
+          swiftPkgs.swift;
         devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
         devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
         devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);
+
+        # The targeted PR checks for SDK tool delegation's sandbox
+        # (scripts/ci-pr-check.sh sdk-sandbox-linux|sdk-sandbox-macos). They
+        # compile with the SDK driver and its KandeloCallTypes plugin under
+        # Landlock or sandbox-exec, so they need the default shell's Rust,
+        # host compiler and LLVM, and nothing else. The LLVM tree takes
+        # nixpkgs' lld in place of kandeloLld, which has no binary cache and
+        # would build from source on every run; these checks do not link.
+        devShells.sdk-sandbox =
+          let
+            packages = [ rustToolchain llvmPkg.clang ];
+            llvm = pkgs.symlinkJoin {
+              name = "llvm-${llvmVersion}-sdk-sandbox";
+              paths = [ llvmPkg.clang-unwrapped llvmPkg.llvm llvmPkg.lld ];
+            };
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export LLVM_BIN=${llvm}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+            '';
+          };
 
         devShells.default = pkgs.mkShell {
           packages = devShellPackages;

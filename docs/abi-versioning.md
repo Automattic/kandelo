@@ -16,6 +16,53 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Task CPU time
+
+Host-adapter 53 adds the kernel import `host_task_cpu_time(pid, tid,
+user_ns_ptr, system_ns_ptr) -> i32`. It writes a live task's estimated user
+and system CPU nanoseconds, and returns `-ESRCH` when the host has no channel
+for that task. The kernel owns the totals (`runtime_core::cpu_time`) and reads
+a thread's time when `getrusage`, a CPU-time clock, a thread exit, an exec or
+a process exit needs it. Rebuild the kernel and host together. Programs keep
+ABI 56: no syscall or descriptor changes, and libc answers `times()` from
+`getrusage` and the monotonic clock.
+
+## Grouped syscall capture and dispatch
+
+Host-adapter 52 adds the `captureDispatch` grouped completion command. It
+captures a fresh request and selects dispatch in the same Rust entry. An
+automatic completion or a grouped memory growth request returns the caller's
+capture token before the host advances that path, since later effects can
+select another task's interrupt token. Rebuild the kernel and host together.
+Existing executable artifacts keep their program ABI.
+
+The experimental `captureExecute` command can also return the result
+of a fresh grouped leader's raw `getpid` with the `executed` flag. The host
+still runs its diagnostic and completion path with that scalar result.
+
+## Deferred resource resolution
+
+Host-adapter 51 moves deferred resources (files and lazy archives an image
+names but does not carry) to the kernel from their first byte. The kernel
+asks the host to resolve a URI with the new `host_resolve_resource(request,
+uri, size_lo, size_hi, reload)` import and can stop it with
+`host_resolve_cancel`; the host hands every byte over through the required
+`kernel_resolve_data` export, restarts with `kernel_resolve_restart`, and
+reports the outcome through `kernel_resolve_end`; each returns 0 or a
+negated errno. The kernel keeps the bytes in a scratch store the host provides
+through `host_resolved_store_read` and `host_resolved_store_write`, and checks
+the stored bytes against the image's SHA-256 in background steps, apart from
+the transfer. The kernel asks for those steps through the `host_kernel_wake`
+import (bit 1: background work is pending; bit 2: a resource settled, so
+waiting readers should retry). The host records the request and later calls
+the required `kernel_background_step` export, one call per task, yielding to
+other work between calls; it never runs a step from inside the wake. Each
+transfer call and each step is its own kernel entry, queued in order with the
+kernel's other ingress.
+`host_resolution_rejected` reports refused bytes to the operator. This removes `host_fetch_deferred`, `host_discard_deferred` and
+`kernel_rootfs_deferred_transfer_size_address` (host-adapter 42). Rebuild the
+kernel and host together. Program ABI 56 and its digest are unchanged.
+
 ## Host adapter 50: the Rust GPU switch
 
 Host-adapter 50 removes the old GL stack's kernel-host boundary. The kernel
@@ -615,6 +662,20 @@ the file through a fixed 64 KiB window, so a repeated request costs time,
 never kernel heap that a Wasm memory cannot give back: at most
 `MAX_MARKER_WRAPPER_DEPTH + 1` passes over a file of at most 64 MiB
 (`crates/runtime-core/src/side_module_variant.rs`, `admit_variant`).
+
+### Fork continuation tables extension
+
+`kandelo.fork-tables.v1` replaces the two tables ABI-56 fork
+instrumentation imports, `env.__wpk_fork_resume_table` and
+`env.__wpk_fork_ref_gc_transit`, with a module-defined, exported resume
+table and two transit accessor functions. Imported tables moved the
+program's function table off index 0. The instrumenter now emits this form,
+and every newly instrumented module requires the extension. The `env`
+entries stay in the snapshot's fork contract because existing artifacts
+still import them and both hosts still serve them. Every program-surface
+section, the program digest and `HOST_ADAPTER_VERSION` are unchanged. See
+[program extensions](program-extensions.md#fork-continuation-tables-version-1)
+and [fork instrumentation](fork-instrumentation.md#resume-and-transit-tables).
 
 ### Frozen baseline records
 

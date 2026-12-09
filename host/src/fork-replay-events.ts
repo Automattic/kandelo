@@ -631,6 +631,13 @@ export class ForkReplayEventJournal {
  * artifact catalogs after all main/side activations instantiate. Slots may
  * differ across workers because continuation bytes name activation/function
  * coordinates, never raw table indexes.
+ *
+ * Slot numbers are process-wide: a replay frame in one module may resume a
+ * thunk that another module exported. ABI-56 artifacts import `table`.
+ * Artifacts declaring `kandelo.fork-tables.v1` export their own resume table
+ * so that no imported table moves their function table from index 0; this
+ * owner mirrors every slot into each of those tables, so one slot number
+ * names the same thunk in every table.
  */
 export class ForkResumeTable {
   readonly table = new WebAssembly.Table({
@@ -640,16 +647,32 @@ export class ForkResumeTable {
 
   // The native table owns the thunks. Each activation indexes only its slots.
   private readonly slotsByActivation = new Map<number, Map<number, number>>();
+  // Module-owned mirrors of `table`, by the activation that exported each.
+  private readonly ownedTables = new Map<number, WebAssembly.Table>();
   // Descending so the lowest free slot can be consumed from the end.
   private freeSlots: number[] = [];
 
   registerActivation(
     activationId: number,
     targets: readonly ForkResumeTarget[],
+    ownedTable?: WebAssembly.Table,
   ): void {
     assertU32(activationId, "resume-table activation id");
     if (this.slotsByActivation.has(activationId)) {
       throw new Error(`resume-table activation ${activationId} is already registered`);
+    }
+    if (ownedTable !== undefined) {
+      if (!(ownedTable instanceof WebAssembly.Table)) {
+        throw new TypeError("module resume table is not a WebAssembly.Table");
+      }
+      if (
+        ownedTable === this.table
+        || [...this.ownedTables.values()].includes(ownedTable)
+      ) {
+        throw new Error(
+          `resume-table activation ${activationId} exports a table another activation owns`,
+        );
+      }
     }
     const ordered = [...targets].sort(
       (left, right) => left.functionOrdinal - right.functionOrdinal,
@@ -673,20 +696,39 @@ export class ForkResumeTable {
     const additional = ordered.length - reusable;
     const firstNew = this.table.length;
     if (additional) this.table.grow(additional);
+    const views = [this.table, ...this.ownedTables.values()];
     try {
+      for (const view of this.ownedTables.values()) {
+        growTo(view, this.table.length);
+      }
+      if (ownedTable !== undefined) {
+        // WHY: copy before adding this activation's thunks. Every slot the
+        // other activations hold must resolve identically in the new table.
+        growTo(ownedTable, this.table.length);
+        for (let slot = 1; slot < firstNew; slot++) {
+          ownedTable.set(slot, this.table.get(slot));
+        }
+        views.push(ownedTable);
+      }
       for (let index = 0; index < ordered.length; index++) {
         const { functionOrdinal, thunk } = ordered[index]!;
         const slot = index < reusable
           ? this.freeSlots[this.freeSlots.length - 1 - index]!
           : firstNew + index - reusable;
         slots.set(functionOrdinal, slot);
-        this.table.set(slot, thunk);
+        for (const view of views) view.set(slot, thunk);
       }
       this.slotsByActivation.set(activationId, slots);
+      if (ownedTable !== undefined) this.ownedTables.set(activationId, ownedTable);
     } catch (error) {
-      // Native insertion can reject a JavaScript function. Keep borrowed
-      // slots free and make the new native capacity available for a retry.
-      for (const slot of slots.values()) this.table.set(slot, null);
+      // Native insertion can reject a JavaScript function, and a module table
+      // can refuse growth. Keep borrowed slots free and make the new native
+      // capacity available for a retry.
+      for (const slot of slots.values()) {
+        for (const view of views) {
+          if (slot < view.length) view.set(slot, null);
+        }
+      }
       for (let slot = firstNew; slot < this.table.length; slot++) this.freeSlots.push(slot);
       this.freeSlots.sort((left, right) => right - left);
       throw error;
@@ -700,8 +742,11 @@ export class ForkResumeTable {
     if (!slots) {
       throw new Error(`resume-table activation ${activationId} is not registered`);
     }
+    // The departing module's own table is released with its instance.
+    this.ownedTables.delete(activationId);
+    const views = [this.table, ...this.ownedTables.values()];
     for (const slot of slots.values()) {
-      this.table.set(slot, null);
+      for (const view of views) view.set(slot, null);
       this.freeSlots.push(slot);
     }
     this.freeSlots.sort((left, right) => right - left);
@@ -725,6 +770,11 @@ export class ForkResumeTable {
     return slot;
   }
 
+  /** The table an activation's own resume dispatch reads, for tests. */
+  tableFor(activationId: number): WebAssembly.Table {
+    return this.ownedTables.get(activationId) ?? this.table;
+  }
+
   clear(): void {
     for (const activationId of [...this.slotsByActivation.keys()].sort(
       (left, right) => right - left,
@@ -732,5 +782,14 @@ export class ForkResumeTable {
       this.unregisterActivation(activationId);
     }
     this.freeSlots = [];
+  }
+}
+
+function growTo(table: WebAssembly.Table, length: number): void {
+  if (table.length >= length) return;
+  const delta = length - table.length;
+  const previous = table.grow(delta);
+  if (previous + delta !== length) {
+    throw new Error("module resume table grew to an unexpected length");
   }
 }

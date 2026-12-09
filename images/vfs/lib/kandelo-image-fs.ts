@@ -1093,7 +1093,7 @@ export class KandeloImageFs {
     // disagreed for any prefix ending in `/`. Every shell lazy-archive spec
     // uses `/usr/`.
     //
-    // Nothing reads it yet: `buildRootfsLazyWiring` keys its transport policy
+    // Nothing reads it yet: `buildRootfsResolution` keys its transport policy
     // by ADDRESS and never looks at a prefix. That is exactly why it is worth
     // fixing now -- an unread disagreement between two producers is the state
     // the errno signs were in until something read them.

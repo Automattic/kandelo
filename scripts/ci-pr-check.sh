@@ -59,6 +59,21 @@ case "$check" in
             done
         fi
         ;;
+    sdk-sandbox-linux|sdk-sandbox-macos)
+        # SDK tool delegation on each sandbox it uses (Landlock, sandbox-exec):
+        # the supervisor's unit tests, whose sandbox and terminal code differs
+        # by system, and delegated compiles with the real toolchain
+        # (crates/kandelo-cc/tests/delegate_sandbox.rs).
+        case "$check:$(uname -s)" in
+            sdk-sandbox-linux:Linux | sdk-sandbox-macos:Darwin) ;;
+            *) echo "ci-pr-check.sh: $check does not run on $(uname -s)" >&2; exit 1 ;;
+        esac
+        scripts/dev-shell.sh --shell sdk-sandbox bash -c '
+            set -euo pipefail
+            target="$(rustc -vV | awk "/^host: / { print \$2 }")"
+            cargo test --locked --package kandelo-cc --target "$target" --lib delegate::
+            cargo test --locked --package kandelo-cc --target "$target" --test delegate_sandbox'
+        ;;
     package-inputs)
         # The matcher parses build.toml during selection. Also parse package
         # recipes here to catch TOML syntax errors before source builds.

@@ -22,6 +22,7 @@ inputs = [
   "packages/registry/ruby-todo-vfs/sessions.json",
   "packages/registry/redis-vfs/sessions.json",
   "packages/registry/shell/build-shell.sh",
+  "packages/registry/shell/optional-packages.json",
   "packages/registry/shell/source-rootfs-shell-demo-profiles.json",
   "packages/registry/shell/source-rootfs-shell-dependency-contract.mjs",
   "packages/registry/shell/source-rootfs-shell-demo.json",

@@ -6,9 +6,8 @@
  * no renderer -- guest context creation answers ENODEV -- unless the
  * embedder supplies a WebGL 2 factory module (`kgpuWebGL2Factory`), whose
  * `createWebGL2Context()` the GPU worker calls. Only then is the renderer
- * set. Every Node kernel is a kgpu display machine, so the executor module
- * is resolved either way: without a renderer its GPU worker runs the
- * display over the null backend (Rust GPU slice 5 ruling G13).
+ * set. The first GPU worker resolves the executor even for the null
+ * renderer, which runs the display (Rust GPU slice 5 ruling G13).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -29,11 +28,16 @@ export function createNodeGpuWorker(): WorkerHandle {
 
 export function nodeKgpuConfig(webgl2Factory: string | undefined, displayPort?: MessagePort): KgpuHostConfig {
   const shown = displayPort ? { displayPort } : {};
-  // The executor runs even without a renderer, over the null backend, for
-  // the display's records and vblank clock (ruling G13).
-  const executorBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))).buffer;
+  // A package recipe can boot a text-only guest before the build publishes
+  // its binary projection. Pin the selected bytes when the GPU needs them
+  // and reuse them if this machine restarts its GPU worker.
+  let executorBytes: ArrayBuffer | undefined;
+  const executor = () => {
+    executorBytes ??= Uint8Array.from(readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))).buffer;
+    return { executorBytes };
+  };
   if (webgl2Factory === undefined) {
-    return { renderer: "null", createWorker: createNodeGpuWorker, executor: { executorBytes }, ...shown };
+    return { renderer: "null", createWorker: createNodeGpuWorker, executor, ...shown };
   }
-  return { renderer: "webgl2", createWorker: createNodeGpuWorker, executor: { executorBytes }, webgl2Factory, ...shown };
+  return { renderer: "webgl2", createWorker: createNodeGpuWorker, executor, webgl2Factory, ...shown };
 }

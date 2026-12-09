@@ -2300,6 +2300,16 @@ mod tests {
 /// Page granularity of the file-backing cache.
 pub const FILE_PAGE_SIZE: usize = 4096;
 
+/// Dirty pages a write-through publication persists together once the I/O
+/// budget is half used: one persistent-journal batch.
+const PUBLICATION_WRITEBACK_PAGES: usize =
+    crate::persistent_overlay::CACHE_BLOCKS * crate::persistent_overlay::FILE_BLOCK_BYTES / FILE_PAGE_SIZE;
+
+fn io_memory_half_used() -> bool {
+    let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
+    used >= limit.div_ceil(2)
+}
+
 /// `st_mode` file-type mask and the regular-file type.
 const S_IFMT: u32 = 0o170000;
 const S_IFREG: u32 = 0o100000;
@@ -4958,7 +4968,24 @@ impl SharedMappingTable {
                 result => result,
             };
             match merged {
-                Ok(true) => changed = true,
+                Ok(true) => {
+                    changed = true;
+                    // WHY: a write-through backing otherwise holds every page
+                    // this publication dirties until the end of the mapping.
+                    // Persisting them can itself need I/O memory (a journaled
+                    // root filesystem stages each block it writes), so waiting
+                    // for the refusal below leaves no room to flush. Once the
+                    // budget is half used, persist each journal-sized batch as
+                    // it fills, as Linux starts writeback at its dirty limit.
+                    // A refused flush keeps its pages dirty for that path.
+                    if backing.writes_through()
+                        && backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
+                        && io_memory_half_used()
+                    {
+                        let _ = backing.flush_all(io);
+                        backing.settle();
+                    }
+                }
                 Ok(false) => {}
                 Err(err) => {
                     failures.record("pull_merge", pid, map_addr, mapping.len,
@@ -4987,7 +5014,11 @@ impl SharedMappingTable {
         // descriptor `read` sees it.
         if backing.writes_through() {
             if let Err(error) = backing.flush_all(io) {
-                self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
+                // EAGAIN is a full journal awaiting its checkpoint: the
+                // refused pages stay dirty and nothing is lost yet.
+                if error != Errno::EAGAIN {
+                    self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
+                }
                 return Ok(PullOutcome::WritebackFailed(error));
             }
         }
@@ -5749,7 +5780,11 @@ impl SharedMappingTable {
                 .map(|backing| { let result = backing.flush_range(offset, len, io); backing.settle(); result })
                 .unwrap_or(Err(Errno::EIO));
             if let Err(error) = result {
-                self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
+                // A full journal (EAGAIN) keeps the pages dirty for the write
+                // after its checkpoint; only a refused write loses data.
+                if error != Errno::EAGAIN {
+                    self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
+                }
                 failure.get_or_insert(error);
             }
         }
@@ -6144,7 +6179,9 @@ impl SharedMappingTable {
                     // backing (see `release_file_backing_reference`), but this
                     // process's stores are no longer guaranteed to reach the
                     // file, so the loss is recorded rather than left silent.
-                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io).is_err() {
+                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io)
+                        .is_err_and(|error| error != Errno::EAGAIN)
+                    {
                         io.report_writeback_loss(pid, *addr, key, "write failed");
                     }
                 }
@@ -6448,6 +6485,9 @@ mod shared_mapping_tests {
         fail_pwrite: bool,
         pwrite_error: Option<Errno>,
         write_budget: Option<usize>,
+        /// I/O memory each `pwrite` stages while it runs, standing in for a
+        /// journaled filesystem that buffers the blocks it writes.
+        pwrite_staging: usize,
         fail_read_process_address: Option<u64>,
         fail_write_process_at: Option<u64>,
         fail_read_process_at: Option<(u32, u64)>,
@@ -6478,6 +6518,7 @@ mod shared_mapping_tests {
                 fail_pwrite: false,
                 pwrite_error: None,
                 write_budget: None,
+                pwrite_staging: 0,
                 fail_read_process_address: None,
                 fail_write_process_at: None,
                 fail_read_process_at: None,
@@ -6656,6 +6697,7 @@ mod shared_mapping_tests {
             if self.fail_pwrite {
                 return Err(Errno::EIO);
             }
+            let _staging = crate::io_buffer::IoBuffer::try_filled(self.pwrite_staging, 0u8)?;
             let count = self.write_budget.map_or(src.len(), |budget| budget.min(src.len()));
             if count == 0 && !src.is_empty() {
                 return Err(Errno::ENOSPC);
@@ -7259,6 +7301,27 @@ mod shared_mapping_tests {
         assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
         assert_eq!(io.files[&10][0], b'A');
         assert_eq!(io.files[&10][FILE_PAGE_SIZE], b'Z');
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+        assert!(io.losses.is_empty());
+    }
+
+    #[test]
+    fn pull_pressure_persists_batches_before_a_staging_writer_runs_out() {
+        // A publication larger than the budget, persisted through a writer
+        // that needs I/O memory of its own, as the persistent root filesystem
+        // does. Holding every dirty page until the budget refuses one more
+        // leaves that writer no room, and the publication fails with ENOMEM.
+        let len = 4 * PUBLICATION_WRITEBACK_PAGES * FILE_PAGE_SIZE;
+        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
+        io.poke(1, 0, &alloc::vec![b'A'; len]);
+        io.pwrite_staging = FILE_PAGE_SIZE;
+        {
+            let _limit = crate::io_buffer::test_budget(held + 2 * PUBLICATION_WRITEBACK_PAGES * one_page);
+            assert!(io_memory_half_used(), "the snapshots alone fill half the budget");
+            assert_eq!(table.pull_mapping(1, 0, &mut io), Ok(PullOutcome::Published));
+            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
+        }
+        assert_eq!(&io.files[&10][..], &alloc::vec![b'A'; len][..]);
         assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
         assert!(io.losses.is_empty());
     }
@@ -8287,6 +8350,33 @@ mod shared_mapping_tests {
             assert_eq!(io.files[&10], b"RETRY...".to_vec());
             assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
         }
+    }
+
+    #[test]
+    fn full_journal_writeback_keeps_dirty_pages_without_recording_a_loss() {
+        // EAGAIN from the writer is a full persistent journal awaiting its
+        // checkpoint. The explicit publication reports it for a retry, but the
+        // pages stay dirty and no mapping inherits a historical msync error.
+        let mut io = MockIo::new()
+            .with_process(1, 64)
+            .with_kernel_file(10, 1, 2, b"........".to_vec());
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        let stat = io.stat_of(10);
+        table.get_or_create_file_backing(&key, &stat, true, &mut io).unwrap().ref_count = 1;
+        table.insert_mapping(1, 0,
+            SharedMapping::file(3, 0, 8, true, true, key.clone(), IoBuffer::copy_from(b"........").unwrap(), 0));
+        io.poke(1, 0, b"FULLLOG.");
+        io.pwrite_error = Some(Errno::EAGAIN);
+        assert_eq!(table.flush_mappings(1, 0, 8, &mut io), Err(Errno::EAGAIN));
+        assert!(io.losses.is_empty());
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 1);
+        assert!(!table.take_writeback_error(1, 0, 8));
+        io.pwrite_error = None;
+        table.flush_mappings(1, 0, 8, &mut io).unwrap();
+        assert_eq!(io.files[&10], b"FULLLOG.".to_vec());
+        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+        assert!(io.losses.is_empty());
     }
 
     #[test]

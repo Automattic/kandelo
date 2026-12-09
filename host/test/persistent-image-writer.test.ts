@@ -387,6 +387,46 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 120_000);
 
+  it("checkpoints a full journal while a mapped output still holds dirty pages", async () => {
+    // A linker's output buffer overflows the redo log at munmap. The unmap's
+    // writeback must wait for the checkpoint, that checkpoint must not wait
+    // for the writeback, and exec's fence must not find the volume wedged.
+    const directory = mkdtempSync(join(tmpdir(), "kifs-mapped-journal-"));
+    try {
+      const checked = await writeCheckedUpgradeSource(directory);
+      const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
+      const guest = Uint8Array.from(readFileSync(capacityProgram));
+      const journal = join(directory, "library");
+      const run = async (mode: "create" | "reopen") => {
+        let output = "";
+        const diagnostics: string[] = [];
+        const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
+        const host = new NodeKernelHost({
+          rootfsImageFile: checked.path,
+          rootfsPersistentImageBinding: { identitySha256: checked.identity, dataCachePages: 1, indexCachePages: 1 },
+          experimentalResizablePersistencePath: journal,
+          requireExistingRootfsPersistence: mode === "reopen",
+          ...(mode === "create" ? { kifsUpgradeProfile: "development", journalEnabled: true } as const : {}),
+          onHostDiagnostic: event => diagnostics.push(event.message), onStdout: collect, onStderr: collect,
+        });
+        try {
+          await host.init(kernel);
+          if (mode === "create") await host.writeFileToVfs("/kifs-capacity", guest, 0o755);
+          const action = mode === "create" ? "mapped-journal" : "verify-mapped-journal";
+          const { exit } = await host.spawnFromVfs("/kifs-capacity", ["/kifs-capacity", action, "/"], { uid: 0, gid: 0 });
+          expect(await exit, output).toBe(0);
+          expect(output).toContain("mapped journal output verified");
+          expect(diagnostics.filter(message => /compaction failed|writeback/i.test(message))).toEqual([]);
+        } finally {
+          await host.destroy();
+          expect(host.getPersistenceShutdownFailure()).toBeNull();
+        }
+      };
+      await run("create");
+      await run("reopen");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 120_000);
+
   it.each(["development", "custom"] as const)("upgrades a checked saved %s computer and boots its activated volume", async profile => {
     await temporary(async (directory, filesystem, open) => {
       filesystem.setImageCapacity(8 * 1024 * 1024);

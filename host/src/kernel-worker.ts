@@ -141,9 +141,12 @@ import {
   type PreparedExecLaunchRequest,
 } from "./exec-target";
 import {
-  type DeferredFetchSettled,
+  DeferredFetchSignal,
+  type ResolutionKernel,
+  type RootfsResolution,
   waitForDeferredFetch,
 } from "./vfs/rootfs-lazy-archives";
+import type { ResolvedStore } from "./vfs/resolved-store";
 import { OverlayStorageUnexpectedEofError, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import {
   decodeNotifications,
@@ -954,6 +957,9 @@ function isValidMemoryRange(
  * charged here; a clock that was could fail a slow but healthy fetch.
  */
 const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
+/** `host_kernel_wake` and `kernel_background_step` bits. */
+const KERNEL_WAKE_BACKGROUND = 1;
+const KERNEL_WAKE_SETTLED = 2;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
 const SYS_POLL = ABI_SYSCALLS.Poll;
@@ -1742,6 +1748,7 @@ interface FrozenCancellationPointIdentity {
 }
 
 interface FrozenChannelRequest extends FrozenCancellationPointIdentity {
+  readonly executed?: { value: bigint; errno: number };
   readonly requestFlags: number;
   readonly syscallNr: number;
 }
@@ -2996,6 +3003,66 @@ export class CentralizedKernelWorker {
     return take?.() === 1 && this.#rootfsCompactionHandler !== null;
   }
 
+  /** Run the requested persistent checkpoint once for every waiter; resolves
+   * with 0 or the errno the checkpoint failed with. */
+  #awaitRootfsCompaction(): Promise<number> {
+    let wait = this.#rootfsCompactionWait;
+    if (wait === null) {
+      let resolve!: (errno: number) => void;
+      wait = new Promise<number>(done => { resolve = done; });
+      this.#rootfsCompactionWait = wait;
+      const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
+      void Promise.resolve().then(() => {
+        if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
+        return this.#rootfsCompactionHandler();
+      }).then(() => finish(0), error => {
+        const errno = typeof error === "object" && error !== null
+          ? "code" in error && error.code === "ENOSPC" ? ERRNO.ENOSPC
+            : "errno" in error && typeof error.errno === "number" && error.errno > 0 && error.errno !== EAGAIN
+              ? error.errno : ERRNO.EIO
+          : ERRNO.EIO;
+        finish(errno);
+      });
+    }
+    return wait;
+  }
+
+  /**
+   * A mapping publication (munmap, mremap, MAP_FIXED, msync) whose writeback
+   * met a full persistent journal: the kernel kept the pages dirty and asked
+   * for a checkpoint. Wait for it and run the whole call again, as ordinary
+   * calls do for the same EAGAIN. False when the kernel asked for nothing.
+   */
+  #retryPublicationAfterCompaction(
+    channel: ChannelInfo, syscallNr: number, origArgs: number[], status: number, entry: KernelWorkerEntryContext,
+  ): boolean {
+    if (status !== -EAGAIN || !this.#takeRootfsCompactionRequest(entry)) return false;
+    if (!this.interruptPendingCancellationBeforeRegistration(
+      channel, syscallNr, this.#cancellationPointIdentity(channel), entry,
+    )) {
+      this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
+    }
+    return true;
+  }
+
+  /**
+   * Prepare an exec or spawn target, waiting for a requested persistent
+   * checkpoint when the target's mapped-file fence met a full journal.
+   */
+  #prepareTargetAfterCompaction(prepare: () => number): number | Promise<number> {
+    const result = prepare();
+    if (result !== -EAGAIN) return result;
+    let requested = false;
+    this.#runImmediateKernelEntry("take KIFS compaction request", entry => {
+      requested = this.#takeRootfsCompactionRequest(entry);
+      return undefined;
+    });
+    if (!requested) return result;
+    return this.#awaitRootfsCompaction().then(async errno => errno === 0
+      ? await retryKernelEntryResult(() => this.#prepareTargetAfterCompaction(prepare))
+      : -errno);
+  }
+
   #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
     const pending = { ...this.#cancellationPointIdentity(channel), timer: null, channel, pipeIndices: [] };
     this.pendingPollRetries.set(channel, pending);
@@ -3005,25 +3072,7 @@ export class CentralizedKernelWorker {
     entry.deferProtocolEffect(() => {
       this.#scheduleMicrotaskListenerRoot("persistent compaction", () => {
         if (this.pendingPollRetries.get(channel) !== pending || this.#kernelFatalError !== null) return;
-        let wait = this.#rootfsCompactionWait;
-        if (wait === null) {
-          let resolve!: (errno: number) => void;
-          wait = new Promise<number>(done => { resolve = done; });
-          this.#rootfsCompactionWait = wait;
-          const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
-          void Promise.resolve().then(() => {
-            if (this.#rootfsCompactionHandler === null) throw new Error("persistent overlay has no compactor");
-            return this.#rootfsCompactionHandler();
-          }).then(() => finish(0), error => {
-            const errno = typeof error === "object" && error !== null
-              ? "code" in error && error.code === "ENOSPC" ? ERRNO.ENOSPC
-                : "errno" in error && typeof error.errno === "number" && error.errno > 0 && error.errno !== EAGAIN
-                  ? error.errno : ERRNO.EIO
-              : ERRNO.EIO;
-            finish(errno);
-          });
-        }
-        void wait.then(errno => {
+        void this.#awaitRootfsCompaction().then(errno => {
           // A signal, cancellation or teardown may have retired this exact wait.
           if (this.pendingPollRetries.get(channel) !== pending) return;
           this.pendingPollRetries.delete(channel);
@@ -3083,34 +3132,29 @@ export class CentralizedKernelWorker {
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
   /**
-   * Deferred-resource byte provider. The worker entry (which holds the `/`
-   * image bytes and the lazy transports) hands this in via
+   * Deferred-resource resolution: the host half of what the `/` image does not
+   * carry, addressed by the URI the image recorded, and the scratch store the
+   * kernel keeps resolved bytes in. The worker entry hands both in via
    * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
-   * installs it once the kernel instance exists.
-   *
-   * It answers for what the `/` image does not carry, addressed by the URI the
-   * image recorded. An image-backed file is not deferred and never reaches it —
-   * the kernel reads those bytes out of the image itself. Null until
-   * configured.
-   *
-   * Type-only participation: this worker stores the provider and forwards it to
-   * `setRootfsDeferredProvider`, and does not call it.
+   * installs them once the kernel instance exists. The kernel owns the bytes
+   * from the first one (`runtime-core::resolved`). Null until configured.
    */
-  #rootfsDeferredProvider:
-    | ((
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number)
-    | null = null;
+  #rootfsResolution: { resolution: RootfsResolution; store: ResolvedStore } | null = null;
   /**
-   * The settlement signal of the same pipe as `#rootfsDeferredProvider`, for a
-   * host-side reader that got `EAGAIN` from a deferred file and must wait for
-   * its fetch. Null until configured, or when the pipe offers none.
+   * Whether the same resolution has transfers in flight, for a host-side
+   * reader that got `EAGAIN` from a deferred file and must decide whether to
+   * wait. Null until configured.
    */
-  #rootfsDeferredSettled: DeferredFetchSettled | null = null;
-  #rootfsDeferredInvalidator: ((uri: string) => void) | undefined;
+  #rootfsTransfersInFlight: (() => boolean) | null = null;
+  /**
+   * Kernel background work is pending (`host_kernel_wake` bit 1): steps run
+   * on this Worker's immediate queue, one per task, until a step reports no
+   * more. What the work is and how big a step is are the kernel's.
+   */
+  #backgroundPending = false;
+  #backgroundStepScheduled = false;
+  /** Completed when something a parked reader waits on settles. */
+  #deferredSettlement: DeferredFetchSignal | null = null;
   /**
    * Canonical mount points of the host filesystems still mounted under the
    * kernel-owned `/` (for example session-seed host mounts and extra
@@ -3138,7 +3182,7 @@ export class CentralizedKernelWorker {
    * host resolves no names: the kernel mounts the image's own filesystem, walks
    * it, and reads the image's own deferred-file section (`SDEF`; an image
    * still carrying the retired `KLZY` section is refused). What the host still supplies is bytes the image does not carry — a URL-backed lazy file's
-   * and a lazy archive's — through `#rootfsDeferredProvider`.
+   * and a lazy archive's — through `#rootfsResolution`.
    *
    * An image that declares no `SDEF` section is refused by the kernel, which
    * cannot tell "no lazy files" from "lazy files recorded only in the host-side
@@ -3173,8 +3217,8 @@ export class CentralizedKernelWorker {
    *    data, and unmodified file content stays in the image source.
    *  - *Immutable bytes.* Nothing on the host writes to the image after boot.
    *    Guest writes land in the kernel's copy-on-write overlay, and a
-   *    URL-backed lazy file's bytes come from `host_fetch_deferred` because
-   *    the image does not carry them.
+   *    URL-backed lazy file's bytes are resolved by the host
+   *    (`host_resolve_resource`) because the image does not carry them.
    */
   #rootfsImageRead: ((offset: number, dest: Uint8Array) => number) | null = null;
   readonly #rootfsTransportMetadata: StorageMemoryBudget;
@@ -3190,6 +3234,17 @@ export class CentralizedKernelWorker {
    */
   private kernelAbiContractDigest: Uint8Array | null = null;
   private processes = new Map<number, ProcessRegistration>();
+  /**
+   * Each guest thread's estimated CPU time, kept per syscall channel in
+   * milliseconds (`host_task_cpu_time`, `runtime_core::cpu_time`). User time
+   * runs from a request's completion to the thread's next request; system
+   * time is this worker's kernel entries for the channel. Time parked in a
+   * blocking request counts as neither. A thread is counted from its first
+   * syscall, which musl makes at once, so Worker startup is not counted.
+   */
+  #taskCpu = new WeakMap<ChannelInfo, { userMs: number; systemMs: number; runningSince: number | undefined }>();
+  /** The kernel entry in progress, whose time is the channel's system time. */
+  #cpuSlice: { channel: ChannelInfo; start: number } | undefined = undefined;
   private pendingEntropyReads = new Map<ChannelInfo, PendingEntropyRead>();
   private pendingGroupMappings = new Map<ChannelInfo, PendingGroupMapping>();
   private pendingGroupForks = new Map<ChannelInfo, PendingGroupFork>();
@@ -3985,6 +4040,8 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
+    this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
+    this.#kernel.setTaskCpuTime((pid, tid) => this.#taskCpuTime(pid, tid));
     // A display machine writes the panes' master slot (8) after each
     // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
     // flip is pending, so a master that exits is followed by no vblank:
@@ -5365,7 +5422,7 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Hand the kernel's rootfs the `/` image and its byte provider. Called by the
+   * Hand the kernel's rootfs the `/` image and its deferred resolution. Called by the
    * worker entry, which owns the image byte source, before {@link init}.
    * `#maybeLoadKernelRootfs` applies them once the kernel instance exists. A no-op path when there is no `/` image (the
    * entry simply never calls this).
@@ -5373,12 +5430,8 @@ export class CentralizedKernelWorker {
    * The kernel parses the image itself. The host supplies bytes, not a tree.
    */
   configureRootfsOverlay(
-    deferredProvider: (
-      uri: string,
-      offset: bigint,
-      dest: Uint8Array,
-      size: number,
-    ) => number,
+    resolution: RootfsResolution,
+    store: ResolvedStore,
     foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     imageLength: number,
@@ -5386,16 +5439,14 @@ export class CentralizedKernelWorker {
      *  than a whole-body callback, so a backend need not hold the body as one
      *  addressable buffer. */
     imageRead: (offset: number, dest: Uint8Array) => number,
-    /** When a fetch `deferredProvider` started settles; see
-     *  {@link deferredFetchSettled}. */
-    deferredSettled?: DeferredFetchSettled,
-    deferredInvalidator?: (uri: string) => void,
+    /** Whether the resolution has transfers in flight; see {@link deferredFetchSettled}. */
+    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
     persistentImageBinding?: PersistentImageReadBinding,
   ): void {
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(deferredProvider, foreignMountPrefixes, rootNosuid, deferredSettled,
-      deferredInvalidator, deferredDispose);
+    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, transfersInFlight,
+      deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
     }
@@ -5405,24 +5456,148 @@ export class CentralizedKernelWorker {
   }
 
   configureRootfsTransport(
-    deferredProvider: (uri: string, offset: bigint, destination: Uint8Array, size: number) => number,
+    resolution: RootfsResolution,
+    store: ResolvedStore,
     foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
-    deferredSettled?: DeferredFetchSettled,
-    deferredInvalidator?: (uri: string) => void,
+    transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
   ): void {
     this.#rootfsTransportDispose?.();
     this.#rootfsTransportDispose = deferredDispose;
-    this.#rootfsDeferredProvider = deferredProvider;
-    this.#rootfsDeferredSettled = deferredSettled ?? null;
-    this.#rootfsDeferredInvalidator = deferredInvalidator;
+    this.#rootfsResolution = { resolution, store };
+    this.#rootfsTransfersInFlight = transfersInFlight ?? null;
     this.#rootfsForeignPrefixes = foreignMountPrefixes ?? [];
     this.#rootfsNosuid = rootNosuid === true;
   }
 
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
     this.#kernel.setRootfsExportLazyResolver(resolve);
+  }
+
+  /**
+   * The kernel calls a deferred-resource resolution feeds: resolved bytes,
+   * restarts and outcomes. Each call is one kernel entry, run on a later task
+   * of this Worker and in order with the kernel's other ingress.
+   *
+   * WHY: a transfer runs on its own schedule, between syscalls, audio frames
+   * and timers. A direct call from it would enter the kernel while other
+   * ingress is queued, which the entry gate refuses, and the transfer would
+   * fail with bytes the kernel never saw. Taking a later task also bounds the
+   * work: a resource that arrives as one giant chunk is handed over in small
+   * pieces with other work between them.
+   */
+  rootfsResolutionKernel(): ResolutionKernel {
+    return {
+      resolveData: (request, bytes) => this.#resolutionEntry(
+        "deferred resolution data",
+        (entry) => {
+          if (bytes.byteLength === 0) return 0;
+          return this.#requireMainScratchRegion().withLease((lease) => {
+            lease.copyFrom(bytes, 0, 0, bytes.byteLength);
+            return this.#invokeEntryScratchExport(entry, lease, "kernel_resolve_data", [
+              request,
+              lease.exportPointer(0, bytes.byteLength),
+              bytes.byteLength,
+            ]);
+          });
+        },
+      ),
+      resolveRestart: (request) => this.#resolutionEntry(
+        "deferred resolution restart",
+        (entry) => {
+          const restart = this.#kernelInstanceForEntry(entry).exports
+            .kernel_resolve_restart as (request: number) => number;
+          return restart(request);
+        },
+      ),
+      resolveEnd: (request, status) => this.#resolutionEntry(
+        "deferred resolution end",
+        (entry) => {
+          const end = this.#kernelInstanceForEntry(entry).exports
+            .kernel_resolve_end as (request: number, status: number) => number;
+          return end(request, status);
+        },
+      ),
+    };
+  }
+
+  /**
+   * Run `call` as one kernel entry on a later task, settling with its result.
+   * After a fatal kernel failure the entry never runs and the result never
+   * settles: the kernel generation is gone, and its teardown ends transfers.
+   */
+  #resolutionEntry(
+    label: string,
+    call: (entry: KernelWorkerEntryContext) => number,
+  ): Promise<number> {
+    return new Promise((resolve, reject) => {
+      this.#registerImmediate(() => {
+        this.#runOrDeferKernelEntry(label, (entry) => {
+          try {
+            resolve(call(entry));
+          } catch (error) {
+            reject(error);
+            this.#rethrowKernelEntryFatal(error);
+          }
+          return undefined;
+        });
+      });
+    });
+  }
+
+  /**
+   * `host_kernel_wake`. This runs inside a kernel call, so it only records
+   * the events and schedules; steps run later, on their own tasks.
+   */
+  #onKernelWake(events: number): void {
+    if ((events & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
+    if ((events & KERNEL_WAKE_BACKGROUND) !== 0) {
+      this.#backgroundPending = true;
+      this.#scheduleBackgroundStep();
+    }
+  }
+
+  /**
+   * Run one kernel background step as its own kernel entry, on its own task,
+   * and schedule the next while the kernel reports more. Yielding between
+   * steps is the host's part of the bound: each step is small, and other work
+   * runs between them. Each step is ordinary ingress, queued behind any other.
+   */
+  #scheduleBackgroundStep(): void {
+    if (this.#backgroundStepScheduled) return;
+    this.#backgroundStepScheduled = true;
+    this.#registerImmediate(() => {
+      this.#runOrDeferKernelEntry("kernel background step", (entry) => {
+        this.#backgroundStepScheduled = false;
+        let flags: number;
+        try {
+          const step = this.#kernelInstanceForEntry(entry).exports
+            .kernel_background_step as () => number;
+          flags = step();
+        } catch (error) {
+          this.#rethrowKernelEntryFatal(error);
+          this.#backgroundPending = false;
+          this.#settleDeferredWaiters();
+          console.error("Kernel background step failed", error);
+          return undefined;
+        }
+        if ((flags & KERNEL_WAKE_SETTLED) !== 0) this.#settleDeferredWaiters();
+        if ((flags & KERNEL_WAKE_BACKGROUND) !== 0) {
+          this.#scheduleBackgroundStep();
+        } else {
+          this.#backgroundPending = false;
+          this.#settleDeferredWaiters();
+        }
+        return undefined;
+      });
+    });
+  }
+
+  #settleDeferredWaiters(): void {
+    const settlement = this.#deferredSettlement;
+    this.#deferredSettlement = null;
+    settlement?.complete();
   }
 
   rootfsTransportMetadataBudget(): StorageMemoryBudget {
@@ -6050,9 +6225,9 @@ export class CentralizedKernelWorker {
     this.#rootfsChecksum = undefined;
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
-    const provider = this.#rootfsDeferredProvider;
+    const resolution = this.#rootfsResolution;
     const volume = this.#positionedRootfs;
-    if (volume === null && (imageLength === 0 || provider === null)) return;
+    if (volume === null && (imageLength === 0 || resolution === null)) return;
     if (volume === null && imageRead === null) throw new Error("rootfs image has no byte reader");
     const memory = this.#kernelMemory;
     if (memory === null) return;
@@ -6187,9 +6362,8 @@ export class CentralizedKernelWorker {
           : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
     }
-    if (provider !== null) {
-      this.#kernel.setRootfsDeferredProvider(provider);
-      this.#kernel.setRootfsDeferredInvalidator(this.#rootfsDeferredInvalidator);
+    if (resolution !== null) {
+      this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
     }
     // Tell the overlay which sibling mounts still live under `/` so it does not
     // greedily claim their paths (which would shadow session-seed host mounts
@@ -6237,14 +6411,19 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * The next settlement of a deferred `/` fetch in flight, or `null` when none
-   * is in flight. A host-side reader that got `EAGAIN` from
+   * The next settlement of a deferred `/` resource, or `null` when nothing is
+   * in flight: no transfer and no pending kernel background work (checking
+   * runs there). A host-side reader that got `EAGAIN` from
    * {@link rootfsReadFile} or an exec-target read awaits this instead of
-   * polling a timer. It needs no deadline of its own: the transport bounds
-   * every fetch in flight (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`).
+   * polling a timer. The kernel signals each settlement (`host_kernel_wake`
+   * bit 2), and the wait needs no deadline of its own: the transport bounds
+   * every transfer (`withLazyResponse` in `vfs/lazy-fetch-bytes.ts`), and
+   * checking runs in bounded steps.
    */
   deferredFetchSettled(): Promise<void> | null {
-    return this.#rootfsDeferredSettled?.() ?? null;
+    if (!this.#backgroundPending && !(this.#rootfsTransfersInFlight?.() ?? false)) return null;
+    this.#deferredSettlement ??= new DeferredFetchSignal(this.#rootfsTransportMetadata);
+    return this.#deferredSettlement.promise;
   }
 
   /**
@@ -15160,7 +15339,17 @@ export class CentralizedKernelWorker {
     if (channel.source instanceof GroupProcessAddressSpace) {
       const binding = this.#groupChannelBinding(channel), protocol = MEMORY_GROUP_PROTOCOL.completion;
       if (binding.token === undefined) {
-        groupRequest = binding.store.completion(binding.receipt, protocol.commands.capture, entry);
+        // Dispatching before host staging is only safe when this Worker
+        // has no shared-mapping work to perform at syscall entry.
+        const command = this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
+          ? protocol.commands.captureExecute : protocol.commands.captureDispatch;
+        const previousHandlePid = this.currentHandlePid;
+        this.currentHandlePid = channel.pid;
+        try {
+          groupRequest = binding.store.completion(binding.receipt, command, entry);
+        } finally {
+          this.currentHandlePid = previousHandlePid;
+        }
         binding.token = groupRequest.token;
         if ((groupRequest.flags & protocol.flags.automatic) !== 0 || groupRequest.effect === protocol.effects.fatal) {
           this.#driveGroupChannelEffect(channel, binding,
@@ -15169,7 +15358,9 @@ export class CentralizedKernelWorker {
           return null;
         }
       }
-      const selected = binding.store.completion(binding.receipt, protocol.commands.dispatch, entry, { token: binding.token });
+      const selected = groupRequest && groupRequest.effect !== protocol.effects.captured
+        ? groupRequest
+        : binding.store.completion(binding.receipt, protocol.commands.dispatch, entry, { token: binding.token });
       if (selected.effect !== protocol.effects.dispatch) {
         this.#driveGroupChannelEffect(channel, binding, selected, entry);
         this.#finishSignalTermination(channel, entry);
@@ -15233,8 +15424,19 @@ export class CentralizedKernelWorker {
       requestFlags,
       cancellationPoint,
       cancellationWakeAllowed,
+      executed: groupRequest && (groupRequest.flags & MEMORY_GROUP_PROTOCOL.completion.flags.executed) !== 0
+        ? { value: groupRequest.value, errno: groupRequest.errno }
+        : undefined,
     });
     this.activeChannelRequests.set(channel, request);
+    const cpu = this.#taskCpu.get(channel);
+    const now = performance.now();
+    if (!cpu) {
+      this.#taskCpu.set(channel, { userMs: 0, systemMs: 0, runningSince: undefined });
+    } else if (cpu.runningSince !== undefined) {
+      cpu.userMs += now - cpu.runningSince;
+      cpu.runningSince = undefined;
+    }
     return request;
   }
 
@@ -15253,6 +15455,28 @@ export class CentralizedKernelWorker {
 
   #finishChannelRequest(channel: ChannelInfo): void {
     this.activeChannelRequests.delete(channel);
+    const cpu = this.#taskCpu.get(channel);
+    if (cpu) cpu.runningSince = performance.now();
+  }
+
+  /**
+   * `host_task_cpu_time`: live task (pid, tid)'s CPU time so far, including
+   * the span it is running now and the kernel entry in progress for it.
+   */
+  #taskCpuTime(pid: number, tid: number): { userNs: bigint; systemNs: bigint } | undefined {
+    const channel = this.processes.get(pid)?.channels.find((candidate) => {
+      const bound = this.channelTids.get(`${candidate.pid}:${candidate.channelOffset}`);
+      return (bound ?? (this.isMainProcessChannel(candidate) ? candidate.pid : undefined)) === tid;
+    });
+    if (!channel) return undefined;
+    const cpu = this.#taskCpu.get(channel);
+    const now = performance.now();
+    let userMs = cpu?.userMs ?? 0;
+    let systemMs = cpu?.systemMs ?? 0;
+    if (cpu?.runningSince !== undefined) userMs += now - cpu.runningSince;
+    if (this.#cpuSlice?.channel === channel) systemMs += now - this.#cpuSlice.start;
+    const ns = (ms: number): bigint => BigInt(Math.max(0, Math.round(ms * 1e6)));
+    return { userNs: ns(userMs), systemNs: ns(systemMs) };
   }
 
   /**
@@ -15260,6 +15484,22 @@ export class CentralizedKernelWorker {
    * the reviewed kernel entry scope.
    */
   #handleSyscallWithinKernelEntry(
+    channel: ChannelInfo,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const outer = this.#cpuSlice;
+    const slice = { channel, start: performance.now() };
+    this.#cpuSlice = slice;
+    try {
+      this.#handleSyscallWithinKernelEntryTimed(channel, entry);
+    } finally {
+      const cpu = this.#taskCpu.get(channel);
+      if (cpu) cpu.systemMs += performance.now() - slice.start;
+      this.#cpuSlice = outer;
+    }
+  }
+
+  #handleSyscallWithinKernelEntryTimed(
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
@@ -17283,6 +17523,7 @@ export class CentralizedKernelWorker {
         const flushStatus = this.flushSharedMappings(channel,
           [origArgs[0], alignWasmPageLength(origArgs[1])], entry);
         if (this.hostReaped?.has(channel.pid)) return;
+        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           this.completeChannel(channel, syscallNr, origArgs, undefined,
             -1, -flushStatus, [], undefined, entry);
@@ -17329,6 +17570,7 @@ export class CentralizedKernelWorker {
           if (destinationError === 0) {
             const flushStatus = this.flushSharedMappings(channel, destination, entry);
             if (this.hostReaped?.has(channel.pid)) return;
+            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
             if (flushStatus < 0) destinationError = -flushStatus;
           }
           if (destinationError !== 0) {
@@ -17394,6 +17636,7 @@ export class CentralizedKernelWorker {
               );
               fileSharedMmapPreparation = null;
             }
+            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushedReplacement, entry)) return;
             this.completeChannel(
               channel,
               syscallNr,
@@ -17524,11 +17767,16 @@ export class CentralizedKernelWorker {
       }
       let kernelResult: PlannedChannelDispatchResult;
       try {
-        kernelResult = this.#executePlannedBlockingChannelDispatch(
-          channel,
-          plannedDispatch,
-          entry,
-        );
+        const executed = this.activeChannelRequests.get(channel)?.executed;
+        kernelResult = executed === undefined
+          ? this.#executePlannedBlockingChannelDispatch(channel, plannedDispatch, entry)
+          : {
+            retVal: Number(executed.value),
+            publicationRetVal: Number(executed.value),
+            rawRetVal: executed.value,
+            errVal: executed.errno,
+            outputWrites: [],
+          };
       } catch (err) {
         this.#rethrowKernelEntryFatal(err);
         if (fileSharedMmapPreparation?.kind === "prepared") {
@@ -17892,6 +18140,7 @@ export class CentralizedKernelWorker {
       // --- msync: flush MAP_SHARED regions back to file ---
       if (syscallNr === SYS_MSYNC && retVal === 0) {
         const flushStatus = this.flushSharedMappings(channel, origArgs, entry, true);
+        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
         if (flushStatus < 0) {
           retVal = -1;
           publicationRetVal = -1;
@@ -25510,7 +25759,7 @@ export class CentralizedKernelWorker {
       argv,
       envp,
       expectedAbi: this.getKernelAbiVersion(),
-      prepareInitialTarget: () => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0),
+      prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0)),
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
@@ -25545,8 +25794,8 @@ export class CentralizedKernelWorker {
         argv,
         envp,
         expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () =>
-          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath),
+        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
+          this.spawnExecTargetPrepare(parentPid, childPid, authorityPath)),
         prepareInterpreterTarget: (interpreterPath) =>
           this.spawnExecTargetPrepare(parentPid, childPid, interpreterPath),
         commitTarget: (target, expectedSize, markTargetConsumed) =>
@@ -25612,14 +25861,14 @@ export class CentralizedKernelWorker {
         argv,
         envp,
         expectedAbi: this.getKernelAbiVersion(),
-        prepareInitialTarget: () =>
+        prepareInitialTarget: () => this.#prepareTargetAfterCompaction(() =>
           this.execTargetPrepare(
             pid,
             callerTid,
             dirfd,
             authorityPath,
             flags,
-          ),
+          )),
         prepareInterpreterTarget: (interpreterPath) =>
           this.execTargetPrepare(
             pid,

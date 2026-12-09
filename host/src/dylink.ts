@@ -14,6 +14,7 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
+  FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
@@ -274,6 +275,60 @@ export function forkInstrumentRoleAvailable(
 ): boolean {
   if (claim.present) return (claim.flags & roleFlag) !== 0;
   return abiVersion < FORK_CAPABILITIES_REQUIRED_ABI;
+}
+
+/**
+ * Which side-module activation owner a main program needs, if any.
+ *
+ * `forking`: the program has the dylink fork role, so a side module may
+ * fork. `non-forking`: the program is fork-instrumented but imports no fork
+ * entry. wasm-fork-instrument then emitted only its table barriers and
+ * module state (docs/fork-instrumentation.md, "Fork sinks and compiler
+ * facts"), for a program that can dlopen. It still owns activations, so
+ * fork-instrumented side modules can load; nothing in the process can
+ * fork, so their instrumentation stays inert and a side module that
+ * imports `env.fork` is refused.
+ *
+ * TypeScript policy exception (maintainer-approved, 2026-12-04): side-module
+ * fork admission is decided in this host-side loader. Moving this one rule
+ * to Rust needs a new kernel export while the rest of admission stays here.
+ * Remove this exception when side-module admission moves to Rust.
+ */
+export function dylinkActivationOwnerRole(
+  module: WebAssembly.Module,
+  claim: ForkInstrumentCapabilityClaim,
+  hasForkInstrumentation: boolean,
+): "forking" | "non-forking" | undefined {
+  if (forkInstrumentRoleAvailable(claim, FORK_CAP_DYLINK_MAIN)) return "forking";
+  if (!hasForkInstrumentation) return undefined;
+  const importsForkEntry = WebAssembly.Module.imports(module).some((imp) =>
+    imp.module === "kernel" && imp.name === "kernel_fork" && imp.kind === "function"
+  );
+  return importsForkEntry ? undefined : "non-forking";
+}
+
+/**
+ * Whether the hosts refuse every module mapping in this main program.
+ *
+ * Each pthread Worker has its own function table. In a program that can
+ * start threads, wasm-fork-instrument's table barriers bring a Worker's
+ * table up to date before it calls through a pointer into a module another
+ * thread mapped (docs/fork-instrumentation.md, "Fork sinks and compiler
+ * facts"). Without them that call reaches an empty slot, so the hosts refuse
+ * the mapping instead, with EOPNOTSUPP so that libc's dlerror() names the
+ * cause. A program that cannot start threads has one table.
+ *
+ * Covered by the TypeScript policy exception documented on
+ * `dylinkActivationOwnerRole`.
+ */
+export function dylinkRefusesMapping(
+  module: WebAssembly.Module,
+  hasForkInstrumentation: boolean,
+): boolean {
+  if (hasForkInstrumentation) return false;
+  return WebAssembly.Module.imports(module).some((imp) =>
+    imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
+  );
 }
 
 export interface DylinkMetadata {
@@ -816,6 +871,17 @@ export interface PreparedDylinkForkActivation {
 }
 
 export interface DylinkForkActivationOwner {
+  /**
+   * False for a main program without the fork entry (see
+   * `dylinkActivationOwnerRole`): side modules may be fork-instrumented,
+   * but none may import `env.fork`.
+   */
+  readonly processForks: boolean;
+  /**
+   * Required program extensions the owner serves to every activation, such
+   * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
+   */
+  readonly programExtensionImports?: WebAssembly.Imports;
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
@@ -1392,6 +1458,15 @@ function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: stri
   return options.memory;
 }
 
+function forkActivationUnavailableMessage(
+  name: string,
+  options: LoadSharedLibraryOptions,
+): string {
+  return `${name}: fork activation cannot be coordinated: ` +
+    (options.forkActivationOwnerUnavailableReason
+      ?? "ABI 43 side modules require a process activation owner");
+}
+
 /** Core shared library instantiation, shared by async and sync entry points. */
 function* instantiateSharedLibrarySteps(
   name: string,
@@ -1476,6 +1551,16 @@ function* instantiateSharedLibrarySteps(
     supportedExtensions.add(MEMORY_GROUP_MODULE);
     supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
   }
+  // The activation owner serves the fork-tables namespace. Without an owner
+  // the namespace is absent, so name the reason there is no owner instead of
+  // calling the fork-instrumented module's imports unsupported.
+  if (
+    !options.forkActivationOwner
+    && !supportedExtensions.has(FORK_TABLES_MODULE)
+    && moduleImports.some((entry) => entry.module === FORK_TABLES_MODULE)
+  ) {
+    throw new Error(forkActivationUnavailableMessage(name, options));
+  }
   const extensionFailures = describeProgramExtensionFailures(
     moduleImports, functionImports, [options.ptrWidth ?? 4],
     supportedExtensions,
@@ -1558,7 +1643,13 @@ function* instantiateSharedLibrarySteps(
       `${name}: incomplete wasm-fork-instrument exports; missing ${missing.join(", ")}`,
     );
   }
-  if (options.forkActivationOwner && !hasCompleteForkInstrumentation) {
+  if (importsFork && options.forkActivationOwner?.processForks === false) {
+    throw new Error(
+      `${name}: this program cannot fork, so it cannot load a library that `
+        + "imports env.fork; link the program with -ldl to support such libraries",
+    );
+  }
+  if (options.forkActivationOwner?.processForks && !hasCompleteForkInstrumentation) {
     throw new Error(
       `${name}: fork-capable process requires complete ABI 43 side-boundary `
       + "instrumentation; rebuild the side module with wasm-fork-instrument",
@@ -1616,7 +1707,7 @@ function* instantiateSharedLibrarySteps(
     );
   }
   if (
-    options.forkActivationOwner
+    options.forkActivationOwner?.processForks
     && hasCompleteForkInstrumentation
     && !sideEntryAvailable
   ) {
@@ -1637,11 +1728,7 @@ function* instantiateSharedLibrarySteps(
   // Code that does call fork is instrumented and keeps them. Instrumentation
   // itself is proven by the exports checked above.
   if (hasCompleteForkInstrumentation && !options.forkActivationOwner) {
-    throw new Error(
-      `${name}: fork activation cannot be coordinated: ` +
-        (options.forkActivationOwnerUnavailableReason
-          ?? "ABI 43 side modules require a process activation owner"),
-    );
+    throw new Error(forkActivationUnavailableMessage(name, options));
   }
   if (
     hasCompleteForkInstrumentation

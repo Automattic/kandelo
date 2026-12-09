@@ -20,6 +20,7 @@ function scenario(mode, failAt = 0) {
       const imports = tables.bind(getInstance, memory);
       const publication = tables.bindings.at(-1);
       const activation = frames.bind(getInstance, memory, publication, nextMode, failAt);
+      imports['kandelo.fork-tables.v1'] = activation['kandelo.fork-tables.v1'];
       Object.assign(imports.env, activation.env);
       Object.assign(imports.h, activation.h);
       return imports;

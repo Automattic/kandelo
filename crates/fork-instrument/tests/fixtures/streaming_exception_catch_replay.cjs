@@ -29,7 +29,7 @@ function run(mode, input, savedFrames = []) {
   const callbacks = {
     // There is no saved child activation below this root; the fork import
     // resumes lexically through the sentinel route.
-    __wpk_fork_resume_peek() { return 0; },
+    __kandelo_fork_resume_peek_v1() { return 0; },
     __wpk_fork_frame_reserve(size) {
       if (mode === 'abort') {
         instance.exports.wpk_fork_abort_begin(descriptor);

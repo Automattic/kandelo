@@ -22,7 +22,7 @@ function run(mode, target, recapture) {
   const phases = [];
   const host = store.bind(() => instance, () => instance.exports.memory);
   const callbacks = {
-    __wpk_fork_resume_peek: () => 0,
+    __kandelo_fork_resume_peek_v1: () => 0,
     __wpk_fork_frame_reserve() {
       if (mode === 'abort') {
         instance.exports.wpk_fork_abort_begin(descriptor);

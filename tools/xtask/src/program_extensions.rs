@@ -3,6 +3,7 @@
 use wasm_posix_shared::program_extensions::{
     self, kgpu_v2 as kgpu2, klog_v1 as klog, loader_v1 as loader, stack_v1 as stack,
     stat_cache_v1 as stat_cache, memory_group_v3 as group, memory_group_growth_v1 as growth,
+    fork_tables_v1 as fork_tables,
 };
 use wasm_posix_shared::program_extensions::{psync_v1 as psync, stack_fault_v1 as stack_fault};
 
@@ -44,6 +45,11 @@ fn outputs() -> Vec<(&'static str, String)> {
         ("STACK_FAULT_IMPORT", stack_fault::IMPORT),
         ("MEMORY_GROUP_GROWTH_MODULE", growth::MODULE),
         ("MEMORY_GROUP_GROWTH_IMPORT", growth::IMPORT),
+        ("FORK_TABLES_MODULE", fork_tables::MODULE),
+        ("FORK_TABLES_RESUME_PEEK", fork_tables::RESUME_PEEK),
+        ("FORK_TABLES_GC_TRANSIT_GET", fork_tables::GC_TRANSIT_GET),
+        ("FORK_TABLES_GC_TRANSIT_SET", fork_tables::GC_TRANSIT_SET),
+        ("FORK_TABLES_RESUME_TABLE_EXPORT", fork_tables::RESUME_TABLE_EXPORT),
     ] {
         ts.push_str(&format!("export const {name} = {value:?} as const;\n"));
     }
@@ -60,6 +66,13 @@ fn outputs() -> Vec<(&'static str, String)> {
         ts.push_str(&format!("export const STACK_{name} = {value} as const;\n"));
         rust.push_str(&format!("pub const {name}: i32 = {value};\n"));
     }
+    ts.push_str("export const FORK_TABLES_FUNCTIONS = [\n");
+    for (name, params, results) in fork_tables::FUNCTIONS {
+        ts.push_str(&format!(
+            "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
+        ));
+    }
+    ts.push_str("] as const;\n");
     ts.push_str(&format!(
         "export const ABI56_LOADER_IMPORTS = {:?} as const;\n",
         program_extensions::ABI56_LOADER_IMPORTS,
@@ -139,10 +152,7 @@ fn outputs() -> Vec<(&'static str, String)> {
         };
         group_header.push_str(&format!("  X({name}, KANDELO_MG_{name}){continuation}\n"));
     }
-    let spec = serde_json::json!({
-        "format":1, "requirements":"versioned Wasm import namespace and exact signature",
-        "reserved_module_prefix":program_extensions::RESERVED_MODULE_PREFIX,
-        "extensions":[{
+    let serde_json::Value::Array(mut extensions) = serde_json::json!([{
             "module":stack::MODULE,"name":stack::IMPORT,"kind":"function",
             "params":["pointer", "i32", "i32"],"results":["i32"],
             "wire":stack::WIRE.iter().map(|(key,value)| (*key,*value)).collect::<std::collections::BTreeMap<_,_>>(),
@@ -185,13 +195,36 @@ fn outputs() -> Vec<(&'static str, String)> {
             "module":growth::MODULE,"name":growth::IMPORT,"kind":"function",
             "params":["i32"],"results":["i32"],"version":growth::VERSION,
             "status":"required by the opt-in grouped SDK; old virtual pages or -1",
-        },{
+        }]) else { unreachable!() };
+    extensions.extend(fork_tables::FUNCTIONS.iter().map(|(name, params, results)| {
+            let value = |code: &u8| match *code {
+                fork_tables::I32 => "i32",
+                fork_tables::ANYREF => "anyref",
+                _ => unreachable!("undeclared fork-tables value type"),
+            };
+            serde_json::json!({
+                "module":fork_tables::MODULE,"name":name,"kind":"function",
+                "params":params.iter().map(value).collect::<Vec<_>>(),
+                "results":results.iter().map(value).collect::<Vec<_>>(),
+                "required_exports":if *name == fork_tables::RESUME_PEEK {
+                    serde_json::json!([{
+                        "name":fork_tables::RESUME_TABLE_EXPORT,"kind":"table",
+                        "element":"funcref","table64":false,"maximum":null,
+                    }])
+                } else { serde_json::json!([]) },
+            })
+        }));
+    extensions.push(serde_json::json!({
             "module":group::MODULE,"name":group::IMPORT,"kind":"memory",
             "status":"explicit opt-in for compatible, mutually trusting participants",
             "shared":true,"memory64":false,"initialPages":1,"maximumPages":65536,
             "section":group::SECTION,
             "wire":group::WIRE.iter().map(|(key,value)|(*key,*value)).collect::<std::collections::BTreeMap<_,_>>(),
-        }]
+        }));
+    let spec = serde_json::json!({
+        "format":1, "requirements":"versioned Wasm import namespace and exact signature",
+        "reserved_module_prefix":program_extensions::RESERVED_MODULE_PREFIX,
+        "extensions":extensions,
     });
     vec![
         ("crates/shared-memory-instrument/helpers/group-layout.h",group_header),

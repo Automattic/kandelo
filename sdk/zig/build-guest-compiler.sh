@@ -21,8 +21,11 @@ for patch_file in "$repo"/sdk/zig/*.patch "$repo"/sdk/zig/guest/*.patch; do
 done
 
 cd "$source_dir"
+# The generated language reference embeds the absolute build directory in
+# its compile-error examples, so it is skipped to keep the install
+# reproducible and free of build-machine paths.
 zig build -Dtarget=wasm32-kandelo-musl -Doptimize=ReleaseSmall \
-    -Denable-llvm=false -Dstrip=true -Dversion-string=0.17.1 \
+    -Denable-llvm=false -Dstrip=true -Dversion-string=0.17.1 -Dno-langref \
     --prefix "$out"
 mv "$out/bin/zig.wasm" "$out/bin/zig.raw.wasm"
 "$repo/scripts/run-wasm-fork-instrument.sh" "$out/bin/zig.raw.wasm" -o "$out/bin/zig"

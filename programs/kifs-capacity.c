@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <time.h>
@@ -544,6 +545,60 @@ static void sustain_journal(int write_rounds)
     printf("journal rollover inode=%" PRIu64 " links=2 bytes=%u\n", (uint64_t)inode.st_ino, width);
 }
 
+/* A linker's output buffer on a journaled volume: an ordinary write fills
+ * most of the redo log, then a MAP_SHARED output larger than the remaining
+ * log is written, unmapped and renamed into place. The unmap's writeback
+ * cannot fit until the log is checkpointed, and must neither fail munmap
+ * nor block that checkpoint. `exec` then fences the mapped files again. */
+enum { mapped_fill = 3000000, mapped_len = 2177278 };
+
+static void write_all(int fd, const unsigned char *data, size_t len, const char *operation)
+{
+    size_t offset = 0;
+    while (offset < len) {
+        ssize_t count = write(fd, data + offset, len - offset);
+        require(count > 0, operation);
+        offset += (size_t)count;
+    }
+}
+
+static void verify_mapped_output(void)
+{
+    int fd = open("mapped-output", O_RDONLY);
+    require(fd >= 0, "open renamed mapped output");
+    struct stat st;
+    require(fstat(fd, &st) == 0 && st.st_size == mapped_len, "verify mapped output size");
+    unsigned char first = 0, last = 0;
+    require(pread(fd, &first, 1, 0) == 1 && pread(fd, &last, 1, mapped_len - 1) == 1,
+            "read mapped output");
+    require(first == 'M' && last == 'M', "verify mapped output bytes");
+    require(close(fd) == 0, "close mapped output");
+}
+
+static void mapped_journal(char *self)
+{
+    static unsigned char fill[mapped_fill];
+    memset(fill, 'F', sizeof(fill));
+    int fd = open("mapped-fill", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    require(fd >= 0, "create journal fill");
+    write_all(fd, fill, sizeof(fill), "write journal fill");
+    require(close(fd) == 0, "close journal fill");
+
+    fd = open("mapped-output.tmp", O_CREAT | O_EXCL | O_RDWR, 0600);
+    require(fd >= 0, "create mapped output");
+    require(ftruncate(fd, mapped_len) == 0, "size mapped output");
+    unsigned char *map = mmap(NULL, mapped_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    require(map != MAP_FAILED, "map output");
+    memset(map, 'M', mapped_len);
+    require(munmap(map, mapped_len) == 0, "unmap output");
+    require(close(fd) == 0, "close mapped output");
+    require(rename("mapped-output.tmp", "mapped-output") == 0, "rename mapped output");
+    verify_mapped_output();
+    char *argv[] = { self, "verify-mapped-journal", ".", NULL };
+    execv(self, argv);
+    require(0, "exec after mapped output");
+}
+
 int main(int argc, char **argv)
 {
     require(argc >= 3 && chdir(argv[2]) == 0, "open workload parent");
@@ -553,6 +608,14 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[1], "seed-stat")) {
         seed_stat();
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "mapped-journal")) {
+        mapped_journal(argv[0]);
+    }
+    if (argc == 3 && !strcmp(argv[1], "verify-mapped-journal")) {
+        verify_mapped_output();
+        printf("mapped journal output verified\n");
         return 0;
     }
     if (argc == 3 && (!strcmp(argv[1], "sustain-journal") || !strcmp(argv[1], "verify-journal"))) {

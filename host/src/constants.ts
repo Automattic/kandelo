@@ -1,5 +1,10 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
-import { RESERVED_MODULE_PREFIX } from "./generated/program-extensions";
+import {
+  FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+  FORK_TABLES_RESUME_TABLE_EXPORT,
+  RESERVED_MODULE_PREFIX,
+} from "./generated/program-extensions";
 import {
   ABI_VERSION,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
@@ -1978,10 +1983,36 @@ function validateForkStaticRootCatalog(
   return failures;
 }
 
+/**
+ * A module importing the `kandelo.fork-tables.v1` resume peek dispatches
+ * through its own exported table, which the host grows and fills. Without it
+ * the first replay would trap; refuse the artifact before it runs instead.
+ */
+function describeForkTablesExportFailures(facts: WasmForkArtifactFacts): string[] {
+  if (!facts.functionImports.has(`${FORK_TABLES_MODULE}.${FORK_TABLES_RESUME_PEEK}`)) {
+    return [];
+  }
+  const indices = facts.tableExports.get(FORK_TABLES_RESUME_TABLE_EXPORT) ?? [];
+  const table = indices.length === 1 ? facts.tables[indices[0]!] : undefined;
+  if (
+    facts.exports.get(FORK_TABLES_RESUME_TABLE_EXPORT)?.length !== 1
+    || table === undefined
+    || table.elementType !== 0x70
+    || table.table64
+    || table.maximum !== null
+  ) {
+    return [
+      `${FORK_TABLES_MODULE}.${FORK_TABLES_RESUME_PEEK} requires one exported ` +
+        `32-bit funcref table ${FORK_TABLES_RESUME_TABLE_EXPORT} without a maximum`,
+    ];
+  }
+  return [];
+}
+
 function describeForkArtifactContractFailures(
   facts: WasmForkArtifactFacts,
 ): string[] {
-  const failures: string[] = [];
+  const failures: string[] = describeForkTablesExportFailures(facts);
   if (facts.nativeStartCount !== 0) {
     // WHY: staged dlopen may instantiate this module while a loader import is
     // active. The transform must defer the source start function to the

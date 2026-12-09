@@ -843,7 +843,6 @@ ac_cv_header_pty_h=${ac_cv_header_pty_h=yes}
 ac_cv_header_pwd_h=${ac_cv_header_pwd_h=yes}
 ac_cv_header_shadow_h=${ac_cv_header_shadow_h=yes}
 ac_cv_header_spawn_h=${ac_cv_header_spawn_h=yes}
-ac_cv_header_stropts_h=${ac_cv_header_stropts_h=yes}
 ac_cv_header_sys_auxv_h=${ac_cv_header_sys_auxv_h=yes}
 ac_cv_header_sys_epoll_h=${ac_cv_header_sys_epoll_h=yes}
 ac_cv_header_sys_inotify_h=${ac_cv_header_sys_inotify_h=yes}
@@ -882,11 +881,13 @@ ac_cv_header_linux_tipc_h=${ac_cv_header_linux_tipc_h=no}
 ac_cv_header_linux_vm_sockets_h=${ac_cv_header_linux_vm_sockets_h=no}
 ac_cv_header_net_errno_h=${ac_cv_header_net_errno_h=no}
 ac_cv_header_netinet_sctp_h=${ac_cv_header_netinet_sctp_h=no}
+ac_cv_header_stropts_h=${ac_cv_header_stropts_h=no}
 ac_cv_header_sys_attr_h=${ac_cv_header_sys_attr_h=no}
 ac_cv_header_sys_capsicum_h=${ac_cv_header_sys_capsicum_h=no}
 ac_cv_header_sys_event_h=${ac_cv_header_sys_event_h=no}
 ac_cv_header_sys_filio_h=${ac_cv_header_sys_filio_h=no}
 ac_cv_header_sys_modem_h=${ac_cv_header_sys_modem_h=no}
+ac_cv_header_sys_stropts_h=${ac_cv_header_sys_stropts_h=no}
 ac_cv_header_sys_sysctl_h=${ac_cv_header_sys_sysctl_h=no}
 
 # ─── Declarations ──────────────────────────────────────────────────────────────

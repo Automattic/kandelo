@@ -22,7 +22,7 @@ impl Body {
         self.emit([
             Instruction::I32Const(0),
             Instruction::RefNull(HeapType::ANY),
-            Instruction::TableSet(host.transit),
+            Instruction::Call(host.transit_set),
         ])
     }
 }
@@ -73,7 +73,7 @@ pub(super) fn constructor(
         Instruction::LocalSet(result),
         Instruction::I32Const(0),
         Instruction::LocalGet(result),
-        Instruction::TableSet(host.transit),
+        Instruction::Call(host.transit_set),
         Instruction::I32Const(0),
         Instruction::GlobalGet(host.activation),
         Instruction::I32Const(layout.base_layout_id as i32),
@@ -106,7 +106,7 @@ pub(super) fn constructor(
         body.emit([
             Instruction::I32Const(0),
             Instruction::LocalGet(argument),
-            Instruction::TableSet(host.transit),
+            Instruction::Call(host.transit_set),
             Instruction::LocalGet(token),
             Instruction::I32Const(ordinal as i32),
             Instruction::I32Const(0),

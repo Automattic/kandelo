@@ -1,4 +1,4 @@
-import { MAX_DEFERRED_IO_BYTES } from "./deferred-byte-spool";
+import { MAX_RESOLVED_STORE_IO_BYTES } from "./resolved-store";
 import type { TemporaryImageStorage } from "./staged-rootfs-image";
 import { browserComputerDirectory, browserComputerIdForStorageName } from "../browser-computer-storage";
 
@@ -49,7 +49,7 @@ export async function openOpfsDeferredByteStorage(computerName?: string): Promis
         }
       });
     }
-    const buffer = new Uint8Array(MAX_DEFERRED_IO_BYTES);
+    const buffer = new Uint8Array(MAX_RESOLVED_STORE_IO_BYTES);
     const name = `spool-${crypto.randomUUID()}`;
     const releaseOwner = await acquireOwner(name);
     let handle: FileSystemSyncAccessHandle | null;
