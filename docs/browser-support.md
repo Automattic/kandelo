@@ -5139,7 +5139,10 @@ exhausts it: the worker reports the engine's stack overflow and the process
 dies with SIGSEGV (status 139). Large compilers hit this first, for example
 Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
 and the guest D compiler's semantic passes when `dub` builds a package. The
-linker's stack size and Kandelo's memory profiles do not change it.
+guest Zig compiler reaches it on WebKit when `zig build` compiles the build
+runner: `zig build-exe` and the programs it links run on every engine, but
+`zig build` exits with status 139 there. The linker's stack size and
+Kandelo's memory profiles do not change it.
 
 Playwright WebKit gives far less depth than Chromium, and how much depends
 on which tier runs the code. Depth reached by small recursive functions, one

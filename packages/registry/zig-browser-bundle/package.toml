@@ -1,0 +1,26 @@
+kind = "program"
+name = "zig-browser-bundle"
+version = "0.17.1"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["zig@0.17.1"]
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "MIT"
+url = "https://codeberg.org/ziglang/zig/src/tag/0.17.1/LICENSE"
+
+[build]
+script_path = "packages/registry/zig-browser-bundle/build-zig-browser-bundle.sh"
+
+# The zig package's compiler, standard library and license, rooted for a lazy
+# mount at /usr. The compiler inside is already fork-instrumented; the ZIP is
+# data, not an executable.
+[[outputs]]
+name = "zig"
+wasm = "zig.zip"
+fork_instrumentation = "disabled"

@@ -8,7 +8,21 @@
       "resolverPath": "programs/wasm32/flang.zip",
       "mountPrefix": "/usr/",
       "requiredMember": "bin/flang",
-      "requires": ["kandelo-sdk-browser-bundle"]
+      "requires": [
+        "kandelo-sdk-browser-bundle"
+      ]
+    },
+    {
+      "name": "zig-browser-bundle",
+      "role": "lazy-archive",
+      "id": "zig",
+      "resolverPath": "programs/wasm32/zig.zip",
+      "mountPrefix": "/usr/",
+      "requiredMember": "bin/zig",
+      "requires": [
+        "kandelo-sdk-browser-bundle",
+        "wasm-fork-instrument"
+      ]
     }
   ]
 }

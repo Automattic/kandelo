@@ -49,6 +49,30 @@ function fortranSmokeProbe(): string {
   ].join("\n");
 }
 
+/**
+ * The guest Zig smoke project (sdk/zig/guest/smoke): a single-file build and a
+ * `zig build` project, each linked through the guest SDK and run.
+ */
+function zigSmokeProbe(): string {
+  const smoke = join(repoRoot, "sdk/zig/guest/smoke");
+  return [
+    "mkdir -p zig-smoke",
+    "cd zig-smoke",
+    ...["main.zig", "build.zig"].flatMap((name) => [
+      `cat > ${name} <<'KANDELO_ZIG_SOURCE'`,
+      readFileSync(join(smoke, name), "utf8").trimEnd(),
+      "KANDELO_ZIG_SOURCE",
+    ]),
+    "command -v zig",
+    "zig version",
+    "zig build-exe main.zig -femit-bin=main.wasm",
+    "./main.wasm",
+    "zig build -j1",
+    "./zig-out/bin/guest-zig-smoke.wasm",
+    "cd ..",
+  ].join("\n");
+}
+
 /** A program each package installs, to prove it runs from the image. */
 const PROBES: Record<string, string> = {
   tmux: "tmux -V",
@@ -146,6 +170,9 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     if (manifest!.selection.includes("flang-browser-bundle")) {
       probes.push(fortranSmokeProbe());
     }
+    if (manifest!.selection.includes("zig-browser-bundle")) {
+      probes.push(zigSmokeProbe());
+    }
     const script = [
       "set -eu",
       'test "$OSTYPE" = kandelo',
@@ -183,6 +210,14 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         }
         expect(lazy.some((event) => event.includes("flang.zip"))).toBe(false);
       }
+      if (manifest!.selection.includes("zig-browser-bundle")) {
+        const fs = KandeloImageFs.create();
+        fs.loadImage(imageBytes());
+        for (const path of ["/usr/bin/zig", "/usr/lib/zig/std/std.zig", "/usr/share/licenses/zig/LICENSE"]) {
+          expect(fs.isPathDeferred(path), path).toBe(true);
+        }
+        expect(lazy.some((event) => event.includes("zig.zip"))).toBe(false);
+      }
       const ordinary = await host.spawnFromVfs('/bin/bash', ['bash', '-c', script], {
         env: ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/maker", "TERM=xterm", "TMPDIR=/tmp"],
         cwd: "/home/maker",
@@ -205,6 +240,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       if (manifest!.selection.includes("flang-browser-bundle")) {
         expect(stdout).toMatch(/^fortran-spike-ok 42$/m);
         expect(lazy.some((event) => event.includes("flang.zip"))).toBe(true);
+      }
+      if (manifest!.selection.includes("zig-browser-bundle")) {
+        expect(stdout).toMatch(/^\/usr\/bin\/zig\n0\.17\.1\n(zig build inside Kandelo passed\n){2}/m);
+        expect(lazy.some((event) => event.startsWith("complete ") && event.includes("zig.zip"))).toBe(true);
       }
       // The base shell's compatible outputs come from their producer settings.
       // This must work even when no compositor or desktop package was selected.
@@ -276,7 +315,8 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     } finally {
       await host.destroy().catch(() => {});
     }
-  }, manifest?.selection.includes("flang-browser-bundle") ? 300_000 : 180_000);
+  }, manifest?.selection.includes("zig-browser-bundle") ? 900_000
+    : manifest?.selection.includes("flang-browser-bundle") ? 300_000 : 180_000);
 
   it("does not carry programs it was not asked for", () => {
     const fs = KandeloImageFs.create();
@@ -289,6 +329,10 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     if (!manifest!.selection.includes("php")) expect(absent("/usr/lib/php/extensions/gd.so")).toBe(true);
     if (!manifest!.selection.includes("flang-browser-bundle")) {
       expect(absent("/usr/bin/flang")).toBe(true);
+    }
+    if (!manifest!.selection.includes("zig-browser-bundle")) {
+      expect(absent("/usr/bin/zig")).toBe(true);
+      expect(absent("/usr/lib/zig")).toBe(true);
     }
     if (!manifest!.selection.includes("node-browser-bundle")) {
       expect(absent("/etc/profile.d/node.sh")).toBe(true);

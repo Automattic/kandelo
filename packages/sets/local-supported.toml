@@ -31,6 +31,8 @@ registry_non_roots = [
   { name = "flang-browser-bundle", reason = "lazy ZIP of the optional Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "ldc", reason = "optional in-guest D compiler and DUB; a long build that compiles two LLVM trees and boots a Kandelo build machine, so resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "d-browser-bundle", reason = "lazy ZIP of the optional D compiler and DUB; resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "zig", reason = "optional in-guest Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
+  { name = "zig-browser-bundle", reason = "lazy ZIP of the optional Zig compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
 ]
 
 [[packages]]
