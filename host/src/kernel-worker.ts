@@ -28041,6 +28041,9 @@ export class CentralizedKernelWorker {
       // Pages at or above the length before this call's growth were added by
       // memory.grow, which Wasm defines to be zero, and memory never
       // shrinks. Zero only the part of the range that existed before.
+      // Zeroing grown pages would cost a full fill, and as their first
+      // write it would make the engine commit memory the program may never
+      // use; skipping it leaves that commit to the program's own first write.
       let zeroStart = mmapAddr;
       const zeroEnd = Math.min(mmapAddr + alignedLen, currentBytes);
       if (syscallNr === SYS_MREMAP) {
