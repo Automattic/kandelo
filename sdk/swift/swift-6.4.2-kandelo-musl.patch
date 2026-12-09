@@ -1,0 +1,44 @@
+--- a/stdlib/public/Platform/SwiftMusl.h
++++ b/stdlib/public/Platform/SwiftMusl.h
+@@ -123,12 +123,16 @@
+ #include <sys/param.h>
+ #include <sys/personality.h>
+ #include <sys/prctl.h>
++#if !defined(__wasm__)
+ #include <sys/procfs.h>
++#endif
+ #include <sys/ptrace.h>
+ #include <sys/quota.h>
+ #include <sys/random.h>
+ #include <sys/reboot.h>
++#if !defined(__wasm__)
+ #include <sys/reg.h>
++#endif
+ #include <sys/sendfile.h>
+ #include <sys/signalfd.h>
+ #include <sys/statfs.h>
+@@ -143,7 +147,9 @@
+ #include <sys/timex.h>
+ #include <sys/ttydefaults.h>
+ #include <sys/ucontext.h>
++#if !defined(__wasm__)
+ #include <sys/user.h>
++#endif
+ #include <sys/vfs.h>
+ #include <sys/xattr.h>
+ #include <syslog.h>
+@@ -184,4 +190,6 @@
+ #include <values.h>
+ #include <unwind.h>
+ #include <wordexp.h>
++#if !defined(__wasm__) || __has_include(<fts.h>)
+ #include <fts.h>
++#endif
+--- /dev/null
++++ b/stdlib/public/Platform/kandelo-musl.modulemap
+@@ -0,0 +1,5 @@
++// Kandelo exposes Musl's ordinary public headers as a system module.
++module SwiftMusl [system] {
++  header "SwiftMusl.h"
++  export *
++}
