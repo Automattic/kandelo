@@ -184,21 +184,32 @@ describe("browser binary dependencies", () => {
       .filter((name) => name.endsWith("-vfs-image.sh"))
       .flatMap((name) => {
         const scriptPath = join(imageScriptsRoot, name);
-        return readFileSync(scriptPath, "utf8")
-          .split("\n")
+        const lines = readFileSync(scriptPath, "utf8").split("\n");
+        return lines
           .filter((line) => /^\s*install_local_binary\s+/.test(line))
           .map((line) => {
             const match = line.match(
-              /^\s*install_local_binary\s+([a-z0-9][a-z0-9+._-]*)\s+"[^"]*\/([^/"']+\.kandelo-disk)"\s*$/,
+              /^\s*install_local_binary\s+([a-z0-9][a-z0-9+._-]*)\s+"([^"']+)"\s*$/,
             );
-            if (!match) {
+            let sourcePath = match?.[2];
+            const variable = sourcePath?.match(/^\$([a-zA-Z_][a-zA-Z0-9_]*)$/)?.[1];
+            if (variable) {
+              // Rust-backed recipes share the staged path across image assembly,
+              // validation, and publication. Audit its single literal assignment.
+              const assignments = lines.filter((candidate) => candidate.startsWith(`${variable}=`));
+              sourcePath = assignments.length === 1
+                ? assignments[0]!.slice(variable.length + 1).match(/^"([^"']+)"$/)?.[1]
+                : undefined;
+            }
+            const sourceArtifact = sourcePath?.match(/\/([a-z0-9][a-z0-9+._-]*\.kandelo-disk)$/)?.[1];
+            if (!match || !sourceArtifact) {
               throw new Error(
-                `composite VFS installer must name its package and source artifact literally: ${scriptPath}: ${line.trim()}`,
+                `composite VFS installer must name its package and have a literal source artifact basename: ${scriptPath}: ${line.trim()}`,
               );
             }
             return {
               packageName: match[1]!,
-              sourceArtifact: match[2]!,
+              sourceArtifact,
               scriptPath,
             };
           });
