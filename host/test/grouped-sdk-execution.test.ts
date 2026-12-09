@@ -36,6 +36,7 @@ const availableProbes = [
   { name: "exec-virtual-rollback", source: "grouped-sdk-exec-rollback.c", markers: ["grouped-sdk-exec-rollback PASS 16 virtual"], partial: "", groupedOnly: true, targetMinimumPages: 256 },
   { name: "exec-allocation-rollback", source: "grouped-sdk-exec-rollback.c", markers: ["grouped-sdk-exec-rollback PASS 16 allocation"], partial: "", groupedOnly: true },
   { name: "exec-callback-rollback", source: "grouped-sdk-exec-rollback.c", markers: ["grouped-sdk-exec-rollback PASS 16 callback"], partial: "", groupedOnly: true },
+  { name: "mapping-race", source: "grouped-sdk-mapping-race.c", markers: ["single-ok\n", "blocked-ok\n", "busy-ok\n", "race-ok\n", "grouped-sdk-mapping-race PASS"], partial: "", groupedOnly: true },
   { name: "mapping", source: "grouped-sdk-mapping.c", markers: ["heap-ok\n", "protection-io-ok\n", "moving-remap-ok\n", "grouped-sdk-mapping PASS"], partial: "ordinary-protection-partial" },
   { name: "resident", source: "grouped-sdk-resident.c", markers: ["grouped-sdk-resident PASS"], partial: "ordinary-vmrss-zero" },
   { name: "private-file", source: "grouped-sdk-private-file.c", markers: ["grouped-sdk-private-file PASS"], partial: "ordinary-private-file-growth-unsupported" },
