@@ -1524,6 +1524,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "The private factory returns its newly constructed kernel Memory after recording scalar actual-constructor metadata; it exposes no new public authority.",
   },
   {
+    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(fill32Module, { m: { m: memory } })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The fill helper instantiates its embedded 59-byte module against one existing shared process Memory or group backing, never kernel memory. The module has no start function, data segment, table or growth; its only export runs memory.fill on a range the caller has already bounds-checked, and grouped callers plan that range for writing first, which breaks copy-on-write. The instance stays in a module-private WeakMap keyed by that Memory and is never exported.",
+  },
+  {
     key: "host/src/process-memory-views.ts::<module>::wasm-authority-escape::WebAssembly.Memory.prototype",
     disposition: "kernel-read",
     why: "Module initialization captures only the native buffer getter to authenticate caller process Memory. It retains no Memory instance or buffer; explicit grouped roots take the virtual path and cannot masquerade as native buffer objects.",
