@@ -648,7 +648,9 @@ fn read_table(memory: &impl PhysicalMemory, root: u32, output: &mut [u32]) -> Re
     }
     Ok(())
 }
-// Compare complete snapshots without reading each zero entry individually.
+// Compare complete snapshots in the same bounded chunks read_table uses.
+// Only this kernel writes PTEs, and callers hold the root's grow lock, so the
+// copies are stable; one crossing per chunk replaces one per mapped page.
 // A new, missing or changed PTE in any chunk rejects the whole transaction.
 fn verify_table(
     memory: &impl PhysicalMemory,
@@ -656,24 +658,17 @@ fn verify_table(
     expected: &[u32],
     mismatch: Errno,
 ) -> Result<(), Errno> {
-    let mut entries = expected
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|&(_, pte)| pte != 0);
-    super::super::physical::visit_nonzero(
-        memory,
-        root + layout::ROOT_HEADER_BYTES,
-        expected.len() as u32,
-        |at, pte| {
-            if entries.next() != Some((at as usize, pte)) {
+    let mut bytes = [0; 4096];
+    for (chunk, entries) in expected.chunks(1024).enumerate() {
+        memory.read(
+            root + layout::ROOT_HEADER_BYTES + (chunk * 4096) as u32,
+            &mut bytes[..entries.len() * 4],
+        )?;
+        for (entry, bytes) in entries.iter().zip(bytes.chunks_exact(4)) {
+            if *entry != u32::from_le_bytes(bytes.try_into().unwrap()) {
                 return Err(mismatch);
             }
-            Ok(())
-        },
-    )?;
-    if entries.next().is_some() {
-        return Err(mismatch);
+        }
     }
     Ok(())
 }
