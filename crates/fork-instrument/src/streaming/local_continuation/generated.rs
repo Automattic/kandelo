@@ -1,5 +1,6 @@
-//! Wasm operations that the SDK's C provider cannot express: EH delimiting,
-//! shadow stack switching, typed resume dispatch, and reference ownership.
+//! Wasm operations that the SDK's provider library cannot express in
+//! source: EH delimiting, shadow stack switching, typed resume dispatch,
+//! and reference ownership.
 
 use super::*;
 use std::borrow::Cow;

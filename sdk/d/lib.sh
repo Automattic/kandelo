@@ -131,14 +131,11 @@ kandelo_d_check_host_real() {
 # <sdk>/runtime-build with the build-machine LDC. Their compile-time `real`
 # values are the build machine's long double (kandelo_d_check_host_real).
 kandelo_d_build_host_runtime() {
-    local sdk="$1" continuation continuation_library
-    continuation="$KANDELO_D_REPO_ROOT/sdk/kandelo/continuation"
+    local sdk="$1" continuation_library
     continuation_library="$sdk/runtime-build/lib/libkandelo-continuation.a"
-    mkdir -p "$(dirname "$continuation_library")" || return
-    wasm32posix-cc -O2 -pthread -fno-lto -c "$continuation/continuation.c" -o "$sdk/continuation.o" || return
-    wasm32posix-cc -O2 -pthread -fno-lto -c "$continuation/link.c" -o "$sdk/continuation-link.o" || return
-    rm -f "$continuation_library"
-    wasm32posix-ar rcs "$continuation_library" "$sdk/continuation.o" "$sdk/continuation-link.o" || return
+    CARGO_TARGET_DIR="$sdk/continuation-target" \
+        bash "$KANDELO_D_REPO_ROOT/sdk/kandelo/continuation/build-archive.sh" \
+        --out "$continuation_library" || return
 
     cmake -S "$sdk/release-src/runtime" -B "$sdk/runtime-build" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$KANDELO_D_REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \

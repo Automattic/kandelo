@@ -21,6 +21,7 @@ members = [
     "crates/wasm-local-root-spill",
     "crates/wasm-artifact",
     "crates/program-policy",
+    "sdk/kandelo/continuation",
     "tools/xtask",
 ]
 
@@ -44,3 +45,13 @@ strip = true
 [profile.instrumenter]
 inherits = "release"
 opt-level = 3
+
+# The guest-local continuation provider (sdk/kandelo/continuation). One
+# codegen unit after LTO leaves one object, so every link symbol the
+# instrumenter looks for is in the member a program pulls in for
+# kandelo_continuation_create.
+[profile.continuation]
+inherits = "release"
+opt-level = 2
+codegen-units = 1
+panic = "abort"

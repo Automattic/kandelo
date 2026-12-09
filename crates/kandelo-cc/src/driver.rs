@@ -1199,7 +1199,7 @@ pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
 }
 
 /// The export prefix of the guest-local continuation provider's link
-/// symbols (`sdk/kandelo/continuation/link.h`).
+/// symbols (`sdk/kandelo/continuation/src/lib.rs`).
 pub const LOCAL_CONTINUATION_PREFIX: &str = "__kandelo_local_continuation_";
 
 /// Does the linked module carry guest-local continuations? Such a link is

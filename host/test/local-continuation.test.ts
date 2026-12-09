@@ -1,8 +1,8 @@
 /**
  * The SDK's guest-local continuation provider (sdk/kandelo/continuation),
- * built as a package builds it: the provider and its link placeholders
- * compiled separately without LTO, linked into a program, and lowered by
- * wasm-fork-instrument.
+ * built as a package builds it: the Rust static library from its
+ * build-archive.sh, linked into a C program through continuation.h, and
+ * lowered by wasm-fork-instrument.
  *
  * Both programs exercise the dispatcher's stack switch, which the
  * shadow-stack check bounds by the thread's [__stack_limit, __stack_base]
@@ -24,6 +24,7 @@ const provider = join(repoRoot, "sdk/kandelo/continuation");
 // PATH and can pick up a different worktree's SDK.
 const cc = join(repoRoot, "sdk/bin/wasm32posix-cc");
 const instrument = join(repoRoot, "scripts/run-wasm-fork-instrument.sh");
+const buildArchive = join(provider, "build-archive.sh");
 const temp = mkdtempSync(join(tmpdir(), "kandelo-continuation-"));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -31,18 +32,21 @@ function compile(args: string[]): void {
   execFileSync(cc, args, { cwd: repoRoot, stdio: "pipe" });
 }
 
-let providerObjects: string[] | undefined;
+let providerArchive: string | undefined;
 function buildProgram(name: string, source: string): string {
-  if (!providerObjects) {
-    providerObjects = ["continuation", "link"].map((unit) => {
-      const object = join(temp, `${unit}.o`);
-      compile(["-O2", "-pthread", "-fno-lto", "-c", join(provider, `${unit}.c`), "-o", object]);
-      return object;
+  if (!providerArchive) {
+    providerArchive = join(temp, "libkandelo-continuation.a");
+    // Cargo's target directory persists in the checkout for incremental
+    // rebuilds; it holds only Cargo's build products.
+    execFileSync("bash", [buildArchive, "--out", providerArchive], {
+      cwd: repoRoot,
+      stdio: "pipe",
+      env: { ...process.env, CARGO_TARGET_DIR: join(repoRoot, "target/kandelo-continuation") },
     });
   }
   const linked = join(temp, `${name}.linked.wasm`);
   const program = join(temp, `${name}.wasm`);
-  compile(["-O2", "-pthread", `-I${provider}`, source, ...providerObjects, "-o", linked]);
+  compile(["-O2", "-pthread", `-I${provider}`, source, providerArchive, "-o", linked]);
   execFileSync("bash", [instrument, linked, "-o", program], { cwd: repoRoot, stdio: "pipe" });
   return program;
 }
