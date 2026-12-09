@@ -2172,7 +2172,7 @@ describe("Task 3 review fixes", () => {
   });
 
   it("fresh_check_refuses_a_resolved_copy_that_differs (M8)", async () => {
-    const { assertFreshGpuExecutor } = await import("./support/kgpu-executor-fresh");
+    const { assertGpuExecutorFreshness } = await import("./support/kgpu-executor-freshness");
     const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { tmpdir } = await import("node:os");
@@ -2182,12 +2182,12 @@ describe("Task 3 review fixes", () => {
       writeFileSync(join(root, "local-binaries/kandelo_gpu_executor32.wasm"), "fresh");
       const resolved = join(root, "projected.wasm");
       writeFileSync(resolved, "stale");
-      expect(() => assertFreshGpuExecutor(root, { verify: () => {}, resolved: () => resolved }))
+      expect(() => assertGpuExecutorFreshness(root, { verify: () => {}, resolved: () => resolved }))
         .toThrow(/projected\.wasm, the executor Node loads, differs from the freshly built/);
-      expect(() => assertFreshGpuExecutor(root, { verify: () => { throw Error("stale"); }, resolved: () => resolved }))
+      expect(() => assertGpuExecutorFreshness(root, { verify: () => { throw Error("stale"); }, resolved: () => resolved }))
         .toThrow(/is missing or stale for this source tree/);
       writeFileSync(resolved, "fresh");
-      expect(() => assertFreshGpuExecutor(root, { verify: () => {}, resolved: () => resolved })).not.toThrow();
+      expect(() => assertGpuExecutorFreshness(root, { verify: () => {}, resolved: () => resolved })).not.toThrow();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
