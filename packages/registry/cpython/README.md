@@ -29,7 +29,7 @@ from the `python-browser-bundle` archive on the Node host:
 |---|---|
 | `termios` | `tcgetattr`/`tcsetattr` on an `os.openpty()` slave; turns off `ECHO` and `ICANON` and reads one unechoed byte; `ENOTTY` on `/dev/null` |
 | `mmap` | Maps a file, writes through the mapping and reads the file back; an anonymous `MAP_SHARED` page written by a forked child |
-| `resource` | `RLIMIT_NOFILE` defaults, lowering it and hitting `EMFILE`, a soft limit above the hard one refused, a finite `RLIMIT_AS`, `getrusage` |
+| `resource` | `RLIMIT_NOFILE` defaults, lowering it and hitting `EMFILE`, a soft limit above the hard one refused, a finite `RLIMIT_AS`, increasing user CPU time for `RUSAGE_SELF`, and zero CPU time for unreaped children |
 | `syslog` | `openlog`/`syslog` reach a datagram socket bound at `/dev/log` with the right priority, tag and pid |
 | `_multiprocessing` | `multiprocessing` with the fork start method: three children synchronize with Lock and Semaphore, exchange results through Queue, and run tasks in a three-worker Pool |
 | `_posixshmem` | `multiprocessing.shared_memory`: a block under `/dev/shm` written by the parent, read and rewritten by a forked child, then unlinked |
@@ -51,8 +51,9 @@ choice:
   `MADV_DONTNEED` zero-fills private anonymous pages, and advice Kandelo
   cannot carry out raises `OSError` (`docs/posix-status.md`,
   `posix_madvise()` / `madvise()`). `resize()` uses `mremap()`.
-- **`resource.getrusage()`** raises `OSError(ENOSYS)` until Kandelo provides
-  process accounting (`docs/posix-status.md`, `getrusage()`).
+- **`resource.getrusage()`** reports Kandelo's user and system CPU-time
+  estimates for the caller, current thread, and reaped children. The other
+  usage fields are zero. See `getrusage()` in [POSIX status](../../../docs/posix-status.md).
 
 `SemLock` uses named POSIX semaphores and requires a host that supports
 `kandelo.psync.v1`. The multiprocessing coverage uses the fork start method.
