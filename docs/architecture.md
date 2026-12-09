@@ -3472,6 +3472,33 @@ Guest-visible VFS numbers come from `crates/shared` and are recorded under
 and `fcntl` values, access modes, statfs flags, file modes, directory-entry
 types, seek constants and errno values to the host.
 
+### File block metadata
+
+The stat family reports the owning filesystem's preferred I/O size in bytes
+and attributable allocation in 512-byte units. Kandelo serializes both from
+the same metadata on wasm32 and wasm64. The preferred I/O size guides transfer
+sizing. Filesystem allocation and I/O sizing have independent units.
+
+| Object | Preferred I/O | Allocation |
+|---|---:|---|
+| Boot image files and legacy persistent rootfs files (KIFS v1/v2) | 32 KiB | Live 4 KiB data blocks and per-file indirect blocks. The legacy mount updates the inode's allocation when writes or truncation change the block tree. |
+| KIFS v3 files | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
+| Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
+| Virtual directories and symlinks | 4 KiB | Namespace metadata. There are no separately charged file data blocks. |
+| Procfs, sysfs, generated files, devices, pipes, FIFOs, sockets and PTYs | 4 KiB | Zero filesystem data blocks. Device and IPC buffers belong to the corresponding subsystem. |
+| Node host mounts | Native | Native Node `fs.Stats` block metadata and device ID. |
+| Host-held files without allocation metadata, including deferred files in the image overlay and imported scratch files | 32 KiB for regular files, 4 KiB otherwise | Unknown. `statx` clears `STATX_BLOCKS` and the classic stat records carry zero. |
+
+KIFS volumes hosted in OPFS report attributable KIFS allocation using the same
+kernel accounting as volumes hosted by a Node file. OPFS exposes the backing
+file's length but has no per-file block allocation query. The virtual
+filesystem's accounting covers the KIFS data it owns. Browser storage quota,
+compression, physical pages, and journal or checkpoint copies remain outside
+that accounting. A directly hosted OPFS object has unknown physical allocation.
+
+The size choices and package consumers are recorded in the
+[file block metadata measurements](measurements/file-block-metadata.md).
+
 ### The in-kernel root filesystem
 
 The Rust VFS resolves paths and checks permissions before dispatching

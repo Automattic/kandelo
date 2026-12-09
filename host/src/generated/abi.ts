@@ -810,7 +810,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 53 as const;
+export const HOST_ADAPTER_VERSION = 54 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -1390,7 +1390,12 @@ export const PROCESS_STATE_EXITED = 2 as const;
 export const WAKE_PROCESS_STOPPED = 16 as const;
 export const WAKE_PROCESS_CONTINUED = 32 as const;
 
-export const STRUCT_SIZE_WASM_STAT = 96 as const;
+export const STRUCT_SIZE_WASM_STAT = 112 as const;
+export const WASM_STAT_RDEV_OFFSET = 88 as const;
+export const WASM_STAT_BLKSIZE_OFFSET = 96 as const;
+export const WASM_STAT_BLOCKS_OFFSET = 104 as const;
+export const WASM_STAT_BLKSIZE_UNKNOWN = 4294967295 as const;
+export const WASM_STAT_BLOCKS_UNKNOWN = 18446744073709551615n;
 export const STRUCT_SIZE_WASM_DIRENT = 16 as const;
 export const WASM_DIRENT_INO_OFFSET = 0 as const;
 export const WASM_DIRENT_TYPE_OFFSET = 8 as const;

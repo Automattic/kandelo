@@ -1,14 +1,7 @@
 /* kstat.h — kernel stat format for wasm64posix.
  *
- * This is the complete 112-byte native syscall result. The kernel's internal
- * WasmStat metadata record supplies the prefix through st_rdev (offset 88) —
- * a Linux-encoded dev_t for device nodes (e.g. /dev/input/event0 = 13:64),
- * 0 otherwise; its native serializer initializes the blksize/blocks suffix
- * to zero.
- *
- * Keeping the complete allocation explicit prevents a host copy-back sized
- * for struct kstat from exposing reused scratch bytes after the 96-byte
- * internal prefix. See #928 for truthful filesystem-provided suffix values.
+ * The guest syscall returns all 112 bytes. The serializer writes the
+ * filesystem's device and block metadata into the existing ABI slots.
  */
 struct kstat {
 	unsigned long long st_dev;          /* offset  0, 8 bytes */
@@ -29,9 +22,9 @@ struct kstat {
 	unsigned int       __ctime_pad;     /* offset 84, 4 bytes */
 	unsigned long long st_rdev;         /* offset 88, from kernel WasmStat.st_rdev */
 	/* --- end of the internal 96-byte WasmStat prefix --- */
-	int                st_blksize;      /* offset 96, zero until reported */
+	int                st_blksize;      /* offset 96 */
 	int                __blocks_pad;    /* offset 100, initialized padding */
-	long long          st_blocks;       /* offset 104, zero until reported */
+	long long          st_blocks;       /* offset 104 */
 };
 
 _Static_assert(sizeof(struct kstat) == 112, "wasm64 kstat size mismatch");

@@ -387,6 +387,12 @@ impl Inode {
             InodeKind::Special(_) => 0,
         };
         let size = self.group_storage.as_ref().filter(|g| g.committed).map_or(size, |g| g.length as u64);
+        use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, memory_blocks};
+        let blocks = match &self.kind {
+            InodeKind::Regular(_) => memory_blocks(size),
+            InodeKind::HostBacked { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
+            InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
+        };
         WasmStat {
             st_dev: self.st_dev,
             st_ino: self.ino,
@@ -405,6 +411,8 @@ impl Inode {
             // Image and tmpfs special nodes record only their type bits,
             // not a device number, so there is none to report.
             st_rdev: 0,
+            st_blksize: if type_bits == S_IFREG { REGULAR_IO_SIZE } else { STREAM_IO_SIZE },
+            st_blocks: blocks,
         }
     }
 

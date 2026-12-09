@@ -408,8 +408,9 @@ stream grew; stb_vorbis's early `ftell` calls then each took an `lseek`,
 
 ## Follow-ups outside stdio
 
-- gawk reads through its own buffer sized from `st_blksize`, which
-  Kandelo reports as 0 (#928), so it falls back to 1 KiB `read` calls.
+- At the time of this measurement, gawk sized its own read buffer from
+  `st_blksize`. Kandelo's zero triggered 1 KiB `read` calls.
+  See the [follow-up measurements](file-block-metadata.md).
 - GNU `sort` with default sizing spilled an 8 MiB input into about
   48,000 temporary files (955,101 syscalls); the census used `-S 32M`.
 - bash's `read` builtin buffers with `read` and `lseek` itself, not

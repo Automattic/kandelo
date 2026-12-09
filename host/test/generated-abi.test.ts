@@ -106,6 +106,11 @@ import {
   STRUCT_SIZE_WASM_DIRENT,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
+  WASM_STAT_RDEV_OFFSET,
+  WASM_STAT_BLKSIZE_OFFSET,
+  WASM_STAT_BLOCKS_OFFSET,
+  WASM_STAT_BLKSIZE_UNKNOWN,
+  WASM_STAT_BLOCKS_UNKNOWN,
   STRUCT_SIZE_WASM_STATFS,
   STRUCT_SIZE_WASM_TIMESPEC,
   SYSCALL_ARGS,
@@ -593,7 +598,13 @@ describe("generated host ABI bindings", () => {
     expect(ABI_SYSCALL_NAMES[HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE]).toBe("execve");
     expect(ABI_SYSCALL_NAMES[HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN]).toBe("spawn");
 
-    expect(STRUCT_SIZE_WASM_STAT).toBe(snapshot.marshalled_structs.WasmStat.size);
+    const statWire = snapshot.wasm_stat_wire;
+    expect(STRUCT_SIZE_WASM_STAT).toBe(statWire.size);
+    expect(statWire.fields.find(({ name }) => name === "st_rdev")?.offset).toBe(WASM_STAT_RDEV_OFFSET);
+    expect(statWire.fields.find(({ name }) => name === "st_blksize")?.offset).toBe(WASM_STAT_BLKSIZE_OFFSET);
+    expect(statWire.fields.find(({ name }) => name === "st_blocks")?.offset).toBe(WASM_STAT_BLOCKS_OFFSET);
+    expect(statWire.unknown_blksize).toBe(WASM_STAT_BLKSIZE_UNKNOWN);
+    expect(BigInt(statWire.unknown_blocks)).toBe(WASM_STAT_BLOCKS_UNKNOWN);
     expect(STRUCT_SIZE_WASM_DIRENT).toBe(snapshot.marshalled_structs.WasmDirent.size);
     expect(WASM_DIRENT_INO_OFFSET).toBe(structFieldOffset("WasmDirent", "d_ino"));
     expect(WASM_DIRENT_TYPE_OFFSET).toBe(structFieldOffset("WasmDirent", "d_type"));

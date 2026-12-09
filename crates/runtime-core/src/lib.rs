@@ -47,6 +47,7 @@ pub mod fifo;
 mod filesystem_tree;
 pub mod fork;
 pub mod framebuffer;
+pub mod file_metadata;
 pub mod fs_changes;
 mod vfs_events;
 pub mod guest_ptr;

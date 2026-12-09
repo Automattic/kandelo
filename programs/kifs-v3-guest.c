@@ -1,8 +1,10 @@
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -17,6 +19,7 @@ static const char missing[] = "/opt/kifs-guest/missing";
 static const char content[] = "KIFS v3 guest fixture\n";
 static const char saved[] = "/opt/kifs-guest/saved";
 static const char pending[] = "/opt/kifs-guest/pending";
+static const char block_alias[] = "/opt/kifs-guest/block-alias";
 static const char alias[] = "/opt/kifs-guest/alias";
 static const char victim[] = "/opt/kifs-guest/victim";
 static const char saved_content[] = "KIFS v3 saved data\n";
@@ -121,26 +124,104 @@ static int set_saved_attributes(int fd)
         && saved_attributes();
 }
 
+/* WHY: exercise the existing libc layouts and statx through the same guest
+ * fixture on the Node and OPFS-backed Chromium KIFS hosts. */
+static int check_statx_blocks(int dirfd, const char *path, int flags,
+                              const struct stat *st)
+{
+    struct statx stx;
+    return statx(dirfd, path, flags, STATX_BASIC_STATS, &stx) == 0
+        && (stx.stx_mask & STATX_BLOCKS) != 0
+        && stx.stx_blocks == (uint64_t)st->st_blocks
+        && stx.stx_blksize == (uint32_t)st->st_blksize;
+}
+
+static int check_blocks(const char *path, int fd, uint64_t expected)
+{
+    struct stat st, other;
+    if (fstat(fd, &st) != 0 || st.st_blksize <= 0
+        || (uint64_t)st.st_blocks != expected
+        || fstatat(fd, "", &other, AT_EMPTY_PATH) != 0
+        || st.st_blocks != other.st_blocks || st.st_blksize != other.st_blksize
+        || !check_statx_blocks(fd, "", AT_EMPTY_PATH, &st))
+        return 0;
+    if (path == NULL)
+        return st.st_nlink == 0;
+    return stat(path, &other) == 0
+        && st.st_blksize == other.st_blksize && st.st_blocks == other.st_blocks
+        && lstat(path, &other) == 0
+        && st.st_blksize == other.st_blksize && st.st_blocks == other.st_blocks
+        && fstatat(AT_FDCWD, path, &other, 0) == 0
+        && st.st_blksize == other.st_blksize && st.st_blocks == other.st_blocks
+        && check_statx_blocks(AT_FDCWD, path, 0, &st)
+        && check_statx_blocks(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, &st);
+}
+
+static int check_native_blocks(const char *path, uint32_t preferred, uint64_t blocks)
+{
+    struct stat st;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    int ok = fstat(fd, &st) == 0 && (uint32_t)st.st_blksize == preferred
+        && check_blocks(path, fd, blocks);
+    return close(fd) == 0 && ok;
+}
+
+static int check_virtual_blocks(void)
+{
+    const char *scratch = "/tmp/stat-block-metadata";
+    int fd = open(scratch, O_CREAT | O_RDWR | O_EXCL, 0600);
+    // tmpfs materializes the zero-filled gap before this write.
+    if (fd < 0 || pwrite(fd, "x", 1, 512) != 1 || !check_blocks(scratch, fd, 2)
+        || close(fd) != 0 || unlink(scratch) != 0)
+        return 0;
+    struct stat st;
+    const char *paths[] = {"/proc/self/status", "/dev/null", "/dev/ptmx"};
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        int fd = open(paths[i], O_RDONLY | O_NOCTTY);
+        if (fd < 0 || !check_blocks(paths[i], fd, 0) || close(fd) != 0)
+            return 0;
+    }
+    int pipe_fd[2];
+    if (pipe(pipe_fd) != 0)
+        return 0;
+    int ok = fstat(pipe_fd[0], &st) == 0 && st.st_blksize > 0
+        && st.st_blocks == 0 && check_statx_blocks(pipe_fd[0], "", AT_EMPTY_PATH, &st);
+    return close(pipe_fd[0]) == 0 && close(pipe_fd[1]) == 0 && ok;
+}
+
 static int check_truncate(void)
 {
     char bytes[8];
-    struct stat st;
     struct statfs before, after;
+    // KIFS v3 regular-file payload is allocated in 4 KiB blocks.
+    // 512 bytes is the unit Kandelo uses for st_blocks.
+    enum { sectors_per_kifs_block = 4096 / 512 };
     int fd = open(pending, O_CREAT | O_RDWR | O_EXCL, 0600);
-    if (fd < 0 || write(fd, "abcdefgh", 8) != 8 || pwrite(fd, "x", 1, 65536) != 1
-        || statfs(directory, &before) != 0 || ftruncate(fd, 3) != 0
+    if (fd < 0 || !check_blocks(pending, fd, 0)
+        || write(fd, "abcdefgh", 8) != 8
+        || !check_blocks(pending, fd, sectors_per_kifs_block)
+        || pwrite(fd, "x", 1, 65536) != 1
+        || !check_blocks(pending, fd, 2 * sectors_per_kifs_block)
+        || link(pending, block_alias) != 0
+        || !check_blocks(block_alias, fd, 2 * sectors_per_kifs_block)
+        || unlink(block_alias) != 0 || statfs(directory, &before) != 0
+        || ftruncate(fd, 3) != 0 || !check_blocks(pending, fd, sectors_per_kifs_block)
         || statfs(directory, &after) != 0)
         return 0;
     // One data block and its index entry were freed. The metadata total
     // can also cross a block boundary, depending on the starting image.
     if (after.f_bfree < before.f_bfree + 1 || after.f_bfree > before.f_bfree + 2
-        || ftruncate(fd, 65537) != 0 || pread(fd, bytes, 8, 0) != 8
+        || ftruncate(fd, 65537) != 0 || !check_blocks(pending, fd, sectors_per_kifs_block)
+        || pread(fd, bytes, 8, 0) != 8
         || memcmp(bytes, "abc\0\0\0\0\0", 8) != 0 || pread(fd, bytes, 1, 65536) != 1
         || bytes[0] != 0)
         return 0;
     int trunc = open(pending, O_WRONLY | O_TRUNC);
-    return trunc >= 0 && fstat(fd, &st) == 0 && st.st_size == 0
-        && close(trunc) == 0 && close(fd) == 0 && unlink(pending) == 0;
+    return trunc >= 0 && check_blocks(pending, fd, 0) && close(trunc) == 0
+        && write(fd, "x", 1) == 1 && unlink(pending) == 0
+        && check_blocks(NULL, fd, sectors_per_kifs_block) && close(fd) == 0;
 }
 
 static int check_directory_handles(void)
@@ -282,6 +363,9 @@ static int verify_saved_file(const char *expected_inode)
 int main(int argc, char **argv)
 {
     struct stat st;
+    if (argc == 5 && strcmp(argv[1], "native-blocks") == 0)
+        return !check_native_blocks(argv[2], strtoul(argv[3], NULL, 10),
+                                    strtoull(argv[4], NULL, 10));
     struct statfs volume;
     if (statfs(directory, &volume) != 0 || volume.f_type != 0x5346494b) {
         fputs("expected a KIFS mount\n", stderr);
@@ -311,6 +395,10 @@ int main(int argc, char **argv)
     errno = 0;
     if (stat(missing, &st) != -1 || errno != ENOENT) {
         fputs("missing path did not return ENOENT\n", stderr);
+        return 1;
+    }
+    if (!check_virtual_blocks()) {
+        fputs("synthetic block metadata disagreed across stat calls\n", stderr);
         return 1;
     }
     puts("KIFS v3 guest read passed");

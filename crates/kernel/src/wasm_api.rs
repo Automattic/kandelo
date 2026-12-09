@@ -499,9 +499,8 @@ fn split_i64_words(value: i64) -> (u32, i32) {
     (value as u32, (value >> 32) as i32)
 }
 
-/// A `WasmStat` with every field cleared, for the host stat calls that fill it
-/// in place.
-fn zeroed_wasm_stat() -> WasmStat {
+/// Initialize metadata and mark host-provided block information absent.
+fn host_stat_buffer() -> WasmStat {
     WasmStat {
         st_dev: 0,
         st_ino: 0,
@@ -518,6 +517,8 @@ fn zeroed_wasm_stat() -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: wasm_posix_shared::STAT_BLKSIZE_UNKNOWN,
+        st_blocks: wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
     }
 }
 
@@ -670,11 +671,11 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
-        let mut stat = zeroed_wasm_stat();
+        let mut stat = host_stat_buffer();
         let stat_ptr = &mut stat as *mut WasmStat as *mut u8;
         let result = unsafe { host_fstat(handle, stat_ptr) };
         i32_to_result(result)?;
-        Ok(stat)
+        Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
     fn host_openat(
@@ -690,13 +691,13 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_fstatat(&mut self, dir: i64, name: &[u8], flags: u32) -> Result<WasmStat, Errno> {
-        let mut stat = zeroed_wasm_stat();
+        let mut stat = host_stat_buffer();
         let stat_ptr = &mut stat as *mut WasmStat as *mut u8;
         let result = unsafe {
             host_fstatat(dir, name.as_ptr(), name.len() as u32, flags, stat_ptr)
         };
         i32_to_result(result)?;
-        Ok(stat)
+        Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
     fn host_mkdirat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
@@ -3261,6 +3262,8 @@ fn append_inspection_stat(out: &mut crate::IoBuffer<u8>, stat: &WasmStat) -> Res
     field!(st_ctime_nsec);
     field!(_pad);
     field!(st_rdev);
+    field!(st_blksize);
+    field!(st_blocks);
     Ok(())
 }
 

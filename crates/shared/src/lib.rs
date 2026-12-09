@@ -1829,13 +1829,10 @@ mod channel_abi_tests {
     }
 }
 
-/// Stat structure for the Wasm POSIX interface.
+/// Canonical file metadata and the kernel-host stat record.
 ///
-/// Uses `repr(C)` for a stable, predictable memory layout that can be
-/// shared across the Wasm shared-memory boundary. 96 bytes total; the
-/// libc side reads it into `struct kstat` (see
-/// `libc/musl-overlay/arch/*/kstat.h`), whose `st_rdev` sits at offset
-/// 88 to match `st_rdev` below.
+/// Guest encoders write the fixed program ABI explicitly. The layout through
+/// `st_rdev` also anchors the stat prefix recorded in the frozen ABI 56 digest.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct WasmStat {
@@ -1853,13 +1850,20 @@ pub struct WasmStat {
     pub st_ctime_sec: u64,
     pub st_ctime_nsec: u32,
     pub _pad: u32,
-    /// Device ID for a special file (char/block device), encoded like
-    /// Linux `dev_t` (see musl `makedev`). 0 for anything that is not a
-    /// device node. Offset 88 — kept last so the layout through
-    /// `st_ctime_nsec`/`_pad` is unchanged; the libc `struct kstat`
-    /// already reserves `st_rdev` at this offset.
+    /// Linux-encoded device ID for a special file, or zero.
     pub st_rdev: u64,
+    /// Preferred I/O transfer size, in bytes.
+    pub st_blksize: u32,
+    /// Filesystem allocation in 512-byte units, or `STAT_BLOCKS_UNKNOWN`.
+    pub st_blocks: u64,
 }
+
+/// Sentinel used only in the kernel-host record. statx clears STATX_BLOCKS
+/// for this value. Legacy stat records have no validity mask and carry zero.
+pub const STAT_BLOCKS_UNKNOWN: u64 = u64::MAX;
+
+/// Host wire sentinel requesting the kernel's virtual I/O preference.
+pub const STAT_BLKSIZE_UNKNOWN: u32 = u32::MAX;
 
 /// Directory entry structure for the Wasm POSIX interface.
 ///
@@ -2538,7 +2542,8 @@ pub mod abi {
     /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
     /// 53: the host reports each live task's estimated CPU time
     ///     (`host_task_cpu_time`).
-    pub const HOST_ADAPTER_VERSION: u32 = 53;
+    /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
+    pub const HOST_ADAPTER_VERSION: u32 = 54;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -181,6 +181,9 @@ export class NativeMetadataOverlay {
       uid: metadata?.uid ?? this.defaultUid,
       gid: metadata?.gid ?? this.defaultGid,
       size: checkedNumber(s.size, "st_size"),
+      rdev: s.rdev,
+      blksize: s.blksize === undefined ? undefined : checkedNumber(s.blksize, "st_blksize"),
+      blocks: s.blocks,
       atimeMs: metadata?.atimeMs ?? nativeAtimeMs,
       mtimeMs: metadata?.mtimeMs ?? nativeMtimeMs,
       ctimeMs: metadata?.ctimeMs === undefined

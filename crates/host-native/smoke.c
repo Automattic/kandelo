@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,6 +32,11 @@ int main(int argc, char **argv)
     int fd = open("/probe", O_RDONLY);
     if (fd < 0)
         return 1;
+    struct stat metadata;
+    /* The runner's image packs /probe into one 4 KiB direct block. */
+    if (fstat(fd, &metadata) != 0 || metadata.st_blksize <= 0 ||
+        metadata.st_blocks != 4096 / 512)
+        return 9;
     if (read(fd, buffer, sizeof buffer) != sizeof buffer ||
         memcmp(buffer, "kandelo\n", sizeof buffer) != 0 || close(fd) != 0)
         return 2;
