@@ -18,8 +18,8 @@ use crate::flags::{
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
-    CALLTYPES_SECTION, imports_function, is_relocatable, is_wasm_module, with_abi_contract_section,
-    with_code_hash_section, without_custom_section,
+    CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
+    is_wasm_module, with_abi_contract_section, with_code_hash_section, without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1175,6 +1175,22 @@ pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
     imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
 }
 
+/// The export prefix of the guest-local continuation provider's link
+/// symbols (`sdk/kandelo/continuation/link.h`).
+pub const LOCAL_CONTINUATION_PREFIX: &str = "__kandelo_local_continuation_";
+
+/// Does the linked module carry guest-local continuations? Such a link is
+/// instrumented next too, so it skips the post-link wasm-opt like a
+/// fork-capable one.
+///
+/// WHY: the provider's link placeholders trap until fork-instrument replaces
+/// them. Binaryen would inline the dispatch placeholder into
+/// `kandelo_continuation_enter`, leaving an `unreachable` where the
+/// instrumenter expects the call it lowers.
+pub fn has_local_continuations(module: &[u8]) -> Result<bool> {
+    exports_function_with_prefix(module, LOCAL_CONTINUATION_PREFIX)
+}
+
 fn is_linker_job(job: &[String]) -> bool {
     executable_name(job.first().map_or("", String::as_str)) == "wasm-ld"
 }
@@ -1273,7 +1289,7 @@ pub fn run_compiler_driver(
         if !failures.is_empty() {
             return Err(failures.join("; "));
         }
-        if is_fork_capable(module)? {
+        if is_fork_capable(module)? || has_local_continuations(module)? {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
             }
@@ -1292,9 +1308,9 @@ pub fn run_compiler_driver(
             return Ok(exit_code);
         }
     }
-    // Fork-capable modules return above, still unoptimized: fork-instrument
-    // inserts this same check after its own wasm-opt. Doing it here would
-    // shift indices the instrumenter records.
+    // Fork-capable and continuation modules return above, still unoptimized:
+    // fork-instrument inserts this same check after its own wasm-opt. Doing
+    // it here would shift indices the instrumenter records.
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)

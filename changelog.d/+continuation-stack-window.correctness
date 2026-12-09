@@ -1,0 +1,1 @@
+Programs built with the SDK's guest-local continuation provider run again. Entering a continuation had raised `SIGSEGV` since stack overflow checking began, because the switch did not move the stack bounds, and a program that never forks trapped because the provider's placeholders were optimized away before instrumentation.

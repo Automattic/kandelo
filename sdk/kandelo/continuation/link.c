@@ -12,9 +12,9 @@ void __kandelo_continuation_rewind_begin(void *record) { __builtin_trap(); }
 LINK_SYMBOL(rewind_end)
 void __kandelo_continuation_rewind_end(void) { __builtin_trap(); }
 
-LINK_SYMBOL(dispatch_v1)
+LINK_SYMBOL(dispatch_v2)
 int __kandelo_continuation_dispatch(
-    void *record, void *top, void (*entry)(void *), void *argument, int resume)
+    void *record, void *bottom, void *top, void (*entry)(void *), void *argument, int resume)
 {
     __builtin_trap();
 }

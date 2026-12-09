@@ -27,12 +27,21 @@ source offsets describe the original input and are discarded for that rewrite.
 The wasm32 SDK continuation provider supplies the active record through
 pthread TLS and owns the saved activation payloads in guest memory. The
 instrumenter generates the shadow stack switch, private exception delimiter,
-resume table, and typed reference tables. A suspended continuation can be
+resume table, and typed reference tables. The switch follows the SDK's
+shadow-stack window protocol ([sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)):
+the provider's `dispatch_v2` receives the continuation's stack bounds, and
+the dispatcher narrows `[__stack_limit, __stack_base]` to that stack before
+the first pointer assignment onto it, then restores the caller's window
+before the caller's pointer on every exit. The SDK driver leaves a module
+that carries these exports unoptimized, as it does a fork-capable one, so
+Binaryen cannot inline a trapping placeholder before the instrumenter
+replaces it. A suspended continuation can be
 resumed by its originating pthread. The caller owns the shadow stack and can
 visit conservative root ranges while the owner is quiescent. A different
 pthread has its own Wasm instance and reference tables. See
 [`sdk/kandelo/continuation`](../sdk/kandelo/continuation) for the C provider
-and its pthread and fork fixture.
+and its pthread and fork fixture, which `host/test/local-continuation.test.ts`
+builds and runs.
 
 For motivation, tradeoffs, and the rollout plan that led here, read
 [`plans/2026-04-20-fork-instrumentation-design.md`](plans/2026-04-20-fork-instrumentation-design.md);

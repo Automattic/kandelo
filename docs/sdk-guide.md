@@ -788,7 +788,9 @@ To switch back, it restores the caller's window first and then the caller's
 pointer. Nothing may assign `__stack_pointer` between the two steps.
 Otherwise the first assignment into the new stack is rejected as an overflow.
 Overflowing the new stack then raises `SIGSEGV` like any other. libc's
-`longjmp` and the overflow trampoline follow the same order. Upstream Rust
+`longjmp`, the overflow trampoline and the guest-local continuation
+dispatcher ([fork-instrumentation.md](fork-instrumentation.md)) follow the
+same order. Upstream Rust
 `psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
 Kandelo port of each `psm` version a registry package locks, in
 `sdk/rust/crate-patches/`, and the shared Rust package helper applies it to
