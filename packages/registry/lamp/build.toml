@@ -43,6 +43,8 @@ inputs = [
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
   "images/vfs/scripts/source-rootfs-shell-overlay.ts",
+  "images/vfs/scripts/shell-optional-packages.ts",
+  "packages/registry/shell/optional-packages.json",
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
   "images/vfs/scripts/read-build-inputs.ts",

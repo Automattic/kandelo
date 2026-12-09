@@ -2568,6 +2568,25 @@ Add the content with `package=` ownership to the shell manifest
 and lock the dependency in `packages/registry/shell/package.toml`.
 Naming a base package is a no-op.
 
+**Optional packages** are the exception. Large bundles that most visitors
+never use, such as the Fortran and Zig compilers, stay out of the canonical
+shell entirely: they are not in its `depends_on` or the shell manifest, so
+the canonical image does not change. Each is declared once in
+`packages/registry/shell/optional-packages.json` with the lazy archive's
+address, mount point and required member, and the shell packages it needs at
+run time (`requires`). A partial shell carries one only when it is named,
+together with everything it requires:
+
+```bash
+./run.sh partial shell flang-browser-bundle kandelo-sdk-browser-bundle
+```
+
+The narrowed `shell` recipe depends on the registry's current version of each
+named optional package, and the composer installs it exactly like a
+`lazy-archive` entry of the shell manifest
+(`images/vfs/scripts/shell-optional-packages.ts`). The command refuses an
+optional package whose requirements are not also named.
+
 How it is built: `xtask partial-image` builds the kernel, SDK and member
 packages (and, for a derived image, its packages that do not embed the
 shell) through the normal local-build engine and shared cache. It then

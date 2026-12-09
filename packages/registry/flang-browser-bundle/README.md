@@ -6,11 +6,9 @@ runtime and intrinsic modules under `lib/kandelo/fortran/`, `flang(1)` and
 the license. It is not included in the standard shell or selected by
 automatic local builds, including `local-build --all`.
 
-Build it explicitly through the normal resolver when needed:
+The package is declared in `packages/registry/shell/optional-packages.json`,
+so a partial shell can carry it with the C/C++ SDK it links through:
 
 ```sh
-bash .agents/skills/porting-software-to-kandelo/scripts/build-package.sh flang-browser-bundle
+./run.sh partial shell flang-browser-bundle kandelo-sdk-browser-bundle
 ```
-
-This does not install the archive into an existing machine or add it to the
-standard shell.

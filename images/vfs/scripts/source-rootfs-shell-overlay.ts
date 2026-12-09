@@ -16,6 +16,7 @@ import {
   SHELL_LAZY_ARCHIVE_SPECS,
   type ShellLazyArchiveResolver,
 } from "./shell-lazy-archives";
+import { SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS } from "./shell-optional-packages";
 
 export const PACKAGE_ROOTFS_SHELL_COMPOSITION = {
   schema: 1,
@@ -61,7 +62,9 @@ export function populateSourceRootfsShellOverlay(
   // Only an archive carried by the imported image can satisfy an existing
   // declaration. A second fragment claiming a path already installed by the
   // overlay must go through the collision check.
-  for (const spec of SHELL_LAZY_ARCHIVE_SPECS) {
+  // Optional archives (shell-optional-packages.ts) install the same way when a
+  // partial selection names them; the canonical selection never includes one.
+  for (const spec of [...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS]) {
     if (!includes(spec.dependency)) continue;
     const members = spec.manifest?.requiredMembers ?? [spec.requiredMember];
     const inherited = members.every(member => {

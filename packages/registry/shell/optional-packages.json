@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "flang-browser-bundle",
+      "role": "lazy-archive",
+      "id": "flang",
+      "resolverPath": "programs/wasm32/flang.zip",
+      "mountPrefix": "/usr/",
+      "requiredMember": "bin/flang",
+      "requires": ["kandelo-sdk-browser-bundle"]
+    }
+  ]
+}
