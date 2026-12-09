@@ -5586,6 +5586,11 @@ pub extern "C" fn kernel_dequeue_signal(
 /// lease and scoped export call cost far more than the Rust check.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    // The dequeue this stands in for is a guarded scope, and entering and
+    // leaving one applies queued process exits and drains private-mapping
+    // releases. Keep that boundary here so skipping the dequeue does not
+    // also delay that work to some later export.
+    let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     if pid == crate::process_table::SYNTHETIC_INIT_PID
         || !matches!(table.memory_group_task(pid, tid), Ok(None))

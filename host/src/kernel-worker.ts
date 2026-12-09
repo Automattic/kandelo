@@ -18707,10 +18707,15 @@ export class CentralizedKernelWorker {
     // Almost every syscall completes with no signal waiting. Rust answers
     // that from task state without a scratch buffer, so skip the lease and
     // the dequeue entry when it says the dequeue would find nothing. It
-    // answers 1 for any case the dequeue reports as an error.
+    // answers 1 for any case the dequeue reports as an error. The channel's
+    // signal slot is still cleared, exactly as after a dequeue that
+    // returned zero, so the guest can never act on a stale record.
     const hasWork = exports.kernel_signal_dequeue_has_work as
       ((pid: number, tid: number) => number) | undefined;
-    if (hasWork && hasWork(channel.pid, tid) === 0) return 0;
+    if (hasWork && hasWork(channel.pid, tid) === 0) {
+      fillProcessBytes(channel.source, channel.channelOffset + CH_SIG_BASE, CH_SIG_AREA_SIZE, 0);
+      return 0;
+    }
     // Copy the fixed signal record to host-owned bytes before releasing the
     // region. Completion can synchronously wake another channel and reuse it.
     let signalBytes: Uint8Array | undefined;
