@@ -3,6 +3,21 @@
 CRuby built for Kandelo through the SDK (`build-ruby.sh`), with its standard
 library and gems in the `ruby-runtime` archive.
 
+## Builtin instruction sequences
+
+CRuby compiles parts of its core written in Ruby (`kernel.rb`, `array.rb`,
+..., and `gem_prelude.rb`, which loads RubyGems) to instruction sequences at
+build time, with its `miniruby`, into `builtin_binary.rbbin`. Upstream turns
+this off when cross compiling, because `miniruby` cannot run on the build
+machine. Then `ruby` compiles those sources at every startup instead and
+does not run `gem_prelude.rb`, so RubyGems does not load unless a script
+requires it.
+
+`build-ruby.sh` builds the wasm32 `miniruby` and runs upstream's generator
+with it inside a Kandelo machine (`scripts/guest-build.sh`), so the
+instruction sequences are the target's own and `ruby` starts as it does
+natively, with RubyGems loaded.
+
 ## OpenSSL
 
 `require "openssl"` loads the Ruby OpenSSL library from the runtime archive

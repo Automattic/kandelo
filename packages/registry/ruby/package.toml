@@ -8,6 +8,10 @@ depends_on = [
     "libyaml-source@0.2.5",
     "sqlite-amalgamation-source@3.49.1",
     "sqlite3-ruby-source@2.9.6",
+    # miniruby runs inside a Kandelo machine to compile the builtin Ruby
+    # sources to wasm32 instruction sequences (build-ruby.sh).
+    "kernel@0.1.0",
+    "rootfs@0.1.0",
 ]
 
 [source]
