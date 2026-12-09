@@ -104,8 +104,9 @@ to port it.
 
 ## Worktree Storage
 
-Keep retained notes, checkpoints, and attachments in `.context/`. Conductor
-preserves that directory when archiving a workspace. Put disposable bulk
+Keep retained notes, checkpoints, and attachments in `.context/`. A
+workspace manager may preserve that directory when archiving a workspace;
+otherwise copy what you need out of it first. Put disposable bulk
 data in gitignored `.scratch/`: temporary worktrees/checkouts, profiles,
 traces, source/build experiments, and logs. Use a unique directory per run;
 jobs provide `$KANDELO_AGENT_SCRATCH_DIR`. Playwright reports already live
@@ -119,6 +120,13 @@ Use `agent-job start --discard-on-success` only when the entire successful
 run's log and scratch can be discarded; the next start or `agent-job tidy`
 retires it after writers exit. Keep required evidence and source experiments
 unmarked until reviewed. Never truncate unique source or failure evidence.
+
+Retire a worktree when its work ends: its PR merges or closes, or the work
+is dropped. Each holds gigabytes of build output on a disk other agents
+share, and nothing removes it unless a workspace manager does. Do it when you
+learn of the merge, not when the disk fills, and confirm first. See
+[Retire a finished worktree](CONTRIBUTING.md#retire-a-finished-worktree).
+Before handing work back, list the worktrees you are keeping and why.
 
 ## Agent Work Loop
 

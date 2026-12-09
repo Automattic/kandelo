@@ -221,8 +221,9 @@ started with `scripts/agent-job` store logs and scratch under
 Playwright profiles and temporary storage use `.scratch/validation-scratch/`;
 its screenshots, traces, and reports use the suite's `test-results/`.
 Keep temporary checkouts and large experiments under `.scratch/` too.
-Conductor retains `.context/` on archive, so reserve it for notes,
-checkpoints, attachments, and selected evidence that should survive archival.
+A workspace manager may retain `.context/` on archive, so reserve it for
+notes, checkpoints, attachments, and selected evidence that should survive
+archival.
 
 Before a handoff, run `python3 scripts/retained_context.py`. It checks a
 250 MiB total warning threshold, 100 MiB per file and 20,000 files, and
@@ -271,10 +272,11 @@ size and warns if remaining caller-owned data needs review. `--dry-run`
 checks the current files, including legacy payloads it has not removed.
 Read/ownership errors and active writers remain failures, even without
 `--strict`; advisory sizing never weakens the deletion safety checks.
-In Conductor, set the repository's Archive script to
-`scripts/agent-job cleanup` (preserving any existing archive steps).
-Each teammate must configure the hook in their installed Conductor version;
-this repository change alone cannot enforce a local app setting.
+If your workspace manager runs a script when it archives a workspace, such
+as Conductor's Archive script, set it to `scripts/agent-job cleanup`
+(preserving any existing archive steps). Each teammate configures this in
+their own workspace manager; this repository cannot enforce a local app
+setting.
 
 The bulk payload is inside the worktree, so removing the directory also
 removes that payload even if no hook ran. A small machine-wide registry in
@@ -291,3 +293,23 @@ also create OS-managed staging files outside `TMPDIR`; these retain their
 existing guarded teardown and may need inspection after an interrupted run.
 See [Playwright storage](docs/agent-guidance/validation.md#playwright-storage-on-macos)
 for that boundary. Worktree cleanup does not sweep those shared directories.
+
+## Retire a finished worktree
+
+A worktree's build output (`target/`, `local-binaries/`, `.scratch/`) is
+typically several gigabytes and often tens, and nothing removes it unless a
+workspace manager does when the workspace is archived. Retire a worktree
+when its work ends: its PR merges or closes, or the work is dropped. Do it
+when you learn of the merge, not when the disk fills, and confirm with the
+person you work for first.
+
+Git does not protect uncommitted work on removal, so check first:
+`git status --short` (untracked files included), `git log @{u}..HEAD` for
+unpushed commits, changes inside submodules (Git needs `--force` to remove
+a worktree with initialized submodules), `.context/` notes and `.scratch/`
+contents, and worktrees nested inside it. Then release validation evidence
+with `scripts/agent-job cleanup` and run
+`git worktree remove --force <path>` and `git branch -D <branch>` from the
+main checkout. Pushed commits stay recoverable from GitHub's
+`refs/pull/<n>/head`. Before handing work back, list the worktrees you are
+keeping and why.

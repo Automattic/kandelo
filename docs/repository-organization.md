@@ -95,8 +95,8 @@ Package behavior tests live with the package so future CI can map changes to rel
 
 | Path | Contents and lifetime |
 |------|-----------------------|
-| `.context/` | Retained notes, checkpoints, attachments, integration records, and the small validation ownership marker. Conductor preserves this directory when archiving a workspace. |
-| `.scratch/` | Disposable bulk data: job logs/scratch, Playwright temporary profiles and storage, temporary worktrees, source/build experiments, fuzz results, and deployment bundles. Removed with the workspace; Conductor does not preserve it as archived context. |
+| `.context/` | Retained notes, checkpoints, attachments, integration records, and the small validation ownership marker. A workspace manager may preserve this directory when archiving a workspace. |
+| `.scratch/` | Disposable bulk data: job logs/scratch, Playwright temporary profiles and storage, temporary worktrees, source/build experiments, fuzz results, and deployment bundles. Removed with the workspace; never preserved as archived context. |
 | `test-results/<run-id>/` | Playwright screenshots, traces, attachments, and reports, beside each suite's config. Removed with the workspace; explicit output/reporter overrides remain caller-owned. |
 | `test-runs/` | Ignored raw SQLite runner databases, logs and per-run summaries. Select evidence for retention explicitly; do not commit this output tree. |
 
@@ -124,7 +124,7 @@ never moves or deletes content. Its output is bounded to a summary and the
 ten largest entries, including with `--json`. An explicit directory
 argument can audit an archived context or external handoff. See the
 [contributor workflow](../CONTRIBUTING.md#retain-and-clean-validation-evidence)
-for reviewed overrides and Conductor archive-hook setup.
+for reviewed overrides and workspace-manager archive-hook setup.
 
 Jobs explicitly started with `--discard-on-success` can have their entire
 successful payload retired by the next job start or `agent-job tidy` once
