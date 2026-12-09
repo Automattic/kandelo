@@ -2220,7 +2220,9 @@ The contract:
   build runs stay in the guest. The runner builds the native driver with
   `scripts/build-kandelo-cc.sh` if needed, logs every SDK run that stayed in
   the guest with the reason, and ends with a count. The native tools act
-  with the host user's permissions on the mounts. See
+  with the host user's permissions on the mounts, in a sandbox that
+  confines them to the mounts, the SDK and the native toolchain (macOS and
+  Linux only). See
   [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 This is a Node host facility. The browser host has no host-directory mount

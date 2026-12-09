@@ -19,9 +19,10 @@
  *
  * Trust boundary: a delegated tool acts with the host user's permissions on
  * the host-backed mounts, not with the guest's credentials, and any guest
- * process can ask. What a guest can obtain is what running a listed
- * program inside the guest would compute, executed natively: the five SDK
- * tool modes of the native driver, with every path confined to the mounts.
+ * process can ask; the program list decides which runs are eligible, not
+ * who asks. What a guest can obtain is a run of one of the native driver's
+ * five SDK tool modes, which the supervisor confines with an operating
+ * system sandbox to the mounts, the SDK copy and the native toolchain.
  * See docs/sdk-guide.md, "Running SDK tools natively".
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -323,7 +324,26 @@ async function resolveGuestPath(host: SdkToolDelegationHost, path: string): Prom
 const COPY_CHUNK = MAX_VFS_FILE_RANGE_BYTES;
 
 /** Copy a guest rootfs directory tree to a host directory. */
-async function copyGuestTree(host: SdkToolDelegationHost, guest: string, destination: string): Promise<boolean> {
+/**
+ * The target a symbolic link in the copy of the guest tree `root` gets: the
+ * same file inside the copy, spelled relative to the link. A guest link that
+ * leads out of the tree would name a different file on the host (the guest
+ * resolves it in the guest filesystem), so the copy fails instead.
+ */
+export function copiedLinkTarget(root: string, link: string, target: string): string {
+  const resolved = posix.resolve(posix.dirname(link), target);
+  if (resolved !== root && !resolved.startsWith(`${root}/`)) {
+    throw new Error(`the guest SDK link ${link} points outside ${root} (to ${target})`);
+  }
+  return posix.relative(posix.dirname(link), resolved) || ".";
+}
+
+async function copyGuestTree(
+  host: SdkToolDelegationHost,
+  guest: string,
+  destination: string,
+  root: string = guest,
+): Promise<boolean> {
   const entries = await host.readDirFromVfs(guest);
   if (entries === null) return false;
   mkdirSync(destination, { recursive: true });
@@ -334,7 +354,7 @@ async function copyGuestTree(host: SdkToolDelegationHost, guest: string, destina
     const to = join(destination, entry.name);
     switch (entry.mode & S_IFMT) {
       case S_IFDIR: directories.push([from, to]); break;
-      case S_IFLNK: symlinkSync(entry.target ?? "", to); break;
+      case S_IFLNK: symlinkSync(copiedLinkTarget(root, from, entry.target ?? ""), to); break;
       case S_IFREG: files.push({ guest: from, host: to, size: entry.size, mode: entry.mode & 0o777 }); break;
       default: break; // Devices and sockets have no place in an SDK.
     }
@@ -357,7 +377,7 @@ async function copyGuestTree(host: SdkToolDelegationHost, guest: string, destina
       chmodSync(file.host, file.mode);
     }
   }));
-  for (const [from, to] of directories) await copyGuestTree(host, from, to);
+  for (const [from, to] of directories) await copyGuestTree(host, from, to, root);
   return true;
 }
 

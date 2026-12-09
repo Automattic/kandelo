@@ -7,7 +7,11 @@
 //! and error, reads its standard input for the tool only when the tool reads
 //! standard input (so it never consumes input meant for a later program),
 //! forwards the terminating signals it receives, and ends the way the tool
-//! ended: the same exit status, or death by the same signal.
+//! ended: the same exit status, or death by the same signal. When one of its
+//! output streams is closed (a pipe whose reader exited), it tells the
+//! supervisor, which closes the tool's end too, so the tool meets the closed
+//! pipe as the guest tool would. When its standard error is a terminal, it
+//! says so, with the window size, and the tool writes to a terminal too.
 //!
 //! Without a delegation service (the browser host, or a Node host that did
 //! not enable it) the connect is refused at once and the tool runs here.
@@ -20,12 +24,18 @@ use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
 const SIG_DFL: usize = 0;
 const SIG_IGN: usize = 1;
 const SIG_UNBLOCK: i32 = 1;
 const POLLIN: i16 = 1;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const O_NONBLOCK: i32 = 0o4000;
+/// musl's `ioctl` takes an `int` request (`<sys/ioctl.h>`); declaring it
+/// otherwise is a different wasm function type, which traps when called.
+const TIOCGWINSZ: i32 = 0x5413;
 const RLIMIT_CPU: i32 = 0;
 const RLIMIT_FSIZE: i32 = 1;
 
@@ -47,6 +57,15 @@ struct RLimit {
     max: u64,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct WinSize {
+    rows: u16,
+    cols: u16,
+    xpixel: u16,
+    ypixel: u16,
+}
+
 unsafe extern "C" {
     fn signal(signum: i32, handler: usize) -> usize;
     fn raise(signum: i32) -> i32;
@@ -56,16 +75,43 @@ unsafe extern "C" {
     fn sigemptyset(set: *mut u8) -> i32;
     fn sigaddset(set: *mut u8, signum: i32) -> i32;
     fn sigprocmask(how: i32, set: *const u8, old: *mut u8) -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    fn isatty(fd: i32) -> i32;
+    fn ioctl(fd: i32, request: i32, ...) -> i32;
 }
 
-/// Signals received and not yet forwarded, one bit per signal number.
-static PENDING: AtomicU32 = AtomicU32::new(0);
+/// The write end of the pipe the signal handler reports signals on, one
+/// byte per signal. The main loop polls the read end with the connection, so
+/// a signal arriving at any moment wakes it; there is no window between
+/// checking for signals and waiting in which one could be missed.
+static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn on_signal(signum: i32) {
-    PENDING.fetch_or(1 << signum, Ordering::SeqCst);
+    let fd = SIGNAL_PIPE.load(Ordering::SeqCst);
+    let byte = signum as u8;
+    // SAFETY: write is async-signal-safe. The pipe does not block: when it
+    // is full, signals already wait to be forwarded and this one is dropped,
+    // as a pending signal of the same number would be.
+    unsafe { write(fd, &byte, 1) };
 }
 
-fn install_forwarding() {
+/// Set up the signal pipe and handlers; the pipe's read end.
+fn install_forwarding() -> Option<i32> {
+    let mut fds = [0i32; 2];
+    // SAFETY: `fds` has room for both descriptors; the flag calls touch none
+    // of this process's memory.
+    unsafe {
+        if pipe(fds.as_mut_ptr()) != 0 {
+            return None;
+        }
+        for fd in fds {
+            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        }
+    }
+    SIGNAL_PIPE.store(fds[1], Ordering::SeqCst);
     for &signum in FORWARDED {
         // SAFETY: plain disposition changes; `on_signal` only touches an atomic.
         unsafe {
@@ -75,6 +121,21 @@ fn install_forwarding() {
             }
         }
     }
+    Some(fds[0])
+}
+
+/// The window size of descriptor `fd`, when it is a terminal.
+fn terminal_size(fd: i32) -> Option<String> {
+    let mut size = WinSize::default();
+    // SAFETY: isatty reads nothing of ours; `size` is a valid winsize for
+    // the ioctl to fill.
+    unsafe {
+        if isatty(fd) != 1 {
+            return None;
+        }
+        ioctl(fd, TIOCGWINSZ, &mut size as *mut WinSize);
+    }
+    Some(format!("{} {}", size.rows, size.cols))
 }
 
 /// Die of `signum` as the native tool did, so `wait` reports the signal.
@@ -116,6 +177,7 @@ fn request(name: &str, args: &[String]) -> Option<Vec<u8>> {
     };
     let umask_text = mask.to_string();
     let (cpu, fsize) = (limit(RLIMIT_CPU), limit(RLIMIT_FSIZE));
+    let terminals = [terminal_size(0), terminal_size(1), terminal_size(2)];
     let mut fields: Vec<(&str, &str)> = vec![
         ("version", super::PROTOCOL_VERSION),
         ("name", name),
@@ -125,6 +187,11 @@ fn request(name: &str, args: &[String]) -> Option<Vec<u8>> {
         ("rlimit-cpu", &cpu),
         ("rlimit-fsize", &fsize),
     ];
+    for (key, size) in ["stdin-terminal", "stdout-terminal", "stderr-terminal"].into_iter().zip(&terminals) {
+        if let Some(size) = size {
+            fields.push((key, size));
+        }
+    }
     fields.extend(args.iter().map(|arg| ("arg", arg.as_str())));
     fields.extend(env.iter().map(|entry| ("env", entry.as_str())));
     if fields.iter().any(|(_, value)| value.contains('\0')) {
@@ -207,7 +274,7 @@ pub fn run(name: &str, args: &[String]) -> Option<i32> {
         .any(|(key, value)| key == "stdin" && value == "consume");
 
     // From here on this process is the native tool's guest process.
-    install_forwarding();
+    let signals = install_forwarding();
     let mut stdout = raw_fd(1);
     let mut stderr = raw_fd(2);
     let mut stdin = raw_fd(0);
@@ -215,9 +282,19 @@ pub fn run(name: &str, args: &[String]) -> Option<i32> {
     loop {
         while let Some((kind, payload)) = frames.next() {
             match kind {
-                frame::STDOUT if stdout_open => stdout_open = stdout.write_all(&payload).is_ok(),
-                frame::STDERR if stderr_open => stderr_open = stderr.write_all(&payload).is_ok(),
-                frame::STDOUT | frame::STDERR => {}
+                frame::STDOUT | frame::STDERR => {
+                    let (open, out, number) = if kind == frame::STDOUT {
+                        (&mut stdout_open, &mut stdout, 1u8)
+                    } else {
+                        (&mut stderr_open, &mut stderr, 2u8)
+                    };
+                    if *open && out.write_all(&payload).is_err() {
+                        // The stream's reader is gone. The tool learns it
+                        // when it next writes, as the guest tool would.
+                        *open = false;
+                        let _ = stream.write_all(&encode_frame(frame::CLOSED, &[number]));
+                    }
+                }
                 frame::EXIT if payload.len() == 5 => {
                     let value = u32::from_le_bytes(payload[1..5].try_into().unwrap());
                     if payload[0] == 1 {
@@ -231,21 +308,25 @@ pub fn run(name: &str, args: &[String]) -> Option<i32> {
                 }
             }
         }
-        let pending = PENDING.swap(0, Ordering::SeqCst);
-        for signum in 1..32 {
-            if pending & (1 << signum) != 0 && guest_signal_number_known(signum) {
-                let _ = stream.write_all(&encode_frame(frame::SIGNAL, &(signum as u32).to_le_bytes()));
-            }
-        }
         let mut fds = [
             PollFd { fd: stream.as_raw_fd(), events: POLLIN, revents: 0 },
-            PollFd { fd: 0, events: POLLIN, revents: 0 },
+            PollFd { fd: signals.unwrap_or(-1), events: POLLIN, revents: 0 },
+            PollFd { fd: if reading_stdin { 0 } else { -1 }, events: POLLIN, revents: 0 },
         ];
-        let count = if reading_stdin { 2 } else { 1 };
-        // SAFETY: `fds` holds `count` valid entries.
-        let ready = unsafe { poll(fds.as_mut_ptr(), count, -1) };
+        // SAFETY: `fds` holds three entries; poll ignores negative ones.
+        let ready = unsafe { poll(fds.as_mut_ptr(), 3, -1) };
         if ready < 0 {
-            continue; // EINTR: forward the signal on the next turn.
+            continue; // EINTR: the handler has written to the signal pipe.
+        }
+        if fds[1].revents != 0 {
+            let mut received = [0u8; 64];
+            // SAFETY: reads into `received`; the pipe does not block.
+            let n = unsafe { read(fds[1].fd, received.as_mut_ptr(), received.len()) };
+            for &signum in &received[..n.max(0) as usize] {
+                if guest_signal_number_known(signum as i32) {
+                    let _ = stream.write_all(&encode_frame(frame::SIGNAL, &(signum as u32).to_le_bytes()));
+                }
+            }
         }
         if fds[0].revents != 0 {
             match read_some(&mut stream, &mut frames) {
@@ -258,7 +339,7 @@ pub fn run(name: &str, args: &[String]) -> Option<i32> {
                 Ok(_) => {}
             }
         }
-        if reading_stdin && fds[1].revents != 0 {
+        if reading_stdin && fds[2].revents != 0 {
             let mut chunk = [0u8; 64 * 1024];
             match stdin.read(&mut chunk) {
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}

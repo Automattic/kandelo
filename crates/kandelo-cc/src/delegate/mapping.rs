@@ -236,6 +236,18 @@ impl<'a> Mapper<'a> {
         Ok(if absolute { host } else { path.to_string() })
     }
 
+    /// An input the tool reads. It must exist: a name that does not may be
+    /// the value of an option this module does not know, which could be an
+    /// output, and the guest tool reports a missing input in its own words.
+    pub fn input(&self, path: &str) -> Result<String, String> {
+        let native = self.path(path, Access::Read)?;
+        let host = if native.starts_with('/') { native.clone() } else { format!("{}/{native}", self.host_cwd) };
+        if std::fs::metadata(&host).is_err() {
+            return Err(format!("{path} does not exist (it may be the value of an option this command cannot translate)"));
+        }
+        Ok(native)
+    }
+
     fn read_response_file(&self, path: &str) -> Result<Option<ResponseFileContents>, String> {
         let native = self.path(path, Access::Read)?;
         let host = if native.starts_with('/') { native } else { format!("{}/{native}", self.host_cwd) };
@@ -273,6 +285,11 @@ fn refused_option(arg: &str) -> Option<&'static str> {
         "-iwithprefixbefore", "-include-pch", "-ivfsoverlay", "-vfsoverlay", "-resource-dir", "--config",
         "-specs", "-working-directory", "-cc1", "-cc1as", "-no-integrated-as", "-fno-integrated-as",
         "--gcc-toolchain", "--gcc-install-dir", "-save-temps", "-fmodules", "-fcxx-modules",
+        // The separate form of `--sysroot=` and `-isysroot`.
+        "--sysroot",
+        // Files the supervisor does not rewrite, and whose names it would
+        // otherwise take for inputs.
+        "--serialize-diagnostics", "-serialize-diagnostics", "-dependency-file", "-dependency-dot",
     ];
     const PREFIXES: &[&str] = &[
         "-Wp,", "-Wa,", "-B", "-fplugin", "-fpass-plugin", "-fprofile-", "-fsanitize-ignorelist",
@@ -283,8 +300,21 @@ fn refused_option(arg: &str) -> Option<&'static str> {
         "-fuse-ld", "--ld-path", "-fxray-", "-fbasic-block-sections", "-save-temps", "-ccc-", "--driver-mode",
         "--config", "-MJ", "-resource-dir", "--sysroot=", "-isysroot", "--gcc-", "-fembed-offload",
     ];
+    // Clang's long spellings of options this module handles by their short
+    // names (`--output` is `-o`, `--write-dependencies` is `-MD`): refused
+    // rather than taught twice, since a missed one would take an output for
+    // an input.
+    const LONG_ALIASES: &[&str] = &[
+        "--output", "--include", "--imacros", "--library-directory", "--prefix", "--write-dependencies",
+        "--write-user-dependencies", "--dependencies", "--user-dependencies", "--preprocess",
+        "--assemble", "--compile", "--for-linker", "--force-link", "--language", "--dependency-",
+        "--serialize-", "--save-temps", "--sysroot", "--system-header-prefix", "--no-system-header-prefix",
+    ];
     if EXACT.contains(&arg) || PREFIXES.iter().any(|p| arg.starts_with(p)) {
         return Some("it loads, runs or reads something only the guest can resolve");
+    }
+    if LONG_ALIASES.iter().any(|alias| arg.starts_with(alias)) {
+        return Some("this long spelling is not delegated; its short form is");
     }
     None
 }
@@ -403,7 +433,7 @@ impl LinkerState {
             return Ok(item.to_string());
         }
         // A linker input.
-        mapper.path(item, Access::Read)
+        mapper.input(item)
     }
 }
 
@@ -451,7 +481,7 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
                 reads_stdin = true;
                 out.push(arg.to_string());
             } else {
-                out.push(mapper.path(arg, Access::Read)?);
+                out.push(mapper.input(arg)?);
                 inputs.push(arg.to_string());
             }
             continue;
@@ -815,6 +845,14 @@ mod tests {
             (vec!["-c", "a.c"], "/deps/include"),
             (vec!["-c", "a.c"], "/tmp"),
             (vec!["@missing.rsp"], "/build"),
+            (vec!["--sysroot", "/deps", "-c", "src/a.c"], "/build"),
+            (vec!["-c", "src/a.c", "--serialize-diagnostics", "a.dia"], "/build"),
+            (vec!["-c", "src/a.c", "-dependency-file", "a.d"], "/build"),
+            (vec!["-c", "src/a.c", "--output", "a.o"], "/build"),
+            (vec!["-c", "src/a.c", "--write-dependencies"], "/build"),
+            // An option this module does not know, whose value is an output
+            // that does not exist yet: not an input.
+            (vec!["-c", "src/a.c", "-funknown-output", "new.o"], "/build"),
         ] {
             assert!(plan(Tool::Cc, &strings(&args), cwd, &f.map).is_err(), "{args:?} in {cwd}");
         }

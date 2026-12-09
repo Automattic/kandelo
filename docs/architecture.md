@@ -5893,8 +5893,11 @@ starts the native driver's supervisor (`kandelo-cc delegate`) and passes
 the connection's bytes through without reading them. The supervisor
 decides everything the guest sees: whether the operator listed the
 program, whether every guest path maps onto a host-backed mount, the
-tool's output and its exit status. A refusal, or no service at all, runs
-the tool in the guest. The protocol and the policy live in the Rust driver
+tool's output and its exit status. It runs the tool in an operating system
+sandbox (`sandbox-exec` on macOS, Landlock on Linux) that confines it to
+the mounts, the SDK copy and the native toolchain, and refuses every run
+where it cannot. A refusal, or no service at all, runs the tool in the
+guest. The protocol and the policy live in the Rust driver
 (`crates/kandelo-cc/src/delegate/`). The service supplies only what the
 host owns: the connection, a native copy of the guest SDK, the operator's
 configuration, and killing native processes when the machine goes away. See

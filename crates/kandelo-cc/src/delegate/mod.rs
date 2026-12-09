@@ -20,10 +20,11 @@
 //!   instead of guessing.
 //! - `supervisor` (on the build machine): answers the guest. It checks the
 //!   program against the operator's list, applies the mapping, runs the tool
-//!   with the guest's umask and resource limits, forwards the guest's
-//!   signals, and rewrites the host paths a tool prints (diagnostics,
-//!   preprocessor line markers, dependency files) back to the guest paths
-//!   the guest tool would have printed.
+//!   with the guest's umask and resource limits inside an operating system
+//!   sandbox (`sandbox`) that lets it reach only what the guest could,
+//!   forwards the guest's signals, and rewrites the host paths a tool
+//!   prints (diagnostics, preprocessor line markers, dependency files) back
+//!   to the guest paths the guest tool would have printed.
 //!
 //! The host service in `host/src/sdk-tool-delegation.ts` provides what only
 //! the host can: the connection, a native copy of the guest's SDK read out
@@ -37,6 +38,8 @@ pub mod translate;
 #[cfg(target_os = "kandelo")]
 pub mod client;
 #[cfg(not(target_os = "kandelo"))]
+pub mod sandbox;
+#[cfg(not(target_os = "kandelo"))]
 pub mod supervisor;
 
 /// The service's TEST-NET-1 address and port (host TCP services,
@@ -45,8 +48,9 @@ pub mod supervisor;
 pub const SERVICE_ADDRESS: [u8; 4] = [192, 0, 2, 1];
 pub const SERVICE_PORT: u16 = 7024;
 
-/// Protocol version the client announces in its OPEN request.
-pub const PROTOCOL_VERSION: &str = "1";
+/// Protocol version the client announces in its OPEN request. A guest
+/// driver speaking another version is refused and runs its tool itself.
+pub const PROTOCOL_VERSION: &str = "2";
 
 /// Frame types. Every frame is a type byte, a little-endian u32 payload
 /// length, and the payload.
@@ -59,6 +63,9 @@ pub mod frame {
     pub const STDIN_EOF: u8 = 3;
     /// Client: a signal the guest process received (u32 LE, guest number).
     pub const SIGNAL: u8 = 4;
+    /// Client: the guest's standard output (1) or error (2), one byte, can
+    /// no longer be written: its reader is gone.
+    pub const CLOSED: u8 = 5;
     /// Server: the tool runs natively; payload fields (`stdin=consume|none`).
     pub const ACCEPT: u8 = 16;
     /// Server: run in the guest; payload is the reason, for diagnostics.

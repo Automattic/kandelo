@@ -10,9 +10,11 @@
  * statuses. Programs built either way run in the guest. Then: a command that
  * names a file off the host-backed mounts runs in the guest; commands the
  * mapping cannot translate are refused and never reach a host path outside
- * the mounts; and the delegated process keeps guest process semantics (exit
- * status, death by signal, SIGINT, SIGKILL, standard streams, machine
- * teardown).
+ * the mounts; a native tool that tries to read past them anyway (a symbolic
+ * link, an `#include` of a host path) is stopped by its sandbox; and the
+ * delegated process keeps guest process semantics (exit status, death by
+ * signal, SIGINT, SIGKILL, standard streams, a closed output pipe, a terminal
+ * on standard error, machine teardown).
  *
  * GNU hello 2.12.2 (`./configure && make`) is compared and timed when
  * KANDELO_GNU_HELLO_TARBALL names its release tarball (sha256 below).
@@ -36,6 +38,7 @@ import { parseGuestBuildArgs, validateGuestBuildRequest } from "../src/guest-bui
 import {
   SDK_DRIVER_PROGRAMS,
   SdkToolDelegationService,
+  copiedLinkTarget,
   validateSdkToolDelegationOptions,
   type SdkToolDecision,
 } from "../src/sdk-tool-delegation";
@@ -84,6 +87,10 @@ int main() { std::vector<int> v{1, 2, 3}; std::cout << v.size() << std::endl; re
 // and that report would itself run into the limit (docs/sdk-guide.md).
   "big.c": Array.from({ length: 200 }, (_, i) => `int f${i}(int x) { return x * ${i} + ${i * 7}; }`).join("\n") + "\n",
   "link.rsp": "-O2\nmain.c\nutil.c\n-o\nrsp.wasm\n",
+  // Preprocessed output far larger than every buffer between the tool and
+  // the guest, so a reader that stops early closes the pipe while the tool
+  // is still writing, delegated or not.
+  "wide.c": Array.from({ length: 200_000 }, (_, i) => `int wide_${i};`).join("\n") + "\n",
 };
 
 /** One shell script per comparison; every file it leaves is compared. */
@@ -106,6 +113,7 @@ cc -E hello.c > hello.i; echo "status $?: cc -E" >> transcript
 run cc @link.rsp
 cc -c bad.c 2> bad.err; echo "status $?: cc -c bad.c" >> transcript
 (ulimit -f 1; cc -O0 -c big.c -o big.o 2> /dev/null; echo "status $?: fsize" >> transcript)
+cc -E wide.c 2> wide.err | head -c 64 > wide.head; echo "status $PIPESTATUS: cc -E | head" >> transcript
 for p in hello.wasm io.wasm archive.wasm abs.wasm rsp.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
 `;
 
@@ -233,6 +241,16 @@ async function eventually(check: () => boolean, ms = 10_000): Promise<boolean> {
   return check();
 }
 
+describe("copying the guest SDK", () => {
+  it("keeps symbolic links inside the copy", () => {
+    const root = "/usr/lib/kandelo/wasm32posix/sysroot";
+    expect(copiedLinkTarget(root, `${root}/lib/libc.so`, "libc.a")).toBe("libc.a");
+    expect(copiedLinkTarget(root, `${root}/lib/x.a`, `${root}/include/x.h`)).toBe("../include/x.h");
+    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "/etc/passwd")).toThrow(/points outside/);
+    expect(() => copiedLinkTarget(root, `${root}/lib/x.a`, "../../../../../etc/passwd")).toThrow(/points outside/);
+  });
+});
+
 let delegated: Machine | undefined;
 let delegatedWork = "";
 
@@ -297,7 +315,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // Every SDK tool ran natively: no command here needs the guest.
           expect(decisions.filter((d) => !d.delegated)).toEqual([]);
           // One per SDK command in comparisonScript.
-          expect(decisions).toHaveLength(17);
+          expect(decisions).toHaveLength(18);
         }
         // Natively created files look to the guest as guest-created ones do.
         const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
@@ -309,6 +327,8 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     expect(transcripts.on).toBe(transcripts.off);
     expect(transcripts.off).toMatch(/status 1: cc -c bad.c/);
     expect(transcripts.off).not.toMatch(/status 0: fsize/);
+    // The compile met the closed pipe instead of finishing its output.
+    expect(transcripts.off).not.toMatch(/status 0: cc -E \| head/);
     expect(transcripts["on-modes"]).toBe(transcripts["off-modes"]);
     expect(readFileSync(join(work.on, "c/runs.txt"), "utf8"))
       .toBe("hello 3 hello.c\n3\n12\n12\n12\n");
@@ -411,6 +431,10 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         "CPATH=/work/c cc -c hello.c -o x6.o",
         "cc -Xclang -load -Xclang /work/c/plugin.so -c hello.c -o x7.o",
         "wasm32posix-ar rcT thin.a hello.c",
+        "cc --sysroot /work/c -c hello.c -o x8.o",
+        "cc -c hello.c -o x9.o -dependency-file x9.d",
+        "cc -c hello.c -o x10.o --serialize-diagnostics x10.dia",
+        "cc -c hello.c -o x11.o -fnot-an-option x11.out",
       ];
       for (const command of commands) await delegated!.run(command, { cwd: "/work/c" });
       expect(decisions.map((d) => [d.args.join(" "), d.delegated])).toEqual(
@@ -419,6 +443,30 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
       for (const decision of decisions) expect(decision.reason, decision.args.join(" ")).toBeTruthy();
       expect(tree(outside)).toEqual(before);
       expect(existsSync(join(outside, "x.o"))).toBe(false);
+    }, 600_000);
+
+    it("confines the native tool to the mounts, the SDK and the toolchain", async () => {
+      // Host files the guest cannot reach, named from the workspace through
+      // a host symlink and an absolute host path. The commands' arguments
+      // name only workspace files, so they run natively, in the sandbox.
+      const secrets = join(scratch, "secrets");
+      mkdirSync(secrets, { recursive: true });
+      writeFileSync(join(secrets, "secret.h"), "int leaked_secret_value;\n");
+      symlinkSync(join(secrets, "secret.h"), join(delegatedWork, "c/linked.h"));
+      writeFileSync(join(delegatedWork, "c/through-link.c"), "#include \"linked.h\"\n");
+      writeFileSync(join(delegatedWork, "c/absolute.c"), `#include "${join(secrets, "secret.h")}"\n`);
+      writeFileSync(join(delegatedWork, "c/embedded.c"), `const char s[] = {\n#embed "${join(secrets, "secret.h")}"\n};\n`);
+      decisions.length = 0;
+      const result = await delegated!.run(String.raw`
+cc -E through-link.c; echo "status=$?"
+cc -E absolute.c; echo "status=$?"
+cc -std=c23 -E embedded.c; echo "status=$?"
+`, { cwd: "/work/c" });
+      expect(result.stdout + result.stderr).not.toContain("leaked_secret_value");
+      // 105, 110: "in", the secret's first bytes, as #embed spells them.
+      expect(result.stdout).not.toMatch(/\b105\s*,\s*110\b/);
+      expect(result.stdout.match(/status=1/g)).toHaveLength(3);
+      expect(decisions.map((d) => d.delegated)).toEqual([true, true, true]);
     }, 600_000);
 
     it("reports the native tool's exit status and keeps the guest's standard streams", async () => {
@@ -492,6 +540,35 @@ wait $pid; echo "status=$?"
       expect(await eventually(() => nativeProcesses(orphan).length === 0)).toBe(true);
     }, 600_000);
   });
+
+  it("gives the native tool terminals where the guest has them", async () => {
+    const outputs: Record<string, string> = {};
+    for (const side of ["off", "on"] as const) {
+      const work = join(scratch, `terminal-${side}`);
+      writeSources(join(work, "c"));
+      let output = "";
+      const machine = await boot(work, side === "on", {
+        onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
+      });
+      try {
+        decisions.length = 0;
+        const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", "cc -c bad.c -o bad.o; echo status=$?"], {
+          env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C", "TERM=xterm-256color"],
+          cwd: "/work/c", uid: 1000, gid: 1000, pty: true, ptyCols: 50, ptyRows: 20,
+        });
+        expect(await exit).toBe(0);
+        if (side === "on") expect(decisions).toMatchObject([{ delegated: true, exit: { status: 1 } }]);
+      } finally {
+        await machine.host.destroy();
+      }
+      outputs[side] = output;
+    }
+    // Colours and the window's width: the compiler saw terminals, of the
+    // same size.
+    expect(outputs.off).toContain("\x1b[");
+    expect(outputs.off, "wrapped to 50 columns").not.toContain("identifier 'undeclared_name'");
+    expect(outputs.on).toBe(outputs.off);
+  }, 600_000);
 
   it("is off by default: the guest connects to no service", async () => {
     const work = join(scratch, "default");

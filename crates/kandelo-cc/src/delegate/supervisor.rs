@@ -15,7 +15,9 @@
 //! back into guest paths, the signals forwarded to the tool, and how it
 //! ended. The tool is this program again, running as the SDK tool the guest
 //! asked for, with the translated arguments, the guest's umask and resource
-//! limits, and an environment built from scratch.
+//! limits, and an environment built from scratch, inside a sandbox that
+//! lets it reach only the mounts, the SDK copy and the native toolchain
+//! (`sandbox`). A machine that cannot confine the tool delegates nothing.
 //!
 //! Signals go to the tool's own process group, as a terminal would send
 //! them; this process is outside it, so it always outlives the tool and
@@ -23,13 +25,17 @@
 //! guest process is gone and the tool is killed.
 
 use super::mapping::{self, Access, PathMap, Plan, Root, StdoutMode};
-use super::translate::Translation;
+use super::sandbox::{self, Policy};
+use super::translate::{Translation, is_plain_path};
 use super::{MAX_FRAME_PAYLOAD, Tool, decode_fields, encode_fields, encode_frame, frame};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::FromRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Environment variable through which the supervisor hands the tool its
@@ -62,6 +68,52 @@ unsafe extern "C" {
     fn setrlimit(resource: i32, limit: *const RLimit) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
+    fn posix_openpt(flags: i32) -> i32;
+    fn grantpt(fd: i32) -> i32;
+    fn unlockpt(fd: i32) -> i32;
+    fn ptsname(fd: i32) -> *const std::ffi::c_char;
+    fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+    fn tcgetattr(fd: i32, termios: *mut u64) -> i32;
+    fn tcsetattr(fd: i32, action: i32, termios: *const u64) -> i32;
+    fn setsid() -> i32;
+    fn poll(fds: *mut PollFd, count: NfdsT, timeout: i32) -> i32;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+#[cfg(target_os = "macos")]
+type NfdsT = std::ffi::c_uint;
+#[cfg(not(target_os = "macos"))]
+type NfdsT = std::ffi::c_ulong;
+const POLLIN: i16 = 1;
+const EIO: i32 = 5;
+
+const O_RDWR: i32 = 2;
+#[cfg(target_os = "macos")]
+const O_NOCTTY: i32 = 0x20000;
+#[cfg(not(target_os = "macos"))]
+const O_NOCTTY: i32 = 0o400;
+#[cfg(target_os = "macos")]
+const TIOCSWINSZ: std::ffi::c_ulong = 0x80087467;
+#[cfg(not(target_os = "macos"))]
+const TIOCSWINSZ: std::ffi::c_ulong = 0x5414;
+#[cfg(target_os = "macos")]
+const TIOCSCTTY: std::ffi::c_ulong = 0x20007461;
+#[cfg(not(target_os = "macos"))]
+const TIOCSCTTY: std::ffi::c_ulong = 0x540E;
+const OPOST: u64 = 1;
+
+#[repr(C)]
+struct WinSize {
+    rows: u16,
+    cols: u16,
+    xpixel: u16,
+    ypixel: u16,
 }
 
 const F_SETFD: i32 = 2;
@@ -111,6 +163,15 @@ struct Request {
     cwd: String,
     umask: Option<u32>,
     rlimits: Vec<(i32, u64, u64)>,
+    /// The guest's standard input is a terminal of this many rows and
+    /// columns.
+    stdin_terminal: Option<(u16, u16)>,
+    /// The guest's standard output is a terminal of this many rows and
+    /// columns.
+    stdout_terminal: Option<(u16, u16)>,
+    /// The guest's standard error is a terminal of this many rows and
+    /// columns.
+    stderr_terminal: Option<(u16, u16)>,
 }
 
 fn pair(text: &str) -> Result<(String, String), String> {
@@ -146,6 +207,14 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
             }
             "translate" => {
                 let (host, guest) = value.split_once(' ').ok_or("malformed translate field")?;
+                // A translation is rewritten into everything the tool prints
+                // and into its prefix maps, which only plain paths survive
+                // exactly (translate.rs), as for the mount roots.
+                if !is_plain_path(host) || !is_plain_path(guest) {
+                    config.unavailable = Some(format!(
+                        "the translation {value:?} names a path with characters a rewrite would need to escape"
+                    ));
+                }
                 config.translations.push((host.into(), guest.into()));
             }
             "program" => {
@@ -187,6 +256,17 @@ fn parse_request(fields: &[(String, String)], request: &mut Request) -> Result<(
                 let resource = if key == "rlimit-cpu" { RLIMIT_CPU } else { RLIMIT_FSIZE };
                 request.rlimits.push((resource, limit_value(cur)?, limit_value(max)?));
             }
+            "stdin-terminal" | "stdout-terminal" | "stderr-terminal" => {
+                let size = value
+                    .split_once(' ')
+                    .and_then(|(rows, cols)| Some((rows.parse().ok()?, cols.parse().ok()?)))
+                    .ok_or("malformed terminal size")?;
+                *match key.as_str() {
+                    "stdin-terminal" => &mut request.stdin_terminal,
+                    "stdout-terminal" => &mut request.stdout_terminal,
+                    _ => &mut request.stderr_terminal,
+                } = Some(size);
+            }
             // Everything else is the host's to say: a guest naming a mount
             // or an SDK root is refused, not merged.
             other => return Err(format!("unknown request field {other}")),
@@ -216,23 +296,26 @@ pub fn check_programs(programs: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Copy `input` to `output` a line at a time, rewriting each line.
+/// Copy `input` to `output` a line at a time, rewriting each line. A
+/// terminal's reading end fails (EIO) where a pipe's ends, once the tool's
+/// processes have all closed it; what was read before is still relayed.
 fn relay_lines(input: impl Read, mut output: impl Write, rewrite: impl Fn(&[u8]) -> Vec<u8>) {
     let mut reader = BufReader::with_capacity(64 * 1024, input);
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if output.write_all(&rewrite(&line)).is_err() {
-                    // The reader went away; keep draining so the tool is not
-                    // blocked on a full pipe.
-                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
-                    break;
-                }
-                let _ = output.flush();
-            }
+        let more = matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0);
+        if line.is_empty() {
+            break;
+        }
+        if output.write_all(&rewrite(&line)).is_err() {
+            // The guest's stream is closed: stop reading, so the tool's next
+            // write finds its pipe closed, as the guest tool's would.
+            break;
+        }
+        let _ = output.flush();
+        if !more {
+            break;
         }
     }
 }
@@ -246,24 +329,81 @@ fn rewrite_file(path: &str, rewrite: impl Fn(&[u8]) -> Vec<u8>) -> Result<(), St
     Ok(())
 }
 
-fn apply_limits(request: &Request) {
-    if let Some(mask) = request.umask {
-        // SAFETY: umask has no memory effects.
-        unsafe { umask((mask & 0o777) as ModeT) };
+/// Give the tool the guest's umask and resource limits. They are set in
+/// the tool's process between fork and exec, so this process, which writes
+/// the guest's output and rewrites the tool's files afterwards, keeps its
+/// own: a guest `ulimit -f` must stop the tool, not the report of how it
+/// ended.
+fn apply_limits(command: &mut Command, request: &Request) {
+    let mask = request.umask;
+    let limits = request.rlimits.clone();
+    // SAFETY: umask, getrlimit and setrlimit are async-signal-safe, and the
+    // closure only reads values moved into it.
+    unsafe {
+        command.pre_exec(move || {
+            if let Some(mask) = mask {
+                umask((mask & 0o777) as ModeT);
+            }
+            for &(resource, cur, max) in &limits {
+                let mut current = RLimit { cur: RLIM_INFINITY, max: RLIM_INFINITY };
+                if getrlimit(resource, &mut current) != 0 {
+                    continue;
+                }
+                // Only ever lower a limit: a guest limit above the build
+                // machine's own cannot be granted, and the native tool
+                // keeps the host's.
+                let wanted = RLimit { cur: cur.min(current.cur), max: max.min(current.max) };
+                let wanted = RLimit { cur: wanted.cur.min(wanted.max), max: wanted.max };
+                setrlimit(resource, &wanted);
+            }
+            Ok(())
+        });
     }
-    for &(resource, cur, max) in &request.rlimits {
-        let mut current = RLimit { cur: RLIM_INFINITY, max: RLIM_INFINITY };
-        // SAFETY: `current` is a valid rlimit for the call to fill.
-        if unsafe { getrlimit(resource, &mut current) } != 0 {
-            continue;
+}
+
+/// What the native tool may read and write: the mounts as the guest has
+/// them, the native copy of its SDK, clang's own headers, the private
+/// temporary directory, and this machine's toolchain (sandbox.rs). The
+/// compiler plugin is built here, outside the sandbox, which does not let
+/// the tool write the plugin cache; the tool is told where it is.
+fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Policy, Option<String>), String> {
+    let mut policy = Policy::default();
+    policy.allow_system();
+    for root in map.roots() {
+        if root.writable {
+            policy.allow_write(&root.host);
+        } else {
+            policy.allow_read(&root.host);
         }
-        // Only ever lower a limit: a guest limit above the build machine's
-        // own cannot be granted, and the native tool keeps the host's.
-        let wanted = RLimit { cur: cur.min(current.cur), max: max.min(current.max) };
-        let wanted = RLimit { cur: wanted.cur.min(wanted.max), max: wanted.max };
-        // SAFETY: `wanted` is a valid rlimit.
-        unsafe { setrlimit(resource, &wanted) };
     }
+    for (host, _) in &config.translations {
+        policy.allow_read(host);
+    }
+    if let Some(tmp) = &config.tmpdir {
+        policy.allow_write(tmp);
+    }
+    policy.allow_read(&program.to_string_lossy());
+    // The same discovery the tool makes: this process has the operator's
+    // environment, as the tool does.
+    let llvm_dir = crate::toolchain::find_llvm_dir()?;
+    policy.allow_read(&format!("{llvm_dir}/.."));
+    for tool in ["clang", "clang++", "wasm-ld", "llvm-ar", "llvm-ranlib", "llvm-nm"] {
+        // A tool directory of links (a Nix environment) names binaries in
+        // their own installations.
+        if let Ok(real) = std::fs::canonicalize(format!("{llvm_dir}/{tool}")) {
+            if let Some(prefix) = real.parent().and_then(Path::parent) {
+                policy.allow_read(&prefix.to_string_lossy());
+            }
+        }
+    }
+    let plugin = match crate::plugin::ensure_calltypes_plugin(&format!("{llvm_dir}/clang"))? {
+        crate::flags::CallTypesPlugin::Library(path) => {
+            policy.allow_read(&path);
+            Some(path)
+        }
+        crate::flags::CallTypesPlugin::BuiltIn => None,
+    };
+    Ok((policy, plugin))
 }
 
 /// The tool's environment: the operator's, without anything a guest tool
@@ -327,6 +467,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
 
 /// Whether this run may be delegated, and how: the operator's program list,
 /// the guest's environment, and a translation of every path it names.
+/// Whether the tool can be confined is decided after this (`confine`).
 fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), String> {
     if let Some(reason) = &config.unavailable {
         return Err(format!("delegation is unavailable: {reason}"));
@@ -386,14 +527,19 @@ fn send(out: &GuestOut, kind: u8, payload: &[u8]) -> std::io::Result<()> {
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
 
 /// A standard stream of the guest process: what is written to it reaches
-/// the guest's descriptor as STDOUT or STDERR frames.
+/// the guest's descriptor as STDOUT or STDERR frames, until the guest says
+/// the descriptor is closed (a CLOSED frame).
 struct GuestStream {
     out: GuestOut,
     kind: u8,
+    closed: Arc<AtomicBool>,
 }
 
 impl Write for GuestStream {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         let n = bytes.len().min(OUTPUT_FRAME_BYTES);
         send(&self.out, self.kind, &bytes[..n])?;
         Ok(n)
@@ -401,6 +547,122 @@ impl Write for GuestStream {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// Start the tool in a session of its own, so its process group is its
+/// own (signals go to it, as a terminal would send them) and it has no
+/// controlling terminal but the one it is given: `/dev/tty` cannot reach
+/// the operator's terminal. A terminal the tool is given on descriptor
+/// `controlling_terminal` becomes its controlling terminal, as the guest
+/// terminal is the guest tool's.
+fn start_session(command: &mut Command, controlling_terminal: Option<i32>) {
+    // SAFETY: setsid and ioctl are async-signal-safe and touch no memory
+    // of the parent.
+    unsafe {
+        command.pre_exec(move || {
+            let attach = |fd| ioctl(fd, TIOCSCTTY, 0) != 0;
+            if setsid() < 0 || controlling_terminal.is_some_and(attach) {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// A terminal for the tool, `rows` by `cols`, that passes
+/// output through unchanged (no newline translation): the supervisor's end,
+/// to read, and the tool's end.
+fn open_terminal(rows: u16, cols: u16) -> std::io::Result<(File, File)> {
+    let error = std::io::Error::last_os_error;
+    // SAFETY: each call is checked before its result is used; the
+    // descriptors are owned by the returned files. `ptsname` is called
+    // before any other thread of this process uses it.
+    unsafe {
+        let controller = posix_openpt(O_RDWR | O_NOCTTY);
+        if controller < 0 {
+            return Err(error());
+        }
+        let controller = File::from_raw_fd(controller);
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&controller);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        if grantpt(fd) != 0 || unlockpt(fd) != 0 {
+            return Err(error());
+        }
+        let name = ptsname(fd);
+        if name.is_null() {
+            return Err(error());
+        }
+        let name = std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
+        let tool_end = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(O_NOCTTY)
+            .open(&name)?;
+        let tool_fd = std::os::fd::AsRawFd::as_raw_fd(&tool_end);
+        // termios is opaque here: its output flags are the second field,
+        // `unsigned long` on macOS and `unsigned int` on Linux.
+        let mut termios = [0u64; 32];
+        if tcgetattr(tool_fd, termios.as_mut_ptr()) != 0 {
+            return Err(error());
+        }
+        if cfg!(target_os = "macos") {
+            termios[1] &= !OPOST;
+        } else {
+            let words = termios.as_mut_ptr() as *mut u32;
+            *words.add(1) &= !(OPOST as u32);
+        }
+        if tcsetattr(tool_fd, 0, termios.as_ptr()) != 0 {
+            return Err(error());
+        }
+        let size = WinSize { rows, cols, xpixel: 0, ypixel: 0 };
+        if (rows, cols) != (0, 0) && ioctl(fd, TIOCSWINSZ, &size as *const WinSize) != 0 {
+            return Err(error());
+        }
+        Ok((controller, tool_end))
+    }
+}
+
+/// The supervisor's end of a terminal the tool writes to. It holds the
+/// tool's end open too: macOS discards what is still queued in a terminal
+/// once the last descriptor of the tool's end closes, so the tool's final
+/// output could be lost if the tool exited before it was read. Reading
+/// ends once `finished` is readable (its writer is dropped when the tool
+/// has exited) and nothing more is queued. Dropping this hangs the
+/// terminal up, as when a guest terminal goes away.
+struct TerminalOutput {
+    controller: File,
+    _tool_end: File,
+    finished: std::io::PipeReader,
+}
+
+impl Read for TerminalOutput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        loop {
+            let mut fds = [
+                PollFd { fd: self.controller.as_raw_fd(), events: POLLIN, revents: 0 },
+                PollFd { fd: self.finished.as_raw_fd(), events: POLLIN, revents: 0 },
+            ];
+            // SAFETY: `fds` is a valid array of two pollfd structures.
+            if unsafe { poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            // Queued output is read before the end is noticed.
+            if fds[0].revents != 0 {
+                return match self.controller.read(buf) {
+                    Err(error) if error.raw_os_error() == Some(EIO) => Ok(0),
+                    result => result,
+                };
+            }
+            if fds[1].revents != 0 {
+                return Ok(0);
+            }
+        }
     }
 }
 
@@ -462,7 +724,13 @@ struct RunState {
 /// Read the guest's frames while the tool runs: its standard input, the
 /// signals it receives, and the end of its connection, which means the
 /// guest process is gone and nothing waits for the tool any more.
-fn serve_guest(mut input: File, mut stdin: Option<ChildStdin>, group: i32, state: Arc<Mutex<RunState>>) {
+fn serve_guest(
+    mut input: File,
+    mut stdin: Option<ChildStdin>,
+    group: i32,
+    state: Arc<Mutex<RunState>>,
+    closed: [Arc<AtomicBool>; 2],
+) {
     loop {
         let frame = read_frame(&mut input).ok().flatten();
         let Some((kind, payload)) = frame else {
@@ -483,6 +751,9 @@ fn serve_guest(mut input: File, mut stdin: Option<ChildStdin>, group: i32, state
                 }
             }
             frame::STDIN_EOF => stdin = None,
+            frame::CLOSED if matches!(payload.as_slice(), [1] | [2]) => {
+                closed[payload[0] as usize - 1].store(true, Ordering::SeqCst);
+            }
             frame::SIGNAL if payload.len() == 4 => {
                 let guest = u32::from_le_bytes(payload[..4].try_into().unwrap());
                 if let Some(signal) = native_signal(guest) {
@@ -507,11 +778,17 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         // command to decide about.
         _ => return Ok(()),
     };
+    let program = std::env::current_exe().map_err(|error| format!("cannot locate the SDK driver: {error}"))?;
     let decided = decode_fields(&open)
         .map_err(|_| "malformed request".to_string())
         .and_then(|fields| parse_request(&fields, &mut request))
-        .and_then(|()| decide(config, &request));
-    let (_tool, map, plan) = match decided {
+        .and_then(|()| decide(config, &request))
+        .and_then(|(tool, map, plan)| {
+            let (policy, plugin) = sandbox_policy(config, &map, &program)?;
+            let confinement = sandbox::prepare(&policy)?;
+            Ok((tool, map, plan, confinement, plugin))
+        });
+    let (_tool, map, plan, confinement, plugin) = match decided {
         Ok(decided) => decided,
         Err(reason) => {
             let reason = reason.replace('\n', " ");
@@ -520,7 +797,11 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             return Ok(());
         }
     };
-    let env = tool_environment(config, &request, &plan, &map);
+    let mut env = tool_environment(config, &request, &plan, &map);
+    if let Some(plugin) = plugin {
+        env.retain(|(key, _)| key != crate::plugin::CALLTYPES_PLUGIN_ENV);
+        env.push((crate::plugin::CALLTYPES_PLUGIN_ENV.into(), plugin));
+    }
     // A tool can name one of its temporary files, as wasm-ld does in a
     // warning about clang's temporary object for a compile-and-link. In the
     // service's private directory that name is a host path; the guest tool
@@ -546,24 +827,77 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             .chain(config.translations.iter().cloned())
             .chain(private_tmp),
     );
-    let program = std::env::current_exe().map_err(|error| format!("cannot locate the SDK driver: {error}"))?;
-
     let consume = if plan.reads_stdin { "consume" } else { "none" };
     send(&out, frame::ACCEPT, &encode_fields([("stdin", consume)])).map_err(|e| e.to_string())?;
-    apply_limits(&request);
-    let mut stderr = GuestStream { out: out.clone(), kind: frame::STDERR };
+    let closed = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let mut stderr = GuestStream { out: out.clone(), kind: frame::STDERR, closed: closed[1].clone() };
 
-    let mut command = Command::new(&program);
+    // Each of the guest's standard streams that is a terminal is a terminal
+    // for the native tool too, of the same size: a compiler colours its
+    // diagnostics when standard error is a terminal and wraps them to the
+    // width of the one on standard output. The supervisor reads the tool's
+    // output from its end of each, unchanged. A tool that reads its standard
+    // input reads the guest's input, relayed through a pipe; otherwise its
+    // standard input shares standard error's terminal when the two are the
+    // same size, as they are when both are the guest's terminal.
+    let open = |size: Option<(u16, u16)>| size.map(|(rows, cols)| open_terminal(rows, cols)).transpose();
+    let stdin_terminal = request.stdin_terminal.filter(|_| !plan.reads_stdin);
+    let terminals = (|| {
+        let (finished_reader, finished) = std::io::pipe()?;
+        let output = |size| -> std::io::Result<Option<(TerminalOutput, File)>> {
+            let Some((controller, tool_end)) = open(size)? else { return Ok(None) };
+            let _tool_end = tool_end.try_clone()?;
+            Ok(Some((TerminalOutput { controller, _tool_end, finished: finished_reader.try_clone()? }, tool_end)))
+        };
+        let stderr_pair = output(request.stderr_terminal)?;
+        let stdout_pair = output(request.stdout_terminal)?;
+        let stdin_pair = match (&stderr_pair, stdin_terminal) {
+            (Some((_, tool_end)), Some(size)) if Some(size) == request.stderr_terminal => {
+                Some((None, tool_end.try_clone()?))
+            }
+            (_, size) => open(size)?.map(|(controller, tool_end)| (Some(controller), tool_end)),
+        };
+        std::io::Result::Ok((stdin_pair, stdout_pair, stderr_pair, finished))
+    })();
+    let (stdin_pair, stdout_pair, stderr_pair, finished) = match terminals {
+        Ok(pairs) => pairs,
+        Err(error) => {
+            let _ = writeln!(stderr, "{}: cannot open a terminal for the SDK driver: {error}", request.name);
+            return finish(report, &out, &request, Outcome::Status(127));
+        }
+    };
+    let controlling_terminal = [(2, stderr_pair.is_some()), (1, stdout_pair.is_some()), (0, stdin_pair.is_some())]
+        .into_iter()
+        .find_map(|(fd, terminal)| terminal.then_some(fd));
+    let split = |pair: Option<(TerminalOutput, File)>| match pair {
+        Some((reader, tool_end)) => (Some(reader), Stdio::from(tool_end)),
+        None => (None, Stdio::piped()),
+    };
+    let (stderr_reader, tool_stderr) = split(stderr_pair);
+    let (stdout_reader, tool_stdout) = split(stdout_pair);
+    // Nothing is written to a terminal of the tool's own standard input;
+    // its supervisor end stays open while the tool runs.
+    let (_stdin_controller, tool_stdin) = match stdin_pair {
+        Some((controller, tool_end)) => (controller, Stdio::from(tool_end)),
+        None if plan.reads_stdin => (None, Stdio::piped()),
+        None => (None, Stdio::null()),
+    };
+    let mut command = sandbox::command(&confinement, &program);
+    apply_limits(&mut command, &request);
+    start_session(&mut command, controlling_terminal);
     command
         .args(&plan.args)
         .current_dir(&plan.host_cwd)
         .env_clear()
         .envs(env)
-        .process_group(0)
-        .stdin(if plan.reads_stdin { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = match command.spawn() {
+        .stdin(tool_stdin)
+        .stdout(tool_stdout)
+        .stderr(tool_stderr);
+    let spawned = command.spawn();
+    // The command holds the terminal's tool end; closing it here leaves the
+    // tool's processes as its only writers, so reading it ends with them.
+    drop(command);
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
             let _ = writeln!(stderr, "{}: cannot run the SDK driver: {error}", request.name);
@@ -578,17 +912,26 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
     {
         let stdin = child.stdin.take();
         let state = state.clone();
-        std::thread::spawn(move || serve_guest(input, stdin, group, state));
+        let closed = closed.clone();
+        std::thread::spawn(move || serve_guest(input, stdin, group, state, closed));
     }
-    let stderr_relay = child.stderr.take().map(|pipe| {
+    let stderr_source: Option<Box<dyn Read + Send>> = match stderr_reader {
+        Some(reader) => Some(Box::new(reader)),
+        None => child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    };
+    let stdout_source: Option<Box<dyn Read + Send>> = match stdout_reader {
+        Some(reader) => Some(Box::new(reader)),
+        None => child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    };
+    let stderr_relay = stderr_source.map(|source| {
         let t = translation.clone();
-        let stream = GuestStream { out: out.clone(), kind: frame::STDERR };
-        std::thread::spawn(move || relay_lines(pipe, stream, |line| t.paths(line)))
+        let stream = GuestStream { out: out.clone(), kind: frame::STDERR, closed: closed[1].clone() };
+        std::thread::spawn(move || relay_lines(source, stream, |line| t.paths(line)))
     });
-    let stdout_relay = child.stdout.take().map(|mut pipe| {
+    let stdout_relay = stdout_source.map(|mut pipe| {
         let t = translation.clone();
         let mode = plan.stdout;
-        let mut stream = GuestStream { out: out.clone(), kind: frame::STDOUT };
+        let mut stream = GuestStream { out: out.clone(), kind: frame::STDOUT, closed: closed[0].clone() };
         std::thread::spawn(move || match mode {
             // A rule's layout depends on every name in it, so the rules are
             // laid out once the tool has written them all.
@@ -599,14 +942,15 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
             }
             StdoutMode::LineMarkers => relay_lines(pipe, stream, |line| t.line_marker(line)),
             StdoutMode::Paths => relay_lines(pipe, stream, |line| t.paths(line)),
+            // Stops at a closed guest stream, as `relay_lines` does.
             StdoutMode::Raw => {
-                if std::io::copy(&mut pipe, &mut stream).is_err() {
-                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-                }
+                let _ = std::io::copy(&mut pipe, &mut stream);
             }
         })
     });
     let status = child.wait().map_err(|error| format!("waiting for the SDK driver: {error}"));
+    // The tool has exited: its terminals' readers stop once they are empty.
+    drop(finished);
     let guest_gone = {
         let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.finished = true;
@@ -713,7 +1057,7 @@ mod tests {
     fn a_guest_cannot_name_host_fields() {
         let mut request = Request::default();
         let result = parse_request(
-            &fields(&[("version", "1"), ("name", "cc"), ("arg", "-c"), ("mount", "rw / /")]),
+            &fields(&[("version", "2"), ("name", "cc"), ("arg", "-c"), ("mount", "rw / /")]),
             &mut request,
         );
         assert_eq!(result.unwrap_err(), "unknown request field mount");
@@ -740,6 +1084,8 @@ mod tests {
         assert_eq!(refusal(request("c++", "/usr/bin/kandelo-cc")), "c++ is not a delegated program");
         assert_eq!(refusal(request("cc", "/tmp/cc")), "/tmp/cc is not the delegated cc");
         let unavailable = Config { unavailable: Some("no SDK".into()), ..Config::default() };
+        let spaced = parse_config(b"translate=/opt/my llvm/lib/clang/23 /usr/lib/llvm/lib/clang/23\0").unwrap();
+        assert!(spaced.unavailable.unwrap().contains("characters a rewrite would need to escape"));
         assert_eq!(decide(&unavailable, &request("cc", "/usr/bin/kandelo-cc")).err().unwrap(), "delegation is unavailable: no SDK");
     }
 
@@ -754,6 +1100,54 @@ mod tests {
     #[test]
     fn decisions_are_json() {
         assert_eq!(json_string("a\"b\\c\nd\u{1}"), r#""a\"b\\c\nd\u0001""#);
+    }
+
+    #[test]
+    fn the_tools_terminal_passes_output_through_unchanged() {
+        let (mut controller, mut tool_end) = open_terminal(24, 50).unwrap();
+        tool_end.write_all(b"a\nb\n").unwrap();
+        let mut bytes = [0u8; 4];
+        controller.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"a\nb\n");
+        let mut size = WinSize { rows: 0, cols: 0, xpixel: 0, ypixel: 0 };
+        #[cfg(target_os = "macos")]
+        const TIOCGWINSZ: std::ffi::c_ulong = 0x40087468;
+        #[cfg(not(target_os = "macos"))]
+        const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
+        // SAFETY: `size` is a valid winsize for the ioctl to fill.
+        unsafe { ioctl(std::os::fd::AsRawFd::as_raw_fd(&tool_end), TIOCGWINSZ, &mut size as *mut WinSize) };
+        assert_eq!((size.rows, size.cols), (24, 50));
+    }
+
+    #[test]
+    fn a_terminals_last_output_is_relayed_after_the_tool_exits() {
+        let (controller, mut tool_end) = open_terminal(24, 50).unwrap();
+        let (finished, finished_writer) = std::io::pipe().unwrap();
+        let reader = TerminalOutput { controller, _tool_end: tool_end.try_clone().unwrap(), finished };
+        // The tool writes an unfinished line and exits before any of it is
+        // read.
+        tool_end.write_all(b"a\nlast").unwrap();
+        drop(tool_end);
+        drop(finished_writer);
+        let mut relayed = Vec::new();
+        relay_lines(reader, &mut relayed, |line| line.to_vec());
+        assert_eq!(relayed, b"a\nlast");
+    }
+
+    #[test]
+    fn a_closed_guest_stream_stops_the_relay() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let (guest_read, guest_write) = std::io::pipe().unwrap();
+        // SAFETY: the pipe's write end, owned by the new file.
+        let out: GuestOut = Arc::new(Mutex::new(unsafe { File::from_raw_fd(std::os::fd::IntoRawFd::into_raw_fd(guest_write)) }));
+        let closed = Arc::new(AtomicBool::new(true));
+        let stream = GuestStream { out, kind: frame::STDOUT, closed };
+        let relay = std::thread::spawn(move || relay_lines(reader, stream, |line| line.to_vec()));
+        writer.write_all(b"one\n").unwrap();
+        relay.join().unwrap();
+        // The relay stopped and closed its end: the tool's next write fails.
+        assert_eq!(writer.write_all(b"two\n").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+        drop(guest_read);
     }
 
     #[test]
