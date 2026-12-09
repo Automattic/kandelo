@@ -7,36 +7,15 @@
 // catches both, but a direct `npx vitest run test/kgpu-*.test.ts` does not,
 // and would then test yesterday's executor (slice 5 Task 2's concern).
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveBinary } from '../../src/binary-resolver';
+import { assertGpuExecutorFreshness } from './kgpu-executor-freshness';
 
-/** The checks' inputs, replaceable by a test of the checks themselves. */
-export interface FreshnessProbe {
-  /** Throws if the ambient build is missing or stale (`--verify-fresh`). */
-  verify(): void;
-  /** The executor Node resolves. */
-  resolved(): string;
-}
-
-const realProbe = (root: string): FreshnessProbe => ({
-  verify: () => {
-    execFileSync('bash', [join(root, 'crates/gpu-executor/build-wasm.sh'), '--verify-fresh'], { cwd: root, stdio: 'pipe' });
-  },
-  resolved: () => resolveBinary('kandelo_gpu_executor32.wasm'),
-});
-
-export function assertFreshGpuExecutor(root: string, probe: FreshnessProbe = realProbe(root)): void {
-  const ambient = join(root, 'local-binaries/kandelo_gpu_executor32.wasm');
-  try {
-    probe.verify();
-  } catch {
-    throw Error(`${ambient} is missing or stale for this source tree; rebuild it with `
-      + 'scripts/dev-shell.sh bash crates/gpu-executor/build-wasm.sh');
-  }
-  const resolved = probe.resolved();
-  if (!readFileSync(resolved).equals(readFileSync(ambient))) {
-    throw Error(`${resolved}, the executor Node loads, differs from the freshly built ${ambient}; re-project it with `
-      + "scripts/dev-shell.sh bash -c 'cargo run -q -p xtask --target \"$(rustc -vV | sed -n \"s/^host: //p\")\" -- bootstrap kernel'");
-  }
+export function assertFreshGpuExecutor(root: string): void {
+  assertGpuExecutorFreshness(root, {
+    verify: () => {
+      execFileSync('bash', [join(root, 'crates/gpu-executor/build-wasm.sh'), '--verify-fresh'], { cwd: root, stdio: 'pipe' });
+    },
+    resolved: () => resolveBinary('kandelo_gpu_executor32.wasm'),
+  });
 }
