@@ -700,6 +700,10 @@ name = "libudev-zero"
 class = "platform"
 
 [[packages]]
+name = "libuuid"
+class = "platform"
+
+[[packages]]
 name = "libwapcaplet"
 class = "platform"
 

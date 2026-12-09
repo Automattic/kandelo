@@ -1,0 +1,1 @@
+The SDK and libc fill gaps that language runtimes hit: `getauxval` reports `AT_PAGESZ` and `AT_CLKTCK`, libc provides binary16 conversions and atomics wider than 8 bytes, executables can raise the function-table base with `--table-base`, `wasm32posix-cc` accepts the `*-kandelo-musl` target names, and `libuuid` is available as a package.

@@ -664,6 +664,7 @@ directly bypasses the SDK driver.
 -Wl,--shared-memory                # Enable SharedArrayBuffer
 -Wl,--max-memory=1073741824        # 1GB max memory
 -Wl,-z,stack-size=8388608          # 8 MiB main-thread shadow stack (see below)
+-Wl,--table-base=3                 # First function-table index (see below)
 -Wl,--global-base=1114112          # Data segment start
 -Wl,--no-stack-first               # LLVM 22+: preserve stack-after-data layout
 -Wl,--allow-undefined-file=<glue>/kandelo-link-imports.txt  # Base host imports and versioned extensions only
@@ -677,6 +678,16 @@ directly bypasses the SDK driver.
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
 ```
+
+Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
+and `SIG_HOLD` are the pointers 0, 1 and 2, and the host dispatches signal
+handlers by table index, so executables place functions from index 3. A caller
+may raise the base with `-Wl,--table-base=<n>`; the driver reads the last
+request from the link, as it does for `-z stack-size=`, and passes that value
+in place of 3. A runtime that gives low values a non-pointer meaning uses
+this: Swift treats every value below 4096 as a spare pointer representation,
+so Swift executables link with `--table-base=4096`. A base below 3, or one
+that is not a decimal integer, is a driver error.
 
 Kandelo deliberately uses reactor link mode while retaining the exported
 `_start` function. This prevents `wasm-ld` from inserting a constructor call
@@ -860,7 +871,10 @@ live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
 
 When linking an executable (not compile-only), the SDK adds:
 - `libc/glue/channel_syscall.c` — syscall dispatcher
-- `libc/glue/compiler_rt.c` — soft-float and 64-bit builtins
+- `libc/glue/compiler_rt.c` — compiler builtins: binary128 `long double`
+  arithmetic, 128-bit integer division, binary16 (`__fp16`) conversions, and
+  the libatomic calls for atomic objects wider than 8 bytes or not naturally
+  aligned, which use address-hashed locks shared by a process's threads
 - `libc/glue/cxxrt_entry.cpp` — the C++ runtime's entries (see "C++
   exceptions"), when the link includes libc++abi: the C++ driver adds it, or
   the caller names `-lc++abi` or `libc++abi.a`
@@ -1062,6 +1076,13 @@ targets Kandelo and retains `linux` in `$^O` for CPAN compatibility.
 FFmpeg selects `--target-os=none` to probe individual capabilities.
 OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
 according to the selected address width.
+
+The driver replaces a caller's `--target` when it names this same target:
+the `wasm32-unknown-kandelo` host name, the `wasm32-unknown-linux-musl` and
+`wasm32-linux-musl` musl compatibility tuples from configure scripts, and
+`wasm32-unknown-kandelo-musl` or `wasm32-kandelo-musl`, the Kandelo target name
+that the D, Swift and Zig toolchains pass when they compile C and C++ runtime
+sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including

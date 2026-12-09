@@ -9,7 +9,7 @@ use kandelo_cc::driver::{
     linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
     working_directory_from_clang_trace,
 };
-use kandelo_cc::flags::MAX_EXECUTABLE_MEMORY_SIZE;
+use kandelo_cc::flags::{MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE};
 use kandelo_cc::toolchain::Toolchain;
 
 const MIB: u64 = 1024 * 1024;
@@ -34,6 +34,7 @@ fn toolchain() -> Toolchain {
 fn executable_link(stack: u64) -> Option<LinkerPreparation> {
     Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: stack,
+        function_table_base: MIN_FUNCTION_TABLE_BASE,
     })
 }
 
@@ -659,6 +660,13 @@ fn honors_an_authoritative_no_link_trace_for_direct_and_response_file_inputs() {
 #[test]
 fn normalizes_equivalent_configure_supplied_wasm_target_aliases() {
     let args = build(&["--target=wasm32-linux-musl", "-c", "foo.c"]);
+    let targets: Vec<&String> = args.iter().filter(|a| a.starts_with("--target=")).collect();
+    assert_eq!(targets, ["--target=wasm32-unknown-unknown"]);
+}
+
+#[test]
+fn normalizes_the_kandelo_target_to_the_sdk_target() {
+    let args = build(&["--target=wasm32-unknown-kandelo-musl", "-c", "foo.c"]);
     let targets: Vec<&String> = args.iter().filter(|a| a.starts_with("--target=")).collect();
     assert_eq!(targets, ["--target=wasm32-unknown-unknown"]);
 }
