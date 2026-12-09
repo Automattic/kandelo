@@ -15,7 +15,8 @@ missing=()
 "$REPO_ROOT/scripts/resolve-binary.sh" --browser-rootfs >/dev/null 2>&1 || missing+=("rootfs.kandelo-disk")
 "$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm >/dev/null 2>&1 || missing+=("kernel.wasm")
 [ -d "$REPO_ROOT/tests/libc/libc-test/src/functional" ] || missing+=("tests/libc/libc-test")
-[ -d "$REPO_ROOT/tests/sortix/os-test/malloc" ] || missing+=("tests/sortix/os-test")
+sortix_source="${KANDELO_SORTIX_SOURCE_ROOT:-$REPO_ROOT/tests/sortix/os-test}"
+[ -d "$sortix_source/malloc" ] || missing+=("$sortix_source/malloc")
 [ -x "$REPO_ROOT/tools/bin/wasm-fork-instrument" ] || missing+=("tools/bin/wasm-fork-instrument")
 
 if [ "${#missing[@]}" -gt 0 ]; then
