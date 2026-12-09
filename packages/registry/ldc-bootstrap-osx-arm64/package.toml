@@ -1,0 +1,17 @@
+kind = "source"
+name = "ldc-bootstrap-osx-arm64"
+version = "1.43.0"
+# LDC's official ARM64 macOS release. On an ARM64 macOS build machine,
+# the ldc package compiles LDC's D frontend and DUB's man-page generator
+# with it; nothing from it is shipped. LDC is written in D, so building it
+# needs an existing D compiler, and LDC documents its release packages as
+# that bootstrap. See packages/registry/ldc/README.md.
+
+[source]
+provider = "archive"
+url = "https://github.com/ldc-developers/ldc/releases/download/v1.43.0/ldc2-1.43.0-osx-arm64.tar.xz"
+sha256 = "5e332349c784d4e0b1c4622284803880f89d97ef1ef97c6b25aa4d6b094c5fed"
+
+[license]
+spdx = "BSD-3-Clause AND BSL-1.0 AND Apache-2.0 WITH LLVM-exception"
+url = "https://github.com/ldc-developers/ldc/blob/v1.43.0/LICENSE"

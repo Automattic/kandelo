@@ -1,0 +1,91 @@
+kind = "program"
+name = "ldc"
+version = "1.43.0"
+kernel_abi = 56
+arches = ["wasm32"]
+# The in-guest D toolchain: LDC 1.43.0 with DRuntime and Phobos for
+# wasm32-unknown-kandelo-musl, and DUB 1.43.0, as LDC's own releases ship
+# it. d-browser-bundle stages this output as the lazy d.zip. The guest also
+# needs the Kandelo C/C++ SDK and wasm-fork-instrument on PATH; see
+# README.md.
+#
+# DRuntime and Phobos are built inside a Kandelo machine by the guest ldc2
+# (kernel, kandelo-build-image), so their compile-time real values are
+# binary128 on any build machine. Each ldc-bootstrap-* package is LDC's
+# release for one supported build machine; the recipe uses the one that
+# runs there.
+depends_on = [
+  "libcxx@23.1.3",
+  "libcurl@8.11.1",
+  "openssl@3.3.2",
+  "zlib@1.3.1",
+  "kernel@0.1.0",
+  "kandelo-build-image@0.1.0",
+  "llvm-project-source@22.1.8",
+  "dub-source@1.43.0",
+  "ldc-bootstrap-osx-arm64@1.43.0",
+  "ldc-bootstrap-linux-x86_64@1.43.0",
+  "ldc-bootstrap-linux-aarch64@1.43.0",
+]
+
+[source]
+provider = "archive"
+url = "https://github.com/ldc-developers/ldc/releases/download/v1.43.0/ldc-1.43.0-src.tar.gz"
+sha256 = "d655aad0daf0ce9a17b2ffffb947bb79ec6968bc7fb88bc918316dbe78c616e7"
+
+[license]
+spdx = "BSD-3-Clause AND BSL-1.0 AND Apache-2.0 WITH LLVM-exception AND MIT"
+url = "https://github.com/ldc-developers/ldc/blob/v1.43.0/LICENSE"
+
+[build]
+script_path = "packages/registry/ldc/build-ldc.sh"
+
+# The guest programs, fork-instrumented and ABI-stamped by sdk/d/lib.sh.
+# bin/ldc2.conf, the D imports under include/d, the runtime archives under
+# lib/d, DUB's manual pages and the upstream licenses are installed beside
+# them; d-browser-bundle stages them all as a /usr tree.
+[[outputs]]
+name = "ldc2"
+wasm = "ldc2.wasm"
+
+[[outputs]]
+name = "dub"
+wasm = "dub.wasm"
+
+[[outputs]]
+name = "kandelo-d-link"
+wasm = "kandelo-d-link.wasm"
+
+[[host_tools]]
+name = "cmake"
+version_constraint = ">=3.20"
+probe = { args = ["--version"], version_regex = "cmake version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "ninja"
+version_constraint = ">=1.8"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "clang"
+version_constraint = ">=21.0"
+probe = { args = ["--version"], version_regex = "clang version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "perl"
+version_constraint = ">=5.0.0"
+probe = { args = ["-e", "print $^V"], version_regex = "v(\\d+\\.\\d+\\.\\d+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
