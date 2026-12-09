@@ -376,16 +376,24 @@ impl Storage {
                     current[page as usize] = true;
                 }
             }
-            wait_queue::visit_pins(memory, |_, _, target| {
-                if let Some(pin) = pinned.get_mut((target / PAGE) as usize) {
-                    *pin = true;
+            // Pins only keep a page that is no longer current, or an object
+            // that no current page retains. Mapping a page or changing its
+            // protection leaves every private frame current, so skip the
+            // queue lock and the scan of every wait node when nothing could
+            // be released: the outcome below would be the same.
+            let candidates = image.payload.iter().any(|page| !current[*page as usize]);
+            if candidates || !image.objects.is_empty() {
+                wait_queue::visit_pins(memory, |_, _, target| {
+                    if let Some(pin) = pinned.get_mut((target / PAGE) as usize) {
+                        *pin = true;
+                    }
+                })?;
+                for pin in self.pins.values() {
+                    pinned[(pin.address / PAGE) as usize] = true;
                 }
-            })?;
-            for pin in self.pins.values() {
-                pinned[(pin.address / PAGE) as usize] = true;
-            }
-            for frame in self.device_pins.values().flat_map(|pin| pin.frames.iter()) {
-                pinned[*frame as usize] = true;
+                for frame in self.device_pins.values().flat_map(|pin| pin.frames.iter()) {
+                    pinned[*frame as usize] = true;
+                }
             }
             for page in image.payload.iter().copied() {
                 if !current[page as usize] && !pinned[page as usize] {
