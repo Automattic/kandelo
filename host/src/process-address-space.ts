@@ -1,5 +1,6 @@
 import * as G from './generated/program-extensions';
 import { memoryGroupAccess, publishMemoryGroupNotification } from './memory-group-notification';
+import { fillMemoryBytes } from './memory-fill';
 
 const PAGE = G.MEMORY_GROUP_PAGE_BYTES;
 const READ = 1, WRITE = 2;
@@ -129,7 +130,7 @@ export class LinearProcessAddressSpace implements ProcessAddressSpace {
   }
   fillBytes(address: number, length: number, value: number): void {
     range(address, length, this.byteLength);
-    new Uint8Array(this.current().buffer, address, length).fill(value);
+    fillMemoryBytes(this.current(), address, length, value);
   }
   private atomicWord(address: number): Int32Array {
     const memory = this.current();
@@ -263,7 +264,7 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   fillBytes(address: number, length: number, value: number): void {
     const { binding, spans } = this.plan(address, length, WRITE);
     for (const span of spans) {
-      new Uint8Array(binding.memory.buffer, span.physical, span.length).fill(value);
+      fillMemoryBytes(binding.memory, span.physical, span.length, value);
     }
   }
   private atomicWord(address: number, rights: number): { binding: GroupAddressSpaceBinding; physical: number; word: Int32Array } {

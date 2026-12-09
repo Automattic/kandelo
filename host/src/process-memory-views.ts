@@ -1,4 +1,5 @@
 import { GroupProcessAddressSpace, NativeI32Observation, ProcessAddressFault } from './process-address-space';
+import { fillMemoryBytes } from './memory-fill';
 
 /** Genuine native storage or an explicit virtual root. A grouped root has no
  * native .buffer, so unadapted pointer arithmetic remains a type error.
@@ -51,7 +52,7 @@ export function writeProcessBytes(memory: ProcessMemorySource, address: number, 
 export function fillProcessBytes(memory: ProcessMemorySource, address: number, length: number, value: number): void {
   if (memory instanceof GroupProcessAddressSpace) { memory.fillBytes(address, length, value); return; }
   const buffer = nativeBuffer(memory); range(address, length, buffer.byteLength);
-  new Uint8Array(buffer, address, length).fill(value);
+  fillMemoryBytes(memory, address, length, value, buffer);
 }
 
 /** Explicit scalar accessor, never an ArrayBuffer substitute or global proxy.
