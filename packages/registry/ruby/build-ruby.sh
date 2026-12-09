@@ -371,14 +371,41 @@ for uri_common in \
     fi
 done
 
+# Ruby's fibers run on the SDK's guest-local continuation provider
+# (sdk/kandelo/continuation). Wasm cannot switch stacks, so a fiber is a
+# continuation: wasm-fork-instrument rewrites the functions that can be on a
+# fiber's stack when it suspends, so they unwind into guest memory and later
+# rewind. The provider is a Rust static library, built as LDC's is.
+KANDELO_CONTINUATION_DIR="$WORK_DIR/kandelo-continuation"
+rm -rf "$KANDELO_CONTINUATION_DIR"
+mkdir -p "$KANDELO_CONTINUATION_DIR/include" "$KANDELO_CONTINUATION_DIR/lib"
+cp "$REPO_ROOT/sdk/kandelo/continuation/continuation.h" \
+    "$KANDELO_CONTINUATION_DIR/include/kandelo-continuation.h"
+CARGO_TARGET_DIR="$KANDELO_CONTINUATION_DIR/target" \
+    bash "$REPO_ROOT/sdk/kandelo/continuation/build-archive.sh" \
+    --out "$KANDELO_CONTINUATION_DIR/lib/libkandelo-continuation.a"
+
 KANDELO_COROUTINE_DIR="$SRC_DIR/coroutine/kandelo"
 mkdir -p "$KANDELO_COROUTINE_DIR"
 cat > "$KANDELO_COROUTINE_DIR/Context.h" <<'COROEOF'
 #ifndef COROUTINE_KANDELO_CONTEXT_H
 #define COROUTINE_KANDELO_CONTEXT_H 1
 
+/*
+ Fibers on Kandelo's guest-local continuation provider.
+
+ A fiber is a continuation on its fiber-pool stack. A continuation suspends
+ only to the context that entered it, while Ruby transfers between any two
+ contexts, so each thread's main context runs its fibers: a fiber transfers
+ by recording its target and suspending, and the main context enters the
+ recorded fiber until one transfers back to it. Ruby's asyncify backend
+ (coroutine/asyncify) schedules fibers the same way.
+*/
+
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <kandelo-continuation.h>
 
 #define COROUTINE __attribute__((noreturn)) void
 #define COROUTINE_LIMITED_ADDRESS_SPACE
@@ -389,13 +416,23 @@ typedef COROUTINE(* coroutine_start)(struct coroutine_context *from, struct coro
 struct coroutine_context {
     coroutine_start start;
     void *argument;
+    struct coroutine_context *from;
+    // NULL for a thread's main context.
+    struct kandelo_continuation *continuation;
+    // The context a suspending fiber transfers to.
+    struct coroutine_context *next;
 };
+
+void coroutine_kandelo_entry(void *context);
 
 static inline void
 coroutine_initialize_main(struct coroutine_context *context)
 {
     context->start = NULL;
     context->argument = NULL;
+    context->from = NULL;
+    context->continuation = NULL;
+    context->next = NULL;
 }
 
 static inline void
@@ -405,26 +442,60 @@ coroutine_initialize(
     void *stack,
     size_t size
 ) {
-    (void)stack;
-    (void)size;
+    // The linear stack pointer must stay 16-byte aligned.
+    uintptr_t top = ((uintptr_t)stack + size) & ~(uintptr_t)0xF;
     context->start = start;
     context->argument = NULL;
+    context->from = NULL;
+    context->next = NULL;
+    // If this fails, the first transfer to the context reports ENOMEM.
+    context->continuation = kandelo_continuation_create(stack, (void *)top, coroutine_kandelo_entry, context);
 }
 
 static inline struct coroutine_context *
 coroutine_transfer(struct coroutine_context *current, struct coroutine_context *target)
 {
-    (void)current;
-    (void)target;
-    errno = ENOSYS;
-    return NULL;
+    struct coroutine_context *previous = target->from;
+    target->from = current;
+
+    if (current->continuation) {
+        current->next = target;
+        kandelo_continuation_suspend();
+    } else {
+        struct coroutine_context *next = target;
+        while (next != current) {
+            if (!next->continuation) {
+                errno = next->start ? ENOMEM : EINVAL;
+                target->from = previous;
+                return NULL;
+            }
+            next->next = NULL;
+            int status = kandelo_continuation_enter(next->continuation);
+            if (status != 1) {
+                // A fiber's start function never returns.
+                if (status == 0)
+                    errno = EINVAL;
+                target->from = previous;
+                return NULL;
+            }
+            next = next->next;
+        }
+    }
+
+    target->from = previous;
+    return target;
 }
 
 static inline void
 coroutine_destroy(struct coroutine_context *context)
 {
+    if (context->continuation)
+        kandelo_continuation_destroy(context->continuation);
+    context->continuation = NULL;
     context->start = NULL;
     context->argument = NULL;
+    context->from = NULL;
+    context->next = NULL;
 }
 
 #endif /* COROUTINE_KANDELO_CONTEXT_H */
@@ -434,6 +505,13 @@ cat > "$KANDELO_COROUTINE_DIR/Context.c" <<'COROEOF'
 #include "Context.h"
 
 int ruby_kandelo_coroutine_backend;
+
+void
+coroutine_kandelo_entry(void *argument)
+{
+    struct coroutine_context *context = argument;
+    context->start(context->from, context);
+}
 COROEOF
 
 if ! grep -q 'kandelo_require_libraries_state' "$SRC_DIR/ruby.c"; then
@@ -565,8 +643,9 @@ if [ ! -f Makefile ]; then
     BASERUBY="$BASERUBY_COMMAND" \
     WASM_POSIX_CROSS_COMPILE=1 \
     CFLAGS="-O2" \
-    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -DUSE_MN_THREADS=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
-    LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
+    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -DUSE_MN_THREADS=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include -I$KANDELO_CONTINUATION_DIR/include" \
+    LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib" \
+    LIBS="-lkandelo-continuation" \
     "$SRC_DIR/configure" \
         --host="$(wasm32posix-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
@@ -782,7 +861,7 @@ STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha
 STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/nonblock/nonblock.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/openssl/openssl.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
 STATIC_ENCOBJS="enc/encinit.o enc/libenc.a enc/libtrans.a"
 STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
-STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib"
+STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib"
 FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS"
 
 echo "==> Relinking Ruby with static extensions and encodings..."
