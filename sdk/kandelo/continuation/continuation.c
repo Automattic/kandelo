@@ -122,7 +122,8 @@ int kandelo_continuation_enter(struct kandelo_continuation *ctx)
     ctx->parent = active;
     active = ctx;
     ctx->phase = resume ? REPLAYING : RUNNING;
-    return __kandelo_continuation_dispatch(&ctx->capture, ctx->top, ctx->entry, ctx->argument, resume);
+    return __kandelo_continuation_dispatch(
+        &ctx->capture, ctx->bottom, ctx->top, ctx->entry, ctx->argument, resume);
 }
 
 int kandelo_continuation_destroy(struct kandelo_continuation *ctx)

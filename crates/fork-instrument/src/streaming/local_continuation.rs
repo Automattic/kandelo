@@ -91,11 +91,20 @@ impl<'s, 'a> Emitter<'s, 'a> {
             Ok(index)
         };
         let suspend = local_fn("suspend")?;
-        let sdk = scan
-            .exports
-            .iter()
-            .any(|(name, _, _)| name.strip_prefix(PREFIX) == Some("dispatch_v1"));
-        let dispatch = local_fn(if sdk { "dispatch_v1" } else { "dispatch" })?;
+        let exported = |suffix| {
+            scan.exports
+                .iter()
+                .any(|(name, _, _)| name.strip_prefix(PREFIX) == Some(suffix))
+        };
+        // dispatch_v1 had no stack bottom, so its shim could not move the
+        // shadow-stack window, and the stack check rejected the switch.
+        ensure!(
+            !exported("dispatch_v1"),
+            "{PREFIX}dispatch_v1 is no longer supported: rebuild the continuation provider \
+             (sdk/kandelo/continuation) for dispatch_v2"
+        );
+        let sdk = exported("dispatch_v2");
+        let dispatch = local_fn(if sdk { "dispatch_v2" } else { "dispatch" })?;
         // These callbacks drive capture/replay and are entered with the
         // corresponding runtime state already set. Capturing their own
         // activations would recursively call the same provider.

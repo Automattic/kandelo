@@ -1,0 +1,77 @@
+/**
+ * The SDK's guest-local continuation provider (sdk/kandelo/continuation),
+ * built as a package builds it: the provider and its link placeholders
+ * compiled separately without LTO, linked into a program, and lowered by
+ * wasm-fork-instrument.
+ *
+ * Both programs exercise the dispatcher's stack switch, which the
+ * shadow-stack check bounds by the thread's [__stack_limit, __stack_base]
+ * window. The provider's own fixture also resumes on pthreads, forks inside
+ * a continuation and visits saved roots. The second program never forks, so
+ * the driver keeps it unoptimized only because it carries continuations.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { runCentralizedProgram } from "./centralized-test-helper";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const provider = join(repoRoot, "sdk/kandelo/continuation");
+// Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
+// PATH and can pick up a different worktree's SDK.
+const cc = join(repoRoot, "sdk/bin/wasm32posix-cc");
+const instrument = join(repoRoot, "scripts/run-wasm-fork-instrument.sh");
+const temp = mkdtempSync(join(tmpdir(), "kandelo-continuation-"));
+afterAll(() => rmSync(temp, { recursive: true, force: true }));
+
+function compile(args: string[]): void {
+  execFileSync(cc, args, { cwd: repoRoot, stdio: "pipe" });
+}
+
+let providerObjects: string[] | undefined;
+function buildProgram(name: string, source: string): string {
+  if (!providerObjects) {
+    providerObjects = ["continuation", "link"].map((unit) => {
+      const object = join(temp, `${unit}.o`);
+      compile(["-O2", "-pthread", "-fno-lto", "-c", join(provider, `${unit}.c`), "-o", object]);
+      return object;
+    });
+  }
+  const linked = join(temp, `${name}.linked.wasm`);
+  const program = join(temp, `${name}.wasm`);
+  compile(["-O2", "-pthread", `-I${provider}`, source, ...providerObjects, "-o", linked]);
+  execFileSync("bash", [instrument, linked, "-o", program], { cwd: repoRoot, stdio: "pipe" });
+  return program;
+}
+
+describe("SDK guest-local continuations", () => {
+  it("passes the provider's fixture: pthreads, fork and saved roots", async () => {
+    const program = buildProgram("provider-fixture", join(provider, "test.c"));
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["continuation-test"],
+      useDefaultRootfs: false,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("compiled continuations ok\n");
+  }, 300_000);
+
+  it("runs a program that does not fork on the continuation's own stack", async () => {
+    const program = buildProgram(
+      "without-fork",
+      join(repoRoot, "host/test/fixtures/local-continuation-without-fork.c"),
+    );
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["continuation-without-fork"],
+      useDefaultRootfs: false,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("enter 1 0 steps 2\n");
+  }, 300_000);
+});
