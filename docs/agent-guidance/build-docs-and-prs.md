@@ -146,9 +146,12 @@ that is hours of work, most of it unrelated to the change. Build the
 smallest set that supports the claim you need to make:
 
 - **One package and its dependencies:** `./run.sh build <target>` for the
-  named targets (`./run.sh list`), or `cargo xtask build-deps resolve <pkg>`
-  for any registry package. The resolver builds what is missing and reuses
-  the shared cache for the rest.
+  named targets (`./run.sh list`), or `cargo xtask bootstrap <pkg>` in the dev
+  shell for any registry package. Both build what is missing and reuse the
+  shared cache for the rest. Prefer them to `cargo xtask build-deps resolve
+  <pkg>`, which skips the engine's preparation: in a fresh worktree an
+  image-building package such as `rootfs` then fails on a missing
+  `local-binaries/kandelo_image_module32.wasm`.
 - **The kernel after a kernel edit:** `./run.sh build kernel`.
 - **A package in a running system:** a partial image
   (`./run.sh partial <image> <pkg>...`; see
