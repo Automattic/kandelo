@@ -104,7 +104,7 @@ import { Worker, type WorkerOptions } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
@@ -316,8 +316,24 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       const digest = createHash("sha256").update(contents).digest("hex").slice(0, 32);
       const outdir = join(tmpdir(), `kandelo-worker-entry-${digest}`);
       const outfile = join(outdir, "worker-entry.mjs");
-      if (!existsSync(outfile)) {
-        mkdirSync(outdir, { recursive: true });
+      // The path is predictable and the temporary directory may be shared
+      // with other users, so never run a file found there on trust: reuse
+      // it only when its bytes are exactly this bundle.
+      mkdirSync(outdir, { recursive: true, mode: 0o700 });
+      const owner = statSync(outdir);
+      if (typeof process.getuid === "function"
+          && (owner.uid !== process.getuid() || (owner.mode & 0o022) !== 0)) {
+        // Someone else owns or can write this directory and could swap the
+        // file after the check below. Use the tsx fallback instead.
+        throw new Error("worker entry bundle directory is not private");
+      }
+      let installed = false;
+      try {
+        installed = Buffer.from(contents).equals(readFileSync(outfile));
+      } catch {
+        // Missing or unreadable: install it below.
+      }
+      if (!installed) {
         // Concurrent hosts may write the same bundle. Each writes its own
         // file and renames it into place, so no Worker reads a partial file
         // and every rename installs identical bytes.

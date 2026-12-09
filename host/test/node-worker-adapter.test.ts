@@ -170,6 +170,11 @@ describe("NodeWorkerAdapter", () => {
       expect(readdirSync(root).filter(name => name.startsWith("kandelo-worker-entry-"))).toHaveLength(1);
       expect(readdirSync(dirname(fileURLToPath(first!)))).toEqual(["worker-entry.mjs"]);
 
+      // A file someone else left at the predictable path is replaced, not run.
+      writeFileSync(fileURLToPath(first!), "throw new Error('planted');\n");
+      expect(resolve()?.href).toBe(first!.href);
+      expect(readFileSync(fileURLToPath(first!), "utf8")).toContain("version = 1");
+
       // Changed source gets its own bundle; the earlier one stays usable.
       writeFileSync(entryPath, "export const version = 2;\n");
       const second = resolve();
