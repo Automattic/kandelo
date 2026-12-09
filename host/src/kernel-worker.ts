@@ -24165,14 +24165,21 @@ export class CentralizedKernelWorker {
 
   #queueGroupMappingTurn(pending: PendingGroupMapping | PendingGroupFork, delay = 0): void {
     if (pending.done || this.#kernelFatalError !== null || !this.#kernelInstance) return;
-    this.#registerTimeout(() => {
+    const turn = () => {
       pending.scheduled = false;
       if (!pending.done) this.#runOrDeferKernelEntry('kernel group operation effect', next => {
         if (pending.kind === 'fork') this.#advanceGroupFork(pending, next);
         else this.#advanceGroupMapping(pending, next);
         return undefined;
       }, pending);
-    }, delay);
+    };
+    // A nonzero delay is Rust's chosen back-off. A zero delay follows an
+    // observed wake (an earlier operation finished or a native word changed)
+    // and only needs a fresh task. Timers clamp it to 1 ms on Node and to
+    // 4 ms for nested browser timers, which every queued or barrier-waiting
+    // grouped mapping paid.
+    if (delay > 0) this.#registerTimeout(turn, delay);
+    else this.#registerImmediate(turn);
   }
 
   #queueEntropyRead(channel: ChannelInfo, token: bigint, entry: KernelWorkerEntryContext): void {
