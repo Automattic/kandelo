@@ -1967,6 +1967,8 @@ pub mod rlimit {
 pub mod rusage {
     pub const RUSAGE_SELF: i32 = 0;
     pub const RUSAGE_CHILDREN: i32 = -1;
+    /// Linux's per-thread request (musl `<sys/resource.h>`).
+    pub const RUSAGE_THREAD: i32 = 1;
 }
 
 /// Process-wait event, option, result, and host-wakeup constants.
@@ -2534,7 +2536,9 @@ pub mod abi {
     ///     their storage, checking and readiness (`host_resolve_resource`,
     ///     `kernel_resolve_*`, `host_kernel_wake`, `kernel_background_step`).
     /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
-    pub const HOST_ADAPTER_VERSION: u32 = 52;
+    /// 53: the host reports each live task's estimated CPU time
+    ///     (`host_task_cpu_time`).
+    pub const HOST_ADAPTER_VERSION: u32 = 53;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

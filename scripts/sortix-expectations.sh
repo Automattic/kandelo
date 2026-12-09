@@ -27,12 +27,9 @@ INCLUDE_EXPECTED_FAIL=(
 
 BASIC_EXPECTED_FAIL=(
     "devctl/posix_devctl"                                 # device control (Sortix/2024, not in musl)
-    "pthread/pthread_getcpuclockid"                       # encoded per-thread CPU clocks are not yet
-                                                          # recognized by clock_gettime (EINVAL)
     "pthread/pthread_setcanceltype"                       # Wasm cannot preempt a CPU-only guest thread
     "syslog/closelog" "syslog/syslog"                    # no /dev/log receiver; keep that boundary visible
     "sys_mman/mprotect"                                  # Wasm cannot revoke write access to linear memory
-    "sys_resource/getrusage"                             # no per-guest resource accounting
     "unistd/fpathconf" "unistd/pathconf"                  # _PC_FILESIZEBITS is truthfully indeterminate until
                                                           # the selected VFS backend can prove a bit width
     "strings/ffsll"                                       # wasm32 test bug (long vs long long)
@@ -91,12 +88,10 @@ xfail_expected_reason() {
     case "$1" in
         include/devctl/*) echo "outcome:missing_header" ;;
         basic/devctl/posix_devctl) echo "build:wasm not found" ;;
-        basic/pthread/pthread_getcpuclockid) echo "output:clock_gettime self cpu clock: EINVAL" ;;
         basic/pthread/pthread_setcanceltype) echo 'output:^CPU loop returned after asynchronous cancellation request$' ;;
         basic/syslog/closelog) echo "output:openlog: ENOENT" ;;
         basic/syslog/syslog) echo "output:syslog: EDESTADDRREQ" ;;
         basic/sys_mman/mprotect) echo 'output:^mprotect: ENOTSUP$' ;;
-        basic/sys_resource/getrusage) echo 'output:^getrusage: RUSAGE_SELF: ENOSYS$' ;;
         basic/unistd/fpathconf|basic/unistd/pathconf) echo "output:_PC_FILESIZEBITS" ;;
         basic/strings/ffsll) echo "output:ffsll\(.*\) gave" ;;
         udp/connect-wan-send-reconnect-loopback-send) echo "output:first send: EHOSTUNREACH" ;;

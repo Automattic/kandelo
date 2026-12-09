@@ -16,6 +16,17 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Task CPU time
+
+Host-adapter 53 adds the kernel import `host_task_cpu_time(pid, tid,
+user_ns_ptr, system_ns_ptr) -> i32`. It writes a live task's estimated user
+and system CPU nanoseconds, and returns `-ESRCH` when the host has no channel
+for that task. The kernel owns the totals (`runtime_core::cpu_time`) and reads
+a thread's time when `getrusage`, a CPU-time clock, a thread exit, an exec or
+a process exit needs it. Rebuild the kernel and host together. Programs keep
+ABI 56: no syscall or descriptor changes, and libc answers `times()` from
+`getrusage` and the monotonic clock.
+
 ## Grouped syscall capture and dispatch
 
 Host-adapter 52 adds the `captureDispatch` grouped completion command. It

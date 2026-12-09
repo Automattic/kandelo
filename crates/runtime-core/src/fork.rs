@@ -1857,6 +1857,8 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.fb_binding = None;
     child.dri_bindings.clear();
     child.fork_count = 0;
+    // A child's CPU time starts at zero (POSIX fork: tms_* and ru_* reset).
+    child.cpu = crate::cpu_time::ProcessCpu::default();
     Ok(())
 }
 
@@ -2324,6 +2326,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.fb_binding = None;
     process.dri_bindings.clear();
     process.fork_count = 0;
+    process.cpu = crate::cpu_time::ProcessCpu::default();
     crate::process_table::bump_inherited_dri_bos(&process);
     Ok(process)
 }

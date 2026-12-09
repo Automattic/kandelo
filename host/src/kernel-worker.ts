@@ -3192,6 +3192,17 @@ export class CentralizedKernelWorker {
    */
   private kernelAbiContractDigest: Uint8Array | null = null;
   private processes = new Map<number, ProcessRegistration>();
+  /**
+   * Each guest thread's estimated CPU time, kept per syscall channel in
+   * milliseconds (`host_task_cpu_time`, `runtime_core::cpu_time`). User time
+   * runs from a request's completion to the thread's next request; system
+   * time is this worker's kernel entries for the channel. Time parked in a
+   * blocking request counts as neither. A thread is counted from its first
+   * syscall, which musl makes at once, so Worker startup is not counted.
+   */
+  #taskCpu = new WeakMap<ChannelInfo, { userMs: number; systemMs: number; runningSince: number | undefined }>();
+  /** The kernel entry in progress, whose time is the channel's system time. */
+  #cpuSlice: { channel: ChannelInfo; start: number } | undefined = undefined;
   private pendingEntropyReads = new Map<ChannelInfo, PendingEntropyRead>();
   private pendingGroupMappings = new Map<ChannelInfo, PendingGroupMapping>();
   private pendingGroupForks = new Map<ChannelInfo, PendingGroupFork>();
@@ -3988,6 +3999,7 @@ export class CentralizedKernelWorker {
       },
     });
     this.#kernel.setKernelWake((events) => this.#onKernelWake(events));
+    this.#kernel.setTaskCpuTime((pid, tid) => this.#taskCpuTime(pid, tid));
     // A display machine writes the panes' master slot (8) after each
     // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
     // flip is pending, so a master that exits is followed by no vblank:
@@ -15375,6 +15387,14 @@ export class CentralizedKernelWorker {
         : undefined,
     });
     this.activeChannelRequests.set(channel, request);
+    const cpu = this.#taskCpu.get(channel);
+    const now = performance.now();
+    if (!cpu) {
+      this.#taskCpu.set(channel, { userMs: 0, systemMs: 0, runningSince: undefined });
+    } else if (cpu.runningSince !== undefined) {
+      cpu.userMs += now - cpu.runningSince;
+      cpu.runningSince = undefined;
+    }
     return request;
   }
 
@@ -15393,6 +15413,28 @@ export class CentralizedKernelWorker {
 
   #finishChannelRequest(channel: ChannelInfo): void {
     this.activeChannelRequests.delete(channel);
+    const cpu = this.#taskCpu.get(channel);
+    if (cpu) cpu.runningSince = performance.now();
+  }
+
+  /**
+   * `host_task_cpu_time`: live task (pid, tid)'s CPU time so far, including
+   * the span it is running now and the kernel entry in progress for it.
+   */
+  #taskCpuTime(pid: number, tid: number): { userNs: bigint; systemNs: bigint } | undefined {
+    const channel = this.processes.get(pid)?.channels.find((candidate) => {
+      const bound = this.channelTids.get(`${candidate.pid}:${candidate.channelOffset}`);
+      return (bound ?? (this.isMainProcessChannel(candidate) ? candidate.pid : undefined)) === tid;
+    });
+    if (!channel) return undefined;
+    const cpu = this.#taskCpu.get(channel);
+    const now = performance.now();
+    let userMs = cpu?.userMs ?? 0;
+    let systemMs = cpu?.systemMs ?? 0;
+    if (cpu?.runningSince !== undefined) userMs += now - cpu.runningSince;
+    if (this.#cpuSlice?.channel === channel) systemMs += now - this.#cpuSlice.start;
+    const ns = (ms: number): bigint => BigInt(Math.max(0, Math.round(ms * 1e6)));
+    return { userNs: ns(userMs), systemNs: ns(systemMs) };
   }
 
   /**
@@ -15400,6 +15442,22 @@ export class CentralizedKernelWorker {
    * the reviewed kernel entry scope.
    */
   #handleSyscallWithinKernelEntry(
+    channel: ChannelInfo,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const outer = this.#cpuSlice;
+    const slice = { channel, start: performance.now() };
+    this.#cpuSlice = slice;
+    try {
+      this.#handleSyscallWithinKernelEntryTimed(channel, entry);
+    } finally {
+      const cpu = this.#taskCpu.get(channel);
+      if (cpu) cpu.systemMs += performance.now() - slice.start;
+      this.#cpuSlice = outer;
+    }
+  }
+
+  #handleSyscallWithinKernelEntryTimed(
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
