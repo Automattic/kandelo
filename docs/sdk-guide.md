@@ -1562,7 +1562,8 @@ several clang processes (job traces and the link itself), and the first
 link with a new glue command also compiles the glue (see [Files linked
 automatically](#files-linked-automatically)). On a Node host, linking a
 small program took about 2 seconds with the glue cached and 5 to 6
-seconds without it, where compiling a file took about half a second. The base shell image has no `pkg-config` program, so
+seconds without it, where compiling a file took about half a second.
+The base shell image has no `pkg-config` program, so
 `wasm32posix-pkg-config` reports that it cannot start one (exit status
 127).
 
