@@ -18,6 +18,7 @@ path = "src/lib.rs"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 walrus = "0.26"
+wasm-encoder = "0.247"
 
 [dev-dependencies]
 wasmparser = "0.247"

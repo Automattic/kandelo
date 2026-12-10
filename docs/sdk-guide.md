@@ -1514,14 +1514,23 @@ LLVM's BSD-specific filesystem locality probe. It uses normal libc++
 `std::random_device` backed by `/dev/urandom` and normal LLVM file output;
 it does not replace entropy with fixed seeds or patch out mmap writeback.
 
-The base C/C++ SDK archive does not include the fork instrumenter. A
-program that calls `fork` must be prepared before execution (see
+In Kandelo, `cc -shared` applies fork instrumentation so the module can
+load in fork-capable programs. The driver also prepares executables that
+use the process loader. Rebuild older, uninstrumented plugin hosts to load
+newly prepared plugins. When an extension must keep references visible to a
+conservative GC, add `-fkandelo-conservative-roots` to its wasm32 shared link.
+This spills live 32-bit locals and operand-stack values before fork
+instrumentation. Use the same option for C++ links where the runtime needs
+these roots.
+
+The base C/C++ SDK archive does not include the standalone fork instrumenter.
+An executable that calls `fork` and does not map plugins still needs explicit
+preparation before execution (see
 [Fork instrumentation](#fork-instrumentation-wasm-fork-instrument)). The
 `wasm-fork-instrument` package now builds for Kandelo. The experimental
 [Rust SDK](rust-target.md#cargo-inside-kandelo) bundles it with Cargo and
 the compiler entry point, which prepares Rust executable outputs before
-Cargo runs build scripts or programs. C/C++ links retain their normal
-explicit preparation step.
+Cargo runs build scripts or programs.
 
 The experimental wasm32 Fortran toolchain is built by the optional `flang`
 package, and `flang-browser-bundle` stages its output as `flang.zip`. That
