@@ -47,7 +47,7 @@ HOST_TRIPLE="$(rustc -vV | awk '/^host/ {print $2}')"
 # under WASM_POSIX_RESOLUTION_POLICY=source-only-v1, so take the prefix
 # from resolve, which prints it and is a no-op once cached.
 prefix() {
-    (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet \
+    (cd "$REPO_ROOT" && cargo run --release -p xtask --target "$HOST_TRIPLE" --quiet \
         -- build-deps resolve "$1") | tail -1
 }
 

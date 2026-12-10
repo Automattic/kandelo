@@ -14,13 +14,14 @@
  * The build runs the resolver, so this needs the dev shell and a
  * buildable worktree. Outside those the test skips.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runCentralizedProgram } from "./centralized-test-helper";
 
@@ -44,28 +45,31 @@ function hasToolchain(): boolean {
   }
 }
 
-const canBuild = hasToolchain();
-let workDir: string | null = null;
+const execFileAsync = promisify(execFile);
+const fixtureTimeout = 75 * 60_000;
 
-afterAll(() => {
-  if (workDir) rmSync(workDir, { recursive: true, force: true });
-});
+describe.skipIf(!hasToolchain())("qtdeclarative — QML and the software scenegraph on the kernel", () => {
+  let workDir: string | undefined;
+  let confPath: string;
+  let programPath: string;
 
-describe("qtdeclarative — QML and the software scenegraph on the kernel", () => {
-  it.skipIf(!canBuild)(
-    "loads QML, renders through the software scenegraph and grabs pixels",
-    async () => {
-      workDir = mkdtempSync(join(tmpdir(), "qt-qml-smoke-"));
-      const fontDir = join(workDir, "fonts");
-      const cacheDir = join(workDir, "cache");
-      mkdirSync(fontDir);
-      mkdirSync(cacheDir);
-      copyFileSync(INCONSOLATA, join(fontDir, "Inconsolata-Regular.ttf"));
+  afterAll(() => {
+    if (workDir) rmSync(workDir, { recursive: true, force: true });
+  });
 
-      const confPath = join(workDir, "fonts.conf");
-      writeFileSync(
-        confPath,
-        `<?xml version="1.0"?>
+  // The resolver can build Qt and its dependencies from a cold cache.
+  beforeAll(async () => {
+    workDir = mkdtempSync(join(tmpdir(), "qt-qml-smoke-"));
+    const fontDir = join(workDir, "fonts");
+    const cacheDir = join(workDir, "cache");
+    mkdirSync(fontDir);
+    mkdirSync(cacheDir);
+    copyFileSync(INCONSOLATA, join(fontDir, "Inconsolata-Regular.ttf"));
+
+    confPath = join(workDir, "fonts.conf");
+    writeFileSync(
+      confPath,
+      `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
   <dir>${fontDir}</dir>
@@ -76,18 +80,21 @@ describe("qtdeclarative — QML and the software scenegraph on the kernel", () =
   </alias>
 </fontconfig>
 `,
-      );
+    );
 
-      const programPath = join(workDir, "qt_qml_smoke.wasm");
-      // The CMake build is verbose (and glib's .pc names a sysprof module
-      // the package does not ship, so every pkg-config query warns); the
-      // 1 MiB default buffer overflows with ENOBUFS.
-      const built = execFileSync("bash", [BUILD_SCRIPT, programPath], {
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      expect(built, built).toContain("QT_QML_SMOKE_BUILT");
+    programPath = join(workDir, "qt_qml_smoke.wasm");
+    // The CMake build is verbose (and glib's .pc names a sysprof module
+    // the package does not ship, so every pkg-config query warns); the
+    // 1 MiB default buffer overflows with ENOBUFS.
+    const { stdout } = await execFileAsync("timeout", [
+      "--kill-after=5s", `${fixtureTimeout / 1000}s`, "bash", BUILD_SCRIPT, programPath,
+    ], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    expect(stdout, stdout).toContain("QT_QML_SMOKE_BUILT");
+  }, fixtureTimeout + 5_000);
 
+  it(
+    "loads QML, renders through the software scenegraph and grabs pixels",
+    async () => {
       const result = await runCentralizedProgram({
         programPath,
         argv: ["qt_qml_smoke"],
@@ -110,6 +117,6 @@ describe("qtdeclarative — QML and the software scenegraph on the kernel", () =
       );
       expect(inked, dump).toBeGreaterThan(0);
     },
-    900_000,
+    180_000,
   );
 });
