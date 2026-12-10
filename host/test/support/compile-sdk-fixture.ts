@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stampFixtureAbiContract } from "./stamp-abi-contract";
@@ -9,6 +9,7 @@ export { stampFixtureAbiContract };
 interface FixtureOptions {
   forkInstrument?: boolean;
   arch?: "wasm32" | "wasm64";
+  timeout?: number;
 }
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -27,7 +28,7 @@ function makeFixtureScratch(): string {
 /** Build and stamp a test-owned guest using the current SDK and ABI contract. */
 export function compileSdkFixture(
   source: URL, linkArgs: string[] = [],
-  { forkInstrument = false, arch = "wasm32" }: FixtureOptions = {},
+  { forkInstrument = false, arch = "wasm32", timeout }: FixtureOptions = {},
 ) {
   const scratch = makeFixtureScratch();
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
@@ -36,11 +37,52 @@ export function compileSdkFixture(
     const linked = forkInstrument ? `${programPath}.linked` : programPath;
     execFileSync(join(root, `sdk/bin/${arch}posix-cc`), [
       fileURLToPath(source), "-O2", ...linkArgs, "-o", linked,
-    ], { cwd: root, stdio: "pipe" });
+    ], { cwd: root, stdio: "pipe", timeout });
     if (forkInstrument) execFileSync("bash", [
       join(root, "scripts/run-wasm-fork-instrument.sh"), linked, "-o", programPath,
-    ], { cwd: root, stdio: "pipe" });
+    ], { cwd: root, stdio: "pipe", timeout });
     stampFixtureAbiContract(programPath);
     return { programPath, cleanup };
   } catch (error) { cleanup(); throw error; }
+}
+
+interface GroupedSdkFixture {
+  ordinary: ReturnType<typeof compileSdkFixture>;
+  groupedPath: string;
+  ordinaryBytes: Uint8Array;
+  groupedBytes: Uint8Array;
+}
+
+const groupedToolTimeoutMs = 120_000;
+// A probe can build an executable and a distinct exec target. Each build
+// runs the compiler, the fork instrumenter and the grouped conversion.
+export const GROUPED_SDK_FIXTURE_TIMEOUT_MS = 6 * groupedToolTimeoutMs;
+
+/** Reuse one compiled pair for probe variants with the same source and link flags. */
+export function createGroupedSdkFixtures() {
+  const cache = new Map<string, GroupedSdkFixture>();
+  return {
+    build(source: URL, flags: string[] = []): GroupedSdkFixture {
+      const key = JSON.stringify([source.href, flags]);
+      const cached = cache.get(key);
+      if (cached !== undefined) return cached;
+      const ordinary = compileSdkFixture(source, flags, { forkInstrument: true, timeout: groupedToolTimeoutMs });
+      const groupedPath = `${ordinary.programPath}.grouped.wasm`;
+      try {
+        execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [ordinary.programPath, "-o", groupedPath],
+          { cwd: root, stdio: "pipe", timeout: groupedToolTimeoutMs });
+        const fixture = { ordinary, groupedPath,
+          ordinaryBytes: readFileSync(ordinary.programPath), groupedBytes: readFileSync(groupedPath) };
+        cache.set(key, fixture);
+        return fixture;
+      } catch (error) {
+        ordinary.cleanup();
+        throw error;
+      }
+    },
+    cleanup() {
+      for (const fixture of cache.values()) fixture.ordinary.cleanup();
+      cache.clear();
+    },
+  };
 }

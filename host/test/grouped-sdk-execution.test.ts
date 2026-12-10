@@ -1,10 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
-import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { createGroupedSdkFixtures, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { runCentralizedProgram } from './centralized-test-helper';
 
 const repository = resolve(import.meta.dirname, "../..");
@@ -53,32 +52,30 @@ const selectedProbe = process.env.KANDELO_GROUPED_SDK_PROBE;
 const probes = selectedProbe ? availableProbes.filter(probe => probe.name === selectedProbe) : availableProbes;
 if (!probes.length) throw Error('Unknown selected grouped SDK probe: ' + selectedProbe);
 
-const fixtures = new Map<string, { ordinary: ReturnType<typeof compileSdkFixture>; groupedPath: string; execTargetPath?: string }>();
+const groupedFixtures = createGroupedSdkFixtures();
+const fixtures = new Map<string, ReturnType<typeof groupedFixtures.build> & { execTargetPath?: string }>();
 
-beforeAll(() => {
-  for (const probe of probes) {
-    const ordinary = compileSdkFixture(new URL(`./fixtures/${probe.source}`, import.meta.url), "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : [], { forkInstrument: true });
-    const groupedPath = `${ordinary.programPath}.grouped.wasm`;
-    fixtures.set(probe.name, { ordinary, groupedPath });
-    execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [
-      ordinary.programPath, "-o", groupedPath,
-    ], { cwd: repository, stdio: "pipe" });
-    if ('targetSource' in probe || 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined) {
-      const targetSource = 'targetSource' in probe ? probe.targetSource : probe.source;
-      const flags = 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined ? [`-Wl,--initial-memory=${probe.targetMinimumPages * 65536}`] : [];
-      const target = compileSdkFixture(new URL(`./fixtures/${targetSource}`, import.meta.url), flags, { forkInstrument: true });
-      const targetPath = `${target.programPath}.grouped.wasm`;
-      fixtures.set(`${probe.name}-target`, { ordinary: target, groupedPath: targetPath });
-      execFileSync(join(repository, 'sdk/bin/wasm32posix-shared-memory'), [target.programPath, '-o', targetPath],
-        { cwd: repository, stdio: 'pipe' });
-      fixtures.get(probe.name)!.execTargetPath = targetPath;
-    }
+function prepareProbe(name: string) {
+  const prepared = fixtures.get(name);
+  if (prepared) return prepared;
+  const probe = probes.find(candidate => candidate.name === name)!;
+  const fixture = groupedFixtures.build(new URL(`./fixtures/${probe.source}`, import.meta.url),
+    "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : []);
+  let execTargetPath: string | undefined;
+  if ('targetSource' in probe || 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined) {
+    const targetSource = 'targetSource' in probe ? probe.targetSource : probe.source;
+    const flags = 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined ? [`-Wl,--initial-memory=${probe.targetMinimumPages * 65536}`] : [];
+    execTargetPath = groupedFixtures.build(new URL(`./fixtures/${targetSource}`, import.meta.url), flags).groupedPath;
   }
-}, 180_000);
-afterAll(() => { for (const fixture of fixtures.values()) fixture.ordinary.cleanup(); });
+  const result = { ...fixture, execTargetPath };
+  fixtures.set(name, result);
+  return result;
+}
+
+afterAll(() => groupedFixtures.cleanup());
 
 if (!selectedProbe || ['fork', 'pthread', 'pthread-churn'].includes(selectedProbe)) it.each(['fork', 'pthread', 'pthread-churn'].filter(name => probes.some(probe => probe.name === name)))('runs the same %s C program through the normal ordinary Node host', async probe => {
-  const fixture = fixtures.get(probe)!;
+  const fixture = prepareProbe(probe);
   const result = await runCentralizedProgram({ programPath: fixture.ordinary.programPath,
     argv: [`grouped-sdk-${probe}`, 'ordinary'], timeout: 30_000, maxPages: 2048, useDefaultRootfs: false });
   if (process.env.KANDELO_GROUPED_SDK_EVIDENCE) {
@@ -89,12 +86,12 @@ if (!selectedProbe || ['fork', 'pthread', 'pthread-churn'].includes(selectedProb
   expect(result.stderr).toBe('');
   if (probe === 'fork') expect(result.stdout).toContain('grouped-fork-child PASS');
   expect(result.stdout).toContain(`grouped-sdk-${probe} PASS`);
-}, 90_000);
+}, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
 
 for (const probe of probes) for (const grouped of [false, true]) {
   if ('groupedOnly' in probe && probe.groupedOnly && !grouped) continue;
   it(`runs real SDK libc ${probe.name} in ${grouped ? "grouped" : "ordinary"} dedicated Workers`, async () => {
-    const { ordinary, groupedPath, execTargetPath } = fixtures.get(probe.name)!;
+    const { ordinary, groupedPath, execTargetPath } = prepareProbe(probe.name);
     const worker = new Worker(`import {register} from ${JSON.stringify(registration)}; register(); await import(${JSON.stringify(entry)});`, {
       eval: true,
       workerData: { grouped, trace: true, rejectForkLaunchCount: probe.name.startsWith("fork-") ? 16 : undefined, rejectForkStage: probe.name === "fork-pool-rollback" ? "pool" : probe.name === "fork-replay-rollback" ? "replay" : "registration", forcedLifecycle: probe.name === "forced-exit", nativeWaitLifecycle: probe.name === "native-wait-exit", rejectThreadLaunchCount: probe.name === "pthread-launch-rollback" ? 16 : undefined, threadPoolRollback: probe.name === "pthread-pool-rollback",
@@ -352,11 +349,11 @@ for (const probe of probes) for (const grouped of [false, true]) {
       if (deadline) clearTimeout(deadline);
       await worker.terminate();
     }
-  }, 90_000);
+  }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
 }
 
 if (!selectedProbe || ['pthread', 'fork', 'forced-exit', 'native-wait-exit', 'anonymous-shared'].includes(selectedProbe)) it.each(['pthread', 'fork', 'forced-exit', 'native-wait-exit', 'anonymous-shared'].filter(name => probes.some(probe => probe.name === name)))('reuses one backing for forty SDK %s cohorts after exact retirement', async probe => {
-  const { ordinary, groupedPath } = fixtures.get(probe)!;
+  const { ordinary, groupedPath } = prepareProbe(probe);
   const worker = new Worker(`import {register} from ${JSON.stringify(registration)}; register(); await import(${JSON.stringify(entry)});`, {
     eval: true, workerData: { grouped: true, cycles: 40, anonymousShared: probe === "anonymous-shared", forcedLifecycle: probe === "forced-exit", nativeWaitLifecycle: probe === "native-wait-exit", imageModulePath: join(repository, 'local-binaries/kandelo_image_module32.wasm'), kernelPath: resolveBinary('kernel.wasm'),
       ordinaryPath: ordinary.programPath, programPath: groupedPath },
@@ -407,4 +404,4 @@ if (!selectedProbe || ['pthread', 'fork', 'forced-exit', 'native-wait-exit', 'an
     const extents = result.cycles.slice(-20).map((row: any) => row.memory.backing.physicalExtentPages);
     expect(new Set(extents).size, JSON.stringify(extents)).toBe(1);
   } finally { if (deadline) clearTimeout(deadline); await worker.terminate(); }
-}, 240_000);
+}, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 240_000);

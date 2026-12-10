@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { expect, test } from "../playwright-test";
-import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { createGroupedSdkFixtures, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "../../../host/test/support/compile-sdk-fixture";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -57,44 +56,17 @@ const selectedProbe = process.env.KANDELO_GROUPED_SDK_PROBE;
 const probes = selectedProbe ? availableProbes.filter(probe => probe.name === selectedProbe) : availableProbes;
 if (!probes.length) throw Error('Unknown selected grouped SDK probe: ' + selectedProbe);
 
-const fixtures: ReturnType<typeof compileSdkFixture>[] = [];
+const groupedFixtures = createGroupedSdkFixtures();
 let server: Server | undefined;
 let url: string;
 let inputs: Record<string, string>;
+const routes = new Map<string, Uint8Array>();
+const probeInputs = new Map<string, Record<string, string>>();
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 test.beforeAll(async () => {
-  test.setTimeout(180_000);
-  const routes = new Map<string, Uint8Array>([
-    ["/kernel.wasm", readFileSync(resolveBinary("kernel.wasm"))],
-    ["/image-module.wasm", readFileSync(resolveBinary("kandelo_image_module32.wasm"))],
-  ]);
-  // Several scenarios exercise different lifecycle decisions in the same
-  // program. Compile and transform each distinct source and flag set once.
-  const compiled = new Map<string, { ordinary: Uint8Array; grouped: Uint8Array }>();
-  const compile = (source: string, flags: string[]) => {
-    const key = JSON.stringify([source, flags]);
-    const cached = compiled.get(key);
-    if (cached !== undefined) return cached;
-    const fixture = compileSdkFixture(new URL(`../../../host/test/fixtures/${source}`, import.meta.url), flags, { forkInstrument: true });
-    fixtures.push(fixture);
-    const groupedPath = `${fixture.programPath}.grouped.wasm`;
-    execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [fixture.programPath, "-o", groupedPath],
-      { cwd: repository, stdio: "pipe" });
-    const result = { ordinary: readFileSync(fixture.programPath), grouped: readFileSync(groupedPath) };
-    compiled.set(key, result);
-    return result;
-  };
-  for (const probe of probes) {
-    const program = compile(probe.source, "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : []);
-    routes.set(`/${probe.name}/ordinary.wasm`, program.ordinary);
-    routes.set(`/${probe.name}/grouped.wasm`, program.grouped);
-    if ('targetSource' in probe || 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined) {
-      const targetSource = 'targetSource' in probe ? probe.targetSource : probe.source;
-      const flags = 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined ? [`-Wl,--initial-memory=${probe.targetMinimumPages * 65536}`] : [];
-      routes.set(`/${probe.name}/target.grouped.wasm`, compile(targetSource, flags).grouped);
-    }
-  }
+  routes.set("/kernel.wasm", readFileSync(resolveBinary("kernel.wasm")));
+  routes.set("/image-module.wasm", readFileSync(resolveBinary("kandelo_image_module32.wasm")));
   inputs = Object.fromEntries([...routes].map(([path, bytes]) => [path, hash(bytes)]));
   for (const [route, source] of [
     ["/kernel.mjs", "host/test/fixtures/grouped-sdk-execution-browser.ts"],
@@ -126,13 +98,36 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (server) await new Promise<void>(done => { server!.close(() => done()); server!.closeAllConnections(); });
-  for (const fixture of fixtures) fixture.cleanup();
+  groupedFixtures.cleanup();
 });
+
+function prepareProbe(probe: typeof probes[number]) {
+  const cached = probeInputs.get(probe.name);
+  if (cached) return cached;
+  const compile = (source: string, flags: string[]) =>
+    groupedFixtures.build(new URL(`../../../host/test/fixtures/${source}`, import.meta.url), flags);
+  const program = compile(probe.source, "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : []);
+  const artifacts = [
+    [`/${probe.name}/ordinary.wasm`, program.ordinaryBytes],
+    [`/${probe.name}/grouped.wasm`, program.groupedBytes],
+  ] as [string, Uint8Array][];
+  if ('targetSource' in probe || 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined) {
+    const source = 'targetSource' in probe ? probe.targetSource : probe.source;
+    const flags = 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined
+      ? [`-Wl,--initial-memory=${probe.targetMinimumPages * 65536}`] : [];
+    artifacts.push([`/${probe.name}/target.grouped.wasm`, compile(source, flags).groupedBytes]);
+  }
+  for (const [path, bytes] of artifacts) routes.set(path, bytes);
+  const hashes = Object.fromEntries(artifacts.map(([path, bytes]) => [path, hash(bytes)]));
+  probeInputs.set(probe.name, hashes);
+  return hashes;
+}
 
 for (const probe of probes) for (const grouped of [false, true]) {
   if ('groupedOnly' in probe && probe.groupedOnly && !grouped) continue;
   test(`normal SDK libc ${probe.name}: ${grouped ? "grouped" : "ordinary"}`, async ({ page, browser }, info) => {
-    test.setTimeout(90_000);
+    test.setTimeout(GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
+    const fixtures = prepareProbe(probe);
     await page.goto(url);
     const result = await page.evaluate(request => new Promise<Record<string, unknown>>((resolve, reject) => {
       const worker = new Worker("/kernel.mjs", { type: "module" });
@@ -146,7 +141,7 @@ for (const probe of probes) for (const grouped of [false, true]) {
         execPrecommitStop: probe.name === 'exec-precommit-stop' ? 'deactivate' : probe.name === 'exec-precommit-retire' ? 'retire' : undefined, execPoolRollback: probe.name === 'exec-pool-rollback', execPrecommitFailure: probe.name === 'exec-allocation-rollback' ? 'allocation' : ['exec-callback-rollback', 'exec-pool-rollback', 'exec-precommit-stop', 'exec-precommit-retire'].includes(probe.name) ? 'callback' : probe.name === 'exec-virtual-rollback' ? 'virtual' : undefined,
       rejectThreadLaunchCount: probe.name === "pthread-launch-rollback" ? 16 : undefined, threadPoolRollback: probe.name === "pthread-pool-rollback", uncertainThreadConstructor: probe.name === "pthread-constructor-failure", forcedLifecycle: probe.name === "forced-exit", nativeWaitLifecycle: probe.name === "native-wait-exit" });
     writeFileSync(info.outputPath("result.json"), JSON.stringify({ engine: info.project.name,
-      version: browser.version(), inputs, result }, null, 2) + "\n");
+      version: browser.version(), inputs: { ...inputs, ...fixtures }, result }, null, 2) + "\n");
     if (probe.name === 'pthread-constructor-failure') {
       expect(result.failureMessage).toBe('Grouped pthread launch failed; storage retained');
       expect(result.stdout).toBe('');
@@ -379,7 +374,8 @@ for (const probe of probes) for (const grouped of [false, true]) {
 }
 
 for (const probe of ['pthread', 'fork', 'forced-exit', 'native-wait-exit', 'anonymous-shared'].filter(name => probes.some(probe => probe.name === name))) test(`forty SDK ${probe} cohorts reuse one backing after exact retirement`, async ({ page, browser }, info) => {
-  test.setTimeout(240_000);
+  test.setTimeout(GROUPED_SDK_FIXTURE_TIMEOUT_MS + 240_000);
+  const fixtures = prepareProbe(probes.find(candidate => candidate.name === probe)!);
   await page.goto(url);
   const result = await page.evaluate(probe => new Promise<any>((resolve, reject) => {
     const worker = new Worker('/kernel.mjs', { type: 'module' });
@@ -389,7 +385,7 @@ for (const probe of ['pthread', 'fork', 'forced-exit', 'native-wait-exit', 'anon
     worker.postMessage({ grouped: true, probe, cycles: 40, anonymousShared: probe === "anonymous-shared", forcedLifecycle: probe === "forced-exit", nativeWaitLifecycle: probe === "native-wait-exit" });
   }), probe);
   writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name,
-    version: browser.version(), inputs, result }, null, 2) + '\n');
+    version: browser.version(), inputs: { ...inputs, ...fixtures }, result }, null, 2) + '\n');
   expect(result.failure, JSON.stringify(result)).toBeUndefined();
   expect(result.cycles).toHaveLength(40);
   expect(new Set(result.cycles.map((row: any) => row.memory.group)).size).toBe(1);
