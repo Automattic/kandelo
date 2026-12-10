@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "../playwright-test";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 test.use({ actionTimeout: 30_000 });
@@ -93,7 +94,8 @@ test("Redis voting board shares real Redis data with a separate web client", asy
   await gotoMachine(page, "redis");
   await running(page);
   const hostBoard = page.frameLocator("iframe.kweb-frame");
-  await expect(hostBoard.getByRole("heading", { name: "What should we do next?" })).toBeVisible();
+  // The kernel is running while the website still resolves PHP and starts FPM.
+  await expect(hostBoard.getByRole("heading", { name: "What should we do next?" })).toBeVisible({ timeout: 150_000 });
   expect(await hostBoard.locator("body").evaluate(() =>
     Boolean((window as unknown as { __kandeloBlobIframePatched?: boolean }).__kandeloBlobIframePatched),
   )).toBe(true);
