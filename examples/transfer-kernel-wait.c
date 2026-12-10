@@ -339,12 +339,16 @@ static void *pending_reader(void *arg) {
  * decided the moment it is made: the kernel's sweep finds the pending signal
  * and the host must collect that decision at once (kernel_wait_park_followup
  * answering -2), not when the watchdog's write happens to drain it 3 s later.
- * Deterministic: the sender's kill has returned before the reader leaves its
- * spin, and every other thread blocks SIGUSR1. */
+ * The reader confirms it has returned from unblocking SIGUSR1 before the
+ * sender calls kill. Otherwise the mask syscall itself can deliver SIGUSR1
+ * before the read. The reader then stays in its spin until kill has returned.
+ * Every other thread blocks SIGUSR1. */
+static atomic_int pending_main_ready;
 static atomic_int pending_main_done;
 static void *pending_main_sender(void *arg) {
     (void)arg;
-    usleep(100000);
+    while (!atomic_load(&pending_main_ready)) {
+    }
     pending_sent_at = now_ms();
     kill(getpid(), SIGUSR1);
     atomic_store(&pending_sent, 1);
@@ -374,6 +378,7 @@ static void case_signal_pending_at_main_park(void) {
     sigaction(SIGUSR1, &sa, NULL);
     usr1 = 0;
     atomic_store(&pending_sent, 0);
+    atomic_store(&pending_main_ready, 0);
     atomic_store(&pending_main_done, 0);
     sigset_t block, old;
     sigemptyset(&block);
@@ -386,6 +391,7 @@ static void case_signal_pending_at_main_park(void) {
         pthread_create(&watchdog, NULL, late_writer, &pending_pipe[1]) != 0)
         fail(name, "pthread_create");
     pthread_sigmask(SIG_UNBLOCK, &block, NULL); /* only this thread takes it */
+    atomic_store(&pending_main_ready, 1);
     while (!atomic_load(&pending_sent)) {
         /* spin: no syscall, so the signal cannot be delivered here */
     }
