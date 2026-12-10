@@ -42,6 +42,7 @@ inputs = [
   "images/vfs/scripts/tracked-demo-config.ts",
   "packages/registry/wordpress/wordpress-demo.json",
   "images/vfs/scripts/opcache-prewarm.ts",
+  "images/vfs/scripts/opcache-fpm.ts",
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
   "images/vfs/scripts/program-originals.ts",

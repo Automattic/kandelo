@@ -2,19 +2,14 @@ import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesys
 /**
  * Build-time opcache prewarmer for PHP VFS images.
  *
- * Boots a `NodeKernelHost` against the half-built VFS image, runs PHP CLI
- * with `opcache.file_cache_only=1` pointed at `/var/cache/opcache`, asks
- * it to `opcache_compile_file()` every `.php` under the configured source
- * roots, then dumps the resulting cache files back over stdout. Each
- * dumped file is written into the build's VfsImageFilesystem at the same
- * VFS path the kernel saw, so when the demo boots its FPM workers pick
- * up the cache without paying the first-request compile cost.
+ * Boots a `NodeKernelHost` against the half-built VFS image and compiles
+ * `.php` files under the configured source roots. Images use the same
+ * PHP-FPM executable that serves them, because Zend's file-cache identity
+ * includes SAPI-specific functions. CLI consumers can use CLI compilation.
  *
- * Compilation starts in one PHP CLI process and adaptively splits into
- * smaller fresh processes if application-level duplicate declarations
- * make a group un-compilable. A final "dump" spawn walks the cache
- * directory and base64-encodes each .bin back over stdout for the host
- * to ingest.
+ * A too-large compile group can contain duplicate declarations. Split it
+ * into independent requests so each file can still populate the cache.
+ * A final CLI request dumps the cache files for image assembly.
  *
  * Why the stdout round-trip:
  *   The kernel boots from a *snapshot* of the build's memfs — anything
@@ -37,6 +32,7 @@ import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesys
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { NodeKernelHost } from "../../../host/src/node-kernel-host";
+import { encodeOpcachePaths, opcacheCompileScript, startOpcacheCompiler } from "./opcache-fpm";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { writeVfsBinary, ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
 import { sourceDateEpochMilliseconds } from "./vfs-image-helpers";
@@ -55,6 +51,7 @@ export interface OpcachePrewarmOptions {
   /** Exact staged build inputs. Omit only for the legacy interactive path. */
   programs?: {
     php: Uint8Array;
+    phpFpm?: Uint8Array;
     kernel: Uint8Array;
   };
 }
@@ -96,9 +93,10 @@ export async function prewarmOpcache(
   options: OpcachePrewarmOptions,
 ): Promise<number> {
   ensureDirRecursive(fs, CACHE_DIR);
-  if (options.cacheOwner) {
-    fs.chown(CACHE_DIR, options.cacheOwner.uid, options.cacheOwner.gid);
-  }
+  const fpm = options.programs?.phpFpm;
+  const fpmOwner = options.cacheOwner ?? { uid: 65534, gid: 65534 };
+  const cacheOwner = fpm === undefined ? options.cacheOwner : fpmOwner;
+  if (cacheOwner) fs.chown(CACHE_DIR, cacheOwner.uid, cacheOwner.gid);
 
   if (process.env.KANDELO_NO_OPCACHE_PREWARM === "1") {
     console.log("[opcache-prewarm] skipped (KANDELO_NO_OPCACHE_PREWARM=1)");
@@ -148,14 +146,13 @@ export async function prewarmOpcache(
         )
         : exactProgramBuffer(options.programs.php, "opcache PHP");
 
-      const runPhase = async (phase: string, job: PhpJob): Promise<Uint8Array> => {
+      const runCli = async (phase: string, args: string[], stdin?: Uint8Array): Promise<Uint8Array> => {
         const chunks: Uint8Array[] = [];
         activeStdoutSink = (data) => chunks.push(data);
         try {
-          const stdin = buildJobStdin(job);
           const exitCode = await host.spawn(
             programBytes,
-            ["php", ...PHP_INI_ARGS, "-r", buildJobScript(job)],
+            ["php", ...args],
             { env: PHP_ENV, stdin },
           );
           if (exitCode !== 0) {
@@ -175,6 +172,8 @@ export async function prewarmOpcache(
       };
 
       // Phase 1: list every .php under the roots so the host can batch.
+      const runPhase = (phase: string, job: PhpJob) =>
+        runCli(phase, [...PHP_INI_ARGS, "-r", buildJobScript(job)]);
       console.log(`[opcache-prewarm:${label}] listing .php files...`);
       const listBytes = await runPhase("list", { kind: "list", roots: options.sourceRoots });
       const excluded = new Set(options.excludePaths ?? []);
@@ -190,10 +189,15 @@ export async function prewarmOpcache(
       // Phase 2: compile every listed PHP file into the shared kernel memfs
       // cache dir. Some applications contain mutually exclusive fallback
       // files that redeclare the same functions/classes; if a batch trips
-      // over one of those pairs, split it and continue in fresh PHP
-      // processes so each side can still populate the shared file cache.
+      // over one of those pairs, split it and start independent requests.
       console.log(`[opcache-prewarm:${label}] compiling ${phpPaths.length} files...`);
-      await compileFiles(label, phpPaths, runPhase);
+      let compile: CompilePhpFiles;
+      if (fpm) {
+        compile = await startOpcacheCompiler(host, exactProgramBuffer(fpm, "opcache PHP-FPM"), PHP_INI_ARGS, fpmOwner, runCli);
+      } else {
+        compile = (phase, files) => runCli(phase, [...PHP_INI_ARGS, "-r", opcacheCompileScript], encodeOpcachePaths(files));
+      }
+      await compileFiles(label, phpPaths, compile);
 
       // Phase 3: dump the populated /var/cache/opcache back over stdout.
       console.log(`[opcache-prewarm:${label}] dumping cache files...`);
@@ -214,12 +218,10 @@ export async function prewarmOpcache(
     );
     return 0;
   } finally {
-    const owner = options.cacheOwner;
-    if (owner) {
-      // The build runs as root, but FPM workers drop privileges. Transfer
-      // the whole tree so they can replace entries and cache new scripts.
+    if (cacheOwner) {
+      // Preserve the runtime cache writer on entries copied into the image.
       const ownCacheTree = (path: string): void => {
-        fs.chown(path, owner.uid, owner.gid);
+        fs.chown(path, cacheOwner.uid, cacheOwner.gid);
         if ((fs.lstat(path).mode & 0o170000) === 0o040000) {
           const handle = fs.opendir(path);
           try {
@@ -250,19 +252,18 @@ function exactProgramBuffer(bytes: Uint8Array, label: string): ArrayBuffer {
 
 type PhpJob =
   | { kind: "list"; roots: string[] }
-  | { kind: "compile"; files: string[] }
   | { kind: "dump" };
 
-type RunPhpPhase = (phase: string, job: PhpJob) => Promise<Uint8Array>;
+type CompilePhpFiles = (phase: string, files: string[]) => Promise<unknown>;
 
 async function compileFiles(
   label: string,
   files: string[],
-  runPhase: RunPhpPhase,
+  compile: CompilePhpFiles,
 ): Promise<void> {
   if (files.length === 0) return;
   try {
-    await runPhase(`compile (${files.length} files)`, { kind: "compile", files });
+    await compile(`compile (${files.length} files)`, files);
     return;
   } catch (err) {
     if (files.length === 1) throw err;
@@ -272,8 +273,8 @@ async function compileFiles(
       `[opcache-prewarm:${label}] compile batch of ${files.length} failed; ` +
       `splitting into ${mid} + ${files.length - mid} (${summarizeError(err)})`,
     );
-    await compileFiles(label, files.slice(0, mid), runPhase);
-    await compileFiles(label, files.slice(mid), runPhase);
+    await compileFiles(label, files.slice(0, mid), compile);
+    await compileFiles(label, files.slice(mid), compile);
   }
 }
 
@@ -288,7 +289,6 @@ function summarizeError(err: unknown): string {
 function buildJobScript(job: PhpJob): string {
   // Each job script:
   //   - list:    walk roots, emit ===PHPLIST_BEGIN===\n<path>\n…<path>\n===PHPLIST_END===
-  //   - compile: opcache_compile_file() each base64 path read from stdin
   //   - dump:    walk cacheDir, emit ===OCDUMP_BEGIN=== framing
   // STDERR carries human-readable progress; STDOUT is the structured channel.
   if (job.kind === "list") {
@@ -311,25 +311,6 @@ foreach ($roots as $root) {
 }
 echo "===PHPLIST_END===\\n";
 fwrite(STDERR, "[prewarm] listed $count php files\\n");
-`.trim();
-  }
-
-  if (job.kind === "compile") {
-    return `
-if (!extension_loaded('Zend OPcache')) {
-    fwrite(STDERR, "[prewarm] FATAL: opcache extension not loaded\\n");
-    exit(1);
-}
-$compiled = 0; $failed = 0;
-$input = stream_get_contents(STDIN);
-$files = preg_split('/\\r?\\n/', $input, -1, PREG_SPLIT_NO_EMPTY);
-foreach ($files as $encodedPath) {
-    $path = base64_decode($encodedPath, true);
-    if ($path === false) { $failed++; continue; }
-    $ok = @opcache_compile_file($path);
-    if ($ok) { $compiled++; } else { $failed++; }
-}
-fwrite(STDERR, "[prewarm] compiled=$compiled failed=$failed\\n");
 `.trim();
   }
 
@@ -366,13 +347,6 @@ fwrite(STDERR, "[prewarm] dumped " . count($entries) . " cache files, $bytes byt
 `.trim();
 }
 
-function buildJobStdin(job: PhpJob): Uint8Array | undefined {
-  if (job.kind !== "compile") return undefined;
-  const body = job.files
-    .map((path) => Buffer.from(new TextEncoder().encode(path)).toString("base64"))
-    .join("\n");
-  return new TextEncoder().encode(`${body}\n`);
-}
 
 function parseList(buf: Uint8Array): string[] {
   const text = new TextDecoder("utf-8").decode(buf);

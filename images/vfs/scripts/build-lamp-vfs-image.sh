@@ -49,7 +49,7 @@ for name in wp-template wp-init wp-config smtp-plugin admin-email-plugin admin-r
 done
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "mysql-data=$stage/empty" \
   --artifact "opcache=$stage/empty" -o "$stage/prewarm.kandelo-disk"
-node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" \
+node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" "$WASM_POSIX_DEP_PHP_DIR/php-fpm.wasm" \
   "$WASM_POSIX_DEP_KERNEL_DIR/kandelo-kernel.wasm" "$stage" "$WASM_POSIX_DEP_MARIADB_DIR/mariadbd.wasm"
 
 disk="$stage/lamp.kandelo-disk"
