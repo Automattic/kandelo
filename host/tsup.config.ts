@@ -19,6 +19,8 @@ export default defineConfig({
     "src/worker-main.ts",
     "src/program-policy-node-worker.ts",
     "src/program-policy-browser-worker.ts",
+    // The CI base image's guest daemon (images/ci-base/), a Node program.
+    "src/guest-exec-daemon-main.ts",
     // The kgpu GPU worker: the Node entry `kgpu-node.ts` starts, and the
     // module the browser runs as a Worker.
     "src/kgpu/gpu-worker-node.ts",
