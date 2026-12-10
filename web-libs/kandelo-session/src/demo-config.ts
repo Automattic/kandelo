@@ -166,10 +166,11 @@ export interface DemoRuntimeConfig {
 
 /**
  * The machine's memory group: one shared memory that its grouped programs
- * run in. The kernel owns the group; a grouped launch asks for it by `name`
- * through `/usr/bin/kandelo-memgroup` (`memoryGroupCommand`,
- * machine-display.ts), which joins the live group or creates it with these
- * attributes. The image must ship that utility.
+ * run in. The kernel owns the group; a grouped launch is a command the
+ * logged-in user's shell runs through `/usr/bin/kandelo-memgroup`
+ * (`memoryGroupShellPrefix`, machine-display.ts), which joins the live
+ * group `name` or creates it with these attributes. That user owns the
+ * group they create. The image must ship the utility.
  */
 export interface DemoMemoryGroupConfig {
   /** The kernel's group name: 1 to 31 of `A-Z a-z 0-9 . _ -`, not starting

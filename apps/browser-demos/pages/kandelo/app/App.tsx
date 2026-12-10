@@ -456,12 +456,7 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setOpenActivities([...activityTerminals.current.values()]);
     // Own the fresh login/PTY before it can fork. The worker's existing job
     // ledger follows every descendant across exec, reparenting and setsid.
-    // Every KMS launch starts in the machine's memory group (Rust GPU
-    // slice 6 ruling H6): an Activity, a package session, and a terminal
-    // request alike. A framebuffer launch uses no GL and stays ordinary
-    // (`launchesInMemoryGroup`).
-    const memoryGroup = launchesInMemoryGroup(procedure);
-    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { memoryGroup });
+    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 });
     pty.close(); assertCurrent();
     flushSync(() => {
       setTerminals(previous => [...previous, terminal]);
@@ -477,7 +472,13 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
       assertCurrent();
     }
     if (procedure.surface === "display" && procedure.display !== "kms") flushSync(() => surface.requestActivityDisplay("framebuffer"));
-    await host.dispatchShellCommand(command, { path: terminal.path, beforeWrite: () => {
+    // The Activity's terminal is an ordinary login, like every terminal.
+    // Every KMS launch runs in the machine's memory group (Rust GPU slice 6
+    // ruling H6): an Activity, a package session, and a terminal request
+    // alike. The terminal's user starts it there through `kandelo-memgroup`
+    // and so owns the group. A framebuffer launch uses no GL and stays
+    // ordinary (`launchesInMemoryGroup`).
+    await host.dispatchShellCommand(command, { path: terminal.path, memoryGroup: launchesInMemoryGroup(procedure), beforeWrite: () => {
       assertCurrent();
       if (procedure.surface === "display" && host.getDisplayOwners?.().length) {
         throw new Error("Another program acquired the display while the activity was being prepared");

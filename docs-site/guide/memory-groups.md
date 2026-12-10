@@ -54,10 +54,17 @@ One group at a time can have the GPU. A second `--gpu` group can be created
 after the first has ended. A program in any other group, or in none, gets an
 error from the graphics driver.
 
-On a Kandelo computer with a display, the desktop's own group already has the
-GPU. It is called `display` and belongs to `root`, so the terminal's ordinary
-user cannot join it by name. Start graphical programs there from the dock or
-with `kandelo-page-terminal --display=kms COMMAND`.
+On a Kandelo computer with a display, the desktop's own group has the GPU. It
+is called `display`, and it belongs to the user you are logged in as, because
+the computer starts the desktop from your terminal with `kandelo-memgroup`.
+While the desktop is running you can start a graphical program in it from any
+of your terminals:
+
+```sh
+kandelo-memgroup -n display -- modeset
+```
+
+The dock and `kandelo-page-terminal --display=kms COMMAND` do the same for you.
 
 ## See and stop groups
 

@@ -259,8 +259,8 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
 
 // Slice 6 review I2: a framebuffer Activity on a display machine. fbdoom
 // draws on /dev/fb0 with no GL and has no grouped output, so the display
-// machine starts it ordinary (`launchBackendOnMachine` groups only KMS
-// launches); grouped, its exec failed with ENOEXEC.
+// machine starts it ordinary (`launchesInMemoryGroup` groups only KMS
+// launches); asked to start in a group, it would be refused.
 test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) => {
   test.setTimeout(600_000);
   const pageErrors: string[] = [];
@@ -314,8 +314,8 @@ test("the shell after the Freeciv client quits is ordinary", async ({ page }) =>
   await expect(display).toHaveAttribute("data-kms-owner-pid", "0");
   await expect.poll(() => page.locator(".kshell-host:visible .xterm-rows").first().textContent(), { timeout: 60_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
-  // findutils has no grouped output: in a grouped terminal its exec failed
-  // with ENOEXEC (Task 9).
+  // findutils has no grouped output. Every terminal is ordinary, so it
+  // runs here as it does on any machine.
   const listing = await runTerminalCommand(page, "find /usr/share -maxdepth 1 > /tmp/share-list && wc -l < /tmp/share-list");
   expect(Number(listing.output.trim().split(/\s+/).pop())).toBeGreaterThan(1);
   const client = await runTerminalCommand(page,

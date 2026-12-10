@@ -505,8 +505,9 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   // status 0 (from the boot log: the machine's Sway, ruling C1).
   await exitSway(page, out, { machineProgram: true });
 
-  // Gate 7: a grouped terminal of its own types the command (the Gate 7
-  // ruling); its shell waits for Sway, so `$?` there is Sway's status.
+  // Gate 7: a terminal of its own runs the command in the display group
+  // (the Gate 7 ruling); its shell waits for it, so `$?` there is Sway's
+  // status.
   await typePhysicalText(page,
     "kandelo-page-terminal --display=kms 'WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp"
       + " XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf"

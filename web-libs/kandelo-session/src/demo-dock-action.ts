@@ -52,25 +52,16 @@ export async function runDemoDockAction(
     throw new Error("A non-primary activity terminal requires its own stop handler");
   }
   // The KMS display serves GL and dumb buffers only to members of the
-  // machine's memory group (Rust GPU slice 6 ruling H6). On the machine's
-  // own terminal the replacement starts in the group in its own right
-  // (`startMachineProgram`), so the shell a user lands in when it exits
-  // stays ordinary (maintainer ruling 2026-12-02). An Activity's terminal
-  // was started in the group as a whole; refuse before stopping anything if
-  // it was not, rather than replace a working program with one that cannot
-  // draw.
+  // machine's memory group, so a KMS action's replacement starts there. On
+  // the machine's own terminal it is the terminal's program
+  // (`startMachineProgram`), and the shell a user lands in when it exits is
+  // an ordinary login shell. On an Activity's terminal it is a grouped
+  // command at that terminal's shell (`dispatchShellCommand`). Either way
+  // the terminal's user runs it through `kandelo-memgroup`, and so owns
+  // the group.
   const terminal = options.terminalPath ?? "/dev/pts/0";
   const kms = options.display === "kms";
   const machineTerminal = kms && terminal === "/dev/pts/0";
-  if (kms && !machineTerminal) {
-    const grouped = host.terminalMemoryGroup(terminal);
-    if (grouped !== true) {
-      throw new Error(
-        `This computer runs KMS display programs only in its memory group, `
-        + `and the terminal ${terminal} ${grouped === null ? "is not running" : "was not started in it"}.`,
-      );
-    }
-  }
   await onPhase("stopping");
   if (stop) await stop();
   else if (!machineTerminal) await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
@@ -86,6 +77,7 @@ export async function runDemoDockAction(
     // foreground program: resolve on the PTY write, not on a later prompt.
     await host.dispatchShellCommand(action.restart, {
       ...(options.terminalPath === undefined ? {} : { path: options.terminalPath }),
+      ...(kms ? { memoryGroup: true } : {}),
       beforeWrite: () => onPhase("starting"),
     });
   }
