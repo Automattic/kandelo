@@ -51,6 +51,46 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("uses an available cURL protocol without changing the FILE restriction assertion", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-curl-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const curlDir = join(sourceRoot, "ext/curl/tests");
+      const fixture = join(curlDir, "curl_basic_028.phpt");
+      const expected = [
+        "--EXPECTF--",
+        "Warning: curl_setopt(): The FILE protocol cannot be activated when an open_basedir is set in %s on line %d",
+        "bool(false)",
+        "bool(true)",
+        "bool(true)",
+        "",
+      ].join("\n");
+      mkdirSync(curlDir, { recursive: true });
+      writeFileSync(
+        fixture,
+        [
+          "--FILE--",
+          'var_dump(curl_setopt($ch, CURLOPT_PROTOCOLS_STR, "FilE,DICT"));',
+          'var_dump(curl_setopt($ch, CURLOPT_PROTOCOLS_STR, "DICT"));',
+          'var_dump(curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS_STR, "HTTP"));',
+          expected,
+        ].join("\n"),
+      );
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const once = readFileSync(fixture, "utf8");
+      expect(once).toContain('CURLOPT_PROTOCOLS_STR, "FilE,HTTP"');
+      expect(once).toContain('CURLOPT_PROTOCOLS_STR, "HTTP"');
+      expect(once).toContain('CURLOPT_REDIR_PROTOCOLS_STR, "HTTP"');
+      expect(once.endsWith(expected)).toBe(true);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(once);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("applies non-OpenSSL maintenance once when SNI fixtures are absent", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-test-"));
     try {

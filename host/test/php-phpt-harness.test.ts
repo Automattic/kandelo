@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compareExpectation,
   probeLoadedExtensions,
@@ -9,6 +9,13 @@ import {
   type PhpRunner,
   type PhptTest,
 } from "../../scripts/run-php-upstream-tests";
+
+const runtimeMetadata = vi.hoisted(() => ({ resolutions: 0 }));
+vi.mock("../../scripts/package-runtime-file", () => ({
+  resolvePackageRuntimeFile: () => {
+    runtimeMetadata.resolutions++;
+  },
+}));
 
 type ScriptKind = Parameters<PhpRunner["runScript"]>[0]["kind"];
 
@@ -73,6 +80,10 @@ function phpt(sections: Record<string, string>): PhptTest {
 }
 
 describe("PHP PHPT verdict semantics", () => {
+  it("loads verdict helpers without resolving PHP runtime artifacts", () => {
+    expect(runtimeMetadata.resolutions).toBe(0);
+  });
+
   it("matches Kandelo EXPECTF placeholders with PHP's POSIX rules", () => {
     const separator = phpt({ EXPECTF: "a%eb" });
     delete separator.sections.EXPECT;
@@ -133,6 +144,33 @@ describe("PHP PHPT verdict semantics", () => {
     const result = await runPhpt(test, runner, new Set(), 1000);
 
     expect(result.status).toBe("fail");
+  });
+
+  it.each([
+    [128, "ok"],
+    [129, "ok\n\nTermsig=1"],
+    [137, "ok\n\nTermsig=9"],
+    [159, "ok\n\nTermsig=31"],
+    [160, "ok"],
+  ])("compares the upstream signal annotation for guest exit %i", async (exitCode, expected) => {
+    const runner = new ScriptedRunner({
+      file: runResult({ stdout: "ok\n", exitCode }),
+    });
+
+    const result = await runPhpt(phpt({ EXPECT: expected }), runner, new Set(), 1000);
+
+    expect(result.status).toBe("pass");
+  });
+
+  it("reports a trap after otherwise matching guest output", async () => {
+    const runner = new ScriptedRunner({
+      file: runResult({ stdout: "ok\n", exitCode: 139 }),
+    });
+
+    const result = await runPhpt(phpt({}), runner, new Set(), 1000);
+
+    expect(result.status).toBe("fail");
+    expect(result.detail).toContain("Termsig=11");
   });
 
   it("normalizes CRLF without erasing standalone carriage returns", () => {
@@ -276,6 +314,30 @@ describe("PHP PHPT verdict semantics", () => {
       expect(runner.calls).toEqual([]);
     },
   );
+
+  it.each([
+    "opcache.enable_cli=1\nopcache.enable=1\nopcache.optimization_level=-1",
+    "opcache.enable_cli=1\nopcache.file_cache=/tmp\nopcache.file_cache_only=1\nopcache.file_cache_only=0",
+  ])("reports built-in OPcache SHM mode without an extension declaration: %j", async (INI) => {
+    const runner = new ScriptedRunner({});
+    const result = await runPhpt(phpt({ INI }), runner, new Set(["opcache"]), 1000);
+
+    expect(result.status).toBe("unsupported");
+    expect(result.reason).toContain("opcache SHM mode requires unsupported cross-process MAP_SHARED");
+    expect(runner.calls).toEqual([]);
+  });
+
+  it.each([
+    "opcache.enable_cli=1\nopcache.enable=0",
+    "opcache.enable_cli=1\nopcache.enable_cli=0",
+    "opcache.enable_cli=1\nopcache.file_cache_only=1\nopcache.file_cache=/tmp",
+  ])("runs explicit built-in OPcache settings without a SHM requirement: %j", async (INI) => {
+    const runner = new ScriptedRunner({ file: runResult({ stdout: "ok" }) });
+    const result = await runPhpt(phpt({ INI }), runner, new Set(["opcache"]), 1000);
+
+    expect(result.status).toBe("pass");
+    expect(runner.calls).toEqual(["file"]);
+  });
 
   it("allows manually loaded opcache when CLI caching stays disabled", async () => {
     const runner = new ScriptedRunner({
