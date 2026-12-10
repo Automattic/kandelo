@@ -11,7 +11,7 @@ import { prepareGroupedExecWorker } from './grouped-exec-launch';
 import { launchGroupedForkWorker } from './grouped-fork-launch';
 import { launchGroupedThreadWorker } from './grouped-thread-launch';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
-import type { MemoryGroupUsage } from './memory-group-usage';
+import { memoryGroupUsageInBytes, type MemoryGroupUsage } from './memory-group-usage';
 import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from './worker-protocol';
 import { observeWasmIndirectCallTrap } from './trap-signals';
 
@@ -61,8 +61,9 @@ export class GroupedSessionRuntime {
   accepts(module: WebAssembly.Module): boolean {
     return WebAssembly.Module.customSections(module, G.MEMORY_GROUP_SECTION).length > 0;
   }
-  /** One copied record per live group, in the kernel's id order. A read
-   * creates nothing: it is never admission or a shared-memory reservation. */
+  /** One copied record per live group, in the kernel's id order, with its
+   * sizes in bytes. A read creates nothing: it is never admission or a
+   * shared-memory reservation. */
   async usage(): Promise<MemoryGroupUsage[]> {
     const groups = await retry(() => this.kernel.listMemoryGroups());
     const usage: MemoryGroupUsage[] = [];
@@ -72,7 +73,7 @@ export class GroupedSessionRuntime {
       // A group can end between the listing and its inspection.
       if (result === -ERRNO.ENOENT) continue;
       if (typeof result === 'number') throw Error(`inspect memory-group usage: errno ${-result}`);
-      usage.push(result);
+      usage.push(memoryGroupUsageInBytes(result));
     }
     return usage;
   }

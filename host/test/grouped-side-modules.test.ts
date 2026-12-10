@@ -375,7 +375,8 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
         await marker(text);
         const [usage] = await host.getMemoryGroupUsage();
         expect(usage?.backing, 'a grouped run has group backing').toBeTruthy();
-        pages.push(usage!.backing!.allocatedPages);
+        // This case compares 64 KiB page counts, the unit a loader mapping takes.
+        pages.push(usage!.backing!.allocatedBytes / 65536);
         host.appendStdinData(pid, new Uint8Array([0x0a]));
       }
       expect(await exit, JSON.stringify({ stdout, stderr })).toBe(0);

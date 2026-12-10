@@ -1,4 +1,4 @@
-export type { MemoryGroupUsage, MemoryGroupBackingUsage } from './memory-group-usage';
+export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
 export type { MemoryGroupSnapshot } from './memory-group-protocol';
 export { WasmPosixKernel } from "./kernel";
 export type { KernelCallbacks } from "./kernel";

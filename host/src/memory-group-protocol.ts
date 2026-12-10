@@ -1,8 +1,8 @@
 import { MEMORY_GROUP_PROTOCOL as P } from './generated/abi';
-import type { MemoryGroupBackingUsage } from './memory-group-usage';
+import type { MemoryGroupLedgerBacking } from './memory-group-usage';
 
 export class MemoryGroupProtocolFault extends Error {
-  constructor(message: string, options?: ErrorOptions, readonly retainedBacking?: Omit<MemoryGroupBackingUsage, 'devicePinnedFrames'>) {
+  constructor(message: string, options?: ErrorOptions, readonly retainedBacking?: Omit<MemoryGroupLedgerBacking, 'devicePinnedFrames'>) {
     super(message, options);
   }
 }

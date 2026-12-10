@@ -11,20 +11,19 @@ async function inspectGroup(page: Page) {
     // per live group; the desktop's display group is the only one here.
     has: page.locator("td:first-child", { hasText: new RegExp("^kandelo\\.memory_group\\.\\d+\\." + name.replaceAll(".", "\\.") + "$") }),
   }).locator("td:last-child");
-  await expect(key("backing.physicalExtentPages")).toBeVisible({ timeout: 30_000 });
+  await expect(key("backing.physicalExtentBytes")).toBeVisible({ timeout: 30_000 });
   const values = Object.fromEntries(await page.locator(".ktable tbody tr").evaluateAll(rows => rows.flatMap(row => {
     const cells = row.querySelectorAll("td");
     const name = cells[0]?.textContent ?? "";
     return name.startsWith("kandelo.memory_group.") && cells.length === 2
       ? [[name.slice("kandelo.memory_group.".length).replace(/^\d+\./, ""), cells[1].textContent ?? ""]] : [];
   })));
-  expect(Number(values.pageBytes)).toBe(65536);
   const group = Number(values["admission.group"]);
   expect(group).toBeGreaterThan(0);
   expect(Number(values["backing.group"])).toBe(group);
-  expect(Number(values["backing.sharedPages"])).toBeLessThanOrEqual(Number(values["backing.allocatedPages"]));
-  expect(Number(values["backing.allocatedPages"])).toBeLessThanOrEqual(Number(values["backing.physicalExtentPages"]));
-  expect(Number(values["backing.physicalExtentPages"])).toBeLessThanOrEqual(Number(values["backing.maximumPages"]));
+  expect(Number(values["backing.sharedBytes"])).toBeLessThanOrEqual(Number(values["backing.allocatedBytes"]));
+  expect(Number(values["backing.allocatedBytes"])).toBeLessThanOrEqual(Number(values["backing.physicalExtentBytes"]));
+  expect(Number(values["backing.physicalExtentBytes"])).toBeLessThanOrEqual(Number(values["backing.maximumBytes"]));
   return values;
 }
 

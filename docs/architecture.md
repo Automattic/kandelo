@@ -7549,8 +7549,8 @@ frees the memory, so the executor never reads or writes a frame that has
 been given to someone else. Pins are released when the executor retires
 the submission. When the executor reports the context lost, the kernel
 unpins that context's in-flight work, since the executor promises never to
-touch it again. A device reset also unpins. `devicePinnedFrames` in the
-memory-group usage report counts the frames still pinned
+touch it again. A device reset also unpins. `devicePinnedBytes` in the
+memory-group usage report is the memory still pinned
 ([shared memory groups](shared-memory-groups.md)).
 
 A process that exits with work in flight is published as exited only after

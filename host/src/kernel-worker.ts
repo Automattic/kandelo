@@ -20,7 +20,7 @@ import {
 } from "./memory-group-protocol";
 import { MEMORY_GROUP_PROTOCOL } from "./generated/abi";
 import type { WasmIndirectCallTrap } from "./trap-signals";
-import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
+import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
 import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
@@ -10054,23 +10054,23 @@ export class CentralizedKernelWorker {
 
   /** Copy both ledgers under one kernel entry. Inspection grants no authority
    * to admit a participant or reuse pages and never constructs backing. */
-  inspectMemoryGroupUsage(group: number): MemoryGroupUsage | number {
+  inspectMemoryGroupUsage(group: number): MemoryGroupLedgerUsage | number {
     if (!memoryGroupU32(group)) return -EINVAL;
-    let result: MemoryGroupUsage | number = -ERRNO.EOPNOTSUPP;
+    let result: MemoryGroupLedgerUsage | number = -ERRNO.EOPNOTSUPP;
     this.#runImmediateKernelEntry('inspect memory-group usage', entry => {
       if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
       const admission = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
       if (typeof admission === 'number') { result = admission; return undefined; }
       const snapshot = this.#memoryGroupStores.get(group)?.trySnapshot(entry) ?? null;
       // Frames a device may still touch, from the same entry. The kernel
-      // counts over every group; a machine has one opted-in group.
+      // counts over every group; only the group that has the GPU pins any.
       const pinned = this.#kernelInstanceForEntry(entry).exports.kernel_device_pinned_frames as (() => number) | undefined;
       if (typeof pinned !== 'function') this.#memoryGroupProtocolError('Missing device pinned-frames export');
       const backing = snapshot === null || snapshot === 'busy' ? snapshot
         : { ...snapshot, devicePinnedFrames: pinned() >>> 0 };
       // WHY: select public scalar fields before any RPC can reach a persistent
       // browser realm. A future internal snapshot field must not export a view.
-      result = backing === 'busy' ? -EAGAIN : validateMemoryGroupUsage({ admission, backing })!;
+      result = backing === 'busy' ? -EAGAIN : validateMemoryGroupLedgerUsage({ admission, backing });
       return undefined;
     });
     return result;

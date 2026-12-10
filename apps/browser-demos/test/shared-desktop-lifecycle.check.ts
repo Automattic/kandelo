@@ -39,7 +39,7 @@ async function group(page: Page) {
     return cells.length === 2 && name.startsWith('kandelo.memory_group.')
       ? [[name.slice(21).replace(/^\d+\./, ''), cells[1].textContent ?? '']] : [];
   })));
-  await expect.poll(async () => Number((await read())['backing.maximumPages']), { timeout: 30_000 }).toBe(8192);
+  await expect.poll(async () => Number((await read())['backing.maximumBytes']), { timeout: 30_000 }).toBe(512 * 1024 * 1024);
   return read();
 }
 async function footCount(page: Page, count: number) {
@@ -109,8 +109,8 @@ test('desktops survive twelve same-page replacements and exact guest retirement'
       }
       const before = await group(page); latest = { cycle, profile, before }; save();
       expect(Number(before['backing.quarantinedReplicas'])).toBe(0);
-      expect(Number(before['backing.allocatedPages'])).toBeLessThanOrEqual(Number(before['backing.maximumPages']));
-      if (browserName === 'webkit') expect(Number(before['backing.physicalExtentPages'])).toBe(8192);
+      expect(Number(before['backing.allocatedBytes'])).toBeLessThanOrEqual(Number(before['backing.maximumBytes']));
+      if (browserName === 'webkit') expect(Number(before['backing.physicalExtentBytes'])).toBe(512 * 1024 * 1024);
       let after;
       if (cycle % 2) {
         await graphics(page); await typePhysicalText(page, profile === 'cage' ? 'exit\n' : 'swaymsg exit\n', { delay: 40 });
@@ -173,9 +173,9 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
         return { images: retired['backing.images'], tasks: retired['admission.tasks'], quarantine: retired['backing.quarantinedReplicas'], drains: retired['backing.pendingWaitDrains'] };
       }, { timeout: 60_000 }).toEqual({ images: initial['backing.images'], tasks: initial['admission.tasks'], quarantine: '0', drains: '0' });
       expect(retired['admission.group']).toBe(initial['admission.group']);
-      expect(Number(retired['backing.allocatedPages'])).toBeLessThanOrEqual(Number(initial['backing.allocatedPages']) + 64);
+      expect(Number(retired['backing.allocatedBytes'])).toBeLessThanOrEqual(Number(initial['backing.allocatedBytes']) + 64 * 65536);
       expect(Number(retired['backing.sharedObjects'])).toBeLessThanOrEqual(Number(initial['backing.sharedObjects']) + 2);
-      if (browserName === 'webkit') expect(Number(retired['backing.physicalExtentPages'])).toBe(8192);
+      if (browserName === 'webkit') expect(Number(retired['backing.physicalExtentBytes'])).toBe(512 * 1024 * 1024);
       expect(await memoryBoundaryRealmId(page)).toBe(realm); expect(await memoryBoundaryFailures(page)).toEqual([]); expect(failures).toEqual([]);
       samples.push({ cycle, at: new Date().toISOString(), retired }); save(); await graphics(page);
     }
