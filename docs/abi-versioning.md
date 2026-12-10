@@ -54,7 +54,14 @@ changed. Rebuild the kernel and host together.
   `kernel_group_exec_target_bind_image`, with which the host named a group
   for the kernel to check, are gone. The host options they served
   (`experimentalMemoryGroup`, `executionBackend`) are replaced by the
-  machine budget and the launch decisions above.
+  machine budget and the launch decisions above. The exports with which
+  a host created and ended a group and its backing itself are gone too:
+  `kernel_memory_group_configure`, `kernel_memory_group_create`,
+  `kernel_memory_group_seal`, `kernel_memory_group_remove`,
+  `kernel_memory_group_storage_create`, `kernel_memory_group_storage_drop`
+  and `kernel_memory_group_storage_sweep`. Every group is created for a
+  process, by request 607 or the launch relay, and the kernel ends it by
+  its lifetime rule.
 
 The kernel manifest requires an exact adapter version, so an old host and a
 new kernel refuse each other at boot instead of running with one side's

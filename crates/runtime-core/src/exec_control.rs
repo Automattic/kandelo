@@ -989,6 +989,7 @@ pub(crate) mod tests {
             .memory_groups()
             .create_storage(group, 1, &mut host)
             .unwrap();
+        f.table.join_memory_group_for_test(group, f.pid);
         let old = f.table.prepare_process_memory_group(group, f.pid).unwrap();
         let layout = Layout::artifact(&grouped(3), 2048).unwrap();
         f.table

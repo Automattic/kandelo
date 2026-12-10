@@ -4432,24 +4432,6 @@ pub extern "C" fn kernel_group_memory_change_validate(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_create(group: u32, initial_pages: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.create_storage(group, initial_pages, &mut WasmHostIO))
-        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_drop(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.drop_storage(group, &mut WasmHostIO))
-        .map(|()| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_prepare(receipt_ptr: *const u8, receipt_len: u32,
     initial: u32, maximum: u32, scratch: u32, out_ptr: *mut u8, capacity: u32,
 ) -> i32 {
@@ -4753,26 +4735,6 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_sweep(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.sweep_storage_objects(group, &mut WasmHostIO))
-        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_configure(maximum_pages: u32, maximum_groups: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table
-        .memory_groups()
-        .configure(maximum_pages, maximum_groups)
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
-}
-
 /// Configure the machine's memory-group budget once, in bytes, with the
 /// adapter's platform facts (`memory_group::PLATFORM_*`). The embedder
 /// provisions this total the way a virtual machine is given its RAM size;
@@ -4961,33 +4923,6 @@ pub extern "C" fn kernel_memory_group_launch_join(pid: u32, name_ptr: *const u8,
         .unwrap_or_else(|error| -(error as i32))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_create(pages: u32, processes: u32, tasks: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table
-        .memory_groups()
-        .create(runtime_core::memory_group::MemoryGroupLimits {
-            maximum_pages: pages,
-            maximum_processes: processes,
-            maximum_tasks: tasks,
-        })
-        .map(|id| id.as_raw() as i32)
-        .unwrap_or_else(|e| -(e as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_seal(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups
-        .resolve_group(group)
-        .and_then(|id| groups.seal(id))
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
-}
-
 /// Stop one actual group member and return its native-notification identity.
 /// Zero means no live member remains; physical owners may still be retiring.
 #[unsafe(no_mangle)]
@@ -4999,18 +4934,6 @@ pub extern "C" fn kernel_memory_group_stop_next(group: u32) -> i32 {
         .and_then(|id| table.stop_next_memory_group_member(id, &mut host))
         .map(|pid| pid.unwrap_or(0) as i32)
         .unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_remove(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups
-        .resolve_group(group)
-        .and_then(|id| groups.remove_empty(id))
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
 }
 
 #[unsafe(no_mangle)]

@@ -8685,22 +8685,6 @@ export class CentralizedKernelWorker {
     return createdPid;
   }
 
-  /** Internal dedicated-Worker admission API. These methods allocate only
-   * kernel identities/receipts; they do not advertise a grouped execution
-   * backend, expose physical storage, or prove execution retirement. */
-  configureMemoryGroups(maximumPages: number, maximumGroups: number): number {
-    if (!memoryGroupU32(maximumPages, maximumGroups)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("configure memory groups", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const configure = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_configure;
-      if (typeof configure !== "function") this.#memoryGroupProtocolError("Missing group configuration export");
-      result = this.#checkedMemoryGroupStatus(configure(maximumPages, maximumGroups));
-      return undefined;
-    });
-    return result;
-  }
-
   /** Provision the machine's memory-group budget once, in bytes, with this
    * adapter's platform facts. The kernel creates every group and charges it
    * against this total. */
@@ -8809,35 +8793,6 @@ export class CentralizedKernelWorker {
     return groups;
   }
 
-  createMemoryGroup(maximumPages: number, maximumProcesses: number, maximumTasks: number): number {
-    if (!memoryGroupU32(maximumPages, maximumProcesses, maximumTasks)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("create memory group", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const create = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_create;
-      if (typeof create !== "function") this.#memoryGroupProtocolError("Missing group creation export");
-      const value = create(maximumPages, maximumProcesses, maximumTasks);
-      if (Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff) result = value;
-      else if (value < 0) result = this.#checkedMemoryGroupStatus(value);
-      else this.#memoryGroupProtocolError("Invalid kernel memory-group identity");
-      return undefined;
-    });
-    return result;
-  }
-
-  sealMemoryGroup(group: number): number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("seal memory group", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      const seal = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_seal;
-      if (typeof seal !== "function") this.#memoryGroupProtocolError("Missing group sealing export");
-      result = this.#checkedMemoryGroupStatus(seal(group));
-      return undefined;
-    });
-    return result;
-  }
-
   /** Rust selects and signals each member. JS only transports its requested
    * wake/stop notification through the existing process adapters. */
   stopMemoryGroup(group: number): number {
@@ -8854,28 +8809,6 @@ export class CentralizedKernelWorker {
         this.sendSignalToProcess(pid, SIGKILL, false, entry);
         for (const pending of this.#rootLaunchWakes.values()) if (pending.receipt.pid === pid) pending.wake();
       }
-    });
-    return result;
-  }
-
-  removeEmptyMemoryGroup(group: number): number {
-    if (!memoryGroupU32(group)) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("remove empty memory group", entry => {
-      const store = this.#memoryGroupStores.get(group);
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      if (store) {
-        store.sweepFileObjects(entry);
-        const drop = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_drop;
-        if (typeof drop !== 'function') this.#memoryGroupProtocolError('Missing kernel group storage drop export');
-        result = this.#checkedMemoryGroupStatus(drop(group));
-        if (result !== 0) return undefined;
-        store.close(); this.#memoryGroupStores.delete(group);
-      }
-      const remove = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_remove;
-      if (typeof remove !== "function") this.#memoryGroupProtocolError("Missing group removal export");
-      result = this.#checkedMemoryGroupStatus(remove(group));
-      return undefined;
     });
     return result;
   }
@@ -8992,34 +8925,6 @@ export class CentralizedKernelWorker {
         });
       },
     }, this.#requireMainScratchRegion(), this.#kernelInstance!);
-  }
-
-  /** Provision only the capacity Rust already reserved, for a group this
-   * host created itself through `createMemoryGroup`. */
-  createMemoryGroupBacking(group: number, initialPages = 1): number {
-    if (!memoryGroupU32(group, initialPages) || initialPages < 1) return -EINVAL;
-    let result = -ERRNO.EOPNOTSUPP;
-    this.#runImmediateKernelEntry("create admitted memory-group backing", entry => {
-      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
-      if (this.#memoryGroupStores.has(group)) { result = -EBUSY; return undefined; }
-      const admitted = this.#inspectMemoryGroupWithinKernelEntry(group, entry);
-      if (typeof admitted === "number") { result = admitted; return undefined; }
-      if (admitted.maximumPages < 2 || admitted.maximumPages > MEMORY_GROUP_MAXIMUM_PAGES
-          || initialPages > admitted.maximumPages) { result = -EINVAL; return undefined; }
-      try {
-        const create = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_create;
-        if (typeof create !== 'function') this.#memoryGroupProtocolError('Missing kernel storage construction export');
-        result = this.#checkedMemoryGroupStatus(create(group, initialPages));
-        if (result !== 0) return undefined;
-        this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        if (error instanceof RangeError) result = -ENOMEM;
-        else throw error;
-      }
-      return undefined;
-    });
-    return result;
   }
 
   readonly #groupForkLaunches = new WeakMap<PreparedGroupReplica, PendingGroupFork>();

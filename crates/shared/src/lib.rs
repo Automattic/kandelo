@@ -2563,7 +2563,10 @@ pub mod abi {
     ///     names it, and `kernel_kgpu_reset` answers -3 when no group has
     ///     the GPU, so the host runs no GPU worker until one does. The
     ///     host-selected `kernel_initial_group_exec_target_admit` and
-    ///     `kernel_group_exec_target_bind_image` are gone.
+    ///     `kernel_group_exec_target_bind_image` are gone, and so are the
+    ///     exports with which a host made and ended a group itself:
+    ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
+    ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
     pub const HOST_ADAPTER_VERSION: u32 = 54;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
@@ -2780,23 +2783,16 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
-        HostAdapterKernelExport::optional("kernel_memory_group_configure"),
-        HostAdapterKernelExport::optional("kernel_memory_group_create"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
-        HostAdapterKernelExport::optional("kernel_memory_group_remove"),
         HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
-        HostAdapterKernelExport::optional("kernel_memory_group_seal"),
         HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_create"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_drop"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_fork"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_mapping"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_sweep"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),

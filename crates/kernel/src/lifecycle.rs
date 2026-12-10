@@ -203,21 +203,56 @@ pub(crate) fn thread_exit(
 mod tests {
     use super::*;
 
+    /// A group the kernel creates for `pid`, as it does for a root the host
+    /// launches: `pid` may then be admitted to it.
+    fn group_for(
+        table: &mut ProcessTable,
+        host: &mut Host,
+        pid: u32,
+    ) -> runtime_core::memory_group::MemoryGroupId {
+        let attributes = runtime_core::memory_group::MemoryGroupAttributes {
+            memory_bytes: 1024 * runtime_core::memory_group::GRANULE_BYTES,
+            maximum_processes: 4,
+            maximum_tasks: 8,
+            flags: 0,
+            mode: 0o700,
+            uid: 0,
+            gid: 0,
+            name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+        };
+        match table.launch_create_memory_group(host, pid, attributes, false) {
+            // The kernel singleton is configured once for all these tests.
+            Err(Errno::ENOTSUP) => {
+                table
+                    .memory_groups()
+                    .configure_machine(8192 * runtime_core::memory_group::GRANULE_BYTES, 64, 0)
+                    .unwrap();
+                table
+                    .launch_create_memory_group(host, pid, attributes, false)
+                    .unwrap()
+            }
+            result => result.unwrap(),
+        }
+    }
+
+    /// With its only member and holder gone, the kernel's lifetime rule
+    /// ends the group; nothing removes it by hand.
+    fn group_ended(
+        table: &mut ProcessTable,
+        host: &mut Host,
+        group: runtime_core::memory_group::MemoryGroupId,
+    ) {
+        table.settle_memory_group_lifetimes(host);
+        assert_eq!(
+            table.memory_groups().snapshot(group).map(|_| ()),
+            Err(Errno::ENOENT)
+        );
+    }
+
     #[test]
     fn grouped_thread_exit_keeps_admission_until_exact_worker_fence() {
         let (table, mut host, pid, _, _guard) = fixture();
-        let limits = runtime_core::memory_group::MemoryGroupLimits {
-            maximum_pages: 1024,
-            maximum_processes: 4,
-            maximum_tasks: 8,
-        };
-        let group = match table.memory_groups().create(limits) {
-            Err(Errno::ENOTSUP) => {
-                table.memory_groups().configure(8192, 64).unwrap();
-                table.memory_groups().create(limits).unwrap()
-            }
-            result => result.unwrap(),
-        };
+        let group = group_for(table, &mut host, pid);
         let main = table.prepare_process_memory_group(group, pid).unwrap();
         table.memory_groups().start(main).unwrap();
         let tid = table.create_thread(pid, pid, 0x8000, 0, 0x3000).unwrap();
@@ -238,25 +273,13 @@ mod tests {
         table.memory_groups().begin_retirement(main).unwrap();
         table.memory_groups().retire_quiescent(main).unwrap();
         assert!(table.remove_process_with_io(pid, &mut host).is_some());
-        table.memory_groups().seal(group).unwrap();
-        table.memory_groups().remove_empty(group).unwrap();
+        group_ended(table, &mut host, group);
     }
 
     #[test]
     fn never_constructed_group_thread_rolls_back_through_normal_thread_cleanup() {
         let (table, mut host, pid, _, _guard) = fixture();
-        let limits = runtime_core::memory_group::MemoryGroupLimits {
-            maximum_pages: 1024,
-            maximum_processes: 4,
-            maximum_tasks: 8,
-        };
-        let group = match table.memory_groups().create(limits) {
-            Err(Errno::ENOTSUP) => {
-                table.memory_groups().configure(8192, 64).unwrap();
-                table.memory_groups().create(limits).unwrap()
-            }
-            result => result.unwrap(),
-        };
+        let group = group_for(table, &mut host, pid);
         let main = table.prepare_process_memory_group(group, pid).unwrap();
         table.memory_groups().start(main).unwrap();
         let tid = table.create_thread(pid, pid, 0x8000, 0, 0x3000).unwrap();
@@ -268,8 +291,7 @@ mod tests {
         table.memory_groups().begin_retirement(main).unwrap();
         table.memory_groups().retire_quiescent(main).unwrap();
         assert!(table.remove_process_with_io(pid, &mut host).is_some());
-        table.memory_groups().seal(group).unwrap();
-        table.memory_groups().remove_empty(group).unwrap();
+        group_ended(table, &mut host, group);
     }
     use crate::{
         exec_target::{PreparedExecOwner, PreparedExecTarget},

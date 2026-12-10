@@ -229,10 +229,6 @@ impl ProcessTable {
         requested: Option<u32>,
         cloexec: bool,
     ) -> Result<i32, Errno> {
-        // A group the host created for itself is not a guest's to open.
-        if self.memory_groups().host_owned(group)? {
-            return Err(Errno::EACCES);
-        }
         let identity = self.memory_groups().identity(group)?;
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         let granted = identity.rights_for(
@@ -623,7 +619,6 @@ impl ProcessTable {
     /// - A committed exec names its group; no other admits it.
     /// - A root the host attached from bytes has no exec to commit. Its
     ///   admission is its exec, so its exec memory group names the group.
-    /// - A group the host created for itself keeps the host's own admission.
     pub(crate) fn validate_memory_group_admission(
         &self,
         group: MemoryGroupId,
@@ -635,7 +630,6 @@ impl ProcessTable {
             Some(hold) if names(hold) => Ok(()),
             Some(_) => Err(Errno::EPERM),
             None if proc.exec_generation == 0 && proc.exec_memory_group.as_ref().is_some_and(names) => Ok(()),
-            None if self.memory_groups_ref().host_owned(group)? => Ok(()),
             None => Err(Errno::EPERM),
         }
     }

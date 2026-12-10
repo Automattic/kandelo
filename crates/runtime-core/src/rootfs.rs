@@ -9152,6 +9152,7 @@ mod tests {
         table.get_mut(pid).unwrap().memory.install_group_linear_layout(crate::memory::linear::InitialLayout {
             initial_pages: 4, maximum_pages: 64, brk_base: 3 * P, mmap_base: 4 * P,
             brk_limit: 64 * P, control_start: 0, control_end: 3 * P }).unwrap();
+        table.join_memory_group_for_test(group, pid);
         let admission = table.prepare_process_memory_group(group, pid).unwrap();
         table.memory_groups().start(admission).unwrap();
         let path = b"/group-read-lease";

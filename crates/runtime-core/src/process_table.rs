@@ -760,6 +760,22 @@ impl ProcessTable {
         (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
     }
 
+    /// Test support: let `pid`'s current image be admitted to `group`. The
+    /// kernel admits an image only to the group its process names: a first
+    /// image by the exec memory group a launched root was given
+    /// (`kernel_memory_group_launch_join`), a later one by the group its
+    /// exec committed into.
+    #[cfg(test)]
+    pub(crate) fn join_memory_group_for_test(&mut self, group: crate::memory_group::MemoryGroupId, pid: u32) {
+        let hold = self.memory_groups.hold(group).expect("the test's group exists");
+        let process = self.get_mut(pid).expect("the test's process exists");
+        if process.exec_generation == 0 {
+            process.exec_memory_group = Some(hold);
+        } else {
+            process.committed_memory_group = Some(hold);
+        }
+    }
+
     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
         &self.memory_groups
     }
