@@ -17,8 +17,10 @@ pub use wasm_posix_shared::memgroup;
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `--new [attributes] -- program [args]`
-    New { attributes: Attributes, program: Vec<String> },
+    /// `--new [attributes] -- program [args]`, or with `join_existing`,
+    /// `-n NAME --create [attributes] -- program [args]`: join the group
+    /// NAME, creating it with these attributes if it does not exist.
+    New { attributes: Attributes, join_existing: bool, program: Vec<String> },
     /// `-n NAME -- program [args]` or `--id ID -- program [args]`
     Join { group: GroupRef, program: Vec<String> },
     /// `--list`
@@ -85,6 +87,7 @@ Usage:
   kandelo-memgroup --new [--name NAME] [--memory SIZE] [--processes N]
                    [--tasks N] [--mode MODE] [--gpu] -- PROGRAM [ARG...]
   kandelo-memgroup -n NAME -- PROGRAM [ARG...]
+  kandelo-memgroup -n NAME --create [--memory SIZE] ... -- PROGRAM [ARG...]
   kandelo-memgroup --id ID -- PROGRAM [ARG...]
   kandelo-memgroup --list
   kandelo-memgroup --kill NAME|ID
@@ -94,6 +97,8 @@ run in. Members can read and write each other's memory.
 
   --new            create a group for PROGRAM; it ends with its last member
   -n, --name NAME  with --new, name the group; alone, join the group NAME
+  --create         with --name, join the group NAME, or create it with the
+                   attributes given here if it does not exist
   --id ID          join the group with this id
   --memory SIZE    the new group's memory budget (default 64M); a number of
                    bytes, or a number with K, M or G (powers of 1024)
@@ -159,6 +164,7 @@ fn check_name(name: &str) -> Result<(), UsageError> {
 /// Parse the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, UsageError> {
     let mut new = false;
+    let mut create = false;
     let mut list = false;
     let mut kill: Option<GroupRef> = None;
     let mut id: Option<u32> = None;
@@ -193,6 +199,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
             }
             "-h" | "--help" => return Ok(Command::Help),
             "--new" => new = true,
+            "--create" => create = true,
             "--list" => list = true,
             "--kill" => kill = Some(parse_group(&value("--kill")?)),
             "-n" | "--name" => {
@@ -248,7 +255,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
     }
 
     if list || kill.is_some() {
-        if new || program.is_some() || id.is_some() || attributes.name.is_some() || attribute_given.is_some() || (list && kill.is_some()) {
+        if new || create || program.is_some() || id.is_some() || attributes.name.is_some() || attribute_given.is_some() || (list && kill.is_some()) {
             return Err(UsageError("--list and --kill take no other options".into()));
         }
         return Ok(match kill {
@@ -261,15 +268,21 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         Some(program) if !program.is_empty() => program,
         _ => return Err(UsageError("no program to start: end the options with -- PROGRAM [ARG...]".into())),
     };
-    if new {
+    if new && create {
+        return Err(UsageError("--new always creates a group and --create joins one that exists; use one of them".into()));
+    }
+    if new || create {
         if id.is_some() {
-            return Err(UsageError("--id joins an existing group and cannot be used with --new".into()));
+            return Err(UsageError("--id joins an existing group and cannot be used with --new or --create".into()));
         }
-        return Ok(Command::New { attributes, program });
+        if create && attributes.name.is_none() {
+            return Err(UsageError("--create needs --name NAME: the group to join, or to create if it does not exist".into()));
+        }
+        return Ok(Command::New { attributes, join_existing: create, program });
     }
     // Attributes are fixed when a group is created; a join cannot set them.
     if let Some(option) = attribute_given {
-        return Err(UsageError(format!("{option} sets a new group's attributes; use it with --new")));
+        return Err(UsageError(format!("{option} sets a new group's attributes; use it with --new or --create")));
     }
     let group = match (attributes.name, id) {
         (Some(_), Some(_)) => return Err(UsageError("name the group with --name or --id, not both".into())),
@@ -354,7 +367,7 @@ mod tests {
     fn new_takes_attributes_and_a_program() {
         assert_eq!(
             parse(&args(&["--new", "--", "sway"])),
-            Ok(Command::New { attributes: Attributes::default(), program: args(&["sway"]) }),
+            Ok(Command::New { attributes: Attributes::default(), join_existing: false, program: args(&["sway"]) }),
         );
         let parsed = parse(&args(&[
             "--new", "--name", "build", "--memory=128M", "--processes", "8", "--tasks", "32", "--mode", "750", "--gpu",
@@ -369,13 +382,25 @@ mod tests {
                 mode: 0o750,
                 gpu: true,
             },
+            join_existing: false,
             program: args(&["make", "-j4"]),
         }));
         // Everything after -- belongs to the program, options included.
         assert_eq!(
             parse(&args(&["--new", "--", "prog", "--new", "--list"])),
-            Ok(Command::New { attributes: Attributes::default(), program: args(&["prog", "--new", "--list"]) }),
+            Ok(Command::New { attributes: Attributes::default(), join_existing: false, program: args(&["prog", "--new", "--list"]) }),
         );
+        // --create joins NAME, or creates it with these attributes.
+        assert_eq!(
+            parse(&args(&["-n", "display", "--create", "--memory", "512M", "--gpu", "--", "sway"])),
+            Ok(Command::New {
+                attributes: Attributes { name: Some("display".into()), memory_bytes: 512 << 20, gpu: true, ..Attributes::default() },
+                join_existing: true,
+                program: args(&["sway"]),
+            }),
+        );
+        assert!(parse(&args(&["--create", "--", "sway"])).is_err());
+        assert!(parse(&args(&["--new", "--create", "-n", "x", "--", "sway"])).is_err());
     }
 
     #[test]

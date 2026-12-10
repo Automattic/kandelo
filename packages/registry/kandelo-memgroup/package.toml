@@ -12,7 +12,7 @@ kind = "program"
 # name).
 name = "kandelo-memgroup"
 version = "0.1.0"
-kernel_abi = 54
+kernel_abi = 56
 arches = ["wasm32"]
 depends_on = []
 
