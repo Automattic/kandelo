@@ -54,8 +54,9 @@ describe("WordPress product source layout", () => {
       mkdirSync(tables);
       writeFileSync(original, content, { mode: 0o444 });
       chmodSync(includes, 0o555);
-      writeFileSync(join(tables, "mysql_system_tables.sql"), "");
-      writeFileSync(join(tables, "mysql_system_tables_data.sql"), "");
+      writeFileSync(join(tables, "mysql_system_tables.sql"), "-- system table definitions");
+      writeFileSync(join(tables, "mysql_performance_tables.sql"), "-- performance schema definitions");
+      writeFileSync(join(tables, "mysql_system_tables_data.sql"), "-- initial system table data");
 
       const script = fileURLToPath(new URL("../../images/vfs/scripts/stage-wordpress-build.ts", import.meta.url));
       const result = spawnSync(process.execPath, ["--import", "tsx", script, "sources", stage, tables], {
@@ -63,6 +64,14 @@ describe("WordPress product source layout", () => {
         env: { ...process.env, WASM_POSIX_DEP_SOURCE_DIR: source },
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(stage, "bootstrap-sql"), "utf8")).toBe([
+        "use mysql;",
+        "-- system table definitions",
+        "-- performance schema definitions",
+        "-- initial system table data",
+        "CREATE DATABASE IF NOT EXISTS wordpress;",
+        "",
+      ].join("\n"));
       expect(readFileSync(staged, "utf8")).toContain("'p:' . $host");
       expect(readFileSync(original, "utf8")).toBe(content);
       expect(statSync(staged).mode & 0o777).toBe(0o444);

@@ -17,12 +17,25 @@ outputs = [
   "mariadb-admin",
   "mariadb-binlog",
   "mariadb-check",
+  "mariadb-conv",
   "mariadb-dump",
+  "mariadb-plugin",
   "mariadb-show",
   "mariadb-slap",
   "mariadb-tzinfo-to-sql",
   "mariadb-upgrade",
   "my_print_defaults",
+  "mariadb-client-test",
+  "mariadb-import",
+  "perror",
+  "replace",
+  "aria_chk",
+  "aria_pack",
+  "myisam_ftdump",
+  "myisamchk",
+  "myisamlog",
+  "myisampack",
+  "my_safe_process",
   "mariadb-errmsg",
 ]
 source_roles = ["system-tables", "test-suite"]
@@ -68,6 +81,13 @@ materialization = "embedded"
 [[software.package]]
 name = "diffutils"
 outputs = ["diff"]
+source_roles = []
+role = "runtime"
+materialization = "embedded"
+
+[[software.package]]
+name = "patch"
+outputs = ["patch"]
 source_roles = []
 role = "runtime"
 materialization = "embedded"

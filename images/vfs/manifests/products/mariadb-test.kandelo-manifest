@@ -252,18 +252,43 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 /usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
 /usr/bin/mariadb f 0755 artifact=mariadb package=mariadb
 /usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb
+/usr/bin/mariadb-test l 0777 target=/usr/bin/mysqltest package=mariadb
 /etc/mariadb d 0755
 
 # @section maintenance
 /usr/bin/mariadb-admin f 0755 artifact=mariadb-admin.wasm package=mariadb
 /usr/bin/mariadb-binlog f 0755 artifact=mariadb-binlog.wasm package=mariadb
 /usr/bin/mariadb-check f 0755 artifact=mariadb-check.wasm package=mariadb
+/usr/bin/mariadb-conv f 0755 artifact=mariadb-conv.wasm package=mariadb
 /usr/bin/mariadb-dump f 0755 artifact=mariadb-dump.wasm package=mariadb
+/usr/bin/mariadb-plugin f 0755 artifact=mariadb-plugin.wasm package=mariadb
 /usr/bin/mariadb-show f 0755 artifact=mariadb-show.wasm package=mariadb
 /usr/bin/mariadb-slap f 0755 artifact=mariadb-slap.wasm package=mariadb
 /usr/bin/mariadb-tzinfo-to-sql f 0755 artifact=mariadb-tzinfo-to-sql.wasm package=mariadb
 /usr/bin/mariadb-upgrade f 0755 artifact=mariadb-upgrade.wasm package=mariadb
 /usr/bin/my_print_defaults f 0755 artifact=my_print_defaults.wasm package=mariadb
+/usr/bin/mariadb-client-test f 0755 artifact=mariadb-client-test.wasm package=mariadb
+# Upstream 10.5 mysql-test-run still looks for the original program name.
+/usr/bin/mysql_client_test l 0777 target=/usr/bin/mariadb-client-test package=mariadb
+/usr/bin/mariadb-import f 0755 artifact=mariadb-import.wasm package=mariadb
+/usr/bin/perror f 0755 artifact=perror.wasm package=mariadb
+/usr/bin/replace f 0755 artifact=replace.wasm package=mariadb
+/usr/bin/aria_chk f 0755 artifact=aria_chk.wasm package=mariadb
+/usr/bin/aria_pack f 0755 artifact=aria_pack.wasm package=mariadb
+/usr/bin/myisam_ftdump f 0755 artifact=myisam_ftdump.wasm package=mariadb
+/usr/bin/myisamchk f 0755 artifact=myisamchk.wasm package=mariadb
+/usr/bin/myisamlog f 0755 artifact=myisamlog.wasm package=mariadb
+/usr/bin/myisampack f 0755 artifact=myisampack.wasm package=mariadb
+/usr/mysql-test/lib/My/SafeProcess/my_safe_process f 0755 artifact=my_safe_process.wasm package=mariadb
+/usr/bin/patch f 0755 artifact=patch package=patch
+/usr/share/mysql/fill_help_tables.sql f 0644 artifact=system-tables artifact_src=fill_help_tables.sql package=mariadb
+/usr/share/mysql/maria_add_gis_sp_bootstrap.sql f 0644 artifact=system-tables artifact_src=maria_add_gis_sp_bootstrap.sql package=mariadb
+/usr/share/mysql/mysql_fix_privilege_tables.sql f 0644 artifact=system-tables artifact_src=mysql_fix_privilege_tables.sql package=mariadb
+/usr/share/mysql/mysql_performance_tables.sql f 0644 artifact=system-tables artifact_src=mysql_performance_tables.sql package=mariadb
+/usr/share/mysql/mysql_system_tables.sql f 0644 artifact=system-tables artifact_src=mysql_system_tables.sql package=mariadb
+/usr/share/mysql/mysql_system_tables_data.sql f 0644 artifact=system-tables artifact_src=mysql_system_tables_data.sql package=mariadb
+/usr/share/mysql/mysql_test_data_timezone.sql f 0644 artifact=system-tables artifact_src=mysql_test_data_timezone.sql package=mariadb
+/usr/share/mysql/mysql_test_db.sql f 0644 artifact=system-tables artifact_src=mysql_test_db.sql package=mariadb
 
 # @section services
 /etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/boot
