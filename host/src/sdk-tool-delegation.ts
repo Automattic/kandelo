@@ -13,16 +13,18 @@
  * guest exactly as it would have.
  *
  * This service provides what only the host can: the connection, a native
- * copy of the guest's SDK read out of the guest filesystem, the operator's
- * configuration, the supervisor's reports to `onDecision`, and killing
- * native processes when the machine goes away.
+ * copy of the guest's SDK read out of the guest filesystem, a private
+ * temporary directory and SDK glue cache, the operator's configuration, the
+ * supervisor's reports to `onDecision`, and killing native processes when
+ * the machine goes away.
  *
  * Trust boundary: a delegated tool acts with the host user's permissions on
  * the host-backed mounts, not with the guest's credentials, and any guest
  * process can ask; the program list decides which runs are eligible, not
  * who asks. What a guest can obtain is a run of one of the native driver's
  * five SDK tool modes, which the supervisor confines with an operating
- * system sandbox to the mounts, the SDK copy and the native toolchain.
+ * system sandbox to the mounts, the SDK copy, this service's private
+ * temporary directory and glue cache, and the native toolchain.
  * See docs/sdk-guide.md, "Running SDK tools natively".
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -177,7 +179,10 @@ export class SdkToolDelegationService {
     return service;
   }
 
-  /** Stop answering, kill native tools still running, remove the SDK copy. */
+  /**
+   * Stop answering, kill native tools still running, remove the SDK copy
+   * and the glue cache.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -211,6 +216,9 @@ export class SdkToolDelegationService {
 
   /** @internal */
   get driver(): string { return this.options.driver; }
+
+  /** @internal The SDK glue cache this service's links share. */
+  get glueCache(): string { return join(this.work, "glue-cache"); }
 
   /** @internal */
   get operatorEnv(): Record<string, string> {
@@ -259,6 +267,11 @@ export class SdkToolDelegationService {
 
     const tmp = join(this.work, "tmp");
     mkdirSync(tmp, { recursive: true });
+    // Links reuse the SDK glue objects an earlier link compiled
+    // (crates/kandelo-cc/src/glue_cache.rs). The cache is this service's:
+    // it holds only what this machine's links compiled, lasts as long as the
+    // service, and is removed with its work directory.
+    mkdirSync(this.glueCache, { recursive: true });
     for (const mount of this.mounts) {
       fields.push(["mount", `${mount.readonly ? "ro" : "rw"} ${mount.mountPoint} ${mount.hostPath}`]);
     }
@@ -269,6 +282,7 @@ export class SdkToolDelegationService {
     fields.push(["sdk-glue", real(glue)]);
     fields.push(["translate", `${nativeResource} ${guestResource}`]);
     fields.push(["tmpdir", real(tmp)]);
+    fields.push(["glue-cache", real(this.glueCache)]);
     for (const [key, value] of Object.entries(this.operatorEnv)) {
       if (!key.includes("=") && !key.includes("\0") && !value.includes("\0")) {
         fields.push(["tool-env", `${key}=${value}`]);
