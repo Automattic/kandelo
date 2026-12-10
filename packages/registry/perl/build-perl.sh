@@ -115,6 +115,29 @@ if [ ! -d "$SRC_DIR" ]; then
     find "$SRC_DIR" ! -type l -exec chmod u+rwX,go-w {} +
     # perl-cross supplies its own copies of the GNU config helpers.
     kandelo_package_refresh_gnu_config "$SRC_DIR"
+    # Kandelo reports variable-length AF_UNIX addresses, including abstract
+    # names. Use the upstream Linux decoding branches for the guest target.
+    python3 - "$SRC_DIR/cpan/Socket/Socket.xs" << 'PYSOCKET'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+source = path.read_text()
+start = source.index("\nunpack_sockaddr_un(sun_sv)")
+end = source.index("\nvoid\n", start)
+# The two Linux guards belong to the address-length and abstract-name paths.
+length_guard = "#   if defined(__linux__)"
+abstract_guard = "#   ifdef __linux__"
+socket_decode = source[start:end]
+for old, new in (
+    (length_guard, length_guard + " || defined(__kandelo__)"),
+    (abstract_guard, "#   if defined(__linux__) || defined(__kandelo__)"),
+):
+    if socket_decode.count(old) != 1:
+        sys.exit(f"Expected one Perl Unix socket guard: {old}")
+    socket_decode = socket_decode.replace(old, new, 1)
+path.write_text(source[:start] + socket_decode + source[end:])
+PYSOCKET
 
     # perl-cross uses GNU-sed-only `\s` escapes in version detection, module
     # list normalization, and its manifest source list. BSD sed treats `\s`
@@ -432,7 +455,7 @@ if [ ! -f config.sh ]; then
         -Dranlib=wasm32posix-ranlib \
         -Dnm=wasm32posix-nm \
         -Doptimize="-O2 -fno-strict-aliasing" \
-        -Dccflags="-D_GNU_SOURCE -DNO_ENV_ARRAY_IN_MAIN -fvisibility=default" \
+        -Dccflags="-D_GNU_SOURCE -D__kandelo__=1 -DNO_ENV_ARRAY_IN_MAIN -fvisibility=default" \
         -Dldflags="" \
         -Dlddlflags="" \
         -Dccdlflags="" \
@@ -497,6 +520,10 @@ if [ ! -f config.sh ]; then
         -Dd_usleep=define \
         -Dd_usleepproto=define \
         -Dd_clock_gettime=define \
+        -Dd_times=define \
+        -Di_systimes=define \
+        -Dd_crypt=define \
+        -Di_crypt=define \
         \
         -Dd_socket=define \
         -Dd_oldsock=undef \
@@ -627,8 +654,6 @@ if [ ! -f config.sh ]; then
         -Dd_msgsnd=undef \
         -Dd_msgrcv=undef \
         \
-        -Dd_crypt=undef \
-        -Dd_times=undef \
         -Dd_system=undef \
         2>&1 | tee "$CONFIGURE_LOG" | tail -50
 
