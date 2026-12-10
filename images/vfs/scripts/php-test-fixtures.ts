@@ -81,6 +81,18 @@ export function preparePhpTestFixtures(
   // and browser VFS images all exercise the same maintained fixture.
   patchNoPharFixture(sourceRoot);
 
+  // This case tests open_basedir's FILE restriction. Use HTTP as the
+  // supported non-FILE control because this libcurl build omits DICT.
+  const curlProtocolFixture = join(sourceRoot, "ext/curl/tests/curl_basic_028.phpt");
+  if (existsSync(curlProtocolFixture)) {
+    const source = readFileSync(curlProtocolFixture, "latin1");
+    const updated = source.replace(
+      /(\bCURLOPT_PROTOCOLS_STR, "(?:FilE,)?)DICT(?=")/g,
+      "$1HTTP",
+    );
+    if (updated !== source) writeFileSync(curlProtocolFixture, updated, "latin1");
+  }
+
   // PHP 8.3.15's FPM test fixtures need small harness-side maintenance under
   // Kandelo:
   // - ext/opcache/tests/preload_user_004.phpt calls FPM\Tester::getLogLines(),

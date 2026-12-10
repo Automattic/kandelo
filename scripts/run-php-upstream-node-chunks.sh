@@ -17,6 +17,7 @@ out_dir=""
 force=0
 summary_only=0
 rebuild_vfs=0
+keep_going=0
 
 die() {
   echo "run-php-upstream-node-chunks: $*" >&2
@@ -44,6 +45,7 @@ Options:
   --start-offset <n>           Start at global sorted PHPT offset (default: 0)
   --out-dir <dir>              Output directory (default: /tmp/kandelo-php-<host>-chunks-<timestamp>)
   --force                      Re-run chunks even if their .done marker exists
+  --keep-going                 Continue after a complete chunk records test failures
   --summary-only               Aggregate an existing --out-dir without running chunks
   --rebuild-vfs                Rebuild the browser PHPT VFS image before running
   -h, --help                   Show this help
@@ -79,6 +81,7 @@ while [ "$#" -gt 0 ]; do
     --start-offset) [ "$#" -ge 2 ] || die "--start-offset needs a value"; start_offset="$2"; shift 2 ;;
     --out-dir) [ "$#" -ge 2 ] || die "--out-dir needs a value"; out_dir="$2"; shift 2 ;;
     --force) force=1; shift ;;
+    --keep-going) keep_going=1; shift ;;
     --summary-only) summary_only=1; shift ;;
     --rebuild-vfs) rebuild_vfs=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -238,6 +241,32 @@ if [ "$summary_only" -eq 1 ]; then
   exit 0
 fi
 
+# Exit 1 can also mean that the harness could not run. Continue only
+# when the complete chunk produced distinct test outcomes and real failures.
+complete_failed_chunk() {
+  python3 - "$1" "$2" <<'PYTEST'
+import json
+import sys
+
+failures = {"fail", "bork", "xpass", "time"}
+valid = failures | {"pass", "warn", "skip", "xfail", "unsupported"}
+results = {}
+try:
+    with open(sys.argv[1], encoding="utf-8") as records:
+        for line in records:
+            record = json.loads(line)
+            name, status = record["test"], record["status"]
+            if not isinstance(name, str) or not name or name in results or status not in valid:
+                sys.exit(1)
+            results[name] = status
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+
+sys.exit(0 if len(results) == int(sys.argv[2]) and failures.intersection(results.values()) else 1)
+PYTEST
+}
+
+failed=0
 offset="$start_offset"
 while [ "$offset" -lt "$total" ]; do
   tag=$(printf "%05d" "$offset")
@@ -277,16 +306,24 @@ while [ "$offset" -lt "$total" ]; do
   echo "$status" > "$exit_file"
   if [ "$status" -eq 0 ]; then
     date -u +%Y-%m-%dT%H:%M:%SZ > "$done_file"
-    aggregate || true
-    offset=$((offset + chunk_size))
   else
     echo "chunk offset $offset failed with status $status; see $stderr" >&2
-    aggregate || true
-    exit "$status"
+    remaining=$((total - offset))
+    expected="$chunk_size"
+    if [ "$remaining" -lt "$expected" ]; then expected="$remaining"; fi
+    if [ "$keep_going" -eq 0 ] || [ "$status" -ne 1 ] ||
+        ! complete_failed_chunk "$jsonl" "$expected"; then
+      aggregate || true
+      exit "$status"
+    fi
+    failed=1
   fi
+  aggregate || true
+  offset=$((offset + chunk_size))
 done
 
 {
   echo "FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >> "$metadata"
 aggregate
+exit "$failed"

@@ -1254,7 +1254,7 @@ for lib in libc++.a libc++abi.a libc++-pic.a libc++abi-pic.a; do
     : >"$php_libcxx/lib/$lib"
 done
 printf 'php libcxx header\n' >"$php_libcxx/include/c++/v1/memory"
-for dep in zlib sqlite openssl libxml2 libiconv libzip libcurl icu; do
+for dep in zlib sqlite openssl libxml2 libiconv libzip libcurl icu libpng libjpeg-turbo; do
     mkdir -p "$php_fixture/$dep/lib" "$php_fixture/$dep/include" \
         "$php_fixture/$dep/share"
 done
@@ -1265,6 +1265,8 @@ done
 : >"$php_fixture/libiconv/lib/libiconv.a"
 : >"$php_fixture/libzip/lib/libzip.a"
 : >"$php_fixture/libcurl/lib/libcurl.a"
+: >"$php_fixture/libpng/lib/libpng16.a"
+: >"$php_fixture/libjpeg-turbo/lib/libjpeg.a"
 for lib in libicuuc.a libicui18n.a libicuio.a libicudata.a; do
     : >"$php_fixture/icu/lib/$lib"
 done
@@ -1274,12 +1276,18 @@ cat >"$php_fake_bin/curl" <<'SH'
 : >"${KANDELO_UNEXPECTED_CURL:?}"
 exit 97
 SH
-chmod 0755 "$php_fake_bin/curl"
+cat >"$php_fake_bin/cargo" <<'SH'
+#!/usr/bin/env bash
+: >"${KANDELO_UNEXPECTED_CARGO:?}"
+exit 97
+SH
+chmod 0755 "$php_fake_bin/curl" "$php_fake_bin/cargo"
 php_before="$(tree_digest "$php_seed")"
 set +e
 env \
     PATH="$php_fake_bin:$PATH" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/curl-was-called" \
+    KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
     WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
     WASM_POSIX_DEP_NAME=php \
     WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
@@ -1293,6 +1301,8 @@ env \
     WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
     WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
     WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
+    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
     WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
     WASM_POSIX_SYSROOT="$php_seed" \
     WASM_POSIX_KEEP_BUILD_DIR=1 \
@@ -1345,6 +1355,7 @@ env \
     PATH="$php_fake_bin:$PATH" \
     TMPDIR="$php_direct_tmp_link" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/direct-curl-was-called" \
+    KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
     WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
     WASM_POSIX_DEP_ZLIB_DIR="$php_fixture/zlib" \
     WASM_POSIX_DEP_SQLITE_DIR="$php_fixture/sqlite" \
@@ -1354,6 +1365,8 @@ env \
     WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
     WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
     WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
+    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
     WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
     WASM_POSIX_SYSROOT="$php_direct_seed" \
     bash "$php_direct_repo/packages/registry/php/build-php.sh" \
@@ -1364,6 +1377,8 @@ set -e
     fail "PHP direct fixture unexpectedly passed its controlled source boundary"
 [ -f "$php_fixture/direct-curl-was-called" ] ||
     fail "PHP direct fixture did not exercise the ordinary run.sh path"
+[ ! -e "$php_fixture/cargo-was-called" ] ||
+    fail "PHP sysroot fixtures invoked the dependency resolver"
 php_direct_after="$(tree_digest "$php_direct_seed")"
 [ "$php_direct_after" = "$php_direct_before" ] ||
     fail "PHP direct build mutated its shared SDK sysroot"

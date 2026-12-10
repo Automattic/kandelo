@@ -859,11 +859,17 @@ scripts/run-php-upstream-tests.sh --host browser --all --offset 500 --limit 100 
 scripts/run-php-upstream-tests.sh --host node --all --report
 ```
 
+Shared fixture preparation uses HTTP as the positive control in
+`ext/curl/tests/curl_basic_028.phpt`. The PHPT still asserts the warning and
+rejection for FILE under `open_basedir`.
+
 The PHPT harness writes the generated `--FILE--` section as the upstream
 `<test-name>.php` beside each `.phpt` file, then restores any pre-existing file.
 This matches php-src's `run-tests.php` behavior for tests that assert `__FILE__`
-or exception source locations. Browser runs use the same generated path inside
-the `/php-src` VFS image and start a temporary Vite server; set
+or exception source locations. Each Node runner mounts a private copy of
+php-src with exclusive native writers, so guest appends can use the exact
+host-backed append operation. Browser runs use the same generated paths under
+`/var/lib/kandelo-tests/php` in the VFS image and start a temporary Vite server. Set
 `PHP_TEST_VITE_PORT` if port `5201` is occupied. Browser PHPT runs pass Chromium
 Wasm stack-switching flags by default so stack-heavy guest workloads get a
 larger secondary Wasm stack in dedicated workers. Add extra browser flags with
@@ -877,6 +883,8 @@ before comparison, `EXPECTF` placeholders include php-src's `%r...%r` regex and
 `%0` NUL forms, and each PHP process runs with `TEST_PHP_SRCDIR` as its current
 directory so source-root-relative paths such as `./ext/standard/tests/file`
 behave like upstream.
+The harness adds the same `Termsig` line as upstream for shell-style signal
+exits, so comparisons include the guest's termination as well as its output.
 
 | SpiderMonkey smoke | `scripts/run-spidermonkey-unit-tests.sh --host node` | `scripts/run-spidermonkey-unit-tests.sh --host browser` |
 | SpiderMonkey official | `scripts/run-spidermonkey-official-tests.sh --host node --suite both` | Not implemented |
