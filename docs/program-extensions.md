@@ -484,6 +484,140 @@ program-digest input.
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).
 
+## Memory groups version 1
+
+Module `kandelo.memgroup.v1` supplies `__kandelo_memgroup_v1`:
+
+```text
+(arg: pointer, size: i32, op: i32) -> i32
+```
+
+A program uses it to create a [memory group](shared-memory-groups.md), open
+one, select one for its next `exec`, read one's attributes and counts, or stop
+one. The kernel owns groups: it creates them, charges each against the
+machine's budget, checks who may join, and decides at every `exec` and spawn
+whether the new image runs in a group. `<kandelo/memgroup.h>` declares the
+import, the op numbers and the records. It is generated from
+`crates/shared/src/memgroup.rs`, which the kernel and the `kandelo-memgroup`
+utility also use.
+
+Each op takes one record, and `size` must be exactly that record's size. A
+non-negative return is the op's result. An error is a negative errno and does
+not set the caller's `errno`.
+
+| Op | Record | Result |
+|---|---|---|
+| `MEMGROUP_OP_CREATE` | `struct memgroup_create`: memory budget in bytes, process and task quotas, `MEMGROUP_GPU`, mode, optional name, `MEMGROUP_CLOEXEC` | A group descriptor carrying every right |
+| `MEMGROUP_OP_OPEN` | `struct memgroup_open`: a name, or an id when the name is empty; the rights wanted; `MEMGROUP_CLOEXEC` | A group descriptor carrying those rights |
+| `MEMGROUP_OP_SET_EXEC` | `struct memgroup_set_exec`: a descriptor with the join right, or `MEMGROUP_NO_FD` to clear | 0 |
+| `MEMGROUP_OP_STAT` | `struct memgroup_stat`: a descriptor with the read right, or `MEMGROUP_NO_FD` for the caller's own group | 0, and the record filled in |
+| `MEMGROUP_OP_KILL` | `struct memgroup_kill`: a descriptor with the admin right | 0 |
+
+**Sizes are bytes.** A budget is stated and reported in bytes. The kernel
+rounds a requested budget up to its allocation granule (64 KiB on the
+WebAssembly hosts) and reserves the rounded size, which `STAT` reports. A
+budget of zero, or one below 128 KiB or above 4 GiB, is `EINVAL`. A budget
+the machine cannot hold is `ENOMEM`; it is never reduced to fit.
+
+**Attributes are fixed at creation.** A group's budget is the declared
+maximum of the shared memory behind it, which cannot change once that memory
+exists. Quotas, the GPU attribute, the owner and the mode are fixed with it.
+
+**Descriptors.** A group descriptor is an open file description. `close`,
+`dup`, `fcntl(F_GETFD/F_SETFD)`, `fstat` (the group's owner and mode) and
+`SCM_RIGHTS` work on it, and `fork` and `exec` inherit it subject to
+`FD_CLOEXEC`. `read` fails with `EINVAL`, `lseek` with `ESPIPE` and `ioctl`
+with `ENOTTY`. A descriptor carries the rights its opener was granted, so
+passing a descriptor to another process passes those rights. That is the
+delegation mechanism.
+
+**Permissions.** A group has an owner uid, an owner gid and a mode, set from
+its creator's effective ids. `OPEN` checks the requested rights against the
+owner, group or other bits exactly as a file open does, with the caller's
+effective uid, effective gid and supplementary groups. Effective uid 0 is
+granted every right. The mode's `x` bit is the join right, `r` is the read
+right and `w` is the admin right. The default mode in `kandelo-memgroup` is
+`0700`: the owner only. The check happens when a process joins. Members can
+read and write each other's memory from then on, whatever their ids become.
+
+**The exec memory group.** `SET_EXEC` records a group on the calling process.
+The process's next successful `exec` starts its new image in that group and
+clears the record. A failed `exec` keeps it. `fork` and `posix_spawn`
+children inherit it, so a `posix_spawn` child is created in the group. A
+member cannot select a different group: `SET_EXEC` answers `EBUSY`, because
+no `exec` in this version moves a process between groups.
+
+**What `exec` answers.** A program runs in a group only through its grouped
+build (a package's `shared_memory_from` output).
+
+| Situation | Result |
+|---|---|
+| The process asked for a group and the program has a grouped build | The program runs in that group |
+| The process asked for a group and the program has none | `ENOEXEC` |
+| A member starts a program that has a grouped build | The program runs in the member's group |
+| A member starts a program that has none | The program runs as an ordinary process, outside the group |
+| The group is stopping | `EBUSY` |
+| The group is at its process or task quota | `EAGAIN` |
+| A grouped build is stale or does not match its program | `ENOEXEC` |
+
+These are decided before the old image is given up, so a refused `exec`
+returns to its caller. Only a missing grouped build makes a member's program
+ordinary. A full or stopping group never does, so which backend a program
+gets does not depend on how busy the group is. Set-user-ID and set-group-ID
+bits are ignored when the new image runs in a group.
+
+**Lifetime.** A group lives while it has a member, an open descriptor, or a
+process whose exec memory group names it. When the last of those goes the
+kernel seals the group and frees its name. When nothing owns its memory any
+more the kernel drops the memory, removes the group and returns its budget
+to the machine. `KILL` seals a group and sends `SIGKILL` to every member;
+the same rule then removes it.
+
+**Errors.**
+
+| Value | Meaning |
+|---:|---|
+| `-1` | The operation is not permitted |
+| `-2` | No such group |
+| `-9` | The descriptor is not open |
+| `-11` | The group is at a quota |
+| `-12` | The machine's group memory or group count is exhausted |
+| `-13` | The group's mode, or the descriptor's rights, do not allow it |
+| `-14` | The record is not readable and writable |
+| `-16` | The group is stopping; or a member asked for a different group; or another group has the GPU |
+| `-17` | A live group already has that name |
+| `-22` | A bad op, size, flag, name or attribute; or a descriptor that is not a group's |
+| `-24` | The process has too many open files |
+| `-95` | This machine has no memory groups |
+
+**Why an extension.** Memory groups are a Kandelo addition to POSIX, and the
+supported base program surface is frozen. Only a program that manages groups
+imports this, so a host that cannot serve it refuses that program instead of
+failing at first use, and every other program keeps its base identity.
+
+**How the call reaches the kernel.** The process worker serves the import by
+issuing kernel-host request `extension_requests::MEMGROUP_V1` (607) on the
+calling thread's own channel. The kernel stages the record through that
+request's descriptor in `host_abi::EXTENSION_REQUEST_DESCRIPTORS`. The
+worker answers `-22` itself for an op or size that is not in the generated
+table, which bounds what it stages; the kernel checks again. The request
+number and descriptor are kernel-host surface, versioned by
+`HOST_ADAPTER_VERSION`, not by the program digest.
+
+**Read-only views.** The kernel renders the same ledger under procfs:
+
+| Path | Content |
+|---|---|
+| `/proc/kandelo/memgroups/machine` | The machine's total and reserved group memory in bytes, the number of groups and the limit |
+| `/proc/kandelo/memgroups/<id>/status` | One group's name, owner, mode, attributes, state, budget, allocation and counts |
+| `/proc/kandelo/memgroups/<id>/procs` | One member pid per line; needs the read right |
+| `/proc/<pid>/memgroup` | The group of that process's image, and its exec memory group |
+
+The wire contract (op numbers, record sizes and field offsets, flags and
+rights) is recorded under `wire` in `abi/program-extensions.json`. A change to
+it fails `cargo xtask program-extensions --check` until the record is
+regenerated, so it shows in review as the ABI change it is.
+
 ## Side module mapping version 1
 
 An executable that can open a named side module declares
