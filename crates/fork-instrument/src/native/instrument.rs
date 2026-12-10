@@ -84,7 +84,7 @@ fn instrument_inner(
     debug: Option<(crate::debug_info::Limits, bool)>,
     side_storage: Option<&dyn SpoolStorage>,
 ) -> Result<Artifact> {
-    let local = crate::streaming::local_continuation::prepare(input, limits)?;
+    let local = crate::streaming::combined::lower(input, options, limits)?;
     if local.is_some() && debug.is_some_and(|(_, required)| required) {
         bail!("guest-local continuation lowering does not yet produce source maps");
     }

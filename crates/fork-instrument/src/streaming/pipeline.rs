@@ -34,6 +34,8 @@ pub struct PipelineOptions {
     /// An explicit process-memory import for a memoryless source. Source
     /// memory zero remains authoritative when the source already has memory.
     pub staging_memory: Option<wasm_encoder::MemoryType>,
+    /// Also lower the SDK's guest-local continuations in this pass.
+    pub combined: Option<super::combined::CombinedSource>,
 }
 
 /// A frozen native rewrite over borrowed, immutable source bytes. This API

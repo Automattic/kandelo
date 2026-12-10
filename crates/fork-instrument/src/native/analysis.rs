@@ -41,8 +41,9 @@ pub fn analyze<'a>(
         }
     }
     let participates = side_module || dynamic_linker || !entry_imports.is_empty();
+    let whole_tables = side_module || dynamic_linker;
     let reaching = if participates {
-        scan.reaching_from_seeds(seeds, side_module || dynamic_linker)?
+        scan.reaching_from_seeds(seeds.clone(), whole_tables)?
     } else {
         ReachingPlan {
             activations: BTreeSet::new(),
@@ -50,9 +51,11 @@ pub fn analyze<'a>(
             tail_sites: BTreeSet::new(),
         }
     };
+    let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
     let mut analysis = Analysis {
         scan,
         reaching,
+        combined,
         boundaries: BTreeSet::new(),
         decision: Decision {
             participates,
@@ -79,6 +82,52 @@ pub fn analyze<'a>(
         {
             no_fork_entry(&mut analysis);
         }
+    }
+    if let Some(combined) = &analysis.combined {
+        // `combined::lower` pre-lowers only fork-capable main programs.
+        ensure!(
+            participates && !side_module,
+            "pre-lowered continuations require a fork-capable main program"
+        );
+        // One instrumentation for the union of the fork and suspend closures.
+        let local = combined.reaching(&analysis.scan)?;
+        let fork_activations = analysis.reaching.activations.len();
+        if analysis
+            .boundaries
+            .iter()
+            .any(|function| local.activations.contains(function))
+        {
+            // A sink ends a fork child's replay at the sink's frame, but a
+            // continuation running there can still suspend up to its
+            // dispatcher, which would then not be on the child's stack. The
+            // sink proof does not model continuations, so use the unpruned
+            // fork closure.
+            crate::progress::Progress::new("continuations").note(format_args!(
+                "a fork sink lies on a continuation stack; using the full fork closure"
+            ));
+            analysis.reaching = analysis.scan.reaching_from_seeds(seeds, whole_tables)?;
+            analysis.boundaries.clear();
+            analysis.decision.source = PlanSource::Closure;
+        }
+        let local_activations = local.activations.len();
+        let reaching = &mut analysis.reaching;
+        reaching.activations.extend(local.activations);
+        reaching.control_reachable.extend(local.control_reachable);
+        reaching.tail_sites.extend(local.tail_sites);
+        // The dispatcher always hosts the transport that ends a local
+        // capture, and is a fork frame when a continuation forks.
+        reaching.activations.insert(combined.dispatch);
+        reaching.control_reachable.insert(combined.dispatch);
+        reaching.control_reachable.insert(combined.enter);
+        // Suspend is the local capture's leaf, like the fork import: its
+        // callers reach it through transports, and it must re-run fresh on a
+        // replay instead of restoring a frame of its own.
+        reaching.activations.remove(&combined.suspend);
+        reaching.control_reachable.insert(combined.suspend);
+        crate::progress::Progress::new("continuations").note(format_args!(
+            "fork closure {fork_activations}, suspend closure {local_activations}, union {}",
+            reaching.activations.len()
+        ));
     }
     Ok(analysis)
 }

@@ -8,7 +8,10 @@
  * shadow-stack check bounds by the thread's [__stack_limit, __stack_base]
  * window. The provider's own fixture also resumes on pthreads, forks inside
  * a continuation and visits saved roots. The second program never forks, so
- * the driver keeps it unoptimized only because it carries continuations.
+ * the driver keeps it unoptimized only because it carries continuations,
+ * and the instrumenter lowers it without the fork pass. The fork fixtures
+ * check that one instrumentation serves both captures: a fork passes
+ * through running continuations, and each process can suspend them again.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -77,5 +80,35 @@ describe("SDK guest-local continuations", () => {
     });
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe("enter 1 0 steps 2\n");
+  }, 300_000);
+
+  it("forks inside a running continuation; both processes resume it", async () => {
+    const program = buildProgram(
+      "fork-inside",
+      join(repoRoot, "host/test/fixtures/local-continuation-fork-inside.c"),
+    );
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["continuation-fork-inside"],
+      useDefaultRootfs: false,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("child steps 4\nparent steps 4\n");
+  }, 300_000);
+
+  it("forks inside a nested continuation; both processes suspend and finish both", async () => {
+    const program = buildProgram(
+      "fork-nested",
+      join(repoRoot, "host/test/fixtures/local-continuation-fork-nested.c"),
+    );
+    const result = await runCentralizedProgram({
+      programPath: program,
+      argv: ["continuation-fork-nested"],
+      useDefaultRootfs: false,
+      timeout: 60_000,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("child inner 3 outer 2\nparent inner 3 outer 2\n");
   }, 300_000);
 });

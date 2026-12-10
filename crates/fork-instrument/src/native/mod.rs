@@ -44,6 +44,9 @@ pub struct Analysis<'a> {
     pub reaching: ReachingPlan,
     pub boundaries: BTreeSet<u32>,
     pub decision: Decision,
+    /// The SDK continuation provider of a pre-lowered module, instrumented
+    /// together with the fork closure.
+    pub combined: Option<crate::streaming::combined::CombinedSource>,
 }
 
 impl<'a> Analysis<'a> {
@@ -61,6 +64,7 @@ impl<'a> Analysis<'a> {
                 shared_codecs: true,
                 boundaries: self.boundaries,
                 side_module: self.decision.side_module,
+                combined: self.combined,
                 ..Default::default()
             },
             limits,

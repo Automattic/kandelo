@@ -275,6 +275,15 @@ where
     output.instruction(&Instruction::End);
     save_frame(plan, emission, &mut output, limits.output_bytes)?;
     if let Some(boundary) = emission.boundary {
+        if let Some(combined) = runtime.combined {
+            // A sink boundary ends only a fork capture; a local capture
+            // saves the frame like any other and continues. Analysis keeps
+            // sinks off continuation stacks, so this is a backstop.
+            output.instruction(&Instruction::GlobalGet(combined.kind_global));
+            output.instruction(&Instruction::If(BlockType::Empty));
+            output.instruction(&Instruction::Throw(runtime.unwind_tag));
+            output.instruction(&Instruction::End);
+        }
         output.instruction(&Instruction::Call(boundary));
         output.instruction(&ptr_const(plan.environment.pointer, i64::from(layout.size)));
         output.instruction(&Instruction::Call(runtime.frame_next));
