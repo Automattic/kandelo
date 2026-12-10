@@ -44,6 +44,7 @@ depends_on = [
   "kandelo-cc-docs@0.1.0",
   "kandelo-desktop-docs@1.0_beta17",
   "kandelo-exchange-docs@0.1.0",
+  "kandelo-memgroup-docs@0.1.0",
   "less-docs@668",
   "lhasa-docs@0.4.0",
   "linux-run-docs@0.1.0",

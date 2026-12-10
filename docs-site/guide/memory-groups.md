@@ -77,7 +77,8 @@ kandelo-memgroup --kill desktop
 memory in use and member process IDs. `--kill` stops a group: it takes no new
 members and each member is sent `SIGKILL`. The same information is in
 `/proc/kandelo/memgroups/`, and `/proc/PID/memgroup` shows the group one
-process runs in.
+process runs in. `kandelo-memgroup --help` lists every option, and so does
+`man kandelo-memgroup` on a computer that has the manual pages.
 
 ## Who can join a group
 

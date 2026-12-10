@@ -7,7 +7,7 @@
 
 use kandelo_memgroup::memgroup::*;
 use kandelo_memgroup::{
-    Attributes, Command, GroupRef, USAGE, exec_failure_status, explain_exec_error, explain_group_error,
+    Attributes, Command, GroupRef, USAGE, VERSION, exec_failure_status, explain_exec_error, explain_group_error,
     format_size, parse,
 };
 use std::process::ExitCode;
@@ -169,6 +169,10 @@ fn main() -> ExitCode {
     match command {
         Command::Help => {
             print!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Command::Version => {
+            println!("{VERSION}");
             ExitCode::SUCCESS
         }
         Command::List => list(),

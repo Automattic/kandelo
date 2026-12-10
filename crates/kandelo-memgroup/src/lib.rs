@@ -29,6 +29,8 @@ pub enum Command {
     Kill { group: GroupRef },
     /// `--help`
     Help,
+    /// `--version`
+    Version,
 }
 
 /// A group named on the command line.
@@ -82,24 +84,30 @@ impl fmt::Display for UsageError {
     }
 }
 
+/// `kandelo-memgroup --help`. The page `man kandelo-memgroup` shows is laid
+/// out from it: the usage lines, then the one-line summary the page's NAME
+/// line takes, then the description and the options.
 pub const USAGE: &str = "\
-Usage:
-  kandelo-memgroup --new [--name NAME] [--memory SIZE] [--processes N]
-                   [--tasks N] [--mode MODE] [--gpu] -- PROGRAM [ARG...]
-  kandelo-memgroup -n NAME -- PROGRAM [ARG...]
-  kandelo-memgroup -n NAME --create [--memory SIZE] ... -- PROGRAM [ARG...]
-  kandelo-memgroup --id ID -- PROGRAM [ARG...]
-  kandelo-memgroup --list
-  kandelo-memgroup --kill NAME|ID
+Usage: kandelo-memgroup --new [OPTION]... -- PROGRAM [ARG]...
+  or:  kandelo-memgroup --name NAME [--create [OPTION]...] -- PROGRAM [ARG]...
+  or:  kandelo-memgroup --id ID -- PROGRAM [ARG]...
+  or:  kandelo-memgroup --list
+  or:  kandelo-memgroup --kill NAME|ID
 
-Start PROGRAM in a memory group: one shared memory that its member processes
-run in. Members can read and write each other's memory.
+Start a program in a memory group.
+
+A memory group is one shared memory that its member processes run in.
+Members can read and write each other's memory. The user who creates a
+group owns it, and --mode says who else may join it.
 
   --new            create a group for PROGRAM; it ends with its last member
   -n, --name NAME  with --new, name the group; alone, join the group NAME
   --create         with --name, join the group NAME, or create it with the
                    attributes given here if it does not exist
   --id ID          join the group with this id
+
+A new group (--new, or --create when the group does not exist) takes:
+
   --memory SIZE    the new group's memory budget (default 64M); a number of
                    bytes, or a number with K, M or G (powers of 1024)
   --processes N    most member processes at once (default: no quota)
@@ -107,14 +115,25 @@ run in. Members can read and write each other's memory.
   --mode MODE      who may join, read and stop the group, as octal
                    permission bits (default 700: the owner only)
   --gpu            the machine's GPU serves this group (one group at a time)
+
+Without a program:
+
   --list           list the machine's groups and their members
   --kill NAME|ID   stop a group: no new members, and SIGKILL to each member
-  -h, --help       show this text
+  -h, --help       display this help and exit
+  --version        output version information and exit
 
 PROGRAM and the programs it starts stay in the group while they have a build
 for memory groups. A program that has none runs as an ordinary process,
 outside the group. Asking to start such a program in a group is an error.
+
+Exit status is that of PROGRAM, or 125 if kandelo-memgroup itself fails,
+126 if PROGRAM cannot start in the group, and 127 if it is not found.
 ";
+
+/// The first line of `kandelo-memgroup --version`: the command, its package
+/// and that package's version.
+pub const VERSION: &str = concat!("kandelo-memgroup (Kandelo kandelo-memgroup) ", env!("CARGO_PKG_VERSION"));
 
 /// Parse a size: a number of bytes, or a number with a `K`, `M` or `G`
 /// suffix (powers of 1024), optionally followed by `iB` or `B`.
@@ -198,6 +217,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
                 break;
             }
             "-h" | "--help" => return Ok(Command::Help),
+            "--version" => return Ok(Command::Version),
             "--new" => new = true,
             "--create" => create = true,
             "--list" => list = true,
@@ -435,6 +455,21 @@ mod tests {
         }
     }
 
+    /// `kandelo-memgroup-docs` lays the manual page out from this text: the
+    /// usage paragraph, then a paragraph of exactly one line for NAME.
+    #[test]
+    fn help_has_a_usage_paragraph_and_a_one_line_summary() {
+        let mut paragraphs = USAGE.split("\n\n");
+        let usage = paragraphs.next().unwrap();
+        assert!(usage.starts_with("Usage: kandelo-memgroup "));
+        // help2man reads the synopsis from the usage line and the "or:"
+        // lines after it; a wrapped line would end it early.
+        assert!(usage.lines().skip(1).all(|line| line.starts_with("  or:  kandelo-memgroup ")));
+        assert_eq!(paragraphs.next(), Some("Start a program in a memory group."));
+        assert!(USAGE.lines().all(|line| line.len() <= 80), "a help line is wider than a terminal");
+        assert_eq!(VERSION, "kandelo-memgroup (Kandelo kandelo-memgroup) 0.1.0");
+    }
+
     #[test]
     fn list_kill_and_help_stand_alone() {
         assert_eq!(parse(&args(&["--list"])), Ok(Command::List));
@@ -442,6 +477,9 @@ mod tests {
         assert_eq!(parse(&args(&["--kill=7"])), Ok(Command::Kill { group: GroupRef::Id(7) }));
         assert_eq!(parse(&args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(&args(&["--new", "-h", "--", "x"])), Ok(Command::Help));
+        assert_eq!(parse(&args(&["--version"])), Ok(Command::Version));
+        // After `--` every word is the program's.
+        assert!(matches!(parse(&args(&["--new", "--", "x", "--version"])), Ok(Command::New { .. })));
         assert!(parse(&args(&["--list", "--new", "--", "x"])).is_err());
         assert!(parse(&args(&["--list", "--kill", "x"])).is_err());
         assert!(parse(&args(&["--kill", "x", "-n", "y"])).is_err());
