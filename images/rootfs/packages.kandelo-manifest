@@ -220,6 +220,9 @@
 /usr/bin/kandelo-publish f 0755 0 0 artifact=programs/wasm32/kandelo-exchange/kandelo-publish.wasm package=kandelo-exchange lazy_url=binaries/programs/wasm32/kandelo-exchange/kandelo-publish.wasm
 /usr/libexec/kandelo/exchange-save f 0755 0 0 artifact=programs/wasm32/kandelo-exchange/exchange-save.wasm package=kandelo-exchange lazy_url=binaries/programs/wasm32/kandelo-exchange/exchange-save.wasm
 
+# kandelo-memgroup
+/usr/bin/kandelo-memgroup f 0755 0 0 artifact=programs/wasm32/kandelo-memgroup/kandelo-memgroup.wasm package=kandelo-memgroup lazy_url=binaries/programs/wasm32/kandelo-memgroup/kandelo-memgroup.wasm
+
 # attr
 /usr/bin/getfattr f 0755 0 0 artifact=programs/wasm32/attr/getfattr.wasm package=attr lazy_url=binaries/programs/wasm32/attr/getfattr.wasm
 /usr/bin/setfattr f 0755 0 0 artifact=programs/wasm32/attr/setfattr.wasm package=attr lazy_url=binaries/programs/wasm32/attr/setfattr.wasm

@@ -34,7 +34,10 @@ async function group(page: Page) {
   await page.getByRole('tab', { name: 'Config', exact: true }).click();
   const read = () => page.locator('.ktable tbody tr').evaluateAll(rows => Object.fromEntries(rows.flatMap(row => {
     const cells = row.querySelectorAll('td'), name = cells[0]?.textContent ?? '';
-    return cells.length === 2 && name.startsWith('kandelo.memory_group.') ? [[name.slice(21), cells[1].textContent ?? '']] : [];
+    // Rows are `kandelo.memory_group.<id>.<section>.<counter>`, one block
+    // per live group; the desktop's display group is the only one here.
+    return cells.length === 2 && name.startsWith('kandelo.memory_group.')
+      ? [[name.slice(21).replace(/^\d+\./, ''), cells[1].textContent ?? '']] : [];
   })));
   await expect.poll(async () => Number((await read())['backing.maximumPages']), { timeout: 30_000 }).toBe(8192);
   return read();
