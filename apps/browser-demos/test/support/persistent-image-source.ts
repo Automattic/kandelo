@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 
 const fixtureResponseHeaders = new Set([
@@ -48,6 +48,13 @@ export async function startPersistentImageSource(
   let refusedImageRequests = 0;
   const pending = new Set<AbortController>();
   let closing: Promise<void> | undefined;
+  const allowImageRequest = (response: ServerResponse): boolean => {
+    imageRequests++;
+    if (enabled) return true;
+    refusedImageRequests++;
+    response.writeHead(503).end("The persistent computer's installation image is unavailable");
+    return false;
+  };
   const server = createServer(async (request, response) => {
     response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
@@ -57,15 +64,12 @@ export async function startPersistentImageSource(
     if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
     if (request.method !== "GET" && request.method !== "HEAD") { response.writeHead(405).end(); return; }
     const requested = new URL(request.url ?? "/", "http://127.0.0.1");
-    const image = requested.pathname === source.pathname;
-    if (image) {
-      imageRequests++;
-      if (!enabled) {
-        refusedImageRequests++;
-        response.writeHead(503).end("The persistent computer's installation image is unavailable");
-        return;
-      }
-    }
+    const isImagePath = requested.pathname === source.pathname;
+    // Vite can serve a JavaScript URL module at the same path as the image.
+    // A service worker may fetch it with the same destination as a disk read.
+    const urlImport = isImagePath && requested.searchParams.get("import") === ""
+      && requested.searchParams.get("url") === "";
+    if (isImagePath && !urlImport && !allowImageRequest(response)) return;
     const upstream = new URL(source);
     upstream.pathname = requested.pathname;
     upstream.search = requested.search;
@@ -79,6 +83,11 @@ export async function startPersistentImageSource(
       const result = await fetch(upstream, {
         method: request.method, headers: upstreamHeaders, redirect: "error", signal: controller.signal,
       });
+      if (urlImport && !/^(?:application|text)\/javascript(?:;|$)/i.test(result.headers.get("Content-Type") ?? "")
+        && !allowImageRequest(response)) {
+        await result.body?.cancel();
+        return;
+      }
       result.headers.forEach((value, name) => {
         if (!fixtureResponseHeaders.has(name)) response.setHeader(name, value);
       });
