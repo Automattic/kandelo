@@ -7,5 +7,6 @@ inputs = [
   "scripts/install-local-binary.sh",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
-commit      = "efbb2492782c8451e46897135d86c495f137bedc"
-revision    = 1
+commit      = "UNPUBLISHED"
+revision    = 2
+publication_state = "pending"

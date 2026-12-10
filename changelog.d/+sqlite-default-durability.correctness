@@ -1,0 +1,3 @@
+**SQLite uses its upstream durability default again.** The SQLite CLI and
+PHP's PDO SQLite driver now default to `PRAGMA synchronous=FULL` for
+file-backed databases.
