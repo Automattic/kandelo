@@ -261,9 +261,9 @@ async function paint(page: Page, savedPager?: PagerCell, menuEdge?: number): Pro
  * bar. Without the hover, keys meant for a bar menu reach the focused
  * window instead. The tooltip is a popup just above the panel; the
  * cursor stays on the widget inside the panel row. Its dark background
- * can match a dark desktop, so count every changed pixel in the band
- * above the panel (its light label at least) rather than one filled
- * rectangle.
+ * can match a dark desktop. Look for the painted label above the hovered
+ * widget, outside the pointer's row. Task titles can paint narrower labels
+ * than the Start tooltip.
  */
 async function hoverBar(page: Page, frame: Paint, rect: Rect) {
   await releasePointer(page);
@@ -274,7 +274,7 @@ async function hoverBar(page: Page, frame: Paint, rect: Rect) {
   const panelTop = frame.start!.y;
   await expect.poll(async () => {
     const after = (await scene(page).screenshot({ animations: "disabled" })).toString("base64");
-    return page.evaluate(async ([before, after, panelTop]) => {
+    return page.evaluate(async ([before, after, panelTop, widget]) => {
       const decode = async (base64: string) => {
         const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
         const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
@@ -287,18 +287,19 @@ async function hoverBar(page: Page, frame: Paint, rect: Rect) {
       const a = await decode(before), b = await decode(after);
       if (a.width !== b.width || a.height !== b.height) return false;
       const { width } = a;
-      let count = 0, left = width, top = panelTop, right = -1, bottom = -1;
+      const left = Math.max(0, widget.x - widget.width);
+      const right = Math.min(width, widget.x + 2 * widget.width);
+      let count = 0, top = panelTop, bottom = -1;
       for (let y = Math.max(0, panelTop - 150); y < Math.min(panelTop, a.height); y++) {
-        for (let x = 0; x < width; x++) {
+        for (let x = left; x < right; x++) {
           const at = (y * width + x) * 4;
           if (Math.max(...[0, 1, 2].map(c => Math.abs(a.data[at + c] - b.data[at + c]))) <= 35) continue;
           count++;
-          left = Math.min(left, x); right = Math.max(right, x);
           top = Math.min(top, y); bottom = Math.max(bottom, y);
         }
       }
-      return count >= 40 && right - left >= 30 && bottom - top >= 8;
-    }, [before, after, panelTop] as const);
+      return count >= 40 && bottom - top >= 8;
+    }, [before, after, panelTop, rect] as const);
   }, { timeout: 30_000, intervals: [250, 500, 1_000] }).toBe(true);
 }
 
@@ -370,81 +371,98 @@ async function paintWithTasks(page: Page, count: number): Promise<Paint> {
   return frame!;
 }
 
+async function hasFocusedTaskWidget(page: Page, rect: Rect) {
+  const png = await scene(page).screenshot({ animations: "disabled" });
+  return page.evaluate(async ([base64, rect]) => {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    const { data } = context.getImageData(rect.x, rect.y, rect.width, rect.height);
+    bitmap.close();
+    let focused = 0;
+    // sfwbar.config: button#taskbar_item.focused is #40516b.
+    for (let at = 0; at < data.length; at += 4)
+      if (Math.abs(data[at] - 64) <= 3 && Math.abs(data[at + 1] - 81) <= 3
+        && Math.abs(data[at + 2] - 107) <= 3) focused++;
+    return focused > rect.width * rect.height * 0.4;
+  }, [png.toString("base64"), rect] as const);
+}
+
+async function focusedSwayClient(page: Page, panelTop: number) {
+  const png = await scene(page).screenshot({ animations: "disabled" });
+  return page.evaluate(async ([base64, panelTop]) => {
+    const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0);
+    const { width, height, data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+    bitmap.close();
+    const blue = (x: number, y: number) => {
+      const at = (y * width + x) * 4;
+      return Math.abs(data[at] - 40) <= 2 && Math.abs(data[at + 1] - 85) <= 2
+        && Math.abs(data[at + 2] - 119) <= 2;
+    };
+    for (let y = 0; y < Math.min(height, panelTop); y++) {
+      let start = -1;
+      for (let x = 0; x <= width; x++) {
+        const focused = x < width && blue(x, y);
+        if (focused && start < 0) start = x;
+        if (!focused && start >= 0) {
+          if (x - start > 100) {
+            let bottom = y;
+            while (bottom < panelTop && blue(x - 3, bottom)) bottom++;
+            return { client: { x: start, y: bottom + 1, width: x - start,
+                height: panelTop - bottom - 1 } };
+          }
+          start = -1;
+        }
+      }
+    }
+    return null;
+  }, [png.toString("base64"), panelTop] as const);
+}
+
 /** Task activation precedes the on-demand layer's keyboard handoff. Leave
  * its hover area, then observe the selected client's own focused cursor. */
 async function focusTask(page: Page, frame: Paint, rect: Rect, compositor: "sway" | "labwc") {
+  await dismissCaptureAlert(page);
+  const panelTop = frame.start!.y;
+  // The panel can paint a selected task before Sway changes the focused
+  // titlebar. If we click a different task, fence that change in both places.
+  const switchingTask = frame.tasks.length > 1 && !(await hasFocusedTaskWidget(page, rect));
+  const previous = compositor === "sway" && switchingTask ? await focusedSwayClient(page, panelTop) : null;
+  if (switchingTask) await hoverBar(page, frame, rect);
   await clickRect(page, frame, rect);
   await releasePointer(page);
   const box = (await scene(page).boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.6,
     box.y + (rect.y + rect.height / 2) * box.height / frame.height);
-  await expect.poll(async () => {
-    const png = await scene(page).screenshot({ animations: "disabled" });
-    return page.evaluate(async ([base64, rect]) => {
-      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
-      context.drawImage(bitmap, 0, 0);
-      const { data } = context.getImageData(rect.x, rect.y, rect.width, rect.height);
-      bitmap.close();
-      let focused = 0;
-      // sfwbar.config: button#taskbar_item.focused is #40516b.
-      for (let at = 0; at < data.length; at += 4)
-        if (Math.abs(data[at] - 64) <= 3 && Math.abs(data[at + 1] - 81) <= 3
-          && Math.abs(data[at + 2] - 107) <= 3) focused++;
-      return focused > rect.width * rect.height * 0.4;
-    }, [png.toString("base64"), rect] as const);
-  }, { timeout: 30_000, intervals: [250, 500, 1_000] }).toBe(true);
-  await waitForFootKeyboardFocus(page, frame, compositor);
+  await expect.poll(() => hasFocusedTaskWidget(page, rect),
+    { timeout: 30_000, intervals: [250, 500, 1_000] }).toBe(true);
+  await waitForFootKeyboardFocus(page, frame, compositor, previous?.client);
 }
 
-async function waitForFootKeyboardFocus(page: Page, frame: Paint, compositor: "sway" | "labwc") {
-  // Native capture can be refused after an automated immediate release.
-  // Its persistent DOM alert covers titlebar pixels in locator screenshots.
-  // Dismiss through the real control before measuring the guest's bounds.
+async function dismissCaptureAlert(page: Page) {
+  // Moving the pointer to the alert over the canvas can change Sway's
+  // focused window before the keyboard handoff. Activate it with the keyboard.
   const captureAlert = page.getByRole("button", { name: "Dismiss pointer lock error", exact: true });
-  if (await captureAlert.isVisible()) await captureAlert.click();
+  if (await captureAlert.isVisible()) await captureAlert.press("Enter");
+}
+
+async function waitForFootKeyboardFocus(page: Page, frame: Paint, compositor: "sway" | "labwc", previous?: Rect) {
+  await dismissCaptureAlert(page);
   await scene(page).focus();
   const box = (await scene(page).boundingBox())!;
-  let target: Rect | null;
+  let target: Rect | null = null;
   if (compositor === "sway") {
-    // The task's selected state acknowledges activation, while the panel
-    // can still own keyboard focus. The default focused titlebar is
-    // #285577; read its bounds to identify the already-selected client before
-    // entering that client and checking its keyboard-focus cursor.
-    const png = await scene(page).screenshot({ animations: "disabled" });
-    const title = await page.evaluate(async ([base64, panelTop]) => {
-      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-      const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
-      ctx.drawImage(bitmap, 0, 0);
-      const { width, height, data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      bitmap.close();
-      const blue = (x: number, y: number) => {
-        const at = (y * width + x) * 4;
-        return Math.abs(data[at] - 40) <= 2 && Math.abs(data[at + 1] - 85) <= 2
-          && Math.abs(data[at + 2] - 119) <= 2;
-      };
-      for (let y = 0; y < Math.min(height, panelTop); y++) {
-        let start = -1;
-        for (let x = 0; x <= width; x++) {
-          const focused = x < width && blue(x, y);
-          if (focused && start < 0) start = x;
-          if (!focused && start >= 0) {
-            if (x - start > 100) {
-              let bottom = y;
-              while (bottom < panelTop && blue(x - 3, bottom)) bottom++;
-              return { client: { x: start, y: bottom + 1, width: x - start,
-                  height: panelTop - bottom - 1 } };
-            }
-            start = -1;
-          }
-        }
-      }
-      return null;
-    }, [png.toString("base64"), frame.start!.y] as const);
-    expect(title, "selected Sway client has a painted focused titlebar").not.toBeNull();
-    target = title!.client;
+    await expect.poll(async () => {
+      const title = await focusedSwayClient(page, frame.start!.y);
+      if (title === null) return false;
+      if (previous && previous.x === title.client.x && previous.y === title.client.y) return false;
+      target = title.client;
+      return true;
+    }, { timeout: 30_000, message: "selected Sway client has a painted focused titlebar" }).toBe(true);
   } else {
     // Labwc raises the activated client. Its foreground Foot body is the
     // largest connected dark client, independent of the panel highlight.
@@ -601,7 +619,7 @@ for (const compositor of ["sway", "labwc"] as const) {
     const box = (await scene(page).boundingBox())!;
     await scene(page).click({ position: { x: (bounds.x + 30) * box.width / first.width,
       y: (bounds.y + 30) * box.height / first.height } });
-    await typePhysicalText(page, "PS1=; mark=first; printf '\\033]0;FIRST\\007\\033[48;2;220;30;30mFIRST_READY\\033[0m\\n'\n", { delay: 20 });
+    await typePhysicalText(page, "PS1=; tty > /tmp/sfwbar-first-tty; printf '\\033]0;FIRST\\007\\033[48;2;220;30;30mFIRST_READY\\033[0m\\n'\n", { delay: 20 });
     await expect.poll(async () => (await paint(page)).red, { timeout: 60_000 }).toBeGreaterThan(200);
 
     await expect.poll(async () => (await paint(page)).pager !== null, { timeout: 60_000 }).toBe(true);
@@ -680,26 +698,26 @@ for (const compositor of ["sway", "labwc"] as const) {
     // Only the separately measured native pager ROI is excluded.
     await expect.poll(async () => (await paint(page)).tasks.length, { timeout: 60_000 }).toBe(2);
     await processes(page, 2);
-    // Inspecting processes moved browser focus to the dock. Restore only DOM
-    // keyboard focus, preserving the compositor's newly activated client.
+    // Inspecting processes moved browser focus to the dock. Restore DOM
+    // focus, then use the task buttons below to identify each client.
     await scene(page).focus();
-    await typePhysicalText(page, "PS1=; mark=second; printf '\\033]0;SECOND\\007\\033[48;2;30;50;220mSECOND_READY\\033[0m\\n'\n", { delay: 20 });
+    await typePhysicalText(page, "PS1=; printf '\\033]0;SECOND\\007\\033[48;2;30;50;220mSECOND_READY\\033[0m\\n'\n", { delay: 20 });
     await expect.poll(async () => (await paint(page)).blue, { timeout: 90_000 }).toBeGreaterThan(200);
     await expect.poll(async () => (await paint(page)).tasks.length, { timeout: 60_000 }).toBe(2);
 
     // Click actual title glyph runs rather than assumed taskbar cell widths.
-    // The two saved shell variables must differ: a focus repaint, key echo,
+    // Record the focused shell's actual PTY. A focus repaint, key echo,
     // or writing twice to the same PTY cannot pass the final file assertions.
     let tasks = await paintWithTasks(page, 2);
     await focusTask(page, tasks, tasks.tasks[0], compositor);
-    await typePhysicalText(page, "printf 'LEFT:%s\\n' \"$mark\" > /tmp/sfwbar-left; "
+    await typePhysicalText(page, "tty > /tmp/sfwbar-left; "
       + "printf '\\033[48;2;30;180;60mFOCUSED_LEFT\\033[0m\\n'\n", { delay: 20 });
     await expect.poll(async () => (await paint(page)).green, { timeout: 60_000 }).toBeGreaterThan(200);
     await releasePointer(page);
     tasks = await paintWithTasks(page, 2);
     expect(tasks.tasks).toHaveLength(2);
     await focusTask(page, tasks, tasks.tasks[1], compositor);
-    await typePhysicalText(page, "printf 'RIGHT:%s\\n' \"$mark\" > /tmp/sfwbar-right; "
+    await typePhysicalText(page, "tty > /tmp/sfwbar-right; "
       + "printf '\\033[48;2;180;30;180mFOCUSED_RIGHT\\033[0m\\n'\n", { delay: 20 });
     await expect.poll(async () => (await paint(page)).purple, { timeout: 60_000 }).toBeGreaterThan(200);
     await screenshot(page, `${compositor}-sfwbar-two-task-focus`, await paint(page));
@@ -751,9 +769,13 @@ for (const compositor of ["sway", "labwc"] as const) {
       await expect.poll(() => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText(),
         { timeout: 30_000 }).toContain("COMPOSITOR_STATUS:0");
     }
-    const focus = await runTerminalCommand(page, "cat /tmp/sfwbar-left /tmp/sfwbar-right");
-    const marks = [...focus.output.matchAll(/(?:LEFT|RIGHT):(first|second)/g)].map(m => m[1]);
-    expect(marks.sort(), "taskbar Focus delivered input to two distinct foot shells").toEqual(["first", "second"]);
+    const focus = await runTerminalCommand(page, "cat /tmp/sfwbar-first-tty /tmp/sfwbar-left /tmp/sfwbar-right");
+    const ttys = focus.output.match(/\/dev\/pts\/\d+/g) ?? [];
+    expect(ttys, focus.output).toHaveLength(3);
+    const original = ttys[0];
+    const focused = ttys.slice(1);
+    expect(focused).toContain(original);
+    expect(new Set(focused).size, "taskbar Focus delivered input to two distinct Foot shells").toBe(2);
     await expect.poll(async () => (await runTerminalCommand(page, "ps -A -o pid,comm")).output,
       { timeout: 90_000, intervals: [500, 1_000] }).not.toMatch(/(?:^|\s)(?:\/\S*\/)?(?:sfwbar|foot|sway|swaybar|swaybg|labwc)(?:\s|$)/m);
     expect(await owner(page)).toBe(0);
