@@ -432,12 +432,6 @@ export class GroupMemoryTransport {
     if (result.status !== 0 || result.value > 2n) this.#fault(`Kernel replica wait inspection refused: ${result.status}`);
     return result.value === 0n ? 'none' : result.value === 1n ? 'waiting' : 'returning';
   }
-  sweepFileObjects(entry: GroupMemoryEntry): void {
-    const sweep = entry.instance.exports.kernel_memory_group_storage_sweep;
-    if (typeof sweep !== 'function') this.#fault('Missing group object sweep export');
-    const result = Number(sweep(this.group));
-    if (result !== 0 && result !== -ERRNO.EAGAIN) this.#fault(`Kernel group object sweep refused: ${result}`);
-  }
   trySnapshot(entry: GroupMemoryEntry): GroupMemoryBackingSnapshot | 'busy' {
     return this.#scratch.withLease(lease => {
       const count = lease.invokeKernelExportScoped(entry.scope, 'kernel_memory_group_storage_snapshot', [this.group,

@@ -500,6 +500,7 @@ pub(crate) mod tests {
                     maximum_tasks: 8,
                 })
                 .unwrap();
+            self.table.join_memory_group_for_test(group, self.pid);
             let receipt = self
                 .table
                 .prepare_process_memory_group(group, self.pid)
@@ -610,15 +611,15 @@ pub(crate) mod tests {
         let raw_group = group.as_raw();
         let token = f.target(&grouped(3));
         assert!(matches!(f.admission(token), Ok(Admission::Refused(_))));
+        // The root names its group, as a host launch's join does.
+        let root = f.pid;
+        f.table.join_memory_group_for_test(group, root);
         assert!(matches!(f.table.admit_initial_group_exec_target(raw_group, f.pid, token, ABI_VERSION), Ok(Admission::Program)));
         assert_eq!(f.table.process_memory_group(f.pid), Ok(None));
         let snapshot = f.table.memory_groups().snapshot(group).unwrap();
         assert_eq!((snapshot.processes, snapshot.images, snapshot.tasks), (0, 0, 0));
         assert!(f.table.admit_initial_group_exec_target(raw_group + 1, f.pid, token, ABI_VERSION).is_err());
-        {
-            let (proc, locks) = f.table.process_and_advisory_locks(f.pid).unwrap();
-            exec_target::commit_initial(proc, locks, &mut NoopHost, f.pid, token).unwrap();
-        }
+        f.table.commit_initial_target(&mut NoopHost, root, token).unwrap();
         // The receipt belongs to the committed generation, not inspection's
         // generation zero. No host-selected PID or receipt is introduced.
         let receipt = f.table.prepare_process_memory_group(group, f.pid).unwrap();
@@ -634,6 +635,7 @@ pub(crate) mod tests {
         let group = f.table.memory_groups().create(limits).unwrap();
         let other = f.table.memory_groups().create(limits).unwrap();
         let parent = f.pid;
+        f.table.join_memory_group_for_test(group, parent);
         let admission = f.table.prepare_process_memory_group(group, parent).unwrap();
         f.table.memory_groups().start(admission).unwrap();
         let child = f.table.spawn_child_for_caller(parent, parent, &[], &[], &[],
@@ -744,7 +746,9 @@ pub(crate) mod tests {
         let group = f.table.process_memory_group(f.pid).unwrap().unwrap();
         let token = f.target(&grouped(3));
         f.table.get_mut(f.pid).unwrap().exec_generation = 1;
-        f.table.prepare_process_memory_group(group, f.pid).unwrap();
+        let pid = f.pid;
+        f.table.join_memory_group_for_test(group, pid);
+        f.table.prepare_process_memory_group(group, pid).unwrap();
         assert!(matches!(f.admission(token), Err(Errno::EINVAL)));
         assert!(
             f.table

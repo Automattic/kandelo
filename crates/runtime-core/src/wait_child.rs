@@ -513,6 +513,7 @@ mod tests {
         let group = table.memory_groups().create(crate::memory_group::MemoryGroupLimits {
             maximum_pages: 1024, maximum_processes: 2, maximum_tasks: 4,
         }).unwrap();
+        table.join_memory_group_for_test(group, child);
         let main = table.prepare_process_memory_group(group, child).unwrap();
         table.memory_groups().start(main).unwrap();
         main

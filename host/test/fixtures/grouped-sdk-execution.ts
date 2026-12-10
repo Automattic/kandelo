@@ -20,6 +20,7 @@ import { GroupMemoryStorageRefusal, GroupMemoryTransport, type PreparedGroupRepl
 import { GroupMemoryResources, GroupMemoryResourceError } from '../../src/group-memory-resources';
 import { launchGroupedThreadWorker } from '../../src/grouped-thread-launch';
 import { prepareGroupedExecWorker } from '../../src/grouped-exec-launch';
+import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 
 // Invoke only inside a disposable kernel Worker. Results contain copied
 // output/scalars, never a kernel/process Memory or a view of its backing.
@@ -58,7 +59,7 @@ interface SdkExecutionMachine {
   kernel?: CentralizedKernelWorker;
   callbacks?: CentralizedKernelCallbacks;
   initialized?: boolean;
-  group?: number;
+  group?: Awaited<ReturnType<typeof fixtureMemoryGroup>>;
 }
 
 // A cohort ends only after its Workers and image storage retire. Keeping this
@@ -836,13 +837,14 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         const registration = () => ({ ...layout, ptrWidth: 4 as const, argv, env });
         let launch: GroupReplicaLaunch | undefined;
         if (grouped) {
-          let group = machine?.group;
-          if (group === undefined) {
-            status(kernel.configureMemoryGroups(options.physicalPages ?? 2048, 1), "configure groups");
-            group = status(kernel.createMemoryGroup(options.physicalPages ?? 2048, 4, 8), "create group");
-            status(kernel.createMemoryGroupBacking(group), "create backing");
-            if (machine) machine.group = group;
-          }
+          // The kernel creates the group; a machine of several cycles keeps
+          // it, and each cycle's root joins it by name.
+          const fixture = machine?.group ?? await fixtureMemoryGroup(kernel, { name: 'sdk-execution',
+            memoryBytes: (options.physicalPages ?? 2048) * 65536, maximumProcesses: 4, maximumTasks: 8 });
+          if (machine) machine.group = fixture;
+          const group = fixture.group;
+          await fixture.join(pid);
+          status(await retryKernelEntryResult(() => kernel.ensureMemoryGroupBacking(group)), "create backing");
           admittedGroup = group;
           const prepared = await kernel.prepareMemoryGroupRoot(group, pid, options.maximumVirtualPages ?? 2048, 1024);
           if (typeof prepared === 'number') throw new Error(`prepare root: ${prepared}`);
