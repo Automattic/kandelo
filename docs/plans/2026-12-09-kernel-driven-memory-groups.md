@@ -1,6 +1,6 @@
 # Kernel-driven memory groups: several per machine, launched from the terminal
 
-Date: 2026-12-09. Status: reviewed design, being implemented as one PR to `develop`.
+Date: 2026-12-09. Status: implemented as one PR to `develop`. [Changes made while building](#changes-made-while-building) lists where the implementation differs from the text below; the current reference is [shared memory groups](../shared-memory-groups.md#creating-joining-and-ending-groups).
 
 Base: `develop` at `1cba30739`.
 
@@ -303,3 +303,20 @@ The work is one PR to `develop`. The stages below are its ordered commits, so it
 9. **Root-launch attribute on the host API.** A relay (`memoryGroup: { create } | { name }`) for host-launched roots and byte launches, used by tests and SDK probes and refused from image metadata.
 10. **Group definitions.** None. One command creates a named group and the others join by name.
 11. **Delivery.** One PR, one `HOST_ADAPTER_VERSION` bump.
+
+## Changes made while building
+
+The sections above are the design as reviewed. The implementation differs in these ways.
+
+1. **Create-or-join is one kernel operation.** `CREATE` takes a `MEMGROUP_JOIN_EXISTING` option (`kandelo-memgroup -n NAME --create ...`): if a live group has the name, the caller joins it with the rights its mode grants, and otherwise the group is created. This replaces "one creator, others join by name" (decision 10). A computer's command, a dock action and an Activity can each be the first to need the display group, and the group ends when its last member exits, so a fixed creator would leave the others failing with `ENOENT` and a guest-side "open, else create" would race. A plain join (`-n NAME`) still fails with `ENOENT`.
+2. **Profiles declare their group; the session library runs the utility.** A profile's `init.shellCommand` is unchanged. Its runtime block declares `memoryGroup: { name, memory, gpu }` in place of `executionBackend`, and the session library starts each grouped launch as `kandelo-memgroup --name NAME --create --memory SIZE [--gpu] -- PROGRAM ...`. The declaration is launch parameters in the image's existing demo metadata, not a group definition the kernel reads: nothing creates a group until a launch runs the utility.
+3. **kgpu refusal and the GPU group's end.** A member of a group without the GPU gets `EOPNOTSUPP`, the answer a process outside every group already gets, not `ENODEV`, which means the machine has no renderer. When the GPU group ends the device is not reset as after a fault: the kernel detaches it from the GPU worker and holds a restart until a group has the GPU again (`kernel_kgpu_reset` answers -3, and the host parks). The handoff is not reported to the embedder and not counted against the restart limit, and a context created in between waits for the new worker.
+4. **Constrained budget.** The constrained profile's total is 512 MiB, not 256 MiB, so the 512 MiB desktop group the app requested before this change still fits there. Both totals remain starting values to measure.
+5. **Usage records keep 64 KiB page counts.** `getMemoryGroupUsage()` returns one record per live group, but the `admission` and `backing` counters keep their existing page units, because they are allocator counters that other tooling reads. Sizes are bytes at the guest interface, in procfs, in the utility and in the launch attribute. `devicePinnedFrames` is still the machine-wide count, repeated in each record.
+6. **The kernel worker keeps a way to create a group for itself.** `createMemoryGroup` and its companions on `CentralizedKernelWorker` remain for the SDK probes and fixtures that drive a kernel worker directly with no root process. No public host option reaches them, a guest cannot open such a group, and the GPU does not serve one.
+7. **Ended groups are reclaimed at the next create.** Besides the background lifetime pass, `CREATE` runs the pass first, so a name, the budget and the GPU attribute of a group whose last member has just exited are free for the group being created.
+8. **The utility is in the base root filesystem.** A partial shell image is the base plus named packages, so a shell-only package would leave partial images listing KMS profiles they cannot launch. A computer whose boot profile declares no group uses the one group the image's profiles agree on for KMS Activities and `--display=kms` terminals.
+9. **The display group belongs to root.** The session starts grouped launches as root before `login` changes user, so the shipped display group is root's with mode `0700`. The terminal's ordinary user cannot join it by name; the dock and `kandelo-page-terminal --display=kms` remain that user's way in. Whether profiles should declare a mode is open.
+10. **Internals counters.** Internals shows `kandelo.memory_group.count` and one `kandelo.memory_group.<id>.admission.*` / `.backing.*` block per live group.
+11. **No manual page yet.** The utility has `--help` and a guide page; a generated manual page (a `-docs` package, as `kandelo-exchange-docs`) is not part of this change.
+
