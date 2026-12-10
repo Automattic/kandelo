@@ -81,7 +81,6 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
         let stdout = '', stderr = '', partial = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             displayPort: display.port1,
             onStdout: (bytes: Uint8Array) => {
@@ -98,7 +97,7 @@ async function run(page: import('@playwright/test').Page, points: (w: number, h:
         try {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             const child = await host.spawnFromVfs('/bin/kgpu-egl-wayland', ['/bin/kgpu-egl-wayland', '--hold', '800'],
-                { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             await Promise.all(pending);
             return { code, stdout, stderr, diagnostics, samples };

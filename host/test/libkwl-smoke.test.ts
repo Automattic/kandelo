@@ -76,7 +76,6 @@ describe("libkwl — toolkit window maps and routes input", () => {
           ...compositorFiles("cage"),
           ...groupedProgram("/usr/bin/kwldemo", new Uint8Array(readFileSync(kwldemoBin!))),
         ]),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -89,7 +88,7 @@ describe("libkwl — toolkit window maps and routes input", () => {
         host.setInputCanvasDims(CANVAS_W, CANVAS_H);
 
         const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/kwldemo"], {
-          executionBackend: "memory-group",
+          memoryGroup: SESSION_MEMORY_GROUP,
           env: WLROOTS_ENV,
         });
 

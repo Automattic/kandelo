@@ -20,6 +20,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 it("SDL2 playground reports the Node renderer boundary before editor startup", async () => {
   const ordinary = new Uint8Array(readFileSync(resolveBinary("programs/sdl2-demo/sdl2.wasm")));
@@ -40,7 +41,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
   const diagnostics: string[] = [];
   const host = new NodeKernelHost({
     rootfsImage, maxPages: 16384, kernelMaxPages: 1024,
-    experimentalMemoryGroup: { maximumPages: 16384 },
+    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
@@ -48,7 +49,7 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
   try {
     await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     host.setInputCanvasDims(1280, 720);
-    const { exit } = await host.spawnFromVfs("/usr/bin/sdl2", ["sdl2"], { executionBackend: "memory-group" });
+    const { exit } = await host.spawnFromVfs("/usr/bin/sdl2", ["sdl2"], { memoryGroup: DISPLAY_GROUP });
     const code = await exit;
     expect(code, `${stdout}\n${stderr}`).toBe(1);
     expect(stdout).toContain("sdl2: SDL_Init OK");

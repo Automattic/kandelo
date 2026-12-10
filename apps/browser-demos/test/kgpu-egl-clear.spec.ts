@@ -70,7 +70,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { code: number; stdout: string; stderr: string; pinned: number | null };
+type Run = { code: number; stdout: string; stderr: string; pinned: number };
 type Machine = { runs: Run[]; diagnostics: unknown[] };
 
 /** Boot one grouped BrowserKernel in the page and run the program `count`
@@ -84,16 +84,15 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
         // The usage read answers EAGAIN while the guest allocator is busy.
-        const pinned = async (): Promise<number | null> => {
+        const pinned = async (): Promise<number> => {
             for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())?.backing?.devicePinnedFrames ?? null; }
+                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedFrames ?? 0; }
                 catch (error) {
                     if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
                     await new Promise(resolve => setTimeout(resolve, 10));
@@ -105,7 +104,7 @@ async function machine(page: import('@playwright/test').Page, count: number, pat
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             for (let i = 0; i < count; i++) {
                 stdout = ''; stderr = '';
-                const child = await host.spawnFromVfs(path, [path], { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                const child = await host.spawnFromVfs(path, [path], { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 const code = await child.exit;
                 runs.push({ code, stdout, stderr, pinned: await pinned() });
             }

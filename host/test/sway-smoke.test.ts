@@ -134,7 +134,6 @@ async function startSway(config: string) {
   };
   checkpoint("rootfs-start");
   const host = new NodeKernelHost({
-    experimentalMemoryGroup: SESSION_MEMORY_GROUP,
     onProcessEvent: event => events.push({time:Date.now(),...event}),
     // Sway and everything it execs run grouped: a kgpu display machine
     // gives dumb buffers only to memory-group processes, and a grouped
@@ -201,7 +200,7 @@ async function startSway(config: string) {
   }) : undefined;
   host.setInputCanvasDims(CANVAS_W, CANVAS_H);
   checkpoint("sway-spawn-start");
-  const { exit: exited } = await host.spawnFromVfs("/usr/bin/sway", ["sway"], { env, executionBackend: "memory-group" });
+  const { exit: exited } = await host.spawnFromVfs("/usr/bin/sway", ["sway"], { env, memoryGroup: SESSION_MEMORY_GROUP });
   const exitCode = () => {
     checkpoint("sway-exit-wait");
     return Promise.race([

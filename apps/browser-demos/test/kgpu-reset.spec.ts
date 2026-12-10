@@ -57,7 +57,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { code: number; stdout: string; stderr: string; pinned: number | null };
+type Run = { code: number; stdout: string; stderr: string; pinned: number };
 
 test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => {
     test.setTimeout(120000);
@@ -72,16 +72,15 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter },
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
-        const pinned = async (): Promise<number | null> => {
+        const pinned = async (): Promise<number> => {
             for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())?.backing?.devicePinnedFrames ?? null; }
+                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedFrames ?? 0; }
                 catch (error) {
                     if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
                     await new Promise(resolve => setTimeout(resolve, 10));
@@ -91,16 +90,17 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
         const run = async (frames: string): Promise<Run> => {
             stdout = ''; stderr = '';
             const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
-                { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             return { code, stdout, stderr, pinned: await pinned() };
         };
         try {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             const lost = await run('1000');
-            // The kernel restarts the device 100 ms after the reset; until
-            // the new worker is ready, eglInitialize answers
-            // EGL_NOT_INITIALIZED. No embedder call starts it.
+            // The kernel restarts the device 100 ms after the reset, or, the
+            // lost run's group having ended with it, when the next run's
+            // group has the GPU. A context create waits for the new worker.
+            // No embedder call starts it.
             const attempts: Run[] = [];
             for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
                 const again = await run('5');
@@ -108,7 +108,9 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
                 if (again.code === 0) break;
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
-            // The manual restart answers at once while the device is up.
+            // The manual restart answers at once while the device is not
+            // faulted: the last run's group has ended, so no worker runs,
+            // and there is nothing to restart.
             await host.restartGpu();
             return { lost, attempts, diagnostics, gpu: await host.getGpuStatus() };
         } finally {
@@ -132,8 +134,9 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     expect(recovered.pinned).toBe(0);
     expect(JSON.stringify(diagnostics)).toMatch(/WebGL context lost/);
     // One loss, one reset, and the worker the kernel's restart started
-    // (Task 4 review M7); the manual restart while up starts none.
-    expect(gpu).toMatchObject({ state: 'running', resets: 1, workersStarted: 2 });
+    // (Task 4 review M7); the manual restart starts none. No group has the
+    // GPU now, so the device waits for one with no worker.
+    expect(gpu).toMatchObject({ state: 'parked', resets: 1, workersStarted: 2 });
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
@@ -144,7 +147,9 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
 // 60 s and keeps it down after the fourth (ruling G6, Rust). The page
 // hears exactly that through `onGpuDeviceState`, as Node does
 // (host/test/kgpu-host.test.ts `device_state_follows_rust_policy`), and
-// `restartGpu()` brings the device up.
+// `restartGpu()` brings the device up. Each run starts in a GPU group of
+// its own that ends with it, so a restart that has not served by then is
+// held for the next run's group, and the fault is reported over.
 test('device_state_reaches_the_embedder', async ({ page }, info) => {
     test.setTimeout(180000);
     const pageErrors: string[] = [];
@@ -157,7 +162,6 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         const states: { state: string; resets: number; delayMs?: number }[] = [];
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number; delayMs?: number }) => states.push(state),
@@ -172,7 +176,7 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             for (let loss = 1; loss <= 4; loss++) {
                 const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
-                    { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                    { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 await child.exit;
                 await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
             }
@@ -193,7 +197,10 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
         { state: 'down', resets: 4 },
     ]);
     expect(result.states.at(-1)).toEqual({ state: 'up', resets: 4 });
-    expect(result.gpu).toMatchObject({ resets: 4, workersStarted: 5 });
+    // The embedder's restart took the device out of the kernel's limit.
+    // Each run's group ended with it, so no group has the GPU: the device
+    // waits for the next one, and no fifth worker runs yet.
+    expect(result.gpu).toMatchObject({ state: 'parked', resets: 4, workersStarted: 4 });
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
@@ -218,7 +225,6 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         const states: { state: string; resets: number }[] = [];
         let toast: ReturnType<typeof mountGpuDeviceToast> | undefined;
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
             onGpuDeviceState: (state: { state: string; resets: number }) => { states.push(state); toast?.show(state as never); },
@@ -230,7 +236,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         // and the next starts once the kernel has restarted the device.
         for (let loss = 1; loss <= 4; loss++) {
             const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
-                { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             await child.exit;
             for (const deadline = Date.now() + 30_000; states.length < (loss < 4 ? 2 * loss : 2 * loss - 1);) {
                 if (Date.now() > deadline) throw new Error(`device states: ${JSON.stringify(states)}`);
@@ -251,6 +257,7 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         try { return await host.getGpuStatus(); } finally { toast.unmount(); await host.destroy(); }
     });
     writeFileSync(info.outputPath('restart-click.json'), JSON.stringify({ engine: info.project.name, gpu, pageErrors }, null, 2) + '\n');
-    expect(gpu).toMatchObject({ resets: 4, workersStarted: 5 });
+    // As above: up again, and waiting for a group that has the GPU.
+    expect(gpu).toMatchObject({ state: 'parked', resets: 4, workersStarted: 4 });
     expect(pageErrors).toEqual([]);
 });
