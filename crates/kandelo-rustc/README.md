@@ -13,9 +13,9 @@ a filename query. It prepares WebAssembly modules importing
 instrumenter performs normal optimization, validation and atomic publication;
 a failure propagates to Cargo. Compiler diagnostics and streams pass through.
 
-This is a standalone Cargo workspace because it is an optional guest SDK
-program, rather than a native repository tool. Its recipe uses the shared
-Rust package environment and libc fork. On the build machine continue to use
+It is a workspace crate, like `kandelo-cc`: the `kandelo-rustc` package
+stages it with its path dependencies and the workspace lockfile, and builds
+it with the shared Rust package environment and libc fork. On the build machine continue to use
 `sdk/bin/wasm32posix-cargo`; this entry point requires a Kandelo guest.
 
 See `docs/rust-target.md` for supported workflows and acceptance tests.

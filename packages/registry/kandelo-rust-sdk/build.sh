@@ -52,7 +52,7 @@ fi
 mkdir -p "$stage/share/kandelo/rust-sdk"
 python3 "$repo/images/vfs/scripts/rust-sdk-manifest.py" "${manifest_args[@]}" > "$stage/share/kandelo/rust-sdk/manifest.json"
 mkdir -p "$stage/share/licenses/rust-cargo"
-cp "$repo/sdk/guest-rust/licenses/"* "$stage/share/licenses/rust-cargo/"
+cp "$repo/crates/kandelo-rustc/licenses/"* "$stage/share/licenses/rust-cargo/"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$stage" "$work/kandelo-rust-sdk.zip"
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 source "$repo/scripts/install-local-binary.sh"

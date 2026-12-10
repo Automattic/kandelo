@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-SCHEMA = Path(__file__).resolve().parents[3] / "sdk/guest-rust/src/sdk-components.json"
+SCHEMA = Path(__file__).resolve().parents[3] / "crates/kandelo-rustc/src/sdk-components.json"
 
 
 def create_manifest(components):

@@ -19,6 +19,7 @@ members = [
     "crates/stack-check",
     "crates/kandelo-cc",
     "crates/kandelo-guest-shim",
+    "crates/kandelo-rustc",
     "crates/wasm-local-root-spill",
     "crates/wasm-artifact",
     "crates/program-policy",

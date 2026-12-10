@@ -4,8 +4,9 @@ commit = "UNPUBLISHED"
 revision = 7
 inputs = [
   "packages/registry/kandelo-rustc/build.sh",
-  "sdk/guest-rust",
+  "crates/kandelo-rustc",
   "Cargo.toml",
+  "Cargo.lock",
   "crates/wasm-artifact/Cargo.toml",
   "crates/wasm-artifact/src",
   "crates/program-abi/Cargo.toml",

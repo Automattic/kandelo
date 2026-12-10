@@ -225,7 +225,7 @@ registry `libc` fails to build. The patch header explains the port and its
 exit condition, upstream recognition of a Kandelo tier-3 target.
 
 User projects get both ports from `wasm32posix-cargo` and the in-guest
-`cargo` (`sdk/guest-rust/src/sdk_crates.rs`). For `build`, `run`, `check`,
+`cargo` (`crates/kandelo-rustc/src/sdk_crates.rs`). For `build`, `run`, `check`,
 `test`, `bench`, `doc`, `rustc`, `rustdoc` and `clippy`, they:
 
 1. resolve the project with `cargo metadata`, which updates or checks its

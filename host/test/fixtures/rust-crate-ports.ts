@@ -17,7 +17,7 @@ const PROJECT = "/home/maker/project/ecosystem";
  * Build the rust-crate-port-fixtures project with the guest's Cargo: its
  * Cargo.lock selects registry libc 0.2.191 and psm 0.1.21, which the SDK's
  * Cargo entry point replaces with its Kandelo ports from a private lockfile
- * (sdk/guest-rust/src/sdk_crates.rs). The project's Cargo.lock must not change.
+ * (crates/kandelo-rustc/src/sdk_crates.rs). The project's Cargo.lock must not change.
  */
 export async function exerciseRustCratePorts(host: GuestHost, env: string[]) {
   const lockfile = async () => {

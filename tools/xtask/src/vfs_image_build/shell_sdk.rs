@@ -9,7 +9,7 @@ use std::path::Path;
 
 const USAGE: &str =
     "usage: xtask vfs-image prepare-shell-sdk <shell-manifest> [--selection <json>]";
-const SCHEMA: &str = include_str!("../../../../sdk/guest-rust/src/sdk-components.json");
+const SCHEMA: &str = include_str!("../../../../crates/kandelo-rustc/src/sdk-components.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn matches_the_identity_generated_for_the_guest_sdk() {
-        let fixture = include_str!("../../../../sdk/guest-rust/tests/fixtures/sdk-manifest.json");
+        let fixture = include_str!("../../../../crates/kandelo-rustc/tests/fixtures/sdk-manifest.json");
         let schema: Schema = serde_json::from_str(SCHEMA).unwrap();
         let fixture_json: serde_json::Value = serde_json::from_str(fixture).unwrap();
         let components = serde_json::from_value(fixture_json["components"].clone()).unwrap();

@@ -28,7 +28,7 @@ export async function exerciseRustNativeDependencies(host: GuestHost, env: strin
     return result;
   }
   // The SDK's Cargo entry point defaults cc's CC, CXX, AR and CXXSTDLIB for
-  // Kandelo's target to its own tools (sdk/guest-rust/src/sdk_cargo.rs).
+  // Kandelo's target to its own tools (crates/kandelo-rustc/src/sdk_cargo.rs).
   const defaults = await run("native-sdk-defaults", [], expectCompilerStackLimit ? 101 : 0);
   if (expectCompilerStackLimit) {
     if (!defaults.stderr.includes("could not compile `cc` (lib)") ||
