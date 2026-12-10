@@ -13354,6 +13354,40 @@ export class CentralizedKernelWorker {
     };
   }
 
+  /**
+   * A member's exec committed to a program with no grouped build, so the
+   * kernel made the new image ordinary and the grouped image is superseded.
+   * Consume the commit's transition for that image, retire its host
+   * channels, and have the kernel stop its Workers through the same stop
+   * control an exited image uses. Rust permits that for a generation an exec
+   * has superseded and publishes no exit for it.
+   *
+   * The statements before the first await run on the commit stack, before
+   * any old Worker message can dispatch. Resolves once Rust reports every
+   * Worker of the image stopped; the caller then registers the ordinary
+   * image and retires the grouped one.
+   */
+  async supersedeMemoryGroupImageForExec(pid: number): Promise<{ readonly secureExec: boolean }> {
+    const registration = this.processes.get(pid);
+    const grouped = registration?.grouped;
+    if (!registration || !grouped) throw new Error(`pid ${pid} has no grouped image for exec to supersede`);
+    const transition = this.takeCommittedExecTransition(pid, registration.memory, registration.source);
+    if (!this.prepareProcessForExec(pid, registration.memory)) {
+      throw new Error(`Exec pid ${pid} changed generation during commit`);
+    }
+    if (transition.addressSpaceResult < 0) throw new Error("failed to detach the discarded address space");
+    let stopped: Promise<void> | undefined;
+    await retryKernelEntryResult(() => {
+      this.#runImmediateKernelEntry('stop exec-superseded grouped image', entry => {
+        this.#beginGroupProcessExit(registration, undefined, entry);
+        stopped = this.#groupProcessExits.get(grouped.handle)?.finished;
+        return undefined;
+      });
+    });
+    await stopped;
+    return { secureExec: transition.secureExec };
+  }
+
   /** Consume one spawn child's post-commit state without a kernel query. */
   takeCommittedExecSecureExec(pid: number): boolean {
     const secureExec = this.committedExecSecureExec.get(pid);

@@ -1178,7 +1178,8 @@ async function handleInit(msg: InitMessage) {
           // The kernel decided the new image's backend. A member's exec
           // stays in its group; an ordinary process either execs ordinary
           // or, when the kernel names a group, execs into it.
-          const result = await (groupedSession?.has(pid) ? groupedSession.exec(request)
+          const result = await (groupedSession?.has(pid)
+            ? (request.memoryGroup !== undefined ? groupedSession.exec(request) : handleLeaveExec(request))
             : request.memoryGroup !== undefined ? handleJoinExec(request)
             : handleExec(request));
           if (
@@ -3277,6 +3278,231 @@ async function handleJoinExec(
           status: signalExitStatus(SIGSEGV),
           source: "exec post-commit transition",
           message: `[exec] post-commit transition into a memory group failed: ${message}`,
+        });
+      } catch {
+        // A closed host port must not prevent kernel-side reap.
+      }
+      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
+      handleExit(pid, signalExitStatus(SIGSEGV));
+      return 0;
+    }
+  };
+  return { onCommitFailure, startAfterCommit };
+}
+
+/**
+ * A member's exec of a program that has no grouped build. The kernel decided
+ * the new image is ordinary: a group does not continue through such a
+ * program.
+ *
+ * Before commit this only reserves the ordinary image's Memory, so a refusal
+ * returns to the grouped image, which keeps running. After commit the kernel
+ * stops the superseded grouped image's Workers, the ordinary image is
+ * registered and started in the same process, and the grouped image is
+ * retired from its group. The pid, descriptors, signal state and credentials
+ * are the kernel's and stay.
+ */
+async function handleLeaveExec(
+  request: PreparedExecLaunchRequest,
+): Promise<number | PreparedExecLaunchPlan> {
+  const {
+    pid,
+    targetBytes: programBytes,
+    targetModule: programModule,
+    argv: launchArgv,
+    envp,
+  } = request;
+  const session = groupedSession;
+  if (!session?.has(pid)) return -3; // ESRCH
+  const ptrWidth = detectPtrWidth(programBytes);
+  const metadataResult = kernelWorker.validateExecMetadata(launchArgv, envp, 4);
+  if (metadataResult < 0) return metadataResult;
+  let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
+  try {
+    fresh = await createFreshProcessMemory(pid, programBytes, ptrWidth);
+  } catch (error) {
+    if (error instanceof ProcessMemoryRetirementBacklogError) return -11; // EAGAIN
+    if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
+    throw error;
+  }
+  const { memory, memoryLease, layout, threadAllocator } = fresh;
+  if (!session.has(pid)) {
+    memoryLease.release();
+    return -3; // ESRCH
+  }
+  let launchPlanState: "ready" | "discarded" | "started" = "ready";
+  const onCommitFailure = (): void => {
+    if (launchPlanState !== "ready") return;
+    launchPlanState = "discarded";
+    memoryLease.release();
+  };
+  const startAfterCommit = async (): Promise<number> => {
+    if (launchPlanState !== "ready") {
+      throw new Error(`Exec launch plan for pid ${pid} was already consumed`);
+    }
+    launchPlanState = "started";
+    const channelOffset = layout.channelOffset;
+    let superseded: ReturnType<GroupedSessionRuntime["supersede"]>;
+    let newWorker: DeferredWorkerHandle | undefined;
+    let registered = false;
+    let workerStartAttempted = false;
+    let generation: ProcessInfo | undefined;
+    let externrefGeneration: ForkExternrefGeneration | undefined;
+    let forkHostImports: ForkHostImportOwnerWorker | undefined;
+    try {
+      // On the commit stack: mark the grouped image superseded and consume
+      // the commit's transition before any old Worker message dispatches.
+      superseded = session.supersede(pid);
+      if (!superseded) throw new Error(`Exec pid ${pid} lost its grouped image during commit`);
+      const { secureExec } = await kernelWorker.supersedeMemoryGroupImageForExec(pid);
+      const handoffExitSignal = await retryKernelEntryResult(
+        () => kernelWorker.finalizeExecHandoffTermination(pid),
+      );
+      if (handoffExitSignal > 0) {
+        // A signal ended the process during the handoff. Its grouped image
+        // retires and its exit publishes through the grouped exit path.
+        memoryLease.release();
+        superseded.restore();
+        handleExit(pid, signalExitStatus(handoffExitSignal));
+        return 0;
+      }
+
+      await retryKernelEntryResult(() =>
+        kernelWorker.registerProcess(pid, memory, [channelOffset], {
+          preserveProcessState: true,
+          ptrWidth,
+          metadataPtrWidth: 4,
+          brkBase: layout.brkBase,
+          mmapBase: layout.mmapBase,
+          maxAddr: layout.maxAddr,
+          argv: launchArgv,
+          env: envp,
+        }));
+      registered = true;
+
+      externrefGeneration = externrefProcessOwner.startGeneration(pid);
+      const processExternrefGeneration = externrefGeneration;
+      const processForkHostImports = forkHostImportOwnerRuntime.createWorker({
+        pid,
+        generationId: processExternrefGeneration.id,
+        authorizeSender: () => {
+          const current = processes.get(pid);
+          if (!newWorker || !current || current.worker !== newWorker
+              || current.externrefGeneration !== processExternrefGeneration) {
+            throw new Error(`stale fork host-import sender for exec pid=${pid}`);
+          }
+        },
+      });
+      forkHostImports = processForkHostImports;
+      const initData: CentralizedWorkerInitMessage = {
+        type: "centralized_init",
+        statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
+        pid,
+        programBytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
+        programModule,
+        memory,
+        channelOffset,
+        secureExec,
+        externrefGenerationId: processExternrefGeneration.id,
+        forkHostImports: processForkHostImports.init,
+        argv: launchArgv,
+        env: envp,
+        ptrWidth,
+        kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
+        kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      };
+      newWorker = new DeferredWorkerHandle(() => workerAdapter.createWorker(initData));
+      const worker = newWorker;
+      bindForkHostImports(worker, processForkHostImports);
+      generation = {
+        memory,
+        memoryLease,
+        workerQuiescence: createWorkerQuiescence(),
+        execRetirement: createWorkerQuiescence(),
+        programBytes,
+        programModule,
+        worker,
+        channelOffset,
+        ptrWidth,
+        secureExec,
+        layout,
+        threadAllocator,
+        externrefGeneration: processExternrefGeneration,
+      };
+      registerObservedProcess(pid, generation);
+
+      // The ordinary image owns the pid's host registration now, so the
+      // grouped image can leave its group without touching it.
+      await superseded.retire();
+
+      installProcessWorkerListeners(worker, pid, "exec worker error");
+      const startDisposition = await retryKernelEntryResult(() =>
+        kernelWorker.startProcessWorkerWhenRunnable(
+          pid,
+          memory,
+          () => {
+            workerStartAttempted = true;
+            worker.start();
+          },
+          () => {
+            processForkHostImports.close();
+            void worker.terminate();
+          },
+        ),
+      );
+      if (startDisposition === "stale") {
+        throw new Error(`Exec pid ${pid} changed generation before Worker launch`);
+      }
+      if (startDisposition === "dead") {
+        processForkHostImports.close();
+        sealProcessWorkerAbsence(generation);
+        await terminateTrackedWorker(worker);
+        kernelWorker.finishProcessExecHandoff(pid);
+        const signal = await retryKernelEntryResult(
+          () => kernelWorker.finalizeExecHandoffTermination(pid),
+        );
+        await awaitFinalizedProcessTeardown(
+          pid,
+          signal > 0 ? signalExitStatus(signal) : 0,
+          worker,
+          signal > 0 ? "signal" : "exit",
+        );
+        return 0;
+      }
+      kernelWorker.finishProcessExecHandoff(pid);
+      return 0;
+    } catch (err) {
+      // The commit point is behind us and the grouped image is not runnable.
+      // End the process by signal, truthfully, and release what this
+      // transition still owns.
+      const mainNeverCreated = generation ? sealProcessWorkerAbsence(generation) : !workerStartAttempted;
+      if (newWorker) await terminateTrackedWorker(newWorker);
+      forkHostImports?.close();
+      if (externrefGeneration) externrefProcessOwner.releaseGeneration(externrefGeneration);
+      if (!generation) {
+        const detachResult = await detachExactProcessGeneration({
+          pid,
+          generation: { memory, memoryLease },
+          operation: registered ? "deactivate" : "none",
+          retire: (commit) => {
+            if (mainNeverCreated) memoryLease.release();
+            else memoryLease.releaseAfterForcedTermination();
+            commit(mainNeverCreated ? "quiescent" : "forced");
+          },
+        });
+        if (detachResult.status !== "released") {
+          reportRetainedProcessGeneration(pid, "exec replacement rollback", detachResult, signalExitStatus(SIGSEGV));
+        }
+      }
+      if (session.has(pid)) superseded?.restore();
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        reportHostDiagnostic({
+          pid,
+          status: signalExitStatus(SIGSEGV),
+          source: "exec post-commit transition",
+          message: `[exec] post-commit transition out of a memory group failed: ${message}`,
         });
       } catch {
         // A closed host port must not prevent kernel-side reap.

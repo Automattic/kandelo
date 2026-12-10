@@ -79,7 +79,14 @@ impl ProcessTable {
                     .validate_spawn(parent_pid, owner_pid, proc.exec_generation)?;
             }
         }
-        exec_target::admit_grouped(proc, owner_pid, token, expected_abi)
+        // A member's target is judged as an ordinary program first: a program
+        // with no grouped build runs ordinary, outside the group. Only a
+        // program ordinary rules refuse is judged as a grouped build. Which
+        // of the two runs is the launch decision's, at commit.
+        match exec_target::admit(proc, owner_pid, token, expected_abi)? {
+            Admission::Refused(_) => exec_target::admit_grouped(proc, owner_pid, token, expected_abi),
+            admission => Ok(admission),
+        }
     }
 }
 
@@ -328,6 +335,24 @@ impl ProcessTable {
             self.note_exec_committed(pid, backend);
             return Ok(());
         }
+        // A member with no reserved grouped replacement: the launch decision
+        // says whether this exec continues the group. A program with no
+        // grouped build does not; it commits as an ordinary image.
+        if self.get(pid).is_some_and(|proc| proc.pending_grouped_exec.is_none()) {
+            match self.exec_target_backend(pid, target) {
+                Ok(crate::memgroup::Backend::Ordinary) => {
+                    return self.commit_exec_out_of_group(host, pid, tid, target);
+                }
+                // A grouped replacement must have been reserved before
+                // commit; the validation below refuses its absence.
+                Ok(crate::memgroup::Backend::Grouped(_)) => {}
+                Err(error) => {
+                    let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+                    exec_target::cancel(proc, locks, host, pid, target)?;
+                    return Err(error);
+                }
+            }
+        }
         let validation = (|| {
             let proc = self.get(pid).ok_or(Errno::ESRCH)?;
             let pending = proc
@@ -380,6 +405,56 @@ impl ProcessTable {
         if let Some(proc) = self.get_mut(pid) {
             proc.exec_memory_group = None;
         }
+        Ok(())
+    }
+
+    /// Commit a member's exec of a program that has no grouped build. The
+    /// process keeps its identity, descriptors, signals and credentials and
+    /// continues as an ordinary image; it is no longer a member.
+    ///
+    /// The outgoing grouped image is not retired here. Its generation is now
+    /// superseded, so it stays charged to the group until the host has
+    /// stopped its Workers and retired it through the same stop and
+    /// retirement control an exited image uses. A refusal here leaves the
+    /// grouped image running and consumes the target, as any refused commit
+    /// does.
+    fn commit_exec_out_of_group(
+        &mut self,
+        host: &mut dyn crate::process::HostIO,
+        pid: u32,
+        tid: u32,
+        target: u32,
+    ) -> Result<(), Errno> {
+        let validation = (|| {
+            self.validate_task(pid, tid)?;
+            let source = self.memory_group_task(pid, tid)?.ok_or(Errno::EOPNOTSUPP)?;
+            self.memory_group_running_admission(source)?;
+            let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+            if proc.pending_group_memory_change.is_some()
+                || crate::owned_resource::has_pending_mapping(proc)
+            {
+                return Err(Errno::EBUSY);
+            }
+            Ok(source.execution().exec_generation)
+        })();
+        let outgoing = match validation {
+            Ok(generation) => generation,
+            Err(error) => {
+                let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+                exec_target::cancel(proc, locks, host, pid, target)?;
+                return Err(error);
+            }
+        };
+        let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+        exec_target::commit_process(proc, locks, host, pid, tid, target)?;
+        // The grouped address space belongs to the outgoing image. The
+        // ordinary image starts with an address space of its own, which the
+        // host lays out when it registers the image's memory.
+        let mut memory = crate::memory::MemoryManager::new();
+        memory.set_data_limit(proc.rlimits[2][0]);
+        proc.memory = memory;
+        self.note_group_completion_exec_retirement(pid, outgoing);
+        self.note_exec_committed(pid, crate::memgroup::Backend::Ordinary);
         Ok(())
     }
 }
@@ -610,18 +685,57 @@ pub(crate) mod tests {
         assert!(matches!(f.admission(token), Ok(Admission::Refused(_))));
     }
     #[test]
-    fn grouped_preflight_refuses_incompatible_or_ordinary_targets_without_committing() {
+    fn grouped_preflight_refuses_an_incompatible_grouped_build_without_committing() {
         let mut f = Fixture::new();
         f.group();
-        for bytes in [
-            grouped(4),
-            include_bytes!("../../../abi/program-fixtures/v56/echo.wasm").to_vec(),
-        ] {
-            let token = f.target(&bytes);
-            assert!(matches!(f.admission(token), Ok(Admission::Refused(_))));
-            assert_eq!(f.table.exec_generation(f.pid), Ok(0));
-            assert!(f.table.get(f.pid).unwrap().exe.is_none());
-        }
+        // A grouped build whose layout this kernel does not speak is a bad
+        // artifact. It is refused; it never falls back to an ordinary run.
+        let token = f.target(&grouped(4));
+        assert!(matches!(f.admission(token), Ok(Admission::Refused(_))));
+        assert_eq!(f.table.exec_generation(f.pid), Ok(0));
+        assert!(f.table.get(f.pid).unwrap().exe.is_none());
+    }
+    #[test]
+    fn a_member_execs_a_program_with_no_grouped_build_as_an_ordinary_image() {
+        use crate::memgroup::Backend;
+        let mut f = Fixture::new();
+        f.group();
+        let group = f.table.process_memory_group(f.pid).unwrap().unwrap();
+        let ordinary = include_bytes!("../../../abi/program-fixtures/v56/echo.wasm");
+        let token = f.target(ordinary);
+        // The program is judged as an ordinary program, and the launch
+        // decision says the group does not continue through it.
+        assert!(matches!(f.admission(token), Ok(Admission::Program)));
+        assert_eq!(f.table.exec_target_backend(f.pid, token), Ok(Backend::Ordinary));
+        let before = f.table.memory_groups().snapshot(group).unwrap();
+        f.table.commit_exec_target(&mut NoopHost, f.pid, f.pid, token).unwrap();
+        // Same process, next generation, no longer a member.
+        assert_eq!(f.table.exec_generation(f.pid), Ok(1));
+        assert_eq!(f.table.process_memory_group(f.pid), Ok(None));
+        assert!(f.table.get(f.pid).unwrap().grouped_artifact.is_none());
+        assert!(f.table.get(f.pid).unwrap().exe.is_some());
+        // The superseded grouped image stays charged until its Workers are
+        // proven stopped and the host retires it; commit proves neither.
+        let after = f.table.memory_groups().snapshot(group).unwrap();
+        assert_eq!((after.processes, after.tasks, after.images), (before.processes, before.tasks, before.images));
+        assert!(f.table.memory_group_removal_pending(f.pid));
+        // Its children are ordinary: a later exec has no target group.
+        let later = f.target(ordinary);
+        assert_eq!(f.table.exec_target_backend(f.pid, later), Ok(Backend::Ordinary));
+        assert_eq!(f.table.launch_memory_group(f.pid), Ok(crate::memgroup::LaunchTarget::None));
+    }
+    #[test]
+    fn a_member_that_asked_for_its_own_group_is_refused_a_program_with_no_grouped_build() {
+        let mut f = Fixture::new();
+        f.group();
+        let group = f.table.process_memory_group(f.pid).unwrap().unwrap();
+        // The request makes membership a requirement, as it is for a join.
+        let hold = f.table.memory_groups().hold(group).unwrap();
+        f.table.get_mut(f.pid).unwrap().exec_memory_group = Some(hold);
+        let token = f.target(include_bytes!("../../../abi/program-fixtures/v56/echo.wasm"));
+        assert_eq!(f.table.commit_exec_target(&mut NoopHost, f.pid, f.pid, token), Err(Errno::ENOEXEC));
+        assert_eq!(f.table.exec_generation(f.pid), Ok(0));
+        assert_eq!(f.table.process_memory_group(f.pid), Ok(Some(group)));
     }
     #[test]
     fn current_membership_cannot_admit_an_old_generations_retained_target() {

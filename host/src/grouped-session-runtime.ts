@@ -287,6 +287,29 @@ export class GroupedSessionRuntime {
       onExit: (code, owner) => { const current = this.processes.get(owner.pid); if (code && current?.owner === owner) this.fault(current, Error(`Grouped exec Worker exit ${code}`)); },
     }));
   }
+  /**
+   * A member's exec committed to a program with no grouped build: the
+   * kernel made the new image ordinary, and this session's image for `pid`
+   * is superseded. Mark it on the commit stack so nothing treats it as the
+   * current image. `retire` releases it once its Workers are stopped and the
+   * ordinary image is registered; `restore` gives it back to the ordinary
+   * exit path if the process dies before that.
+   */
+  supersede(pid: number): { readonly retire: () => Promise<void>; readonly restore: () => void } | undefined {
+    const previous = this.processes.get(pid);
+    if (!previous || this.closed || previous.replacing || previous.retiring) return undefined;
+    previous.replacing = true;
+    return {
+      retire: async () => {
+        const members = [...this.threads.values()].filter(thread => thread.pid === pid);
+        const retired = await retry(() => this.kernel.retireMemoryGroupImage(previous.owner.handle));
+        if (retired !== 0) throw Error(`Superseded grouped image retirement pid=${pid}: errno ${-retired}`);
+        for (const thread of members) this.threads.delete(thread.tid);
+        if (this.processes.get(pid) === previous) this.processes.delete(pid);
+      },
+      restore: () => { previous.replacing = false; },
+    };
+  }
   exit(pid: number, status: number): boolean {
     const process = this.processes.get(pid);
     if (!process) return false;
