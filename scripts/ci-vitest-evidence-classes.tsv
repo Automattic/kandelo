@@ -28,6 +28,7 @@ host/test/browser-input-capture-gate.test.ts	source-only
 host/test/browser-input-source.test.ts	source-only
 host/test/browser-kernel.test.ts	source-only
 host/test/browser-lazy-fetcher.test.ts	source-only
+host/test/browser-linux-distro-image.test.ts	source-only
 host/test/browser-mitm-ca-env.test.ts	source-only
 host/test/browser-pcm-driver.test.ts	source-only
 host/test/browser-persistent-image-codec-worker.test.ts	source-only
