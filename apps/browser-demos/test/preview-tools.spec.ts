@@ -183,21 +183,46 @@ test("Config shows the mounted filesystem and refreshes kernel memory counters a
     const file = await (await filesystem.getFileHandle(metadata.imageFileName ?? `computer-${id}.base`)).getFile();
     return { generation: metadata.generation ?? 0, file: file.name, size: file.size };
   }, computer.id);
-  for (const [label, value] of [["Base generation", String(base.generation)], ["Mounted base file", base.file], ["Base file size", `${base.size.toLocaleString()} bytes`]]) {
+  await expect(configuration.getByRole("rowheader", { name: "Filesystem version", exact: true }).locator("..")).toContainText("KIFS v3");
+  for (const [label, value] of [["Base generation", String(base.generation)], ["Source image file", base.file], ["Base file size", `${base.size.toLocaleString()} bytes`]]) {
     await expect(configuration.getByRole("rowheader", { name: label, exact: true }).locator("..")).toContainText(value);
   }
   await expect(internals.getByText("kandelo.image_hash", { exact: true })).toHaveCount(0);
   const memory = internals.getByRole("table", { name: "Filesystem memory admission", exact: true });
   await expect(memory.getByRole("rowheader", { name: "journal_writeback", exact: true })).toBeVisible();
-  const namespace = memory.getByRole("rowheader", { name: "namespace", exact: true }).locator("..").getByRole("cell").first();
-  const before = Number((await namespace.innerText()).replaceAll(",", ""));
+  const io = memory.getByRole("rowheader", { name: "io", exact: true }).locator("..").getByRole("cell").first();
+  const before = Number((await io.innerText()).replaceAll(",", ""));
   if (testInfo.project.name === "chromium") await page.screenshot({ path: resolve(import.meta.dirname, "../../../.scratch/internals-filesystem-config.png"), animations: "disabled" });
   await setInternalsOpen(page, false);
-  await runTerminalCommand(page, "mkdir /home/projects/config-memory-test; for index in {1..96}; do : > /home/projects/config-memory-test/entry-$index; done; printf 'CONFIG_MEMORY_CHANGED\\n'", "CONFIG_MEMORY_CHANGED");
+  // A buffered pipe holds I/O admission credits until the descriptor closes.
+  // KIFS v3 can create persistent entries without retaining namespace memory.
+  await runTerminalCommand(page, `
+    set -e
+    fifo=/tmp/config-memory-pipe
+    mkfifo "$fifo"
+    (
+      trap 'rm -f "$fifo" "$fifo.ready" "$fifo.release"' EXIT
+      exec 3<>"$fifo"
+      dd if=/dev/zero bs=4096 count=4 >&3 2>/dev/null
+      touch "$fifo.ready"
+      for attempt in {1..60}; do
+        [ ! -e "$fifo.release" ] || break
+        sleep 1
+      done
+    ) &
+    for attempt in {1..20}; do
+      if [ -e "$fifo.ready" ]; then exit 0; fi
+      sleep 1
+    done
+    exit 1
+  `);
   await clickDockTool(page, "Internals");
+  const previousSnapshot = await memory.elementHandle();
   await internals.getByRole("button", { name: "Refresh filesystem details", exact: true }).click();
-  await expect.poll(async () => Number((await namespace.innerText()).replaceAll(",", ""))).toBeGreaterThan(before);
+  await expect.poll(() => previousSnapshot.evaluate(table => table.isConnected)).toBe(false);
+  await expect.poll(async () => Number((await io.innerText()).replaceAll(",", ""))).toBeGreaterThan(before);
   await setInternalsOpen(page, false);
+  await runTerminalCommand(page, "touch /tmp/config-memory-pipe.release");
   await page.getByRole("button", { name: "Library", exact: true }).click();
   await page.locator(`[data-computer-id="${computer.id}"]`).getByRole("button", { name: "Keep this computer", exact: true }).click();
   await confirmKeepComputer(page);
