@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "../playwright-test";
-import { test as persistentTest } from "./support/persistent-page";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import {
   gotoInPreview,
   gotoMachineOrSkip,
@@ -88,17 +88,15 @@ async function loginToWpAdmin(page: Page) {
   await expect(frame.locator("#loginform")).toBeVisible({ timeout: 120_000 });
   await frame.locator("#user_login").fill("admin");
   await frame.locator("#user_pass").fill("password");
-  // Close any auto-opened dock popover, then submit via Enter so the login
-  // isn't blocked by the popover's overlay covering the iframe.
   await dismissDockPopover(page);
-  await frame.locator("#user_pass").press("Enter");
+  await frame.locator("#wp-submit").click();
   await expect(frame.locator("#wpadminbar, #adminmenu, body.wp-admin").first()).toBeVisible({
     timeout: 180_000,
   });
   return { frame, appPrefix };
 }
 
-persistentTest("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async ({
+test("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -162,7 +160,7 @@ persistentTest("@slow Kandelo WordPress/MariaDB mysqli transport benchmark retur
   // bind address), then restore both assertions.
 });
 
-persistentTest("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", async ({
+test("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", async ({
   page,
 }) => {
   test.setTimeout(420_000);
@@ -249,7 +247,7 @@ test("@slow Kandelo WordPress login survives a service worker restart", async ({
   await expect(frame.locator("#loginform")).toHaveCount(0);
 });
 
-persistentTest("@slow Kandelo WordPress site editor loads assets through the bridge (no blob-iframe 404s)", async ({
+test("@slow Kandelo WordPress site editor loads assets through the bridge (no blob-iframe 404s)", async ({
   page,
 }) => {
   test.setTimeout(420_000);
@@ -296,7 +294,7 @@ persistentTest("@slow Kandelo WordPress site editor loads assets through the bri
   expect(badAssets, `escaped/404 asset requests:\n${badAssets.join("\n")}`).toEqual([]);
 });
 
-persistentTest("@slow Kandelo WordPress auth cookie is retained for every cookie path", async ({
+test("@slow Kandelo WordPress auth cookie is retained for every cookie path", async ({
   page,
 }) => {
   test.setTimeout(420_000);
