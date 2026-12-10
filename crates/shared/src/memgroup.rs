@@ -41,6 +41,20 @@ pub const MEMGROUP_CLOEXEC: u32 = 1 << 0;
 /// Every descriptor flag bit v1 defines; any other bit is `EINVAL`.
 pub const MEMGROUP_FD_FLAGS: u32 = MEMGROUP_CLOEXEC;
 
+/// `MemgroupCreate::options`: if a live group already has the requested
+/// name, open it instead of failing with `EEXIST`, as `open(O_CREAT)` does
+/// without `O_EXCL`. The descriptor then carries the rights the group's mode
+/// grants the caller, which must include the join right. The existing
+/// group's attributes are not compared and do not change. It needs a name.
+///
+/// Several launchers can each be the first to need a shared group (a
+/// compositor, or the first program started from a dock). This makes
+/// "create it unless it is there" one kernel decision instead of a race
+/// between an `OPEN` and a `CREATE`.
+pub const MEMGROUP_JOIN_EXISTING: u32 = 1 << 0;
+/// Every create option bit v1 defines; any other bit is `EINVAL`.
+pub const MEMGROUP_CREATE_OPTIONS: u32 = MEMGROUP_JOIN_EXISTING;
+
 /// Right to start a program in the group (`SET_EXEC`). The mode's `x` bit.
 pub const MEMGROUP_RIGHT_JOIN: u32 = 1;
 /// Right to stop the group (`KILL`). The mode's `w` bit.
@@ -88,8 +102,8 @@ pub struct MemgroupCreate {
     pub mode: u32,
     /// `MEMGROUP_CLOEXEC`.
     pub fd_flags: u32,
-    /// Must be zero.
-    pub reserved: u32,
+    /// `MEMGROUP_JOIN_EXISTING`.
+    pub options: u32,
     /// NUL-terminated name, or empty for an unnamed group.
     pub name: [u8; MEMGROUP_NAME_BYTES],
 }

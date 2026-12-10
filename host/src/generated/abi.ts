@@ -961,7 +961,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
-  "kernel_group_exec_target_bind_image",
   "kernel_group_memory_break",
   "kernel_group_memory_change_prepare",
   "kernel_group_memory_change_validate",
@@ -979,7 +978,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_retirement_control",
   "kernel_group_root_control",
   "kernel_handle_channel_record_complete",
-  "kernel_initial_group_exec_target_admit",
   "kernel_memory_group_capabilities",
   "kernel_memory_group_configure",
   "kernel_memory_group_create",
@@ -2451,11 +2449,12 @@ export const MEMGROUP_CREATE_FIELDS = Object.freeze({
   flags: 16,
   mode: 20,
   fdFlags: 24,
-  reserved: 28,
+  options: 28,
   name: 32,
 });
 export const MEMGROUP_NAME_MAX = 31 as const;
 export const MEMGROUP_GPU = 1 as const;
+export const MEMGROUP_JOIN_EXISTING = 1 as const;
 /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the
 * engine commits a backing's declared maximum when it is constructed. */
 export const MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION = 1 as const;

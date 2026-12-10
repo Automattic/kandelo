@@ -143,6 +143,12 @@ pub const RESTART_SERVE_TIMEOUT_NS: u64 = GPU_HANG_TIMEOUT_NS;
 /// `RESTART_SERVE_TIMEOUT_NS` (`KgpuDevice::watchdog`): the kernel has
 /// declared the device down, and the host stops the restart it started.
 pub const RESTART_TIMED_OUT: i64 = -2;
+/// A reset's answer when no memory group has the GPU: there is no backing
+/// for a GPU worker to address, so no restart is scheduled and none is
+/// counted against `RESTART_LIMIT`. The restart begins when a group with
+/// the GPU attribute gets its backing (`KgpuDevice::follow_backing`), and
+/// the host starts the worker then.
+pub const RESTART_AWAITS_BACKING: i32 = -3;
 
 /// The GPU hang watchdog's timeout (ruling F17): the device is hung when
 /// its oldest forwarded submission has made no progress for this long, and
@@ -288,6 +294,17 @@ pub struct KgpuDevice {
     /// `RESTART_SERVE_TIMEOUT_NS` counts from (the reset, or the call that
     /// found the host stalled), which the watchdog watches (ruling T1).
     restart_since_ns: u64,
+    /// The backing the executor addresses: the storage resource of the
+    /// group the GPU serves, as the ledger last named it
+    /// (`follow_backing`). `None` while no group has the GPU.
+    backing: Option<u64>,
+    /// While `restarting`: no group has the GPU, so the restart cannot
+    /// begin and its bound does not run.
+    awaiting_backing: bool,
+    /// The backing the executor addressed ended and the host has not yet
+    /// reported that executor gone. The reset that reports it is the end of
+    /// a handoff, not a fault: it is not counted against `RESTART_LIMIT`.
+    backing_handoff: bool,
     contexts: Contexts,
     queue: Outbox,
     /// Every committed, unretired submission by sequence number, whether
@@ -343,6 +360,9 @@ impl KgpuDevice {
             renderer_available: false,
             restarting: false,
             restart_since_ns: 0,
+            backing: None,
+            awaiting_backing: false,
+            backing_handoff: false,
             contexts: Contexts::new(),
             queue: Outbox::new(),
             in_flight: BTreeMap::new(),
@@ -389,6 +409,11 @@ impl KgpuDevice {
     /// (`restart_watch`).
     pub fn watchdog(&mut self, now_ns: u64) -> i64 {
         if self.restarting {
+            // No group has the GPU: there is no restart to bound yet.
+            if self.awaiting_backing {
+                self.watch_due_ns = None;
+                return -1;
+            }
             return self.restart_watch(now_ns);
         }
         if self.hung {
@@ -473,6 +498,9 @@ impl KgpuDevice {
     /// ruling G13): after a reset it first gets the device state
     /// (`restart_replay`).
     pub fn executor_ready(&mut self) {
+        // An executor serves the current backing: no handoff is pending.
+        self.backing_handoff = false;
+        self.awaiting_backing = false;
         // The restart is over, with or without a renderer: a create the
         // host is retrying re-executes and meets the answer.
         if core::mem::replace(&mut self.restarting, false) {
@@ -884,9 +912,71 @@ impl KgpuDevice {
     /// and the renderer is unavailable until the host has started a new
     /// worker and sets it again.
     ///
-    /// Returns the restart delay in ms the host obeys, or -1 to stay down
-    /// (`restart_delay`), decided at host monotonic time `now_ns`.
+    /// Returns the restart delay in ms the host obeys, -1 to stay down
+    /// (`restart_delay`), or `RESTART_AWAITS_BACKING` when no group has the
+    /// GPU, decided at host monotonic time `now_ns`.
     pub fn reset(&mut self, groups: &mut MemoryGroups, now_ns: u64) -> i32 {
+        self.detach_executor(groups, now_ns);
+        let handoff = core::mem::replace(&mut self.backing_handoff, false);
+        let delay = if self.backing.is_none() {
+            RESTART_AWAITS_BACKING
+        } else if handoff {
+            // The executor of an ended backing is gone and another group
+            // already has the GPU: start its executor now.
+            0
+        } else {
+            self.restart_delay(now_ns)
+        };
+        self.restarting = delay != -1;
+        self.awaiting_backing = delay == RESTART_AWAITS_BACKING;
+        self.restart_since_ns = now_ns;
+        delay
+    }
+
+    /// Follow the backing the ledger names for the GPU (`current`: the
+    /// storage resource of the group with the GPU attribute, if it has
+    /// one), at host monotonic time `now_ns`.
+    ///
+    /// The executor addresses one backing. When that backing ends, its
+    /// group has no member, image or object left, so nothing of the device
+    /// still names its memory: the device detaches from the executor at
+    /// once, as a reset does, and a restart is pending from then on. So a
+    /// context create by the next GPU group's first member waits for the
+    /// new executor instead of reaching the old one. The restart's bound
+    /// starts when a new backing appears.
+    ///
+    /// A device that a reset has already detached keeps the restart state
+    /// that reset decided: a scheduled restart now waits for a backing, and
+    /// a device kept down stays down until the embedder restarts it.
+    ///
+    /// Returns whether the executor was detached, so the caller applies
+    /// retirements.
+    pub fn follow_backing(&mut self, groups: &mut MemoryGroups, current: Option<u64>, now_ns: u64) -> bool {
+        if self.backing == current {
+            return false;
+        }
+        let mut detached = false;
+        if self.backing.is_some() {
+            if !self.replay_pending {
+                self.detach_executor(groups, now_ns);
+                self.restarting = true;
+                self.backing_handoff = true;
+                detached = true;
+            }
+            self.awaiting_backing = self.restarting;
+        }
+        self.backing = current;
+        if current.is_some() && self.awaiting_backing {
+            self.awaiting_backing = false;
+            self.restart_since_ns = now_ns;
+            self.watch_due_ns = None;
+        }
+        detached
+    }
+
+    /// The kernel half of losing the executor: everything `reset` documents
+    /// except the restart decision.
+    fn detach_executor(&mut self, groups: &mut MemoryGroups, now_ns: u64) {
         for (_, work) in core::mem::take(&mut self.in_flight) {
             work.release(groups);
         }
@@ -927,10 +1017,6 @@ impl KgpuDevice {
         // waits for the restart, or meets the missing renderer if the
         // device stays down.
         crate::wakeup::push_kgpu_outbox_changed();
-        let delay = self.restart_delay(now_ns);
-        self.restarting = delay >= 0;
-        self.restart_since_ns = now_ns;
-        delay
     }
 
     /// Decode and check a completion batch without applying any of it.
@@ -1972,6 +2058,29 @@ pub(crate) fn note_old_gl_refused(pid: u32) -> bool {
 /// PRIME import), which would otherwise get ordinary storage. A grouped
 /// process's dumb buffer it has not mapped yet holds zeros, so its black
 /// scanout is its true content.
+/// Refuse a GPU request from a member of a group the GPU does not serve.
+/// One kernel-log line per process names the way in; the driver reports the
+/// refusal as it reports one from a process outside every group.
+pub(crate) fn refuse_outside_gpu_group(host: &mut dyn HostIO, pid: u32) -> Errno {
+    let first = with_shared(|shared| {
+        if shared.dumb_refused.contains(&pid) {
+            return false;
+        }
+        shared.dumb_refused.push(pid);
+        true
+    });
+    if first {
+        crate::kmsg::klog(
+            host,
+            crate::kmsg::KlogSite::HostCapabilityUnavailable,
+            format_args!(
+                "kandelo: the GPU serves one memory group, and pid {pid} is in another;                  start the program in the GPU's group with `kandelo-memgroup -n NAME -- COMMAND`                  (`kandelo-memgroup --list` shows which group has the GPU)"
+            ),
+        );
+    }
+    Errno::EOPNOTSUPP
+}
+
 pub(crate) fn refuse_ordinary_dumb(host: &mut dyn HostIO, pid: u32) -> Errno {
     let first = with_shared(|shared| {
         if shared.dumb_refused.contains(&pid) {
@@ -1985,8 +2094,9 @@ pub(crate) fn refuse_ordinary_dumb(host: &mut dyn HostIO, pid: u32) -> Errno {
             host,
             crate::kmsg::KlogSite::HostCapabilityUnavailable,
             format_args!(
-                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
-                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`"
+                "kandelo: a dumb buffer on a kgpu display machine needs a process in the GPU's memory group (pid {pid}); \
+                 start the program from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
+                 or with `kandelo-memgroup` in the group that has the GPU"
             ),
         );
     }
@@ -2172,6 +2282,13 @@ impl ProcessTable {
             .memory_group_task(pid, tid)?
             .ok_or(Errno::EOPNOTSUPP)?
             .record();
+        // The device addresses one backing, so it serves one group: the one
+        // created with the GPU attribute. A member of any other group is
+        // refused as a process outside every group is.
+        let group = self.memory_groups_ref().resolve_group(caller.group)?;
+        if !self.memory_groups_ref().serves_gpu(group)? {
+            return Err(refuse_outside_gpu_group(host, pid));
+        }
         let (device, groups, proc) = self.kgpu_parts_for(pid);
         match op {
             abi::KGPU2_OP_CONTEXT_CREATE => device.create(pid, arg),
@@ -2267,10 +2384,30 @@ impl ProcessTable {
     /// Returns the restart delay in ms, or -1 to stay down (ruling G6), at
     /// host monotonic time `now_ns`; the host obeys it.
     pub fn kgpu_reset(&mut self, now_ns: u64) -> i32 {
+        self.kgpu_follow_backing(now_ns);
         let (device, groups) = self.kgpu_parts();
         let delay = device.reset(groups, now_ns);
         self.kgpu_apply_retirements();
         delay
+    }
+
+    /// Tell the GPU device which backing the ledger names for it now
+    /// (`KgpuDevice::follow_backing`). Called wherever a group's backing is
+    /// created or dropped.
+    pub fn kgpu_follow_backing(&mut self, now_ns: u64) {
+        let (device, groups) = self.kgpu_parts();
+        let current = groups.gpu_storage_resource();
+        if device.follow_backing(groups, current, now_ns) {
+            self.kgpu_apply_retirements();
+        }
+    }
+
+    /// Run the memory-group lifetime pass, then let the GPU device follow a
+    /// backing the pass dropped.
+    pub fn settle_memory_group_lifetimes(&mut self, host: &mut dyn HostIO) {
+        self.memory_groups().settle_lifetimes(host);
+        let now = crate::wait_park::now_ns(host).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
+        self.kgpu_follow_backing(now);
     }
 
     /// Apply the BO changes, then the display records, noted since the
@@ -2496,6 +2633,10 @@ mod tests {
         group: MemoryGroupId,
         pid: u32,
     ) -> ReceiptRecord {
+        // As a root the host starts in the group: its exec memory group
+        // names the group its first image is admitted to.
+        let hold = table.memory_groups().hold(group).unwrap();
+        table.get_mut(pid).unwrap().exec_memory_group = Some(hold);
         let admission = table.prepare_process_memory_group(group, pid).unwrap();
         table
             .memory_groups()
@@ -2520,12 +2661,18 @@ mod tests {
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
         table.memory_groups().configure(64, 1).unwrap();
+        // The device serves the group created with the GPU attribute.
         let group = table
             .memory_groups()
-            .create(MemoryGroupLimits {
-                maximum_pages: 64,
+            .create_owned(crate::memory_group::MemoryGroupAttributes {
+                memory_bytes: 64 * crate::memory_group::GRANULE_BYTES,
                 maximum_processes: 4,
                 maximum_tasks: 8,
+                flags: wasm_posix_shared::memgroup::MEMGROUP_GPU,
+                mode: 0o700,
+                uid: 0,
+                gid: 0,
+                name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
             })
             .unwrap();
         let mut host = crate::exec_control::tests::storage_host();
@@ -2533,6 +2680,7 @@ mod tests {
             .memory_groups()
             .create_storage(group, 1, &mut host)
             .unwrap();
+        table.kgpu_follow_backing(0);
         let record = admit(&mut table, &mut host, group, pid);
         table.kgpu_parts().0.set_renderer_available(true);
         let mut f = Fixture {
@@ -3730,6 +3878,82 @@ mod tests {
         let mut f = grouped();
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         f.table.kgpu_executor_ready();
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+    }
+
+    #[test]
+    fn the_device_follows_the_backing_of_the_group_that_has_the_gpu() {
+        // The executor addresses one backing: the storage of the group
+        // created with the GPU attribute. When that group ends and another
+        // is created, the kernel sequences the handoff, so the next group's
+        // first context is never created on the executor of the last one.
+        let mut f = grouped();
+        f.create();
+        f.drain();
+        let (device, groups) = f.table.kgpu_parts();
+        let backing = groups.gpu_storage_resource();
+        assert!(backing.is_some());
+        assert!(!device.follow_backing(groups, backing, 0), "nothing changed");
+
+        // The backing ends (the ledger's answer is given directly; the
+        // fixture's group is still there to make requests with). The
+        // executor is detached at once and a restart is pending, so a
+        // create waits instead of reaching the old executor.
+        assert!(device.follow_backing(groups, None, SECOND));
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        // No group has the GPU, so there is no restart to bound yet.
+        let (device, groups) = f.table.kgpu_parts();
+        assert_eq!(device.watchdog(100 * SECOND), -1);
+        // The host reports the old executor gone. Nothing restarts.
+        assert_eq!(device.reset(groups, 2 * SECOND), RESTART_AWAITS_BACKING);
+        assert_eq!(device.watchdog(100 * SECOND), -1);
+
+        // A group with the GPU gets its backing: the restart's bound starts
+        // then, and the new executor ends the restart.
+        assert!(!device.follow_backing(groups, backing, 200 * SECOND));
+        assert!(device.watchdog(200 * SECOND) > 0);
+        f.table.kgpu_set_renderer(true);
+        f.create();
+        f.drain();
+
+        // The next backing can appear before the host has reported the old
+        // executor gone. That report then starts the new executor at once.
+        let (device, groups) = f.table.kgpu_parts();
+        assert!(device.follow_backing(groups, None, 300 * SECOND));
+        assert!(!device.follow_backing(groups, Some(u64::MAX), 300 * SECOND));
+        assert_eq!(device.reset(groups, 300 * SECOND), 0);
+
+        // None of this was a fault: the restart limit has counted nothing.
+        for at in 0..RESTART_LIMIT as u64 {
+            assert_eq!(device.reset(groups, 301 * SECOND + at), RESTART_DELAY_MS);
+        }
+        assert_eq!(device.reset(groups, 302 * SECOND), -1);
+
+        // A reset with no group at all (a display machine before its first
+        // GPU group) waits for one too, and is not counted.
+        let mut table = ProcessTable::new();
+        assert_eq!(table.kgpu_reset(0), RESTART_AWAITS_BACKING);
+
+        // A fault's restart is scheduled when the backing ends: the restart
+        // waits for a backing, and one that appears restarts its bound.
+        let mut f = grouped();
+        let (device, groups) = f.table.kgpu_parts();
+        let backing = groups.gpu_storage_resource();
+        device.follow_backing(groups, backing, 0);
+        assert_eq!(device.reset(groups, SECOND), RESTART_DELAY_MS);
+        assert!(!device.follow_backing(groups, None, 2 * SECOND), "already detached");
+        assert_eq!(device.watchdog(50 * SECOND), -1);
+        assert!(!device.follow_backing(groups, backing, 3 * SECOND));
+        assert!(device.watchdog(3 * SECOND) > 0);
+        // The fault was counted; the backing's coming and going was not.
+        f.table.kgpu_set_renderer(true);
+        let (device, groups) = f.table.kgpu_parts();
+        assert_eq!(device.reset(groups, 4 * SECOND), RESTART_DELAY_MS);
+        assert_eq!(device.reset(groups, 5 * SECOND), RESTART_DELAY_MS);
+        assert_eq!(device.reset(groups, 6 * SECOND), -1);
+        // A device kept down stays down whatever its backing does.
+        assert!(!device.follow_backing(groups, None, 7 * SECOND));
+        assert!(!device.follow_backing(groups, backing, 8 * SECOND));
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
     }
 

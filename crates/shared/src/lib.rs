@@ -2558,7 +2558,12 @@ pub mod abi {
     ///     host launches gets its group through
     ///     `kernel_memory_group_launch_create` and
     ///     `kernel_memory_group_launch_join`, and `kernel_memory_group_next`
-    ///     enumerates the ledger.
+    ///     enumerates the ledger. The GPU device serves the one group
+    ///     created with the GPU attribute: `kernel_memory_group_serves_gpu`
+    ///     names it, and `kernel_kgpu_reset` answers -3 when no group has
+    ///     the GPU, so the host runs no GPU worker until one does. The
+    ///     host-selected `kernel_initial_group_exec_target_admit` and
+    ///     `kernel_group_exec_target_bind_image` are gone.
     pub const HOST_ADAPTER_VERSION: u32 = 54;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
@@ -2731,7 +2736,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_exec_control"),
-        HostAdapterKernelExport::optional("kernel_group_exec_target_bind_image"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
         HostAdapterKernelExport::optional("kernel_group_memory_change_prepare"),
         HostAdapterKernelExport::optional("kernel_group_memory_change_validate"),
@@ -2756,7 +2760,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
-        HostAdapterKernelExport::optional("kernel_initial_group_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
         HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),

@@ -597,7 +597,7 @@ impl OwnedMappingPlan {
         }
         // A dumb buffer's pixels must live in memory-group storage, the only
         // storage the GPU worker scans out (`dri::kgpu::refuse_ordinary_dumb`).
-        if proc.memory.group_virtual_extent().is_none() {
+        if !crate::memgroup::process_may_use_gpu(proc) {
             return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, proc.pid as u32));
         }
         crate::dri::with_registry(|r| r.incref(bo)).ok_or(Errno::ENOMEM)?;

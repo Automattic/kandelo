@@ -360,7 +360,7 @@ fn memgroup_wire() -> std::collections::BTreeMap<String, u64> {
             $( put(concat!(stringify!($ty), ".", stringify!($field)), offset_of!(m::$ty, $field) as u64); )*
         }};
     }
-    layout!(MemgroupCreate { memory_bytes, maximum_processes, maximum_tasks, flags, mode, fd_flags, reserved, name });
+    layout!(MemgroupCreate { memory_bytes, maximum_processes, maximum_tasks, flags, mode, fd_flags, options, name });
     layout!(MemgroupOpen { id, rights, fd_flags, reserved, name });
     layout!(MemgroupSetExec { fd, reserved });
     layout!(MemgroupStat {
@@ -371,6 +371,7 @@ fn memgroup_wire() -> std::collections::BTreeMap<String, u64> {
     put("NAME_MAX", m::MEMGROUP_NAME_MAX as u64);
     put("GPU", u64::from(m::MEMGROUP_GPU));
     put("CLOEXEC", u64::from(m::MEMGROUP_CLOEXEC));
+    put("JOIN_EXISTING", u64::from(m::MEMGROUP_JOIN_EXISTING));
     put("RIGHT_JOIN", u64::from(m::MEMGROUP_RIGHT_JOIN));
     put("RIGHT_ADMIN", u64::from(m::MEMGROUP_RIGHT_ADMIN));
     put("RIGHT_READ", u64::from(m::MEMGROUP_RIGHT_READ));
@@ -407,6 +408,7 @@ fn render_memgroup_header() -> String {
     for (name, value) in [
         ("MEMGROUP_GPU", MEMGROUP_GPU),
         ("MEMGROUP_CLOEXEC", MEMGROUP_CLOEXEC),
+        ("MEMGROUP_JOIN_EXISTING", MEMGROUP_JOIN_EXISTING),
         ("MEMGROUP_RIGHT_JOIN", MEMGROUP_RIGHT_JOIN),
         ("MEMGROUP_RIGHT_ADMIN", MEMGROUP_RIGHT_ADMIN),
         ("MEMGROUP_RIGHT_READ", MEMGROUP_RIGHT_READ),
@@ -433,7 +435,9 @@ fn render_memgroup_header() -> String {
         memgroup::IMPORT
     ));
     out.push_str(&format!(
-        "/* MEMGROUP_OP_CREATE: returns a group descriptor carrying every right. */\n\
+        "/* MEMGROUP_OP_CREATE: returns a group descriptor carrying every right, or,\n\
+         \x20* for an existing group joined with MEMGROUP_JOIN_EXISTING, the rights its\n\
+         \x20* mode grants the caller. */\n\
          struct memgroup_create {{\n\
          \tuint64_t memory_bytes; /* budget in bytes, rounded up by the kernel; not 0 */\n\
          \tuint32_t maximum_processes; /* 0: no quota of its own */\n\
@@ -441,7 +445,7 @@ fn render_memgroup_header() -> String {
          \tuint32_t flags; /* MEMGROUP_GPU */\n\
          \tuint32_t mode; /* permission bits, 0700 style */\n\
          \tuint32_t fd_flags; /* MEMGROUP_CLOEXEC */\n\
-         \tuint32_t reserved; /* 0 */\n\
+         \tuint32_t options; /* MEMGROUP_JOIN_EXISTING: open a live group of this name instead of EEXIST */\n\
          \tchar name[{bytes}]; /* NUL-terminated, or empty for no name */\n\
          }};\n\
          \n\

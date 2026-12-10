@@ -4854,11 +4854,16 @@ pub extern "C" fn kernel_memory_group_storage_ensure(group: u32) -> i32 {
     if groups.has_storage(id) {
         return 0;
     }
-    groups
+    if let Err(error) = groups
         .initial_backing_pages(id)
         .and_then(|initial| groups.create_storage(id, initial, &mut WasmHostIO))
-        .map(|_| 1)
-        .unwrap_or_else(|error| -(error as i32))
+    {
+        return -(error as i32);
+    }
+    // If this is the GPU's group, the device's restart begins now.
+    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
+    table.kgpu_follow_backing(now);
+    1
 }
 
 /// The resource the kernel issued for `group`'s backing, or a negated
@@ -4873,6 +4878,21 @@ pub extern "C" fn kernel_memory_group_storage_resource(group: u32) -> i64 {
         .and_then(|id| groups.storage_resource(id))
         .map(|resource| resource as i64)
         .unwrap_or_else(|error| -(error as i64))
+}
+
+/// Whether the machine's GPU device serves `group`: 1, 0, or a negated
+/// errno. The host starts its GPU worker on that group's backing and on no
+/// other.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_serves_gpu(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups
+        .resolve_group(group)
+        .and_then(|id| groups.serves_gpu(id))
+        .map(i32::from)
+        .unwrap_or_else(|error| -(error as i32))
 }
 
 /// The next live group after `after` in id order, or 0 when there is none.
@@ -4900,13 +4920,13 @@ pub extern "C" fn kernel_memory_group_launch_create(pid: u32, record_ptr: *const
     }
     // SAFETY: the host staged exactly one record at `record_ptr`.
     let request: MemgroupCreate = unsafe { core::ptr::read_unaligned(record_ptr.cast()) };
-    if request.reserved != 0 || request.fd_flags != 0 {
+    if request.options & !wasm_posix_shared::memgroup::MEMGROUP_CREATE_OPTIONS != 0 || request.fd_flags != 0 {
         return -(Errno::EINVAL as i32);
     }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table
-        .launch_create_memory_group(pid, runtime_core::memory_group::MemoryGroupAttributes {
+        .launch_create_memory_group(&mut WasmHostIO, pid, runtime_core::memory_group::MemoryGroupAttributes {
             memory_bytes: request.memory_bytes,
             maximum_processes: request.maximum_processes,
             maximum_tasks: request.maximum_tasks,
@@ -4915,7 +4935,7 @@ pub extern "C" fn kernel_memory_group_launch_create(pid: u32, record_ptr: *const
             uid: 0,
             gid: 0,
             name: request.name,
-        })
+        }, request.options & wasm_posix_shared::memgroup::MEMGROUP_JOIN_EXISTING != 0)
         .map(|group| group.as_raw() as i32)
         .unwrap_or_else(|error| -(error as i32))
 }
@@ -6020,21 +6040,6 @@ pub extern "C" fn kernel_exec_target_read(
     }
 }
 
-/// Select an SDK-prepared group image while keeping the ordinary executable's
-/// descriptor, credentials and generation as the authority. No page or task is
-/// admitted until the subsequent normal group launch/exec transaction.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_exec_target_bind_image(
-    owner_pid: u32, target: u32, image: u32, group: u32,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    match table.bind_memory_group_exec_image(&mut host, group, owner_pid, target, image) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Decide what the retained target is (`exec_target::admit`) and write the
 /// answer to `out`: `[kind: u8]`, then for a script (kind 1)
 /// `[has_arg: u8][interp_len: u32][arg_len: u32][interp][arg]`, or for a
@@ -6049,20 +6054,11 @@ pub extern "C" fn kernel_exec_target_admit(
     out_ptr: usize,
     out_len: usize,
 ) -> i32 {
-    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, None)
-}
-
-/// Optional host capability: inspect a fresh root's exact retained executable
-/// for an explicitly configured group, without reserving an execution image.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_initial_group_exec_target_admit(
-    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: u32,
-) -> i32 {
-    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, Some(group))
+    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len)
 }
 
 fn exec_target_admission_output(
-    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: Option<u32>,
+    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize,
 ) -> i32 {
     if out_len == 0
         || out_len > i32::MAX as usize
@@ -6073,11 +6069,7 @@ fn exec_target_admission_output(
     }
     let out: &mut [u8] = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let result = match group {
-        Some(group) => table.admit_initial_group_exec_target(group, owner_pid, token, expected_abi),
-        None => table.admit_exec_target(owner_pid, token, expected_abi),
-    };
-    let admission = match result {
+    let admission = match table.admit_exec_target(owner_pid, token, expected_abi) {
         Ok(admission) => admission,
         Err(error) => return -(error as i32),
     };
@@ -17064,7 +17056,7 @@ fn settle_memory_groups() {
         return;
     }
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.memory_groups().settle_lifetimes(&mut WasmHostIO);
+    table.settle_memory_group_lifetimes(&mut WasmHostIO);
 }
 
 /// Re-decide parked kgpu waits whose sources fired (a retirement or a loss),
@@ -17168,12 +17160,16 @@ pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
 /// the restart policy (ruling G6: at most `RESTART_LIMIT` resets per
 /// `RESTART_WINDOW_NS` of host monotonic time), and the host only obeys
 /// it. Without a monotonic clock the device stays down.
+///
+/// Returns -3 (`RESTART_AWAITS_BACKING`) when no memory group has the GPU:
+/// there is no backing for a worker to address, so the host starts none
+/// until the kernel creates the backing of a group with the GPU attribute.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_reset() -> i32 {
     let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let delay = table.kgpu_reset(now.unwrap_or(0));
-    if now.is_some() { delay } else { -1 }
+    if now.is_some() || delay == runtime_core::dri::kgpu::RESTART_AWAITS_BACKING { delay } else { -1 }
 }
 
 /// Whether the host has a renderer. Without one (`available == 0`, the

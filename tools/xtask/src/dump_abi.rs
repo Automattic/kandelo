@@ -6403,11 +6403,12 @@ fn render_ts_memgroup() -> String {
          \x20 flags: {},\n\
          \x20 mode: {},\n\
          \x20 fdFlags: {},\n\
-         \x20 reserved: {},\n\
+         \x20 options: {},\n\
          \x20 name: {},\n\
          }});\n\
          export const MEMGROUP_NAME_MAX = {MEMGROUP_NAME_MAX} as const;\n\
          export const MEMGROUP_GPU = {MEMGROUP_GPU} as const;\n\
+         export const MEMGROUP_JOIN_EXISTING = {MEMGROUP_JOIN_EXISTING} as const;\n\
          /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the\n\
          * engine commits a backing's declared maximum when it is constructed. */\n\
          export const MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION = {} as const;\n\n",
@@ -6418,7 +6419,7 @@ fn render_ts_memgroup() -> String {
         core::mem::offset_of!(MemgroupCreate, flags),
         core::mem::offset_of!(MemgroupCreate, mode),
         core::mem::offset_of!(MemgroupCreate, fd_flags),
-        core::mem::offset_of!(MemgroupCreate, reserved),
+        core::mem::offset_of!(MemgroupCreate, options),
         core::mem::offset_of!(MemgroupCreate, name),
         runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION,
     ));

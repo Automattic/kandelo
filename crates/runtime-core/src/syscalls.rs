@@ -1333,7 +1333,7 @@ pub(crate) fn handle_dri_ioctl_target(
             // A kgpu display machine scans out only memory-group storage, so
             // an ordinary process's dumb buffer would show black: refused
             // here, where its owner is known (`dri::kgpu::refuse_ordinary_dumb`).
-            if crate::dri::kgpu::display_attached() && proc.memory.group_virtual_extent().is_none() {
+            if crate::dri::kgpu::display_attached() && !crate::memgroup::process_may_use_gpu(proc) {
                 return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, pid as u32));
             }
             // The bo's storage is a memory-group object its first grouped
@@ -65059,8 +65059,9 @@ impl HostIO for RelSymlinkMock {
 
         fn dumb_refusals_logged(pid: u32) -> usize {
             let needle = alloc::format!(
-                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
-                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+                "kandelo: a dumb buffer on a kgpu display machine needs a process in the GPU's memory group (pid {pid}); \
+                 start the program from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
+                 or with `kandelo-memgroup` in the group that has the GPU");
             let needle = needle.as_bytes();
             crate::kmsg::with_ring(|ring| (ring.oldest_seq()..ring.head_seq())
                 .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))

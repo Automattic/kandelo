@@ -439,13 +439,41 @@ impl MemoryGroups {
     }
 
     /// The group the machine's GPU device serves, while one holds the
-    /// attribute. A sealed group keeps it until it is removed: its members
-    /// may still be drawing.
+    /// attribute. A sealed group keeps it while it has members: they may
+    /// still be drawing. A group with no member and no holder has ended,
+    /// whether or not the lifetime pass has removed it yet, so it no longer
+    /// holds the attribute and a new GPU group can be created.
     pub fn gpu_group(&self) -> Option<MemoryGroupId> {
-        self.groups.iter().find_map(|(_, group)| {
-            (group.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0)
+        self.groups.iter().find_map(|(raw, group)| {
+            let ended = group.lifetime == Lifetime::Kernel
+                && group.snapshot.tasks == 0
+                && group.snapshot.images == 0
+                && !hold::held(*raw);
+            (group.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0 && !ended)
                 .then_some(group.snapshot.id)
         })
+    }
+
+    /// Whether the machine's GPU device serves `group`'s members: the group
+    /// was created with the GPU attribute. The device addresses one backing,
+    /// so no other group's memory can reach it.
+    pub fn serves_gpu(&self, group: MemoryGroupId) -> Result<bool, Errno> {
+        let entry = self.groups.get(&group.0).ok_or(Errno::ENOENT)?;
+        Ok(entry.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0)
+    }
+
+    /// Whether the image `(pid, generation)` runs in the group the GPU
+    /// serves.
+    pub fn image_serves_gpu(&self, pid: u32, generation: u64) -> bool {
+        self.image_group(pid, generation)
+            .is_some_and(|group| self.serves_gpu(group).unwrap_or(false))
+    }
+
+    /// The backing the GPU device addresses now: the storage resource of the
+    /// group it serves, or `None` while that group has no storage or no
+    /// group has the GPU.
+    pub fn gpu_storage_resource(&self) -> Option<u64> {
+        self.gpu_group().and_then(|group| self.storage_resource(group).ok())
     }
 
     pub fn identity(&self, group: MemoryGroupId) -> Result<MemoryGroupIdentity, Errno> {
