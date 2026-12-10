@@ -128,7 +128,10 @@ case "$action" in
       for other in $stopped; do control start "$other" || echo "Could not restore $other" >&2; done
       exit 1
     fi
-    /usr/bin/curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 3 --output /dev/null "http://127.0.0.1:$port/"
+    # Bound failed connections and the retry window separately. A response
+    # may need to boot and render an application, even after nginx has bound.
+    /usr/bin/curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
+      --retry-max-time 40 --connect-timeout 3 --max-time 35 --output /dev/null "http://127.0.0.1:$port/"
     control is-started "$target"
     ;;
   stop) control stop --ignore-unstarted "$target" ;;
