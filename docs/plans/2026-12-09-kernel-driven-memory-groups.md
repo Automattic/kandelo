@@ -319,4 +319,3 @@ The sections above are the design as reviewed. The implementation differs in the
 9. **The display group belongs to the logged-in user.** The session writes its grouped launches to a terminal after `login` has changed user, so the user's shell runs `kandelo-memgroup` and that user creates and owns the shipped display group, with mode `0700`. They can join it by name from any of their terminals; the dock and `kandelo-page-terminal --display=kms` do the same thing for them. Whether profiles should declare a mode is open.
 10. **Internals counters.** Internals shows `kandelo.memory_group.count` and one `kandelo.memory_group.<id>.admission.*` / `.backing.*` block per live group.
 11. **Manual page.** `kandelo-memgroup-docs` generates `kandelo-memgroup(1)` from what the utility prints for `--help` and `--version` inside Kandelo, as `kandelo-exchange-docs` does for its commands. The shell image carries it and `man-index` indexes it.
-
