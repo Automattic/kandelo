@@ -1,4 +1,4 @@
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::boxed::Box;
 use core::ops::Deref;
 use wasm_posix_shared::Errno;
@@ -12,9 +12,36 @@ struct SharedValue<Value> {
 
 pub(crate) struct IoRc<Value>(Rc<SharedValue<Value>>);
 
+pub(crate) struct IoWeak<Value>(Weak<SharedValue<Value>>);
+
+impl<Value> Clone for IoWeak<Value> {
+    fn clone(&self) -> Self { Self(self.0.clone()) }
+}
+
+impl<Value> IoWeak<Value> {
+    pub(crate) fn upgrade(&self) -> Option<IoRc<Value>> {
+        self.0.upgrade().map(IoRc)
+    }
+}
+
+impl<Value> crate::prepared_map::MapMemory for IoWeak<Value> {
+    fn heap_bytes(&self) -> Result<usize, Errno> { Ok(0) }
+}
+
+
 impl<Value> IoRc<Value> {
     pub(crate) fn identity(&self) -> usize { &self.0.value as *const Value as usize }
     pub(crate) fn strong_count(&self) -> usize { Rc::strong_count(&self.0) }
+
+    pub(crate) fn downgrade(&self) -> IoWeak<Value> {
+        IoWeak(Rc::downgrade(&self.0))
+    }
+
+    pub(crate) fn try_unwrap(self) -> Result<Value, Self> {
+        Rc::try_unwrap(self.0)
+            .map(|SharedValue { value, _reservation }| value)
+            .map_err(Self)
+    }
     #[cfg(test)]
     pub(crate) fn admitted_bytes(&self) -> usize { self.0._reservation.bytes() }
     pub(crate) fn try_new(value: Value) -> Result<Self, Errno> {

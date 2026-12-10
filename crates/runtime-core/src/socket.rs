@@ -2,7 +2,7 @@ extern crate alloc;
 
 #[cfg(test)]
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
+use core::cell::{Cell, Ref, RefCell, RefMut, UnsafeCell};
 use wasm_posix_shared::Errno;
 
 // ── host_net_handle cross-process refcount ───────────────────────────────
@@ -160,7 +160,6 @@ pub struct Datagram {
     pub dst_addr: [u8; 4],
     pub dst_addr6: [u8; 16],
     pub src_port: u16,
-    pub src_sock_idx: Option<usize>,
     /// AF_UNIX: the sending socket's `endpoint_id`, so a queued datagram can
     /// be told apart from one sent by a different socket that later occupied
     /// the same `(pid, slot)`. Zero for AF_INET/AF_INET6 and netlink, which
@@ -761,18 +760,6 @@ pub struct PeerCred {
     pub gid: u32,
 }
 
-/// A machine-wide name for one socket endpoint.
-///
-/// `(pid, sock_idx)` alone cannot name a socket across time: both slots and
-/// pids are reused. `endpoint_id` pins the exact socket, so an association
-/// that outlives its peer's `close()` fails truthfully instead of following a
-/// stranger into the slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnixDgramEndpoint {
-    pub pid: u32,
-    pub sock_idx: usize,
-    pub endpoint_id: u64,
-}
 
 /// Monotonic source of socket endpoint identities.
 ///
@@ -811,7 +798,8 @@ pub struct SocketInfo {
     pub sock_type: SocketType,
     pub protocol: u32,
     pub state: SocketState,
-    /// Index of peer socket (for connected Unix domain pairs).
+    /// The peer's socket-table slot. The slot is a lookup hint and cannot
+    /// identify a peer without its endpoint identity.
     pub peer_idx: Option<usize>,
     /// This socket endpoint's machine-wide identity, unique for the life of
     /// the kernel.
@@ -825,8 +813,7 @@ pub struct SocketInfo {
     /// Fork copies it: parent and child slots hold the same inherited
     /// endpoint, and the owning pid tells the two associations apart.
     pub endpoint_id: u64,
-    /// `endpoint_id` of the peer an AF_UNIX datagram socket is associated
-    /// with. Zero means no datagram association is recorded.
+    /// Identity of the peer socket. Zero means no peer is recorded.
     pub peer_endpoint_id: u64,
     /// PID owning `peer_idx` when an AF_UNIX datagram association names a
     /// socket in another process.
@@ -882,10 +869,6 @@ pub struct SocketInfo {
     /// AF_NETLINK port id and multicast group mask, from bind().
     pub netlink_port: u32,
     pub netlink_groups: u32,
-    /// Legacy pending connection socket indices for manually constructed or
-    /// pre-shared-queue listeners. Normal AF_UNIX, AF_INET, and AF_INET6
-    /// stream listeners use `shared_backlog_idx` instead.
-    pub listen_backlog: crate::IoBuffer<usize>,
     /// Index into the global SHARED_LISTENER_BACKLOG_TABLE for stream
     /// listeners. Set by sys_listen so fork/spawn-inherited AF_UNIX, AF_INET,
     /// and AF_INET6 listener copies share one accept queue. `None` before
@@ -905,9 +888,6 @@ pub struct SocketInfo {
     /// Whether recv/send pipe indices refer to the global pipe table. Kept in
     /// serialized state for compatibility; runtime socket buffers are global.
     pub global_pipes: bool,
-    /// Out-of-band byte (if pending). Set by peer's send(MSG_OOB),
-    /// read by recv(MSG_OOB), queried by ioctl(SIOCATMARK).
-    pub oob_byte: Option<u8>,
     /// Receive timeout in microseconds (0 = no timeout).
     pub recv_timeout_us: u64,
     /// Send timeout in microseconds (0 = no timeout).
@@ -955,14 +935,12 @@ impl SocketInfo {
             peer_cred: None,
             netlink_port: 0,
             netlink_groups: 0,
-            listen_backlog: crate::IoBuffer::new(),
             shared_backlog_idx: None,
             accept_wake_idx: None,
             dgram_queue: crate::IoBuffer::new(),
             ipv4_multicast_memberships: crate::IoBuffer::new(),
             netlink_queue: crate::IoBuffer::new(),
             global_pipes: true,
-            oob_byte: None,
             recv_timeout_us: 0,
             send_timeout_us: 0,
             bind_path: None,
@@ -993,36 +971,17 @@ impl SocketInfo {
         Ok(())
     }
 
-    /// The peer this AF_UNIX datagram socket is associated with, named so the
-    /// association cannot follow a different socket into the same slot.
-    ///
-    /// `owner_pid` is the pid of the process holding *this* socket, used when
-    /// the association is process-local. `None` when no datagram association
-    /// is recorded, which includes every stream socket.
-    pub fn unix_dgram_peer(&self, owner_pid: u32) -> Option<UnixDgramEndpoint> {
-        // A datagram association, and only a datagram one. `socketpair` also
-        // records a peer slot for a stream pair, because MSG_OOB needs it, so
-        // without this a stream socket would answer here and contradict the
-        // contract above. Every caller happens to re-test the type today; one
-        // reading only the contract would not.
-        if self.sock_type != SocketType::Dgram {
-            return None;
-        }
-        if self.peer_endpoint_id == 0 {
-            return None;
-        }
-        Some(UnixDgramEndpoint {
-            pid: self.peer_owner_pid.unwrap_or(owner_pid),
-            sock_idx: self.peer_idx?,
-            endpoint_id: self.peer_endpoint_id,
-        })
+    /// The exact peer endpoint of this AF_UNIX datagram socket, if connected.
+    pub(crate) fn unix_dgram_peer_id(&self) -> Option<u64> {
+        (self.domain == SocketDomain::Unix
+            && self.sock_type == SocketType::Dgram
+            && self.peer_endpoint_id != 0).then_some(self.peer_endpoint_id)
     }
 
-    /// Record the peer of an AF_UNIX datagram association.
-    pub fn set_unix_dgram_peer(&mut self, owner_pid: u32, peer: UnixDgramEndpoint) {
-        self.peer_owner_pid = (peer.pid != owner_pid).then_some(peer.pid);
-        self.peer_idx = Some(peer.sock_idx);
-        self.peer_endpoint_id = peer.endpoint_id;
+    pub(crate) fn set_unix_dgram_peer(&mut self, endpoint_id: u64) {
+        self.peer_owner_pid = None;
+        self.peer_idx = None;
+        self.peer_endpoint_id = endpoint_id;
     }
 
     /// Get a stored socket option value.
@@ -1036,27 +995,9 @@ impl SocketInfo {
     }
 }
 
-/// Hand-written so fork/spawn child inheritance discards consume-once
-/// state. POSIX-wise these are properties of the underlying connection
-/// (one OOB byte per socket; one queue of pending datagrams; one queue
-/// of pending AF_UNIX same-process pre-accepted connections), but our
-/// per-process SocketInfo can't truly share — duplicating them would let
-/// both parent and child consume the "same" data.
-///
-/// Discarded in the child:
-///   * `dgram_queue` — buffered UDP datagrams.
-///   * `netlink_queue` — buffered netlink datagrams.
-///   * `oob_byte` — pending TCP out-of-band byte.
-///   * `listen_backlog` — legacy pre-accepted connections.
-///     Indices reference other entries in this process's SocketTable; if
-///     both parent and child kept them, both could `accept()` the same
-///     pending connection. Normal stream listeners use the shared backlog;
-///     this inline fallback remains only with the parent.
-///   * `connect_error` — cached host-delegated connect failure state.
-///
-/// Everything else is value-cloned. `host_net_handle` and
-/// `shared_backlog_idx` are still inherited; the cross-process refcount
-/// bumps for those live in `process_table::bump_inherited_resource_refcounts`.
+/// Inheritance copies socket metadata until every descriptor can name one
+/// endpoint. Packet queues stay with their existing owner; stream pipes and the
+/// listener backlog already hold the shared, consumable data.
 impl SocketInfo {
     pub fn try_clone(&self) -> Result<Self, Errno> {
         let mut memberships = crate::IoBuffer::try_with_capacity(self.ipv4_multicast_memberships.len())?;
@@ -1091,14 +1032,12 @@ impl SocketInfo {
             peer_cred: self.peer_cred,
             netlink_port: self.netlink_port,
             netlink_groups: self.netlink_groups,
-            listen_backlog: crate::IoBuffer::new(), // consume-once: don't double-accept
             shared_backlog_idx: self.shared_backlog_idx,
             accept_wake_idx: self.accept_wake_idx,
             dgram_queue: crate::IoBuffer::new(), // consume-once: don't double-deliver
             ipv4_multicast_memberships: memberships,
             netlink_queue: crate::IoBuffer::new(),
             global_pipes: self.global_pipes,
-            oob_byte: None, // consume-once: don't double-deliver
             recv_timeout_us: self.recv_timeout_us,
             send_timeout_us: self.send_timeout_us,
             bind_path: self.bind_path.as_deref().map(crate::IoBuffer::copy_from).transpose()?,
@@ -1107,9 +1046,291 @@ impl SocketInfo {
     }
 }
 
-/// Table of socket state, indexed by socket slot.
+type UnixEndpointIndex = crate::PreparedMap<u64, crate::io_owner::IoWeak<SocketEndpointState>>;
+
+struct GlobalUnixEndpoints(UnsafeCell<UnixEndpointIndex>);
+// SAFETY: Socket endpoints and their indexes are accessed under the kernel lock.
+unsafe impl Sync for GlobalUnixEndpoints {}
+static UNIX_ENDPOINTS: GlobalUnixEndpoints =
+    GlobalUnixEndpoints(UnsafeCell::new(crate::PreparedMap::new()));
+
+pub(crate) fn unix_endpoint(id: u64) -> Option<SocketEndpoint> {
+    let entries = unsafe { &*UNIX_ENDPOINTS.0.get() };
+    entries.get(&id)?.upgrade().map(SocketEndpoint)
+}
+
+pub(crate) fn notify_unix_datagram_writable(endpoint_id: u64) {
+    use wasm_posix_shared::epoll::{EPOLLOUT, EPOLLWRBAND, EPOLLWRNORM};
+
+    crate::wakeup::push_datagram_writable();
+    crate::epoll::notify(
+        crate::epoll::Source::DatagramCapacity(endpoint_id),
+        EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND,
+    );
+}
+
+struct UnixRegistration {
+    endpoint_id: Cell<Option<u64>>,
+    named: Cell<bool>,
+}
+
+impl Drop for UnixRegistration {
+    fn drop(&mut self) {
+        if let Some(id) = self.endpoint_id.get() {
+            // This is the only weak index entry for the endpoint. Remove it
+            // with the owning state, even when an unpublished process dies.
+            unsafe { &mut *UNIX_ENDPOINTS.0.get() }.remove(&id);
+            if self.named.get() {
+                unsafe { crate::unix_socket::global_unix_socket_registry() }.retire_endpoint(id);
+            }
+        }
+    }
+}
+
+struct SocketEndpointState {
+    info: RefCell<SocketInfo>,
+    unix_registration: UnixRegistration,
+    rights_graph: Cell<RightsGraphNode>,
+}
+
+/// A reference to the one live state shared by a socket's descriptors.
+pub(crate) struct SocketEndpoint(crate::io_owner::IoRc<SocketEndpointState>);
+
+/// Validated identity of a live socket before SCM_RIGHTS admits the message.
+#[derive(Clone)]
+pub(crate) struct SocketTransfer(crate::io_owner::IoWeak<SocketEndpointState>);
+
+impl SocketTransfer {
+    pub(crate) fn retain(&self) -> Result<SocketEndpoint, Errno> {
+        self.0.upgrade().map(SocketEndpoint).ok_or(Errno::EOPNOTSUPP)
+    }
+}
+
+/// Admitted socket state and the index entry reserved for its publication.
+pub(crate) struct PreparedSocketEndpoint {
+    endpoint: SocketEndpoint,
+    unix_entry: Option<crate::prepared_map::PreparedEntry<u64, crate::io_owner::IoWeak<SocketEndpointState>>>,
+}
+
+impl PreparedSocketEndpoint {
+    pub(crate) fn new(info: SocketInfo) -> Result<Self, Errno> {
+        let id = (info.domain == SocketDomain::Unix).then_some(info.endpoint_id);
+        let endpoint = SocketEndpoint::detached(info)?;
+        let unix_entry = id.map(|id| {
+            let entries = unsafe { &*UNIX_ENDPOINTS.0.get() };
+            entries.prepare_io(id, endpoint.0.downgrade())
+        }).transpose()?;
+        Ok(Self { endpoint, unix_entry })
+    }
+
+    pub(crate) fn borrow_mut(&self) -> RefMut<'_, SocketInfo> {
+        self.endpoint.borrow_mut()
+    }
+
+    fn publish(self) -> SocketEndpoint {
+        if let Some(entry) = self.unix_entry {
+            self.endpoint.0.unix_registration.endpoint_id.set(Some(*entry.key()));
+            unsafe { &mut *UNIX_ENDPOINTS.0.get() }.publish_io(entry);
+        }
+        self.endpoint
+    }
+}
+
+impl SocketEndpoint {
+    // Fork decoding owns a detached wire snapshot, not another live endpoint.
+    fn detached(info: SocketInfo) -> Result<Self, Errno> {
+        Ok(Self(crate::io_owner::IoRc::try_new(SocketEndpointState {
+            unix_registration: UnixRegistration {
+                endpoint_id: Cell::new(None),
+                named: Cell::new(info.bind_path.is_some()),
+            },
+            info: RefCell::new(info),
+            rights_graph: Cell::new(RightsGraphNode::default()),
+        })?))
+    }
+
+    pub(crate) fn borrow(&self) -> Ref<'_, SocketInfo> {
+        self.0.info.borrow()
+    }
+
+    pub(crate) fn borrow_mut(&self) -> RefMut<'_, SocketInfo> {
+        self.0.info.borrow_mut()
+    }
+
+    /// Retire resources only when the consumed reference owned the last live
+    /// view of the socket. Host I/O runs after the kernel tables are released.
+    pub(crate) fn retire(self) -> Option<i32> {
+        let Ok(state) = self.0.try_unwrap() else {
+            if has_queued_socket_rights() {
+                SOCKET_RIGHTS_NEED_COLLECTION.store(true, Relaxed);
+            }
+            return None;
+        };
+        let SocketEndpointState { info, unix_registration, .. } = state;
+        drop(unix_registration);
+        let socket = info.into_inner();
+        if let Some(index) = socket.shared_backlog_idx {
+            unsafe { shared_listener_backlog_table() }.dec_ref(index);
+        }
+        if socket.global_pipes {
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            if let Some(index) = socket.send_buf_idx {
+                if let Some(pipe) = pipes.get_mut(index) {
+                    pipe.close_write_end();
+                }
+                pipes.free_if_closed(index);
+            }
+            if let Some(index) = socket.recv_buf_idx {
+                if let Some(pipe) = pipes.get_mut(index) {
+                    if matches!(socket.domain, SocketDomain::Inet | SocketDomain::Inet6)
+                        && socket.sock_type == SocketType::Stream
+                    {
+                        pipe.close_read_end_orderly();
+                    } else {
+                        pipe.close_read_end();
+                    }
+                }
+                pipes.free_if_closed(index);
+            }
+        }
+        let host_close = socket.host_net_handle.filter(|&handle| host_net_handle_close_ref(handle));
+        let unix_datagram = (socket.domain == SocketDomain::Unix && socket.sock_type == SocketType::Dgram)
+            .then_some(socket.endpoint_id);
+        // Datagram rights must reach the deferred release queue before the
+        // caller drains it. Do the drop outside the pipe-table borrow.
+        drop(socket);
+        if let Some(endpoint_id) = unix_datagram {
+            notify_unix_datagram_writable(endpoint_id);
+        }
+        host_close
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct RightsGraphNode {
+    incoming: usize,
+    reachable: bool,
+    next: Option<u64>,
+}
+
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+static QUEUED_SOCKET_RIGHTS: AtomicUsize = AtomicUsize::new(0);
+static SOCKET_RIGHTS_NEED_COLLECTION: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn retain_queued_socket_right() {
+    QUEUED_SOCKET_RIGHTS.fetch_add(1, Relaxed);
+}
+
+pub(crate) fn release_queued_socket_right() {
+    let previous = QUEUED_SOCKET_RIGHTS.fetch_sub(1, Relaxed);
+    debug_assert_ne!(previous, 0);
+}
+
+fn has_queued_socket_rights() -> bool {
+    QUEUED_SOCKET_RIGHTS.load(Relaxed) != 0
+}
+
+pub(crate) fn socket_rights_collection_pending() -> bool {
+    has_queued_socket_rights() && SOCKET_RIGHTS_NEED_COLLECTION.load(Relaxed)
+}
+
+/// Visit rights readable through this socket, including connections for
+/// which the listener still owns the yet-to-be-accepted receive endpoint.
+fn visit_socket_rights(info: &SocketInfo, mut visit: impl FnMut(&SocketEndpoint)) {
+    let mut visit_fds = |fds: &crate::pipe::AncillaryFds| {
+        for fd in fds {
+            if let Some(endpoint) = fd.retained_socket() { visit(endpoint); }
+        }
+    };
+    for packet in &info.dgram_queue {
+        visit_fds(&packet.ancillary_fds);
+    }
+    visit_socket_receive_pipes(info, |index| {
+        if let Some(pipe) = unsafe { crate::pipe::global_pipe_table() }.get(index) {
+            pipe.visit_ancillary(&mut visit_fds);
+        }
+    });
+}
+
+fn visit_socket_receive_pipes(info: &SocketInfo, mut visit: impl FnMut(usize)) {
+    if info.global_pipes {
+        if let Some(index) = info.recv_buf_idx { visit(index); }
+    }
+    if let Some(index) = info.shared_backlog_idx {
+        if let Some(backlog) = unsafe { shared_listener_backlog_table() }.entries.get(index) {
+            for pending in &backlog.queue { visit(pending.recv_pipe_idx); }
+        }
+    }
+}
+
+fn mark_socket_rights_root(endpoint: &SocketEndpointState, pending: &mut Option<u64>) {
+    let mut node = endpoint.rights_graph.get();
+    if node.reachable { return; }
+    if let Some(id) = endpoint.unix_registration.endpoint_id.get() {
+        node.reachable = true;
+        node.next = pending.replace(id);
+        endpoint.rights_graph.set(node);
+    }
+}
+
+/// Discard descriptor rights in Unix carrier queues unreachable from any
+/// owner outside those queues. Peer links and namespace names do not own
+/// sockets. A recvmsg result being installed is outside the carrier graph
+/// and remains a root. The worklist is stored in admitted endpoint state
+/// because last close must also work when the kernel metadata budget is full.
+///
+/// Run only after carrier borrows have ended. Drops in this pass enqueue
+/// retirement rather than re-entering the endpoint or pipe registry.
+pub(crate) fn collect_socket_rights_cycles() {
+    if !socket_rights_collection_pending() { return; }
+    SOCKET_RIGHTS_NEED_COLLECTION.store(false, Relaxed);
+
+    let endpoints = unsafe { &*UNIX_ENDPOINTS.0.get() };
+    for endpoint in endpoints.values().filter_map(|endpoint| endpoint.upgrade()) {
+        endpoint.rights_graph.set(RightsGraphNode::default());
+    }
+    for endpoint in endpoints.values().filter_map(|endpoint| endpoint.upgrade()) {
+        visit_socket_rights(&endpoint.info.borrow(), |target| {
+            if target.0.unix_registration.endpoint_id.get().is_some() {
+                let mut node = target.0.rights_graph.get();
+                node.incoming += 1;
+                target.0.rights_graph.set(node);
+            }
+        });
+    }
+    let mut pending = None;
+    for endpoint in endpoints.values().filter_map(|endpoint| endpoint.upgrade()) {
+        // The weak-index lookup accounts for the one temporary reference.
+        if endpoint.strong_count() - 1 > endpoint.rights_graph.get().incoming {
+            mark_socket_rights_root(&endpoint, &mut pending);
+        }
+    }
+    while let Some(id) = pending {
+        let endpoint = endpoints.get(&id).and_then(|endpoint| endpoint.upgrade())
+            .expect("queued rights worklist lost a live endpoint");
+        pending = endpoint.rights_graph.get().next;
+        visit_socket_rights(&endpoint.info.borrow(), |target| {
+            mark_socket_rights_root(&target.0, &mut pending);
+        });
+    }
+    for endpoint in endpoints.values().filter_map(|endpoint| endpoint.upgrade()) {
+        if endpoint.rights_graph.get().reachable { continue; }
+        let mut info = endpoint.info.borrow_mut();
+        for packet in &mut info.dgram_queue {
+            packet.ancillary_fds.clear();
+        }
+        visit_socket_receive_pipes(&info, |index| {
+            if let Some(pipe) = unsafe { crate::pipe::global_pipe_table() }.get_mut(index) {
+                pipe.discard_ancillary();
+            }
+        });
+    }
+}
+
+/// Process-local slots that name socket endpoints.
 pub struct SocketTable {
-    entries: crate::IoBuffer<Option<SocketInfo>>,
+    entries: crate::IoBuffer<Option<SocketEndpoint>>,
 }
 
 impl SocketTable {
@@ -1125,21 +1346,25 @@ impl SocketTable {
         self.entries.try_reserve(count.saturating_sub(free))
     }
 
-    pub(crate) fn publish_prepared(&mut self, info: SocketInfo) -> usize {
+    pub(crate) fn publish_prepared(&mut self, endpoint: PreparedSocketEndpoint) -> usize {
+        self.publish_endpoint(endpoint.publish())
+    }
+
+    pub(crate) fn publish_endpoint(&mut self, endpoint: SocketEndpoint) -> usize {
         for i in 0..self.entries.len() {
             if self.entries[i].is_none() {
-                self.entries[i] = Some(info);
+                self.entries[i] = Some(endpoint);
                 return i;
             }
         }
         let idx = self.entries.len();
-        self.entries.push(Some(info));
+        self.entries.push(Some(endpoint));
         idx
     }
 
     pub fn try_alloc(&mut self, info: SocketInfo) -> Result<usize, Errno> {
         self.prepare_additional(1)?;
-        Ok(self.publish_prepared(info))
+        Ok(self.publish_prepared(PreparedSocketEndpoint::new(info)?))
     }
 
     #[cfg(test)]
@@ -1147,25 +1372,102 @@ impl SocketTable {
 
     pub fn try_clone(&self) -> Result<Self, Errno> {
         let mut entries = crate::IoBuffer::try_with_capacity(self.entries.len())?;
-        for entry in &self.entries { entries.push(entry.as_ref().map(SocketInfo::try_clone).transpose()?); }
+        for entry in &self.entries {
+            let copy = match entry {
+                Some(endpoint) => Some(SocketEndpoint::detached(endpoint.borrow().try_clone()?)?),
+                None => None,
+            };
+            entries.push(copy);
+        }
         Ok(Self { entries })
     }
 
-    /// Free a socket slot.
-    pub fn free(&mut self, idx: usize) {
-        if idx < self.entries.len() {
-            self.entries[idx] = None;
+    /// Share only the live endpoint slots named by inherited descriptors.
+    pub(crate) fn share_roots(&self, roots: &[usize]) -> Result<Self, Errno> {
+        let Some(&last) = roots.iter().max() else { return Ok(Self::new()) };
+        let length = last.checked_add(1).ok_or(Errno::ENOMEM)?;
+        let mut entries = crate::IoBuffer::try_with_capacity(length)?;
+        for _ in 0..length {
+            entries.push(None);
+        }
+        for &index in roots {
+            let endpoint = self.entries.get(index).and_then(Option::as_ref).ok_or(Errno::EBADF)?;
+            entries[index] = Some(SocketEndpoint(endpoint.0.clone()));
+        }
+        Ok(Self { entries })
+    }
+
+    /// A fork wire image validates the identity of each inherited slot. Its
+    /// scalar fields cannot mint independent transport or queue ownership.
+    pub(crate) fn relink_fork_endpoints(&mut self, parent: &Self) -> Result<(), Errno> {
+        for (index, entry) in self.entries.iter().enumerate() {
+            let Some(decoded) = entry else { continue };
+            let original = parent.entries.get(index).and_then(Option::as_ref).ok_or(Errno::EBADF)?;
+            if original.borrow().endpoint_id != decoded.borrow().endpoint_id {
+                return Err(Errno::EINVAL);
+            }
+        }
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if entry.is_some() {
+                let original = parent.entries[index].as_ref().expect("validated live socket slot");
+                *entry = Some(SocketEndpoint(original.0.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove one owning slot and return a host handle that needs closing.
+    pub(crate) fn retire(&mut self, idx: usize) -> Option<i32> {
+        self.entries.get_mut(idx)?.take()?.retire()
+    }
+
+    #[cfg(test)]
+    fn free(&mut self, idx: usize) {
+        if let Some(slot) = self.entries.get_mut(idx) {
+            *slot = None;
         }
     }
 
+    pub(crate) fn transfer_at(&self, index: usize) -> Result<SocketTransfer, Errno> {
+        let endpoint = self.entries.get(index).and_then(Option::as_ref).ok_or(Errno::EOPNOTSUPP)?;
+        // INET bindings and host datagram routes still depend on a
+        // process-local slot. Only the Unix registry provides a route that
+        // survives both an absent sender and a different receiver slot.
+        if endpoint.0.unix_registration.endpoint_id.get().is_none() {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        Ok(SocketTransfer(endpoint.0.downgrade()))
+    }
+
     /// Get a reference to socket info at `idx`.
-    pub fn get(&self, idx: usize) -> Option<&SocketInfo> {
-        self.entries.get(idx).and_then(|s| s.as_ref())
+    pub fn get(&self, idx: usize) -> Option<Ref<'_, SocketInfo>> {
+        self.entries.get(idx)?.as_ref().map(SocketEndpoint::borrow)
     }
 
     /// Get a mutable reference to socket info at `idx`.
-    pub fn get_mut(&mut self, idx: usize) -> Option<&mut SocketInfo> {
-        self.entries.get_mut(idx).and_then(|s| s.as_mut())
+    pub fn get_mut(&self, idx: usize) -> Option<RefMut<'_, SocketInfo>> {
+        self.entries.get(idx)?.as_ref().map(SocketEndpoint::borrow_mut)
+    }
+
+    pub(crate) fn mark_unix_bound(&self, index: usize) {
+        let endpoint = self.entries[index].as_ref().expect("bound endpoint must have a slot");
+        endpoint.0.unix_registration.named.set(true);
+    }
+
+    /// Associate two sockets whose slots were published in this table.
+    pub(crate) fn link_local_peers(&self, first: usize, second: usize) {
+        let first_id = self.get(first).expect("first peer slot is published").endpoint_id;
+        let second_id = self.get(second).expect("second peer slot is published").endpoint_id;
+        {
+            let mut first = self.get_mut(first).expect("first peer slot is published");
+            first.peer_idx = Some(second);
+            first.peer_endpoint_id = second_id;
+            first.peer_owner_pid = None;
+        }
+        let mut peer = self.get_mut(second).expect("second peer slot is published");
+        peer.peer_idx = Some(first);
+        peer.peer_endpoint_id = first_id;
+        peer.peer_owner_pid = None;
     }
 
     /// Return the number of slots (for iteration).
@@ -1178,10 +1480,11 @@ impl SocketTable {
     pub fn try_insert_at(&mut self, idx: usize, info: SocketInfo) -> Result<(), Errno> {
         let length = idx.checked_add(1).ok_or(Errno::ENOMEM)?;
         self.entries.try_reserve(length.saturating_sub(self.entries.len()))?;
+        let endpoint = SocketEndpoint::detached(info)?;
         while self.entries.len() <= idx {
             self.entries.push(None);
         }
-        self.entries[idx] = Some(info);
+        self.entries[idx] = Some(endpoint);
         Ok(())
     }
 
@@ -1222,12 +1525,15 @@ impl SocketTable {
                 *slot = None;
                 continue;
             }
-            if let Some(socket) = slot {
-                if socket
-                    .peer_idx
-                    .is_some_and(|peer| peer >= retained.len() || !retained[peer])
+            if let Some(endpoint) = slot {
+                let mut socket = endpoint.borrow_mut();
+                if socket.peer_owner_pid.is_none()
+                    && socket
+                        .peer_idx
+                        .is_some_and(|peer| peer >= retained.len() || !retained[peer])
                 {
                     socket.peer_idx = None;
+                    socket.peer_endpoint_id = 0;
                 }
             }
         }
@@ -1263,11 +1569,6 @@ pub struct PendingConnection {
     /// is converted to an IPv4-mapped address at accept time.
     pub peer_is_ipv6: bool,
     pub peer_port: u16,
-    /// Process-local peer identity, used only when the accepting process is
-    /// also the AF_UNIX client owner. Pipe identity is revalidated before it
-    /// is installed so a recycled socket slot cannot receive stale OOB data.
-    pub peer_pid: u32,
-    pub peer_sock_idx: Option<usize>,
     /// AF_UNIX: the connecting process's credentials at `connect()`, which
     /// the accepted socket reports through `SO_PEERCRED`. `None` for INET.
     pub peer_cred: Option<PeerCred>,
@@ -1283,9 +1584,8 @@ pub struct PendingConnection {
 /// One slot in the shared backlog table.
 pub struct SharedBacklog {
     pub queue: crate::IoBuffer<PendingConnection>,
-    /// Number of SocketInfos referencing this slot. When a listener is
-    /// fork-inherited, the child's copy adds a reference; close()/free
-    /// drops one. The slot is freed when ref_count reaches 0.
+    /// Number of listener endpoints referencing this slot. Descriptors that
+    /// inherit a live listener share its reference to the backlog.
     pub ref_count: u32,
     /// True when the slot is allocated; false when freed and reusable.
     pub in_use: bool,
@@ -1462,7 +1762,7 @@ mod tests {
         let token = pipes.get(recv).unwrap().tcp_connection_id();
         assert!(backlogs.publish_prepared(backlog, PendingConnection {
             local_addr: [127, 0, 0, 1], peer_addr: [127, 0, 0, 1], peer_addr6: [0; 16],
-            peer_is_ipv6: false, peer_port: 12000, peer_pid: 0, peer_sock_idx: None,
+            peer_is_ipv6: false, peer_port: 12000,
             peer_cred: None, recv_pipe_idx: recv, send_pipe_idx: send, host_connection_id: token,
         }));
         (recv, send, token)
@@ -1600,8 +1900,9 @@ mod tests {
         let socket = table.get(index).unwrap();
         assert_eq!(socket.bind_path.as_deref(), Some(b"socket-name".as_slice()));
         assert_eq!(socket.ipv4_multicast_memberships[0].blocked_sources, [[127, 0, 0, 2]]);
-        let next = SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
-        let next_again = SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
+        drop(socket);
+        let next = PreparedSocketEndpoint::new(SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0)).unwrap();
+        let next_again = PreparedSocketEndpoint::new(SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0)).unwrap();
         table.prepare_additional(2).unwrap();
         let held = crate::io_buffer::IO_MEMORY.usage().0;
         {
@@ -1695,6 +1996,35 @@ mod tests {
         let idx = table.alloc(SocketInfo::new(SocketDomain::Unix, SocketType::Stream, 0));
         table.free(idx);
         assert!(table.get(idx).is_none());
+    }
+
+    #[test]
+    fn socket_transport_retires_after_the_last_endpoint_reference() {
+        let mut first = SocketTable::new();
+        let (send, recv) = unsafe { crate::pipe::global_pipe_table() }
+            .try_alloc_unix_stream_pair()
+            .unwrap();
+        let mut info = SocketInfo::new(SocketDomain::Unix, SocketType::Stream, 0);
+        info.send_buf_idx = Some(send);
+        info.recv_buf_idx = Some(recv);
+        info.global_pipes = true;
+        let index = first.alloc(info);
+        let mut second = first.share_roots(&[index]).unwrap();
+
+        assert_eq!(first.retire(index), None);
+        assert!(first.get(index).is_none());
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        assert!(pipes.get(send).unwrap().is_write_end_open());
+        assert!(pipes.get(recv).unwrap().has_readers());
+
+        assert_eq!(second.retire(index), None);
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        assert!(!pipes.get(send).unwrap().is_write_end_open());
+        assert!(!pipes.get(recv).unwrap().has_readers());
+        pipes.get_mut(send).unwrap().close_read_end();
+        pipes.get_mut(recv).unwrap().close_write_end();
+        pipes.free_if_closed(send);
+        pipes.free_if_closed(recv);
     }
 
     #[test]

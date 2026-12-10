@@ -210,11 +210,11 @@ mod tests {
     #[test]
     fn socket_pathname_generation_includes_tombstones_and_ignores_abstract_endpoints() {
         let mut names = UnixSocketRegistry::new();
-        assert!(names.register(b"\0abstract".to_vec(), 5, 1));
-        assert!(names.remove_owner_exact(5, 1));
+        assert!(names.register(b"\0abstract".to_vec(), 5));
+        names.retire_endpoint(5);
         assert_eq!(names.pathname_generation(), 0);
-        assert!(names.register(b"/old/socket".to_vec(), 5, 2));
-        assert!(names.remove_owner_exact(5, 2));
+        assert!(names.register(b"/old/socket".to_vec(), 6));
+        names.retire_endpoint(6);
         assert!(names.contains(b"/old/socket"));
         assert_eq!(names.pathname_generation(), 1);
         assert!(names.rename_path(b"/old", b"/live"));

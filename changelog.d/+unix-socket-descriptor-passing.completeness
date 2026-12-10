@@ -1,0 +1,3 @@
+**Programs can pass live Unix socket descriptors to another process.** Send
+a descriptor with `SCM_RIGHTS` over a Unix socket. The receiver can keep using
+the transferred socket after the sender closes its own descriptor.
