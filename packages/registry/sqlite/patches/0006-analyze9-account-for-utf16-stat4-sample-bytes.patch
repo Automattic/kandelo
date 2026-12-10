@@ -1,5 +1,5 @@
---- test/analyze9.test
-+++ test/analyze9.test
+--- a/test/analyze9.test
++++ b/test/analyze9.test
 @@ -813,2 +813,6 @@ do_test 16.1 {
 -  expr {$nByte2 > $nByte+900 && $nByte2 < $nByte+1100}
 +  set minDelta 900

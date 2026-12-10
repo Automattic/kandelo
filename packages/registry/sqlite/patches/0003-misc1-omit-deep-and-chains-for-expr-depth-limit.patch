@@ -1,5 +1,5 @@
---- test/misc1.test
-+++ test/misc1.test
+--- a/test/misc1.test
++++ b/test/misc1.test
 @@ -286,42 +286,71 @@
  do_test misc1-10.0 {
    execsql {SELECT count(*) FROM manycol}

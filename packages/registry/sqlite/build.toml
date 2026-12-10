@@ -2,6 +2,7 @@ script_path = "packages/registry/sqlite/build-sqlite.sh"
 inputs = [
   "packages/registry/sqlite/build-sqlite.sh",
   "packages/registry/sqlite/build-testfixture.sh",
+  "packages/registry/sqlite/apply-test-source-patches.sh",
   "packages/registry/sqlite/build-vfs-product-inputs.sh",
   "packages/registry/sqlite/patches",
   "packages/registry/sqlite/wasm_stubs.c",
@@ -10,5 +11,5 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 6
+revision    = 7
 publication_state = "pending"

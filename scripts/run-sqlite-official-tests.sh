@@ -131,6 +131,8 @@ if [ ! -s "$TESTFIXTURE" ] || [ ! -s "$SQLITE3" ] || [ ! -d "$SQLITE_FULL/test" 
   echo "ERROR: SQLite/Tcl test prerequisites are missing." >&2
   echo "Run:" >&2
   echo "  bash packages/registry/tcl/build-tcl.sh" >&2
+  echo "  bash packages/registry/sqlite/build-sqlite.sh" >&2
+  echo "  bash packages/registry/zlib/build-zlib.sh" >&2
   echo "  bash packages/registry/sqlite/build-testfixture.sh" >&2
   exit 1
 fi
@@ -557,7 +559,8 @@ else
   cp -R "$SQLITE_FULL"/. "$WORKDIR"/
   rm -rf "$WORKDIR/testdir"
 fi
-chmod -R a+rX "$WORKDIR"
+chmod -R u+w,a+rX "$WORKDIR"
+bash "$REPO_ROOT/packages/registry/sqlite/apply-test-source-patches.sh" "$WORKDIR"
 chmod 0777 "$WORKDIR"
 mkdir -p "$WORKDIR/testdir"
 chmod 0777 "$WORKDIR/testdir"
