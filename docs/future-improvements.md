@@ -1008,13 +1008,17 @@ loses its registration, and fix the owning layer.
 
 ### Start GL programs from an ordinary terminal
 
-A GL program typed in an ordinary terminal fails `eglInitialize` with the
-driver's one `EOPNOTSUPP` line, because the driver serves only
-memory-group processes and exec does not admit a program into a group.
-The old GL stack ran such programs on ordinary machines, so this is a
-loss users can see (maintainer decision M3). Let exec of a program that
-has a grouped output join the machine's memory group, decided in
-`runtime-core`, with Node and browser tests.
+A GL program typed by its name in an ordinary terminal fails
+`eglInitialize` with the driver's one `EOPNOTSUPP` line, because the
+driver serves only processes in the memory group that has the GPU and a
+plain exec stays outside every group. The old GL stack ran such programs
+on ordinary machines, so this is a loss users can see (maintainer
+decision M3). A user can start one with `kandelo-memgroup`: `-n display
+-- PROGRAM` joins the display group while it lives, and `--name display
+--create --memory 512M --gpu -- PROGRAM` creates it when it does not.
+What remains is starting it with no prefix: a decision in `runtime-core`
+that an exec of a program built for the GPU asks for the machine's GPU
+group, with Node and browser tests.
 
 ### Revive labwc
 

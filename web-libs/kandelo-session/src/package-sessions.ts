@@ -1,6 +1,7 @@
 import type { ActivityCategory } from "./demo-config";
 import { validateDependencies, validateOfferedDependencies, resolveDependencies, type SessionDependency, type OfferedDependency } from "./session-dependencies";
 import { validLevel, levelArguments, type LevelFormat } from "./game-levels";
+import { shellSingleQuote } from "./machine-display";
 /** Package-owned session procedures. URL offers carry values, never commands. */
 export const PACKAGE_SESSIONS_DIR = "/usr/share/kandelo/sessions";
 export const PACKAGE_SESSION_CLIENTS_DIR = "/usr/share/kandelo/session-clients";
@@ -323,8 +324,7 @@ export function sessionCommand(
   });
   // This is a shell boundary, not a template evaluator: every value remains
   // one literal argument, including quotes, dollar signs and substitutions.
-  const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
-  return `cd ${quote(command.cwd)} && ${[command.executable, ...args].map(quote).join(" ")}`;
+  return `cd ${shellSingleQuote(command.cwd)} && ${[command.executable, ...args].map(shellSingleQuote).join(" ")}`;
 }
 export function validateSessionLevels(fields: SessionField[], values: SessionValues, dependencies: OfferedDependency[]): void {
   for (const field of fields) if (field.type === "level") {

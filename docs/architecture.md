@@ -8767,30 +8767,36 @@ and `ImageBitmap` effects only.
   grouped output, so `find`, `less`, `tar` and most other packages failed
   there with `ENOEXEC`). The machine's command and its dock actions start
   grouped in their own right instead: `KernelHost.startMachineProgram`
-  spawns the machine terminal's login shell with the memory-group backend
-  and has it `exec` the command, so no shell stays behind the program, and
-  when the program exits the terminal's after-exit program, on a display
-  machine the same automatic login as a new terminal's, starts ordinary
-  (`applyMachineTerminalBackend`). Because the program replaced the shell
+  spawns the machine terminal's ordinary login shell and has it `exec`
+  the command through `kandelo-memgroup`, so the logged-in user creates
+  the group, no shell stays behind the program, and when the program
+  exits the terminal's after-exit program, on a display machine the same
+  automatic login as a new terminal's, starts ordinary
+  (`applyMachineProgramAfterExit`). Because the program replaced the shell
   that would have waited for it, `$?` in that after-exit shell is not the
   program's status; the boot log reports it instead (`<command> exited
   with status N`), from the status the kernel gave at the process's exit,
   which `startMachineProgram` resolves with under `untilExit`, without
   waiting for the after-exit prompt (a session longer than that wait's
-  300 s still reports). The command is written as `exec <command> || exit
-  $?`: an interactive shell prints a failed exec's error and a new prompt
+  300 s still reports). The command is written as `exec kandelo-memgroup
+  --name NAME --create --memory SIZE [--gpu] -- <command> || exit $?`: an
+  interactive shell prints a failed exec's error and a new prompt
   instead of exiting, so the shell exits with exec's status (127, 126) and
   the kernel's report covers that failure too. A dock action on the
   machine terminal stops the display's owner and starts its command that way, ending the
   shell left there if the program had already exited. Every other KMS
-  launch is grouped too (`launchBackend`: Activities, package
-  sessions and `kandelo-page-terminal --display=kms` requests, each in a
-  grouped terminal of its own; a dock action on such a terminal refuses
-  one that is not grouped). A GL program typed in an ordinary terminal
+  launch is grouped too (`launchesInMemoryGroup`: Activities, package
+  sessions and `kandelo-page-terminal --display=kms` requests). Each
+  gets an ordinary terminal of its own, and the session writes its
+  command there as `kandelo-memgroup ... -- /bin/sh -c '<command>'`
+  (`dispatchShellCommand` and `runShellCommand` with `memoryGroup`); a
+  dock action on such a terminal writes its replacement the same way.
+  A machine that declares no group refuses the launch before anything is
+  written. A GL program typed in an ordinary terminal
   fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
-  names the dock and `kandelo-page-terminal --display=kms COMMAND` as the
-  ways to start it grouped. Exec does not admit a GL program into a group
-  (Known gaps). A framebuffer
+  names the dock, `kandelo-page-terminal --display=kms COMMAND` and
+  `kandelo-memgroup` as the ways to start it grouped. A plain exec does
+  not admit a GL program into a group. A framebuffer
   (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
   retro emulators and FFmpeg's fbdev output have no grouped output, and a
   grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
@@ -10041,12 +10047,14 @@ develop merge
   programs outside a group to a later iteration (1b).
 - **Ordinary terminals cannot start GL programs.** Every terminal is
   ordinary, including the one left after the machine's command exits
-  (maintainer ruling 2026-12-02). A GL program typed there fails
-  `eglInitialize` with the driver's `EOPNOTSUPP` line, which names the dock
-  and `kandelo-page-terminal --display=kms COMMAND`. Exec does not admit a
-  GL program into a group. The old stack ran such a program on an
-  ordinary machine, so this is a loss a user can see; closing it is a
-  recorded follow-up (maintainer decision M3), see
+  (maintainer ruling 2026-12-02). A GL program typed there by its name
+  fails `eglInitialize` with the driver's `EOPNOTSUPP` line, which names
+  the dock, `kandelo-page-terminal --display=kms COMMAND` and
+  `kandelo-memgroup`. A plain exec does not put a GL program in a group;
+  `kandelo-memgroup -n display -- PROGRAM` does, for the user who owns
+  the display group. The old stack ran such a program on an ordinary
+  machine with no prefix, so this is a loss a user can see; closing it
+  is a recorded follow-up (maintainer decision M3), see
   [future improvements](future-improvements.md#start-gl-programs-from-an-ordinary-terminal).
   A dock action on the machine terminal ends the shell left there after
   the program exited before it starts its command. On a shell computer,

@@ -2038,16 +2038,16 @@ Packages may declare a derived ZIP output with `shared_memory_from` in their
 own `package.toml`. The normal resolver prepares it through this SDK command,
 and the shell installs it as a lazy alternative alongside ordinary executables.
 See [producer-owned shared-memory outputs](package-management.md#shared-memory-outputs). Cage, Sway
-and Sway/SFWBar profiles and Activities explicitly select the memory-group
-backend. Other shell launches keep ordinary execution, and normal computer
+and Sway/SFWBar profiles declare the memory group their launches start in
+through `kandelo-memgroup`. Other shell launches keep ordinary execution, and normal computer
 file persistence applies. See [the desktop launch contract](shared-memory-groups.md#shell-desktops-and-partial-development-images).
 Ordinary programs, including PHP-FPM, keep their existing build and launch
 behavior. Persistent writable shared mappings remain unsupported.
 
 `NodeKernelHost.getMemoryGroupUsage()` and `BrowserKernel.getMemoryGroupUsage()`
 provide copied admission and backing accounting without creating a group or
-exposing memory. Shared pages are counted once across aliases; backing extent
-is capacity, not measured RAM. See [inspection units and lifetime semantics](shared-memory-groups.md#desktop-first-opt-in).
+exposing memory. Every size is in bytes. Shared memory is counted once across
+aliases; backing extent is capacity, not measured RAM. See [inspection units and lifetime semantics](shared-memory-groups.md#desktop-first-opt-in).
 
 The command uses this checkout's normal SDK program version, ABI stamp and fork
 instrumenter, then compiles the checked translation helpers and runs

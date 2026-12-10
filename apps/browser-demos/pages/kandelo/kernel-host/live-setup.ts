@@ -14,7 +14,7 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
-import { applyMachineTerminalMemoryGroup, constructMachineKernel, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { applyMachineProgramAfterExit, constructMachineKernel, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
 // The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
 // cannot supply it fails, so a kgpu display machine's request is granted
 // whenever this app runs; the URL is the deployment's, never an image's.
@@ -2307,12 +2307,12 @@ async function bootProfile(
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
-    // Terminals start in the memory group of a machine that declares one
-    // without a KMS display. On a kgpu display machine every terminal is
-    // ordinary, and the machine's command starts in the group in its own
-    // right below (`applyMachineTerminalMemoryGroup`).
+    // Every terminal is an ordinary login. A `kms` machine's command is its
+    // terminal's program (below), so the terminal's after-exit program
+    // becomes the automatic login a new terminal gets
+    // (`applyMachineProgramAfterExit`).
     if (!deferActivityLaunch) {
-      applyMachineTerminalMemoryGroup(terminalPolicy, machine.runtime);
+      applyMachineProgramAfterExit(terminalPolicy, machine.runtime);
     }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
@@ -2566,11 +2566,14 @@ async function bootProfile(
     } else if (machineShellCommand !== null) {
       const autoCommand = machineShellCommand;
       tick(`running ${autoCommand}...`);
-      // A `kms` machine's command is the machine terminal's program,
-      // started in the memory group, not a child of its (ordinary) shell.
+      // A `kms` machine's command is the machine terminal's program, not a
+      // child of its shell. On any other machine the terminal's shell runs
+      // it. A machine that declares a memory group runs its command there:
+      // the terminal's user starts it through `kandelo-memgroup` and so
+      // owns the group.
       const started = machine.runtime.features.includes("kms")
         ? host.startMachineProgram(autoCommand, { memoryGroup: true, untilExit: true })
-        : host.runShellCommand(autoCommand);
+        : host.runShellCommand(autoCommand, { memoryGroup: machine.runtime.memoryGroup !== undefined });
       void started.then(
         // A display machine's program replaced the terminal's shell, so the
         // kernel's exit status is the only report of how it ended.

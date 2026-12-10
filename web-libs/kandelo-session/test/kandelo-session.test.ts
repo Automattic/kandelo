@@ -2058,24 +2058,31 @@ describe("LiveKernelHost: supervised terminal sessions", () => {
     vi.useRealTimers();
   });
 
-  it("selects grouped execution only for an explicit fresh terminal and keeps it across restart", async () => {
+  // Every terminal's login starts as the policy gives it, at first and after
+  // it exits. A grouped launch is a line at the terminal's shell, so the
+  // user the login became runs the memory-group utility.
+  it("starts every terminal's login as itself and runs a grouped launch as a command at its shell", async () => {
     vi.useFakeTimers();
     const harness = terminalSessionHarness();
-    // A grouped terminal's program starts through the memory-group utility.
-    const inGroup = ["kandelo-memgroup", "--name", "display", "--create", "--memory", "512M", "--gpu", "--", "/bin/login"];
     await harness.host.attachPty("/dev/pts/0");
-    await harness.host.attachPty("/dev/pts/1", undefined, undefined, { memoryGroup: true });
-    expect(harness.spawns.map(s => [s.programPath, s.argv])).toEqual([
-      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv],
-      ["/usr/bin/kandelo-memgroup", [...inGroup, ...LOGIN_SESSION_POLICY.initial.argv.slice(1)]],
+    await harness.host.attachPty("/dev/pts/1");
+    expect(harness.spawns.map(s => [s.programPath, s.argv, s.uid])).toEqual([
+      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv, 0],
+      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv, 0],
     ]);
-    await expect(harness.host.attachPty("/dev/pts/0", undefined, undefined, { memoryGroup: true })).rejects.toThrow("cannot change");
+    harness.output(2, "maker@localhost:~$ ");
+    await harness.host.dispatchShellCommand("/usr/bin/modeset", { path: "/dev/pts/1", memoryGroup: true });
+    const writes = vi.mocked(harness.kernel.ptyWrite).mock.calls.map(([pid, bytes]) => [pid, new TextDecoder().decode(bytes)]);
+    expect(writes).toEqual([
+      [2, "kandelo-memgroup --name display --create --memory 512M --gpu -- /bin/sh -c '/usr/bin/modeset'\n"],
+    ]);
+    expect(harness.spawns).toHaveLength(2);
     harness.exit(2);
     await settleTerminalSessionWork();
     await vi.advanceTimersByTimeAsync(300);
     expect(harness.spawns[2]).toMatchObject({
-      programPath: "/usr/bin/kandelo-memgroup",
-      argv: [...inGroup, ...LOGIN_SESSION_POLICY.afterExit.argv.slice(1)],
+      programPath: "/bin/login",
+      argv: LOGIN_SESSION_POLICY.afterExit.argv,
     });
     harness.host.detachKernel();
   });

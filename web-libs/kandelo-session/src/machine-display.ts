@@ -7,9 +7,14 @@
 // What lives here is embedder policy over image-declared requests, never
 // guest semantics: what the deployment must serve for a `kms` profile, the
 // display channel every kernel gets, which launches start in the machine's
-// memory group, and the command that starts one there. The kernel owns the
-// group itself, and the device's behavior (restarts, retirement, every GL
-// answer) stays in Rust.
+// memory group, and the shell text that starts one there. The kernel owns
+// the group itself, and the device's behavior (restarts, retirement, every
+// GL answer) stays in Rust.
+//
+// Terminals are ordinary on every machine. A grouped launch is a command
+// the logged-in user's shell runs through `kandelo-memgroup`, so that user
+// creates the group, owns it, and can join it by name from any of their
+// terminals.
 
 import { resolveDemoRuntime, type DemoMemoryGroupConfig, type DemoRuntimeConfig, type KandeloDemoConfig } from "./demo-config";
 import type { TerminalSessionPolicy } from "./kernel-host";
@@ -105,10 +110,8 @@ export function launchesInMemoryGroup(
  * machine; those start in the group the image's other profiles declare,
  * when they all declare the same one. An image whose profiles declare
  * different groups, or none, gives such a machine no group, and a launch
- * that asks for one is refused (`KernelHost.attachPty`).
- *
- * This does not change where the machine's own terminals start: that
- * follows its own profile alone (`applyMachineTerminalMemoryGroup`).
+ * that asks for one is refused (`KernelHost.dispatchShellCommand`,
+ * `runShellCommand`, `startMachineProgram`).
  */
 export function machineMemoryGroup(
   config: KandeloDemoConfig,
@@ -124,82 +127,88 @@ export function machineMemoryGroup(
   return declared.size === 1 ? [...declared.values()][0] : undefined;
 }
 
-/** The guest utility that starts a program in a memory group. */
+/** The guest utility that starts a program in a memory group. The image
+ * installs it here; a grouped launch names it as a user would, by its
+ * basename, and the shell finds it on `PATH`. */
 export const MEMORY_GROUP_UTILITY = "/usr/bin/kandelo-memgroup";
 
+/** The characters a shell word may hold with no quoting. */
+const SHELL_PLAIN_WORD = /^[A-Za-z0-9._-]+$/;
+
 /**
- * The program and arguments that start `programPath` in the machine's memory
- * group: `kandelo-memgroup` joins the live group `group.name`, or creates it
- * with these attributes when it does not exist (one kernel decision), then
- * execs the program in the same process. The pid, the terminal, the job and
- * the exit status are therefore the program's own.
+ * The words that start a program in `group`, as shell text ending in `--`:
+ * `kandelo-memgroup --name display --create --memory 512M --gpu --`. The
+ * program and its arguments follow. `kandelo-memgroup` joins the live group
+ * `group.name`, or creates it with these attributes when it does not exist
+ * (one kernel decision), then execs the program in the same process, so the
+ * pid, the terminal, the job and the exit status are the program's own. The
+ * user whose shell runs these words creates the group and owns it.
  *
- * The utility starts the program under the word after `--`, so that word is
- * `programPath` and the program's `argv[0]` becomes its path. A launch whose
- * `argv[0]` names the program differently is refused, since the program
- * would run under another name than the one asked for: a login shell
- * started as `-sh`, or a multi-call binary started under an applet name.
- * Start a login shell with its own login option (`bash -l`) instead.
+ * The shell finds the utility on its `PATH`, as it would for a user who
+ * types the same line.
+ *
+ * WHY no quoting: the name and the memory size come from a validated
+ * profile (`normalizeMemoryGroup`, demo-config.ts), whose alphabets
+ * (`A-Z a-z 0-9 . _ -`, and digits with one of K, M, G) hold nothing a
+ * shell reads specially. The assertion refuses a group that did not come
+ * through that validation, so nothing unquoted can become shell syntax.
  */
-export function memoryGroupCommand(
-  group: DemoMemoryGroupConfig,
-  programPath: string,
-  argv: readonly string[],
-): { programPath: string; argv: string[] } {
-  if (!programPath.startsWith("/")) {
-    throw new Error(`A program started in a memory group needs an absolute path, not '${programPath}'`);
+export function memoryGroupShellPrefix(group: DemoMemoryGroupConfig): string {
+  for (const [field, value] of [["name", group.name], ["memory", group.memory]] as const) {
+    if (!SHELL_PLAIN_WORD.test(value)) {
+      throw new Error(`A memory group's ${field} must be a plain word (A-Z a-z 0-9 . _ -), not '${value}'`);
+    }
   }
-  const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-  const argv0 = argv[0];
-  if (argv0 === undefined) throw new Error(`${programPath} cannot start in a memory group without arguments`);
-  if (argv0 !== programPath && name(argv0) !== name(programPath)) {
-    throw new Error(
-      `${programPath} cannot start in a memory group as '${argv0}': ${name(MEMORY_GROUP_UTILITY)} starts a program `
-        + `under its own path. Start a login shell with its login option (for example -l) instead.`,
-    );
-  }
-  return {
-    programPath: MEMORY_GROUP_UTILITY,
-    argv: [
-      name(MEMORY_GROUP_UTILITY), "--name", group.name, "--create", "--memory", group.memory,
-      ...(group.gpu ? ["--gpu"] : []),
-      "--", programPath, ...argv.slice(1),
-    ],
-  };
+  const utility = MEMORY_GROUP_UTILITY.slice(MEMORY_GROUP_UTILITY.lastIndexOf("/") + 1);
+  return `${utility} --name ${group.name} --create --memory ${group.memory}${group.gpu ? " --gpu" : ""} --`;
 }
 
 /**
- * Start the machine's terminals where its runtime asks. Mutates `policy`.
- *
- * On a machine that declares a memory group without the `kms` feature every
- * terminal starts in the group: the boot one, the one after it exits, and
- * each new one.
- *
- * On a `kms` machine every terminal is ordinary, so every package works
- * there (Rust GPU slice 6, maintainer ruling 2026-12-02, revising H6, which
- * grouped them: a terminal started in a group can start there only programs
- * that have a build for memory groups, and most shell packages have none).
- * The machine's command and its dock actions start in the group in their
- * own right instead (`KernelHost.startMachineProgram`), and when one exits
- * the terminal's after-exit program is the same automatic login as a new
- * terminal's, so the user lands in an ordinary shell. A GL program typed
- * there fails with the driver's one diagnostic, which names the dock and
- * `kandelo-page-terminal --display=kms`; Activities and those requests get
- * their own terminals, started in the group (`launchesInMemoryGroup`).
+ * `text` as one POSIX shell word: inside single quotes every character is
+ * literal, so only the single quote itself needs care. It ends the quoted
+ * run, is written escaped, and the run starts again (`'` becomes `'\''`).
  */
-export function applyMachineTerminalMemoryGroup(
+export function shellSingleQuote(text: string): string {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The line that runs `command` (shell text: a pipeline, a list, anything a
+ * user could type) in `group`:
+ * `kandelo-memgroup ... -- /bin/sh -c '<command>'`. `/bin/sh` reads the
+ * command as the user's shell would have, so a compound command keeps its
+ * meaning, and every program it starts is a member of the group. The line
+ * is what the user sees in the terminal and finds in the shell's history,
+ * and typing it again does the same thing.
+ */
+export function memoryGroupShellCommand(group: DemoMemoryGroupConfig, command: string): string {
+  return `${memoryGroupShellPrefix(group)} /bin/sh -c ${shellSingleQuote(command)}`;
+}
+
+/**
+ * Make the terminal a machine's own command leaves behind an ordinary shell.
+ * Mutates `policy`.
+ *
+ * A `kms` machine's command is its terminal's program
+ * (`KernelHost.startMachineProgram`): the login shell execs it, so no shell
+ * waits behind it. When it exits, the terminal's after-exit program becomes
+ * the same automatic login as a new terminal's, and the user lands in a
+ * shell. On any other machine the command runs from the terminal's shell,
+ * which is still there when the command exits, so the policy is unchanged.
+ *
+ * Every terminal is ordinary on every machine, so every package works
+ * there. A GL program typed in one fails with the driver's one diagnostic,
+ * which names the dock and `kandelo-page-terminal --display=kms`, unless
+ * the user starts it through `kandelo-memgroup` themselves.
+ */
+export function applyMachineProgramAfterExit(
   policy: TerminalSessionPolicy,
   runtime: Pick<DemoRuntimeConfig, "memoryGroup" | "features">,
 ): void {
-  if (runtime.memoryGroup === undefined) return;
-  if (runtime.features.includes("kms")) {
-    policy.afterExit = {
-      ...policy.initial,
-      argv: policy.initial.argv.slice(),
-      ...(policy.initial.env ? { env: policy.initial.env.slice() } : {}),
-    };
-    return;
-  }
-  policy.initial.memoryGroup = true;
-  if (policy.afterExit) policy.afterExit.memoryGroup = true;
+  if (runtime.memoryGroup === undefined || !runtime.features.includes("kms")) return;
+  policy.afterExit = {
+    ...policy.initial,
+    argv: policy.initial.argv.slice(),
+    ...(policy.initial.env ? { env: policy.initial.env.slice() } : {}),
+  };
 }

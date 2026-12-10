@@ -2197,9 +2197,10 @@ labelled with the title, the command typed at its prompt, and for
 `--display` the display owner stopped and the display shown. `--display`
 alone means the framebuffer. `--display=kms` is for a program that draws
 on the KMS display through the kgpu driver: on a kgpu display machine
-the terminal starts in the machine's memory group, as the driver
-requires (a framebuffer request stays ordinary there), and a computer
-without a KMS display refuses it. The command
+the command is written to the terminal's shell through
+`kandelo-memgroup`, so it runs in the machine's memory group, as the
+driver requires (a framebuffer request stays ordinary there), and a
+computer without a KMS display refuses it. The command
 runs as that terminal's login user, the same account a guest publisher
 already is, so a request grants nothing a program in the machine could not
 do itself.
