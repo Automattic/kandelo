@@ -8,6 +8,8 @@ pub type Result<T> = std::result::Result<T, String>;
 
 mod abi_contract;
 pub mod layout;
+#[cfg(not(target_os = "kandelo"))]
+pub mod package_env;
 mod sdk_cargo;
 mod sdk_crates;
 mod sdk_identity;
@@ -30,6 +32,8 @@ pub fn tool_main(tool: &str, args: &[String]) -> Result<i32> {
         "clippy-driver" => clippy_main(args),
         #[cfg(not(target_os = "kandelo"))]
         "kandelo-rust-sysroot" => sysroot::main(args),
+        #[cfg(not(target_os = "kandelo"))]
+        "kandelo-rust-package-env" => package_env::main(args),
         _ => compiler_main(args),
     }
 }

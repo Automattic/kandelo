@@ -13,6 +13,7 @@ inputs = [
   "packages/registry/librsvg/build-librsvg.sh",
   "packages/registry/librsvg/rust-build-env.sh",
   "packages/registry/librsvg/patches",
+  "scripts/package-rust-build-env.sh",
   "scripts/build-rust-sysroot.sh",
   "cargo:kandelo-rustc",
   "sdk/src/kandelo-rustc.sh",

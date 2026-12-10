@@ -457,7 +457,7 @@ fn files_below(directory: &Path, files: &mut Vec<PathBuf>) -> crate::Result<()> 
     Ok(())
 }
 
-fn remove(path: &Path) -> crate::Result<()> {
+pub(crate) fn remove(path: &Path) -> crate::Result<()> {
     let result = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => Err(error),
@@ -477,7 +477,7 @@ fn set_mode(path: &Path, mode: u32) -> crate::Result<()> {
 /// `follow` copies what symlinks point at (the toolchain's read-only rust-src
 /// is a tree of store links); otherwise symlinks are copied as links. Copies
 /// are writable by their owner.
-fn copy_tree(source: &Path, destination: &Path, follow: bool) -> crate::Result<()> {
+pub(crate) fn copy_tree(source: &Path, destination: &Path, follow: bool) -> crate::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = if follow { std::fs::metadata(source) } else { std::fs::symlink_metadata(source) }
         .map_err(|error| format!("reading {}: {error}", source.display()))?;
