@@ -728,6 +728,9 @@ const DRI_TAG_PRIME_BO: u8 = 3;
 // tags: no earlier stream contains them.
 const DRI_TAG_SYNC_FILE: u8 = 4;
 const DRI_TAG_SYNCOBJ: u8 = 5;
+// A memory-group descriptor: the group's id and the rights, owner and mode
+// the descriptor carries. Additive, as above.
+const DRI_TAG_MEMGROUP: u8 = 6;
 
 const INPUT_TAG_NONE: u8 = 0;
 const INPUT_TAG_SOME: u8 = 1;
@@ -803,6 +806,13 @@ fn write_dri_state(
         Some(DriOfdState::Syncobj(obj)) => {
             w.write_u8(DRI_TAG_SYNCOBJ)?;
             w.write_u64(obj.id())
+        }
+        Some(DriOfdState::MemGroup(descriptor)) => {
+            w.write_u8(DRI_TAG_MEMGROUP)?;
+            for word in descriptor.fork_record() {
+                w.write_u32(word)?;
+            }
+            Ok(())
         }
     }
 }
@@ -996,6 +1006,14 @@ fn read_dri_state(
             let obj = crate::dri::syncobj::Syncobj::lookup(r.read_u64()?)
                 .ok_or(Errno::EINVAL)?;
             Some(crate::IoBox::try_new(DriOfdState::Syncobj(obj))?)
+        }
+        DRI_TAG_MEMGROUP => {
+            let mut record = [0u32; 5];
+            for word in &mut record {
+                *word = r.read_u32()?;
+            }
+            let descriptor = crate::memgroup::Descriptor::from_fork_record(record)?;
+            Some(crate::IoBox::try_new(DriOfdState::MemGroup(descriptor))?)
         }
         _ => return Err(Errno::EINVAL),
     })

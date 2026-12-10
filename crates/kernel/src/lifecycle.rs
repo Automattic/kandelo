@@ -141,10 +141,7 @@ pub(crate) fn run(
             child,
             target,
         } => {
-            let (proc, locks) = table
-                .process_and_advisory_locks(child)
-                .ok_or(Errno::ESRCH)?;
-            crate::exec_target::commit_spawn(proc, locks, host, parent, child, target)?;
+            table.commit_spawn_target(host, parent, child, target)?;
             Completion::Exec
         }
         Request::Exit {

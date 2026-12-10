@@ -307,6 +307,15 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         crate::extension_requests::GROUPED_SIDE_MODULE_V1,
         [desc!(1, In, fixed!(32), required), desc!(2, Out, fixed!(32), required)]
     ),
+    entry!(
+        // memgroup.v1 op record: one InOut struct whose length is the
+        // import's `size`. The process worker's import answers -22 before
+        // issuing the request unless `size` is the op's record size
+        // (`memgroup::op_arg_size`), which bounds what it stages; the kernel
+        // handler re-checks.
+        crate::extension_requests::MEMGROUP_V1,
+        [desc!(0, InOut, arg!(1), required)]
+    ),
 ];
 
 /// These requests park explicitly in the kernel. Retry-shaped errors are

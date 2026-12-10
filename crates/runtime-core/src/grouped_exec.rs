@@ -42,7 +42,24 @@ impl ProcessTable {
     ) -> Result<Admission, Errno> {
         let proc = self.get(owner_pid).ok_or(Errno::ESRCH)?;
         if self.process_memory_group(owner_pid)?.is_none() {
-            return exec_target::admit(proc, owner_pid, token, expected_abi);
+            return match self.launch_memory_group(owner_pid)? {
+                crate::memgroup::LaunchTarget::None => {
+                    exec_target::admit(proc, owner_pid, token, expected_abi)
+                }
+                // The image may start in a group. An ordinary program is
+                // judged as ordinary; only a program ordinary rules refuse is
+                // judged as a grouped build. Which of the two runs is the
+                // launch decision's, at commit.
+                crate::memgroup::LaunchTarget::Requested(_)
+                | crate::memgroup::LaunchTarget::Inherited(_) => {
+                    match exec_target::admit(proc, owner_pid, token, expected_abi)? {
+                        Admission::Refused(_) => {
+                            exec_target::admit_grouped(proc, owner_pid, token, expected_abi)
+                        }
+                        admission => Ok(admission),
+                    }
+                }
+            };
         }
         match proc.prepared_exec_targets.get(token)?.owner() {
             PreparedExecOwner::Process { caller_tid, .. } => {
@@ -296,8 +313,20 @@ impl ProcessTable {
                 .get(pid)
                 .is_some_and(|proc| proc.pending_grouped_exec.is_some());
         if !grouped {
+            // The launch decision is made here, at the commit, so no host can
+            // commit a backend the kernel did not choose.
+            let backend = match self.exec_target_backend(pid, target) {
+                Ok(backend) => backend,
+                Err(error) => {
+                    let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
+                    exec_target::cancel(proc, locks, host, pid, target)?;
+                    return Err(error);
+                }
+            };
             let (proc, locks) = self.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-            return exec_target::commit_process(proc, locks, host, pid, tid, target);
+            exec_target::commit_process(proc, locks, host, pid, tid, target)?;
+            self.note_exec_committed(pid, backend);
+            return Ok(());
         }
         let validation = (|| {
             let proc = self.get(pid).ok_or(Errno::ESRCH)?;
@@ -346,6 +375,11 @@ impl ProcessTable {
             .expect("committed exec lost exact image custody");
         self.note_group_completion_exec_retirement(pid, pending.source.execution().exec_generation);
         self.note_exec_control_commit(future.record());
+        // The replacement image is already a member through its reserved
+        // admission; the exec memory group was applied by this exec.
+        if let Some(proc) = self.get_mut(pid) {
+            proc.exec_memory_group = None;
+        }
         Ok(())
     }
 }

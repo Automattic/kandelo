@@ -70,6 +70,7 @@ pub mod side_module_variant;
 pub mod lock;
 pub mod memory;
 pub mod memory_group;
+pub mod memgroup;
 pub mod grouped_exec;
 pub mod group_memory_change;
 pub mod mouse;

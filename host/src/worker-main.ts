@@ -69,6 +69,7 @@ import {
   CH_SYSCALL,
   CH_TOTAL_SIZE,
   EXTENSION_REQUEST_KGPU_V2,
+  EXTENSION_REQUEST_MEMGROUP_V1,
   EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
@@ -77,6 +78,7 @@ import {
   HOST_INTERCEPTED_SYSCALLS,
   OPEN_FLAGS,
   KGPU2_OP_ARG_SIZES,
+  MEMGROUP_OP_ARG_SIZES,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
@@ -178,6 +180,9 @@ import {
   KLOG_IMPORT,
   KLOG_INVALID_ARGUMENT,
   KLOG_MODULE,
+  MEMGROUP_IMPORT,
+  MEMGROUP_INVALID_ARGUMENT,
+  MEMGROUP_MODULE,
   LOADER_ACTIVATION_FUNCTION_PREFIX,
   LOADER_ACTIVATION_FUNCTIONS,
   LOADER_ADVANCE,
@@ -1317,6 +1322,22 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
+  // `kandelo.memgroup.v1`: the kernel owns memory groups, so the import is
+  // request 607 on this worker's own channel, staged by the kernel through
+  // the request's InOut descriptor like kgpu's argument. The size check here
+  // is not a policy decision (the kernel re-checks every op): it bounds what
+  // the host stages for an arg-sized descriptor to the op's record.
+  const memgroupImport = (arg: number | bigint, size: number, op: number): number => {
+    if (!Object.hasOwn(MEMGROUP_OP_ARG_SIZES, op) || MEMGROUP_OP_ARG_SIZES[op] !== size) {
+      return MEMGROUP_INVALID_ARGUMENT;
+    }
+    const { result, errno } = invokeChannelSyscall(EXTENSION_REQUEST_MEMGROUP_V1, [
+      arg,
+      size,
+      op,
+    ]);
+    return errno !== 0 ? -errno : result;
+  };
   const psyncImport = (info: number | bigint, capacity: number, flags: number): number => {
     if (flags !== 0) return PSYNC_INVALID_ARGUMENT;
     if ((capacity >>> 0) < PSYNC_PACKET_BYTES) return PSYNC_BUFFER_TOO_SMALL;
@@ -1342,6 +1363,7 @@ export function buildDlopenImports(
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
+    [MEMGROUP_MODULE]: { [MEMGROUP_IMPORT]: memgroupImport },
     [STAT_CACHE_MODULE]: {
       // Grouped address spaces use their normal syscall path for stat.
       [STAT_CACHE_IMPORT]: memory instanceof WebAssembly.Memory

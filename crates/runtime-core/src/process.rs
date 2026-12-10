@@ -1176,6 +1176,15 @@ pub struct Process {
     /// Future grouped exec image custody. Keep this outside the outgoing MM
     /// so failed/committed exec cannot erase its exact rollback obligation.
     pub(crate) pending_grouped_exec: Option<crate::IoBox<Option<crate::grouped_exec::Pending>>>,
+    /// The memory group this process's next successful exec starts in
+    /// (`kandelo.memgroup.v1` `SET_EXEC`). `fork` and `posix_spawn` children
+    /// inherit it; a successful exec applies and clears it; a failed exec
+    /// keeps it.
+    pub(crate) exec_memory_group: Option<crate::memory_group::GroupHold>,
+    /// The group a committed exec selected for an image that has not been
+    /// admitted to it yet. It keeps the group alive between commit and
+    /// admission, and it is the only group that admission accepts.
+    pub(crate) committed_memory_group: Option<crate::memory_group::GroupHold>,
     /// SysV shared-memory attachments keyed by the process virtual address
     /// returned from `shmat`.
     pub shm_mappings: crate::IoBuffer<ShmMapping>,
@@ -1568,6 +1577,8 @@ impl Process {
             owned_resources: crate::owned_resource::State::default(),
             pending_group_memory_change: None,
             pending_grouped_exec: None,
+            exec_memory_group: None,
+            committed_memory_group: None,
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
             cpu: crate::cpu_time::ProcessCpu::default(),

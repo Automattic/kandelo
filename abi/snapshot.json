@@ -1638,6 +1638,17 @@
             "type": "fixed"
           }
         }
+      ],
+      "607": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
       ]
     }
   },
@@ -2542,7 +2553,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 53,
+      "required_host_adapter_version": 54,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2804,7 +2815,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 53,
+    "version": 54,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4365,6 +4376,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_exec_target_backend",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_exec_target_cancel",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4890,6 +4906,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_launch_exec_target_bind_image",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_mark_process_signaled",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -4905,8 +4926,33 @@
     },
     {
       "kind": "func",
+      "name": "kernel_memory_group_configure_machine",
+      "signature": "(i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_memory_group_create",
       "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_launch_create",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_launch_join",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_launch_target",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_next",
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4960,6 +5006,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_memory_group_storage_ensure",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_memory_group_storage_fork",
       "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -4972,6 +5023,11 @@
       "kind": "func",
       "name": "kernel_memory_group_storage_prepare",
       "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_memory_group_storage_resource",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",

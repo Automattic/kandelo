@@ -10,6 +10,7 @@ pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
 pub mod memory_group;
+pub mod memgroup;
 pub mod group_storage;
 pub mod group_operation;
 pub mod group_completion;
@@ -115,6 +116,12 @@ pub mod extension_requests {
     /// library's translation at its trusted content address and answers the
     /// digest of the bytes it admitted.
     pub const GROUPED_SIDE_MODULE_V1: u32 = 606;
+
+    /// `kandelo.memgroup.v1`: create, open, select for exec, inspect and
+    /// stop a kernel-owned memory group (`crate::memgroup`). One InOut
+    /// record staged by the kernel; the op number is the request's third
+    /// argument.
+    pub const MEMGROUP_V1: u32 = 607;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -2538,7 +2545,21 @@ pub mod abi {
     /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
     /// 53: the host reports each live task's estimated CPU time
     ///     (`host_task_cpu_time`).
-    pub const HOST_ADAPTER_VERSION: u32 = 53;
+    /// 54: the kernel owns memory groups. Extension request 607
+    ///     (`kandelo.memgroup.v1`) and its descriptor let a guest create,
+    ///     open, select, inspect and stop a group. The host provisions one
+    ///     machine budget in bytes with its platform facts
+    ///     (`kernel_memory_group_configure_machine`) and no longer chooses a
+    ///     launch's group: it asks `kernel_memory_group_launch_target` and
+    ///     `kernel_exec_target_backend`, binds a grouped build with
+    ///     `kernel_launch_exec_target_bind_image`, and has the kernel create
+    ///     a backing with `kernel_memory_group_storage_ensure`
+    ///     (`kernel_memory_group_storage_resource` names it). A root the
+    ///     host launches gets its group through
+    ///     `kernel_memory_group_launch_create` and
+    ///     `kernel_memory_group_launch_join`, and `kernel_memory_group_next`
+    ///     enumerates the ledger.
+    pub const HOST_ADAPTER_VERSION: u32 = 54;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

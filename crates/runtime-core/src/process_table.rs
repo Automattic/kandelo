@@ -571,7 +571,9 @@ pub(crate) fn bump_inherited_dri_bos(child: &Process) {
             crate::ofd::DriOfdState::RenderNode(_) => {}
             crate::ofd::DriOfdState::Card { .. } => {}
             // Shared kernel objects: the cloned sidecar is the reference.
-            crate::ofd::DriOfdState::SyncFile(_) | crate::ofd::DriOfdState::Syncobj(_) => {}
+            crate::ofd::DriOfdState::SyncFile(_)
+            | crate::ofd::DriOfdState::Syncobj(_)
+            | crate::ofd::DriOfdState::MemGroup(_) => {}
         });
     }
 }
@@ -945,8 +947,18 @@ impl ProcessTable {
         if !process.threads.is_empty() {
             return Err(Errno::EBUSY);
         }
-        self.memory_groups
-            .prepare_image(group, pid, process.exec_generation)
+        // The committed image names its own group. A host cannot admit it
+        // to another one.
+        self.validate_memory_group_admission(group, pid)?;
+        let generation = process.exec_generation;
+        let admission = self.memory_groups.prepare_image(group, pid, generation)?;
+        // The image is a member now; membership keeps the group alive. An
+        // attached root's exec memory group was applied by this admission.
+        let process = self.processes.get_mut(&pid).expect("validated process vanished");
+        if process.committed_memory_group.take().is_none() && generation == 0 {
+            process.exec_memory_group = None;
+        }
+        Ok(admission)
     }
 
     /// Current image membership; old-generation receipts remain independently
@@ -2053,6 +2065,14 @@ impl ProcessTable {
         // already allocated here; the deserializer cannot select a PID.
         let mut child = Process::new_allocated_empty(child_task_id);
         crate::fork::deserialize_allocated_fork_state(&serialized_parent, &mut child)?;
+        // The exec memory group is an attribute of the process, so a fork
+        // child has the same one.
+        child.exec_memory_group = self
+            .processes
+            .get(&parent_pid)
+            .ok_or(Errno::ESRCH)?
+            .exec_memory_group
+            .clone();
         // WHY: bytes preserve an OfdId and scalar snapshot, not object
         // identity. Relink before publication so fork and vfork inherit the
         // parent's exact open file description instead of a matching copy.
@@ -2313,6 +2333,14 @@ impl ProcessTable {
         // selection must not consume it until the host completes the exact
         // target launch transaction and publishes that result.
         child.spawn_publication_pending = true;
+        // posix_spawn is fork then exec: the child is created with the
+        // parent's exec memory group, and its own exec applies it.
+        child.exec_memory_group = self
+            .processes
+            .get(&parent_pid)
+            .ok_or(Errno::ESRCH)?
+            .exec_memory_group
+            .clone();
         let entry = slot.finish(child_pid, child)?;
         bump_inherited_resource_refcounts(parent_pid, entry.value())?;
         self.processes.publish_io(entry);
@@ -4171,6 +4199,19 @@ unsafe impl Sync for GlobalProcessTable {}
 /// layer.
 pub static GLOBAL_PROCESS_TABLE: GlobalProcessTable =
     GlobalProcessTable(UnsafeCell::new(ProcessTable::new()));
+
+/// The kernel's table, for procfs's kernel-wide views. The caller holds the
+/// kernel entry; a syscall's own process record is borrowed separately, so
+/// readers take that process's fields from their own borrow.
+pub(crate) fn global_table() -> &'static ProcessTable {
+    unsafe { &*GLOBAL_PROCESS_TABLE.0.get() }
+}
+
+/// The kernel's memory-group ledger alone, without borrowing any process
+/// record.
+pub(crate) fn global_memory_groups() -> &'static mut crate::memory_group::MemoryGroups {
+    unsafe { &mut *core::ptr::addr_of_mut!((*GLOBAL_PROCESS_TABLE.0.get()).memory_groups) }
+}
 
 /// Read the currently-serviced kernel/libc thread id (0 = main thread).
 #[inline]
