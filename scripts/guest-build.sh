@@ -6,10 +6,16 @@
 #   kandelo_guest_build --workspace <dir> [--input <guest>=<host>]...
 #       [--env K=V]... [--timeout-ms <n>] [--delegate-sdk-tools] -- <argv...>
 #
-# The machine boots the declared kernel and build image dependencies, so the
-# recipe's package.toml must list both:
+# The machine boots the declared kernel and an image dependency, so the
+# recipe's package.toml must list the kernel and one image:
 #
 #   depends_on = ["kernel@0.1.0", "kandelo-build-image@0.1.0", ...]
+#
+# The build image carries the guest compiler toolchain, for a build that
+# compiles inside Kandelo. A step that only runs programs it already has
+# needs no compiler, and can declare the base rootfs instead:
+#
+#   depends_on = ["kernel@0.1.0", "rootfs@0.1.0", ...]
 #
 # The workspace is mounted read-write at /build and must live under
 # WASM_POSIX_DEP_WORK_DIR. Inputs are mounted read-only. Guest output is
@@ -32,16 +38,21 @@ kandelo_guest_build() {
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
     local kernel_dir="${WASM_POSIX_DEP_KERNEL_DIR:-}"
-    local image_dir="${WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR:-}"
     local work_dir="${WASM_POSIX_DEP_WORK_DIR:-}"
-    if [ -z "$kernel_dir" ] || [ -z "$image_dir" ] || [ -z "$work_dir" ]; then
-        echo "kandelo_guest_build: needs the kernel and kandelo-build-image dependencies" \
-            "and a resolver work dir (WASM_POSIX_DEP_KERNEL_DIR," \
-            "WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR, WASM_POSIX_DEP_WORK_DIR)" >&2
+    local image=""
+    if [ -n "${WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR:-}" ]; then
+        image="$WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR/kandelo-build-image.kandelo-disk"
+    elif [ -n "${WASM_POSIX_DEP_ROOTFS_DIR:-}" ]; then
+        image="$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk"
+    fi
+    if [ -z "$kernel_dir" ] || [ -z "$image" ] || [ -z "$work_dir" ]; then
+        echo "kandelo_guest_build: needs the kernel and an image dependency" \
+            "(kandelo-build-image or rootfs) and a resolver work dir" \
+            "(WASM_POSIX_DEP_KERNEL_DIR, WASM_POSIX_DEP_KANDELO_BUILD_IMAGE_DIR" \
+            "or WASM_POSIX_DEP_ROOTFS_DIR, WASM_POSIX_DEP_WORK_DIR)" >&2
         return 2
     fi
     local kernel="$kernel_dir/kandelo-kernel.wasm"
-    local image="$image_dir/kandelo-build-image.kandelo-disk"
     [ -f "$kernel" ] || { echo "kandelo_guest_build: $kernel not found" >&2; return 2; }
     [ -f "$image" ] || { echo "kandelo_guest_build: $image not found" >&2; return 2; }
     if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then

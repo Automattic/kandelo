@@ -663,6 +663,50 @@ export WASM_POSIX_CROSS_COMPILE=1
 RUBY_MAKE_ARGS=(
     -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 )
+
+# ---------------------------------------------------------------------------
+# Builtin binary: precompiled instruction sequences for Ruby's builtin
+# features (kernel.rb, array.rb, ..., and gem_prelude.rb).
+#
+# A native build has its miniruby compile them into builtin_binary.rbbin,
+# which builtin.c embeds. configure turns this off when cross compiling
+# ("miniruby cannot run if cross compiling"), so ruby compiled them from
+# source at every startup and never ran gem_prelude: RubyGems did not load
+# unless a script asked for it (-rrubygems).
+#
+# Here miniruby can run: build the wasm32 miniruby and run the same
+# generator, with upstream's MINIRUBY flags, inside a Kandelo machine, so the
+# instruction sequences are the target's own. builtin_binary.rbbin's own make
+# rule (BUILTIN_BINARY=no) has no prerequisites, so make keeps this file, and
+# builtin.o, which depends on it, is compiled with it.
+# ---------------------------------------------------------------------------
+echo "==> Building wasm32 miniruby for the builtin binary..."
+make "${RUBY_MAKE_ARGS[@]}" miniruby
+# Ruby's conservative GC finds VALUEs only in linear memory; miniruby
+# allocates enough while compiling to collect, so spill its locals as ruby.wasm's are.
+# The kernel runs only fork-instrumented programs, so instrument it as well.
+"$REPO_ROOT/scripts/run-wasm-local-root-spill.sh" --profile ruby miniruby -o miniruby.roots
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" miniruby.roots -o miniruby.instr
+
+BUILTIN_WS="$WORK_DIR/ruby-builtin-binary"
+rm -rf "$BUILTIN_WS"
+mkdir -p "$BUILTIN_WS"
+# The instrumenters write their output without the execute bit.
+install -m 0755 miniruby.instr "$BUILTIN_WS/miniruby"
+rm -f miniruby.roots miniruby.instr
+source "$REPO_ROOT/scripts/guest-build.sh"
+echo "==> Generating builtin_binary.rbbin with miniruby inside Kandelo..."
+kandelo_guest_build --workspace "$BUILTIN_WS" \
+    --input "/src=$SRC_DIR" \
+    -- /build/miniruby -I/src/lib -I/build \
+        /src/tool/generic_erb.rb -o /build/builtin_binary.rbbin \
+        /src/template/builtin_binary.rbbin.tmpl
+grep -q '^#define BUILTIN_BINARY_SIZE [1-9]' "$BUILTIN_WS/builtin_binary.rbbin" || {
+    echo "ERROR: miniruby did not generate the builtin binary" >&2
+    exit 1
+}
+cp "$BUILTIN_WS/builtin_binary.rbbin" builtin_binary.rbbin
+
 make "${RUBY_MAKE_ARGS[@]}" 2>&1 || {
     echo "ERROR: full Ruby build failed; refusing to publish miniruby as ruby.wasm." >&2
     exit 1

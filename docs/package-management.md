@@ -2228,6 +2228,11 @@ The contract:
   includes the shell's LLVM and developer-tool sections and binds them to
   the recipe's exact resolver outputs.
   It is never served to browsers.
+- A step that only runs programs it already has, and compiles nothing in the
+  guest, lists `rootfs@0.1.0` instead of `kandelo-build-image@0.1.0`, and the
+  machine boots the base rootfs. That avoids building the guest compiler
+  toolchain the build image carries. Ruby's build runs its wasm32 `miniruby`
+  this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
