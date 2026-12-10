@@ -3383,6 +3383,11 @@ not own; each becomes a `HostFileSystem` routed by `VirtualPlatformIO`
 (`host/src/vfs/vfs.ts`). The browser has none. Cross-mount operations
 (`rename`, `link`) fail with `EXDEV`.
 
+Scratch files retain 64-bit logical lengths and offsets. Writing beyond EOF
+or growing a file with `ftruncate` leaves a hole that reads back as zero;
+only written blocks occupy kernel memory. Mount byte limits continue to
+account for the logical size of the files they bound.
+
 Because every authority is in the kernel or reached through it, permission
 checks, `nosuid`, sticky directories, `O_EXCL`, FIFOs and AF_UNIX socket nodes
 behave the same on all of them. Creating, removing, linking or renaming an
