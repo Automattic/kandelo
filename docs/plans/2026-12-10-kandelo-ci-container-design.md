@@ -1,0 +1,284 @@
+# Kandelo CI container: design
+
+Date: 2026-12-10
+Status: draft for maintainer review. This is a design, not evidence of
+implemented or validated behavior.
+
+## Why
+
+Kandelo publishes Homebrew bottles from `kandelo-dev/homebrew-core`, a tap
+made by `brew tap-new` with the `kandelo-dev/brew` fork. Upstream Homebrew
+builds Linux bottles with its own workflows (`tests.yml`, `publish.yml`,
+`brew test-bot`, `brew pr-pull`) in a GitHub Actions *container job*:
+
+```yaml
+runs-on: ubuntu-latest
+container:
+  image: ghcr.io/homebrew/brew:main
+```
+
+The workflows then run as they would on any Homebrew machine. Kandelo wants
+the same: the tap keeps upstream's generated workflows, and only the image
+name changes. For that, a Linux container has to *present as a Kandelo
+machine*. Every program the job runs (`bash`, `brew`, `git`, `tar`, `cc`)
+runs in a Kandelo guest, while GitHub's runner keeps working as it does with
+any container.
+
+A local proof is done. In a Kandelo guest on the Node host, ncurses 6.6 from
+the tap built from source, `brew bottle` bottled it, the bottle installed,
+and upstream's `brew test` passed. The rest of this document describes how
+to package that guest as a container that GitHub's runner can drive.
+
+## Goal
+
+- An image, built and published from Automattic/kandelo, that GitHub's
+  runner can use as `container.image` for a Linux job.
+- Inside it, upstream's `Homebrew/actions/setup-homebrew`, `brew test-bot`
+  and `brew pr-pull` run unchanged, as they would on a Kandelo machine with
+  Homebrew installed.
+- Compiles and links leave the guest through SDK tool delegation
+  (`docs/sdk-guide.md`, "Running SDK tools natively"), so builds take
+  minutes, not hours.
+
+Non-goals:
+
+- Running the GitHub runner itself in Kandelo. The runner and its Node run
+  outside the guest, in the container.
+- A general-purpose "Kandelo as Docker" product. This image serves CI.
+- macOS bottles, or any `runs-on: macos-*` row. The tap's matrix has one
+  Linux row.
+
+## How the runner drives a container
+
+These are facts from `actions/runner` (`ContainerOperationProvider.cs`,
+`DockerCommandManager.cs`, `StepHost.cs`) and `setup-homebrew`, and they set
+the design's constraints.
+
+1. The runner creates the container with its own entrypoint:
+   `docker create --entrypoint tail <image> -f /dev/null`. The image's
+   `ENTRYPOINT` and `CMD` never run.
+2. It bind-mounts its directories at fixed paths: the work tree at `/__w`,
+   its externals at `/__e` (read-only), tools at `/__t`, `$HOME` at
+   `/github/home` and the workflow directory at `/github/workflow`. Temp
+   files go in `/__w/_temp`.
+3. It reads the image's `PATH` with `docker inspect` and passes it to every
+   step.
+4. It checks the OS with `docker exec <cid> sh -c "cat /etc/*release | grep
+   ^ID"`. If the ID is `alpine`, it uses its Alpine Node build.
+5. Each `run:` step is `docker exec -i --workdir W -e NAME... -e PATH=...
+   <cid> bash -e /__w/_temp/<uuid>.sh` (with the step's `shell`).
+6. JavaScript actions (`actions/checkout`, `actions/cache`, `setup-homebrew`'s
+   `main.mts`) run as `/__e/node24/bin/node` inside the container. That Node
+   is a glibc build; the container must be able to run it natively.
+7. `setup-homebrew` runs `/bin/bash main.sh`. `main.sh` finds `brew` on
+   `PATH`, treats the machine as a container if `/.dockerenv` exists, and
+   returns `gems-path` under `$HOMEBREW_REPOSITORY` for `actions/cache`,
+   which saves and restores it with the container's `tar`.
+
+So the container has two kinds of programs: those the runner starts by path
+for itself (`tail`, `/__e/node24/bin/node`), which must run natively, and
+everything found through `PATH` or by absolute system path (`sh`, `bash`,
+`git`, `tar`, `brew`), which must run in the guest.
+
+## Design
+
+### Two worlds in one container
+
+- **Native world.** The base is a glibc Linux image (Debian slim), so the
+  runner's Node and `tail` run. Kandelo's native pieces live outside every
+  `PATH` directory: Node and the Kandelo host, plus the native SDK
+  (`kandelo-cc`, LLVM 23.1.3 and its plugin) used for delegation. They come
+  from a Nix closure under `/nix/store`, so they need nothing from `/usr`.
+- **Guest world.** Every executable in `/bin`, `/sbin`, `/usr/bin`,
+  `/usr/sbin`, `/usr/local/bin` and `/usr/local/sbin` is replaced by one
+  native *shim*. A shim forwards its argv, environment, working directory
+  and standard streams to a long-lived *daemon* that holds a
+  `NodeKernelHost`, and the daemon runs the guest program of the same path.
+  The shim exits with the guest program's status.
+
+The runner sees an ordinary Linux container; every program it asks for by
+name is Kandelo's.
+
+### Same path on both sides
+
+A path the runner and the guest both touch must name the same bytes in both
+worlds. The daemon mounts these container directories into the guest at the
+same path, with `extraMounts`:
+
+| Path | Why |
+|---|---|
+| `/__w` | Work tree, checkout, step scripts in `/__w/_temp` |
+| `/__e` (read-only) | Runner externals; harmless to share |
+| `/__t` | Tool cache |
+| `/github` | `$HOME` and the workflow event files |
+| `/tmp` | Scratch shared by native actions and guest steps |
+| `/usr/local` | The Homebrew prefix. `actions/cache` saves `gems-path` from it natively, and guest `brew` writes it |
+
+`/usr/local` uses `seedFromImage` (Automattic/kandelo#1966): at image build
+time the daemon copies the guest image's `/usr/local` into the container's
+`/usr/local` once, and from then on the guest reads and writes the container
+directory. That puts Homebrew's repository, Cellar and taps in the image
+layer, where native `tar` and `docker commit` see them.
+
+Everything else in the guest root (`/etc`, `/var`, `/home`) is the guest's
+own and lives for the life of the daemon, which is the job.
+
+Delegation requires the build directory to be on a host mount. Homebrew
+builds in `HOMEBREW_TEMP` (`/tmp`) and installs into `/usr/local`, both
+shared, so compiles and links there can be delegated.
+
+### The shim
+
+A Rust binary (a new crate under `crates/`), statically linked against
+musl so it runs before any library path is set up.
+
+- Resolves its own `argv[0]` against `PATH` as the kernel would, so
+  `/usr/bin/env` and `bash` from `PATH` both name the guest path.
+- Connects to the daemon's Unix socket. If no daemon answers, it starts
+  one under an `flock`, detached with `setsid`, and waits for the socket.
+  The first `docker exec` of a job therefore boots the guest, and later
+  steps reuse it.
+- Sends `START` with argv, guest path, environment, working directory and
+  whether stdin is a terminal (with its size). Then it relays: its stdin as
+  `STDIN` frames, end of input as `STDIN_EOF`, signals it receives as
+  `SIGNAL`, terminal resizes as `RESIZE`. It writes `STDOUT` and `STDERR`
+  frames to its own descriptors and exits with `EXIT`'s status, raising
+  the same signal on itself for a signal death.
+
+### The daemon
+
+The daemon is TypeScript in `host/`. *Why not Rust:* it is a thin service
+over `NodeKernelHost`, which exists only as a TypeScript API in the Node
+process; a Rust daemon would still have to run that Node process and talk
+to it. The code carries a `WHY` comment saying so.
+
+- Boots one `NodeKernelHost` from the prepared guest image with the mounts
+  above and `sdkToolDelegation` on (`SDK_DRIVER_PROGRAMS`, the Nix
+  `kandelo-cc`).
+- For each `START`, calls `spawnFromVfs(path, argv, { env, cwd, uid, gid,
+  stdin, pty, ptyCols, ptyRows })`. Input arrives through
+  `appendStdinData`, and `STDIN_EOF` closes it. `onStdout` and `onStderr`
+  report the writing pid; the daemon routes output to the session whose
+  root pid is that pid's ancestor (`enumProcs`). `SIGNAL` maps to
+  `signalProcess`, `RESIZE` to `ptyResize`.
+- Returns the exit status as the kernel reports it: the exit code, or
+  `128 + signum` for a signal death.
+- Stays up until the container stops. A job's container is removed at the
+  end of the job, so there is no idle timeout.
+
+### Users
+
+The runner runs `docker exec` as the image's user, and the native user is
+root: the runner's mounts are owned by the host runner user, and root can
+use them. The guest user is uid 1000 with gid 1000, as in upstream's
+image, and the guest sees the shared mounts as owned by 1000. `setup-homebrew`'s
+container branch (`chown` and `git config safe.directory`) then does what it
+does upstream.
+
+The guest root has `/.dockerenv`, so `setup-homebrew` takes its container
+branch and sets `HOMEBREW_IN_CONTAINER=1`. The guest's `/etc/os-release`
+answers the runner's OS check with Kandelo's ID, which is not `alpine`, so
+the runner uses its glibc Node.
+
+### Building the image
+
+A multi-stage Dockerfile in Automattic/kandelo:
+
+1. **Nix stage.** Builds the native closure: Node, the Kandelo host and
+   daemon, `kandelo-cc`, and LLVM 23.1.3 from `flake.nix`'s
+   `llvmPackages_23`. Delegation needs the native clang to be the exact
+   version of the guest's, and Debian's or apt.llvm.org's LLVM 23 is a
+   different point release.
+2. **Shim stage.** Builds the shim with the Rust toolchain.
+3. **Guest image stage.** Prepares the guest root: the developer SDK
+   product, `/etc/homebrew/brew.env` with Kandelo's upstream settings, and
+   Homebrew installed in `/usr/local` the way `install.sh` installs it
+   (clone the configured brew remote, `brew update --force`, which also
+   clones the core tap). `install.sh` itself stops on any OS but macOS and
+   Linux, so the stage runs its steps.
+4. **Final stage.** Debian slim, the Nix closure, the prepared guest image,
+   the shim installed at every guest executable path, the `/usr/local` seed
+   applied, and `ENV PATH` set as upstream's image sets it.
+
+It is built for `linux/amd64` (GitHub's runners) and `linux/arm64` (local
+testing on Apple Silicon).
+
+### Where the image lives, and how the tap uses it
+
+The image is published from Automattic/kandelo, by its own workflow, to
+GitHub Packages. The tap's `tests.yml` matrix row then names it:
+
+```yaml
+container:
+  image: ghcr.io/automattic/kandelo-brew:<tag>
+```
+
+This changes the earlier plan. The plan was for `kandelo-dev/brew` to carry
+upstream's `Dockerfile` with a different `FROM` line. That cannot work:
+upstream's `Dockerfile` installs its dependencies with Ubuntu's `apt-get`
+and creates its user with `useradd`, and its later steps put Homebrew in
+`/home/linuxbrew/.linuxbrew`, while Kandelo's prefix is `/usr/local`.
+Keeping a fork `Dockerfile` would mean rewriting most of it. The proposal
+instead treats the image as a *Kandelo machine with Homebrew installed*,
+the way GitHub's `ubuntu-latest` and `macos-*` runners come with Homebrew
+preinstalled, and leaves `kandelo-dev/brew` without a Docker change.
+
+## Boundaries
+
+- **Native programs cannot run guest programs by path except through a
+  shim.** A guest-built wasm binary in `/__w` exec'd by a native process
+  fails. Steps run through `bash`, which is a shim, so this affects only
+  JavaScript actions that run a just-built program directly.
+- **The guest root outside the shared paths is in memory.** It is lost when
+  the container stops, which for a job container is the end of the job.
+- **Docker Desktop bind mounts on macOS break delegated tools.** Landlock
+  cannot load the LLVM plugin from a Docker Desktop shared directory.
+  Local testing keeps the native closure inside the image, not on a bind
+  mount.
+- **No browser host.** The daemon uses the Node host only.
+
+## Open questions for the maintainer
+
+1. **Bundler platform.** Bundler names Kandelo's platform `wasm32-unknown`,
+   which Homebrew's `Gemfile.lock` does not list. The local proof added
+   the platform to the lockfile in the guest. The permanent fix needs a
+   decision: a fork patch, an upstream change, or Kandelo's Ruby reporting
+   a platform Bundler already resolves.
+2. **`brew test` time.** Upstream's `brew test` stops a test after 5
+   minutes. ncurses' test took 11m24s in the guest (1m03s natively on the
+   same machine), so `brew test-bot` would fail it. This needs either faster
+   guest process starts and delegated calls or a decision on the limit.
+3. **Image name and owner.** `ghcr.io/automattic/kandelo-brew` is a
+   placeholder. The image could also be published under `kandelo-dev`.
+4. **Pinning.** Whether the tap names a moving tag (as upstream's
+   `ghcr.io/homebrew/brew:main`) or a digest.
+
+## Validation plan
+
+A local test replays the runner exactly, without GitHub:
+
+1. `docker create --entrypoint tail` with the runner's mounts, using a
+   directory laid out like a runner's work tree and a real `node24`
+   externals directory.
+2. `docker exec ... sh -c "cat /etc/*release | grep ^ID"` and check the ID.
+3. Run `setup-homebrew`'s `main.mts` with `/__e/node24/bin/node` and the
+   environment GitHub sets, then check `brew config`, `HOMEBREW_IN_CONTAINER`
+   and the `gems-path` output.
+4. Run the tap's `tests.yml` steps as `docker exec ... bash -e` scripts:
+   `brew test-bot --only-cleanup-before`, `--only-setup`,
+   `--only-tap-syntax`, and `--only-formulae` for ncurses.
+5. `tar` the `gems-path` natively, as `actions/cache` does, and restore it
+   into a new container.
+
+On amd64 the same sequence then runs in a real GitHub job on a branch of the
+tap. The sdk-sandbox Linux CI job (Landlock) covers delegation on Linux.
+
+## Implementation steps
+
+1. Shim crate, with tests against a fake daemon.
+2. Daemon in `host/`, with tests for streaming, signals, exit statuses and
+   lazy start under concurrent shims.
+3. Dockerfile and a build script, multi-arch.
+4. The local runner-replay test above.
+5. Image publishing workflow.
+6. The tap's `tests.yml` image name.
