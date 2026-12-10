@@ -7,7 +7,8 @@
 
 # @section sources
 /usr/lib/tcl8.6 d 0755 artifact=tcl-runtime package=tcl
-/var/lib/kandelo-tests/sqlite d 0755 artifact=sqlite-source tree_exclude=.fossil-settings,.git,testfixture-build/,*.o,*.a package=sqlite
+# Match the Node runner: testdir is the suite's writable workspace.
+/var/lib/kandelo-tests/sqlite d 0755 artifact=sqlite-source tree_exclude=.fossil-settings,.git,testdir,testfixture-build/,*.o,*.a package=sqlite
 /var/lib/kandelo-tests/sqlite/testfixture l 0777 target=/usr/bin/testfixture
 /var/lib/kandelo-tests/sqlite/testfixture.wasm l 0777 target=/usr/bin/testfixture
 /var/lib/kandelo-tests/sqlite/sqlite3 l 0777 target=/usr/bin/sqlite3
@@ -25,5 +26,7 @@
 /var/lib/kandelo-tests/sqlite d 0755
 /bin/bash f 0755 artifact=bash package=bash
 /bin/sh l 0777 target=/bin/bash package=bash
+/usr/bin/gawk f 0755 artifact=gawk package=gawk
+/usr/bin/awk l 0777 target=/usr/bin/gawk package=gawk
 /usr/bin/testfixture f 0755 artifact=testfixture package=sqlite
 /usr/bin/sqlite3 f 0755 artifact=sqlite3 package=sqlite

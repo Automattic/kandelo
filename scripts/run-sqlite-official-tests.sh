@@ -124,13 +124,20 @@ if [ "$HOST" = "browser" ]; then
   exec "$REPO_ROOT/scripts/run-browser-sqlite-official-tests.sh" "${BROWSER_ARGS[@]}"
 fi
 
-if [ -z "${SQLITE_TEST_SQLITE3_WASM:-}" ] && [ ! -s "$SQLITE3" ]; then
-  SQLITE3="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/sqlite3.wasm 2>/dev/null || true)"
+# The official suite exercises .recover. Its CLI comes from the SQLite test
+# product or the direct SQLite library build, where shell.c and the engine
+# are both built with SQLITE_ENABLE_DBPAGE_VTAB.
+if [ ! -s "$SQLITE3" ]; then
+  echo "ERROR: SQLite's recovery-enabled test CLI is missing: $SQLITE3" >&2
+  echo "Build it with bash packages/registry/sqlite/build-sqlite.sh, or set SQLITE_TEST_SQLITE3_WASM to the CLI from the test-sqlite product." >&2
+  exit 1
 fi
-if [ ! -s "$TESTFIXTURE" ] || [ ! -s "$SQLITE3" ] || [ ! -d "$SQLITE_FULL/test" ] || [ ! -f "$TCL_LIBRARY_DIR/init.tcl" ]; then
+if [ ! -s "$TESTFIXTURE" ] || [ ! -d "$SQLITE_FULL/test" ] || [ ! -f "$TCL_LIBRARY_DIR/init.tcl" ]; then
   echo "ERROR: SQLite/Tcl test prerequisites are missing." >&2
   echo "Run:" >&2
   echo "  bash packages/registry/tcl/build-tcl.sh" >&2
+  echo "  bash packages/registry/sqlite/build-sqlite.sh" >&2
+  echo "  bash packages/registry/zlib/build-zlib.sh" >&2
   echo "  bash packages/registry/sqlite/build-testfixture.sh" >&2
   exit 1
 fi
@@ -557,7 +564,8 @@ else
   cp -R "$SQLITE_FULL"/. "$WORKDIR"/
   rm -rf "$WORKDIR/testdir"
 fi
-chmod -R a+rX "$WORKDIR"
+chmod -R u+w,a+rX "$WORKDIR"
+bash "$REPO_ROOT/packages/registry/sqlite/apply-test-source-patches.sh" "$WORKDIR"
 chmod 0777 "$WORKDIR"
 mkdir -p "$WORKDIR/testdir"
 chmod 0777 "$WORKDIR/testdir"

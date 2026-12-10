@@ -1,5 +1,5 @@
---- test/sqllimits1.test
-+++ test/sqllimits1.test
+--- a/test/sqllimits1.test
++++ b/test/sqllimits1.test
 @@ -429,8 +429,7 @@ do_test sqllimits1-6.1 {
    sqlite3_limit db SQLITE_LIMIT_SQL_LENGTH 50000
    set sql "SELECT 1 WHERE 1==1"

@@ -9,6 +9,7 @@ set -euo pipefail
 # Prerequisites:
 #   - bash packages/registry/tcl/build-tcl.sh (provides libtcl8.6.a)
 #   - bash packages/registry/sqlite/build-sqlite.sh (provides amalgamation)
+#   - bash packages/registry/zlib/build-zlib.sh (provides libz.a)
 #
 # Output: packages/registry/sqlite/bin/testfixture.wasm
 
@@ -19,7 +20,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 STAGING_PRODUCT="${KANDELO_ABI_STAGING_PRODUCT:-0}"
 SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
 TCL_INSTALL="${KANDELO_SQLITE_TCL_DEVELOPMENT_FILES:-$SCRIPT_DIR/../tcl/tcl-install}"
-SQLITE_SRC="${KANDELO_SQLITE_DEVELOPMENT_FILES:-$SCRIPT_DIR/sqlite-src}"
+SQLITE_SRC="${KANDELO_SQLITE_DEVELOPMENT_FILES:-$SCRIPT_DIR/sqlite-work/source}"
 SQLITE_FULL="${KANDELO_SQLITE_FULL_SOURCE:-$SCRIPT_DIR/sqlite-full-src}"
 ZLIB_INSTALL="${KANDELO_SQLITE_ZLIB_ROOT:-$SCRIPT_DIR/../zlib/zlib-install}"
 BUILD_DIR="${KANDELO_SQLITE_TESTFIXTURE_WORK_DIR:-$SCRIPT_DIR/testfixture-build}"
@@ -44,6 +45,11 @@ fi
 
 if [ ! -f "$TCL_INSTALL/lib/libtcl8.6.a" ]; then
     echo "ERROR: libtcl8.6.a not found. Run: bash packages/registry/tcl/build-tcl.sh" >&2
+    exit 1
+fi
+
+if [ ! -s "$ZLIB_INSTALL/lib/libz.a" ]; then
+    echo "ERROR: libz.a not found. Run: bash packages/registry/zlib/build-zlib.sh" >&2
     exit 1
 fi
 
@@ -77,28 +83,7 @@ if [ ! -d "$SQLITE_FULL/src" ]; then
 fi
 
 PATCH_DIR="$SCRIPT_DIR/patches"
-if [ -d "$PATCH_DIR" ]; then
-    echo "==> Applying SQLite testfixture patches..."
-    for patch_file in "$PATCH_DIR"/*.patch; do
-        [ -f "$patch_file" ] || continue
-        patch_name="$(basename "$patch_file")"
-        if [ "$patch_name" = "0007-testfixture-recover-command-lifetime.patch" ]; then
-            continue
-        fi
-        if kandelo_package_git_apply_patch "$SQLITE_FULL" "$patch_file" check \
-            >/dev/null 2>&1; then
-            echo "  Applying $patch_name..."
-            kandelo_package_git_apply_patch "$SQLITE_FULL" "$patch_file"
-        elif (cd "$SQLITE_FULL" && \
-            GIT_CEILING_DIRECTORIES="$(dirname "$SQLITE_FULL")" \
-            git apply --reverse --check "$patch_file") >/dev/null 2>&1; then
-            echo "  $patch_name already applied"
-        else
-            echo "ERROR: $patch_name does not apply cleanly" >&2
-            exit 1
-        fi
-    done
-fi
+bash "$SCRIPT_DIR/apply-test-source-patches.sh" "$SQLITE_FULL"
 
 # The upstream TestRecover Tcl binding must own the sqlite3_recover handle for
 # exactly as long as its generated command exists. Keep this testfixture-only

@@ -1,5 +1,5 @@
---- src/test_config.c
-+++ src/test_config.c
+--- a/src/test_config.c
++++ b/src/test_config.c
 @@ -785,13 +785,17 @@
      static const int cv_ ## x = SQLITE_ ## x; \
      Tcl_LinkVar(interp, "SQLITE_" #x, (char *)&(cv_ ## x), \
@@ -19,8 +19,8 @@
    LINKVAR( MAX_FUNCTION_ARG );
    LINKVAR( MAX_VARIABLE_NUMBER );
    LINKVAR( MAX_PAGE_SIZE );
---- test/json101.test
-+++ test/json101.test
+--- a/test/json101.test
++++ b/test/json101.test
 @@ -813,23 +813,23 @@
  # The following tests confirm that deeply nested JSON is considered invalid.
  #

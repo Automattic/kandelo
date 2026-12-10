@@ -1,0 +1,49 @@
+--- a/test/where7.test
++++ b/test/where7.test
+@@ -147,6 +147,11 @@
+   }
+ } {3 scan 4 sort 0}
+
++if {$SQLITE_MAX_EXPR_DEPTH>0 && $SQLITE_MAX_EXPR_DEPTH<779} {
++  foreach case {1.20 1.21} {
++    omit_test where7-$case "requires expression depth 779 with SQLITE_MAX_EXPR_DEPTH=$SQLITE_MAX_EXPR_DEPTH"
++  }
++} else {
+ do_test where7-1.20 {
+   set sql "SELECT a FROM t1 WHERE a=11 OR b=11"
+   for {set i 12} {$i<400} {incr i} {
+@@ -163,6 +168,12 @@
+   append sql " ORDER BY a"
+   count_steps $sql
+ } {5 scan 0 sort 1}
++}
++if {$SQLITE_MAX_EXPR_DEPTH>0 && $SQLITE_MAX_EXPR_DEPTH<781} {
++  foreach case {1.22 1.23} {
++    omit_test where7-$case "requires expression depth 781 with SQLITE_MAX_EXPR_DEPTH=$SQLITE_MAX_EXPR_DEPTH"
++  }
++} else {
+ do_test where7-1.22 {
+   set sql "SELECT a FROM t1 WHERE (b=11 OR c=11"
+   for {set i 12} {$i<400} {incr i} {
+@@ -179,7 +190,13 @@
+   append sql ") AND d>=0 AND d<9999 ORDER BY a"
+   count_steps $sql
+ } {5 scan 0 sort 1}
++}
+
++if {$SQLITE_MAX_EXPR_DEPTH>0 && $SQLITE_MAX_EXPR_DEPTH<391} {
++  foreach case {1.31 1.32} {
++    omit_test where7-$case "requires expression depth 391 with SQLITE_MAX_EXPR_DEPTH=$SQLITE_MAX_EXPR_DEPTH"
++  }
++} else {
+ do_test where7-1.31 {
+   set sql "SELECT a FROM t1 WHERE (a=11 AND b=11)"
+   for {set i 12} {$i<400} {incr i} {
+@@ -196,6 +213,7 @@
+   append sql " ORDER BY a"
+   count_steps $sql
+ } {scan 0 sort 1}
++}
+
+
+ do_test where7-2.1 {

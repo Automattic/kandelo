@@ -982,7 +982,9 @@ the matching package's generated error-message catalogs under
 `/usr/share/mariadb` so locale-specific tests use the upstream messages. The bootstrap uses the
 pinned suite's test-database grants and time zone data.
 
-SQLite needs Tcl, SQLite, and the testfixture binary:
+The official SQLite runners apply the checked-in test patches to their staged
+sources so the fixtures reflect the limits of the guest build. SQLite needs
+Tcl, SQLite, and the testfixture binary:
 
 ```bash
 bash packages/registry/tcl/build-tcl.sh

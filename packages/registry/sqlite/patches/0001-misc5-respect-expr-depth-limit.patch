@@ -1,5 +1,5 @@
---- test/misc5.test
-+++ test/misc5.test
+--- a/test/misc5.test
++++ b/test/misc5.test
 @@ -574,28 +574,36 @@
  # stack is grown automatically such that the application calling
  # SQLite never notices.

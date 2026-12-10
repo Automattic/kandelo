@@ -23,6 +23,7 @@ function buildTestImage(directory: string, source: string, tcl: string, coreutil
       SQLITE_TEST_SQLITE3_WASM: program,
       SQLITE_TEST_TESTFIXTURE_WASM: program,
       SQLITE_TEST_BASH_WASM: program,
+      SQLITE_TEST_AWK_WASM: program,
       SQLITE_TEST_DASH_WASM: "",
       SQLITE_TEST_COREUTILS_WASM: coreutils ? program : "",
     },
@@ -40,6 +41,8 @@ it("serializes the SQLite test work tree under /var with canonical tool paths", 
     mkdirSync(tcl);
     writeFileSync(join(source, "test/layout.test"), "# upstream test fixture\n");
     writeFileSync(join(source, "discard.o"), "build output");
+    mkdirSync(join(source, "testdir"));
+    writeFileSync(join(source, "testdir", "test.db"), "previous suite output");
     writeFileSync(join(tcl, "init.tcl"), "# Tcl runtime fixture\n");
     const outputPath = buildTestImage(directory, source, tcl, true);
     const fs = KandeloImageFs.create();
@@ -48,9 +51,11 @@ it("serializes the SQLite test work tree under /var with canonical tool paths", 
     expect(new TextDecoder().decode(fs.readFile("/var/lib/kandelo-tests/sqlite/test/layout.test"))).toBe("# upstream test fixture\n");
     expect(fs.readlink("/var/lib/kandelo-tests/sqlite/testfixture")).toBe("/usr/bin/testfixture");
     expect(fs.readlink("/bin/sh")).toBe("/bin/bash");
+    expect(fs.readlink("/usr/bin/awk")).toBe("/usr/bin/gawk");
     expect(fs.readlink("/usr/sbin/chroot")).toBe("/bin/coreutils");
     expect(fs.stat("/tmp").mode & 0o7777).toBe(0o1777);
     expect(() => fs.stat("/var/lib/kandelo-tests/sqlite/discard.o")).toThrow();
+    expect(() => fs.stat("/var/lib/kandelo-tests/sqlite/testdir")).toThrow();
     expect(() => fs.stat("/sqlite")).toThrow();
     expect(() => fs.stat("/usr/bin/sh")).toThrow();
   } finally {

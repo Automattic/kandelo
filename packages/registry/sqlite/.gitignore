@@ -1,5 +1,6 @@
 node_modules/
 sqlite-src/
+sqlite-work/
 sqlite-full-src/
 sqlite-install/
 testfixture-build/

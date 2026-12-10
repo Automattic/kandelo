@@ -1,0 +1,9 @@
+--- a/test/fuzz_common.tcl
++++ b/test/fuzz_common.tcl
+@@ -363,3 +363,6 @@ proc do_fuzzy_test {testname args} {
++  if {[info exists ::SQLITE_MAX_EXPR_DEPTH] && $::SQLITE_MAX_EXPR_DEPTH>0} {
++    lappend ::fuzzyopts(-errorlist) "Expression tree is too large (maximum depth $::SQLITE_MAX_EXPR_DEPTH)"
++  }
+   lappend ::fuzzyopts(-errorlist) {ORDER BY}
+   lappend ::fuzzyopts(-errorlist) {GROUP BY}
+   lappend ::fuzzyopts(-errorlist) {datatype mismatch}
