@@ -1,0 +1,40 @@
+kind = "program"
+name = "rustc-browser-bundle"
+version = "1.97.0-nightly-2026-04-27"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["rustc@1.97.0-nightly-2026-04-27"]
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "MIT OR Apache-2.0"
+url = "https://github.com/rust-lang/rust/blob/ca9a134e0985765ded9cfdde4030a5df4db7e2bd/COPYRIGHT"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/rustc-browser-bundle/build.sh"
+
+[[host_tools]]
+name = "zstd"
+version_constraint = ">=1.5.0"
+probe = { args = ["--version"], version_regex = "v?([0-9]+[.][0-9]+[.][0-9]+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[outputs]]
+name = "rustc"
+wasm = "rustc.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "rustdoc"
+wasm = "rustdoc.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "clippy-driver"
+wasm = "clippy-driver.wasm.zst"
+fork_instrumentation = "disabled"

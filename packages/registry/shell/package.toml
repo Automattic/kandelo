@@ -183,6 +183,7 @@ depends_on = [
   "cmake@4.5.0",
   "cargo@1.97.0-nightly-2026-04-27",
   "rustc@1.97.0-nightly-2026-04-27",
+  "rustc-browser-bundle@1.97.0-nightly-2026-04-27",
   "kandelo-rustc@0.1.0",
   "rust-profiler-runtime-bundle@1.97.0-nightly-2026-04-27",
   "rust-coverage-tools@22.1.2",

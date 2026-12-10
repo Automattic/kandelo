@@ -85,14 +85,11 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 /usr/bin/llvm-cov f 0755 artifact=programs/wasm32/rust-coverage-tools/llvm-cov.wasm lazy_url=kandelo-lazy:programs/wasm32/rust-coverage-tools/llvm-cov.wasm package=rust-coverage-tools id=llvm-cov
 /usr/bin/llvm-profdata f 0755 artifact=programs/wasm32/rust-coverage-tools/llvm-profdata.wasm lazy_url=kandelo-lazy:programs/wasm32/rust-coverage-tools/llvm-profdata.wasm package=rust-coverage-tools id=llvm-profdata
 /usr/libexec/cargo f 0755 artifact=programs/wasm32/cargo.wasm lazy_url=kandelo-lazy:programs/wasm32/cargo.wasm package=cargo id=cargo
-/usr/libexec/rustc f 0755 artifact=programs/wasm32/rustc/rustc.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustc.wasm package=rustc id=rustc
-/usr/libexec/rustdoc f 0755 artifact=programs/wasm32/rustc/rustdoc.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustdoc.wasm package=rustc id=rustdoc
 /usr/bin/rustfmt f 0755 artifact=programs/wasm32/rustc/rustfmt.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/rustfmt.wasm package=rustc id=rustfmt
 /usr/bin/cargo-fmt f 0755 artifact=programs/wasm32/rustc/cargo-fmt.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/cargo-fmt.wasm package=rustc id=cargo-fmt
 /usr/bin/cargo-fmt.wasm l 0777 target=/usr/bin/cargo-fmt package=rustc
 /usr/bin/cargo-clippy f 0755 artifact=programs/wasm32/rustc/cargo-clippy.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/cargo-clippy.wasm package=rustc id=cargo-clippy
 /usr/bin/cargo-clippy.wasm l 0777 target=/usr/bin/cargo-clippy package=rustc
-/usr/libexec/clippy-driver f 0755 artifact=programs/wasm32/rustc/clippy-driver.wasm lazy_url=kandelo-lazy:programs/wasm32/rustc/clippy-driver.wasm package=rustc id=clippy-driver
 /usr/bin/kandelo-rustc f 0755 artifact=programs/wasm32/kandelo-rustc/kandelo-rustc.wasm lazy_url=kandelo-lazy:programs/wasm32/kandelo-rustc/kandelo-rustc.wasm package=kandelo-rustc id=kandelo-rustc
 /usr/bin/rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
 /usr/bin/wasm32posix-rustc l 0777 target=/usr/bin/kandelo-rustc package=kandelo-rustc
@@ -331,6 +328,9 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 /usr/bin/wasm-tools f 0755 artifact=programs/wasm32/wasm-tools.wasm lazy_url=kandelo-lazy:programs/wasm32/wasm-tools.wasm package=wasm-tools id=wasm-tools
 
 # @section archives
+lazy-archive url=kandelo-lazy:programs/wasm32/rustc-browser-bundle/rustc.wasm.zst base=/usr required=libexec/rustc package=rustc-browser-bundle id=rustc format=zstd fmode=0755
+lazy-archive url=kandelo-lazy:programs/wasm32/rustc-browser-bundle/rustdoc.wasm.zst base=/usr required=libexec/rustdoc package=rustc-browser-bundle id=rustdoc format=zstd fmode=0755
+lazy-archive url=kandelo-lazy:programs/wasm32/rustc-browser-bundle/clippy-driver.wasm.zst base=/usr required=libexec/clippy-driver package=rustc-browser-bundle id=clippy-driver format=zstd fmode=0755
 # Deferred programs, runtimes, SDKs and manuals, in image registration order.
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-docs.zip base=/usr required=share/man/man1/rustc.1 package=rust-docs id=rust-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-profiler-runtime.zip base=/usr required=lib/rustlib/wasm32-unknown-kandelo-std/lib/libprofiler_builtins.rlib package=rust-profiler-runtime-bundle id=rust-profiler-runtime

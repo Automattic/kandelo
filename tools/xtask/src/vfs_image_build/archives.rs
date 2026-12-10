@@ -64,6 +64,10 @@ fn number(value: &str, base: u32, field: &str) -> Result<u32, String> {
 }
 
 impl Archive {
+    pub(super) fn is_zstd(&self) -> bool {
+        self.format == Format::LazyZstd
+    }
+
     pub(super) fn parse<'a>(
         lazy: bool,
         fields: impl Iterator<Item = &'a str>,
@@ -391,6 +395,21 @@ fn zip_member(spec: &Archive, entry: zip::ZipEntry) -> Result<Member, String> {
     })
 }
 
+pub(super) fn copy_zstd_member(bytes: &[u8], output: &mut impl io::Write) -> Result<u64, String> {
+    const MAX_EXPANSION: u64 = 1 << 30;
+    let mut decoder = zstd::stream::read::Decoder::new(bytes)
+        .map_err(|error| format!("open Zstandard archive: {error}"))?;
+    decoder
+        .window_log_max(30)
+        .map_err(|error| error.to_string())?;
+    let size = io::copy(&mut decoder.take(MAX_EXPANSION + 1), output)
+        .map_err(|error| format!("decode Zstandard archive: {error}"))?;
+    if size > MAX_EXPANSION {
+        return Err("Zstandard archive expands beyond 1 GiB".into());
+    }
+    Ok(size)
+}
+
 fn open<'a>(
     spec: &'a Archive,
     location: &'a str,
@@ -408,17 +427,7 @@ fn open<'a>(
         fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?
     };
     let members = if spec.format == Format::LazyZstd {
-        const MAX_EXPANSION: u64 = 1 << 30;
-        let mut decoder = zstd::stream::read::Decoder::new(bytes.as_slice())
-            .map_err(|error| format!("open Zstandard archive: {error}"))?;
-        decoder
-            .window_log_max(30)
-            .map_err(|error| error.to_string())?;
-        let size = io::copy(&mut decoder.take(MAX_EXPANSION + 1), &mut io::sink())
-            .map_err(|error| format!("decode Zstandard archive: {error}"))?;
-        if size > MAX_EXPANSION {
-            return Err("Zstandard archive expands beyond 1 GiB".into());
-        }
+        let size = copy_zstd_member(&bytes, &mut io::sink())?;
         vec![Member {
             path: spec.path(&spec.required[0]),
             mode: spec.file_mode.unwrap_or(0o755),
