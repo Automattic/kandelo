@@ -37,11 +37,11 @@ describe.each(["wasm32", "wasm64"] as const)("stack overflow guard %s", (arch) =
 
 describe.each(["wasm32", "wasm64"] as const)("stack overflow guard from the SDK link %s", (arch) => {
   // Without fork() the program cannot fork, so kandelo-cc inserts the check
-  // at link time. With DWARF it is a call of one checker function, which
-  // keeps the DWARF's code offsets, so the DWARF stays in the program.
+  // at link time. The check is inline either way; with DWARF, the DWARF's
+  // code addresses move with it, so the DWARF stays in the program.
   it.each([
     ["an inline check", []],
-    ["a checker call that keeps DWARF", ["-g", "-O0"]],
+    ["an inline check that moves DWARF", ["-g", "-O0"]],
   ] as const)("catches overflow with %s", async (_form, flags) => {
     const program = compileSdkFixture(
       new URL("../../examples/stack_overflow_guard_test.c", import.meta.url),

@@ -20,18 +20,15 @@
 //!
 //! Inserting the check moves every later instruction. [`guard`] returns an
 //! [`OffsetMap`] so callers can move offset-keyed metadata, such as a source
-//! map, with the code. DWARF cannot be moved that way: its addresses are
-//! offsets into the Code section, spread over several encoded sections. A
-//! module that carries DWARF therefore gets the check out of line: each
-//! assignment becomes a `call` of one appended checker function, encoded in
-//! the same number of bytes, so every DWARF address still names the same
-//! instruction. wasm-ld writes relocated indices as padded 5-byte LEBs when
-//! it keeps debug information, so the call always fits a linked `-g`
-//! program. When it does not fit (an optimizer compacted the indices), the
-//! check is inserted inline and the DWARF, which would no longer describe the
-//! code, is removed; [`Guarded::removed_dwarf_lines`] reports whether it
-//! mapped any code to source lines. (clang's post-link wasm-opt runs without
-//! `-g`, which leaves DWARF sections with zero addresses and no line rows.)
+//! map, with the code, and moves the module's own DWARF the same way: every
+//! code address in its line tables, entries and range and location lists
+//! follows the instruction it named. Preparation builds its embedded source
+//! map from that DWARF, so the map stays right. DWARF this cannot rewrite
+//! exactly (split or 64-bit DWARF, compressed or unknown sections) is removed
+//! instead; [`Guarded::dwarf_removed`] says why when it mapped code to source
+//! lines. [`unguard`] moves DWARF back the same way.
+
+mod dwarf;
 
 use std::fmt::Write as _;
 
@@ -69,14 +66,14 @@ pub fn guard_stack_pointer(
     Ok(guard(module, allow_add_imports)?.map(|guarded| guarded.module))
 }
 
-/// A guarded module and where its input's code bytes moved to.
+/// A rewritten module and where its input's code bytes moved to.
 #[derive(Debug)]
 pub struct Guarded {
     pub module: Vec<u8>,
     pub offsets: OffsetMap,
-    /// The input's `.debug_*` sections mapped code to source lines and were
-    /// removed, because the check could not keep their code offsets valid.
-    pub removed_dwarf_lines: bool,
+    /// Why the input's `.debug_*` sections were removed instead of moved
+    /// with the code. Set only when they mapped code to source lines.
+    pub dwarf_removed: Option<String>,
 }
 
 /// Maps absolute byte offsets in the input module to the guarded module.
@@ -88,7 +85,7 @@ pub struct Guarded {
 /// an instruction keep their distance from its start, capped at the next
 /// instruction. Offsets before the Code section are not code and map
 /// unchanged. The end of the input's last body maps to the end of that body
-/// in the output, before an appended checker function.
+/// in the output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OffsetMap {
     /// Breakpoints `(old, new)`, sorted by `old`, where the distance between
@@ -128,19 +125,103 @@ pub fn guard(module: &[u8], allow_add_imports: bool) -> Result<Option<Guarded>, 
         Some(plan) => plan,
         None => return Ok(None),
     };
-    if plan.dwarf {
-        match encode(module, &plan, Form::Call) {
-            Ok(guarded) if guarded.offsets.keeps_code_offsets(module, &guarded.module)? => {
-                return Ok(Some(guarded));
-            }
-            Ok(_) => {}
-            Err(error) if error == MISFIT => {}
-            Err(error) => return Err(error),
+    encode(module, &plan).map(Some)
+}
+
+/// Put the input's DWARF, moved through `offsets`, back in `output` where it
+/// was. Both rewrites drop DWARF while they encode, because the moves are
+/// only known once every body is written.
+fn carry_dwarf(input: &[u8], output: Vec<u8>, offsets: &OffsetMap) -> Result<(Vec<u8>, Option<String>), String> {
+    match dwarf::remap(input, &output, offsets) {
+        Ok(moved) => Ok((insert_after_code(input, &output, moved)?, None)),
+        Err(reason) => Ok((output, dwarf_maps_code(input).then_some(reason))),
+    }
+}
+
+/// A section's id, its whole byte range, and a custom section's name.
+fn sections(module: &[u8]) -> Result<Vec<(u8, std::ops::Range<usize>, Option<String>)>, String> {
+    let mut list = Vec::new();
+    let mut position = 8;
+    while position < module.len() {
+        let start = position;
+        let id = module[position];
+        position += 1;
+        let size = dwarf::uleb(module, &mut position)? as usize;
+        let end = position.checked_add(size).filter(|&end| end <= module.len()).ok_or("truncated section")?;
+        let name = if id == 0 {
+            let length = dwarf::uleb(module, &mut position)? as usize;
+            let bytes = module.get(position..position + length).ok_or("truncated section name")?;
+            Some(String::from_utf8_lossy(bytes).into_owned())
+        } else {
+            None
+        };
+        list.push((id, start..end, name));
+        position = end;
+    }
+    Ok(list)
+}
+
+/// Insert `moved` DWARF sections into `output`, which lacks them, at the
+/// positions they had among the sections after the input's Code section.
+/// The sections after Code are the same in both modules, and inserting
+/// there moves no code.
+fn insert_after_code(input: &[u8], output: &[u8], moved: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
+    if moved.is_empty() {
+        return Ok(output.to_vec());
+    }
+    // For each input DWARF section, how many other sections follow Code
+    // before it.
+    let mut slots = Vec::new();
+    let mut after_code = None;
+    for (id, _, name) in sections(input)? {
+        match (&name, after_code) {
+            (Some(name), Some(count)) if is_dwarf(name) => slots.push(count),
+            (_, Some(count)) => after_code = Some(count + 1),
+            _ if id == 10 => after_code = Some(0),
+            _ => {}
         }
     }
-    let mut guarded = encode(module, &plan, Form::Inline)?;
-    guarded.removed_dwarf_lines = guarded.removed_dwarf_lines && dwarf_maps_code(module);
-    Ok(Some(guarded))
+    if slots.len() != moved.len() {
+        return Err("internal: DWARF sections changed while moving them".into());
+    }
+    let output_sections = sections(output)?;
+    let code = output_sections
+        .iter()
+        .position(|(id, _, _)| *id == 10)
+        .ok_or("internal: output has no Code section")?;
+    let mut result = output[..output_sections[code].1.end].to_vec();
+    let mut pending = slots.into_iter().zip(moved).peekable();
+    let following = &output_sections[code + 1..];
+    for slot in 0..=following.len() {
+        while let Some((_, (name, data))) = pending.next_if(|(at, _)| *at == slot) {
+            let mut payload = Vec::with_capacity(name.len() + data.len() + 5);
+            leb(&mut payload, name.len() as u64);
+            payload.extend_from_slice(name.as_bytes());
+            payload.extend_from_slice(&data);
+            result.push(0);
+            leb(&mut result, payload.len() as u64);
+            result.extend_from_slice(&payload);
+        }
+        if let Some((_, range, _)) = following.get(slot) {
+            result.extend_from_slice(&output[range.clone()]);
+        }
+    }
+    if pending.next().is_some() {
+        return Err("internal: DWARF section after the module's end".into());
+    }
+    Ok(result)
+}
+
+fn leb(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
 }
 
 /// DWARF sections, compressed or not, address code by Code-section offset.
@@ -199,16 +280,15 @@ fn dwarf_maps_code(module: &[u8]) -> bool {
 /// followed by an optimizer, which rewrites a check past recognition; a
 /// second check would then be added after it.
 ///
-/// DWARF code offsets stay valid: a call of the checker becomes a
-/// `global.set` of the same length, and inline checks only exist in modules
-/// without DWARF. `Ok(None)` means there was no check to remove.
-pub fn unguard(module: &[u8]) -> Result<Option<Vec<u8>>, String> {
+/// Removing a check moves the code after it, so DWARF moves with it, as in
+/// [`guard`]. `Ok(None)` means there was no check to remove.
+pub fn unguard(module: &[u8]) -> Result<Option<Guarded>, String> {
     let scanned = scan(module)?;
     if scanned.relocatable || !scanned.sets_sp {
         return Ok(None);
     }
     let Scanned {
-        func_import_count,
+        dwarf,
         global_import_count,
         mut sp,
         mut limit,
@@ -230,59 +310,68 @@ pub fn unguard(module: &[u8]) -> Result<Option<Vec<u8>>, String> {
         suspend: suspend.index,
         overflow,
     };
-    // Checkers are `local.get 0`, the check on local 0, and the assignment.
-    let mut checkers = Vec::new();
-    let mut index = func_import_count;
-    for payload in Parser::new(0).parse_all(module) {
-        let Payload::CodeSectionEntry(body) = payload.map_err(|error| error.to_string())? else {
-            continue;
-        };
-        let mut steps = Vec::new();
-        let mut sets = 0;
-        let mut reader = body.get_operators_reader().map_err(|error| error.to_string())?;
-        while !reader.eof() && steps.len() <= CHECK_STEPS + 3 {
-            let op = reader.read().map_err(|error| error.to_string())?;
-            sets += usize::from(matches!(op, Operator::GlobalSet { global_index } if global_index == sp.index));
-            steps.push(Step::of(&op));
-        }
-        let expected: Vec<Step> = std::iter::once(Step::LocalGet(0))
-            .chain(shape.steps(0))
-            .chain([Step::Other, Step::End])
-            .collect();
-        if reader.eof() && sets == 1 && steps == expected && body.get_locals_reader().map_err(|error| error.to_string())?.get_count() == 0 {
-            checkers.push(index);
-        }
-        index += 1;
-    }
     let mut remover = Remover {
         sp: sp.index,
         shape,
-        checkers,
         changed: false,
+        bodies: Vec::new(),
     };
     let mut output = Module::new();
     reencode_utils::parse_core_module(&mut remover, &mut output, Parser::new(0), module)
         .map_err(show_reencode)?;
-    Ok(remover.changed.then(|| output.finish()))
+    if !remover.changed {
+        return Ok(None);
+    }
+    finish(module, output.finish(), &remover.bodies, dwarf).map(Some)
+}
+
+/// Place the per-body breakpoints in the finished `output` and carry the
+/// input's DWARF over.
+fn finish(input: &[u8], output: Vec<u8>, bodies: &[OffsetMap], dwarf: bool) -> Result<Guarded, String> {
+    let offsets = join_offsets(input, &output, bodies)?;
+    let (module, dwarf_removed) = if dwarf {
+        carry_dwarf(input, output, &offsets)?
+    } else {
+        (output, None)
+    };
+    Ok(Guarded {
+        module,
+        offsets,
+        dwarf_removed,
+    })
 }
 
 struct Remover {
     sp: u32,
     shape: Shape,
-    checkers: Vec<u32>,
     changed: bool,
+    /// Per function body, as in [`Encoder`].
+    bodies: Vec<OffsetMap>,
 }
 
 impl Reencode for Remover {
     type Error = String;
+
+    fn parse_custom_section(
+        &mut self,
+        module: &mut Module,
+        section: wasmparser::CustomSectionReader<'_>,
+    ) -> Result<(), ReencodeError<String>> {
+        // Moved and put back by `finish`.
+        if is_dwarf(section.name()) {
+            return Ok(());
+        }
+        reencode_utils::parse_custom_section(self, module, section)
+    }
 
     fn parse_function_body(
         &mut self,
         code: &mut CodeSection,
         body: FunctionBody<'_>,
     ) -> Result<(), ReencodeError<String>> {
-        let start = body.range().start;
-        let mut bytes = body.as_bytes().to_vec();
+        let range = body.range();
+        let start = range.start;
+        let bytes = body.as_bytes();
         // Byte ranges to drop, in order: inline checks.
         let mut removed = Vec::new();
         let mut recent = [Step::Other; CHECK_STEPS];
@@ -292,76 +381,56 @@ impl Reencode for Remover {
         while !reader.eof() {
             let at = reader.original_position() - start;
             let op = reader.read()?;
-            let end = reader.original_position() - start;
-            match op {
-                Operator::GlobalSet { global_index } if global_index == self.sp
-                    && self.shape.precedes(&recent, next) =>
-                {
-                    // The value the check left on the stack is the one it
-                    // received, so the assignment can take it directly.
-                    removed.push(starts[next]..at);
-                }
-                Operator::Call { function_index } if self.checkers.contains(&function_index) => {
-                    // A call and its index fill the assignment's old bytes.
-                    bytes[at] = 0x24;
-                    if !write_padded_leb(&mut bytes[at + 1..end], self.sp) {
-                        return Err(ReencodeError::UserError(MISFIT.into()));
-                    }
-                    self.changed = true;
-                }
-                _ => {}
+            if let Operator::GlobalSet { global_index } = op
+                && global_index == self.sp
+                && self.shape.precedes(&recent, next)
+            {
+                // The value the check left on the stack is the one it
+                // received, so the assignment can take it directly.
+                removed.push(starts[next]..at);
             }
             recent[next] = Step::of(&op);
             starts[next] = at;
             next = (next + 1) % CHECK_STEPS;
         }
-        if !removed.is_empty() {
-            self.changed = true;
-            let mut kept = Vec::with_capacity(bytes.len());
-            let mut from = 0;
-            for range in removed {
-                kept.extend_from_slice(&bytes[from..range.start]);
-                from = range.end;
-            }
-            kept.extend_from_slice(&bytes[from..]);
-            bytes = kept;
+        self.changed |= !removed.is_empty();
+        let mut kept = Vec::with_capacity(bytes.len());
+        let mut from = 0;
+        // Breakpoints relative to the body's content, placed below.
+        let mut moved = Vec::new();
+        for cut in removed {
+            kept.extend_from_slice(&bytes[from..cut.start]);
+            // The removed check and the assignment after it start at the
+            // same place now.
+            moved.push((cut.start, kept.len()));
+            moved.push((cut.end, kept.len()));
+            from = cut.end;
         }
-        code.raw(&bytes);
+        kept.extend_from_slice(&bytes[from..]);
+        let content = (code.byte_len() + leb_len(kept.len())) as u64;
+        let mut offsets = OffsetMap::default();
+        offsets.push(start as u64, content);
+        for (old, new) in moved {
+            offsets.push((start + old) as u64, content + new as u64);
+        }
+        offsets.push(range.end as u64, content + kept.len() as u64);
+        code.raw(&kept);
+        self.bodies.push(offsets);
         Ok(())
     }
 }
 
-/// How each unchecked assignment is replaced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    /// The check itself, in front of the assignment.
-    Inline,
-    /// A same-length call of an appended checker, leaving code offsets alone.
-    Call,
-}
-
-/// An index that does not fit the bytes of the immediate it replaces.
-const MISFIT: &str = "stack-check: index does not fit its encoded width";
-
-fn encode(module: &[u8], plan: &Plan, form: Form) -> Result<Guarded, String> {
+fn encode(module: &[u8], plan: &Plan) -> Result<Guarded, String> {
     let mut encoder = Encoder {
         plan,
-        form,
         body_index: 0,
         type_emitted: false,
         bodies: Vec::new(),
-        removed_dwarf: false,
     };
     let mut output = Module::new();
     reencode_utils::parse_core_module(&mut encoder, &mut output, Parser::new(0), module)
         .map_err(show_reencode)?;
-    let output = output.finish();
-    let offsets = encoder.offsets(module, &output)?;
-    Ok(Guarded {
-        module: output,
-        offsets,
-        removed_dwarf_lines: encoder.removed_dwarf,
-    })
+    finish(module, output.finish(), &encoder.bodies, plan.dwarf)
 }
 
 struct Symbol {
@@ -371,11 +440,8 @@ struct Symbol {
 }
 
 struct Plan {
-    /// The input has `.debug_*` sections, whose code offsets must survive.
+    /// The input has `.debug_*` sections, which move with the code.
     dwarf: bool,
-    /// Index and type of the checker function the call form appends.
-    checker: u32,
-    checker_type: u32,
     old_sp: u32,
     /// The check as it appears in the input, when the input already has all
     /// the guard symbols and so may already be guarded.
@@ -401,13 +467,11 @@ struct Plan {
 
 struct Encoder<'a> {
     plan: &'a Plan,
-    form: Form,
     body_index: usize,
     type_emitted: bool,
     /// Per function body, in order: offset breakpoints `(old absolute,
     /// new relative to the Code section's entries)`.
     bodies: Vec<OffsetMap>,
-    removed_dwarf: bool,
 }
 
 /// The indices one check refers to, in one module's index spaces.
@@ -802,7 +866,6 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
     let add_guard_type = add_overflow && guard_type.is_none();
     let guard_type = guard_type.unwrap_or(type_params.len() as u32);
 
-    let mut checker_type = guard_type;
     let overflow_index = if add_overflow {
         func_import_count
     } else {
@@ -822,7 +885,6 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
         if params != Some(1) || first != Some(sp.ty) || results != Some(0) {
             return Err("__kandelo_stack_overflow must take the failed stack pointer".into());
         }
-        checker_type = type_index;
         if index >= func_import_count {
             index + added_funcs
         } else {
@@ -842,12 +904,8 @@ fn plan(module: &[u8], allow_add_imports: bool) -> Result<Option<Plan>, String> 
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Appended after every defined function, so no index moves for it.
-    let checker = func_import_count + added_funcs + param_counts.len() as u32;
     Ok(Some(Plan {
         dwarf,
-        checker,
-        checker_type,
         old_sp: sp.index,
         existing,
         sp: sp_index,
@@ -1118,81 +1176,6 @@ impl Encoder<'_> {
         function.instruction(&Instruction::GlobalSet(self.plan.sp));
     }
 
-    /// `(func (param pointer) ...)`: the check, on the parameter.
-    fn checker(&self) -> Function {
-        let mut function = Function::new([]);
-        function.instruction(&Instruction::LocalGet(0));
-        self.emit_check(&mut function, 0);
-        function.instruction(&Instruction::End);
-        function
-    }
-
-    /// Copy a body, keeping each instruction's encoded length: unchecked
-    /// assignments call the checker, and indices move in place.
-    fn patch_body(
-        &mut self,
-        body: &FunctionBody<'_>,
-        unchecked: &[usize],
-    ) -> Result<Vec<u8>, ReencodeError<String>> {
-        let range = body.range();
-        let mut bytes = body.as_bytes().to_vec();
-        let same_indices = self.plan.added_funcs == 0 && self.plan.added_globals == 0;
-        let mut unchecked = unchecked.iter().copied().peekable();
-        let mut reader = body.get_operators_reader()?;
-        let mut index = 0usize;
-        while !reader.eof() {
-            let start = reader.original_position() - range.start;
-            let op = reader.read()?;
-            let end = reader.original_position() - range.start;
-            let replace = if unchecked.next_if_eq(&index).is_some() {
-                Some((0x10, self.plan.checker))
-            } else if same_indices {
-                None
-            } else {
-                match op {
-                    Operator::Call { function_index } => Some((0x10, self.function_index(function_index)?)),
-                    Operator::ReturnCall { function_index } => Some((0x12, self.function_index(function_index)?)),
-                    Operator::RefFunc { function_index } => Some((0xd2, self.function_index(function_index)?)),
-                    Operator::GlobalGet { global_index } => Some((0x23, self.global_index(global_index)?)),
-                    Operator::GlobalSet { global_index } => Some((0x24, self.global_index(global_index)?)),
-                    _ => None,
-                }
-            };
-            if let Some((opcode, value)) = replace {
-                // Every instruction rewritten here has a one-byte opcode and
-                // one LEB immediate, so the immediate is the rest.
-                if !matches!(bytes[start], 0x10 | 0x12 | 0xd2 | 0x23 | 0x24) {
-                    return Err(ReencodeError::UserError(format!(
-                        "unexpected opcode {:#x} at {}",
-                        bytes[start],
-                        range.start + start
-                    )));
-                }
-                bytes[start] = opcode;
-                if !write_padded_leb(&mut bytes[start + 1..end], value) {
-                    return Err(ReencodeError::UserError(MISFIT.into()));
-                }
-            }
-            index += 1;
-        }
-        Ok(bytes)
-    }
-}
-
-/// Write `value` as an unsigned LEB filling exactly `slot`, if it fits.
-fn write_padded_leb(slot: &mut [u8], mut value: u32) -> bool {
-    let Some((last, rest)) = slot.split_last_mut() else {
-        return false;
-    };
-    for byte in rest {
-        *byte = (value & 0x7f) as u8 | 0x80;
-        value >>= 7;
-    }
-    if value > 0x7f {
-        return false;
-    }
-    *last = value as u8;
-    true
 }
 
 impl Reencode for Encoder<'_> {
@@ -1236,38 +1219,13 @@ impl Reencode for Encoder<'_> {
         Ok(())
     }
 
-    fn parse_function_section(
-        &mut self,
-        functions: &mut wasm_encoder::FunctionSection,
-        reader: wasmparser::FunctionSectionReader<'_>,
-    ) -> Result<(), ReencodeError<String>> {
-        reencode_utils::parse_function_section(self, functions, reader)?;
-        if self.form == Form::Call {
-            functions.function(self.plan.checker_type);
-        }
-        Ok(())
-    }
-
-    fn parse_code_section(
-        &mut self,
-        code: &mut CodeSection,
-        reader: wasmparser::CodeSectionReader<'_>,
-    ) -> Result<(), ReencodeError<String>> {
-        reencode_utils::parse_code_section(self, code, reader)?;
-        if self.form == Form::Call {
-            code.function(&self.checker());
-        }
-        Ok(())
-    }
-
     fn parse_custom_section(
         &mut self,
         module: &mut Module,
         section: wasmparser::CustomSectionReader<'_>,
     ) -> Result<(), ReencodeError<String>> {
-        // Inline checks move code that DWARF addresses by offset.
-        if self.form == Form::Inline && is_dwarf(section.name()) {
-            self.removed_dwarf = true;
+        // Moved and put back by `finish`.
+        if is_dwarf(section.name()) {
             return Ok(());
         }
         reencode_utils::parse_custom_section(self, module, section)
@@ -1301,23 +1259,8 @@ impl Reencode for Encoder<'_> {
         let mut offsets = OffsetMap::default();
         let unchecked = unchecked_assignments(&body, self.plan.old_sp, self.plan.existing.as_ref())
             .map_err(ReencodeError::UserError)?;
-        if self.form == Form::Call {
-            // Same length, instruction for instruction: offsets inside the
-            // body do not move.
-            let same_indices = self.plan.added_funcs == 0 && self.plan.added_globals == 0;
-            if unchecked.is_empty() && same_indices {
-                code.raw(body.as_bytes());
-            } else {
-                code.raw(&self.patch_body(&body, &unchecked)?);
-            }
-            let content = (start + leb_len(range.len())) as u64;
-            offsets.push(range.start as u64, content);
-            offsets.push(range.end as u64, content + range.len() as u64);
-            self.bodies.push(offsets);
-            return Ok(());
-        }
-        // The inline form re-encodes every body. That also shortens the
-        // padded LEBs wasm-ld leaves without a post-link optimizer.
+        // Every body is re-encoded. That also shortens the padded LEBs
+        // wasm-ld leaves without a post-link optimizer.
         let params = self
             .plan
             .param_counts
@@ -1369,39 +1312,20 @@ impl Reencode for Encoder<'_> {
     }
 }
 
-impl Encoder<'_> {
-    /// Join the per-body breakpoints, placed in the finished module.
-    fn offsets(&self, input: &[u8], output: &[u8]) -> Result<OffsetMap, String> {
-        let (old_code, _) = code_entries(input)?;
-        let (new_code, new_entries) = code_entries(output)?;
-        let mut offsets = OffsetMap::default();
-        if let (Some(old), Some(new)) = (&old_code, &new_code) {
-            offsets.push(old.start as u64, new.start as u64);
-        }
-        for body in &self.bodies {
-            for &(old, new) in &body.points {
-                offsets.push(old, new_entries + new);
-            }
-        }
-        Ok(offsets)
+/// Join per-body breakpoints, placed in the finished module.
+fn join_offsets(input: &[u8], output: &[u8], bodies: &[OffsetMap]) -> Result<OffsetMap, String> {
+    let (old_code, _) = code_entries(input)?;
+    let (new_code, new_entries) = code_entries(output)?;
+    let mut offsets = OffsetMap::default();
+    if let (Some(old), Some(new)) = (&old_code, &new_code) {
+        offsets.push(old.start as u64, new.start as u64);
     }
-}
-
-impl OffsetMap {
-    /// Whether every input code offset kept its distance from the start of
-    /// the Code section payload, which is what DWARF addresses count from.
-    fn keeps_code_offsets(&self, input: &[u8], output: &[u8]) -> Result<bool, String> {
-        let (Some(old), _) = code_entries(input)? else {
-            return Ok(true);
-        };
-        let (Some(new), _) = code_entries(output)? else {
-            return Ok(false);
-        };
-        Ok(self
-            .points
-            .iter()
-            .all(|&(from, to)| to - new.start as u64 == from - old.start as u64))
+    for body in bodies {
+        for &(old, new) in &body.points {
+            offsets.push(old, new_entries + new);
+        }
     }
+    Ok(offsets)
 }
 
 /// The Code section's payload range, and where its first entry starts.
@@ -1475,12 +1399,11 @@ mod tests {
         let module = behaviour_fixture();
         let guarded = guard_stack_pointer(&module, true).unwrap().expect("rewritten");
         run_behaviour(&guarded, "inline");
-        // With DWARF the check is a call of the appended checker instead.
-        let with_dwarf = pad_global_sets(&with_custom(&module, ".debug_info"));
-        let called = guard(&with_dwarf, true).unwrap().expect("rewritten");
-        assert!(!called.removed_dwarf_lines);
-        assert!(called.offsets.keeps_code_offsets(&with_dwarf, &called.module).unwrap());
-        run_behaviour(&called.module, "call");
+        // DWARF changes nothing about the check.
+        let with_dwarf = with_dwarf(&module, 4, 4);
+        let moved = guard(&with_dwarf, true).unwrap().expect("rewritten");
+        assert_eq!(moved.dwarf_removed, None);
+        run_behaviour(&moved.module, "dwarf");
     }
 
     fn behaviour_fixture() -> Vec<u8> {
@@ -1742,18 +1665,6 @@ mod tests {
         }
     }
 
-    fn with_custom(module: &[u8], name: &str) -> Vec<u8> {
-        use wasm_encoder::Encode;
-        let mut module = module.to_vec();
-        module.push(0);
-        wasm_encoder::CustomSection {
-            name: name.into(),
-            data: (&[1u8, 2, 3][..]).into(),
-        }
-        .encode(&mut module);
-        module
-    }
-
     fn custom_names(module: &[u8]) -> Vec<String> {
         Parser::new(0)
             .parse_all(module)
@@ -1762,6 +1673,22 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Write `value` as an unsigned LEB filling exactly `slot`, if it fits.
+    fn write_padded_leb(slot: &mut [u8], mut value: u32) -> bool {
+        let Some((last, rest)) = slot.split_last_mut() else {
+            return false;
+        };
+        for byte in rest {
+            *byte = (value & 0x7f) as u8 | 0x80;
+            value >>= 7;
+        }
+        if value > 0x7f {
+            return false;
+        }
+        *last = value as u8;
+        true
     }
 
     /// Re-encode `global.get`/`global.set`/`call` indices as padded 5-byte
@@ -1805,39 +1732,8 @@ mod tests {
         output.finish()
     }
 
-    #[test]
-    fn dwarf_keeps_its_code_offsets() {
-        for (pointer, allow_add_imports) in [("i32", false), ("i64", false), ("i32", true)] {
-            let module = pad_global_sets(&with_custom(&program(pointer), ".debug_info"));
-            let guarded = guard(&module, allow_add_imports).unwrap().expect("rewritten");
-            assert!(!guarded.removed_dwarf_lines);
-            assert!(guarded.offsets.keeps_code_offsets(&module, &guarded.module).unwrap());
-            assert_eq!(custom_names(&guarded.module), [".debug_info"]);
-            // One check, in the checker; each assignment became a call of it.
-            assert_eq!(counts(&guarded.module), (1, 1), "{pointer}");
-            let checker = 3; // after the overflow trampoline, f and g
-            let mut checker_calls = 0;
-            for payload in Parser::new(0).parse_all(&guarded.module) {
-                if let Payload::CodeSectionEntry(body) = payload.unwrap() {
-                    let mut reader = body.get_operators_reader().unwrap();
-                    while !reader.eof() {
-                        if let Operator::Call { function_index } = reader.read().unwrap() {
-                            checker_calls += usize::from(function_index == checker);
-                        }
-                    }
-                }
-            }
-            assert_eq!(checker_calls, 3);
-            for allow_add_imports in [false, true] {
-                assert!(guard(&guarded.module, allow_add_imports).unwrap().is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn a_side_module_with_dwarf_moves_indices_in_place() {
-        let module = pad_global_sets(&with_custom(
-            &wat(r#"
+    fn side_module() -> Vec<u8> {
+        wat(r#"
             (module
               (import "env" "__stack_pointer" (global $sp (mut i32)))
               (global $mine (mut i32) (i32.const 0))
@@ -1852,71 +1748,264 @@ mod tests {
                 call $b)
               (func $b (param i32) (result i32)
                 local.get 0))
-            "#),
-            ".debug_line",
+            "#)
+    }
+
+    /// Each body's `(start, end, instruction starts)`, relative to the Code
+    /// section's contents, as DWARF counts.
+    fn code_layout(module: &[u8]) -> Vec<(u64, u64, Vec<u64>)> {
+        let (code, _) = code_entries(module).unwrap();
+        let base = code.unwrap().start as u64;
+        let mut bodies = Vec::new();
+        for payload in Parser::new(0).parse_all(module) {
+            if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+                let range = body.range();
+                let mut starts = Vec::new();
+                let mut reader = body.get_operators_reader().unwrap();
+                while !reader.eof() {
+                    starts.push(reader.original_position() as u64 - base);
+                    reader.read().unwrap();
+                }
+                bodies.push((range.start as u64 - base, range.end as u64 - base, starts));
+            }
+        }
+        bodies
+    }
+
+    /// `module` with DWARF the way a compiler writes it for Wasm: one unit
+    /// with a line row at every instruction, the unit's code as a range
+    /// list, a subprogram per body with a `data4` high_pc, and a variable
+    /// whose location list covers each body. A trailing custom section
+    /// checks that DWARF goes back where it was.
+    fn with_dwarf(module: &[u8], version: u16, address_size: u8) -> Vec<u8> {
+        use gimli::write::{
+            Address, AttributeValue, DwarfUnit, EndianVec, Expression, LineProgram, LineString,
+            Location, LocationList, Range, RangeList, Sections,
+        };
+        let encoding = gimli::Encoding {
+            format: gimli::Format::Dwarf32,
+            version,
+            address_size,
+        };
+        let name = || LineString::String(b"guard.c".to_vec());
+        let mut dwarf = DwarfUnit::new(encoding);
+        let mut program = LineProgram::new(
+            encoding,
+            Default::default(),
+            LineString::String(b"/src".to_vec()),
+            None,
+            name(),
+            None,
+        );
+        let directory = program.default_directory();
+        let file = program.add_file(name(), directory, None);
+        let bodies = code_layout(module);
+        for (index, (start, end, starts)) in bodies.iter().enumerate() {
+            program.begin_sequence(Some(Address::Constant(*start)));
+            for (row, at) in starts.iter().enumerate() {
+                program.row().address_offset = at - start;
+                program.row().file = file;
+                program.row().line = (100 * index + row + 1) as u64;
+                program.row().column = row as u64 % 7;
+                program.generate_row();
+            }
+            program.end_sequence(end - start);
+        }
+        dwarf.unit.line_program = program;
+        let ranges = dwarf.unit.ranges.add(RangeList(
+            bodies
+                .iter()
+                .enumerate()
+                .map(|(index, (start, end, _))| match index % 2 {
+                    0 => Range::OffsetPair { begin: *start, end: *end },
+                    _ => Range::StartLength { begin: Address::Constant(*start), length: end - start },
+                })
+                .collect(),
         ));
-        let guarded = guard(&module, true).unwrap().expect("rewritten");
-        assert!(!guarded.removed_dwarf_lines);
-        assert!(guarded.offsets.keeps_code_offsets(&module, &guarded.module).unwrap());
-        // Three globals and one function were imported in front of the
-        // module's own, and the checker comes last.
-        let first = Parser::new(0)
-            .parse_all(&guarded.module)
-            .find_map(|payload| match payload.unwrap() {
-                Payload::CodeSectionEntry(body) => Some(body),
-                _ => None,
+        let root = dwarf.unit.root();
+        let unit = dwarf.unit.get_mut(root);
+        unit.set(gimli::DW_AT_name, AttributeValue::String(b"guard.c".to_vec()));
+        unit.set(gimli::DW_AT_low_pc, AttributeValue::Address(Address::Constant(0)));
+        unit.set(gimli::DW_AT_ranges, AttributeValue::RangeListRef(ranges));
+        for (start, end, _) in &bodies {
+            let mut expression = Expression::new();
+            expression.op_wasm_local(0);
+            let locations = dwarf.unit.locations.add(LocationList(vec![
+                Location::OffsetPair { begin: *start, end: start + 1, data: expression.clone() },
+                Location::StartEnd {
+                    begin: Address::Constant(start + 1),
+                    end: Address::Constant(*end),
+                    data: expression,
+                },
+            ]));
+            let function = dwarf.unit.add(root, gimli::DW_TAG_subprogram);
+            let entry = dwarf.unit.get_mut(function);
+            entry.set(gimli::DW_AT_low_pc, AttributeValue::Address(Address::Constant(*start)));
+            entry.set(gimli::DW_AT_high_pc, AttributeValue::Data4((end - start) as u32));
+            let variable = dwarf.unit.add(function, gimli::DW_TAG_variable);
+            dwarf
+                .unit
+                .get_mut(variable)
+                .set(gimli::DW_AT_location, AttributeValue::LocationListRef(locations));
+        }
+        let mut sections = Sections::new(EndianVec::new(gimli::LittleEndian));
+        dwarf.write(&mut sections).unwrap();
+        let mut output = module.to_vec();
+        sections
+            .for_each(|id, data| -> Result<(), ()> {
+                if !data.slice().is_empty() {
+                    output = with_section(&output, id.name(), data.slice());
+                }
+                Ok(())
             })
             .unwrap();
-        let mut reader = first.get_operators_reader().unwrap();
-        let mut ops = Vec::new();
-        while !reader.eof() {
-            ops.push(format!("{:?}", reader.read().unwrap()));
+        with_section(&output, "after", b"kept")
+    }
+
+    fn with_section(module: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+        use wasm_encoder::Encode;
+        let mut module = module.to_vec();
+        module.push(0);
+        wasm_encoder::CustomSection {
+            name: name.into(),
+            data: data.into(),
         }
-        assert_eq!(
-            ops,
-            [
-                "GlobalGet { global_index: 0 }",
-                "I32Const { value: 32 }",
-                "I32Sub",
-                "Call { function_index: 3 }",
-                "GlobalGet { global_index: 4 }",
-                "Drop",
-                "LocalGet { local_index: 0 }",
-                "Call { function_index: 2 }",
-                "End",
-            ]
-        );
-        wasmparser::Validator::new().validate_all(&guarded.module).unwrap();
+        .encode(&mut module);
+        module
+    }
+
+    type Slice<'a> = gimli::EndianSlice<'a, gimli::LittleEndian>;
+
+    fn read_dwarf(module: &[u8]) -> gimli::Dwarf<Slice<'_>> {
+        let mut found = std::collections::HashMap::new();
+        for payload in Parser::new(0).parse_all(module) {
+            if let Payload::CustomSection(section) = payload.unwrap() {
+                found.insert(section.name().to_string(), section.data());
+            }
+        }
+        gimli::Dwarf::load(|id| -> Result<Slice<'_>, gimli::Error> {
+            Ok(gimli::EndianSlice::new(
+                found.get(id.name()).copied().unwrap_or_default(),
+                gimli::LittleEndian,
+            ))
+        })
+        .unwrap()
+    }
+
+    /// Every range, location list entry and line row of `after` is the one
+    /// in `before`, moved through `offsets`. Returns how many were compared.
+    fn assert_dwarf_moved(before: &[u8], after: &[u8], offsets: &OffsetMap) -> usize {
+        let old_code = code_entries(before).unwrap().0.unwrap().start as u64;
+        let new_code = code_entries(after).unwrap().0.unwrap().start as u64;
+        let map = |address: u64| match address {
+            0 => 0,
+            address => offsets.translate(old_code + address) - new_code,
+        };
+        let (a, b) = (read_dwarf(before), read_dwarf(after));
+        let mut compared = 0;
+        let (mut units_a, mut units_b) = (a.units(), b.units());
+        while let Some(header_a) = units_a.next().unwrap() {
+            let header_b = units_b.next().unwrap().expect("same units");
+            let (unit_a, unit_b) = (a.unit(header_a).unwrap(), b.unit(header_b).unwrap());
+            let (mut entries_a, mut entries_b) = (unit_a.entries(), unit_b.entries());
+            while let Some((_, entry_a)) = entries_a.next_dfs().unwrap() {
+                let (_, entry_b) = entries_b.next_dfs().unwrap().expect("same entries");
+                assert_eq!(entry_a.tag(), entry_b.tag());
+                let mut ranges_a = a.die_ranges(&unit_a, entry_a).unwrap();
+                let mut ranges_b = b.die_ranges(&unit_b, entry_b).unwrap();
+                while let Some(range) = ranges_a.next().unwrap() {
+                    let moved = ranges_b.next().unwrap().expect("same ranges");
+                    assert_eq!((map(range.begin), map(range.end)), (moved.begin, moved.end));
+                    compared += 1;
+                }
+                assert!(ranges_b.next().unwrap().is_none());
+                let (mut attrs_a, mut attrs_b) = (entry_a.attrs(), entry_b.attrs());
+                while let Some(attr_a) = attrs_a.next().unwrap() {
+                    let attr_b = attrs_b.next().unwrap().expect("same attributes");
+                    let lists = (
+                        a.attr_locations(&unit_a, attr_a.value()).unwrap(),
+                        b.attr_locations(&unit_b, attr_b.value()).unwrap(),
+                    );
+                    if let (Some(mut list_a), Some(mut list_b)) = lists {
+                        while let Some(location) = list_a.next().unwrap() {
+                            let moved = list_b.next().unwrap().expect("same locations");
+                            assert_eq!(
+                                (map(location.range.begin), map(location.range.end), location.data.0),
+                                (moved.range.begin, moved.range.end, moved.data.0)
+                            );
+                            compared += 1;
+                        }
+                        assert!(list_b.next().unwrap().is_none());
+                    }
+                }
+            }
+            let (program_a, program_b) = (unit_a.line_program.clone(), unit_b.line_program.clone());
+            if let (Some(program_a), Some(program_b)) = (program_a, program_b) {
+                let (mut rows_a, mut rows_b) = (program_a.rows(), program_b.rows());
+                while let Some((_, row)) = rows_a.next_row().unwrap() {
+                    let row = (map(row.address()), row.line(), row.column(), row.file_index(), row.end_sequence());
+                    let (_, moved) = rows_b.next_row().unwrap().expect("same rows");
+                    let moved = (moved.address(), moved.line(), moved.column(), moved.file_index(), moved.end_sequence());
+                    assert_eq!(row, moved);
+                    compared += 1;
+                }
+                assert!(rows_b.next_row().unwrap().is_none());
+            }
+        }
+        assert!(units_b.next().unwrap().is_none());
+        compared
     }
 
     #[test]
-    fn compact_indices_fall_back_to_inline_checks_without_dwarf() {
-        // An optimizer wrote one-byte indices, and the checker's index needs
-        // two bytes: the call cannot fit.
-        let mut text = wasmprinter::print_bytes(&program("i32")).unwrap();
-        let end = text.rfind(')').unwrap();
-        text.insert_str(end, &"(func)".repeat(200));
-        let module = with_custom(&wat(&text), ".debug_info");
-        let guarded = guard(&module, false).unwrap().expect("rewritten");
-        // The fixture's bytes are not DWARF, so their removal is reported.
-        assert!(guarded.removed_dwarf_lines);
-        assert!(custom_names(&guarded.module).is_empty());
-        assert_eq!(counts(&guarded.module), (3, 3));
-        // Without DWARF the inline check is used even when a call would fit.
-        let padded = pad_global_sets(&program("i32"));
-        let inline = guard(&padded, false).unwrap().expect("rewritten");
-        assert!(!inline.removed_dwarf_lines);
-        assert_eq!(counts(&inline.module), (3, 3));
+    fn dwarf_moves_with_the_code() {
+        for version in [4, 5] {
+            for (name, allow_add_imports, module, address_size) in [
+                ("i32", false, program("i32"), 4),
+                ("i64", false, program("i64"), 8),
+                // Padded indices shrink as the bodies are re-encoded.
+                ("padded", false, pad_global_sets(&program("i32")), 4),
+                // Added imports move every index and the Code section.
+                ("side module", true, side_module(), 4),
+            ] {
+                let module = with_dwarf(&module, version, address_size);
+                let case = format!("DWARF {version}, {name}");
+                let lists = match version {
+                    4 => [".debug_ranges", ".debug_loc"],
+                    _ => [".debug_rnglists", ".debug_loclists"],
+                };
+                let names = custom_names(&module);
+                assert!(lists.iter().all(|list| names.iter().any(|name| name == list)), "{case}: {names:?}");
+                let guarded = guard(&module, allow_add_imports).unwrap().expect("rewritten");
+                assert_eq!(guarded.dwarf_removed, None, "{case}");
+                // The sections are where they were, after the Code section.
+                assert_eq!(custom_names(&guarded.module), custom_names(&module), "{case}");
+                assert!(assert_dwarf_moved(&module, &guarded.module, &guarded.offsets) > 10, "{case}");
+                wasmparser::Validator::new().validate_all(&guarded.module).unwrap();
+                for allow_add_imports in [false, true] {
+                    assert!(guard(&guarded.module, allow_add_imports).unwrap().is_none(), "{case}");
+                }
+                // Removing the checks moves DWARF back.
+                let plain = unguard(&guarded.module).unwrap().expect("checks removed");
+                assert_eq!(plain.dwarf_removed, None, "{case}");
+                assert!(assert_dwarf_moved(&guarded.module, &plain.module, &plain.offsets) > 10, "{case}");
+                wasmparser::Validator::new().validate_all(&plain.module).unwrap();
+            }
+        }
     }
 
-    fn body_starts(module: &[u8]) -> Vec<usize> {
-        Parser::new(0)
-            .parse_all(module)
-            .filter_map(|payload| match payload.unwrap() {
-                Payload::CodeSectionEntry(body) => Some(body.range().start),
-                _ => None,
-            })
-            .collect()
+    #[test]
+    fn dwarf_that_cannot_be_moved_is_removed_with_the_reason() {
+        for (section, reason) in [
+            (".debug_info", "reading DWARF"),
+            (".zdebug_info", "unsupported DWARF section .zdebug_info"),
+        ] {
+            let module = with_section(&program("i32"), section, &[1, 2, 3]);
+            let guarded = guard(&module, false).unwrap().expect("rewritten");
+            let removed = guarded.dwarf_removed.expect("unreadable DWARF counts as mapping lines");
+            assert!(removed.contains(reason), "{removed}");
+            assert!(custom_names(&guarded.module).is_empty());
+            assert_eq!(counts(&guarded.module), (3, 3));
+        }
     }
 
     #[test]
@@ -1925,28 +2014,13 @@ mod tests {
             let module = program(pointer);
             assert!(unguard(&module).unwrap().is_none(), "nothing to remove");
             let guarded = guard_stack_pointer(&module, false).unwrap().unwrap();
-            let plain = unguard(&guarded).unwrap().expect("checks removed");
+            let plain = unguard(&guarded).unwrap().expect("checks removed").module;
             wasmparser::Validator::new().validate_all(&plain).unwrap();
             assert_eq!(counts(&plain), (3, 0), "{pointer}");
             assert!(unguard(&plain).unwrap().is_none());
             let again = guard_stack_pointer(&plain, false).unwrap().unwrap();
             assert_eq!(counts(&again), (3, 3), "{pointer}");
         }
-        // The call form: each call becomes an assignment of the same length,
-        // so DWARF's code offsets still hold.
-        let module = pad_global_sets(&with_custom(&program("i32"), ".debug_info"));
-        let called = guard(&module, false).unwrap().unwrap().module;
-        let plain = unguard(&called).unwrap().expect("calls removed");
-        wasmparser::Validator::new().validate_all(&plain).unwrap();
-        // Only the appended checker, last, loses its own check.
-        let (before, after) = (body_starts(&called), body_starts(&plain));
-        assert_eq!(before, after);
-        assert_eq!(custom_names(&plain), [".debug_info"]);
-        // Three restored assignments and the now unused checker's own.
-        assert_eq!(counts(&plain), (4, 0));
-        let again = guard(&plain, false).unwrap().unwrap();
-        assert!(again.offsets.keeps_code_offsets(&plain, &again.module).unwrap());
-        assert_eq!(counts(&again.module), (1, 1));
     }
 
     #[test]
@@ -1959,7 +2033,7 @@ mod tests {
                 global.set $sp))
             "#);
         let guarded = guard_stack_pointer(&module, true).unwrap().unwrap();
-        let plain = unguard(&guarded).unwrap().expect("checks removed");
+        let plain = unguard(&guarded).unwrap().expect("checks removed").module;
         wasmparser::Validator::new().validate_all(&plain).unwrap();
         assert_eq!(counts(&plain), (1, 0));
         // Preparation guards without adding imports; the link step's remain.
