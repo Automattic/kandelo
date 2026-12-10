@@ -31,9 +31,9 @@ to package that guest as a container that GitHub's runner can drive.
 
 ## Goal
 
-- An image, built from Automattic/kandelo and published to the
-  `kandelo-dev` organization, that GitHub's runner can use as
-  `container.image` for a Linux job.
+- An image, `ghcr.io/kandelo-dev/brew`, that GitHub's runner can use as
+  `container.image` for a Linux job, built on a Kandelo base image from
+  Automattic/kandelo.
 - Inside it, upstream's `Homebrew/actions/setup-homebrew`, `brew test-bot`
   and `brew pr-pull` run unchanged, as they would on a Kandelo machine with
   Homebrew installed.
@@ -181,7 +181,40 @@ branch and sets `HOMEBREW_IN_CONTAINER=1`. The guest's `/etc/os-release`
 answers the runner's OS check with Kandelo's ID, which is not `alpine`, so
 the runner uses its glibc Node.
 
-### Building the image
+### Two images, as upstream builds one
+
+Upstream publishes `ghcr.io/homebrew/brew` from Homebrew/brew's own
+`docker.yml` workflow and `Dockerfile`, and its tap workflows name
+`ghcr.io/homebrew/brew:main`. Kandelo does the same, in two layers:
+
+- **The Kandelo base image** is a Kandelo machine: everything above except
+  Homebrew. Its Dockerfile and build script live in Automattic/kandelo,
+  because they build Kandelo.
+- **`ghcr.io/kandelo-dev/brew`** is published by `kandelo-dev/brew`'s
+  `docker.yml`, the workflow it already has from upstream. The fork's
+  `Dockerfile` keeps upstream's shape and Homebrew steps, but starts `FROM`
+  the Kandelo base image, drops the `apt-get` and `useradd` block (the base
+  image provides those programs and the user), and installs into
+  `/usr/local`, Kandelo's prefix, not `/home/linuxbrew/.linuxbrew`. That is
+  a fork patch rewriting a large part of the file, which the earlier plan
+  ("change the `FROM` line") underestimated: upstream's file is written for
+  Ubuntu throughout.
+
+The tap's `tests.yml` matrix row then differs from upstream's only in the
+owner, and names a moving tag as upstream does:
+
+```yaml
+container:
+  image: ghcr.io/kandelo-dev/brew:main
+```
+
+Both images are published to the `kandelo-dev` organization's GitHub
+Packages, as everything Homebrew- and packaging-related is
+(`docs/agent-guidance/packages-and-builds.md`, "Homebrew and published
+packages live in kandelo-dev"): this work is experimental, and its images
+should not fill the Automattic organization.
+
+### Building the base image
 
 A multi-stage Dockerfile in Automattic/kandelo:
 
@@ -192,17 +225,24 @@ A multi-stage Dockerfile in Automattic/kandelo:
    different point release.
 2. **Shim stage.** Builds the shim with the Rust toolchain.
 3. **Guest image stage.** Prepares the guest root: the developer SDK
-   product, `/etc/homebrew/brew.env` with Kandelo's upstream settings, and
-   Homebrew installed in `/usr/local` the way `install.sh` installs it
-   (clone the configured brew remote, `brew update --force`, which also
-   clones the core tap). `install.sh` itself stops on any OS but macOS and
-   Linux, so the stage runs its steps.
+   product, user 1000, and `/etc/homebrew/brew.env` with Kandelo's upstream
+   settings, plus `HOMEBREW_TEST_TIMEOUT_SECS` (see "Test time" below).
 4. **Final stage.** Debian slim, the Nix closure, the prepared guest image,
-   the shim installed at every guest executable path, the `/usr/local` seed
-   applied, and `ENV PATH` set as upstream's image sets it.
+   the shim installed at every guest executable path, and `ENV PATH` set as
+   upstream's image sets it.
 
 It is built for `linux/amd64` (GitHub's runners) and `linux/arm64` (local
 testing on Apple Silicon).
+
+### Docker build steps run in the guest
+
+In the fork's `Dockerfile`, each `RUN` starts `/bin/sh`, which is a shim, so
+Homebrew's install steps (`git clone`, `brew tap`, `brew
+install-bundler-gems`) run in the guest, as they should. Each `RUN` boots a
+guest, and the guest root outside the shared paths is lost when the step
+ends. So the fork's steps may change only shared paths, which they do:
+Homebrew's repository, taps, gems and Cellar are all in `/usr/local`. What
+the guest root needs (the user, `brew.env`) is in the base image.
 
 ### No lazy packages
 
@@ -214,29 +254,16 @@ every package is resolved into the image when it is built. A package may
 stay lazy only when it is rarely used in builds and expensive to carry, and
 the Dockerfile names each such exception with its reason.
 
-### Where the image lives, and how the tap uses it
+### Test time
 
-The Dockerfile and its build script live in Automattic/kandelo. The image is
-published to the `kandelo-dev` organization's GitHub Packages, as everything
-Homebrew- and packaging-related is (`docs/agent-guidance/packages-and-builds.md`,
-"Homebrew and published packages live in kandelo-dev"): this work is
-experimental, and its images should not fill the Automattic organization.
-The tap's `tests.yml` matrix row then names it:
-
-```yaml
-container:
-  image: ghcr.io/kandelo-dev/<name>:<tag>
-```
-
-This changes the earlier plan. The plan was for `kandelo-dev/brew` to carry
-upstream's `Dockerfile` with a different `FROM` line. That cannot work:
-upstream's `Dockerfile` installs its dependencies with Ubuntu's `apt-get`
-and creates its user with `useradd`, and its later steps put Homebrew in
-`/home/linuxbrew/.linuxbrew`, while Kandelo's prefix is `/usr/local`.
-Keeping a fork `Dockerfile` would mean rewriting most of it. The proposal
-instead treats the image as a *Kandelo machine with Homebrew installed*,
-the way GitHub's `ubuntu-latest` and `macos-*` runners come with Homebrew
-preinstalled, and leaves `kandelo-dev/brew` without a Docker change.
+Upstream's `brew test` stops a test after 5 minutes. ncurses' test took
+11m24s in the guest (1m03s natively on the same machine), so `brew
+test-bot` would fail it. Until Kandelo is fast enough, the base image's
+`brew.env` sets `HOMEBREW_TEST_TIMEOUT_SECS`, which upstream's `test.rb`
+reads. Upstream calls it private API and subject to change, so the image
+build checks that `test.rb` still reads it. It hides slowness, so the
+setting names the measurement it was chosen from, and is lowered as
+process start and delegation get faster.
 
 ## Boundaries
 
@@ -245,32 +272,38 @@ preinstalled, and leaves `kandelo-dev/brew` without a Docker change.
   fails. Steps run through `bash`, which is a shim, so this affects only
   JavaScript actions that run a just-built program directly.
 - **The guest root outside the shared paths is in memory.** It is lost when
-  the container stops, which for a job container is the end of the job.
+  the container stops, which for a job container is the end of the job,
+  and at the end of each `RUN` in a Docker build.
 - **Docker Desktop bind mounts on macOS break delegated tools.** Landlock
   cannot load the LLVM plugin from a Docker Desktop shared directory.
   Local testing keeps the native closure inside the image, not on a bind
   mount.
 - **No browser host.** The daemon uses the Node host only.
 
-## Open questions for the maintainer
+## Decisions and open questions
 
-1. **Bundler platform.** Bundler names Kandelo's platform `wasm32-unknown`,
-   which Homebrew's `Gemfile.lock` does not list. The local proof added
-   the platform to the lockfile in the guest. The permanent fix needs a
-   decision: a fork patch, an upstream change, or Kandelo's Ruby reporting
-   a platform Bundler already resolves.
-2. **`brew test` time.** Upstream's `brew test` stops a test after 5
-   minutes. ncurses' test took 11m24s in the guest (1m03s natively on the
-   same machine), so `brew test-bot` would fail it. This needs either faster
-   guest process starts and delegated calls or a decision on the limit.
-3. **Image name.** The owner is `kandelo-dev`; the name is open.
-4. **Which repository publishes the image.** A workflow's `GITHUB_TOKEN`
-   can push only to its own organization's packages, so a workflow in
-   Automattic/kandelo would need a `kandelo-dev` token as a secret. A
-   workflow in a `kandelo-dev` repository could instead check out a pinned
-   Automattic/kandelo commit and build the image with its own token.
-5. **Pinning.** Whether the tap names a moving tag (as upstream's
-   `ghcr.io/homebrew/brew:main`) or a digest.
+Decided with the maintainer:
+
+- **Owner.** Everything is published to `kandelo-dev`.
+- **Publisher and name.** `kandelo-dev/brew`'s `docker.yml` publishes
+  `ghcr.io/kandelo-dev/brew`, as upstream publishes `ghcr.io/homebrew/brew`.
+- **Pinning.** The tap names `:main`, as upstream's workflows do.
+- **Test time.** `HOMEBREW_TEST_TIMEOUT_SECS` in the image, as above.
+- **Bundler platform.** Bundler names Kandelo's platform `wasm32-unknown`,
+  which Homebrew's `Gemfile.lock` does not list; the local proof added the
+  platform to the lockfile in the guest. The first step is to find out on
+  the Kandelo side why Bundler does not fall back to the lockfile's `ruby`
+  platform and whether Kandelo's Ruby reports its platform as Ruby does
+  elsewhere. A fork patch or upstream change comes only if that fails.
+
+Open:
+
+1. **Who publishes the base image.** A workflow's `GITHUB_TOKEN` can push
+   only to its own organization's packages. The base image could be built
+   by the fork's `Dockerfile` itself, from an Automattic/kandelo commit (one
+   workflow, no token, but every image build rebuilds Kandelo), by a
+   workflow in Automattic/kandelo holding a `kandelo-dev` token, or by a
+   small `kandelo-dev` repository that builds a pinned Kandelo commit.
 
 ## Validation plan
 
@@ -297,7 +330,9 @@ tap. The sdk-sandbox Linux CI job (Landlock) covers delegation on Linux.
 1. Shim crate, with tests against a fake daemon.
 2. Daemon in `host/`, with tests for streaming, signals, exit statuses and
    lazy start under concurrent shims.
-3. Dockerfile and a build script, multi-arch.
-4. The local runner-replay test above.
-5. Image publishing workflow, in the repository question 4 settles.
-6. The tap's `tests.yml` image name.
+3. Base image Dockerfile and build script, multi-arch.
+4. The fork's `Dockerfile` on the base image, as a `kandelo-dev/brew` patch.
+5. The local runner-replay test above.
+6. Publishing: the base image (open question 1), then the fork's
+   `docker.yml`.
+7. The tap's `tests.yml` image name.
