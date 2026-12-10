@@ -10,6 +10,10 @@ import {
 } from "../src/kernel-worker";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import {
+  type ProcessMetadataEntry,
+  processMetadataBytes,
+} from "../src/process-metadata-entry";
+import {
   ABI_SYSCALLS,
   ABI_VERSION,
   CHANNEL_STATUS_PENDING,
@@ -121,8 +125,13 @@ describe("posix_spawn credential/action/target order", () => {
 
   it("parses an authoritative shebang from the original spawn argv exactly once", async () => {
     const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 4 });
-    const scriptBytes = new TextEncoder().encode(
-      "#!/bin/interpreter --flag\n",
+    const interpreter = "/bin/interpreter";
+    const shebangArg = Uint8Array.of(45, 45, 0xff);
+    const originalArg = Uint8Array.of(0xfe, 97);
+    const scriptBytes = Uint8Array.of(
+      ...processMetadataBytes(`#!${interpreter} `),
+      ...shebangArg,
+      10,
     );
     const prepareTarget = vi.fn((
       _parentPid: number,
@@ -132,7 +141,7 @@ describe("posix_spawn credential/action/target order", () => {
     ) => prepareTarget.mock.calls.length === 1 ? 31 : 32);
     const cancelTarget = vi.fn(() => 0);
     const commitTarget = vi.fn(() => 0);
-    let launchedArgv: string[] | undefined;
+    let launchedArgv: ResolvedSpawnProgram["argv"] | undefined;
     const onSpawn = vi.fn(async (
       _parentPid: number,
       _childPid: number,
@@ -184,23 +193,23 @@ describe("posix_spawn credential/action/target order", () => {
         new Uint8Array(kernelMemory.buffer)[out] = 0;
         return 1;
       }
-      const interpreter = new TextEncoder().encode("/bin/interpreter");
-      const argument = new TextEncoder().encode("--flag");
+      const interpreterBytes = processMetadataBytes(interpreter);
       const view = new DataView(kernelMemory.buffer, out);
       view.setUint8(0, 1);
       view.setUint8(1, 1);
-      view.setUint32(2, interpreter.byteLength, true);
-      view.setUint32(6, argument.byteLength, true);
-      new Uint8Array(kernelMemory.buffer).set(interpreter, out + 10);
-      new Uint8Array(kernelMemory.buffer).set(argument, out + 10 + interpreter.byteLength);
-      return 10 + interpreter.byteLength + argument.byteLength;
+      view.setUint32(2, interpreterBytes.byteLength, true);
+      view.setUint32(6, shebangArg.byteLength, true);
+      const memoryBytes = new Uint8Array(kernelMemory.buffer);
+      memoryBytes.set(interpreterBytes, out + 10);
+      memoryBytes.set(shebangArg, out + 10 + interpreterBytes.byteLength);
+      return 10 + interpreterBytes.byteLength + shebangArg.byteLength;
     });
     const harness = createSpawnHarness({
       kernelMemory,
       callbacks: { onSpawn },
       kernelExports: exports,
     });
-    harness.dispatch("relative-script", ["relative-script", "argument"]);
+    harness.dispatch("relative-script", ["relative-script", originalArg]);
     // This path compiles the interpreter's divergent bytes with the host's
     // asynchronous Wasm compiler, so how many event-loop turns it needs
     // depends on the machine's load. Wait for the launch it ends in, then
@@ -215,10 +224,10 @@ describe("posix_spawn credential/action/target order", () => {
     expect(commitTarget).toHaveBeenCalledExactlyOnceWith(7, 100, 32);
     expect(onSpawn).toHaveBeenCalledOnce();
     expect(launchedArgv).toEqual([
-      "/bin/interpreter",
-      "--flag",
+      interpreter,
+      shebangArg,
       "/after-actions/relative-script",
-      "argument",
+      originalArg,
     ]);
   });
 
@@ -572,7 +581,7 @@ function createSpawnHarness(options: {
     callbacks: options.callbacks,
   });
   let parentChannelActive = true;
-  const metadata: string[][] = [[], []];
+  const metadata: ProcessMetadataEntry[][] = [[], []];
   Reflect.set(worker, "kernelAbiVersion", ABI_VERSION);
   installKernelWorkerTestScratch(worker, options.kernelMemory, 4096, 4, {
     kernelExports: {
@@ -592,7 +601,7 @@ function createSpawnHarness(options: {
       ) => {
         const entry = metadata[kind]?.[index];
         if (entry === undefined) return -22;
-        const bytes = new TextEncoder().encode(entry);
+        const bytes = processMetadataBytes(entry);
         new Uint8Array(options.kernelMemory.buffer).set(bytes, out);
         return bytes.byteLength;
       }),
@@ -628,7 +637,7 @@ function createSpawnHarness(options: {
     retireParentChannel(): void {
       parentChannelActive = false;
     },
-    dispatch(authorityPath: string, argv: string[] = [authorityPath]): void {
+    dispatch(authorityPath: string, argv: ProcessMetadataEntry[] = [authorityPath]): void {
       const path = new TextEncoder().encode(authorityPath);
       new Uint8Array(processMemory.buffer).set(path, 0x100);
       origArgs[0] = 0x100;

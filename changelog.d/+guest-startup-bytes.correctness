@@ -1,0 +1,3 @@
+**Programs receive their original argument and environment bytes.** Kandelo
+preserves those bytes through exec, spawn, and WASI startup in Node.js and
+the browser, including values that are invalid UTF-8.

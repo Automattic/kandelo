@@ -4498,6 +4498,10 @@ than copying it after teardown. Fork/exec decode and saved fork actions own
 admitted buffers, including action paths; applying actions transfers the whole
 arena instead of collecting another vector.
 
+Guest exec and spawn carry argv and environment entries as bytes through the
+host workers. The replacement program and kernel process metadata receive the
+same bytes. Host-supplied launch strings are encoded as UTF-8.
+
 CWD shares the same admitted immutable path representation as OFDs. The root
 and empty path representations require no heap allocation. Chdir prepares a
 new pathname before assignment; fchdir can retain its existing OFD path without

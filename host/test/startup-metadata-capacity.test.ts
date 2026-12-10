@@ -15,6 +15,7 @@ import {
 } from "../src/generated/abi";
 import { buildKernelImportsForTest } from "../src/worker-main";
 import { GroupProcessAddressSpace } from "../src/process-address-space";
+import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 
 const E2BIG = 7;
 const EFAULT = 14;
@@ -59,8 +60,8 @@ type EntryReader = (
 
 function reader(
   pointerWidth: 4 | 8,
-  argv: string[],
-  env: string[],
+  argv: ProcessMetadataEntry[],
+  env: ProcessMetadataEntry[],
   kind: "argv" | "env",
   pages = 2,
 ): {
@@ -116,6 +117,23 @@ function metadataAtRepresentedBytes(
 }
 
 describe("process startup metadata capacity contract", () => {
+  it.each([4, 8] as const)("retains the original raw startup bytes for wasm%s", (pointerWidth) => {
+    for (const kind of ["argv", "env"] as const) {
+      const bytes = Uint8Array.of(0xef, 0xbb, 0xbf, 0xdf, 0xff);
+      const expected = bytes.slice();
+      const { memory, read } = reader(
+        pointerWidth,
+        kind === "argv" ? [bytes] : [],
+        kind === "env" ? [bytes] : [],
+        kind,
+      );
+      expect(read(0, pointer(pointerWidth, 0), 0)).toBe(expected.byteLength);
+      bytes.fill(0x41);
+      expect(read(0, pointer(pointerWidth, 128), expected.byteLength)).toBe(expected.byteLength);
+      expect(new Uint8Array(memory.buffer, 128, expected.byteLength)).toEqual(expected);
+    }
+  });
+
   it.each([4, 8] as const)(
     "copies exact argv/environment entries, rejects one-short, and preserves larger-capacity tails for wasm%s",
     (pointerWidth) => {

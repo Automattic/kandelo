@@ -1,3 +1,4 @@
+import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { GroupedWorkerObjects } from './grouped-worker-objects';
 import { CentralizedKernelWorker, type CentralizedKernelCallbacks } from './kernel-worker';
 import type { ProcessMemoryLayout } from './process-memory';
@@ -142,7 +143,7 @@ export class GroupedSessionRuntime {
     return completion;
   }
 
-  launch(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
+  launch(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
     maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable = false): Promise<void> {
     const pending = this.launchRoot(pid, bytes, module, argv, env, maximumPages, defaultThreadSlots, secureExec, committedExecutable);
     this.launches.add(pending);
@@ -150,14 +151,14 @@ export class GroupedSessionRuntime {
     return pending;
   }
 
-  private async launchRoot(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
+  private async launchRoot(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: ProcessMetadataEntry[], env: ProcessMetadataEntry[],
     maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable: boolean): Promise<void> {
     if (this.closed || this.closing || this.processes.has(pid) || !this.accepts(module)) throw Error('Invalid grouped root launch');
     this.number(this.kernel.validateExecMetadata(argv, env, 4), 'grouped launch metadata');
     // Keep ordinary refusals before publication. Path/spawn commit already
     // owns the retained executable and its credentials.
     if (!committedExecutable) {
-      this.number(await retry(() => this.kernel.attachProgram(pid, { bytes: new Uint8Array(bytes), name: argv[0] || 'program' })), 'attach grouped executable');
+      this.number(await retry(() => this.kernel.attachProgram(pid, { bytes: new Uint8Array(bytes), name: processMetadataText(argv[0] ?? '') || 'program' })), 'attach grouped executable');
     }
     if (this.closing || this.closed) throw Error('Grouped root admission closed');
     const group = await this.ensureBacking();
