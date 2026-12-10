@@ -228,7 +228,7 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 # cannot remove its scratch files. SQL ../../tmp and ../../std_data paths
 # resolve inside the vardir, as they do under upstream mysql-test-run.
 /var/lib/kandelo-tests/mariadb/var d 0775 101 101
-/var/lib/kandelo-tests/mariadb/var/my.cnf f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
+/var/lib/kandelo-tests/mariadb/var/my.cnf f 0644 artifact=test-server-config
 /var/lib/kandelo-tests/mariadb/var/mysqld.1/data d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/mysqld.1/data/mysql d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/tmp d 0775 101 101

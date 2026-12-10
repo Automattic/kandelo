@@ -74,6 +74,20 @@ stage="$(mktemp -d "$(dirname "$output")/.mariadb-test-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
 trap 'rm -rf -- "$stage"' EXIT
 node --import tsx "$SCRIPT_DIR/mariadb-test-source-copy.ts" "$stage/mysql-test" "$suite"
+
+# Use the upstream MTR engine and statistics defaults in both test hosts.
+test_config=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
+cp -- "$test_config" "$stage/my.cnf"
+printf '\n' >> "$stage/my.cnf"
+awk '
+  /^[[:space:]]*default-storage-engine[[:space:]]*=/ { engine++; print }
+  /^[[:space:]]*use_stat_tables[[:space:]]*=/ { stats++; print }
+  END { if (engine != 1 || stats != 1) exit 1 }
+' "$stage/mysql-test/include/default_mysqld.cnf" >> "$stage/my.cnf" || {
+  echo "ERROR: expected one storage-engine and one statistics setting in upstream MTR config" >&2
+  exit 1
+}
+
 tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
 {
   printf 'use mysql;\n'
@@ -111,6 +125,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --manifest-fragment "$manifest#services" \
   --standalone-product --resolver-artifacts --max-size "$((256 * 1024 * 1024))" --compress \
   "${programs[@]}" --artifact "bootstrap-sql=$stage/bootstrap.sql" \
+  --artifact "test-server-config=$stage/my.cnf" \
   --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \
   -o "$disk"
