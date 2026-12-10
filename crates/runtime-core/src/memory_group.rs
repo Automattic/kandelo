@@ -18,8 +18,16 @@ mod backing;
 pub use backing::StorageReply;
 mod wait_queue;
 mod hold;
-pub use hold::{GroupHold, take_settle_request};
+pub use hold::{GroupHold, set_settle_waker, take_settle_request};
 pub use storage::{ImageLayout, ReplicaDescriptor};
+
+/// A backing released an image, a replica, a pin or a shared object. A
+/// group whose members are all gone is removed only once its backing is
+/// empty, and these releases can follow the last member's retirement, so
+/// each one asks for the lifetime pass again.
+pub(crate) fn note_storage_released() {
+    hold::request_settle();
+}
 
 /// The unit the ledger and each backing count in. Sizes cross every
 /// guest and embedder interface in bytes; this unit stays inside the kernel

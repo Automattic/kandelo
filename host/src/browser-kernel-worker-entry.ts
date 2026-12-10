@@ -1,7 +1,7 @@
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
-import { assertInitialExecutionBackend } from './execution-backend';
-import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
+import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
+import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProcessGenerationLeaseDisposition } from "./process-generation-detach";
@@ -204,6 +204,13 @@ const O_WRONLY_CREAT_TRUNC =
   OPEN_FLAGS.O_WRONLY | OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_TRUNC;
 // State
 let kernelWorker: CentralizedKernelWorker;
+/** The three kernel calls a root's memory-group launch needs, and no more
+ * of the kernel worker than that. */
+const memoryGroupRootKernel: MemoryGroupRootKernel = {
+  launchCreateMemoryGroup: (pid, attributes, joinExisting) => kernelWorker.launchCreateMemoryGroup(pid, attributes, joinExisting),
+  launchJoinMemoryGroup: (pid, name) => kernelWorker.launchJoinMemoryGroup(pid, name),
+  memoryGroupLaunchTarget: pid => kernelWorker.memoryGroupLaunchTarget(pid),
+};
 let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayIndex: PersistentOverlayStorage | null = null;
@@ -1340,16 +1347,27 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
-  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-  // Group participants retire independently while peers keep allocating. On
-  // JSC provision the admitted extent before any instance binds, so later
-  // allocation never grows shared storage during another VM's teardown.
-  // The ceiling stays unchanged; allocated payload pages remain budgeted.
-  groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
-    kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, false,
-    (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
-    (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }),
-    isJavaScriptCoreUserAgent(navigator.userAgent) ? msg.config.experimentalMemoryGroup.maximumPages : 1);
+  // The embedder provisions one machine budget; the kernel creates every
+  // group and charges it against that total.
+  if (msg.config.memoryGroups !== undefined) {
+    const { totalBytes, maximumGroups } = msg.config.memoryGroups;
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+    // Group participants retire independently while peers keep allocating.
+    // On JSC a backing's whole extent must exist before any instance binds,
+    // so later allocation never grows shared storage during another VM's
+    // teardown. This adapter reports that as a platform fact, and the
+    // kernel provisions each backing's extent when it constructs it. The
+    // ceiling stays unchanged; allocated payload pages remain budgeted.
+    const platformFlags = isJavaScriptCoreUserAgent(navigator.userAgent)
+      ? MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION : 0;
+    const configured = await retryKernelEntryResult(() =>
+      kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups, platformFlags));
+    if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
+    groupedSession = new GroupedSessionRuntime(
+      kernelWorker, workerAdapter, false,
+      (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
+      (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
+  }
   if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
@@ -1599,7 +1617,6 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       }
       const module = await compileTopLevelProgram(msg.requestId, msg.programBytes);
       if (!module) return;
-      assertInitialExecutionBackend(msg.executionBackend, WebAssembly.Module.customSections(module, INITIAL_GROUP_SECTION).length > 0, groupedSession !== undefined);
       suppliedProgram = { bytes: msg.programBytes, module };
     }
 
@@ -1610,6 +1627,9 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
     if (msg.ownedJob) ownedJobs.create(msg.ownedJob.id, pid, msg.ownedJob.timeoutMs);
     await retryKernelEntryResult(() => kernelWorker.setCredentials(pid, { uid: msg.uid, gid: msg.gid }));
     if (msg.cwd) await retryKernelEntryResult(() => kernelWorker.setCwd(pid, msg.cwd!));
+    // A root has no guest parent to ask for its group, so the host relays
+    // the request with the root's own credentials. The kernel decides.
+    await relayMemoryGroupLaunch(memoryGroupRootKernel, pid, msg.memoryGroup, groupedSession !== undefined);
     const launchEnv = withBrowserMitmCaEnv(msg.env ?? defaultEnv);
 
     const startProgram = async (
@@ -1617,10 +1637,11 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       programModule: WebAssembly.Module,
       argv: string[],
       committedSecureExec?: boolean,
+      memoryGroup?: number,
     ): Promise<number> => {
       const path = msg.programPath ?? msg.argv[0];
       const pages = msg.maxPages ?? maxPages;
-      if (groupedSession?.accepts(programModule)) {
+      if (memoryGroup !== undefined && groupedSession) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
         if (msg.pty) {
           ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
@@ -1628,7 +1649,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
         }
-        await groupedSession.launch(pid, programBytes, programModule, argv, launchEnv, pages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
+        await groupedSession.launch(pid, memoryGroup, programBytes, programModule, argv, launchEnv, pages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
         respond(msg.requestId, pid); return 0;
       }
       const ptrWidth = detectPtrWidth(programBytes);
@@ -1765,11 +1786,15 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       const result = await kernelWorker.launchInitialPath(pid, msg.programPath, msg.argv, launchEnv, async (request) => ({
         onCommitFailure: () => {},
         startAfterCommit: () => startProgram(request.targetBytes, request.targetModule, request.argv,
-          kernelWorker.takeCommittedExecSecureExec(pid)),
-      }), await groupedSession?.initialPathGroup(), msg.executionBackend);
+          kernelWorker.takeCommittedExecSecureExec(pid), request.memoryGroup),
+      }));
       if (result < 0) throw new PreparedExecTargetError("initial program commit failed", -result);
     } else {
-      await startProgram(suppliedProgram!.bytes, suppliedProgram!.module, msg.argv);
+      // Supplied bytes have no retained target for the kernel to judge. Its
+      // group still comes from the kernel, which admits no other.
+      const memoryGroup = await byteLaunchMemoryGroup(memoryGroupRootKernel, pid,
+        groupedSession?.accepts(suppliedProgram!.module) ?? false);
+      await startProgram(suppliedProgram!.bytes, suppliedProgram!.module, msg.argv, undefined, memoryGroup);
     }
   } catch (e) {
     createdForkHostImports?.close();
@@ -3337,8 +3362,9 @@ async function handlePosixSpawn(
   post({ type: "proc_event", kind: "spawn", pid: childPid, ppid: parentPid });
 
   const { programBytes, programModule, argv } = program;
-  if (groupedSession?.accepts(programModule)) {
-    await groupedSession.launch(childPid, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
+  // The kernel decided the child's backend at its commit.
+  if (program.memoryGroup !== undefined && groupedSession) {
+    await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
   const ptrWidth = detectPtrWidth(programBytes);
@@ -5092,7 +5118,7 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     }
     case "get_memory_group_usage": {
-      void (groupedSession?.usage() ?? Promise.resolve(null)).then(
+      void (groupedSession?.usage() ?? Promise.resolve([])).then(
         usage => respond(msg.requestId, usage),
         error => respondError(msg.requestId, formatError(error)),
       );

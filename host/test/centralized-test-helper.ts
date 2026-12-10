@@ -49,6 +49,7 @@ import type { ForkExternrefGeneration } from "../src/fork-reference-broker";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, WorkerToHostMessage } from "../src/worker-protocol";
 import type { PlatformIO } from "../src/types";
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
@@ -198,6 +199,10 @@ export interface RunProgramOptions {
   uid?: number;
   /** Initial real/effective group ID. */
   gid?: number;
+  /** The machine's memory-group budget (NodeKernelHost default when omitted). */
+  memoryGroups?: MemoryGroupMachineOptions;
+  /** Start the program in a memory group, as `NodeKernelHost.spawn` takes it. */
+  memoryGroup?: MemoryGroupLaunch;
   /** Timeout in ms (default: 30000) */
   timeout?: number;
   /** Process memory ceiling for bounded allocation-failure tests. */
@@ -273,7 +278,7 @@ export interface RunProgramOptions {
    * memory-group modules with the SDK translator; the image holds each
    * target's ordinary bytes at its path and its grouped module where the
    * shell composer installs grouped outputs, and the program is launched
-   * with executionBackend "memory-group", so the GPU worker has the group's
+   * into a new GPU memory group, so the GPU worker has the group's
    * backing and its vblank clock (the null backend's, on Node) drives KMS.
    * A wasm64 program is not converted (groups and kgpu are memory32 only):
    * it runs ordinary. In main-thread mode (`io`, `onKernelReady`) the
@@ -388,7 +393,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     // group, whose program gives the GPU worker the group's backing: the
     // worker runs over the null backend and its vblanks complete KMS flips
     // (Rust GPU slice 6 ruling H10).
-    ...(display ? { experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES } } : {}),
+    ...(options.memoryGroups === undefined ? {} : { memoryGroups: options.memoryGroups }),
     onStdout: (_pid: number, data: Uint8Array) => {
       stdout += new TextDecoder().decode(data);
       stdoutChunks.push(new Uint8Array(data));
@@ -452,7 +457,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     stdin: stdinData,
     // A supplied module is the ordinary program's.
     programModule: display ? undefined : options.programModule,
-    ...(display ? { executionBackend: "memory-group" as const } : {}),
+    // The display launch asks the kernel for a GPU group of its own, as a
+    // KMS computer's start command does with kandelo-memgroup.
+    ...(display
+      ? { memoryGroup: { create: { memoryBytes: KGPU_DISPLAY_GROUP_PAGES * 65536, gpu: true } } }
+      : options.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
     onStarted: onStartedWrapper,
   });
 

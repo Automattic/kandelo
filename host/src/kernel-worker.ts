@@ -1,7 +1,7 @@
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
-import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
+import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
@@ -2186,6 +2186,9 @@ export interface ResolvedSpawnProgram {
   programBytes: ArrayBuffer;
   programModule: WebAssembly.Module;
   argv: string[];
+  /** The memory group the kernel decided this child runs in, or undefined
+   * for an ordinary child. */
+  memoryGroup?: number;
 }
 
 const threadChannelAttachmentBrand: unique symbol = Symbol(
@@ -3324,7 +3327,7 @@ export class CentralizedKernelWorker {
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
   #memoryGroupSourceDigests = new MemoryGroupSourceDigests();
   async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
-    prepareImageTarget: (path: string) => number, group: number): Promise<Uint8Array<ArrayBuffer> | null> {
+    prepareImageTarget: (path: string) => number): Promise<Uint8Array<ArrayBuffer> | null> {
     const identity = await retryKernelEntryResult(() => this.execTargetContentIdentity(ownerPid, target));
     const path = sharedMemoryProgramPath(await this.#memoryGroupSourceDigests.digest(bytes, identity));
     return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, path, prepareImageTarget, image => {
@@ -3333,9 +3336,10 @@ export class CentralizedKernelWorker {
         const previousPid = this.currentHandlePid;
         this.currentHandlePid = ownerPid;
         try {
-          const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
+          // The kernel binds for the group its own launch decision names.
+          const bind = this.#kernelInstanceForEntry(entry).exports.kernel_launch_exec_target_bind_image;
           if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
-          status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
+          status = (bind as CallableFunction)(ownerPid, target, image) as number;
         } finally { this.currentHandlePid = previousPid; }
       });
       return status;
@@ -4059,6 +4063,7 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.setFatalHandler((error) => {
       this.#failKernelInstance(error);
     });
+    runtimeAccess.onGroupMemoryDropped(resource => this.#forgetDroppedMemoryGroupStore(resource));
 
     if (arguments[3] === centralizedKernelWorkerTestCapability) {
       kernelEntryIntrinsicObjectDefineProperty(this, "testAuthority", {
@@ -8696,6 +8701,114 @@ export class CentralizedKernelWorker {
     return result;
   }
 
+  /** Provision the machine's memory-group budget once, in bytes, with this
+   * adapter's platform facts. The kernel creates every group and charges it
+   * against this total. */
+  configureMemoryGroupMachine(totalBytes: number, maximumGroups: number, platformFlags = 0): number {
+    if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !memoryGroupU32(maximumGroups, platformFlags)) return -EINVAL;
+    let result = -ERRNO.EOPNOTSUPP;
+    this.#runImmediateKernelEntry("configure memory-group machine", entry => {
+      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
+      const configure = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_configure_machine;
+      if (typeof configure !== "function") this.#memoryGroupProtocolError("Missing machine configuration export");
+      result = this.#checkedMemoryGroupStatus((configure as CallableFunction)(BigInt(totalBytes), maximumGroups, platformFlags) as number);
+      return undefined;
+    });
+    return result;
+  }
+
+  /** Where the kernel says the next image of `pid` belongs: undefined for no
+   * group. `requested` is set when the process asked for the group, and clear
+   * when it only inherits it. Tells the host whether a grouped build is worth
+   * looking for; the decision is `execTargetBackend`'s. */
+  memoryGroupLaunchTarget(pid: number): { readonly group: number; readonly requested: boolean } | undefined {
+    if (!memoryGroupU32(pid)) throw new PreparedExecTargetError("Invalid process for a memory-group launch", EINVAL);
+    let value = 0n;
+    this.#runImmediateKernelEntry("read memory-group launch target", entry => {
+      const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_launch_target;
+      if (typeof read !== "function") this.#memoryGroupProtocolError("Missing memory-group launch target export");
+      value = BigInt((read as CallableFunction)(pid) as bigint | number);
+      return undefined;
+    });
+    if (value === 0n) return undefined;
+    if (value < 0n) {
+      throw new PreparedExecTargetError("The kernel refused a memory-group launch target", value >= -4095n ? Number(-value) : EIO);
+    }
+    const group = Number(value & 0xffff_ffffn);
+    if (group === 0 || group > 0x7fff_ffff || (value >> 33n) !== 0n) this.#memoryGroupProtocolError("Invalid memory-group launch target");
+    return { group, requested: ((value >> 32n) & 1n) === 1n };
+  }
+
+  /** Which backend the kernel selects for a retained target: 0 for ordinary,
+   * a group id, or a negated errno. The commit decides again. */
+  execTargetBackend(ownerPid: number, target: number): number {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    let result = -EIO;
+    this.#runImmediateKernelEntry(`kernel exec target backend pid=${ownerPid} target=${target}`, entry => {
+      const decide = this.#kernelInstanceForEntry(entry).exports.kernel_exec_target_backend;
+      if (typeof decide !== "function") this.#memoryGroupProtocolError("Missing exec target backend export");
+      const previousPid = this.currentHandlePid;
+      this.currentHandlePid = ownerPid;
+      try { result = (decide as CallableFunction)(ownerPid, target) as number; }
+      finally { this.currentHandlePid = previousPid; }
+      return undefined;
+    });
+    if (!Number.isSafeInteger(result) || result > 0x7fff_ffff || result < -4095) this.#memoryGroupProtocolError("Invalid exec target backend");
+    return result;
+  }
+
+  /** Relay a host-launched root's request to create its own group. The
+   * kernel creates it with the root's credentials and makes it the root's
+   * exec memory group. Returns the group id or a negated errno. */
+  launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes): number {
+    const record = encodeMemoryGroupCreate(attributes);
+    if (!memoryGroupU32(pid) || record === null) return -EINVAL;
+    return this.#memoryGroupLaunchRelay("kernel_memory_group_launch_create", pid, record);
+  }
+
+  /** Relay a host-launched root's request to join a named group. The
+   * kernel checks the root's credentials against the group's mode. Returns
+   * the group id or a negated errno. */
+  launchJoinMemoryGroup(pid: number, name: string): number {
+    const encoded = encodeMemoryGroupName(name);
+    if (!memoryGroupU32(pid) || encoded === null) return -EINVAL;
+    return this.#memoryGroupLaunchRelay("kernel_memory_group_launch_join", pid, encoded);
+  }
+
+  #memoryGroupLaunchRelay(name: "kernel_memory_group_launch_create" | "kernel_memory_group_launch_join",
+    pid: number, payload: Uint8Array): number {
+    let result = -ERRNO.EOPNOTSUPP;
+    const region = this.#requireMainScratchRegion();
+    this.#runImmediateKernelEntry(`relay memory-group launch request ${name}`, entry => {
+      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
+      result = region.withLease(lease => {
+        lease.copyFrom(payload);
+        return this.#invokeEntryScratchExport(entry, lease, name, [pid, lease.exportPointer(0, payload.byteLength), payload.byteLength]);
+      });
+      return undefined;
+    });
+    if (!Number.isSafeInteger(result) || result === 0 || result > 0x7fff_ffff || result < -4095) this.#memoryGroupProtocolError("Invalid memory-group launch relay result");
+    return result;
+  }
+
+  /** Every live group's id, in id order, as the kernel's ledger has them. */
+  listMemoryGroups(): number[] {
+    const groups: number[] = [];
+    this.#runImmediateKernelEntry("list memory groups", entry => {
+      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
+      const next = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_next;
+      if (typeof next !== "function") this.#memoryGroupProtocolError("Missing memory-group enumeration export");
+      for (let after = 0;;) {
+        const group = (next as CallableFunction)(after) as number;
+        if (group === 0) break;
+        if (!Number.isSafeInteger(group) || group <= after || group > 0x7fff_ffff) this.#memoryGroupProtocolError("Invalid memory-group enumeration");
+        groups.push(group); after = group;
+      }
+      return undefined;
+    });
+    return groups;
+  }
+
   createMemoryGroup(maximumPages: number, maximumProcesses: number, maximumTasks: number): number {
     if (!memoryGroupU32(maximumPages, maximumProcesses, maximumTasks)) return -EINVAL;
     let result = -ERRNO.EOPNOTSUPP;
@@ -8790,7 +8903,72 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Provision only the capacity Rust already reserved. */
+  /** Make sure the kernel-named group has its backing before a launch into
+   * it. The kernel decides whether one must be constructed and how much to
+   * provision; this adapter only constructs the engine memory the kernel
+   * asks for and keeps the transport for it. */
+  ensureMemoryGroupBacking(group: number): number {
+    if (!memoryGroupU32(group)) return -EINVAL;
+    let result = -ERRNO.EOPNOTSUPP;
+    this.#runImmediateKernelEntry("ensure kernel-owned memory-group backing", entry => {
+      if (!this.#memoryGroupAdmissionAvailable(entry)) return undefined;
+      try {
+        const ensure = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_ensure;
+        if (typeof ensure !== 'function') this.#memoryGroupProtocolError('Missing kernel storage ensure export');
+        const status = (ensure as CallableFunction)(group) as number;
+        if (status !== 1 && status !== 0) { result = this.#checkedMemoryGroupStatus(status); return undefined; }
+        if (!this.#memoryGroupStores.has(group)) this.#adoptMemoryGroupStore(group, entry);
+        result = 0;
+      } catch (error) {
+        this.#rethrowKernelEntryFatal(error);
+        if (error instanceof RangeError) result = -ENOMEM;
+        else throw error;
+      }
+      return undefined;
+    });
+    return result;
+  }
+
+  /** Resources of the backings this adapter keeps a transport for. The
+   * kernel drops a backing by resource when its group ends. */
+  readonly #memoryGroupStoreResources = new Map<bigint, number>();
+
+  #adoptMemoryGroupStore(group: number, entry: KernelWorkerEntryContext): void {
+    const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_resource;
+    if (typeof read !== 'function') this.#memoryGroupProtocolError('Missing kernel storage resource export');
+    const resource = BigInt((read as CallableFunction)(group) as bigint | number);
+    if (resource <= 0n) this.#memoryGroupProtocolError('Kernel named no resource for an existing backing');
+    this.#memoryGroupStoreResources.set(resource, group);
+    this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
+  }
+
+  /** The kernel dropped a backing it owned (`host_group_memory_drop`): its
+   * group ended. Detach this adapter's transport; nothing here decides it. */
+  #forgetDroppedMemoryGroupStore(resource: bigint): void {
+    const group = this.#memoryGroupStoreResources.get(resource);
+    if (group === undefined) return;
+    this.#memoryGroupStoreResources.delete(resource);
+    this.#memoryGroupStores.get(group)?.close();
+    this.#memoryGroupStores.delete(group);
+  }
+
+  #createMemoryGroupTransport(group: number): GroupMemoryTransport {
+    return new GroupMemoryTransport(group, {
+      memory: resource => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
+      settleNative: (receipt, token) => {
+        if (this.#kernelFatalError !== null) return; // retain Rust charges under fatal containment
+        this.#runOrDeferKernelEntry('settle exact grouped native observation', next => {
+          const store = this.#memoryGroupStores.get(receipt.group);
+          const settled = store?.action(receipt, MEMORY_GROUP_PROTOCOL.storage.actions.settleNative, next, token);
+          if (!settled || settled.status !== 0) this.#memoryGroupProtocolError('Cannot settle exact Rust native observation');
+          return undefined;
+        });
+      },
+    }, this.#requireMainScratchRegion(), this.#kernelInstance!);
+  }
+
+  /** Provision only the capacity Rust already reserved, for a group this
+   * host created itself through `createMemoryGroup`. */
   createMemoryGroupBacking(group: number, initialPages = 1): number {
     if (!memoryGroupU32(group, initialPages) || initialPages < 1) return -EINVAL;
     let result = -ERRNO.EOPNOTSUPP;
@@ -8806,18 +8984,7 @@ export class CentralizedKernelWorker {
         if (typeof create !== 'function') this.#memoryGroupProtocolError('Missing kernel storage construction export');
         result = this.#checkedMemoryGroupStatus(create(group, initialPages));
         if (result !== 0) return undefined;
-        this.#memoryGroupStores.set(group, new GroupMemoryTransport(group, {
-          memory: resource => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
-          settleNative: (receipt, token) => {
-            if (this.#kernelFatalError !== null) return; // retain Rust charges under fatal containment
-            this.#runOrDeferKernelEntry('settle exact grouped native observation', next => {
-              const store = this.#memoryGroupStores.get(receipt.group);
-              const settled = store?.action(receipt, MEMORY_GROUP_PROTOCOL.storage.actions.settleNative, next, token);
-              if (!settled || settled.status !== 0) this.#memoryGroupProtocolError('Cannot settle exact Rust native observation');
-              return undefined;
-            });
-          },
-        }, this.#requireMainScratchRegion(), this.#kernelInstance!));
+        this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
       } catch (error) {
         this.#rethrowKernelEntryFatal(error);
         if (error instanceof RangeError) result = -ENOMEM;
@@ -12710,7 +12877,6 @@ export class CentralizedKernelWorker {
     ownerPid: number,
     target: number,
     expectedAbi: number,
-    initialGroup?: number,
   ): ExecTargetAdmission {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const region = this.#requireMainScratchRegion();
@@ -12725,15 +12891,9 @@ export class CentralizedKernelWorker {
         this.currentHandlePid = ownerPid;
         try {
           region.withLease((lease) => {
-            const name = initialGroup === undefined ? "kernel_exec_target_admit" : "kernel_initial_group_exec_target_admit";
-            if (typeof entry.instance.exports[name] !== "function") {
-              result = -ERRNO.EOPNOTSUPP;
-              return;
-            }
-            result = this.#invokeEntryScratchExport(entry, lease, name, [
+            result = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_target_admit", [
               ownerPid, target, expectedAbi,
               lease.exportPointer(0, region.capacity), region.capacity,
-              ...(initialGroup === undefined ? [] : [initialGroup]),
             ]);
             if (result > 0) {
               const length = this.#checkedScratchProducerByteLength(
@@ -25725,33 +25885,22 @@ export class CentralizedKernelWorker {
     );
   }
 
-  #execTargetKernelForGroup(initialGroup?: number): PreparedExecKernel {
-    return initialGroup === undefined ? this as PreparedExecKernel : {
-      execTargetSize: (owner, target) => this.execTargetSize(owner, target),
-      execTargetRead: (owner, target, offset, bytes) => this.execTargetRead(owner, target, offset, bytes),
-      execTargetCancel: (owner, target) => this.execTargetCancel(owner, target),
-      execTargetAdmit: (owner, target, abi) => this.execTargetAdmit(owner, target, abi, initialGroup),
-      execTargetContentIdentity: (owner, target) => this.execTargetContentIdentity(owner, target),
-      deferredFetchSettled: () => this.deferredFetchSettled(),
-    };
-  }
-
   async launchInitialPath(
     pid: number,
     path: string,
     argv: string[],
     envp: string[],
     callback: ExecLaunchCallback,
-    initialGroup?: number,
-    requestedBackend?: ExecutionBackend,
   ): Promise<number> {
-    if (requestedBackend === "memory-group" && initialGroup === undefined) throw new PreparedExecTargetError("Memory-group backend is not configured", ERRNO.EOPNOTSUPP);
+    // The kernel names the group, if any, from the root's exec memory group.
+    // This host looks for a grouped build only when the kernel names one.
+    const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
     return launchPreparedExecTarget({
-      kernel: this.#execTargetKernelForGroup(initialGroup),
-      prepareImage: requestedBackend === "memory-group" && initialGroup !== undefined
-        ? (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare, initialGroup)
-        : undefined,
-      supportedProgramExtensions: initialGroup === undefined ? undefined : GROUPED_WORKER_EXTENSIONS,
+      kernel: this as PreparedExecKernel,
+      prepareImage: group === undefined ? undefined
+        : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
+      groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+      decideBackend: target => this.execTargetBackend(pid, target),
       ownerPid: pid,
       pid,
       callerTid: pid,
@@ -25764,7 +25913,6 @@ export class CentralizedKernelWorker {
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
     }, async (request) => {
-      assertInitialExecutionBackend(requestedBackend, WebAssembly.Module.customSections(request.targetModule, MEMORY_GROUP_SECTION).length > 0, initialGroup !== undefined);
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
       return metadata < 0 ? metadata : callback(request);
     });
@@ -25780,13 +25928,16 @@ export class CentralizedKernelWorker {
   ): Promise<number> {
     const callback = this.callbacks.onSpawn;
     if (!callback) return -ENOSYS;
-    const group = this.processes.get(parentPid)?.grouped?.receipt.group;
     try {
+      // The kernel names the child's group: its inherited exec memory group,
+      // or its parent's group. This host reads no registration to choose one.
+      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(childPid));
       return await launchPreparedExecTarget({
-        kernel: this.#execTargetKernelForGroup(group),
+        kernel: this as PreparedExecKernel,
         prepareImage: group === undefined ? undefined
-          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(childPid, target, bytes, prepare, group),
-        supportedProgramExtensions: group === undefined ? undefined : GROUPED_WORKER_EXTENSIONS,
+          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(childPid, target, bytes, prepare),
+        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+        decideBackend: target => this.execTargetBackend(childPid, target),
         ownerPid: childPid,
         pid: childPid,
         callerTid: childPid,
@@ -25818,6 +25969,7 @@ export class CentralizedKernelWorker {
             programBytes: request.targetBytes,
             programModule: request.targetModule,
             argv: request.argv,
+            ...(request.memoryGroup === undefined ? {} : { memoryGroup: request.memoryGroup }),
           },
           request.envp,
         ),
@@ -25852,8 +26004,13 @@ export class CentralizedKernelWorker {
     const expectedCaller: ExecCallerIdentity = { registration, channel: caller,
       source: caller.source, request: expectedRequest, tid: callerTid };
     try {
+      // The kernel names the next image's group: the process's exec memory
+      // group, or the group its current image is in.
+      const group = await retryKernelEntryResult(() => this.memoryGroupLaunchTarget(pid));
       return await launchPreparedExecTarget({
         kernel: this as PreparedExecKernel,
+        groupedProgramExtensions: GROUPED_WORKER_EXTENSIONS,
+        decideBackend: target => this.execTargetBackend(pid, target),
         ownerPid: pid,
         pid,
         callerTid,
@@ -25888,7 +26045,8 @@ export class CentralizedKernelWorker {
             expectedCaller,
           ),
         compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-        prepareImage: grouped ? (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare, registration.grouped!.receipt.group) : undefined,
+        prepareImage: group === undefined ? undefined
+          : (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare),
         prepareBackend: grouped ? (target, bytes) => this.#prepareGroupedExecBackend(expectedCaller, target, bytes) : undefined,
       }, callback);
     } catch (error) {

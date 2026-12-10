@@ -2441,6 +2441,25 @@ export const MEMGROUP_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.fr
   5: 8,
 });
 
+/* shared::memgroup::MemgroupCreate, staged by a host that relays a
+* root launch's group request. Offsets in bytes. */
+export const MEMGROUP_CREATE_BYTES = 64 as const;
+export const MEMGROUP_CREATE_FIELDS = Object.freeze({
+  memoryBytes: 0,
+  maximumProcesses: 8,
+  maximumTasks: 12,
+  flags: 16,
+  mode: 20,
+  fdFlags: 24,
+  reserved: 28,
+  name: 32,
+});
+export const MEMGROUP_NAME_MAX = 31 as const;
+export const MEMGROUP_GPU = 1 as const;
+/* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the
+* engine commits a backing's declared maximum when it is constructed. */
+export const MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION = 1 as const;
+
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
 export const EXTENSION_REQUEST_STACK_FAULT_V1 = 603 as const;

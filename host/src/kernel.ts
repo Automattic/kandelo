@@ -91,6 +91,10 @@ interface WasmPosixKernelRuntimeAccess {
   readonly memory: () => WebAssembly.Memory | null;
   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
   readonly soleGroupMemory: () => WebAssembly.Memory | null;
+  /** Hear each backing the kernel drops (`host_group_memory_drop`), by its
+   * resource. The kernel ends a group it created by rule, so the owner of
+   * the transports learns it here. The listener only detaches host objects. */
+  readonly onGroupMemoryDropped: (listener: (resource: bigint) => void) => void;
 }
 
 // Package-private authority used by kernel-worker.ts. It is intentionally not
@@ -886,6 +890,7 @@ export class WasmPosixKernel {
     | ((source: bigint, offset: bigint, dest: Uint8Array) => number)
     | undefined = undefined;
   readonly #groupMemoryResources = new GroupMemoryResources();
+  #groupMemoryDropped: ((resource: bigint) => void) | undefined;
   /**
    * Raw VFS image byte window. The Rust kernel parses the `/` image itself — it
    * mounts the image's own filesystem, walks it, and reads its deferred-file
@@ -1156,6 +1161,7 @@ export class WasmPosixKernel {
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
           soleGroupMemory: () => this.#groupMemoryResources.sole(),
+          onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
         },
       ],
     );
@@ -1807,7 +1813,12 @@ export class WasmPosixKernel {
           catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -5; }
         },
         host_group_memory_drop: (resource: bigint): number => {
-          try { this.#groupMemoryResources.drop(BigInt.asUintN(64, resource)); return 0; }
+          try {
+            const id = BigInt.asUintN(64, resource);
+            this.#groupMemoryResources.drop(id);
+            this.#groupMemoryDropped?.(id);
+            return 0;
+          }
           catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -5; }
         },
         host_group_memory_pages: (resource: bigint): number => {

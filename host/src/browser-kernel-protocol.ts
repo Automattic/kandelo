@@ -1,5 +1,5 @@
 import type { MouseInputPacket } from "./input/input-source.js";
-import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -231,7 +231,8 @@ export interface InitMessage {
   workerEntryUrl: string;
   bridgePort?: MessagePort;
   config: {
-    experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+    /** The machine's memory-group budget. The kernel creates every group. */
+    memoryGroups?: MemoryGroupMachineOptions;
     /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
      * GPU worker's executor. Absent, the machine has no renderer and kgpu
      * context creation answers ENODEV. */
@@ -284,8 +285,8 @@ export interface OwnedJobMessage {
 }
 
 export interface SpawnMessage {
-  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
-  executionBackend?: "ordinary" | "memory-group";
+  /** A host-launched root's memory-group request, relayed to the kernel. */
+  memoryGroup?: MemoryGroupLaunch;
   ownedJob?: { id: string; timeoutMs: number };
   type: "spawn";
   requestId: number;

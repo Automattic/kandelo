@@ -216,6 +216,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_pick_tcp_listener_target",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
+  "kernel_memory_group_launch_create",
+  "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
@@ -415,6 +417,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
     case "kernel_pipe2":
+    case "kernel_memory_group_launch_create":
+    case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -567,6 +571,8 @@ function isKernelScratchExportName(
     case "kernel_pick_tcp_listener_target":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
+    case "kernel_memory_group_launch_create":
+    case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
     case "kernel_process_metadata_read":
     case "kernel_process_metadata_stage":

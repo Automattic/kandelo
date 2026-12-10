@@ -273,6 +273,8 @@ function signatures(
     kernel_memory_group_protocol_version: { parameters: [], result: i32 },
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
     kernel_memory_group_configure: { parameters: [i32, i32], result: i32 },
+    kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
+    kernel_exec_target_backend: { parameters: [i32, i32], result: i32 },
     kernel_memory_group_create: { parameters: [i32, i32, i32], result: i32 },
     kernel_memory_group_seal: { parameters: [i32], result: i32 },
     kernel_memory_group_remove: { parameters: [i32], result: i32 },

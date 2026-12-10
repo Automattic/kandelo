@@ -1,4 +1,4 @@
-import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -148,7 +148,8 @@ export interface InitMessage {
   remoteNetwork?: RemoteSegmentInit;
   kernelWasmBytes: ArrayBuffer;
   config: {
-    experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+    /** The machine's memory-group budget. The kernel creates every group. */
+    memoryGroups?: MemoryGroupMachineOptions;
     /** See `NodeKernelHostOptions.kgpuWebGL2Factory`. */
     kgpuWebGL2Factory?: string;
     /** `NodeKernelHostOptions.displayPort` (transferred), if any: where
@@ -232,8 +233,8 @@ export interface OwnedJobMessage {
 }
 
 export interface SpawnMessage {
-  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
-  executionBackend?: "ordinary" | "memory-group";
+  /** A host-launched root's memory-group request, relayed to the kernel. */
+  memoryGroup?: MemoryGroupLaunch;
   type: "spawn";
   requestId: number;
   /** Own this process and its descendants as one cancellable command family. */

@@ -341,6 +341,9 @@ host/test/man-shell-lazy-archive.test.ts	prepared-product
 host/test/mariadb-image-helpers.test.ts	prepared-product
 host/test/mariadb-test-source-copy.test.ts	prepared-product
 host/test/masked-wait-wake.test.ts	prepared-product
+host/test/memgroup-control.test.ts	prepared-product
+host/test/memgroup-exec.test.ts	prepared-product
+host/test/memgroup-launch.test.ts	prepared-product
 host/test/memory-fill.test.ts	prepared-product
 host/test/memory-group-admission.test.ts	source-only
 host/test/memory-group-import-guard.test.ts	source-only

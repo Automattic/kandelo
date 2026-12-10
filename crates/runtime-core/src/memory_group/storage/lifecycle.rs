@@ -339,6 +339,7 @@ impl Storage {
         {
             return Err(Errno::ESRCH);
         }
+        crate::memory_group::note_storage_released();
         self.pins.remove(&token).map(|_| ()).ok_or(Errno::ESRCH)
     }
 }

@@ -1920,6 +1920,10 @@ pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
 /// task queue, yielding between them, while 1 is set.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_background_step() -> i32 {
+    // A memory group's last member retires through host-called exports, with
+    // no syscall after it, so the lifetime pass asks for this step itself
+    // (`wake_for_memory_group_settle`).
+    settle_memory_groups();
     crate::resolved::step(&mut ImportResolutionPorts)
 }
 
@@ -4781,6 +4785,7 @@ pub extern "C" fn kernel_memory_group_configure_machine(
 ) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    runtime_core::memory_group::set_settle_waker(wake_for_memory_group_settle);
     table
         .memory_groups()
         .configure_machine(total_bytes, maximum_groups, platform_flags)
@@ -17039,6 +17044,15 @@ fn channel_memgroup(arg: *mut u8, size: i32, op: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result.unwrap_or_else(|error| -(error as i32))
+}
+
+/// Ask the host for a background step. Installed as the memory-group
+/// lifetime pass's waker (`memory_group::set_settle_waker`): the pass may
+/// drop a backing, so it runs in its own kernel entry after the call that
+/// asked for it has returned, never in the middle of a call whose host
+/// transport it would close.
+fn wake_for_memory_group_settle() {
+    unsafe { host_kernel_wake(1) };
 }
 
 /// Apply the memory-group lifetime rule once a holder or a member went away

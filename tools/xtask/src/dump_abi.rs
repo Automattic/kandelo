@@ -6389,6 +6389,39 @@ fn render_ts_memgroup() -> String {
         out.push_str(&format!("  {op}: {},\n", op_arg_size(*op).expect("every memgroup.v1 op has a size")));
     }
     out.push_str("});\n\n");
+    // The record a host stages to relay a root's own CREATE
+    // (`kernel_memory_group_launch_create`), and the platform fact an
+    // adapter reports when it configures the machine.
+    out.push_str(&format!(
+        "/* shared::memgroup::MemgroupCreate, staged by a host that relays a\n\
+         * root launch's group request. Offsets in bytes. */\n\
+         export const MEMGROUP_CREATE_BYTES = {} as const;\n\
+         export const MEMGROUP_CREATE_FIELDS = Object.freeze({{\n\
+         \x20 memoryBytes: {},\n\
+         \x20 maximumProcesses: {},\n\
+         \x20 maximumTasks: {},\n\
+         \x20 flags: {},\n\
+         \x20 mode: {},\n\
+         \x20 fdFlags: {},\n\
+         \x20 reserved: {},\n\
+         \x20 name: {},\n\
+         }});\n\
+         export const MEMGROUP_NAME_MAX = {MEMGROUP_NAME_MAX} as const;\n\
+         export const MEMGROUP_GPU = {MEMGROUP_GPU} as const;\n\
+         /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the\n\
+         * engine commits a backing's declared maximum when it is constructed. */\n\
+         export const MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION = {} as const;\n\n",
+        core::mem::size_of::<MemgroupCreate>(),
+        core::mem::offset_of!(MemgroupCreate, memory_bytes),
+        core::mem::offset_of!(MemgroupCreate, maximum_processes),
+        core::mem::offset_of!(MemgroupCreate, maximum_tasks),
+        core::mem::offset_of!(MemgroupCreate, flags),
+        core::mem::offset_of!(MemgroupCreate, mode),
+        core::mem::offset_of!(MemgroupCreate, fd_flags),
+        core::mem::offset_of!(MemgroupCreate, reserved),
+        core::mem::offset_of!(MemgroupCreate, name),
+        runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION,
+    ));
     out
 }
 

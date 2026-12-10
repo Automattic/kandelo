@@ -17,6 +17,16 @@ const admissionFields = [
   'quarantinedTasks', 'backings', 'images',
 ] as const;
 
+/** One record per live group, in the kernel's id order. */
+export function validateMemoryGroupUsageList(value: unknown): readonly MemoryGroupUsage[] {
+  if (!Array.isArray(value)) throw new MemoryGroupProtocolFault('Invalid memory-group usage reply');
+  return Object.freeze(value.map(entry => {
+    const usage = validateMemoryGroupUsage(entry);
+    if (usage === null) throw new MemoryGroupProtocolFault('Invalid memory-group usage reply');
+    return usage;
+  }));
+}
+
 /** Select public scalars before worker RPC, and validate them again on receipt. */
 export function validateMemoryGroupUsage(value: unknown): MemoryGroupUsage | null {
   if (value === null) return null;

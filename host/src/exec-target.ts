@@ -296,6 +296,10 @@ export interface PreparedExecLaunchRequest {
   readonly targetBytes: ArrayBuffer;
   readonly targetModule: WebAssembly.Module;
   readonly groupedExec?: GroupedExecReservation;
+  /** The memory group the kernel decided this image runs in, or undefined
+   * for an ordinary image. It selects a launch path and grants nothing: the
+   * kernel admits an image only to the group it decided for it. */
+  readonly memoryGroup?: number;
 }
 
 /** Host work that becomes legal only after the shared launcher commits. */
@@ -336,9 +340,13 @@ export interface PreparedExecLaunchOptions {
    * Return the exact bytes the kernel bound, or null when no variant exists. */
   readonly prepareImage?: (target: number, bytes: ArrayBuffer,
     prepareImageTarget: (path: string) => number) => Promise<Uint8Array<ArrayBuffer> | null>;
-  /** Initial launch only: Rust independently validates the exact target under
-   * its explicitly selected group. This grants no allocation or commit. */
-  readonly supportedProgramExtensions?: ReadonlySet<string>;
+  /** The extension set a grouped image may import. It applies only when the
+   * kernel decides the image runs in a group. */
+  readonly groupedProgramExtensions?: ReadonlySet<string>;
+  /** Ask the kernel which backend the retained target runs on: 0 for
+   * ordinary, a group id, or a negated errno. Omitted where no memory group
+   * can apply. */
+  readonly decideBackend?: (target: number) => number;
 }
 
 export type CompileWasmModule = (
@@ -442,7 +450,21 @@ export async function launchPreparedExecTarget(
       }
     }
     const targetBytes = bytes.buffer;
-    if (admission.kind !== "refused" && options.prepareBackend) {
+    // The kernel decides the backend from the exact bytes it admitted: a
+    // group the process asked for, a group it inherits and has a build for,
+    // or ordinary. The host only follows the answer.
+    let memoryGroup = 0;
+    if (admission.kind !== "refused" && options.decideBackend) {
+      memoryGroup = await retryKernelEntryResult(() => options.decideBackend!(target));
+      if (memoryGroup < 0) {
+        throw new PreparedExecTargetError(
+          "the kernel refused this program for its memory group",
+          errnoFromNegativeResult(memoryGroup),
+        );
+      }
+    }
+    const grouped = memoryGroup > 0 || (!options.decideBackend && options.prepareBackend !== undefined);
+    if (admission.kind !== "refused" && options.prepareBackend && grouped) {
       backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
     }
     // The kernel judged these exact bytes; the host adds only the fork
@@ -450,7 +472,8 @@ export async function launchPreparedExecTarget(
     const refusal = admission.kind === "refused"
       ? admission.reason
       : describeWasmArtifactPolicyFailures(targetBytes, {
-          supportedProgramExtensions: backend?.supportedProgramExtensions ?? options.supportedProgramExtensions,
+          supportedProgramExtensions: backend?.supportedProgramExtensions
+            ?? (memoryGroup > 0 ? options.groupedProgramExtensions : undefined),
         }).join("; ");
     if (refusal !== "") {
       throw new PreparedExecTargetError(
@@ -485,6 +508,7 @@ export async function launchPreparedExecTarget(
       targetBytes,
       targetModule,
       ...(backend ? { groupedExec: backend.reservation } : {}),
+      ...(memoryGroup > 0 ? { memoryGroup } : {}),
     };
     const decision = await callback(request);
     if (typeof decision === "number") {

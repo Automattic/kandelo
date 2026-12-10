@@ -2,8 +2,8 @@ import { startLinuxService, type LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
 import { nodeLinuxEngine } from "./linux/node-engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
-import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
-import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
+import { validateMemoryGroupUsageList, type MemoryGroupUsage } from './memory-group-usage';
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
@@ -91,7 +91,7 @@ import {
 import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
 import type { InputEvent, InputSource } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
-import { selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
+import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import {
   SdkToolDelegationService,
@@ -116,8 +116,14 @@ const DEFAULT_SSL_ENV = [
 ] as const;
 
 export interface NodeKernelHostOptions {
-  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
-  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+  /**
+   * The machine's memory-group budget: how many bytes all groups together
+   * may reserve, and how many groups may exist. The kernel creates groups,
+   * sizes them and decides who is a member; the embedder only provisions
+   * this total, the way a virtual machine is given its RAM size. Defaults
+   * to the desktop memory profile's budget.
+   */
+  memoryGroups?: MemoryGroupMachineOptions;
   /**
    * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
    * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
@@ -310,8 +316,14 @@ export interface NodeKernelHostOptions {
 }
 
 export interface SpawnOptions {
-  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
-  executionBackend?: "ordinary" | "memory-group";
+  /**
+   * Start this root in a memory group: `{ create }` makes a new group for
+   * it, `{ name }` joins a live one. The host relays the request with the
+   * root's own credentials and the kernel decides. A guest does the same
+   * for its own launches with `kandelo-memgroup`. Descendants with a grouped
+   * build stay in the group.
+   */
+  memoryGroup?: MemoryGroupLaunch;
   /** Own this process and its descendants as one cancellable command family. */
   ownedJob?: { id: string; timeoutMs: number };
   env?: string[];
@@ -601,7 +613,10 @@ export class NodeKernelHost {
           remoteNetwork: this.options.remoteNetwork,
           kernelWasmBytes: wasmBytes,
           config: {
-            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            memoryGroups: {
+              totalBytes: this.options.memoryGroups?.totalBytes ?? DESKTOP_MEMORY_PROFILE.memoryGroupTotalBytes,
+              maximumGroups: this.options.memoryGroups?.maximumGroups ?? DESKTOP_MEMORY_PROFILE.memoryGroupMaximumGroups,
+            },
             kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers,
@@ -735,7 +750,7 @@ export class NodeKernelHost {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
-      executionBackend: options?.executionBackend,
+      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
       requestId,
       ...program,
       // Avoid forwarding externally compiled WebAssembly.Module objects through
@@ -1060,9 +1075,11 @@ export class NodeKernelHost {
    * group. Null means no group has been created; this never reserves memory.
    * Physical extent is capacity, not resident memory or per-process usage.
    * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
-  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+  /** One copied record per live memory group, in the kernel's id order, or
+   * an empty list. A read creates nothing. */
+  async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
     const requestId = this._nextRequestId++;
-    return validateMemoryGroupUsage(await this.request(requestId, {
+    return validateMemoryGroupUsageList(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
   }
