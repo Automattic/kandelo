@@ -918,6 +918,8 @@ There are now two SQLite paths:
 
 - Direct script runner: runs each `test/*.test` file once through `testfixture`.
   This is the runner used for the completed Node and browser results above.
+  The Node runner mounts the working directory for an unprivileged guest
+  user so the upstream file-permission tests exercise the kernel's access checks.
 - Official testrunner: invokes SQLite's upstream `test/testrunner.tcl` for
   `veryquick`, `full`, or `all` on the Node or browser host. A `full main.test`
   smoke run completed with `0 errors out of 95 tests`.
