@@ -26,10 +26,12 @@
  * See docs/sdk-guide.md, "Running SDK tools natively".
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import {
+  chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
-import type { Readable, Writable } from "node:stream";
+import type { Readable } from "node:stream";
 
 import type { HostTcpConnection, HostTcpService } from "./networking/host-tcp-service";
 import { MAX_VFS_FILE_RANGE_BYTES } from "./vfs/file-range";
@@ -141,6 +143,7 @@ type SupervisorConfig = [string, string][];
 export class SdkToolDelegationService {
   private service?: HostTcpService;
   private prepared?: Promise<SupervisorConfig>;
+  private configFile?: Promise<string>;
   private readonly work: string;
   private readonly running = new Set<Run>();
   private closed = false;
@@ -207,6 +210,29 @@ export class SdkToolDelegationService {
   prepare(): Promise<SupervisorConfig> {
     this.prepared ??= this.prepareSdk();
     return this.prepared;
+  }
+
+  /**
+   * @internal A private file holding the encoded configuration, which each
+   * supervisor reads as its descriptor 3. A regular file always ends where
+   * its bytes do. A stdio socket the host ends with `end()` sometimes never
+   * reaches end-of-file on macOS when other children start at the same
+   * time: Node reports the stream finished, but its end stays open. In one
+   * test starting eight children at a time, about 1 start in 1,000 left its
+   * child reading forever; here that was a supervisor, and the guest's
+   * compile waiting on it.
+   */
+  config(): Promise<string> {
+    this.configFile ??= this.prepare().then(
+      (config) => config,
+      // The supervisor refuses with this reason, naming the command.
+      (error): SupervisorConfig => [["unavailable", error instanceof Error ? error.message : String(error)]],
+    ).then((config) => {
+      const path = join(this.work, "config");
+      writeFileSync(path, encodeFields(config), { mode: 0o600, flag: "wx" });
+      return path;
+    });
+    return this.configFile;
   }
 
   /** @internal */
@@ -411,15 +437,17 @@ class Run {
     const unanswered = (reason: string) =>
       this.owner.decide({ pid, name: "", args: [], delegated: false, reason });
     try {
-      let config: SupervisorConfig;
-      try { config = await this.owner.prepare(); } catch (error) {
-        // The supervisor refuses with this reason, naming the command.
-        config = [["unavailable", error instanceof Error ? error.message : String(error)]];
+      const config = openSync(await this.owner.config(), "r");
+      let child: ChildProcess;
+      try {
+        child = spawn(this.owner.driver, ["delegate"], {
+          env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
+          stdio: ["pipe", "pipe", "ignore", config, "pipe"],
+        });
+      } finally {
+        // The child has its own descriptor for the file once spawn returns.
+        closeSync(config);
       }
-      const child = spawn(this.owner.driver, ["delegate"], {
-        env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
-        stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
-      });
       this.supervisor = child;
       const startError = await new Promise<Error | null>((resolve) => {
         child.once("spawn", () => resolve(null));
@@ -432,7 +460,6 @@ class Run {
         return;
       }
       const exited = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
-      (child.stdio[3] as Writable).end(Buffer.from(encodeFields(config)));
 
       const [toGuest, fromGuest] = this.relay(child);
       let decided = false;
