@@ -1,8 +1,10 @@
 # Kandelo CI container: design
 
 Date: 2026-12-10
-Status: draft for maintainer review. This is a design, not evidence of
-implemented or validated behavior.
+Status: the base image is implemented; see
+[the CI base image](../ci-base-image.md) for how it is built and used. The
+fork's Dockerfile and workflows are not. This is a design, not evidence of
+validated behavior.
 
 ## Why
 
