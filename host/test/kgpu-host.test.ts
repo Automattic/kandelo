@@ -41,6 +41,7 @@ import { kgpuStreamConstant } from './support/kgpu-stream-header';
 import {
   GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES, GPU_WORKER_INIT, GPU_WORKER_READY, type GpuWorkerReport,
 } from '../src/kgpu/protocol';
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
 
 const root = resolve(import.meta.dirname, '../..');
 /** kgpu-stream's KGPU_STREAM_VERSION, from the derived header, so a
@@ -276,6 +277,68 @@ describe('kgpu host', () => {
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
 
+  it('gpu_follows_the_group_that_has_it', async () => {
+    // The GPU worker addresses the backing of the one group created with
+    // the GPU attribute. Each run here creates that group and ends it, so
+    // the device is handed from one group's worker to the next. That is
+    // not a fault: nothing is reported to the embedder, no reset is
+    // counted, and each group's first context draws.
+    const states: unknown[] = [];
+    const diagnostics: string[] = [];
+    let stdout = '', stderr = '';
+    const host = new NodeKernelHost({
+      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+      memoryGroups: TEST_MEMORY_GROUPS,
+      kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+      onGpuDeviceState: state => states.push(state),
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+      onHostDiagnostic: event => diagnostics.push(event.message),
+    });
+    const program = '/bin/kgpu-egl-clear';
+    const size = 2048 * 65536;
+    // Clear color (0.2, 0.4, 0.6, 1.0) read back.
+    const cleared = [0, 63, 127].map(i => `pixel ${i} 51 102 153 255`);
+    try {
+      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0 });
+      for (let run = 1; run <= 3; run++) {
+        stdout = '';
+        const { exit } = await host.spawnFromVfs(program, [program],
+          { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
+        expect(await exit, `run ${run}: ${stdout}${stderr}`).toBe(0);
+        expect(stdout, `run ${run}`).toBe([...cleared, 'egl ok', ''].join('\n'));
+        // The group ends with its program; its worker is stopped and the
+        // device waits for the next group that has the GPU.
+        await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+        await expect.poll(async () => (await host.getGpuStatus())?.state, { timeout: 30_000 }).toBe('parked');
+        expect(await host.getGpuStatus()).toMatchObject({ workersStarted: run, resets: 0 });
+      }
+      expect(stderr).toBe('');
+
+      // A member of a group created without the GPU is refused like a
+      // process in no group, and no worker starts for it.
+      stdout = '';
+      const refused = await host.spawnFromVfs(program, [program],
+        { memoryGroup: { create: { memoryBytes: size } }, stdin: new Uint8Array() });
+      expect(await refused.exit).toBe(1);
+      expect(stderr).toMatch(/^kandelo-gl: eglInitialize: the GPU serves only .* \(EOPNOTSUPP\)/);
+      expect(stdout).toContain('kgpu-egl-clear: eglInitialize failed');
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'parked', workersStarted: 3, resets: 0 });
+
+      // The next group with the GPU still gets a worker.
+      stdout = '';
+      const again = await host.spawnFromVfs(program, [program],
+        { memoryGroup: { create: { memoryBytes: size, gpu: true } }, stdin: new Uint8Array() });
+      expect(await again.exit, stdout + stderr).toBe(0);
+      expect(stdout).toBe([...cleared, 'egl ok', ''].join('\n'));
+      expect((await host.getGpuStatus())?.workersStarted).toBe(4);
+      expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+    } finally {
+      await host.destroy().catch(() => {});
+    }
+  }, 240_000);
+
   it('node_kernel_host_reports_gpu_status (Task 5 review M8)', async () => {
     // A build-time guest has its declared kernel before the program
     // projection exists. Reporting an idle GPU must not open that index.
@@ -303,7 +366,7 @@ describe('kgpu host', () => {
     const states: { state: string; resets: number; delayMs?: number }[] = [];
     const host = new NodeKernelHost({
       rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
-      experimentalMemoryGroup: { maximumPages: 2048 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,
       onGpuDeviceState: state => states.push(state),
     });
@@ -317,7 +380,7 @@ describe('kgpu host', () => {
       await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
       for (let loss = 1; loss <= 4; loss++) {
         const { exit } = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
-          { executionBackend: 'memory-group', stdin: new Uint8Array() });
+          { memoryGroup: DISPLAY_GROUP, stdin: new Uint8Array() });
         await exit;
         // A restart is one restarting and one up; the fourth loss is down.
         await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
@@ -329,10 +392,15 @@ describe('kgpu host', () => {
         { ...restarted, resets: 3 }, { state: 'up', resets: 3 },
         { state: 'down', resets: 4 },
       ]);
+      // Each run's group ended with it, so a restart that had not served by
+      // then was held for the next group; the embedder was told the fault
+      // was over either way. The same holds for the embedder's own restart
+      // of the device the kernel kept down: no group has the GPU now, so
+      // the device leaves the limit and waits for one, with no worker.
       await host.restartGpu();
       await settled(8);
       expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });
-      expect(await host.getGpuStatus()).toMatchObject({ state: 'running', resets: 4, workersStarted: 5 });
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'parked', resets: 4, workersStarted: 4 });
     } finally {
       await host.destroy().catch(() => {});
     }

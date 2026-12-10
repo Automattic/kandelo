@@ -48,6 +48,15 @@
  *   bound (10 s) is answered `KGPU_RESTART_TIMED_OUT`. The kernel has then
  *   declared the device down and woken the waiting creates with ENODEV;
  *   this host stops the worker it was starting and reports `down`.
+ * - The worker addresses one backing: that of the memory group the kernel
+ *   created with the GPU attribute (`groupMemory`). When that group ends,
+ *   the kernel has already detached the device from the worker
+ *   (`backingEnded`): this host stops the worker and reports it gone, and
+ *   the kernel answers `KGPU_RESTART_AWAITS_BACKING`, which is not a fault
+ *   and not counted against the restart limit. The device is then
+ *   `parked`: no worker runs. When a group with the GPU gets its backing
+ *   (`backingStarted`), the kernel's restart begins and this host starts
+ *   the worker on that backing. A context create in between waits for it.
  */
 import { ByteRing } from "../device-worker/ring";
 import { retryKernelEntryResult } from "../kernel-entry-retry";
@@ -90,6 +99,11 @@ export interface KgpuFrameStats {
  * the kernel's bound (runtime-core `kgpu::RESTART_TIMED_OUT`). */
 export const KGPU_RESTART_TIMED_OUT = -2;
 
+/** `kernel_kgpu_reset`'s answer when no memory group has the GPU
+ * (runtime-core `kgpu::RESTART_AWAITS_BACKING`): there is no backing for a
+ * worker to address, so none starts until the kernel creates one. */
+export const KGPU_RESTART_AWAITS_BACKING = -3;
+
 /** `count` non-negative integers below 2^31 from a GPU worker's frame
  * field, or zeros if it is not that: the stats slots never hold a guess. */
 function frameInts(value: unknown, count: number): number[] {
@@ -101,7 +115,8 @@ function frameInts(value: unknown, count: number): number[] {
 export interface KgpuKernelPort {
   drain(): Uint8Array;
   complete(records: Uint8Array): number;
-  /** The restart delay in ms the kernel decided, or -1 to stay down. */
+  /** The restart delay in ms the kernel decided, -1 to stay down, or
+   * `KGPU_RESTART_AWAITS_BACKING` when no memory group has the GPU. */
   reset(): number;
   /** The kernel's GPU hang watchdog (ruling F17): -1 when nothing
    * forwarded is pending, 0 when the device is hung and must be reset,
@@ -138,8 +153,9 @@ export interface KgpuHostConfig {
 }
 
 export interface KgpuHostOptions extends KgpuHostConfig {
-  /** The memory group's shared backing, or null if there is none (or more
-   * than one: records name backing offsets, not groups). */
+  /** The backing of the memory group the kernel created with the GPU
+   * attribute, or null while no such group has a backing. Records name
+   * offsets into it. */
   groupMemory: () => WebAssembly.Memory | null;
   kernel: KgpuKernelPort;
   onDiagnostic?: (message: string) => void;
@@ -187,7 +203,9 @@ export interface GpuDeviceState {
 }
 
 export interface KgpuHostStatus {
-  state: "idle" | "running" | "resetting" | "down" | "closed";
+  /** `parked`: no memory group has the GPU, so no worker runs; one starts
+   * when the kernel creates the backing of a group that has it. */
+  state: "idle" | "running" | "resetting" | "down" | "parked" | "closed";
   workersStarted: number;
   resets: number;
   /** Drained bytes forwarded into submission rings. */
@@ -259,6 +277,8 @@ export class KgpuHost {
   #displaySequence = 0;
   #displayPending: { sequence: number; session: Session; own: number } | null = null;
   readonly #stats = { workersStarted: 0, resets: 0, submittedBytes: 0, ringFullStalls: 0, completions: 0 };
+  /** The device state the embedder was last told; `up` until a fault. */
+  #reportedState: GpuDeviceState["state"] = "up";
 
   constructor(options: KgpuHostOptions) {
     this.#options = options;
@@ -280,11 +300,16 @@ export class KgpuHost {
     return this.#options.executor !== undefined;
   }
 
+  /** No executor serves in these states, so the kernel worker's timer
+   * drives vblanks (`onDown`). */
+  static #isDown(state: KgpuHostStatus["state"]): boolean {
+    return state === "down" || state === "resetting" || state === "parked";
+  }
+
   #setState(state: KgpuHostStatus["state"]): void {
-    const wasDown = this.#state === "down" || this.#state === "resetting";
+    const wasDown = KgpuHost.#isDown(this.#state);
     this.#state = state;
-    const down = state === "down" || state === "resetting";
-    if (down && !wasDown) this.#options.onDown?.();
+    if (KgpuHost.#isDown(state) && !wasDown) this.#options.onDown?.();
   }
 
   status(): KgpuHostStatus {
@@ -294,9 +319,64 @@ export class KgpuHost {
   /** `host_kgpu_kick`: the outbox turned non-empty. Called inside a kernel
    * entry, so it only schedules. */
   onKick(): void {
-    if (this.#state === "closed" || this.#state === "resetting" || this.#state === "down") return;
+    if (this.#state === "closed" || KgpuHost.#isDown(this.#state)) return;
     if (!this.#session) this.#start();
     this.#schedulePump();
+  }
+
+  /** The kernel dropped the backing the GPU worker addresses: the memory
+   * group that had the GPU ended. The kernel has already detached the
+   * device from this worker, so stop it and report it gone. Called inside
+   * a kernel entry, so it only schedules. Not a fault: nothing is reported
+   * to the embedder. */
+  backingEnded(): void {
+    if (this.#state === "closed") return;
+    const session = this.#session;
+    if (session) {
+      this.#fail(session, "kgpu: the memory group the GPU served has ended", true);
+    } else if (this.#state === "idle" || this.#restartTimer !== null) {
+      // No worker serves that group: none ever ran, or one failed and its
+      // restart is still scheduled. The kernel now holds the restart until
+      // a group has the GPU again, and so does this host: the worker starts
+      // with that group's backing, not at a first record, because a
+      // context create waits for it.
+      this.#park();
+    }
+    // Resetting: the reset in progress gets the kernel's answer. Kept down
+    // by the kernel: it stays down until `restart()`.
+  }
+
+  /** No memory group has the GPU: run no worker until one does. A fault the
+   * embedder was told of is over, since nothing is being restarted. */
+  #park(): void {
+    if (this.#restartTimer !== null) clearTimeout(this.#restartTimer);
+    this.#restartTimer = null;
+    this.#disarmRestartWatch();
+    this.#setState("parked");
+    if (this.#reportedState !== "up") this.#reportDeviceState({ state: "up", resets: this.#stats.resets });
+  }
+
+  /** The kernel created the backing of a group that has the GPU. If the
+   * device was waiting for one, the kernel's restart began with it: start
+   * the worker on that backing. Called inside a kernel entry, so it only
+   * schedules. A device that never ran starts at its first record, as
+   * before; one that is resetting restarts when the kernel says. */
+  backingStarted(): void {
+    if (this.#state !== "parked") return;
+    this.#disarmRestartWatch();
+    this.#armRestartWatch(0);
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = null;
+      this.restart().catch(error => this.#diagnostic(`kgpu restart failed: ${String(error)}`));
+    }, 0);
+  }
+
+  /** Tell the embedder the device's state, and remember what it was told:
+   * a recovery is reported only after a fault was. A group ending and the
+   * next one starting is neither. */
+  #reportDeviceState(state: GpuDeviceState): void {
+    this.#reportedState = state.state;
+    this.#options.onDeviceState?.(state);
   }
 
   /** A doorbell from the GPU worker: completions or ring room. */
@@ -314,6 +394,9 @@ export class KgpuHost {
     if (!this.#workerRunnable || this.#state === "closed") return;
     await this.#resetting;
     if (this.#session) return this.#session.ready;
+    // A parked device is not faulted and has nothing to restart: its worker
+    // starts with the next group that has the GPU.
+    if (this.#state === "parked" && this.#options.groupMemory() === null) return;
     this.#state = "idle";
     const session = this.#start();
     if (!session) return;
@@ -333,7 +416,7 @@ export class KgpuHost {
       // Served: the kernel watches no restart now.
       this.#disarmRestartWatch();
       this.#options.onUp?.();
-      this.#options.onDeviceState?.({ state: "up", resets: this.#stats.resets });
+      if (this.#reportedState !== "up") this.#reportDeviceState({ state: "up", resets: this.#stats.resets });
     }
   }
 
@@ -366,7 +449,9 @@ export class KgpuHost {
       // Records are queued but nothing can run them: say so, and release
       // the device as a reset would. No worker exists, so none can still
       // touch a frame.
-      this.#diagnostic(!memory ? "kgpu: no single memory-group backing for the GPU worker" : "kgpu: no renderer");
+      this.#diagnostic(!memory
+        ? "kgpu: no memory group has the GPU, so the GPU worker has no backing to address"
+        : "kgpu: no renderer");
       this.#setState("resetting");
       this.#resetting = this.#reset();
       return null;
@@ -435,49 +520,60 @@ export class KgpuHost {
   }
 
   /** Terminate the session's worker, and reset the kernel device only once
-   * termination has completed (R15). */
-  #fail(session: Session, reason: string): void {
+   * termination has completed (R15). `handoff`: the worker is stopped
+   * because its backing ended, not because it failed, so no fault is
+   * reported. */
+  #fail(session: Session, reason: string, handoff = false): void {
     if (session.failing) return;
     session.failing = true;
     session.port.close();
     if (this.#session !== session) return;
     this.#disarmWatchdog();
-    this.#diagnostic(reason);
+    if (!handoff) this.#diagnostic(reason);
     this.#setState("resetting");
     this.#resetting = (async () => {
       try { await session.handle.terminate(); }
       catch (error) { this.#diagnostic(`GPU worker termination failed: ${String(error)}`); }
       if (this.#session === session) this.#session = null;
-      await this.#reset();
+      await this.#reset(handoff);
     })();
   }
 
-  async #reset(): Promise<void> {
+  async #reset(handoff = false): Promise<void> {
     let delay = -1;
     let resetFailed: string | null = null;
     try {
       delay = await retryKernelEntryResult(() => this.#options.kernel.reset());
-      this.#stats.resets++;
+      // `resets` counts device faults. Stopping the worker of a group that
+      // ended is not one, and neither is finding no group to serve.
+      if (!handoff && delay !== KGPU_RESTART_AWAITS_BACKING) this.#stats.resets++;
     } catch (error) {
       resetFailed = String(error);
       this.#diagnostic(`kgpu device reset failed: ${resetFailed}`);
     }
-    if (this.#state === "resetting") this.#setState("down");
     this.#resetting = null;
+    if (this.#state === "resetting" && resetFailed === null && delay === KGPU_RESTART_AWAITS_BACKING) {
+      // No memory group has the GPU. If one got its backing while the old
+      // worker was stopping, the kernel answers a delay instead, so there
+      // is nothing to start now: `backingStarted` does.
+      this.#park();
+      return;
+    }
+    if (this.#state === "resetting") this.#setState("down");
     // The kernel's restart policy (ruling G6); this host only obeys it.
     if (this.#state !== "down" || !this.#workerRunnable) return;
     if (resetFailed !== null) {
       // The kernel decided nothing: the device is down because its reset
       // entry failed, which is said as such, not as the restart limit.
-      this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets, resetFailed });
+      this.#reportDeviceState({ state: "down", resets: this.#stats.resets, resetFailed });
       return;
     }
     if (typeof delay !== "number" || delay < 0) {
       this.#diagnostic("kgpu: the device stays down (the kernel's restart limit was reached); restart() starts it");
-      this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets });
+      this.#reportDeviceState({ state: "down", resets: this.#stats.resets });
       return;
     }
-    this.#options.onDeviceState?.({ state: "restarting", resets: this.#stats.resets, delayMs: delay });
+    if (!handoff) this.#reportDeviceState({ state: "restarting", resets: this.#stats.resets, delayMs: delay });
     // The kernel bounds the restart; ask it at once, then when it says.
     this.#disarmRestartWatch();
     this.#armRestartWatch(0);
@@ -678,7 +774,7 @@ export class KgpuHost {
     }
     this.#setState("down");
     this.#diagnostic("kgpu: the device restart did not serve in time; the device stays down (see the kernel log); restart() starts it");
-    this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets, restartTimedOut: true });
+    this.#reportDeviceState({ state: "down", resets: this.#stats.resets, restartTimedOut: true });
   }
 
   #disarmWatchdog(): void {

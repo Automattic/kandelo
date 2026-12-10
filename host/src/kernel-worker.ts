@@ -3800,7 +3800,7 @@ export class CentralizedKernelWorker {
     this.#rootfsTransportMetadata = new StorageMemoryBudget(selectRootfsHostMetadataBytes(config.kernelMaxPages));
     this.#kgpuHost = config.kgpu === undefined ? null : new KgpuHost({
       ...config.kgpu,
-      groupMemory: () => getWasmPosixKernelRuntimeAccess(this.#kernel).soleGroupMemory(),
+      groupMemory: () => this.#gpuGroupMemory(),
       kernel: {
         drain: () => this.drainKgpu(),
         complete: records => this.completeKgpu(records),
@@ -8760,8 +8760,8 @@ export class CentralizedKernelWorker {
   /** Relay a host-launched root's request to create its own group. The
    * kernel creates it with the root's credentials and makes it the root's
    * exec memory group. Returns the group id or a negated errno. */
-  launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes): number {
-    const record = encodeMemoryGroupCreate(attributes);
+  launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes, joinExisting = false): number {
+    const record = encodeMemoryGroupCreate(attributes, joinExisting);
     if (!memoryGroupU32(pid) || record === null) return -EINVAL;
     return this.#memoryGroupLaunchRelay("kernel_memory_group_launch_create", pid, record);
   }
@@ -8933,6 +8933,16 @@ export class CentralizedKernelWorker {
    * kernel drops a backing by resource when its group ends. */
   readonly #memoryGroupStoreResources = new Map<bigint, number>();
 
+  /** The backing the kernel named for the GPU device: the storage of the
+   * group it created with the GPU attribute. This adapter never chooses
+   * one. */
+  #gpuBackingResource: bigint | null = null;
+
+  #gpuGroupMemory(): WebAssembly.Memory | null {
+    const resource = this.#gpuBackingResource;
+    return resource === null ? null : getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource);
+  }
+
   #adoptMemoryGroupStore(group: number, entry: KernelWorkerEntryContext): void {
     const read = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_storage_resource;
     if (typeof read !== 'function') this.#memoryGroupProtocolError('Missing kernel storage resource export');
@@ -8940,6 +8950,22 @@ export class CentralizedKernelWorker {
     if (resource <= 0n) this.#memoryGroupProtocolError('Kernel named no resource for an existing backing');
     this.#memoryGroupStoreResources.set(resource, group);
     this.#memoryGroupStores.set(group, this.#createMemoryGroupTransport(group));
+    const servesGpu = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_serves_gpu;
+    if (typeof servesGpu !== 'function') this.#memoryGroupProtocolError('Missing kernel GPU group export');
+    if ((servesGpu as CallableFunction)(group) === 1) this.#followGpuBacking(resource);
+  }
+
+  /** The kernel named a new backing for the GPU device, or dropped the one
+   * it had. The GPU host stops the worker of a backing that ended before it
+   * starts one for the next. A group that ended can still be releasing its
+   * storage when the next group with the GPU gets its backing, so one call
+   * can be both. */
+  #followGpuBacking(resource: bigint | null): void {
+    if (this.#gpuBackingResource === resource) return;
+    const ended = this.#gpuBackingResource !== null;
+    this.#gpuBackingResource = resource;
+    if (ended) this.#kgpuHost?.backingEnded();
+    if (resource !== null) this.#kgpuHost?.backingStarted();
   }
 
   /** The kernel dropped a backing it owned (`host_group_memory_drop`): its
@@ -8950,6 +8976,7 @@ export class CentralizedKernelWorker {
     this.#memoryGroupStoreResources.delete(resource);
     this.#memoryGroupStores.get(group)?.close();
     this.#memoryGroupStores.delete(group);
+    if (this.#gpuBackingResource === resource) this.#followGpuBacking(null);
   }
 
   #createMemoryGroupTransport(group: number): GroupMemoryTransport {

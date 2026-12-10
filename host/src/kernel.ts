@@ -90,7 +90,6 @@ interface WasmPosixKernelRuntimeAccess {
   readonly instance: () => WebAssembly.Instance | null;
   readonly memory: () => WebAssembly.Memory | null;
   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
-  readonly soleGroupMemory: () => WebAssembly.Memory | null;
   /** Hear each backing the kernel drops (`host_group_memory_drop`), by its
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
@@ -1160,7 +1159,6 @@ export class WasmPosixKernel {
           instance: () => this.#instance,
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
-          soleGroupMemory: () => this.#groupMemoryResources.sole(),
           onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
         },
       ],

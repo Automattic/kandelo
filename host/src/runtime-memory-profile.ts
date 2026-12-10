@@ -173,10 +173,12 @@ export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // while forking the sixth and exits, and dinit follows it down), while four
   // serve normally. Five was not tested; four keeps a margin.
   preforkServiceProcesses: 4,
-  // Starting values, not measurements: one process ceiling's worth of group
-  // memory, in at most two groups. WebKit commits a group's whole budget at
-  // its first launch, so this is charged against the same small pool.
-  memoryGroupTotalBytes: 256 * 1024 * 1024,
+  // Starting values, not measurements: room for the one 512 MiB desktop
+  // group the app passed by hand before the kernel owned groups, so a
+  // desktop that started under this profile still does, in at most two
+  // groups. WebKit commits a group's whole budget at its first launch, so
+  // this is charged against the same small pool.
+  memoryGroupTotalBytes: 512 * 1024 * 1024,
   memoryGroupMaximumGroups: 2,
 };
 

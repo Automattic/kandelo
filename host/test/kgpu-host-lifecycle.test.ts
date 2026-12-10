@@ -4,7 +4,7 @@
 // the kernel device is reset only after the failed worker is proven gone,
 // since a worker that may still run could write frames the reset releases.
 import { describe, expect, it, vi } from "vitest";
-import { KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
+import { KGPU_RESTART_AWAITS_BACKING, KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
@@ -108,7 +108,8 @@ function fakeShell(worker: MockWorkerHandle) {
 }
 
 function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })(),
-  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1, watchdogAnswers = [] as number[] } = {}) {
+  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1, resetAnswers = [] as number[],
+    watchdogAnswers = [] as number[] } = {}) {
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
@@ -126,7 +127,8 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
     },
     // The kernel's restart decision (ruling G6); -1 keeps the device down,
     // so these cases see one session each unless they ask for a restart.
-    reset: () => { calls.push("reset"); return resetDelay; },
+    // `resetAnswers` scripts successive resets; `resetDelay` answers the rest.
+    reset: () => { calls.push("reset"); return resetAnswers.shift() ?? resetDelay; },
     setRenderer: available => { calls.push(`renderer ${available}`); },
     executorReady: () => { calls.push("executor ready"); },
     // Idle unless a case scripts the kernel's hang watchdog.
@@ -479,6 +481,128 @@ describe("KgpuHost lifecycle", () => {
     workers[0]!.gone();
     await settle();
     expect(calls).toEqual(["reset"]);
+  });
+
+  // The worker addresses the backing of the one memory group the kernel
+  // created with the GPU attribute. The kernel worker tells this host when
+  // that backing is dropped (`backingEnded`) and when the kernel creates
+  // the next one (`backingStarted`).
+  const READY = { type: "kandelo.kgpu.worker-ready.v1" };
+
+  it("parks when the group it serves ends, and starts a worker for the next one", async () => {
+    let current: WebAssembly.Memory | null = backing();
+    const { host, calls, workers, diagnostics, states } = harness(() => current, { resetDelay: KGPU_RESTART_AWAITS_BACKING });
+    host.onKick();
+    await settle();
+    expect(host.status()).toMatchObject({ state: "running", workersStarted: 1 });
+
+    current = null;
+    host.backingEnded();
+    await settle();
+    // The worker is proven gone before the kernel is told (R15).
+    expect(workers[0]!.terminations).toBe(1);
+    expect(calls).not.toContain("reset");
+    workers[0]!.gone();
+    await settle();
+    expect(calls).toContain("reset");
+    // Not a fault: no reset is counted and nothing is reported.
+    expect(host.status()).toMatchObject({ state: "parked", resets: 0, workersStarted: 1 });
+    // No record can start a worker while no group has the GPU.
+    host.onKick();
+    await settle();
+    expect(workers).toHaveLength(1);
+
+    const next = backing();
+    current = next;
+    host.backingStarted();
+    await settle();
+    expect(workers).toHaveLength(2);
+    expect((workers[1]!.sentMessages[0] as GpuWorkerInit).groupMemory).toBe(next);
+    expect(calls).not.toContain("renderer true");
+    workers[1]!.simulateMessage(READY);
+    await settle();
+    expect(calls).toContain("renderer true");
+    expect(host.status()).toMatchObject({ state: "running", resets: 0, workersStarted: 2 });
+    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+  });
+
+  it("hands the device to a group whose backing appeared while the old worker was stopping", async () => {
+    let current = backing();
+    // The kernel answers the old worker's end with "start the next one now".
+    const { host, calls, workers, diagnostics, states } = harness(() => current, { resetDelay: 0 });
+    host.onKick();
+    await settle();
+    const next = backing();
+    current = next;
+    host.backingEnded();
+    host.backingStarted();
+    await settle();
+    // Nothing starts on the new backing until the old worker is gone.
+    expect(workers).toHaveLength(1);
+    expect(calls).not.toContain("reset");
+    workers[0]!.gone();
+    await settle();
+    await settle();
+    expect(workers).toHaveLength(2);
+    expect((workers[1]!.sentMessages[0] as GpuWorkerInit).groupMemory).toBe(next);
+    workers[1]!.simulateMessage(READY);
+    await settle();
+    expect(host.status()).toMatchObject({ state: "running", resets: 0, workersStarted: 2 });
+    expect({ states, diagnostics }).toEqual({ states: [], diagnostics: [] });
+  });
+
+  it("a device that never ran a worker waits for the next group too", async () => {
+    // The first GPU group ended without drawing. The kernel holds a restart
+    // for the next one, so a context create waits and no record arrives to
+    // start the worker: the next backing starts it.
+    let current: WebAssembly.Memory | null = backing();
+    const { host, calls, workers, states } = harness(() => current);
+    current = null;
+    host.backingEnded();
+    await settle();
+    expect(host.status()).toMatchObject({ state: "parked", workersStarted: 0, resets: 0 });
+    expect(calls).not.toContain("reset");
+    current = backing();
+    host.backingStarted();
+    await settle();
+    expect(workers).toHaveLength(1);
+    workers[0]!.simulateMessage(READY);
+    await settle();
+    expect(calls).toContain("renderer true");
+    expect(host.status()).toMatchObject({ state: "running", workersStarted: 1, resets: 0 });
+    expect(states).toEqual([]);
+  });
+
+  it("ends a reported fault when the group ends before the restart", async () => {
+    // A worker fails and its group ends before the restart. The embedder
+    // was told of the fault, so it is told that it is over; the next
+    // group's worker starts without another report.
+    let current: WebAssembly.Memory | null = backing();
+    const { host, workers, states } = harness(() => current, { resetAnswers: [20], resetDelay: KGPU_RESTART_AWAITS_BACKING });
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    expect(states).toEqual([{ state: "restarting", resets: 1, delayMs: 20 }]);
+    current = null;
+    host.backingEnded();
+    // Nothing is being restarted any more: the fault is over, and the
+    // scheduled restart is dropped.
+    expect(host.status().state).toBe("parked");
+    expect(states.map(state => state.state)).toEqual(["restarting", "up"]);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await settle();
+    expect(workers).toHaveLength(1);
+    current = backing();
+    host.backingStarted();
+    await settle();
+    expect(workers).toHaveLength(2);
+    workers[1]!.simulateMessage(READY);
+    await settle();
+    expect(host.status()).toMatchObject({ state: "running", resets: 1, workersStarted: 2 });
+    // The recovery was reported once.
+    expect(states.map(state => state.state)).toEqual(["restarting", "up"]);
   });
 });
 

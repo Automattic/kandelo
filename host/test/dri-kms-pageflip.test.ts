@@ -67,9 +67,13 @@ describe("KMS flips on a kgpu display machine with a live GPU worker (Rust GPU s
         // (`onDown`). One GPU worker that never reset ran throughout, so
         // every vblank that completed a flip was the GPU worker's: each
         // arrived as one of its completion records.
+        // The status is read after the program exits. Its group ended with
+        // it, so the worker that served it is being stopped or is stopped;
+        // that is not a reset, and the device is not down.
         const status = result.gpuStatus;
-        expect(status, JSON.stringify(status)).toMatchObject({ state: "running", workersStarted: 1, resets: 0 });
-        expect(result.hostDiagnostics.map(d => d.message).join("\n")).not.toMatch(/kgpu: no single memory-group backing/);
+        expect(status, JSON.stringify(status)).toMatchObject({ workersStarted: 1, resets: 0 });
+        expect(["running", "resetting", "parked"], JSON.stringify(status)).toContain(status!.state);
+        expect(result.hostDiagnostics.map(d => d.message).join("\n")).not.toMatch(/kgpu: no memory group has the GPU/);
         const flips = result.stdout.split("\n").filter(line => line.startsWith("flip "))
           .map(line => line.split(" ").slice(1).map(Number));
         expect(flips).toHaveLength(60);
