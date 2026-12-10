@@ -786,6 +786,27 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
+check into programs that cannot fork. Fork-capable programs, and programs
+linked with raw clang against the Kandelo libc, get it when they are prepared
+(`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
+check keeps it, so a program that passes through both steps, such as every
+Rust binary `wasm32posix-cargo` builds, has one check per assignment.
+Preparation also instruments some programs the link step guarded: one that
+maps side modules (rustc and the clang tools do) and a side module itself.
+It removes their checks before instrumenting, because its optimizer would
+rewrite them past recognition, and inserts them once afterwards. A
+program that keeps DWARF (`-g` without a post-link optimizer) gets the check
+as a call of one appended checker function, written in the same bytes as the
+assignment it replaces, so its DWARF still points at the right instructions.
+Otherwise the check is inline, which avoids the call. Preparation moves its
+embedded source map (`--debug-map`) with the inserted code. If a program's
+DWARF line tables map code but the call cannot fit, because an optimizer
+compacted the code after linking, the check is inserted inline and the DWARF
+is removed with a warning. clang's own post-link `wasm-opt` runs without
+`-g` and already leaves DWARF with no code addresses, so `-g -O2` loses no
+line information here.
+
 Code that runs on a stack it allocated itself must move the window with the
 pointer. Before it assigns `__stack_pointer` into the new stack, it sets
 `__stack_limit` to that stack's lowest address and `__stack_base` to its top.
