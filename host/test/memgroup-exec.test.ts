@@ -109,6 +109,32 @@ describe('exec into a memory group', () => {
     });
   }, 120_000);
 
+  it('runs a member\'s program that has no grouped build as an ordinary process', async () => {
+    await machine(async (host, output) => {
+      // posix_spawn: the child is ordinary; the parent stays a member.
+      expect(await launch(host, 'new', 'desktop', '/bin/member', 'spawn', '/bin/plain'), output.stdout + output.stderr).toBe(0);
+      expect(output.stdout).toContain('proc image=desktop\n');
+      expect(output.stdout).toContain('proc image=none\n');
+      expect(output.stdout).toContain('parent group none (-2)\n');
+      expect(output.stdout).toContain('spawned exit 0\n');
+      expect(output.stdout).toContain(`after-spawn group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.diagnostics).toEqual([]);
+    });
+    await machine(async (host, output) => {
+      // exec: the same process continues outside the group.
+      expect(await launch(host, 'new', 'desktop', '/bin/member', 'exec', '/bin/plain'), output.stdout + output.stderr).toBe(0);
+      const pid = /launcher pid=(\d+)/.exec(output.stdout)?.[1];
+      expect(output.stdout).toContain('proc image=desktop\n');
+      expect(output.stdout).toContain('proc image=none\n');
+      expect(output.stdout).toContain('parent group none (-2)\n');
+      expect(output.stdout.match(new RegExp(`member pid=${pid}\n`, 'g'))).toHaveLength(2);
+      expect(output.stdout).not.toContain('exec errno=');
+      expect(output.diagnostics).toEqual([]);
+      // The group lost its only member and ended.
+      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 30_000 }).toEqual([]);
+    });
+  }, 180_000);
+
   it('reports a join of a group that does not exist', async () => {
     await machine(async (host, output) => {
       expect(await launch(host, 'join', 'absent', '/bin/member')).toBe(1);
