@@ -833,6 +833,65 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     expect(dechunk(seen + rest)).toBe("early-byteslate-bytes");
   });
 
+  it.each(["consumes the records", "disconnects"])(
+    "backpressures encrypted records until the guest %s",
+    async (action) => {
+      const tls = new LoopbackMitmTls();
+      const downstream = new TransformStream<Uint8Array, Uint8Array>();
+      tls.clientEnd.downstream = downstream;
+      const backend = new TlsNetworkBackend({ createTlsConnection: () => tls });
+      await backend.init();
+      backend.connect(1, backend.getaddrinfo("example.com"), 443);
+      const writer = downstream.writable.getWriter();
+      const recordBytes = 16 * 1024;
+      const recordCount = 40;
+      let delivered = 0;
+      const producer = (async () => {
+        for (let index = 0; index < recordCount; index++) {
+          await writer.write(new Uint8Array(recordBytes).fill(index));
+          delivered++;
+        }
+        await writer.close();
+      })();
+      void producer.catch(() => {});
+
+      try {
+        // Let all immediately readable stream records reach the receive queue.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(delivered).toBeGreaterThan(0);
+        expect(delivered).toBeLessThan(recordCount);
+        const peeked = backend.recv(1, recordBytes, MSG_PEEK);
+        expect(peeked).toEqual(new Uint8Array(recordBytes));
+
+        if (action === "disconnects") {
+          backend.close(1);
+          const outcome = await producer.then(() => "completed", () => "cancelled");
+          expect(outcome).toBe("cancelled");
+          return;
+        }
+
+        const received = new Uint8Array(recordCount * recordBytes);
+        let offset = 0;
+        for (;;) {
+          const bytes = await recvWhenReady(backend, 1);
+          if (bytes.length === 0) break;
+          received.set(bytes, offset);
+          offset += bytes.length;
+        }
+        await producer;
+        expect(offset).toBe(received.length);
+        for (let index = 0; index < recordCount; index++) {
+          expect(received.subarray(index * recordBytes, (index + 1) * recordBytes))
+            .toEqual(new Uint8Array(recordBytes).fill(index));
+        }
+      } finally {
+        backend.close(1);
+        await producer.catch(() => {});
+      }
+    },
+    15_000,
+  );
+
   it("closes an HTTPS response cut short instead of completing it", async () => {
     const body = controlledBody();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
