@@ -31,8 +31,9 @@ to package that guest as a container that GitHub's runner can drive.
 
 ## Goal
 
-- An image, built and published from Automattic/kandelo, that GitHub's
-  runner can use as `container.image` for a Linux job.
+- An image, built from Automattic/kandelo and published to the
+  `kandelo-dev` organization, that GitHub's runner can use as
+  `container.image` for a Linux job.
 - Inside it, upstream's `Homebrew/actions/setup-homebrew`, `brew test-bot`
   and `brew pr-pull` run unchanged, as they would on a Kandelo machine with
   Homebrew installed.
@@ -203,14 +204,28 @@ A multi-stage Dockerfile in Automattic/kandelo:
 It is built for `linux/amd64` (GitHub's runners) and `linux/arm64` (local
 testing on Apple Silicon).
 
+### No lazy packages
+
+A fresh guest loads a lazily referenced package the first time a program
+from it runs; the first `sed` in a new guest took 11–14 s. In CI every job
+starts a fresh container, so a lazy package costs that much in every job
+that touches it. The guest image therefore has no lazy packages by default:
+every package is resolved into the image when it is built. A package may
+stay lazy only when it is rarely used in builds and expensive to carry, and
+the Dockerfile names each such exception with its reason.
+
 ### Where the image lives, and how the tap uses it
 
-The image is published from Automattic/kandelo, by its own workflow, to
-GitHub Packages. The tap's `tests.yml` matrix row then names it:
+The Dockerfile and its build script live in Automattic/kandelo. The image is
+published to the `kandelo-dev` organization's GitHub Packages, as everything
+Homebrew- and packaging-related is (`docs/agent-guidance/packages-and-builds.md`,
+"Homebrew and published packages live in kandelo-dev"): this work is
+experimental, and its images should not fill the Automattic organization.
+The tap's `tests.yml` matrix row then names it:
 
 ```yaml
 container:
-  image: ghcr.io/automattic/kandelo-brew:<tag>
+  image: ghcr.io/kandelo-dev/<name>:<tag>
 ```
 
 This changes the earlier plan. The plan was for `kandelo-dev/brew` to carry
@@ -248,9 +263,13 @@ preinstalled, and leaves `kandelo-dev/brew` without a Docker change.
    minutes. ncurses' test took 11m24s in the guest (1m03s natively on the
    same machine), so `brew test-bot` would fail it. This needs either faster
    guest process starts and delegated calls or a decision on the limit.
-3. **Image name and owner.** `ghcr.io/automattic/kandelo-brew` is a
-   placeholder. The image could also be published under `kandelo-dev`.
-4. **Pinning.** Whether the tap names a moving tag (as upstream's
+3. **Image name.** The owner is `kandelo-dev`; the name is open.
+4. **Which repository publishes the image.** A workflow's `GITHUB_TOKEN`
+   can push only to its own organization's packages, so a workflow in
+   Automattic/kandelo would need a `kandelo-dev` token as a secret. A
+   workflow in a `kandelo-dev` repository could instead check out a pinned
+   Automattic/kandelo commit and build the image with its own token.
+5. **Pinning.** Whether the tap names a moving tag (as upstream's
    `ghcr.io/homebrew/brew:main`) or a digest.
 
 ## Validation plan
@@ -280,5 +299,5 @@ tap. The sdk-sandbox Linux CI job (Landlock) covers delegation on Linux.
    lazy start under concurrent shims.
 3. Dockerfile and a build script, multi-arch.
 4. The local runner-replay test above.
-5. Image publishing workflow.
+5. Image publishing workflow, in the repository question 4 settles.
 6. The tap's `tests.yml` image name.
