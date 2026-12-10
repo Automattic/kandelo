@@ -907,6 +907,17 @@ musl archive follows them. The SDK preserves user source, object, archive, and
 emitted by some Autoconf projects, equivalent to the automatically linked libc
 without pulling musl's syscall definitions ahead of Kandelo's glue overrides.
 
+The glue sources are compiled with the SDK's own flags, not the link's, so
+most links compile them with the same command. The driver keeps the objects
+in `$XDG_CACHE_HOME/kandelo/sdk-glue`, or `~/.cache/kandelo/sdk-glue` when
+`XDG_CACHE_HOME` is unset, and later links copy them instead of compiling.
+An entry's key covers the SDK identity (the glue sources and headers, libc,
+`crt1.o`, the ABI contract, the LLVM directory and the driver), the clang
+and plugin files, the exact compile command and the include-path variables
+clang reads, so any change compiles the glue again. Without a writable cache
+directory the glue is compiled on every link. Delegated links run in a
+sandbox that cannot reach the cache, so they compile the glue as before.
+
 ### stdio read buffering
 
 Kandelo's musl reads a regular file opened read-only through a larger
@@ -1547,10 +1558,11 @@ machine, so `-g` outputs are not byte-identical between the two SDKs.
 directory and so produces the guest's `-g` bytes.
 
 Running the build machine's jobs costs time inside Kandelo: a link runs
-about eight clang processes (job traces, the glue compile and the link
-itself), and each clang start takes several seconds, so linking a small
-program takes about a minute where compiling a file takes several
-seconds. The base shell image has no `pkg-config` program, so
+several clang processes (job traces and the link itself), and the first
+link with a new glue command also compiles the glue (see [Files linked
+automatically](#files-linked-automatically)). On a Node host, linking a
+small program took about 2 seconds with the glue cached and 5 to 6
+seconds without it, where compiling a file took about half a second. The base shell image has no `pkg-config` program, so
 `wasm32posix-pkg-config` reports that it cannot start one (exit status
 127).
 
