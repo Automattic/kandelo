@@ -595,11 +595,14 @@ fn build_clang_args_internal(
     let no_link = executable_linker == Some(Preparation::Prepared(LinkerPreparation::NoLink));
     let linking = needs_linking(&parsed) && !no_link;
     let has_source_files = !parsed.source_files.is_empty();
-    // clang rejects `-dynamic` or `-mdynamic-no-pic` with `-static` only in a
-    // compile job, so a native link of prebuilt inputs ignores them (ncurses'
-    // configure links its programs with `-static ... -dynamic`). The SDK's
-    // glue adds compile jobs to such a link, so drop the flags here, as clang
-    // would. A caller's own sources still get clang's error.
+    // Follow upstream clang: it rejects `-dynamic` or `-mdynamic-no-pic` with
+    // `-static` only in a compile job (CheckCodeGenerationOptions in
+    // clang/lib/Driver/ToolChains/Clang.cpp), so a link of prebuilt inputs
+    // ignores them, and for wasm32 neither flag reaches wasm-ld. ncurses'
+    // configure links its programs with `-static ... -dynamic`. The SDK adds
+    // compile jobs for its glue to every executable link, which would make
+    // clang report the error, so drop the flags here as upstream clang does.
+    // A caller's own sources still get upstream clang's error.
     if linking && !has_source_files && parsed.forwarded_args.iter().any(|arg| arg == "-static") {
         parsed
             .forwarded_args
