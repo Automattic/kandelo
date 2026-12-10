@@ -1022,6 +1022,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-guest-shim"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "kandelo-image-module"
 version = "0.1.0"
 dependencies = [
