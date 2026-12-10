@@ -4,18 +4,15 @@
 //! either from crates.io builds against the SDK's copy instead: the Kandelo
 //! libc and the psm ports. Cargo resolves against a private copy of the
 //! project's Cargo.lock under the target directory, so the project's own
-//! Cargo.toml and Cargo.lock never change. The host's wasm32posix-cargo
-//! applies the same ports (sdk/rust/README.md, "SDK-owned crate ports").
+//! Cargo.toml and Cargo.lock never change. Kandelo's `cargo` and the build
+//! machine's wasm32posix-cargo are this same code (sdk/rust/README.md,
+//! "SDK-owned crate ports").
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Installed by the kandelo-rustc package's rust-crate-ports.zip:
-/// `libc/` is the patched crate, `patches/` the ports applied to the
-/// registry sources of the version a project locks.
-pub(super) const INSTALLED_PORTS: &str = "/usr/share/kandelo/rust-sdk/crates";
-const HOST_TARGET: &str = "wasm32-unknown-kandelo-std";
+use crate::layout::TARGET as HOST_TARGET;
 const CRATES_IO: [&str; 2] = [
     "registry+https://github.com/rust-lang/crates.io-index",
     "sparse+https://index.crates.io/",
@@ -95,7 +92,7 @@ impl BuildOptions {
 pub(super) fn overrides(
     cargo: &dyn Fn() -> Command,
     args: &[String],
-    ports: &Path,
+    layout: &crate::layout::Layout,
 ) -> crate::Result<Vec<String>> {
     if std::env::var_os("KANDELO_RUST_SDK_CRATES").is_some_and(|value| value == "0") {
         return Ok(Vec::new());
@@ -161,12 +158,13 @@ pub(super) fn overrides(
             config.push("--config".into());
             config.push(format!(
                 "patch.crates-io.libc.path={}",
-                toml_string(&ports.join("libc"))
+                toml_string(&layout.libc_port)
             ));
             continue;
         }
-        let patch = ports.join("patches").join(format!("{name}-{version}.patch"));
-        let patch = std::fs::read_to_string(&patch).map_err(|_| unported(name, version, ports))?;
+        let patch = layout.crate_patches.join(format!("{name}-{version}.patch"));
+        let patch = std::fs::read_to_string(&patch)
+            .map_err(|_| unported(name, version, &layout.crate_patches))?;
         let port = private.join(format!("{name}-{version}"));
         prepare_port(source, &port, &patch)?;
         let key = format!("{name}_{version}").replace(|c: char| !c.is_ascii_alphanumeric(), "_");
@@ -189,7 +187,7 @@ pub(super) fn overrides(
         Ok(status.success())
     };
     if let Some(locked) = libc_locked {
-        let port = crate_version(&ports.join("libc/Cargo.toml"))?;
+        let port = crate_version(&layout.libc_port.join("Cargo.toml"))?;
         let extra = ["-p".into(), format!("libc@{locked}"), "--precise".into(), port.clone()];
         if !update(&extra)? {
             return Err(format!(
@@ -203,8 +201,8 @@ pub(super) fn overrides(
     Ok(config)
 }
 
-fn unported(name: &str, version: &str, ports: &Path) -> String {
-    let mut ported: Vec<String> = std::fs::read_dir(ports.join("patches"))
+fn unported(name: &str, version: &str, patches: &Path) -> String {
+    let mut ported: Vec<String> = std::fs::read_dir(patches)
         .into_iter()
         .flatten()
         .flatten()
@@ -504,7 +502,12 @@ mod tests {
             .find_map(|line| line.strip_prefix("host: ").map(str::to_owned))
             .unwrap();
         let command = args(&format!("check --locked --offline --target {host}"));
-        let config = overrides(&cargo, &command, &ports).unwrap();
+        let layout = crate::layout::Layout {
+            libc_port: ports.join("libc"),
+            crate_patches: ports.join("patches"),
+            ..crate::layout::Layout::installed()
+        };
+        let config = overrides(&cargo, &command, &layout).unwrap();
         assert!(!config.is_empty());
         let result = cargo().args(&config).args(&command).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
@@ -515,7 +518,7 @@ mod tests {
         .unwrap();
         assert!(private.contains("name = \"libc\"\nversion = \"0.2.185\"\n\n"), "{private}");
         std::fs::remove_file(ports.join("patches/psm-0.1.32.patch")).unwrap();
-        let error = overrides(&cargo, &command, &ports).unwrap_err();
+        let error = overrides(&cargo, &command, &layout).unwrap_err();
         assert!(error.contains("psm 0.1.32, which has no Kandelo port"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
     }

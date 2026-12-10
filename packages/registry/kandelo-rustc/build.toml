@@ -17,6 +17,8 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/package-rust-build-env.sh",
   "scripts/build-rust-sysroot.sh",
+  "cargo:kandelo-rustc",
+  "sdk/src/kandelo-rustc.sh",
   "scripts/install-local-binary.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",

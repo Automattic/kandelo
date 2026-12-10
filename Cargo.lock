@@ -1060,6 +1060,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "wasm-artifact",
+ "wasm-posix-program-abi",
 ]
 
 [[package]]

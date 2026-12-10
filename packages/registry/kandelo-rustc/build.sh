@@ -18,6 +18,9 @@ for member in kandelo-rustc wasm-artifact program-abi; do
     "$repo/crates/$member/Cargo.toml" > "$src/crates/$member/Cargo.toml"
 done
 cp "$repo/Cargo.lock" "$src/Cargo.lock"
+# build.rs reuses xtask's canonical ABI digest calculation.
+mkdir -p "$src/tools/xtask/src"
+cp "$repo/tools/xtask/src/local_abi_identity.rs" "$src/tools/xtask/src/"
 {
   printf '[workspace]\nresolver = "2"\nmembers = ["crates/kandelo-rustc", "crates/wasm-artifact", "crates/program-abi"]\n\n'
   sed -n '/^\[workspace.package\]/,/^$/p' "$repo/Cargo.toml"
@@ -45,7 +48,8 @@ export KANDELO_GUEST_PROGRAM_ABI_DIGEST="$digest"
 )
 # The SDK's crate ports, which the Cargo entry point selects for projects
 # that lock registry libc or psm (src/sdk_crates.rs): the Kandelo libc this
-# build's std uses, assembled by scripts/build-rust-sysroot.sh from
+# build's std uses, assembled by the build machine's copy of this program
+# (src/sysroot.rs) from
 # sdk/rust/libc-upstream and libc-kandelo.patch, and the psm ports.
 ports="$work/crate-ports/share/kandelo/rust-sdk/crates"
 mkdir -p "$ports/patches"
