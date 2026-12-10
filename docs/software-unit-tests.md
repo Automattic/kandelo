@@ -950,7 +950,10 @@ scripts/run-sqlite-official-tests.sh --host node --permutation all --explain
 The Node runner's default work directory lives under a private native
 directory. The runner owns its files while guest jobs execute, so the host
 mount supports exact append outcomes. A caller-supplied work directory
-retains the externally mutable host-mount semantics.
+retains the externally mutable host-mount semantics. The official browser
+runner gives each invocation a disposable file-backed volume in its own
+on-disk Chromium profile. The volume has a 5 GiB logical ceiling for external sorts
+and other temporary writes.
 
 SQLite `release`, `mdevtest`, and `sdevtest` are not wired as Kandelo guest
 runs yet because they require rebuilding multiple host configurations and

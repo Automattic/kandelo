@@ -1,15 +1,16 @@
 #!/usr/bin/env tsx
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { resolve } from "node:path";
-import { chromium, type Browser } from "playwright";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type BrowserContext } from "playwright";
 
 import { ViteStartupOutput } from "./vite-startup-output";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
 const BROWSER_DIR = resolve(REPO_ROOT, "apps/browser-demos");
-const VFS_IMAGE = resolve(BROWSER_DIR, "public/sqlite-test.kandelo-disk");
+const VFS_IMAGE = resolve(REPO_ROOT, process.env.SQLITE_TEST_VFS_OUT || "apps/browser-demos/public/sqlite-test.kandelo-disk");
 const VITE_HOST = "127.0.0.1";
 const VITE_BASE_PORT = Number(process.env.SQLITE_TEST_VITE_PORT ?? 5200);
 const SQLITE_TEST_UID = Number(process.env.SQLITE_TEST_UID ?? 1000);
@@ -69,7 +70,7 @@ async function startViteServer(port: number): Promise<ChildProcess> {
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
-          KANDELO_BROWSER_DEMO_INPUTS: "sqlite-test",
+          KANDELO_BROWSER_DEMO_INPUTS: "",
           KANDELO_BROWSER_TEST_NO_HMR: "1",
         },
       },
@@ -168,26 +169,33 @@ async function main() {
       const proc = spawn("bash", [resolve(REPO_ROOT, "images/vfs/scripts/build-sqlite-test-vfs-image.sh")], {
         cwd: REPO_ROOT,
         stdio: "inherit",
-        env: { ...process.env },
+        env: { ...process.env, SQLITE_TEST_VFS_OUT: VFS_IMAGE },
       });
       proc.on("exit", (code) => code === 0 ? resolveDone() : reject(new Error(`VFS build exited ${code}`)));
     });
   }
 
+  const fixtureImage = readFileSync(VFS_IMAGE);
+  const profile = mkdtempSync(join(tmpdir(), "kandelo-sqlite-browser-"));
   let vite: ChildProcess | null = null;
-  let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
   let latestArtifacts: BrowserArtifact[] | undefined;
   try {
     const vitePort = await findVitePort();
     vite = await startViteServer(vitePort);
-    browser = await chromium.launch({ args: ["--enable-features=SharedArrayBuffer"] });
-    const context = await browser.newContext();
-    const page = await context.newPage();
+    // Use a disposable on-disk profile so large SQLite sorts have disk-backed OPFS.
+    context = await chromium.launchPersistentContext(profile, { args: ["--enable-features=SharedArrayBuffer"] });
+    const page = context.pages()[0] ?? await context.newPage();
+    // The VFS builder supplies this product, outside Vite's production
+    // public snapshot. Serve the exact product bytes for this test run.
+    await page.route(`http://${VITE_HOST}:${vitePort}/sqlite-test.kandelo-disk`, route =>
+      route.fulfill({ body: fixtureImage, contentType: "application/octet-stream" }),
+    );
     await page.exposeFunction("__sqliteArtifactSnapshot", (snapshot: BrowserArtifactSnapshot) => {
       if (snapshot.artifacts?.length) latestArtifacts = snapshot.artifacts;
     });
     page.on("console", (msg) => {
-      if (msg.text().startsWith("[sqlite-progress]")) {
+      if (msg.text().startsWith("[sqlite-progress]") || msg.text().startsWith("[sqlite-storage]")) {
         console.error(`[browser] ${msg.text()}`);
       } else if (msg.type() === "error" || msg.type() === "warning") {
         console.error(`[browser:${msg.type()}] ${msg.text()}`);
@@ -216,7 +224,7 @@ async function main() {
     let result: BrowserSqliteResult;
     try {
       result = await page.evaluate(
-        ({ command, timeoutMs, uid, gid }) => (window as any).__runSqliteCommand(command, timeoutMs, { uid, gid }),
+        ({ command, timeoutMs, uid, gid }) => (window as any).__runSqliteCommand(command, timeoutMs, { uid, gid, fileBacked: true }),
         { command, timeoutMs, uid: SQLITE_TEST_UID, gid: SQLITE_TEST_GID },
       );
     } catch (err) {
@@ -232,7 +240,7 @@ async function main() {
     process.exitCode = result.exitCode === 0 && outcomesOk ? 0 : 1;
     return;
   } finally {
-    await browser?.close().catch(() => {});
+    await context?.close().catch(() => {});
     if (vite) {
       vite.kill();
       await new Promise<void>((resolveDone) => {
@@ -240,6 +248,7 @@ async function main() {
         setTimeout(resolveDone, 2000);
       });
     }
+    rmSync(profile, { recursive: true, force: true });
   }
 }
 
