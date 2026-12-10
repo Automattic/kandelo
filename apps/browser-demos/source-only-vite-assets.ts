@@ -16,6 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { parse } from "@babel/parser";
 import { browserSourceParserPlugins } from "./browser-binary-imports.mjs";
 import type { Plugin, ResolvedConfig, ViteDevServer } from "vite";
+import type { DevLazyAssetSource } from "./vite/dev-lazy-assets";
 import type {
   SourceOnlyBinarySnapshot,
   SourceOnlyBinarySnapshotSession,
@@ -38,12 +39,8 @@ interface RetainedSourceOnlyAsset {
 export interface SourceOnlyViteAssets {
   resolve(relPath: string): string;
   tryResolve(relPath: string): string | null;
-  /**
-   * The dev-server path that serves `relPath`'s pinned snapshot, or `null`
-   * when the projection does not own it. Valid once the dev server's config
-   * has resolved.
-   */
-  servePath(relPath: string): string | null;
+  /** Serve an image-owned member without retaining a new import URL. */
+  serveLazyAsset(relPath: string, base: string): DevLazyAssetSource | null;
   plugin(): Plugin;
   dispose(): void;
 }
@@ -337,10 +334,9 @@ export function createSourceOnlyViteAssets(
   const absentRelPaths = new Set<string>();
   const byVirtualId = new Map<string, RetainedSourceOnlyAsset>();
   const byPublicPath = new Map<string, RetainedSourceOnlyAsset>();
-  // The dev server's base, once a serving plugin instance has resolved it.
-  let serveBase: string | null = null;
   let snapshotRoot: string | null = null;
   let retainedBytes = 0;
+  let activeLazyBytes = 0;
   let snapshotCount = 0;
   let initialBatchCaptured = false;
   let disposed = false;
@@ -378,14 +374,7 @@ export function createSourceOnlyViteAssets(
   }
   process.once("exit", dispose);
 
-  function retainSnapshot(snapshot: SourceOnlyBinarySnapshot): void {
-    if (byRelPath.has(snapshot.relPath)) return;
-    const size = snapshot.bytes.byteLength;
-    if (retainedBytes + size > maxRetainedBytes) {
-      throw new Error(
-        `SourceOnly Vite snapshot set exceeds the ${maxRetainedBytes}-byte total retained-byte limit`,
-      );
-    }
+  function verifySnapshot(snapshot: SourceOnlyBinarySnapshot): void {
     const actualSha256 = createHash("sha256")
       .update(snapshot.bytes)
       .digest("hex");
@@ -394,6 +383,17 @@ export function createSourceOnlyViteAssets(
         `SourceOnly snapshot for ${JSON.stringify(snapshot.relPath)} has sha256 ${actualSha256}, expected ${snapshot.sha256}`,
       );
     }
+  }
+
+  function retainSnapshot(snapshot: SourceOnlyBinarySnapshot): void {
+    if (byRelPath.has(snapshot.relPath)) return;
+    const size = snapshot.bytes.byteLength;
+    if (retainedBytes + size > maxRetainedBytes) {
+      throw new Error(
+        `SourceOnly Vite snapshot set exceeds the ${maxRetainedBytes}-byte total retained-byte limit`,
+      );
+    }
+    verifySnapshot(snapshot);
     snapshotRoot ??= mkdtempSync(join(tmpdir(), "kandelo-vite-source-only-"));
     chmodSync(snapshotRoot, 0o700);
     const snapshotPath = join(
@@ -480,13 +480,35 @@ export function createSourceOnlyViteAssets(
   return {
     resolve: retain,
     tryResolve: tryRetain,
-    servePath(relPath: string): string | null {
-      if (serveBase === null) {
-        throw new Error("SourceOnly Vite asset served before dev config resolution");
+    serveLazyAsset(relPath, base) {
+      if (disposed) throw new Error("SourceOnly Vite asset store is disposed");
+      refreshGeneration();
+      const id = byRelPath.get(relPath);
+      const retained = id === undefined ? undefined : byVirtualId.get(id);
+      if (retained !== undefined) return { kind: "path", path: publish(retained, base) };
+
+      // Hashed module URLs keep a snapshot for the life of the server.
+      // A runtime asset request only owns its snapshot until the response
+      // closes, so visiting many guest files cannot exhaust the import budget.
+      const remaining = maxRetainedBytes - activeLazyBytes;
+      const [snapshot] = snapshotSession.snapshots([relPath], remaining);
+      if (snapshot === null) return null;
+      if (snapshot === undefined || snapshot.relPath !== relPath) {
+        throw new Error(`SourceOnly lazy snapshot did not match ${JSON.stringify(relPath)}`);
       }
-      const virtualId = tryRetain(relPath);
-      const asset = virtualId === null ? undefined : byVirtualId.get(virtualId);
-      return asset === undefined ? null : publish(asset, serveBase);
+      const size = snapshot.bytes.byteLength;
+      if (size > remaining) throw new Error("SourceOnly lazy responses exceed their in-flight byte limit");
+      verifySnapshot(snapshot);
+      activeLazyBytes += size;
+      let released = false;
+      return {
+        kind: "snapshot", bytes: snapshot.bytes, sha256: snapshot.sha256,
+        release() {
+          if (released) return;
+          released = true;
+          activeLazyBytes -= size;
+        },
+      };
     },
     dispose,
     plugin(): Plugin {
@@ -496,7 +518,6 @@ export function createSourceOnlyViteAssets(
         enforce: "pre",
         configResolved(resolved) {
           config = resolved;
-          if (resolved.command === "serve") serveBase = resolved.base;
         },
         resolveId(source) {
           if (source.startsWith(MODULE_PREFIX)) {

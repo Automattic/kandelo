@@ -143,6 +143,41 @@ describe("SourceOnly Vite asset snapshots", () => {
     assets.dispose();
   });
 
+  it("reuses the lazy response budget after release without evicting imports", () => {
+    const a = "programs/wasm32/a.wasm", b = "programs/wasm32/b.wasm";
+    const available = new Map([
+      ["kernel.wasm", snapshot("kernel.wasm", "kernel")],
+      [a, snapshot(a, "first")],
+      [b, snapshot(b, "second")],
+    ]);
+    const assets = createSourceOnlyViteAssets({
+      snapshots(paths, limit) {
+        const found = paths.map(path => available.get(path) ?? null);
+        if (found.reduce((sum, item) => sum + (item?.bytes.length ?? 0), 0) > limit) {
+          throw new Error("snapshot exceeds available budget");
+        }
+        return found;
+      },
+    }, ["kernel.wasm"], { maxRetainedBytes: 8 });
+    try {
+      const id = assets.resolve("kernel.wasm");
+      const first = assets.serveLazyAsset(a, "/");
+      expect(first?.kind).toBe("snapshot");
+      if (first?.kind !== "snapshot") throw new Error("missing verified snapshot");
+      expect(Buffer.from(first.bytes).toString()).toBe("first");
+      expect(() => assets.serveLazyAsset(b, "/")).toThrow("available budget");
+      first.release();
+      first.release();
+      const second = assets.serveLazyAsset(b, "/");
+      if (second?.kind !== "snapshot") throw new Error("missing verified snapshot");
+      expect(Buffer.from(second.bytes).toString()).toBe("second");
+      second.release();
+      expect(emittedBytes(assets.plugin(), id).toString()).toBe("kernel");
+    } finally {
+      assets.dispose();
+    }
+  });
+
   // F6: when the session reports a new authority (a rebuild replaced the
   // projection), the store captures the new generation instead of serving
   // the old one for the server's lifetime.

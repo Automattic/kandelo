@@ -988,9 +988,8 @@ export default defineConfig(() => {
             }),
           }
           : {
-            serve(relPath) {
-              const pinned = sourceOnlyViteAssets.servePath(relPath);
-              return pinned === null ? null : { kind: "path", path: pinned };
+            serve(relPath, base) {
+              return sourceOnlyViteAssets.serveLazyAsset(relPath, base);
             },
           },
       ),

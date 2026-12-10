@@ -1823,6 +1823,12 @@ stale-cache repair must not remove or replace a generation while a build or
 consumer is using it. See [Atomic cache install](#atomic-cache-install) for
 the supported creation race and this maintenance boundary.
 
+In Vite, content-addressed import URLs keep their verified snapshots for the
+server lifetime. Runtime lazy asset requests can reuse those snapshots and
+otherwise hold verified bytes only until the HTTP response finishes or
+closes. The in-flight response budget is independent of the import snapshot
+budget.
+
 ## Build-script contract
 
 The build script runs with these environment variables set. A script

@@ -62,7 +62,9 @@ export type DevLazyAssetSource =
    *  pinned, content-addressed path. */
   | { kind: "path"; path: string }
   /** An approved file on disk this route streams byte-for-byte. */
-  | { kind: "file"; file: string };
+  | { kind: "file"; file: string }
+  /** A verified, response-owned SourceOnly snapshot. */
+  | { kind: "snapshot"; bytes: Uint8Array; sha256: string; release(): void };
 
 export interface DevLazyAssetOptions {
   /** Prepare local resolver metadata before the server accepts downloads. */
@@ -70,8 +72,8 @@ export interface DevLazyAssetOptions {
   prepareOnStart?: boolean;
   /**
    * The source of the package-mirror path `relPath`, or `null` when nothing
-   * published it. Under SourceOnly this is the pinned snapshot store's path;
-   * otherwise the resolver's exact, approved file.
+   * published it. SourceOnly supplies verified snapshot bytes or reuses an
+   * already published URL. Otherwise this is the resolver's approved file.
    */
   serve(relPath: string, base: string): DevLazyAssetSource | null;
 }
@@ -146,6 +148,11 @@ export function devLazyAssets(options: DevLazyAssetOptions): Plugin {
           response.end("Invalid lazy asset path");
           return;
         }
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          response.statusCode = 405;
+          response.end("Method not allowed");
+          return;
+        }
         let served: DevLazyAssetSource | null;
         try {
           served = options.serve(classified.relPath, base);
@@ -166,6 +173,22 @@ export function devLazyAssets(options: DevLazyAssetOptions): Plugin {
         }
         if (served.kind === "file") {
           sendLazyAssetFile(request.method, served.file, response);
+          return;
+        }
+        if (served.kind === "snapshot") {
+          const release = () => {
+            response.off("finish", release);
+            response.off("close", release);
+            served.release();
+          };
+          response.once("finish", release);
+          response.once("close", release);
+          response.statusCode = 200;
+          response.setHeader("Content-Type", lazyAssetContentType(classified.relPath));
+          response.setHeader("Content-Length", served.bytes.byteLength);
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("ETag", `"${served.sha256}"`);
+          response.end(request.method === "HEAD" ? undefined : served.bytes);
           return;
         }
         // The SourceOnly store, a later middleware, answers its pinned path.
