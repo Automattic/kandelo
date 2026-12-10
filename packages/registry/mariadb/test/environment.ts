@@ -4,6 +4,7 @@ export const MARIADB_TEST_IMAGE_URL = "/mariadb-test.kandelo-disk";
 
 export function mariaDbTestEnvironment(port: number): string[] {
   const vardir = `${MARIADB_TEST_ROOT}/var`;
+  const mysqlExecutable = "/usr/bin/mariadb";
   const client = (name: string) => `/usr/bin/${name} --defaults-file=${vardir}/my.cnf`;
   return [
     "HOME=/tmp", "PATH=/usr/bin:/bin", "TMPDIR=/tmp",
@@ -17,7 +18,8 @@ export function mariaDbTestEnvironment(port: number): string[] {
     "MYSQLD=/usr/sbin/mariadbd",
     `MYSQLD_CMD=/usr/sbin/mariadbd --no-defaults --datadir=${vardir}/mysqld.1/data`,
     "MYSQLD_BOOTSTRAP_CMD=/usr/sbin/mariadbd --no-defaults --bootstrap",
-    `MYSQL=/usr/bin/mariadb --no-defaults --protocol=tcp --host=127.0.0.1 --port=${port} --user=root`,
+    `MYSQL=${mysqlExecutable} --no-defaults --protocol=tcp --host=127.0.0.1 --port=${port} --user=root`,
+    `EXE_MYSQL=${mysqlExecutable}`,
     `MYSQLADMIN=${client("mariadb-admin")}`,
     `MYSQL_BINLOG=${client("mariadb-binlog")} --local-load=${vardir}/tmp`,
     `MYSQL_CHECK=${client("mariadb-check")}`,

@@ -30,15 +30,7 @@ HARNESS="$REPO_ROOT/packages/registry/mariadb/test/run-tests.ts"
 
 EXPECTED_FAIL=(
     # innodb — tests that require the upstream InnoDB or server configuration
-    alter_table
-    alter_table_errors
-    alter_table_online
-    column_compression
-    concurrent_innodb_safelog
-    concurrent_innodb_unsafelog
     cte_recursive
-    ctype_utf8mb4_innodb
-    default
     derived_split_innodb
     func_group_innodb
     group_by_innodb
@@ -70,14 +62,9 @@ EXPECTED_FAIL=(
     long_unique_debug
 
     # grants — requires the upstream runner’s test grants
-    alter_user
-    analyze_stmt_privileges
     bug58669
     connect
     create_drop_role
-    cte_grant
-    cte_nonrecursive_not_embedded
-    delete_returning_grant
     derived
     enforce_storage_engine
     grant2
@@ -105,11 +92,7 @@ EXPECTED_FAIL=(
     bootstrap_innodb
     crash_commit_before
     ctype_upgrade
-    ctype_utf32_not_embedded
-    ddl_i18n_koi8r
-    ddl_i18n_utf8
     delayed
-    delimiter_command_case_sensitivity
     drop_bad_db_type
     empty_server_name-8224
     events_restart
@@ -122,7 +105,6 @@ EXPECTED_FAIL=(
     log_slow
 
     # stale_state — leftover tables/databases from prior tests
-    ctype_create
     engine_error_in_alter-8453
     error_simulation
     events_logs_tests
@@ -149,12 +131,7 @@ EXPECTED_FAIL=(
     long_unique_update
 
     # locale — errmsg.sys read failure for non-English locales
-    ctype_errors
-    ctype_ucs
-    ctype_utf8
-    ctype_utf8mb4
     date_formats
-    default_session
     features
     func_time
     locale
@@ -167,14 +144,11 @@ EXPECTED_FAIL=(
 
     # timeout — too slow for wasm
     assign_key_cache
-    ctype_binary
-    ctype_latin1
     gis
     gis-rt-precise
     key_cache
 
     # aria — table corruption or I/O issues
-    create
     derived_view
     fulltext
     fulltext2
@@ -191,9 +165,6 @@ EXPECTED_FAIL=(
     insert_select
 
     # key_length — Aria max key 2000 vs InnoDB 3072
-    ctype_utf16
-    ctype_utf16le
-    ctype_utf32
     long_unique
     long_unique_bugs
 

@@ -984,6 +984,12 @@ from the pinned upstream mysql-test-run configuration. The test image installs
 the matching package's generated error-message catalogs under
 `/usr/share/mariadb` so locale-specific tests use the upstream messages. The bootstrap uses the
 pinned suite's test-database grants and time zone data.
+The image also installs the pinned main suite's cross-suite includes at
+their upstream paths and resolves `$MYSQL_TEST_DIR/t` to the staged tests.
+SQL file loading is confined to the test vardir, which contains a copy of
+the suite's input data as in upstream mysql-test-run.
+Initialization and service startup use the same upstream InnoDB buffer and
+redo log sizes so a fresh test guest can reuse the log it created.
 
 The official SQLite runners apply the checked-in test patches to their staged
 sources so the fixtures reflect the limits of the guest build. SQLite needs

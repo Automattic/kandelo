@@ -82,13 +82,18 @@ unzip -q "$WASM_POSIX_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-cat
 test_config=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
 cp -- "$test_config" "$stage/my.cnf"
 printf '\n' >> "$stage/my.cnf"
-awk '
+awk -v vardir=/var/lib/kandelo-tests/mariadb/var '
   /^[[:space:]]*default-storage-engine[[:space:]]*=/ { engine++; print }
   /^[[:space:]]*use_stat_tables[[:space:]]*=/ { stats++; print }
   /^[[:space:]]*log-bin-trust-function-creators[[:space:]]*=/ { functions++; print }
-  END { if (engine != 1 || stats != 1 || functions != 1) exit 1 }
+  /^[[:space:]]*loose-innodb_buffer_pool_size[[:space:]]*=/ { pool++; print }
+  /^[[:space:]]*loose-innodb_log_file_size[[:space:]]*=/ { redo++; print }
+  /^[[:space:]]*secure-file-priv[[:space:]]*=[[:space:]]*@ENV\.MYSQLTEST_VARDIR[[:space:]]*$/ {
+    imports++; print "secure-file-priv=" vardir
+  }
+  END { if (engine != 1 || stats != 1 || functions != 1 || pool != 1 || redo != 1 || imports != 1) exit 1 }
 ' "$stage/mysql-test/include/default_mysqld.cnf" >> "$stage/my.cnf" || {
-  echo "ERROR: expected one engine, statistics, and function-creator setting in upstream MTR config" >&2
+  echo "ERROR: expected exactly one upstream MTR default for each selected setting" >&2
   exit 1
 }
 
