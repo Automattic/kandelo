@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KernelReentrantEntryError } from '../src/kernel-entry-gate';
 import { OwnedJobs } from '../src/owned-jobs';
+import { readGuestJob } from "./fixtures/guest-job";
 
 afterEach(() => vi.useRealTimers());
 describe('owned command families', () => {
@@ -138,6 +139,23 @@ describe('owned command families', () => {
     expect(() => jobs.read('a', 100)).toThrow('INVALID_CURSOR');
     jobs.exited(10, 0);
     jobs.detached(10);
+  });
+  it('observes retirement after bounded output is overwritten for a tail-only caller', async () => {
+    const jobs = new OwnedJobs(() => {}, 5);
+    jobs.create('a', 10, 1000);
+    jobs.output(10, 'stdout', new TextEncoder().encode('discarded'));
+    jobs.output(10, 'stderr', new TextEncoder().encode('tail'));
+    jobs.exited(10, 7);
+    jobs.detached(10);
+    const host = {
+      readOwnedJob: async (id: string, offset?: number, limit?: number) => jobs.read(id, offset, limit),
+      releaseOwnedJob: async (id: string) => jobs.release(id),
+    };
+    await expect(readGuestJob(host, 'a')).rejects.toThrow('Guest job output expired');
+    await expect(readGuestJob(host, 'a', 1000, { allowTruncatedOutput: true })).resolves.toEqual({
+      status: 'completed', exitCode: 7, stdout: 'd', stderr: 'tail', outputTruncated: true,
+    });
+    expect(() => jobs.read('a')).toThrow();
   });
   it('refuses to release a live family and frees the slot once the family has terminated', () => {
     vi.useFakeTimers();

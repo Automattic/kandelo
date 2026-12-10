@@ -1,2 +1,13 @@
-DROP DATABASE IF EXISTS test;
+# A case may create its own schemas and stop before its cleanup runs.
+# Preserve the server's system schemas and the harness routines in mtr.
+delimiter |;
+BEGIN NOT ATOMIC
+  FOR leftover IN (
+    SELECT SCHEMA_NAME FROM information_schema.SCHEMATA
+      WHERE SCHEMA_NAME NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys', 'mtr')
+  ) DO
+    EXECUTE IMMEDIATE CONCAT('DROP DATABASE IF EXISTS `', REPLACE(leftover.SCHEMA_NAME, '`', '``'), '`');
+  END FOR;
+END|
+delimiter ;|
 CREATE DATABASE test;

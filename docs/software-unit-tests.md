@@ -951,11 +951,16 @@ Build or fetch `kernel.wasm` before running any browser or Node suite:
 
 (`bash build.sh` still works as a deprecated delegator to `./run.sh setup`.)
 
-MariaDB needs `mariadbd`, `mysqltest.wasm`, and the `mysql-test/` tree:
+MariaDB's Node and browser runners use the `mariadb-test` guest image. Prepare
+its curated suite through the normal package build:
 
 ```bash
-bash packages/registry/mariadb/build-mariadb.sh
+./run.sh build mariadb-test
 ```
+
+The Node runner composes a full test image from the same package artifacts
+for `--all` and uses a private guest for its database. Set `MARIADB_TEST_IMAGE`
+to reuse a previously built test image.
 
 SQLite needs Tcl, SQLite, and the testfixture binary:
 

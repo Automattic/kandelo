@@ -22,6 +22,8 @@ function withMariaDbSource(run: (root: string, stage: string) => void): void {
     mkdirSync(join(root, "std_data"));
     writeFileSync(join(root, "main", "selected.test"), "selected");
     writeFileSync(join(root, "main", "other.test"), "other");
+    writeFileSync(join(root, "main", "helper.inc"), "sibling include");
+    writeFileSync(join(root, "main", "fixture.sql"), "sibling SQL");
     writeFileSync(join(root, "main", "README"), "not a test");
     writeFileSync(join(root, "include", "helper.inc"), "include");
     writeFileSync(join(root, "std_data", "fixture.dat"), "fixture");
@@ -53,12 +55,13 @@ describe("MariaDB test source closure", () => {
 
       expect(readFileSync(join(stage, "main/selected.test"), "utf8")).toBe("selected");
       expect(() => readFileSync(join(stage, "main/other.test"))).toThrow();
+      expect(() => readFileSync(join(stage, "main/helper.inc"))).toThrow();
       expect(readFileSync(join(stage, "include/helper.inc"), "utf8")).toBe("include");
       expect(readFileSync(join(stage, "std_data/fixture.dat"), "utf8")).toBe("fixture");
     });
   });
 
-  it("copies every .test entry in all-tests mode and ignores unrelated files", () => {
+  it("copies all tests and their sibling fixtures in all-tests mode", () => {
     withMariaDbSource((root, stage) => {
       expect(stageMariaDbTestSources(root, stage, {
         includeAll: true,
@@ -67,6 +70,8 @@ describe("MariaDB test source closure", () => {
 
       expect(readFileSync(join(stage, "main/selected.test"), "utf8")).toBe("selected");
       expect(readFileSync(join(stage, "main/other.test"), "utf8")).toBe("other");
+      expect(readFileSync(join(stage, "main/helper.inc"), "utf8")).toBe("sibling include");
+      expect(readFileSync(join(stage, "main/fixture.sql"), "utf8")).toBe("sibling SQL");
       expect(() => readFileSync(join(stage, "main/README"))).toThrow();
     });
   });
