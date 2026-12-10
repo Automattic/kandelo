@@ -2,6 +2,7 @@ import { test } from "./support/persistent-page";
 import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
 import { writeFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
 import { canvasPosition, kmsDisplaySettled, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas, type ClientRect } from "./support/kms-geometry";
 import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
@@ -660,22 +661,29 @@ test.describe("local Freeciv peer routing", () => {
         .getByRole("button", { name: "Join and play Freeciv", exact: true }).click();
       await expect.poll(() => activityTerminal(page), { timeout: 180_000 })
         .toMatch(/Bob has connected from 10\.89\.0\.2/);
-      // Prove that this is the intended local fixture rather than a lucky LAN
-      // hairpin route. Observe the browser's selected pair without rewriting SDP.
+      // Chromium can select loopback or another address assigned to this
+      // machine. Require both nominated endpoints to be local host candidates
+      // so the fixture proves a direct route without rewriting SDP.
+      const hostAddresses = Object.values(networkInterfaces())
+        .flatMap(addresses => (addresses ?? []).map(({ address }) => address));
       for (const player of [page, joiner]) {
-        await expect.poll(() => player.evaluate(async () => {
+        await expect.poll(() => player.evaluate(async addresses => {
+          const sameHost = new Set(addresses);
           for (const rtc of (globalThis as any).__freecivPeerConnections as RTCPeerConnection[]) {
             const report = await rtc.getStats();
             for (const transport of report.values()) {
               if (transport.type !== "transport" || !transport.selectedCandidatePairId) continue;
               const pair = report.get(transport.selectedCandidatePairId);
-              const addresses = [pair?.localCandidateId, pair?.remoteCandidateId]
-                .map(id => id && report.get(id)?.address);
-              if (addresses.some(address => address === "127.0.0.1" || address === "::1")) return true;
+              if (pair?.state !== "succeeded" || !pair.nominated) continue;
+              const endpoints = [pair.localCandidateId, pair.remoteCandidateId]
+                .map(id => report.get(id));
+              if (endpoints.every(candidate =>
+                candidate?.candidateType === "host" && sameHost.has(candidate.address)
+              )) return true;
             }
           }
           return false;
-        }), { timeout: 15_000 }).toBe(true);
+        }, hostAddresses), { timeout: 15_000 }).toBe(true);
       }
       await showGame(page);
       await showGame(joiner);
