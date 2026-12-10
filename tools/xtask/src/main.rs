@@ -119,6 +119,7 @@ mod source_archive_cache;
 mod source_extract;
 mod side_module_imports;
 mod stamp_abi_contract;
+mod check_rust_development;
 mod supported_program_baseline;
 mod test_failures;
 mod update_pkg_manifest;
@@ -131,7 +132,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -183,6 +184,7 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "cache-gc" => cache_gc::run(rest),
         "stamp-abi-contract" => stamp_abi_contract::run(&rest),
+        "check-rust-development" => check_rust_development::run(&rest),
         "side-module-imports" => side_module_imports::run(&rest),
         "abi-program-digest" => stamp_abi_contract::run_print(&rest),
         "check-program-baseline" => supported_program_baseline::run(&rest),
