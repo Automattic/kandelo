@@ -66,6 +66,11 @@ wasm = "mariadb-upgrade.wasm"
 name = "my_print_defaults"
 wasm = "my_print_defaults.wasm"
 
+[[outputs]]
+name = "mariadb-errmsg"
+wasm = "mariadb-errmsg.zip"
+fork_instrumentation = "disabled"
+
 [[runtime_files]]
 artifact = "share/mysql/mysql_system_tables.sql"
 guest_path = "/usr/share/mysql/mysql_system_tables.sql"

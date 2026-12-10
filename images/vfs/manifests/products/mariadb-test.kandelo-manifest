@@ -238,6 +238,7 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 /run/mysqld d 0775 101 101 chmod=always
 
 # @section server
+/usr/share/mariadb d 0755 artifact=message-catalogs package=mariadb
 /usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
 /usr/bin/mariadb f 0755 artifact=mariadb package=mariadb
 /usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb

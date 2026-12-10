@@ -23,6 +23,7 @@ outputs = [
   "mariadb-tzinfo-to-sql",
   "mariadb-upgrade",
   "my_print_defaults",
+  "mariadb-errmsg",
 ]
 source_roles = ["system-tables", "test-suite"]
 role = "runtime"

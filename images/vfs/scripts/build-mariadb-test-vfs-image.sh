@@ -42,6 +42,7 @@ for package in mariadb bash dash coreutils dinit grep diffutils perl-browser-bun
       case "$package" in
         mariadb)
           if [ ! -f "$dependency/mysqltest.wasm" ] || [ ! -f "$dependency/mariadb-dump.wasm" ] || \
+             [ ! -s "$dependency/mariadb-errmsg.zip" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables.sql" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables_data.sql" ]; then dependency=; fi
           ;;
@@ -73,18 +74,21 @@ mkdir -p -- "$(dirname "$output")"
 stage="$(mktemp -d "$(dirname "$output")/.mariadb-test-vfs.XXXXXX")"
 stage="$(realpath -- "$stage")"
 trap 'rm -rf -- "$stage"' EXIT
-node --import tsx "$SCRIPT_DIR/mariadb-test-source-copy.ts" "$stage/mysql-test" "$suite"
+node --import tsx "$SCRIPT_DIR/mariadb-test-source-copy.ts" "$stage/mysql-test" "$suite" \
+  "$stage/bootstrap-fixtures"
+unzip -q "$WASM_POSIX_DEP_MARIADB_DIR/mariadb-errmsg.zip" -d "$stage/message-catalogs"
 
-# Use the upstream MTR engine and statistics defaults in both test hosts.
+# Use shared upstream MTR defaults in both test hosts.
 test_config=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
 cp -- "$test_config" "$stage/my.cnf"
 printf '\n' >> "$stage/my.cnf"
 awk '
   /^[[:space:]]*default-storage-engine[[:space:]]*=/ { engine++; print }
   /^[[:space:]]*use_stat_tables[[:space:]]*=/ { stats++; print }
-  END { if (engine != 1 || stats != 1) exit 1 }
+  /^[[:space:]]*log-bin-trust-function-creators[[:space:]]*=/ { functions++; print }
+  END { if (engine != 1 || stats != 1 || functions != 1) exit 1 }
 ' "$stage/mysql-test/include/default_mysqld.cnf" >> "$stage/my.cnf" || {
-  echo "ERROR: expected one storage-engine and one statistics setting in upstream MTR config" >&2
+  echo "ERROR: expected one engine, statistics, and function-creator setting in upstream MTR config" >&2
   exit 1
 }
 
@@ -94,7 +98,12 @@ tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
   cat "$tables/mysql_system_tables.sql"
   printf '\n'
   cat "$tables/mysql_system_tables_data.sql"
-  printf '\nCREATE DATABASE IF NOT EXISTS test;\n'
+  printf '\n'
+  cat "$stage/bootstrap-fixtures/mysql_test_data_timezone.sql"
+  printf '\n'
+  cat "$stage/bootstrap-fixtures/mysql_test_db.sql"
+  # mysql-test-run retains the test database grants and removes anonymous accounts.
+  printf "\nDELETE FROM mysql.global_priv WHERE user = '';\n"
 } > "$stage/bootstrap.sql"
 
 # Treat mysqltest comment lines as MTR's SQL bootstrap converter does. The
@@ -126,7 +135,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --standalone-product --resolver-artifacts --max-size "$((256 * 1024 * 1024))" --compress \
   "${programs[@]}" --artifact "bootstrap-sql=$stage/bootstrap.sql" \
   --artifact "test-server-config=$stage/my.cnf" \
-  --artifact "mtr-schema=$stage/mtr-schema.sql" \
+  --artifact "message-catalogs=$stage/message-catalogs" --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \
   -o "$disk"
 node --import tsx scripts/check-image-layout.ts "$disk"

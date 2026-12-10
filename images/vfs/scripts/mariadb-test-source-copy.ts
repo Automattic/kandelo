@@ -148,17 +148,23 @@ export function stageMariaDbTestSources(
 
 const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
 if (import.meta.url === invokedPath) {
-  const [destination, mode] = process.argv.slice(2);
-  if (!destination || (mode !== "curated" && mode !== "all")) {
-    throw new Error("Usage: mariadb-test-source-copy.ts DESTINATION curated|all");
+  const [destination, mode, bootstrapFixtures] = process.argv.slice(2);
+  if (!destination || !bootstrapFixtures || (mode !== "curated" && mode !== "all")) {
+    throw new Error("Usage: mariadb-test-source-copy.ts DESTINATION curated|all BOOTSTRAP_FIXTURES");
   }
   const repo = fileURLToPath(new URL("../../..", import.meta.url));
   const installed = join(repo, "packages/registry/mariadb/mariadb-install/mysql-test");
-  const suite = existsSync(installed) ? installed : join(ensureSourceExtract("mariadb", repo), "mysql-test");
+  const pinnedSource = ensureSourceExtract("mariadb", repo);
+  const suite = existsSync(installed) ? installed : join(pinnedSource, "mysql-test");
   const includeAll = mode === "all";
   const count = stageMariaDbTestSources(suite, destination, {
     includeAll,
     curatedTests: includeAll ? [] : curatedMariaDbTestNames(),
   });
+  mkdirSync(bootstrapFixtures, { recursive: true });
+  for (const name of ["mysql_test_data_timezone.sql", "mysql_test_db.sql"]) {
+    const source = requireRegularTestSource(join(pinnedSource, "scripts", name));
+    writeFileSync(join(bootstrapFixtures, name), source);
+  }
   console.log(`Staged ${count} MariaDB .test fixtures`);
 }
