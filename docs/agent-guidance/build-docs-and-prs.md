@@ -180,9 +180,13 @@ validate." The full sequence (see `validation.md` for detail):
 git submodule update --init --recursive           # musl, Rust libc, libc-test, os-test
 # if libc/musl exists but is a stray partial dir: rm -rf libc/musl && git submodule update --init libc/musl
 ./run.sh build kernel <target>...                 # what the task uses (see above)
+./run.sh partial shell <pkg>...                   # a bootable shell with only the packages the task runs
 scripts/dev-shell.sh bash scripts/build-programs.sh # local-binaries/{programs,test-fixtures}/ that Vitest loads
 ```
 
+Use the partial shell when the task runs packages in Kandelo: it builds the
+named packages and their dependencies and composes them on the rootfs base
+([partial images](packages-and-builds.md#partial-images-are-development-builds)).
 Run `./run.sh setup --all` instead only when the work needs the whole
 supported graph, such as running the full suites.
 
