@@ -210,6 +210,14 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 # @section fixtures
 /var/lib/kandelo-tests/mariadb/include d 0755 artifact=mysql-test artifact_src=include package=mariadb
 /var/lib/kandelo-tests/mariadb/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
+# Main imports these files from other upstream suites, including nested XA helpers.
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepare_connection.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepare_connection.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepare_disconnect.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepare_disconnect.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepared_do_and_restart.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepared_do_and_restart.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/ctype_cp932_binlog.test f 0644 artifact=mysql-test artifact_src=suite/binlog/include/ctype_cp932_binlog.test package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/t/binlog_xa_prepared.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/t/binlog_xa_prepared.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/funcs_1/include/show_connection.inc f 0644 artifact=mysql-test artifact_src=suite/funcs_1/include/show_connection.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/innodb/include/wait_all_purged.inc f 0644 artifact=mysql-test artifact_src=suite/innodb/include/wait_all_purged.inc package=mariadb
 
 # @section layout
 /tmp d 1777 chmod=always
@@ -227,13 +235,15 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 # Keep the mysql-test vardir outside the server datadir so schema cleanup
 # cannot remove its scratch files. SQL ../../tmp and ../../std_data paths
 # resolve inside the vardir, as they do under upstream mysql-test-run.
+/var/lib/kandelo-tests/mariadb/t l 0777 target=main
 /var/lib/kandelo-tests/mariadb/var d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/my.cnf f 0644 artifact=test-server-config
 /var/lib/kandelo-tests/mariadb/var/mysqld.1/data d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/mysqld.1/data/mysql d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/tmp d 0775 101 101
 /var/lib/kandelo-tests/mariadb/var/log d 0775 101 101
-/var/lib/kandelo-tests/mariadb/var/std_data l 0777 target=/var/lib/kandelo-tests/mariadb/std_data
+# Upstream MTR copies these inputs into its vardir for SQL file loading.
+/var/lib/kandelo-tests/mariadb/var/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
 /var/log/mysql d 0775 101 101
 /run/mysqld d 0775 101 101 chmod=always
 

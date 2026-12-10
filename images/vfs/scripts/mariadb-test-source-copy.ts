@@ -8,7 +8,7 @@ import {
   readdirSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureSourceExtract } from "./source-extract-helper";
 
@@ -56,12 +56,12 @@ const fixtureMounts = [
   ...readProductManifest("mariadb-test#all"),
   ...readProductManifest("mariadb-test#fixtures"),
 ].map(entry => {
-  if (entry.kind !== "node" || entry.type !== "d" || !entry.artifactSource) {
-    throw new Error("MariaDB test manifest needs staged fixture directories");
+  if (entry.kind !== "node" || (entry.type !== "d" && entry.type !== "f") || !entry.artifactSource) {
+    throw new Error("MariaDB test manifest needs staged fixture files or directories");
   }
-  return { path: entry.path, source: entry.artifactSource, id: entry.id };
+  return { path: entry.path, source: entry.artifactSource, id: entry.id, type: entry.type };
 });
-const testMount = fixtureMounts.find(entry => entry.id === "tests");
+const testMount = fixtureMounts.find(entry => entry.id === "tests" && entry.type === "d");
 if (!testMount) throw new Error("MariaDB test manifest is missing the test mount");
 const testRoot = testMount.path;
 const testSource = testMount.source;
@@ -139,7 +139,11 @@ export function stageMariaDbTestSources(
   for (const mount of fixtureMounts) {
     if (mount === testMount) continue;
     const source = join(mysqlTestDir, mount.source);
-    if (copyFixtureTree(source, join(destination, mount.source)) === 0) {
+    const target = join(destination, mount.source);
+    if (mount.type === "f") {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, requireRegularTestSource(source));
+    } else if (copyFixtureTree(source, target) === 0) {
       throw new Error(`Required MariaDB test fixture tree is empty: ${source}`);
     }
   }
