@@ -4,7 +4,7 @@
 package_test_copy_recipe() {
     local authority="$1" fixture_repo="$2" package="$3"
     mkdir -p "$fixture_repo/packages/registry/$package" \
-        "$fixture_repo/scripts" "$fixture_repo/sdk"
+        "$fixture_repo/scripts" "$fixture_repo/sdk/src"
     cp "$authority/packages/registry/$package/package.toml" \
         "$fixture_repo/packages/registry/$package/"
     cp "$authority/packages/registry/$package/build-$package.sh" \
@@ -12,6 +12,7 @@ package_test_copy_recipe() {
     cp "$authority/scripts/package-build-roots.sh" \
         "$authority/scripts/package-source-metadata.py" "$fixture_repo/scripts/"
     cp "$authority/sdk/activate.sh" "$fixture_repo/sdk/"
+    cp "$authority/sdk/src/refresh-gnu-config.py" "$fixture_repo/sdk/src/"
 }
 
 # Copy the artifact guards into a fixture repository. They read a module's

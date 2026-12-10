@@ -4,6 +4,7 @@ export const MARIADB_TEST_IMAGE_URL = "/mariadb-test.kandelo-disk";
 
 export function mariaDbTestEnvironment(port: number): string[] {
   const vardir = `${MARIADB_TEST_ROOT}/var`;
+  const client = (name: string) => `/usr/bin/${name} --defaults-file=${vardir}/my.cnf`;
   return [
     "HOME=/tmp", "PATH=/usr/bin:/bin", "TMPDIR=/tmp",
     `MYSQL_TEST_DIR=${MARIADB_TEST_ROOT}`,
@@ -17,6 +18,16 @@ export function mariaDbTestEnvironment(port: number): string[] {
     `MYSQLD_CMD=/usr/sbin/mariadbd --no-defaults --datadir=${vardir}/mysqld.1/data`,
     "MYSQLD_BOOTSTRAP_CMD=/usr/sbin/mariadbd --no-defaults --bootstrap",
     `MYSQL=/usr/bin/mariadb --no-defaults --protocol=tcp --host=127.0.0.1 --port=${port} --user=root`,
+    `MYSQLADMIN=${client("mariadb-admin")}`,
+    `MYSQL_BINLOG=${client("mariadb-binlog")} --local-load=${vardir}/tmp`,
+    `MYSQL_CHECK=${client("mariadb-check")}`,
+    `MYSQL_DUMP=${client("mariadb-dump")} --defaults-group-suffix=.1`,
+    `MYSQL_SHOW=${client("mariadb-show")}`,
+    `MYSQL_SLAP=${client("mariadb-slap")}`,
+    `MYSQL_UPGRADE=${client("mariadb-upgrade")}`,
+    `MYSQL_TEST=${client("mysqltest")}`,
+    "MYSQL_MY_PRINT_DEFAULTS=/usr/bin/my_print_defaults",
+    "MYSQL_TZINFO_TO_SQL=/usr/bin/mariadb-tzinfo-to-sql",
     "MTR_PERL=/usr/bin/perl",
     "MYSQL_BINDIR=/usr/bin", "MYSQL_SHAREDIR=/usr/share", "MYSQL_LIBDIR=/usr/lib",
   ];

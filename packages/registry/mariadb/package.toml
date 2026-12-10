@@ -30,6 +30,42 @@ wasm = "mariadb.wasm"
 name = "mysqltest"
 wasm = "mysqltest.wasm"
 
+[[outputs]]
+name = "mariadb-admin"
+wasm = "mariadb-admin.wasm"
+
+[[outputs]]
+name = "mariadb-binlog"
+wasm = "mariadb-binlog.wasm"
+
+[[outputs]]
+name = "mariadb-check"
+wasm = "mariadb-check.wasm"
+
+[[outputs]]
+name = "mariadb-dump"
+wasm = "mariadb-dump.wasm"
+
+[[outputs]]
+name = "mariadb-show"
+wasm = "mariadb-show.wasm"
+
+[[outputs]]
+name = "mariadb-slap"
+wasm = "mariadb-slap.wasm"
+
+[[outputs]]
+name = "mariadb-tzinfo-to-sql"
+wasm = "mariadb-tzinfo-to-sql.wasm"
+
+[[outputs]]
+name = "mariadb-upgrade"
+wasm = "mariadb-upgrade.wasm"
+
+[[outputs]]
+name = "my_print_defaults"
+wasm = "my_print_defaults.wasm"
+
 [[runtime_files]]
 artifact = "share/mysql/mysql_system_tables.sql"
 guest_path = "/usr/share/mysql/mysql_system_tables.sql"

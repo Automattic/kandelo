@@ -11,3 +11,4 @@ BEGIN NOT ATOMIC
 END|
 delimiter ;|
 CREATE DATABASE test;
+TRUNCATE TABLE mtr.test_suppressions;

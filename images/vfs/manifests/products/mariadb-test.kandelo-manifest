@@ -3,6 +3,7 @@
 
 # @section bootstrap
 /etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=mariadb-test
+/etc/mariadb/mtr-schema.sql f 0644 artifact=mtr-schema package=mariadb-test
 
 # @section commands
 /bin/bash f 0755 artifact=bash package=bash
@@ -241,6 +242,17 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 /usr/bin/mariadb f 0755 artifact=mariadb package=mariadb
 /usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb
 /etc/mariadb d 0755
+
+# @section maintenance
+/usr/bin/mariadb-admin f 0755 artifact=mariadb-admin.wasm package=mariadb
+/usr/bin/mariadb-binlog f 0755 artifact=mariadb-binlog.wasm package=mariadb
+/usr/bin/mariadb-check f 0755 artifact=mariadb-check.wasm package=mariadb
+/usr/bin/mariadb-dump f 0755 artifact=mariadb-dump.wasm package=mariadb
+/usr/bin/mariadb-show f 0755 artifact=mariadb-show.wasm package=mariadb
+/usr/bin/mariadb-slap f 0755 artifact=mariadb-slap.wasm package=mariadb
+/usr/bin/mariadb-tzinfo-to-sql f 0755 artifact=mariadb-tzinfo-to-sql.wasm package=mariadb
+/usr/bin/mariadb-upgrade f 0755 artifact=mariadb-upgrade.wasm package=mariadb
+/usr/bin/my_print_defaults f 0755 artifact=my_print_defaults.wasm package=mariadb
 
 # @section services
 /etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/boot
