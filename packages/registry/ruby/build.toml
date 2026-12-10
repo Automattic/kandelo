@@ -19,7 +19,11 @@ inputs = [
   "scripts/guest-build.ts",
   "host/src",
   "cargo:runtime-core",
+  # Ruby's fibers use the continuation provider, a Rust static library that
+  # its build-archive.sh builds for the Kandelo no_std target.
+  "cargo:kandelo-continuation",
+  "sdk/rust/wasm32-unknown-kandelo.json",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 25
+revision    = 26

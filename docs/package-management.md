@@ -3252,7 +3252,7 @@ Declarations in the registry:
 
 | Package | Config | Caller |
 |---|---|---|
-| ruby | `prot_none = "accept-unenforced"`, `prot_none_max = 65536` | `cont.c` fiber stack guard pages (fibers themselves still fail with `ENOSYS`: the Kandelo coroutine backend has no context switch). GC compaction, whose read barrier would need real protection and uses requests of the same size, is compiled out (`GC.compact` raises `NotImplementedError`). See `packages/registry/ruby/README.md`. |
+| ruby | `prot_none = "accept-unenforced"`, `prot_none_max = 65536` | `cont.c` fiber stack guard pages; fibers run on the SDK continuation provider. GC compaction, whose read barrier would need real protection and uses requests of the same size, is compiled out (`GC.compact` raises `NotImplementedError`). See `packages/registry/ruby/README.md`. |
 | quickshell | `prot_none = "accept-unenforced"` | Qt QML's V4 `OSAllocator::decommit` makes released JS heap pages `PROT_NONE` after `MADV_DONTNEED` and crashes if that fails. Its executable-memory probe (`PROT_READ\|PROT_EXEC`) stays `ENOTSUP`, which keeps the QML JIT off. |
 | file | `read_only = "accept-unenforced"` | libmagic's `apprentice_map` seals a loaded compiled magic database (`.mgc`) with `PROT_READ` as hardening and refuses the database if that fails. Nothing writes the map afterwards. Text databases, such as the shipped `/usr/share/misc/magic`, never reach the call. |
 
