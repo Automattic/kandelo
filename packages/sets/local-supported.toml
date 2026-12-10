@@ -1368,6 +1368,10 @@ name = "rustc"
 class = "user-software"
 
 [[packages]]
+name = "rustc-browser-bundle"
+class = "browser-product"
+
+[[packages]]
 name = "rust-tools-docs"
 class = "browser-product"
 

@@ -1,6 +1,6 @@
 //! Derive the installed Rust SDK identity from the selected shell artifacts.
 
-use super::{Content, Entry, artifact, compose::Selection, read_entries, rootfs_packages};
+use super::{Content, Entry, archives::copy_zstd_member, artifact, compose::Selection, read_entries, rootfs_packages};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -109,9 +109,24 @@ pub(super) fn prepare<'a>(
             rootfs_packages::MAX_ARTIFACT,
             "Rust SDK component",
         )?;
-        components.insert(name.clone(), format!("{:x}", Sha256::digest(bytes)));
+        let is_zstd = matches!(&entry.content, Content::Archive(archive) if archive.is_zstd());
+        let digest = component_digest(&bytes, is_zstd)
+            .map_err(|error| format!("{}: Rust SDK component {name}: {error}", entry.location))?;
+        components.insert(name.clone(), digest);
     }
     serialize(&schema, &components).map(Some)
+}
+
+fn component_digest(bytes: &[u8], is_zstd: bool) -> Result<String, String> {
+    // A single-file wrapper changes the download, but the component identity
+    // records the bytes installed at the executable's guest path.
+    let mut digest = Sha256::new();
+    if is_zstd {
+        copy_zstd_member(bytes, &mut digest)?;
+    } else {
+        digest.update(bytes);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
@@ -148,6 +163,17 @@ mod tests {
         let fixture_json: serde_json::Value = serde_json::from_str(fixture).unwrap();
         let components = serde_json::from_value(fixture_json["components"].clone()).unwrap();
         assert_eq!(serialize(&schema, &components).unwrap(), fixture.as_bytes());
+    }
+
+    #[test]
+    fn zstd_tool_download_uses_the_installed_bytes_for_identity() {
+        let tool = b"instrumented wasm";
+        let compressed = zstd::bulk::compress(tool, 9).unwrap();
+        assert_eq!(
+            component_digest(&compressed, true).unwrap(),
+            component_digest(tool, false).unwrap(),
+        );
+        assert!(component_digest(b"truncated download", true).is_err());
     }
 
     #[test]
