@@ -525,8 +525,10 @@ What each producer step does to keep its bytes a function of its inputs:
   boot an export stamped the same way as the final image; the opcache
   prewarm does.
 - **Prewarmed PHP opcache** (`images/vfs/scripts/opcache-prewarm.ts`). The
-  build boots Kandelo, compiles every `.php` with PHP's file cache, and ships
-  the `.bin` files under `/var/cache/opcache`. Upstream opcache writes its
+  build boots Kandelo and compiles the PHP source through the same PHP-FPM
+  executable that runs the image. The file-cache identity includes functions
+  registered by the SAPI. The image ships the resulting `.bin` files under
+  `/var/cache/opcache`. Upstream opcache writes its
   shared-memory bookkeeping into each file; with
   `opcache.validate_timestamps=1` that includes the compile's wall-clock
   second (`dynamic_members.revalidate`), which the file-cache loader never

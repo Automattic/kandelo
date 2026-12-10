@@ -9,8 +9,10 @@ import {
 } from "../src/vfs/image-helpers";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { prewarmOpcache } from "../../images/vfs/scripts/opcache-prewarm";
+import { startOpcacheCompiler } from "../../images/vfs/scripts/opcache-fpm";
 
 const phpPath = tryResolveBinary("programs/php/php.wasm");
+const phpFpmPath = tryResolveBinary("programs/php/php-fpm.wasm");
 const OPCACHE_AVAILABLE =
   !!phpPath && existsSync(phpPath);
 
@@ -95,6 +97,40 @@ describe.skipIf(!OPCACHE_AVAILABLE)("opcache prewarmer", () => {
       }
     }
   }, 60_000);
+
+  it.skipIf(!phpFpmPath)("warms the cache consumed by the packaged PHP-FPM executable", async () => {
+    const fs = createPrewarmFs();
+    const owner = { uid: 65534, gid: 65534 };
+    const php = new Uint8Array(readFileSync(phpPath!));
+    const phpFpm = new Uint8Array(readFileSync(phpFpmPath!));
+    const kernelPath = tryResolveBinary("kernel.wasm")!;
+    const kernel = new Uint8Array(readFileSync(kernelPath));
+    const filename = "/srv/www/hit.php";
+    writeVfsFile(fs, filename, "<?php function fpm_cache_test() { return 1; }\n");
+    expect(await prewarmOpcache(fs, {
+      sourceRoots: ["/srv/www"], label: "fpm-sapi-cache-test", cacheOwner: owner,
+      programs: { php, phpFpm, kernel },
+    })).toBe(1);
+
+    // Invalid source forces the second FPM instance to find the prewarmed
+    // bytecode under its own SAPI identity.
+    writeVfsFile(fs, filename, "<?php this is invalid php ;\n");
+    const chunks: Buffer[] = [];
+    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(), maxWorkers: 8,
+      onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
+    });
+    try {
+      await host.init(kernel.buffer);
+      const compile = await startOpcacheCompiler(host, phpFpm.buffer, PHP_RUNTIME_INI_ARGS, owner,
+        async (_phase, args, stdin) => {
+          expect(await host.spawn(php.buffer, ["php", ...args], { stdin, env: ["HOME=/tmp"] })).toBe(0);
+          return Buffer.concat(chunks);
+        });
+      expect(await compile("read prewarmed entry", [filename])).toBe(1);
+    } finally {
+      await host.destroy();
+    }
+  }, 120_000);
 
   // On 32-bit targets PHP 8.5.12 stores a process-local pointer to a
   // constant's attributes in the file cache (php/php-src#24745). A later
