@@ -29,6 +29,7 @@ describe("getaddrinfo override", () => {
 
     // NULL name should return loopback
     expect(stdout).toContain("OK: NULL name resolved to 127.0.0.1");
+    expect(stdout).toContain("OK: local resolution respects address family and passive flags");
 
     // Hostname should resolve via syscall #140 → FetchNetworkBackend → 198.18.0.0/15
     expect(stdout).toContain("OK: example.com resolved to 198.18.");

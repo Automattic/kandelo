@@ -5771,6 +5771,12 @@ Loopback addresses are scoped to one Kandelo machine, but not every socket path 
 
 Routed virtual IPv4 addresses are explicit backend addresses. For example, the browser network lab attaches separate machines to addresses such as `10.88.0.2`, `10.88.0.3`, and `10.88.0.4`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
 
+libc resolves `localhost` inside the guest. It returns IPv4 and IPv6 loopback
+addresses according to the requested address family, even on an offline
+machine. A null node name likewise returns loopback addresses, or wildcard
+addresses when the caller sets `AI_PASSIVE`. Egress hostname resolution still
+uses the host's IPv4 resolver.
+
 ### Local Virtual Network
 
 Package-owned [session procedures](package-sessions.md) describe optional
