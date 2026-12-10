@@ -944,6 +944,12 @@ fn run_compiler_passthrough_capturing_stderr(
 /// Compile the link-time glue for an executable link into a temporary
 /// directory. Returns the objects (in link order) and the directory holding
 /// them, or `None` when this invocation is not an executable link.
+///
+/// A `dry_run` (`-###`, see `is_dry_run`) compiles nothing. The objects
+/// are empty files in the directory instead: the printed link names the
+/// glue objects where a real link would compile them, and clang, which
+/// checks that a link's inputs exist even when it only prints the link,
+/// finds them.
 pub fn compile_executable_glue(
     user_args: &[String],
     toolchain: &Toolchain,
@@ -951,6 +957,7 @@ pub fn compile_executable_glue(
     language: Language,
     executable_linker: Option<LinkerPreparation>,
     fiction_selections: &[crate::fictions::Selection],
+    dry_run: bool,
 ) -> Result<Option<(Glue, TempDir)>> {
     if !matches!(
         executable_linker,
@@ -985,7 +992,7 @@ pub fn compile_executable_glue(
     if !cxx_sources.is_empty() {
         compiles.push(build_cxx_glue_compile_args(&cxx_sources, toolchain, arch));
     }
-    for args in &compiles {
+    for args in compiles.iter().filter(|_| !dry_run) {
         // The glue is the SDK's code, compiled with the SDK's flags: a
         // caller's CCC_OVERRIDE_OPTIONS edits the caller's own clang jobs,
         // not this one. (It could also move this compile's working
@@ -1025,26 +1032,9 @@ pub fn compile_executable_glue(
     for selection in fiction_selections {
         let name = crate::fictions::source_name(selection);
         let source = dir.path().join(&name);
-        std::fs::write(&source, crate::fictions::source(selection))
-            .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
         let source_text = source.to_string_lossy().into_owned();
-        let mut args = glue_compile_base(toolchain, arch);
-        args.push("-iquote".into());
-        args.push(toolchain.glue_dir.clone());
-        args.extend(["-O2", "-x", "c", "-c"].map(String::from));
-        args.push(source_text.clone());
-        let result = run_without_env(
-            &toolchain.cc,
-            &args,
-            Some(dir.path()),
-            &["CCC_OVERRIDE_OPTIONS"],
-        );
-        if result.exit_code != 0 {
-            return Err(format!(
-                "compiling the declared fiction {} failed:\n{}",
-                selection.fiction.name,
-                result.stderr.trim()
-            ));
+        if !dry_run {
+            compile_fiction(selection, &source, toolchain, arch, dir.path())?;
         }
         objects.fictions.push(object(&source_text));
         let library = crate::fictions::support_library(selection).to_string();
@@ -1052,7 +1042,45 @@ pub fn compile_executable_glue(
             objects.fiction_libraries.push(library);
         }
     }
+    if dry_run {
+        for object in objects
+            .leading
+            .iter()
+            .chain(&objects.loader)
+            .chain(&objects.fallback)
+            .chain(&objects.fictions)
+        {
+            std::fs::write(object, b"")
+                .map_err(|error| format!("cannot write {object}: {error}"))?;
+        }
+    }
     Ok(Some((objects, dir)))
+}
+
+/// Write a declared fiction's source to `source` and compile it in `dir`.
+fn compile_fiction(
+    selection: &crate::fictions::Selection,
+    source: &std::path::Path,
+    toolchain: &Toolchain,
+    arch: WasmArch,
+    dir: &std::path::Path,
+) -> Result<()> {
+    std::fs::write(source, crate::fictions::source(selection))
+        .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
+    let mut args = glue_compile_base(toolchain, arch);
+    args.push("-iquote".into());
+    args.push(toolchain.glue_dir.clone());
+    args.extend(["-O2", "-x", "c", "-c"].map(String::from));
+    args.push(source.to_string_lossy().into_owned());
+    let result = run_without_env(&toolchain.cc, &args, Some(dir), &["CCC_OVERRIDE_OPTIONS"]);
+    if result.exit_code != 0 {
+        return Err(format!(
+            "compiling the declared fiction {} failed:\n{}",
+            selection.fiction.name,
+            result.stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 pub fn prepare_executable_linker(
@@ -1543,6 +1571,15 @@ fn write_output(path: &str, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {path}: {error}"))
 }
 
+/// Does this invocation only print the jobs it would run (`-###`)? Clang
+/// runs nothing then, so the SDK compiles nothing either: not its glue, and
+/// not the compiler plugin, whose path the printed compile jobs name. The
+/// traces that decide the link's SDK flags are themselves `-###` runs and
+/// still run, so the printed link is the link a real run would make.
+pub fn is_dry_run(user_args: &[String]) -> bool {
+    user_args.iter().any(|arg| arg == "-###")
+}
+
 /// Does this invocation compile anything (and so need the facts plugin)?
 pub fn may_compile(user_args: &[String], arch: WasmArch) -> Result<bool> {
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
@@ -1578,8 +1615,14 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         Language::C => toolchain.cc.clone(),
         Language::Cxx => toolchain.cxx.clone(),
     };
+    let dry_run = is_dry_run(user_args);
     if may_compile(user_args, arch)? {
-        toolchain.calltypes_plugin = Some(crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?);
+        // A dry run prints the plugin's path; only a compile loads it.
+        toolchain.calltypes_plugin = Some(if dry_run {
+            crate::plugin::locate_calltypes_plugin(&toolchain.cc)?
+        } else {
+            crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?
+        });
     }
     let executable_linker =
         prepare_executable_linker(user_args, &mut toolchain, arch, language, &compiler)?;
@@ -1594,6 +1637,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         language,
         executable_linker,
         &fiction_selections,
+        dry_run,
     )?;
     // An executable link links the glue, and carries the glue's digest.
     let abi_contract = glue

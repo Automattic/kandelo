@@ -38,6 +38,11 @@ pub fn ensure_calltypes_plugin(_compiler: &str) -> Result<CallTypesPlugin> {
     Ok(override_plugin()?.unwrap_or(CallTypesPlugin::BuiltIn))
 }
 
+#[cfg(target_os = "kandelo")]
+pub fn locate_calltypes_plugin(compiler: &str) -> Result<CallTypesPlugin> {
+    ensure_calltypes_plugin(compiler)
+}
+
 #[cfg(not(target_os = "kandelo"))]
 pub use host::*;
 
@@ -119,6 +124,25 @@ mod host {
             .to_string())
     }
 
+    /// The plugin's cache directory, its directory for this toolchain, and
+    /// the plugin file in it.
+    fn plugin_location(compiler: &str) -> Result<(String, String, String)> {
+        let cache_root = join(&join(&sdk_root()?, ".build"), "calltypes-plugin");
+        let dir = join(&cache_root, &calltypes_plugin_key(compiler)?);
+        let plugin = join(&dir, plugin_file_name());
+        Ok((cache_root, dir, plugin))
+    }
+
+    /// Where the plugin for this toolchain is, or will be once a compile
+    /// builds it, without building it: for a command that only prints the
+    /// jobs it would run (`-###`).
+    pub fn locate_calltypes_plugin(compiler: &str) -> Result<CallTypesPlugin> {
+        if let Some(plugin) = override_plugin()? {
+            return Ok(plugin);
+        }
+        Ok(CallTypesPlugin::Library(plugin_location(compiler)?.2))
+    }
+
     /// The plugin for this toolchain, building it first if needed.
     /// Concurrent first compiles (make -j) build it once: one holds a lock
     /// file, the rest wait for the published directory.
@@ -126,9 +150,7 @@ mod host {
         if let Some(plugin) = override_plugin()? {
             return Ok(plugin);
         }
-        let cache_root = join(&join(&sdk_root()?, ".build"), "calltypes-plugin");
-        let dir = join(&cache_root, &calltypes_plugin_key(compiler)?);
-        let plugin = join(&dir, plugin_file_name());
+        let (cache_root, dir, plugin) = plugin_location(compiler)?;
         if Path::new(&plugin).exists() {
             return Ok(CallTypesPlugin::Library(plugin));
         }
