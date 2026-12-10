@@ -7,7 +7,7 @@
  * backend (Node.js dns.lookup or browser synthetic IP).
  *
  * Resolution pipeline:
- *   1. NULL/empty name → loopback or wildcard (AI_PASSIVE)
+ *   1. NULL/empty name or localhost → local IPv4 and IPv6 addresses
  *   2. Numeric IP literal → __lookup_ipliteral() (no syscall)
  *   3. Hostname → syscall(SYS_getaddrinfo, name, result_buf) → 4 bytes IPv4
  */
@@ -20,48 +20,41 @@
 #include "lookup.h"
 #include "syscall.h"
 
+static int local_addresses(struct address buf[static 2], int family, int flags)
+{
+	int count = 0;
+	if (flags & AI_PASSIVE) {
+		if (family != AF_INET6)
+			buf[count++] = (struct address){ .family = AF_INET };
+		if (family != AF_INET)
+			buf[count++] = (struct address){ .family = AF_INET6 };
+	} else {
+		if (family != AF_INET6)
+			buf[count++] = (struct address){ .family = AF_INET, .addr = { 127, 0, 0, 1 } };
+		if (family != AF_INET)
+			buf[count++] = (struct address){ .family = AF_INET6, .addr = { [15] = 1 } };
+	}
+	return count;
+}
+
 int __lookup_name(struct address buf[static MAXADDRS], char canon[static 256],
                   const char *name, int family, int flags)
 {
 	*canon = 0;
 
-	/* 1. NULL or empty name: return loopback or wildcard */
-	if (!name || !*name) {
-		if (family == AF_INET6) return EAI_FAMILY;
-		buf[0].family = AF_INET;
-		buf[0].scopeid = 0;
-		memset(buf[0].addr, 0, 16);
-		if (!(flags & AI_PASSIVE)) {
-			/* loopback: 127.0.0.1 */
-			buf[0].addr[0] = 127;
-			buf[0].addr[3] = 1;
-		}
-		/* else: wildcard 0.0.0.0 (already zeroed) */
-		buf[0].sortkey = 0;
-		return 1;
-	}
+	if (!name || !*name) return local_addresses(buf, family, flags);
 
-	/* 2. "localhost" → return 127.0.0.1 without network lookup */
+	/* A named loopback does not use a wildcard, even with AI_PASSIVE. */
 	if (!strcmp(name, "localhost")) {
-		if (family == AF_INET6) return EAI_FAMILY;
-		buf[0].family = AF_INET;
-		buf[0].scopeid = 0;
-		memset(buf[0].addr, 0, 16);
-		buf[0].addr[0] = 127;
-		buf[0].addr[3] = 1;
-		buf[0].sortkey = 0;
-		size_t namelen = strlen(name);
-		if (namelen >= 256) namelen = 255;
-		memcpy(canon, name, namelen);
-		canon[namelen] = 0;
-		return 1;
+		memcpy(canon, "localhost", sizeof "localhost");
+		return local_addresses(buf, family, 0);
 	}
 
-	/* 3. Numeric IP literal */
+	/* Numeric IP literal */
 	int r = __lookup_ipliteral(buf, name, family);
 	if (r) return r; /* 1 = success, positive EAI_* = error, 0 = not literal */
 
-	/* 4. Hostname: delegate to host via syscall */
+	/* External hostname: delegate to the IPv4 host resolver. */
 	if (family == AF_INET6) return EAI_FAMILY;
 
 	unsigned char result[4];
