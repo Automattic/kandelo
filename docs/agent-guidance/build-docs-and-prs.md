@@ -13,7 +13,7 @@ commands should run from repo-declared tools, not undeclared host state.
 Use the canonical dev shell for build and verification:
 
 ```bash
-scripts/dev-shell.sh ./run.sh setup
+scripts/dev-shell.sh ./run.sh build kernel ruby   # just what the task uses
 scripts/dev-shell.sh bash
 ```
 
@@ -137,6 +137,38 @@ does not make previously linked programs current.
 (`bash build.sh` still works as a deprecated delegator to
 `./run.sh setup`.)
 
+### Build only what the task needs
+
+A full build is rarely the right first step. `./run.sh setup` and
+`./run.sh local-build` build every package the VFS products and browser app
+demand, and `setup --all` builds every supported package. On a cold cache
+that is hours of work, most of it unrelated to the change. Build the
+smallest set that supports the claim you need to make:
+
+- **One package and its dependencies:** `./run.sh build <target>` for the
+  named targets (`./run.sh list`), or `cargo xtask bootstrap <pkg>` in the dev
+  shell for any registry package. Both build what is missing and reuse the
+  shared cache for the rest. Prefer them to `cargo xtask build-deps resolve
+  <pkg>`, which skips the engine's preparation: in a fresh worktree an
+  image-building package such as `rootfs` then fails on a missing
+  `local-binaries/kandelo_image_module32.wasm`.
+- **The kernel after a kernel edit:** `./run.sh build kernel`.
+- **A package in a running system:** a partial image
+  (`./run.sh partial <image> <pkg>...`; see
+  [partial images](packages-and-builds.md#partial-images-are-development-builds)).
+- **The products, the browser app or the suites as a whole:** `setup` or
+  `local-build`, the same cases that call for full images.
+
+Before a long build, look at what it will do. `./run.sh local-build --plan`
+previews a product build: cache hits, nodes to build and an estimated time.
+A package resolve prints each package as it starts. If it begins building a
+large closure the task does not use, such as LLVM and clang or the build
+image, stop and find out why. Usually a declared dependency is heavier than
+the step needs, and the fix is to depend on something smaller, not to wait.
+
+Tell the user which targets you are building and that they can ask for a
+full build, as for partial images.
+
 ### First build in a fresh checkout or worktree
 
 A new `git worktree` does not inherit submodules, a musl sysroot, `node_modules`,
@@ -147,9 +179,16 @@ validate." The full sequence (see `validation.md` for detail):
 ```bash
 git submodule update --init --recursive           # musl, Rust libc, libc-test, os-test
 # if libc/musl exists but is a stray partial dir: rm -rf libc/musl && git submodule update --init libc/musl
-./run.sh setup --all                              # Check SDKs; build supported packages, rootfs, and host
+./run.sh build kernel <target>...                 # what the task uses (see above)
+./run.sh partial shell <pkg>...                   # a bootable shell with only the packages the task runs
 scripts/dev-shell.sh bash scripts/build-programs.sh # local-binaries/{programs,test-fixtures}/ that Vitest loads
 ```
+
+Use the partial shell when the task runs packages in Kandelo: it builds the
+named packages and their dependencies and composes them on the rootfs base
+([partial images](packages-and-builds.md#partial-images-are-development-builds)).
+Run `./run.sh setup --all` instead only when the work needs the whole
+supported graph, such as running the full suites.
 
 There is no fetch step: binary resolution is local-first, and
 `scripts/fetch-binaries.sh` no longer exists. `setup --all` builds the supported graph
@@ -159,7 +198,8 @@ package resolver. See the validation guide for artifact prerequisites and
 the case-sensitive Sortix source requirement on macOS.
 
 A stale `local-binaries/kernel.wasm` silently runs OLD kernel code in
-Vitest/conformance, so rebuild with `./run.sh setup` after any kernel Rust edit.
+Vitest/conformance, so rebuild with `./run.sh build kernel` after any kernel
+Rust edit.
 
 ## Documentation And PRs
 
