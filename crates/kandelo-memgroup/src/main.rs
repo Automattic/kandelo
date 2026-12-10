@@ -47,7 +47,7 @@ fn name_field(name: Option<&str>) -> [u8; MEMGROUP_NAME_BYTES] {
     field
 }
 
-fn create(attributes: &Attributes) -> Result<i32, i32> {
+fn create(attributes: &Attributes, join_existing: bool) -> Result<i32, i32> {
     memgroup(MEMGROUP_OP_CREATE, &mut MemgroupCreate {
         memory_bytes: attributes.memory_bytes,
         maximum_processes: attributes.maximum_processes,
@@ -57,7 +57,7 @@ fn create(attributes: &Attributes) -> Result<i32, i32> {
         // The program that is started must not hold its own group open by
         // accident: the group ends with its last member.
         fd_flags: MEMGROUP_CLOEXEC,
-        reserved: 0,
+        options: if join_existing { MEMGROUP_JOIN_EXISTING } else { 0 },
         name: name_field(attributes.name.as_deref()),
     })
 }
@@ -172,7 +172,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::List => list(),
-        Command::New { attributes, program } => match create(&attributes) {
+        Command::New { attributes, join_existing, program } => match create(&attributes, join_existing) {
             Ok(fd) => exec_in_group(fd, &program),
             Err(errno) => {
                 eprintln!("kandelo-memgroup: {}", explain_group_error("cannot create the group", errno));
