@@ -532,9 +532,11 @@ test("Mystery House saves, loads and returns to the launcher from the global mai
     .toBeGreaterThan(500);
   await openMainMenu();
   await clickMode(320, 180); // Load
-  // The restore chooser shows the slot's thumbnail in the first tile.
-  await expect.poll(async () => count(await region(60, 60, 90, 80), white), { timeout: 30_000 })
-    .toBeGreaterThan(50);
+  // The first tile's cream caption appears once the restore chooser has a save
+  // to show. The thumbnail itself can be almost entirely black.
+  await expect.poll(async () => count(await region(20, 165, 160, 12),
+    (r, g, b) => r > 230 && g > 210 && b > 150 && b < 220), { timeout: 30_000 })
+    .toBeGreaterThan(500);
   await clickMode(106, 103);
   await expect.poll(menuOpen, { timeout: 30_000 }).toBe(false);
   // The restored room's text is the saved one again; only the prompt's
