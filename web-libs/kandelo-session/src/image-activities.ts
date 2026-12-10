@@ -4,7 +4,7 @@ import {
   resolveDemoRuntime, resolveDemoWeb, resolveDemoActivity, type KandeloDemoConfig, type ActivityCategory,
 } from "./demo-config";
 import type { SessionLaunch } from "./package-sessions";
-import { launchBackend } from "./machine-display";
+import { launchesInMemoryGroup } from "./machine-display";
 
 export interface ImageActivity {
   id: string;
@@ -25,8 +25,8 @@ export interface ImageActivityController {
 
 /**
  * Every computer is a kgpu display machine, so an Activity runs on any of
- * them: every KMS launch is grouped, and a framebuffer launch stays ordinary
- * (`launchBackend`).
+ * them: every KMS launch starts in the machine's memory group, and a
+ * framebuffer launch stays ordinary (`launchesInMemoryGroup`).
  */
 export function imageActivity(config: KandeloDemoConfig, id: string, bootProfileId: string): ImageActivity {
   if (!Object.hasOwn(config.profiles ?? {}, id)) throw new Error(`Unknown image activity: ${id}`);
@@ -43,11 +43,11 @@ export function imageActivity(config: KandeloDemoConfig, id: string, bootProfile
     ...(declaredActivity?.share ? { share: declaredActivity.share } : {}),
     ...(declaredActivity?.visible === false ? { hidden: true } : {}),
     command: declaredActivity?.shellCommand ?? (init !== null && "shellCommand" in init ? init.shellCommand : ":"),
-    launch: { ...(runtime.executionBackend === undefined ? {} : { executionBackend: runtime.executionBackend }), executable: "/bin/sh", args: [], cwd: "/", requires: [], surface: display ? "display" : "terminal",
+    launch: { ...(runtime.memoryGroup === undefined ? {} : { memoryGroup: true }), executable: "/bin/sh", args: [], cwd: "/", requires: [], surface: display ? "display" : "terminal",
       ...(display ? { display } : {}), ...(presentation?.displayScale === undefined ? {} : { displayScale: presentation.displayScale }) },
   };
   if (activity.launch.surface === "display") {
-    activity.launch = { ...activity.launch, executionBackend: launchBackend(activity.launch) };
+    activity.launch = { ...activity.launch, memoryGroup: launchesInMemoryGroup(activity.launch) };
   }
   if (declaredActivity?.shellCommand !== undefined && web?.requiredPorts.length) {
     activity.launch = { surface: "web", host: "localhost", port: web.requiredPorts[0], path: "/" };

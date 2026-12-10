@@ -76,14 +76,17 @@ function coloredPixels(pixels: number[]): number {
   return count;
 }
 
-/** The memory group's admission counters from Internals' Config tab. */
+/** The display group's admission counters from Internals' Config tab. The
+ * rows are `kandelo.memory_group.<id>.<section>.<counter>`, one block per
+ * live group; this machine has the one. */
 async function groupProcesses(page: Page): Promise<number> {
   await setInternalsOpen(page, true);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await page.getByRole("tab", { name: "Config", exact: true }).click();
   const read = () => page.locator(".ktable tbody tr").evaluateAll(rows => Object.fromEntries(rows.flatMap(row => {
     const cells = row.querySelectorAll("td"), name = cells[0]?.textContent ?? "";
-    return cells.length === 2 && name.startsWith("kandelo.memory_group.") ? [[name.slice(21), cells[1]!.textContent ?? ""]] : [];
+    return cells.length === 2 && name.startsWith("kandelo.memory_group.")
+      ? [[name.slice(21).replace(/^\d+\./, ""), cells[1]!.textContent ?? ""]] : [];
   })));
   let processes = 0;
   await expect.poll(async () => (processes = Number((await read())["admission.processes"] ?? 0)), { timeout: 30_000 })

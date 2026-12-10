@@ -14,7 +14,7 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
-import { applyMachineTerminalBackend, constructMachineKernel } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { applyMachineTerminalMemoryGroup, constructMachineKernel, machineMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
 // The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
 // cannot supply it fails, so a kgpu display machine's request is granted
 // whenever this app runs; the URL is the deployment's, never an image's.
@@ -23,7 +23,6 @@ import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
 import { BrowserKernel } from "@host/browser-kernel-host";
-import type { TrustedMemoryGroupOptions } from "@host/grouped-session-runtime";
 import { isNoValidOverlayGenerationError } from "@host/vfs/overlay-generation-selection";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
@@ -1788,10 +1787,6 @@ async function bootProfile(
   assertCurrent();
   noteBootImage(profile.productId, profile.vfsUrl);
 
-  // The embedder enables a backend, independently of image/product names.
-  // Allocation remains lazy; ordinary launches keep ordinary execution.
-  const experimentalMemoryGroup: TrustedMemoryGroupOptions = { maximumPages: 8192 };
-
   const persistence = experimentalPersistenceName === undefined
     ? null
     : {
@@ -2027,11 +2022,11 @@ async function bootProfile(
   try {
     const linuxAssets = linuxRunAssets(location);
     // Every machine is a kgpu display machine. A `kms` profile needs this
-    // deployment to serve the executor and enable a memory group (ruling
-    // H3); otherwise the boot fails here, before any kernel exists.
+    // deployment to serve the executor (ruling H3); otherwise the boot
+    // fails here, before any kernel exists. The kernel owns memory groups
+    // within the machine budget the memory profile sets.
     const machineKernel = constructMachineKernel(machine.runtime, {
       gpuExecutorUrl,
-      memoryGroup: experimentalMemoryGroup !== undefined,
     }, (display) => new BrowserKernel({
       linux: linuxAssets && {
         requireGuestPackage: true,
@@ -2042,7 +2037,6 @@ async function bootProfile(
         })),
       },
       kernelOwnedFs: true,
-      experimentalMemoryGroup,
       ...display,
       ...specGpuTestHooks(),
       // Keep the host on the same memory profile as the app-side sizing
@@ -2211,7 +2205,13 @@ async function bootProfile(
     composed.bootInputFiles = undefined;
     await markFilesystemInitialized?.();
     assertCurrent();
-    host.attachKernel(kernel, displayPort === null ? {} : { displayPort });
+    // A launch into the machine's memory group asks the kernel for the
+    // group the image declares for this machine.
+    const memoryGroup = machineMemoryGroup(imageConfig, profileId);
+    host.attachKernel(kernel, {
+      ...(displayPort === null ? {} : { displayPort }),
+      ...(memoryGroup === undefined ? {} : { memoryGroup }),
+    });
     displayPortAttached = true;
     const referenceIdentityAtBoot = referenceImageIdentity;
     const referenceUnavailable = referenceIdentityAtBoot === undefined
@@ -2307,11 +2307,12 @@ async function bootProfile(
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
-    // Terminals run grouped on a memory-group desktop. On a kgpu display
-    // machine every terminal is ordinary, and the machine's command starts
-    // grouped in its own right below (`applyMachineTerminalBackend`).
+    // Terminals start in the memory group of a machine that declares one
+    // without a KMS display. On a kgpu display machine every terminal is
+    // ordinary, and the machine's command starts in the group in its own
+    // right below (`applyMachineTerminalMemoryGroup`).
     if (!deferActivityLaunch) {
-      applyMachineTerminalBackend(terminalPolicy, machine.runtime, experimentalMemoryGroup !== undefined);
+      applyMachineTerminalMemoryGroup(terminalPolicy, machine.runtime);
     }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
@@ -2565,10 +2566,10 @@ async function bootProfile(
     } else if (machineShellCommand !== null) {
       const autoCommand = machineShellCommand;
       tick(`running ${autoCommand}...`);
-      // A `kms` machine's command is the machine terminal's grouped
-      // program, not a child of its (ordinary) shell.
+      // A `kms` machine's command is the machine terminal's program,
+      // started in the memory group, not a child of its (ordinary) shell.
       const started = machine.runtime.features.includes("kms")
-        ? host.startMachineProgram(autoCommand, { executionBackend: "memory-group", untilExit: true })
+        ? host.startMachineProgram(autoCommand, { memoryGroup: true, untilExit: true })
         : host.runShellCommand(autoCommand);
       void started.then(
         // A display machine's program replaced the terminal's shell, so the

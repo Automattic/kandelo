@@ -34,6 +34,7 @@ import {
   SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
 } from "./fixtures/legacy-source-rootfs-shell";
 import { composeSourceRootfsDemoConfig, SOURCE_ROOTFS_KMS_PROFILES } from "../../images/vfs/scripts/shell-demo-contract";
+import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
 import {
@@ -783,7 +784,7 @@ describe("canonical source-rootfs shell", () => {
       expect(fs.stat(path).mode & 0o777).toBe(0o644);
     }
     expect(config.profiles!.cage).toBeUndefined();
-    expect(config.profiles!.sway?.runtime?.executionBackend).toBe("memory-group");
+    expect(config.profiles!.sway?.runtime?.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
     expect(config.profiles!.labwc).toBeUndefined();
     expect(config.profiles!["sway-sfwbar"]).toBeUndefined();
   });
@@ -1304,7 +1305,7 @@ describe("canonical source-rootfs shell", () => {
     const loveProfile = demo!.profiles!.love;
     // A KMS computer since slice 7 Task 7: LÖVE links the kgpu driver.
     expect(loveProfile.runtime?.features).toEqual(["kms", "evdev-input"]);
-    expect(loveProfile.runtime?.executionBackend).toBe("memory-group");
+    expect(loveProfile.runtime?.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
     // SDL now uses the shared KMS cursor rather than a browser pointer.
     expect(loveProfile.presentation?.hostPointer).toBeUndefined();
     expect(loveProfile.dockActions).toEqual([{
@@ -1386,7 +1387,7 @@ describe("canonical source-rootfs shell", () => {
       expect(ordinary.profiles[id]).toBeUndefined();
     }
     expect(Object.keys(source.profiles)).toEqual(expect.arrayContaining(["cage", "sway", "sway-sfwbar"]));
-    for (const id of ["cage", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.executionBackend).toBe("memory-group");
+    for (const id of ["cage", "sway", "sway-sfwbar"]) expect(source.profiles[id].runtime.memoryGroup).toEqual({ name: "display", memory: "512M", gpu: true });
     const sway = source.profiles.sway.init.shellCommand;
     expect(sway).toContain("/usr/bin/sway -c /usr/share/kandelo/sway/config");
     expect(sway).not.toContain("sfwbar");
@@ -1462,32 +1463,38 @@ describe("canonical source-rootfs shell", () => {
         const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
         const owner = where === "base" ? base : overlay;
         if (owner.profiles[id] === undefined) continue;
-        // Off the KMS display, which validation accepts on a grouped
-        // machine.
+        // Off the KMS display, which validation accepts on a machine that
+        // declares a memory group.
         owner.profiles[id].runtime.features = ["framebuffer", "evdev-input"];
         const basePath = join(root, `base-${id}.json`), mutatedOverlay = join(root, `overlay-${id}.json`);
         writeFileSync(basePath, JSON.stringify(base));
         writeFileSync(mutatedOverlay, JSON.stringify(overlay));
         expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
-          .toThrow(`source-rootfs profile ${id} must draw on the KMS display grouped`);
+          .toThrow(`source-rootfs profile ${id} must draw on the KMS display in the image's display group`);
       }
     }
   });
 
   // Every computer is a kgpu display machine (the Rust GPU switch): a KMS
-  // computer runs its programs grouped, and no profile names a retired
-  // runtime feature.
+  // computer runs its programs in the image's display group, and no profile
+  // names a retired runtime feature or the option the group replaced.
   it("every_kms_profile_is_grouped (Task 9 review M7)", () => {
     const basePath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json");
     const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
     for (const source of [basePath, overlayPath]) {
       const raw = readFileSync(source, "utf8");
-      for (const retired of ["kgpu-display", "kms-gl-scanout"]) expect(raw, source).not.toContain(`"${retired}"`);
+      for (const retired of ["kgpu-display", "kms-gl-scanout", "executionBackend"]) expect(raw, source).not.toContain(`"${retired}"`);
     }
     const composed = parseKandeloDemoConfig(text(composeSourceRootfsDemoConfig(basePath, overlayPath)))!;
     const kmsComputers = Object.keys(composed.profiles ?? {})
       .filter(id => resolveDemoRuntime(composed, id).features.includes("kms"));
-    for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).executionBackend, id).toBe("memory-group");
+    for (const id of kmsComputers) expect(resolveDemoRuntime(composed, id).memoryGroup, id).toEqual({ name: "display", memory: "512M", gpu: true });
+    // No other profile declares a group, so a computer booted from any
+    // profile starts its KMS Activities in that one group.
+    for (const id of Object.keys(composed.profiles ?? {})) {
+      expect(resolveDemoRuntime(composed, id).memoryGroup !== undefined, id).toBe(kmsComputers.includes(id));
+      expect(machineMemoryGroup(composed, id), id).toEqual({ name: "display", memory: "512M", gpu: true });
+    }
     expect([...kmsComputers].sort()).toEqual([...SOURCE_ROOTFS_KMS_PROFILES].sort());
     // An eleventh GL computer that nobody pinned (a package-owned base
     // profile, as sdl2 is) is refused at composition.
@@ -1502,9 +1509,11 @@ describe("canonical source-rootfs shell", () => {
 
   it("refuses a KMS computer that drops the memory group (Task 5 review m5)", () => {
     // The other branch of the pin: a profile, the base-owned sdl2 one
-    // included, that still draws on the KMS display but runs ungrouped.
-    // Validation refuses it, with its own message, before composition's
-    // own check (whose message the feature case above pins).
+    // included, that still draws on the KMS display but declares no memory
+    // group, or one the GPU does not serve. Validation refuses it, with its
+    // own message, before composition's own check (whose message the
+    // feature case above pins). A group the GPU serves that is not the
+    // image's display group passes validation and is refused by the pin.
     const root = tempRoot();
     const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
     let checked = 0;
@@ -1515,12 +1524,20 @@ describe("canonical source-rootfs shell", () => {
         const owner = where === "base" ? base : overlay;
         if (owner.profiles[id] === undefined) continue;
         expect(owner.profiles[id].runtime.features).toContain("kms");
-        delete owner.profiles[id].runtime.executionBackend;
+        const declared = owner.profiles[id].runtime.memoryGroup;
         const basePath = join(root, `base-nogroup-${id}.json`), mutatedOverlay = join(root, `overlay-nogroup-${id}.json`);
-        writeFileSync(basePath, JSON.stringify(base));
-        writeFileSync(mutatedOverlay, JSON.stringify(overlay));
-        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
-          .toThrow(/"kms" requires executionBackend "memory-group"/);
+        const compose = () => {
+          writeFileSync(basePath, JSON.stringify(base));
+          writeFileSync(mutatedOverlay, JSON.stringify(overlay));
+          return composeSourceRootfsDemoConfig(basePath, mutatedOverlay);
+        };
+        delete owner.profiles[id].runtime.memoryGroup;
+        expect(compose, `${id} in the ${where}`).toThrow(/"kms" requires profiles\.[\w-]+\.runtime\.memoryGroup with "gpu": true/);
+        owner.profiles[id].runtime.memoryGroup = { name: declared.name, memory: declared.memory };
+        expect(compose, `${id} in the ${where}, without the GPU`).toThrow(/"kms" requires profiles\.[\w-]+\.runtime\.memoryGroup with "gpu": true/);
+        owner.profiles[id].runtime.memoryGroup = { ...declared, name: "other" };
+        expect(compose, `${id} in the ${where}, in another group`)
+          .toThrow(`source-rootfs profile ${id} must draw on the KMS display in the image's display group`);
         checked++;
       }
     }

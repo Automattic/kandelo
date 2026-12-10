@@ -2,11 +2,12 @@ import type { GpuDeviceState } from "./gpu-device-state";
 import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
-import type { ExecutionBackend } from "./machine-display";
+import { memoryGroupCommand } from "./machine-display";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
   DemoExchangeConfig,
+  DemoMemoryGroupConfig,
 } from "./demo-config";
 import type { ClipboardPasteFailure } from "./clipboard-paste";
 import { ExchangeSession, type ExchangeLike } from "./exchange-session";
@@ -266,8 +267,9 @@ export interface KernelLike {
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
-  /** Optional copied group counters; reading never creates a group or backing. */
-  getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
+  /** Optional copied counters, one record per live group; reading never
+   * creates a group or backing. */
+  getMemoryGroupUsage?(): Promise<readonly MemoryGroupUsage[]>;
   /** Start a new kgpu GPU worker after the kernel kept the device down
    * (`BrowserKernel.restartGpu`, Rust GPU slice 6 ruling H9). */
   restartGpu?(): Promise<void>;
@@ -434,7 +436,6 @@ export interface KernelLike {
     programPath: string,
     argv: string[],
     options?: {
-      executionBackend?: "ordinary" | "memory-group";
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -626,7 +627,8 @@ export interface DmesgProgress {
 }
 
 export interface PtyLaunchOptions {
-  executionBackend?: "ordinary" | "memory-group";
+  /** Start the terminal's programs in the machine's memory group. */
+  memoryGroup?: boolean;
 }
 
 export interface PtySize {
@@ -649,7 +651,8 @@ export interface PtyHandle {
 }
 
 export interface TerminalProgram {
-  executionBackend?: "ordinary" | "memory-group";
+  /** Start this program in the machine's memory group. */
+  memoryGroup?: boolean;
   programPath: string;
   programBytes?: ArrayBuffer;
   argv: string[];
@@ -1153,14 +1156,15 @@ export interface KernelHost {
   runShellCommand(command: string): Promise<void>;
   /**
    * Run `command` as the program of the machine's own terminal
-   * (`/dev/pts/0`), started with `executionBackend` in its own right: the
-   * terminal's login shell is spawned with that backend and execs the
-   * command, so no shell stays behind it. When the program exits, the
-   * terminal session's after-exit program starts with its own backend. A
-   * process still running on the terminal (a program, or the shell left
-   * after one exited) is ended first. Resolves once the command is written.
-   * A kgpu display machine starts its command and its dock actions this way,
-   * grouped, so the shell a user lands in afterwards is ordinary (Rust GPU
+   * (`/dev/pts/0`), started in the machine's memory group or outside it
+   * (`memoryGroup`) in its own right: the terminal's login shell is started
+   * that way and execs the command, so no shell stays behind it. When the
+   * program exits, the terminal session's after-exit program starts the way
+   * the policy says. A process still running on the terminal (a program, or
+   * the shell left after one exited) is ended first. Resolves once the
+   * command is written. A kgpu display machine starts its command and its
+   * dock actions this way, in its memory group, so the shell a user lands
+   * in afterwards is ordinary (Rust GPU
    * slice 6, maintainer ruling 2026-12-02). With `untilExit` it resolves
    * once the command's program has exited and the after-exit program prints
    * its prompt, as `runShellCommand` does, and resolves with the program's
@@ -1173,7 +1177,7 @@ export interface KernelHost {
    * resolves with `undefined`.
    */
   startMachineProgram(command: string, opts: {
-    executionBackend: "ordinary" | "memory-group";
+    memoryGroup: boolean;
     /** Awaited after the shell is ready, immediately before writing. */
     beforeWrite?: () => void | Promise<void>;
     untilExit?: boolean;
@@ -1315,11 +1319,12 @@ export interface KernelHost {
    */
   hasKmsDisplay(): boolean;
   /**
-   * The execution backend the program now running on terminal `path` was
-   * started with, or null when no program runs there. A dock action checks
-   * it: on a kgpu display machine every display launch is grouped (H6).
+   * Whether the program now running on terminal `path` was started in the
+   * machine's memory group, or null when no program runs there. A dock
+   * action checks it: on a kgpu display machine every display launch starts
+   * in the group (H6).
    */
-  terminalExecutionBackend(path?: string): ExecutionBackend | null;
+  terminalMemoryGroup(path?: string): boolean | null;
 
   // web preview — service demos can expose an HTTP bridge endpoint.
   openWebPreview?(target: WebPreviewTarget): Promise<void>;
@@ -1386,7 +1391,8 @@ class ListenerSet<T> {
 }
 
 interface LivePtySession {
-  executionBackend?: "ordinary" | "memory-group";
+  /** The terminal's own choice, over each program's (`PtyLaunchOptions`). */
+  memoryGroup?: boolean;
   path: string;
   pid: number;
   logicalGeneration: number;
@@ -1403,8 +1409,8 @@ interface LivePtySession {
   rows: number;
   supervised: boolean;
   ownedJob?: { id: string; timeoutMs: number };
-  /** The backend the current program was started with. */
-  runningBackend?: "ordinary" | "memory-group";
+  /** Whether the current program was started in the machine's memory group. */
+  runningInMemoryGroup?: boolean;
 }
 
 function clampPendingRequestCount(count: number): number {
@@ -1529,12 +1535,16 @@ export interface LiveKernelHostOptions {
    * attach) and hand the kernel over once it has booted.
    */
   kernel?: KernelLike;
+  /** The memory group of the machine `kernel` runs (`runtime.memoryGroup`);
+   *  see `attachKernel`. */
+  memoryGroup?: DemoMemoryGroupConfig;
   /**
    * What to spawn when attachPty is called with no explicit program. Defaults
    * to bash; pages that ship dash or another shell should override.
    */
   shell?: {
-    executionBackend?: "ordinary" | "memory-group";
+    /** Start the shell in the machine's memory group. */
+    memoryGroup?: boolean;
     programPath?: string;
     /**
      * Fallback bytes for kernels that cannot spawn programPath from their VFS.
@@ -1702,6 +1712,10 @@ export class LiveKernelHost implements KernelHost {
   private offAudioActivity: (() => void) | null = null;
 
   private kernel?: KernelLike;
+  /** The attached machine's memory group, as its runtime declares it
+   *  (`runtime.memoryGroup`), or undefined when it declares none. Scoped to
+   *  the kernel: replacing or detaching it forgets the group. */
+  private memoryGroup?: DemoMemoryGroupConfig;
   private vfsReadGeneration = 0;
   private shell?: NonNullable<LiveKernelHostOptions["shell"]>;
   private terminalSessions?: TerminalSessionPolicy;
@@ -1786,7 +1800,7 @@ export class LiveKernelHost implements KernelHost {
     this.applyBootDescriptorImpl = opts.applyBootDescriptor;
     this.galleryItems = opts.galleryItems ?? [];
     if (opts.kernel) {
-      this.attachKernel(opts.kernel);
+      this.attachKernel(opts.kernel, opts.memoryGroup === undefined ? {} : { memoryGroup: opts.memoryGroup });
     } else {
       this.refreshTerminalAvailability();
       this.refreshFramebufferAvailability();
@@ -1798,9 +1812,15 @@ export class LiveKernelHost implements KernelHost {
   // ── owner-facing wiring helpers ──────────────────────────────────────────
 
   /** Replace the wrapped KernelLike. Used after `boot` resolves. */
-  attachKernel(kernel: KernelLike, opts: { displayPort?: MessagePort } = {}): void {
+  attachKernel(kernel: KernelLike, opts: {
+    displayPort?: MessagePort;
+    /** The machine's memory group (`runtime.memoryGroup`). A launch that
+     *  asks to start in the group is refused on a machine without one. */
+    memoryGroup?: DemoMemoryGroupConfig;
+  } = {}): void {
     this.retireKgpuDisplay();
     this.displayPort = opts.displayPort ?? null;
+    this.memoryGroup = opts.memoryGroup === undefined ? undefined : { ...opts.memoryGroup };
     // Display handles and canvases belong to the kernel they were attached
     // to, as on detachKernel. A cached handle would otherwise hand the new
     // kernel's pane the old kernel's display: a retired sink on a closed
@@ -1882,6 +1902,7 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioActivity = null;
     this.invalidatePtySessions(detachedKernel);
     this.kernel = undefined;
+    this.memoryGroup = undefined;
     this.setGpuDeviceState(null);
     this.exchange.detach();
     this.audioStateListeners.emit("unavailable");
@@ -2052,7 +2073,7 @@ export class LiveKernelHost implements KernelHost {
   }
 
   async startMachineProgram(command: string, opts: {
-    executionBackend: "ordinary" | "memory-group";
+    memoryGroup: boolean;
     beforeWrite?: () => void | Promise<void>;
     untilExit?: boolean;
   }): Promise<number | undefined> {
@@ -2061,6 +2082,9 @@ export class LiveKernelHost implements KernelHost {
     if (!kernel) throw new Error("LiveKernelHost.startMachineProgram: no kernel attached");
     if (!policy) throw new Error("LiveKernelHost.startMachineProgram: no terminal session policy");
     if (/[\r\n]/.test(command)) throw new Error("LiveKernelHost.startMachineProgram: the command must be one line");
+    // WHY here: a start in a memory group the machine cannot make must be
+    // refused before the terminal's current program is ended for it.
+    if (opts.memoryGroup) this.memoryGroupStart(kernel, policy.initial);
     const sessionKey = "/dev/pts/0";
     const prompt = shellPrompt(policy.initial);
     let freshPrompt: Promise<void> = Promise.resolve();
@@ -2104,7 +2128,7 @@ export class LiveKernelHost implements KernelHost {
           if (ptyBufferEndsWithPrompt(buffer, prompt)) { clearTimeout(timer); off(); resolve(); }
         });
       });
-      programExit = (await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.executionBackend)).exit;
+      programExit = (await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.memoryGroup)).exit;
       return session;
     });
     await freshPrompt;
@@ -2370,10 +2394,10 @@ export class LiveKernelHost implements KernelHost {
     this.displayPort = null;
   }
 
-  terminalExecutionBackend(path: string = "/dev/pts/0"): ExecutionBackend | null {
+  terminalMemoryGroup(path: string = "/dev/pts/0"): boolean | null {
     const session = this.ptySessions.get(path || "/dev/pts/0");
     if (!session || session.closed || session.pid <= 0) return null;
-    return session.runningBackend ?? null;
+    return session.runningInMemoryGroup ?? null;
   }
 
   // ── KernelHost: status ───────────────────────────────────────────────────
@@ -2590,7 +2614,7 @@ export class LiveKernelHost implements KernelHost {
     launch?: PtyLaunchOptions,
   ): Promise<LivePtySession> {
     let session = this.ptySessions.get(sessionKey);
-    if (session && launch?.executionBackend !== undefined && session.executionBackend !== launch.executionBackend) throw new Error("A live terminal cannot change execution backend");
+    if (session && launch?.memoryGroup !== undefined && session.memoryGroup !== launch.memoryGroup) throw new Error("A live terminal cannot change whether it runs in the memory group");
     if (ownedJob && session) throw new Error("An owned terminal must use a fresh PTY path");
     if (session && !session.closed && !(await this.isPtySessionAlive(session.pid))) {
       if (session.supervised) {
@@ -2612,7 +2636,7 @@ export class LiveKernelHost implements KernelHost {
 
     if (!session) {
       session = {
-        executionBackend: launch?.executionBackend,
+        memoryGroup: launch?.memoryGroup,
         path: sessionKey,
         pid: 0,
         logicalGeneration: 1,
@@ -2663,18 +2687,20 @@ export class LiveKernelHost implements KernelHost {
     kernel: KernelLike,
     program: NonNullable<LiveKernelHostOptions["shell"]>,
     ownedJob?: { id: string; timeoutMs: number },
-    /** This start's backend, over the program's own (startMachineProgram). */
-    backendOverride?: "ordinary" | "memory-group",
+    /** This start's choice, over the program's own (startMachineProgram). */
+    memoryGroupOverride?: boolean,
   ): Promise<{ pid: number; exit: Promise<number> }> {
     const logicalGeneration = session.logicalGeneration;
     const processGeneration = ++session.processGeneration;
     let pid: number;
     let exitPromise: Promise<number>;
-    let runningBackend: "ordinary" | "memory-group" = "ordinary";
+    const grouped = session.memoryGroup ?? memoryGroupOverride ?? program.memoryGroup ?? false;
+    // A grouped start runs the memory-group utility, which execs the program
+    // in the same process: the kernel decides the group, and the pid,
+    // terminal and exit status below are the program's own.
+    const start = grouped ? this.memoryGroupStart(kernel, program) : null;
     if (program.programPath && kernel.spawnFromVfs) {
-      const executionBackend = session.executionBackend ?? backendOverride ?? program.executionBackend;
-      const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
-        executionBackend,
+      const spawned = await kernel.spawnFromVfs(start?.programPath ?? program.programPath, start?.argv ?? program.argv, {
         pty: true,
         ...(ownedJob ? { ownedJob } : {}),
         env: program.env,
@@ -2686,9 +2712,8 @@ export class LiveKernelHost implements KernelHost {
       });
       pid = spawned.pid;
       exitPromise = spawned.exit;
-      runningBackend = executionBackend ?? "ordinary";
     } else {
-      if (ownedJob || session.executionBackend === "memory-group" || backendOverride === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
+      if (ownedJob) throw new Error("Owned or grouped terminals require VFS process-family support");
       if (!program.programBytes) {
         throw new Error(
           "LiveKernelHost.attachPty: the configured terminal program is VFS-only, " +
@@ -2726,7 +2751,7 @@ export class LiveKernelHost implements KernelHost {
     }
 
     session.pid = pid;
-    session.runningBackend = runningBackend;
+    session.runningInMemoryGroup = grouped;
     session.closed = false;
     session.startedAt = nowMs();
     this.shellPids.set(pid, sessionKey);
@@ -2760,6 +2785,27 @@ export class LiveKernelHost implements KernelHost {
       ),
     );
     return { pid, exit: exitPromise };
+  }
+
+  /**
+   * How `program` starts in the machine's memory group, or the reason it
+   * cannot, before anything is spawned: the utility that asks the kernel for
+   * the group is a guest program, so it starts from the VFS, and the group
+   * it asks for is the one the machine's runtime declares.
+   */
+  private memoryGroupStart(
+    kernel: KernelLike,
+    program: NonNullable<LiveKernelHostOptions["shell"]>,
+  ): { programPath: string; argv: string[] } {
+    if (!program.programPath || !kernel.spawnFromVfs) {
+      throw new Error("Owned or grouped terminals require VFS process-family support");
+    }
+    if (this.memoryGroup === undefined) {
+      throw new Error(
+        `This computer declares no memory group, so ${program.programPath} cannot start in one`,
+      );
+    }
+    return memoryGroupCommand(this.memoryGroup, program.programPath, program.argv);
   }
 
   private handlePtyProcessExit(
@@ -3320,19 +3366,26 @@ export class LiveKernelHost implements KernelHost {
     out.push({ k: "kandelo.kernel", v: this._descriptor.runtime.kernel });
     if (kernel?.getMemoryGroupUsage) {
       // Inspect only the attached machine. A late reply from a replaced
-      // kernel must not label the new machine with the old group's counters.
+      // kernel must not label the new machine with the old groups' counters.
       const changed = () => new Error("Kernel changed during state inspection; refresh to read the current machine");
       if (kernel !== this.kernel) throw changed();
-      const usage = await kernel.getMemoryGroupUsage();
+      const groups = await kernel.getMemoryGroupUsage();
       if (kernel !== this.kernel) throw changed();
-      if (usage !== null) {
+      if (groups.length > 0) {
+        // One block of rows per live group, keyed by the kernel's group id:
+        // counters of different groups are not one group's, so none are
+        // merged or summed.
         const prefix = "kandelo.memory_group";
+        out.push({ k: `${prefix}.count`, v: String(groups.length) });
         out.push({ k: `${prefix}.pageBytes`, v: "65536" });
-        for (const section of ["admission", "backing"] as const) {
-          const counters = usage[section];
-          if (counters === null) out.push({ k: `${prefix}.${section}`, v: "unallocated" });
-          else for (const [key, value] of Object.entries(counters)) {
-            out.push({ k: `${prefix}.${section}.${key}`, v: String(value) });
+        for (const usage of groups) {
+          const group = `${prefix}.${usage.admission.group}`;
+          for (const section of ["admission", "backing"] as const) {
+            const counters = usage[section];
+            if (counters === null) out.push({ k: `${group}.${section}`, v: "unallocated" });
+            else for (const [key, value] of Object.entries(counters)) {
+              out.push({ k: `${group}.${section}.${key}`, v: String(value) });
+            }
           }
         }
       }

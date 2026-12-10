@@ -49,11 +49,11 @@ import { ActivitiesPanel } from "./ActivitiesPanel";
 import { activityConflicts } from "./activity-launcher";
 import { countUsage, markNextCreationSource, recordActivityLaunched } from "./usage-events";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
-import { launchBackend } from "../../../../../web-libs/kandelo-session/src/machine-display";
+import { launchesInMemoryGroup } from "../../../../../web-libs/kandelo-session/src/machine-display";
 import { useExchangeConsumer } from "../kernel-host/react";
 
 /** What an activity launch needs to know about where its command shows. */
-type ActivityProcedure = SessionWebLaunch | Pick<SessionProgramLaunch, "surface" | "display" | "displayScale" | "executionBackend">;
+type ActivityProcedure = SessionWebLaunch | Pick<SessionProgramLaunch, "surface" | "display" | "displayScale" | "memoryGroup">;
 type InternalsTab = "syslog" | "procs" | "vfs" | "lazy-load" | "config" | "syscalls";
 const THEME_FAMILIES: Array<{ family: ThemeFamily; label: string; description: string }> = [
   { family: "kandelo", label: "Kandelo", description: "Candlelit Kandelo surfaces with warm highlights and ink-dark contrast." },
@@ -456,11 +456,12 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setOpenActivities([...activityTerminals.current.values()]);
     // Own the fresh login/PTY before it can fork. The worker's existing job
     // ledger follows every descendant across exec, reparenting and setsid.
-    // Every KMS launch is grouped (Rust GPU slice 6 ruling H6): an
-    // Activity, a package session, and a terminal request alike. A
-    // framebuffer launch uses no GL and stays ordinary (`launchBackend`).
-    const executionBackend = launchBackend(procedure);
-    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend });
+    // Every KMS launch starts in the machine's memory group (Rust GPU
+    // slice 6 ruling H6): an Activity, a package session, and a terminal
+    // request alike. A framebuffer launch uses no GL and stays ordinary
+    // (`launchesInMemoryGroup`).
+    const memoryGroup = launchesInMemoryGroup(procedure);
+    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { memoryGroup });
     pty.close(); assertCurrent();
     flushSync(() => {
       setTerminals(previous => [...previous, terminal]);

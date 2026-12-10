@@ -159,9 +159,28 @@ const MAX_DOCK_MENU_ENTRIES = 40;
  * when it is answered.
  */
 export interface DemoRuntimeConfig {
-  executionBackend?: "ordinary" | "memory-group";
+  memoryGroup?: DemoMemoryGroupConfig;
   features: DemoRuntimeFeature[];
   requests: DemoResourceRequests;
+}
+
+/**
+ * The machine's memory group: one shared memory that its grouped programs
+ * run in. The kernel owns the group; a grouped launch asks for it by `name`
+ * through `/usr/bin/kandelo-memgroup` (`memoryGroupCommand`,
+ * machine-display.ts), which joins the live group or creates it with these
+ * attributes. The image must ship that utility.
+ */
+export interface DemoMemoryGroupConfig {
+  /** The kernel's group name: 1 to 31 of `A-Z a-z 0-9 . _ -`, not starting
+   * with `.` or `-`, and not only digits. */
+  name: string;
+  /** The group's memory budget, as `kandelo-memgroup --memory` takes it: a
+   * number of bytes, or a number with K, M or G (powers of 1024). */
+  memory: string;
+  /** The machine's GPU serves this group. The kgpu driver and dumb buffers
+   * work only for its members, and one group at a time has it. */
+  gpu?: boolean;
 }
 
 /**
@@ -175,7 +194,7 @@ export interface DemoRuntimeConfig {
  * reach for that rather than the raw block.
  */
 export interface DemoRuntimeConfigInput {
-  executionBackend?: "ordinary" | "memory-group";
+  memoryGroup?: DemoMemoryGroupConfig;
   features?: DemoRuntimeFeature[];
   requests?: DemoResourceRequests;
 }
@@ -191,8 +210,10 @@ export interface DemoRuntimeConfigInput {
  *
  * Every machine is a kgpu display machine (the Rust GPU switch): the GPU
  * worker's presenter draws the KMS display. A `kms` profile's programs link
- * the kgpu driver, so the profile needs the GPU executor and a memory group,
- * which the embedder grants (`constructMachineKernel`, machine-display.ts).
+ * the kgpu driver, so the profile needs the GPU executor, which the
+ * deployment serves (`constructMachineKernel`, machine-display.ts), and a
+ * memory group the GPU serves, which the profile declares
+ * (`runtime.memoryGroup` with `gpu`).
  */
 export type DemoRuntimeFeature =
   | "framebuffer"
@@ -574,9 +595,15 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
     throw new Error(`${field} must be an object`);
   }
 
-  if (value.executionBackend !== undefined && value.executionBackend !== "ordinary" && value.executionBackend !== "memory-group") {
-    throw new Error(`${field}.executionBackend must be ordinary or memory-group`);
+  if (value.executionBackend !== undefined) {
+    throw new Error(
+      `${field}.executionBackend is no longer supported; declare the machine's memory group as `
+        + `${field}.memoryGroup: { "name": ..., "memory": ..., "gpu": ... }`,
+    );
   }
+  const memoryGroup = value.memoryGroup === undefined
+    ? undefined
+    : normalizeMemoryGroup(value.memoryGroup, `${field}.memoryGroup`);
   const features: DemoRuntimeFeature[] = [];
   if (value.features !== undefined) {
     if (!Array.isArray(value.features)) {
@@ -607,16 +634,50 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
     throw new Error(`${field}.features: "clipboard" requires "evdev-input"`);
   }
   // A KMS program links the kgpu driver, and a dumb buffer belongs to a
-  // memory-group process, so a `kms` profile's display launches run grouped:
-  // the embedder must be asked for the group.
-  if (features.includes("kms") && value.executionBackend !== "memory-group") {
-    throw new Error(`${field}.features: "kms" requires executionBackend "memory-group"`);
+  // member of the group the GPU serves, so a `kms` profile's display
+  // launches run in that group: the profile must declare it.
+  if (features.includes("kms") && memoryGroup?.gpu !== true) {
+    throw new Error(`${field}.features: "kms" requires ${field}.memoryGroup with "gpu": true`);
   }
 
   return {
     features,
     requests: normalizeResourceRequests(value.requests, `${field}.requests`),
-    ...(value.executionBackend === undefined ? {} : { executionBackend: value.executionBackend as "ordinary" | "memory-group" }),
+    ...(memoryGroup === undefined ? {} : { memoryGroup }),
+  };
+}
+
+// The kernel's group-name rule (`valid_name`, crates/shared/src/memgroup.rs)
+// and the size grammar of `kandelo-memgroup --memory`. A profile that breaks
+// either would only fail when its first grouped program starts.
+const MEMORY_GROUP_NAME = /^(?![.-])(?![0-9]+$)[A-Za-z0-9._-]{1,31}$/;
+const MEMORY_GROUP_MEMORY = /^[1-9][0-9]*[KMG]?$/;
+
+function normalizeMemoryGroup(value: unknown, field: string): DemoMemoryGroupConfig {
+  if (!isRecord(value)) {
+    throw new Error(`${field} must be an object`);
+  }
+  const unknownKeys = Object.keys(value)
+    .filter((key) => key !== "name" && key !== "memory" && key !== "gpu")
+    .sort();
+  if (unknownKeys.length > 0) {
+    throw new Error(`${field} must declare only name, memory and gpu, but declares: ${unknownKeys.join(", ")}`);
+  }
+  if (typeof value.name !== "string" || !MEMORY_GROUP_NAME.test(value.name)) {
+    throw new Error(
+      `${field}.name must be 1 to 31 of A-Z a-z 0-9 . _ -, not starting with . or -, and not only digits`,
+    );
+  }
+  if (typeof value.memory !== "string" || !MEMORY_GROUP_MEMORY.test(value.memory)) {
+    throw new Error(`${field}.memory must be a size such as 512M: a number of bytes, or a number with K, M or G`);
+  }
+  if (value.gpu !== undefined && typeof value.gpu !== "boolean") {
+    throw new Error(`${field}.gpu must be a boolean`);
+  }
+  return {
+    name: value.name,
+    memory: value.memory,
+    ...(value.gpu === undefined ? {} : { gpu: value.gpu }),
   };
 }
 

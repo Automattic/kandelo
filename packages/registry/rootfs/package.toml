@@ -24,6 +24,7 @@ depends_on = [
   "patch@2.8",
   "posix-utils-lite@0.1.0",
   "kandelo-exchange@0.1.0",
+  "kandelo-memgroup@0.1.0",
   "attr@2.5.2",
 ]
 

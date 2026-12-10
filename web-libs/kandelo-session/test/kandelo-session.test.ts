@@ -323,39 +323,65 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
 
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
     const usage = snapshot();
-    const inspect = vi.fn().mockResolvedValue(usage);
+    const inspect = vi.fn().mockResolvedValue([usage]);
     const host = new LiveKernelHost();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     expect(inspect).not.toHaveBeenCalled();
     const values = Object.fromEntries((await host.getKernelState()).map(row => [row.k, row.v]));
     expect(values).toMatchObject({
+      "kandelo.memory_group.count": "1",
       "kandelo.memory_group.pageBytes": "65536",
-      "kandelo.memory_group.admission.group": "7",
-      "kandelo.memory_group.admission.accepting": "true",
-      "kandelo.memory_group.backing.allocatedPages": "96",
-      "kandelo.memory_group.backing.sharedPages": "4",
-      "kandelo.memory_group.backing.sharedImageReferences": "5",
-      "kandelo.memory_group.backing.physicalExtentPages": "128",
-      "kandelo.memory_group.backing.mappingStagingBytes": "1024",
+      "kandelo.memory_group.7.admission.group": "7",
+      "kandelo.memory_group.7.admission.accepting": "true",
+      "kandelo.memory_group.7.backing.allocatedPages": "96",
+      "kandelo.memory_group.7.backing.sharedPages": "4",
+      "kandelo.memory_group.7.backing.sharedImageReferences": "5",
+      "kandelo.memory_group.7.backing.physicalExtentPages": "128",
+      "kandelo.memory_group.7.backing.mappingStagingBytes": "1024",
     });
     expect(inspect).toHaveBeenCalledTimes(1);
-    values["kandelo.memory_group.backing.sharedPages"] = "999";
+    values["kandelo.memory_group.7.backing.sharedPages"] = "999";
     expect(usage.backing?.sharedPages).toBe(4);
-    inspect.mockResolvedValueOnce({ ...usage, backing: null });
+    inspect.mockResolvedValueOnce([{ ...usage, backing: null }]);
     const fresh = await host.getKernelState();
-    expect(fresh).toContainEqual({ k: "kandelo.memory_group.backing", v: "unallocated" });
-    expect(fresh.some(row => row.k === "kandelo.memory_group.backing.sharedPages")).toBe(false);
+    expect(fresh).toContainEqual({ k: "kandelo.memory_group.7.backing", v: "unallocated" });
+    expect(fresh.some(row => row.k === "kandelo.memory_group.7.backing.sharedPages")).toBe(false);
   });
 
-  it("adds no group rows when the attached host has no opted-in group", async () => {
+  // Each live group keeps its own counters under its kernel id: none are
+  // merged, summed, or dropped in favour of the first.
+  it("lists every live group's counters under its own id", async () => {
+    const first = snapshot();
+    const second = validateMemoryGroupUsage({
+      admission: { ...first.admission, group: 9, maximumPages: 1024, processes: 2, tasks: 2, quarantinedTasks: 0 },
+      backing: null,
+    })!;
     const host = new LiveKernelHost();
-    host.attachKernel({ getMemoryGroupUsage: async () => null });
+    host.attachKernel({ getMemoryGroupUsage: async () => [first, second] });
+    const rows = await host.getKernelState();
+    const values = Object.fromEntries(rows.map(row => [row.k, row.v]));
+    expect(values).toMatchObject({
+      "kandelo.memory_group.count": "2",
+      "kandelo.memory_group.7.admission.processes": "4",
+      "kandelo.memory_group.7.admission.maximumPages": "8192",
+      "kandelo.memory_group.7.backing.allocatedPages": "96",
+      "kandelo.memory_group.9.admission.processes": "2",
+      "kandelo.memory_group.9.admission.maximumPages": "1024",
+      "kandelo.memory_group.9.backing": "unallocated",
+    });
+    expect(rows.filter(row => row.k === "kandelo.memory_group.pageBytes")).toHaveLength(1);
+    expect(new Set(rows.map(row => row.k)).size).toBe(rows.length);
+  });
+
+  it("adds no group rows when the attached machine has no live group", async () => {
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: async () => [] });
     expect((await host.getKernelState()).some(row => row.k.startsWith("kandelo.memory_group"))).toBe(false);
   });
 
   it("surfaces a busy allocator instead of reusing a preceding snapshot", async () => {
     const error = new Error("Memory-group inspection refused: EAGAIN");
-    const inspect = vi.fn().mockResolvedValueOnce(snapshot()).mockRejectedValueOnce(error);
+    const inspect = vi.fn().mockResolvedValueOnce([snapshot()]).mockRejectedValueOnce(error);
     const host = new LiveKernelHost();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     await host.getKernelState();
@@ -363,7 +389,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   });
 
   it("rejects an old machine's late counters after kernel replacement", async () => {
-    let finish!: (value: ReturnType<typeof snapshot>) => void;
+    let finish!: (value: ReturnType<typeof snapshot>[]) => void;
     let start!: () => void;
     const started = new Promise<void>(resolve => { start = resolve; });
     const host = new LiveKernelHost();
@@ -374,7 +400,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
     const pending = host.getKernelState();
     await started;
     host.attachKernel({});
-    finish(snapshot());
+    finish([snapshot()]);
     await expect(pending).rejects.toThrow("Kernel changed during state inspection");
   });
 });
@@ -1920,7 +1946,6 @@ const LOGIN_SESSION_POLICY = {
 } satisfies TerminalSessionPolicy;
 
 type TerminalSpawn = {
-  executionBackend?: "ordinary" | "memory-group";
   pid: number;
   programPath: string;
   argv: string[];
@@ -1954,7 +1979,6 @@ function terminalSessionHarness(
       const pid = nextPid++;
       spawns.push({
         pid,
-        executionBackend: options?.executionBackend,
         programPath,
         argv: argv.slice(),
         uid: options?.uid,
@@ -1994,7 +2018,7 @@ function terminalSessionHarness(
       cmdline: "login",
     }))),
   };
-  const host = new LiveKernelHost({ kernel, status: "running" });
+  const host = new LiveKernelHost({ kernel, status: "running", memoryGroup: { name: "display", memory: "512M", gpu: true } });
   host.setTerminalSessionPolicy(policy);
 
   return {
@@ -2035,14 +2059,22 @@ describe("LiveKernelHost: supervised terminal sessions", () => {
   it("selects grouped execution only for an explicit fresh terminal and keeps it across restart", async () => {
     vi.useFakeTimers();
     const harness = terminalSessionHarness();
+    // A grouped terminal's program starts through the memory-group utility.
+    const inGroup = ["kandelo-memgroup", "--name", "display", "--create", "--memory", "512M", "--gpu", "--", "/bin/login"];
     await harness.host.attachPty("/dev/pts/0");
-    await harness.host.attachPty("/dev/pts/1", undefined, undefined, { executionBackend: "memory-group" });
-    expect(harness.spawns.map(s => s.executionBackend)).toEqual([undefined, "memory-group"]);
-    await expect(harness.host.attachPty("/dev/pts/0", undefined, undefined, { executionBackend: "memory-group" })).rejects.toThrow("cannot change");
+    await harness.host.attachPty("/dev/pts/1", undefined, undefined, { memoryGroup: true });
+    expect(harness.spawns.map(s => [s.programPath, s.argv])).toEqual([
+      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv],
+      ["/usr/bin/kandelo-memgroup", [...inGroup, ...LOGIN_SESSION_POLICY.initial.argv.slice(1)]],
+    ]);
+    await expect(harness.host.attachPty("/dev/pts/0", undefined, undefined, { memoryGroup: true })).rejects.toThrow("cannot change");
     harness.exit(2);
     await settleTerminalSessionWork();
     await vi.advanceTimersByTimeAsync(300);
-    expect(harness.spawns[2].executionBackend).toBe("memory-group");
+    expect(harness.spawns[2]).toMatchObject({
+      programPath: "/usr/bin/kandelo-memgroup",
+      argv: [...inGroup, ...LOGIN_SESSION_POLICY.afterExit.argv.slice(1)],
+    });
     harness.host.detachKernel();
   });
 
