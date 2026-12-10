@@ -94,7 +94,9 @@ for (const source of ["freedoom1", "freedoom2", "freedm"]) {
     });
     const other = await guest(browser, link, "Join and play Doom", 1, source !== "freedoom1" ? undefined : async recipient => {
       const notice = recipient.locator(".knetwork-notice");
-      await expect(notice).toContainText("Receiving Game WAD");
+      // Joining includes ICE gathering on both browsers and the signalling
+      // server's polling interval before the dependency channel can open.
+      await expect(notice).toContainText("Receiving Game WAD", { timeout: 60_000 });
       await expect(notice.getByRole("progressbar")).toHaveAttribute("value", String(512 * 1024));
       await expect(notice).toBeInViewport();
       expect(await notice.locator(".knetwork-notice-message").evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(18);
