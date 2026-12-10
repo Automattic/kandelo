@@ -1458,7 +1458,8 @@ export class NodeKernelHost {
       throw new Error("VFS write requires an initialized kernel");
     }
     const requestId = this._nextRequestId++;
-    const owned = data.slice();
+    // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
+    const owned = new Uint8Array(data);
     await this.request(
       requestId,
       {
