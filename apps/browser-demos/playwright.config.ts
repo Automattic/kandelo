@@ -181,6 +181,8 @@ export default defineConfig<{}, KandeloWorkerOptions>({
       port,
       env: webServerEnvironment,
       reuseExistingServer: false,
+      // Let Vite dispose its test-owned SourceOnly projections before the process exits.
+      gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
       timeout: 180_000,
     }
     : undefined,

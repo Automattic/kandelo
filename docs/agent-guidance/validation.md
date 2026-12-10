@@ -94,6 +94,9 @@ missing tools are not a partially working conformance environment.
 Retain host diagnostics separately from guest stdout/stderr in runner output.
 Probe failing development modules on an isolated server: Vite can broadcast
 an import-error overlay into every connected preview page.
+Playwright gives its own Vite server time to close on SIGTERM so Vite can
+release the verified asset snapshots it owns. The runner can force termination
+if server shutdown exceeds that deadline.
 
 A spec must not skip because a binary or image the supported build produces
 is missing. Missing supported output is a build defect: fail with the reason,
