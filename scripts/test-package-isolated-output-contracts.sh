@@ -536,8 +536,10 @@ case " $* " in
     : >libpcre2-posix.a
     ;;
   *" mariadbd "*)
-    mkdir -p sql
+    mkdir -p sql/share/english sql/share/french
     printf 'fixture mariadbd\n' >sql/mariadbd.wasm
+    printf 'fixture English messages\n' >sql/share/english/errmsg.sys
+    printf 'fixture French messages\n' >sql/share/french/errmsg.sys
     ;;
   *" mariadb "*)
     mkdir -p client
@@ -620,6 +622,10 @@ for runtime_member in \
     [ -f "$mariadb_out/$runtime_member" ] ||
         fail "MariaDB resolver output omitted declared runtime member $runtime_member"
 done
+[ "$(unzip -p "$mariadb_out/mariadb-errmsg.zip" english/errmsg.sys)" = "fixture English messages" ] ||
+    fail "MariaDB message archive omitted its generated English catalog"
+[ "$(unzip -p "$mariadb_out/mariadb-errmsg.zip" french/errmsg.sys)" = "fixture French messages" ] ||
+    fail "MariaDB message archive omitted its generated French catalog"
 mariadb_observed_sysroot="$(cat "$mariadb_fixture/observed-sysroot")"
 [ "$(cat "$mariadb_observed_sysroot/include/c++/v1/atomic")" = \
     'private atomic' ] ||

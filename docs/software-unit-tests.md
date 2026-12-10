@@ -976,8 +976,11 @@ its curated suite through the normal package build:
 The Node runner composes a full test image from the same package artifacts
 for `--all` and uses a private guest for its database. Set `MARIADB_TEST_IMAGE`
 to reuse a previously built test image.
-Both runners use the storage-engine and statistics defaults from the pinned
-upstream mysql-test-run configuration.
+Both runners use the storage-engine, statistics, and stored-function defaults
+from the pinned upstream mysql-test-run configuration. The test image installs
+the matching package's generated error-message catalogs under
+`/usr/share/mariadb` so locale-specific tests use the upstream messages. The bootstrap uses the
+pinned suite's test-database grants and time zone data.
 
 SQLite needs Tcl, SQLite, and the testfixture binary:
 
