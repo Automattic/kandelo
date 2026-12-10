@@ -1,0 +1,3 @@
+**Sparse scratch files preserve 64-bit offsets.** Programs can seek and
+write beyond 4 GiB in tmpfs. Unwritten gaps read as zero and occupy no data
+blocks. The mount's size limit still applies to the full file length.
