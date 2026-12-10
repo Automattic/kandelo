@@ -323,6 +323,9 @@ pipe pair.
   deferred by the multi-kernel scheduling limitation documented below; the
   equivalent packaged-netcat virtual-network path remains covered on Node.js.
 - Service worker cookie jar for session persistence (WordPress)
+- HTTPS response streaming applies backpressure when the guest stops reading.
+  The TLS bridge keeps a bounded queue of unread records so a large response
+  cannot accumulate in the socket adapter.
 - nginx serves static files and proxies to PHP-FPM via loopback TCP
 
 ### Filesystem

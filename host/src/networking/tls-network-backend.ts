@@ -37,6 +37,8 @@ import {
 } from "./tls/certificates";
 
 const MSG_PEEK = 0x0002;
+const TLS_RECEIVE_HIGH_WATER_MARK = 128 * 1024;
+const TLS_RECEIVE_LOW_WATER_MARK = TLS_RECEIVE_HIGH_WATER_MARK / 2;
 
 // ------------------------------------------------------------------ types
 
@@ -70,6 +72,7 @@ interface TlsConnectionState {
   serverDownstreamWriter: WritableStreamDefaultWriter<Uint8Array>;
   /** Encrypted data from TLS engine, waiting to be returned to program via recv() */
   clientDownstreamBuf: Uint8Array;
+  resumeClientDownstream?: () => void;
   /** Decrypted plaintext HTTP data received from program */
   plaintextBuf: Uint8Array;
   /** Whether a fetch is currently in flight for this connection */
@@ -85,6 +88,18 @@ interface TlsConnectionState {
 type ConnectionState = HttpConnectionState | TlsConnectionState;
 
 // ------------------------------------------------------------------ helpers
+
+function resumeTlsDownstream(conn: TlsConnectionState): void {
+  const resume = conn.resumeClientDownstream;
+  conn.resumeClientDownstream = undefined;
+  resume?.();
+}
+
+function markTlsClosed(conn: TlsConnectionState): void {
+  conn.closed = true;
+  resumeTlsDownstream(conn);
+  notifyReadiness(conn);
+}
 
 function concatBuffers(a: Uint8Array, b: Uint8Array): Uint8Array {
   const result = new Uint8Array(a.length + b.length);
@@ -549,8 +564,7 @@ export class TlsNetworkBackend implements NetworkIO {
 
     conn.abort.abort();
     if (conn.kind === "tls") {
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
       conn.tls.close().catch(() => {});
     }
     this.connections.delete(handle);
@@ -587,12 +601,18 @@ export class TlsNetworkBackend implements NetworkIO {
     const downstreamReader = tls.clientEnd.downstream.readable.getReader();
     (async () => {
       try {
-        while (true) {
+        while (!conn.closed) {
+          if (conn.clientDownstreamBuf.length >= TLS_RECEIVE_HIGH_WATER_MARK) {
+            // Let the TLS writer and fetch body reader feel the guest's
+            // backpressure instead of accumulating the whole response here.
+            await new Promise<void>(resolve => { conn.resumeClientDownstream = resolve; });
+            continue;
+          }
           const { value, done } = await downstreamReader.read();
-          if (done) break;
+          if (done || conn.closed) break;
           if (value && value.length > 0) {
             conn.clientDownstreamBuf = concatBuffers(conn.clientDownstreamBuf, value);
-            if (value.length) notifyReadiness(conn, 0);
+            notifyReadiness(conn, 0);
           }
         }
       } catch {
@@ -602,8 +622,9 @@ export class TlsNetworkBackend implements NetworkIO {
         // buffered. Closing the connection right after the response is written
         // races the async encryption pump: recv() could observe conn.closed
         // with an empty buffer and return a premature 0-byte EOF.
-        conn.closed = true;
-      notifyReadiness(conn);
+        if (conn.closed) await downstreamReader.cancel().catch(() => {});
+        downstreamReader.releaseLock();
+        markTlsClosed(conn);
       }
     })();
 
@@ -632,8 +653,7 @@ export class TlsNetworkBackend implements NetworkIO {
     // Generate server cert and start TLS handshake (async, fire-and-forget)
     this.startHandshake(handle, conn).catch((err) => {
       conn.error = err;
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
     });
   }
 
@@ -665,8 +685,7 @@ export class TlsNetworkBackend implements NetworkIO {
       if (!conn.closed) {
         conn.error = err;
       }
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
     });
   }
 
@@ -685,8 +704,7 @@ export class TlsNetworkBackend implements NetworkIO {
     conn.clientUpstreamWriter.write(new Uint8Array(data)).catch(() => {
       // Ignore write errors on closed connections (e.g. SSL_shutdown close_notify)
       if (!conn.closed) {
-        conn.closed = true;
-      notifyReadiness(conn);
+        markTlsClosed(conn);
       }
     });
 
@@ -702,6 +720,9 @@ export class TlsNetworkBackend implements NetworkIO {
       const result = conn.clientDownstreamBuf.slice(0, n);
       if ((flags & MSG_PEEK) === 0) {
         conn.clientDownstreamBuf = conn.clientDownstreamBuf.subarray(n);
+        if (conn.clientDownstreamBuf.length <= TLS_RECEIVE_LOW_WATER_MARK) {
+          resumeTlsDownstream(conn);
+        }
       }
       return result;
     }
