@@ -1,0 +1,3 @@
+**Directory listings show mounted entries.** Tools such as `ls` can find
+mounted files and directories even when the underlying root filesystem image
+has no entry at those names.
