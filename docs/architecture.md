@@ -108,11 +108,11 @@ Node/browser performance acceptance.
 The Node/browser process entries share a memory-free prepare/ready exchange
 before one backing is transported on the authenticated parent channel. They
 validate the versioned artifact, reject an implicit Wasm start, and bind replica
-controls before initialization. Both public hosts now accept the explicit
-`experimentalMemoryGroup` launch option for bytes or installed VFS paths;
-ordinary artifacts retain their ordinary backend. Initial path validation uses
-an optional kernel capability bound to a configured group and the exact retained
-target. Commit owns the executable descriptor and advances generation before
+controls before initialization. The kernel names the group of every launch
+from the root's exec memory group (`kernel_memory_group_launch_target`,
+`kernel_exec_target_backend`); both public hosts relay a host-launched root's
+`memoryGroup` launch attribute to the kernel and select nothing themselves.
+Ordinary artifacts retain their ordinary backend. Commit owns the executable descriptor and advances generation before
 execution admission reserves its receipt. Grouped-parent `posix_spawn` also
 validates the pending child and parent group; it preserves the committed
 executable identity. The full app has not yet wired shared-mode configuration. Cancellation before decoding validates only the exact stopped
@@ -7032,7 +7032,7 @@ the client's status. It reaches the platform the way a Linux compositor does:
   reaches EGL through the GBM platform (`eglGetPlatformDisplayEXT` with
   `EGL_KHR_platform_gbm`). cage and sway link `kandelo-gl`, the Rust
   EGL/GLES2 driver, and reach the GPU only through kgpu
-  (`kandelo.kgpu.v2`), as members of the machine's memory group. The gbm
+  (`kandelo.kgpu.v2`), as members of the memory group that has the GPU. The gbm
   allocator gives wlroots kgpu BOs for its scanout and cursor buffers
   (`gbm_bo_create_with_modifiers`); wlroots binds each one as a dma-buf
   EGLImage renderbuffer, renders into it, and commits it with atomic KMS,
@@ -7401,7 +7401,7 @@ green through the rewrite).
 
 kgpu is the foundation of the Rust GPU driver
 ([design](plans/2026-11-27-rust-gpu-driver-design.md)). A guest program
-in a memory group creates a kernel GPU context and submits a low-level
+in the memory group that has the GPU creates a kernel GPU context and submits a low-level
 command stream. The kernel pins the memory the submission names and queues
 it. A kernel-owned GPU worker then runs it through a Rust executor on
 WebGL 2, and the kernel retires it when the GPU has finished it. Programs
@@ -7420,7 +7420,12 @@ and the device's state (see "Display machines in the session and app" and
 The GPU worker starts at the first kick, and a group's backing is
 allocated at the first grouped launch
 ([shared memory groups](shared-memory-groups.md)), so a machine that never
-draws pays only for its construction. Node resolves the executor through
+draws pays only for its construction. The worker addresses one backing,
+that of the group created with the GPU attribute. When that group ends the
+kernel detaches the device and the host stops the worker; the next group
+created with the attribute gets a new worker on its backing, and a context
+create in between waits for it
+([the GPU group](shared-memory-groups.md#creating-joining-and-ending-groups)). Node resolves the executor through
 the binary resolver on first GPU use and keeps those bytes for worker
 restarts. This lets package recipes run text commands before the build
 publishes its program projection. A deployment that does not serve
@@ -7432,9 +7437,11 @@ and GL answers `ENODEV`. The device-level contract is in
 ### Security model
 
 > **GL programs on one machine must trust one another.** kgpu serves only
-> memory-group programs, and a machine has one memory group, whose
-> members share one physical `WebAssembly.Memory`. Any member can read and
-> write any other member's memory, whatever their guest user IDs.
+> the members of one memory group, the one created with the GPU attribute,
+> and they share one physical `WebAssembly.Memory`. Any member can read and
+> write any other member's memory, whatever their guest user IDs. A group's
+> owner and mode bits decide who may join it; a machine's other groups have
+> their own memories and get no GPU.
 > Translation enforces program semantics; it is not a security boundary
 > ([shared memory groups](shared-memory-groups.md#purpose-and-trust)).
 > Do not run a GL program you would not let read your compositor's,
@@ -7522,7 +7529,8 @@ request 605 (`HOST_ADAPTER_VERSION` 50). The first version (request
 604, never reused) was retired by the Rust GPU switch: request 604
 answers `ENOSYS`, and a program importing that version is refused at
 admission, by name. It returns a non-negative result or a
-negative errno and never sets `errno`. A task outside a memory group gets
+negative errno and never sets `errno`. A task outside the group the GPU
+serves (in no group, or in a group created without the GPU attribute) gets
 `-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,
 blocking and the host adapter contract are in
@@ -8604,7 +8612,8 @@ presenter ever sees a kgpu BO.
   vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
   of setting the renderer, so context creation still answers `ENODEV`.
   The worker starts at the first kick (the first record), once the
-  memory group it addresses exists.
+  memory group it addresses exists, or, after an earlier GPU group ended,
+  when the next one gets its backing.
 - **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
   count, last frame interval, master pid, scanning:
   `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
@@ -8736,11 +8745,12 @@ and `ImageBitmap` effects only.
   `BrowserKernel` a display channel, and `gpuExecutorUrl` when the
   deployment serves the executor (the app's `@kandelo-gpu-executor32-wasm`
   module, which a build without `kandelo_gpu_executor32.wasm` cannot
-  resolve). A profile with `kms` needs the executor and a memory group,
-  and otherwise fails the boot before any kernel exists, naming what is
-  missing (`KGPU_EXECUTOR_NOT_SERVED`, `KGPU_MEMORY_GROUP_NOT_ENABLED`);
-  any other profile boots on any deployment. Image metadata validation
-  requires `executionBackend: "memory-group"` for `kms`, and refuses the
+  resolve). A profile with `kms` needs the executor, and otherwise fails
+  the boot before any kernel exists, naming what is missing
+  (`KGPU_EXECUTOR_NOT_SERVED`); any other profile boots on any deployment.
+  Image metadata validation requires a `runtime.memoryGroup` with
+  `gpu: true` for `kms` (the group the profile's display programs start
+  in, through `kandelo-memgroup`), and refuses the
   two retired display features by name (`RETIRED_RUNTIME_FEATURE`): a boot
   input is untrusted, and the platform refuses a claim it does not honor.
   The session keeps the channel's other port
@@ -9821,8 +9831,10 @@ The results per family and engine, and what each crash is, are in
   request; see "The device's state reaches the user". The former "Restart
   is not public" and "Lost-context status" gaps were closed by slice 5
   Task 4.)
-- **One backing.** Records name backing offsets, not groups, so the device
-  works only while the machine has a single memory-group backing.
+- **One group at a time.** Records name backing offsets, not groups, so
+  the device serves one memory group: the one created with the GPU
+  attribute. A machine's other groups get `EOPNOTSUPP`, and a second GPU
+  group cannot be created until the first has ended.
 - **Exit waits for the GPU.** A process's exit is not published until its
   in-flight work retires or the device resets. Linux decouples the two.
 - **A refusal is located only to its run.** The executor checks GL's
@@ -10017,8 +10029,9 @@ develop merge
   Each GL package checks its linked programs with
   `scripts/check-kgpu-gl-imports.py`. **wasm32 only:** `sysroot64` has no
   GL archive, so a wasm64 `-lEGL` fails to link.
-- **GL outside a group fails.** The driver serves only memory-group
-  processes. A program that links it and runs ordinary finds no GPU
+- **GL outside the GPU's group fails.** The driver serves only processes
+  in the memory group that has the GPU. A program that links it and runs
+  ordinary, or in another group, finds no GPU
   (`-EOPNOTSUPP`): `eglInitialize` fails with one `kandelo-gl` line naming
   the boundary, as it fails with `-ENODEV` on a machine with no renderer.
   That covers the ordinary output of every GL package and the link-only
@@ -10127,12 +10140,14 @@ develop merge
   needs a dma-buf geometry query, an ABI change.
 - **Dumb buffers on a display machine are memory-group storage.** The
   GPU worker scans a CPU BO out of its memory-group storage, the only
-  storage it can reach. A process outside a memory group therefore gets
+  storage it can reach. A process outside the group the GPU serves
+  therefore gets
   `EOPNOTSUPP` from `DRM_IOCTL_MODE_CREATE_DUMB`, and from `mmap` of a
   dumb buffer or BO it got some other way (a PRIME import), with one kernel
   log line per process: "a dumb buffer on a kgpu display machine needs a
-  memory-group process (pid N); start the program from the dock or with
-  `kandelo-page-terminal --display=kms COMMAND`" (slice 7 Task 3, the
+  process in the GPU's memory group (pid N); start the program from the
+  dock, with `kandelo-page-terminal --display=kms COMMAND`, or with
+  `kandelo-memgroup` in the group that has the GPU" (slice 7 Task 3, the
   Gate 7 ruling; `dri::kgpu::refuse_ordinary_dumb`). Before, such a
   buffer was created and committed, and every frame scanned out black
   while the commits succeeded: wlroots' pixman Sway typed in an ordinary
@@ -10322,8 +10337,8 @@ and submits command streams through `kandelo.kgpu.v2`. The kernel pins and
 queues them, a kernel-owned GPU worker runs them on WebGL 2, and the same
 worker presents the KMS display
 ([Kernel GPU execution](#kernel-gpu-execution-kgpu)). The kernel worker
-holds no GL context and draws nothing. The driver serves only memory-group
-processes, so KMS and GL launches run grouped and framebuffer launches stay
+holds no GL context and draws nothing. The driver serves only processes in the memory group that has the GPU, so
+KMS and GL launches run in that group and framebuffer launches stay
 ordinary.
 
 The old GL stack is gone. The Rust GPU switch deleted the browser host's

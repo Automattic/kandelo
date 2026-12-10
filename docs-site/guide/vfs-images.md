@@ -254,11 +254,14 @@ A profile may also declare:
   characters), and optionally `packages`.
 - `runtime` — `features` (`framebuffer`, `kms`, `evdev-input`,
   `clipboard`) and `requests` (`memoryPages`, `maxWorkers`), which the host
-  clamps to its own policy. Every machine's KMS display is drawn by its GPU
+  clamps to its own policy; and optionally `memoryGroup`, the
+  [memory group](memory-groups.md)
+  the profile's grouped launches start in: `name`, `memory` (a size such as
+  `512M`) and `gpu`. Every machine's KMS display is drawn by its GPU
   worker, for programs linked with the kgpu GL driver, which serves only
-  memory-group processes. So `kms` requires `executionBackend:
-  "memory-group"`, and a `kms` profile boots only where the deployment
-  serves the GPU executor and enables a memory group. The Rust GPU switch
+  the members of the memory group that has the GPU. So `kms` requires a
+  `memoryGroup` with `gpu: true`, and a `kms` profile boots only where the
+  deployment serves the GPU executor. The Rust GPU switch
   retired two display features, `kgpu-display` and the earlier GL scanout
   feature; an image that still declares either is rejected, with a message
   that names the retired feature.

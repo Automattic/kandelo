@@ -977,8 +977,8 @@ has no GL archive, and a wasm64 `-lEGL` fails to link ("unable to find
 library -lEGL"). `scripts/test-sysroot-gl.sh` checks these properties.
 
 The driver is the only GL in the SDK: the Rust GPU switch deleted the C
-`libEGL` and `libGLESv2` stubs. It serves only memory-group processes, so
-a GL program draws when it runs grouped; outside a group `eglInitialize`
+`libEGL` and `libGLESv2` stubs. It serves only processes in the memory group that has the GPU, so
+a GL program draws when it runs in that group; anywhere else `eglInitialize`
 fails with one `EOPNOTSUPP` line. An EGL window on a GBM surface renders
 directly into each frame's kgpu buffer object, which libgbm hands out
 through its window hooks (see "Windows, EGLImages and zero on fault" in
@@ -2024,10 +2024,14 @@ earlier copy natively; do not enable delegation for such a build.
 ## Experimental memory-group translation
 
 `wasm32posix-shared-memory ordinary.wasm -o grouped.wasm` prepares a separate
-memory32 executable for a trusted sharing group. The Node and browser embedding
-launchers accept compatible prepared bytes or installed `spawnFromVfs` paths
-when explicitly configured with `experimentalMemoryGroup`; an ordinary launch
-refuses the required `kandelo.memory-group.v3.memory` import. Path launch keeps
+memory32 executable for a trusted sharing group. A guest starts a program in a
+group with `kandelo-memgroup`, and the kernel finds the prepared build from the
+ordinary executable's content
+([creating and joining groups](shared-memory-groups.md#creating-joining-and-ending-groups)).
+The Node and browser embedding launchers relay a host-launched root's
+`memoryGroup` attribute for prepared bytes or installed `spawnFromVfs` paths;
+an ordinary launch refuses the required `kandelo.memory-group.v3.memory`
+import. Path launch keeps
 the kernel's retained executable descriptor and credentials. Compatible
 `posix_spawn` children of grouped parents use the same checked admission.
 Packages may declare a derived ZIP output with `shared_memory_from` in their

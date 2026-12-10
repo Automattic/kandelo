@@ -906,8 +906,8 @@ deleted the bridge. The items below are what the switch left open.
 
 **The problem.** Every GL program on a machine can read and write the
 memory of every other GL program there, and of the compositor, the
-terminals and whatever they start. kgpu serves only memory-group
-programs, a machine has one memory group, and its members share one
+terminals and whatever they start. kgpu serves only the members of the one
+memory group created with the GPU attribute, and they share one
 physical `WebAssembly.Memory`. Translation enforces program semantics; it
 is not a security boundary
 ([shared memory groups](shared-memory-groups.md#purpose-and-trust),
@@ -1083,8 +1083,8 @@ are skipped: their compositor and clients make dumb buffers, which a
 display machine gives only to memory-group processes, and `wayland-demo`
 has no grouped output. Add grouped outputs to `wayland-demo` and the
 `scripts/build-programs.sh` fixtures they run, then convert the smokes to
-grouped launches as the Cage and Sway smokes were (`groupedProgram`,
-`executionBackend: "memory-group"`). mako, Waybar, Quickshell, qtgallery
+grouped launches as the Cage and Sway smokes were (`groupedProgram`, and a
+`memoryGroup` launch attribute naming the display group). mako, Waybar, Quickshell, qtgallery
 and kclipd need the same.
 
 ### Reduce per-Worker memory

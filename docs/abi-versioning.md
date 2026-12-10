@@ -16,6 +16,50 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Host adapter 54: kernel-owned memory groups
+
+The kernel creates memory groups and decides which one a launch runs in
+([reference](shared-memory-groups.md#creating-joining-and-ending-groups)).
+Programs keep ABI 56 and its digest: no syscall, struct or existing extension
+changed. Rebuild the kernel and host together.
+
+- **Guest interface.** Kernel-host request 607 carries the new program
+  extension `kandelo.memgroup.v1` (`__kandelo_memgroup_v1(arg, size, op)`,
+  ops `CREATE`, `OPEN`, `SET_EXEC`, `STAT`, `KILL`), with one in/out record
+  per op. A program that imports it declares it, as for every extension; no
+  existing program does. The records are in
+  `crates/shared/src/memgroup.rs` and the generated `<kandelo/memgroup.h>`.
+- **Machine budget.** `kernel_memory_group_configure_machine(total_bytes,
+  maximum_groups, platform_flags)` replaces the host choosing one group's
+  size. `platform_flags` carries the adapter's fact that a shared memory's
+  maximum is reserved at construction.
+- **Launch decisions.** `kernel_memory_group_launch_target(pid)` and
+  `kernel_exec_target_backend(pid, target)` answer which group, if any, a
+  root, a spawn child or an exec runs in.
+  `kernel_launch_exec_target_bind_image(pid, target, image)` binds a
+  grouped build for the group the kernel decided.
+  `kernel_memory_group_launch_create` and `kernel_memory_group_launch_join`
+  relay a host-launched root's request with the root's own credentials.
+- **Backings.** `kernel_memory_group_storage_ensure(group)` has the kernel
+  create a group's backing, `kernel_memory_group_storage_resource(group)`
+  names it, and the existing `host_group_memory_drop` import tells the host
+  when the kernel has dropped one. `kernel_memory_group_next(after)`
+  enumerates the ledger.
+- **The GPU's group.** `kernel_memory_group_serves_gpu(group)` says whether
+  the GPU device serves a group. `kernel_kgpu_reset` answers -3 when no
+  group has the GPU: the host runs no GPU worker until the kernel creates
+  the backing of one that does.
+- **Removed.** The optional exports
+  `kernel_initial_group_exec_target_admit` and
+  `kernel_group_exec_target_bind_image`, with which the host named a group
+  for the kernel to check, are gone. The host options they served
+  (`experimentalMemoryGroup`, `executionBackend`) are replaced by the
+  machine budget and the launch decisions above.
+
+The kernel manifest requires an exact adapter version, so an old host and a
+new kernel refuse each other at boot instead of running with one side's
+assumptions.
+
 ## Task CPU time
 
 Host-adapter 53 adds the kernel import `host_task_cpu_time(pid, tid,
@@ -318,9 +362,17 @@ leave the program baseline unchanged.
 
 ## Descriptor-backed SDK group variants
 
+(Host adapter 54 replaced this export with
+`kernel_launch_exec_target_bind_image(pid, target, image)`, which takes the
+group from the kernel's own launch decision. The binding rules below are
+unchanged.)
+
 Host-adapter 26 adds optional `kernel_group_exec_target_bind_image(pid, target, imageTarget, group)`. Both retained targets must have the same live execution owner. Rust admits the ordinary source and grouped implementation, verifies the SDK declaration’s source SHA-256 against the retained source, and verifies the implementation has not changed since observation. The derived executable retains the source inode, permissions, credentials and diagnostic path while holding its implementation OFD independently of the temporary target. Binding creates no group membership; initial, spawn and exec commit keep their existing authority. Program ABI 56 and its frozen contract remain unchanged.
 
 ## Optional initial grouped path validation
+
+(Removed by host adapter 54: the kernel now decides the group of an initial
+launch itself. This section records the capability as it was.)
 
 `kernel_initial_group_exec_target_admit(pid, target, expectedAbi, out, capacity,
 group)` adds an optional kernel-host capability using the existing bounded
