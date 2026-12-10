@@ -4,8 +4,8 @@
 // package's own grouped output (its `-shared.zip`, which the resolver
 // derives with the SDK translator) at the path the shell composer uses,
 // addressed by the ordinary executable's digest. The runner launches the
-// ordinary path with executionBackend "memory-group" on a kgpu display
-// machine, and refuses a run whose process is not a group participant.
+// ordinary path into the display memory group on a kgpu display machine,
+// and refuses a run whose process is not a group participant.
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';

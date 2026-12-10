@@ -102,7 +102,7 @@ test("unknown ZIPs stay ordinary downloads and unsafe members are refused @slow"
   await expect(page.locator("canvas.kframebuffer-canvas")).not.toBeVisible();
 });
 
-// ScummVM links the kgpu driver, which serves only memory-group processes
+// ScummVM links the kgpu driver, which serves only the GPU's memory group
 // (Rust GPU slice 7 Task 9). Every computer is a kgpu display machine (the
 // Rust GPU switch), so a SCUMM game dropped on the shell computer asks for
 // a KMS terminal, which starts it grouped, and the game presents frames.

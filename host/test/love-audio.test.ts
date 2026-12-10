@@ -66,7 +66,7 @@ test("LÖVE reports an unavailable graphics context without trapping", async () 
     // memory-group programs (ruling H2): this ordinary launch fails at EGL
     // initialization before LÖVE can create a window. The driver names the
     // boundary once, and the consumer's failure stays visible.
-    expect(stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs");
+    expect(stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it");
     expect(stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
     expect(stderr).toContain("love: SDL2 EGL window failed:");
     expect(stderr).not.toContain("main must not run");

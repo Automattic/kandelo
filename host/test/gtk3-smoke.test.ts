@@ -85,7 +85,6 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
           },
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
@@ -97,7 +96,7 @@ describe("gtk3 — packaged GTK 3.24 wayland client on cage", () => {
 
         const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", "/usr/bin/gtk3_smoke"], {
           env: [...WLROOTS_ENV, "HOME=/root", "GDK_BACKEND=wayland"],
-          executionBackend: "memory-group",
+          memoryGroup: SESSION_MEMORY_GROUP,
         });
 
         await waitFor(out, "GTK3-SMOKE: init backend=GdkWaylandDisplay", 30_000, dump);

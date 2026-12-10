@@ -8,7 +8,7 @@
 # through the SDK sysroot's libEGL and libGLESv2. Each chunk runs on a kgpu
 # display machine (apps/browser-demos/test/graphics-cts-suite.run.ts); Node
 # has no WebGL 2 renderer for the driver, so it is not a host. The runner
-# launches each executable with executionBackend "memory-group", so the
+# launches each executable into a memory group that has the GPU, so the
 # kernel runs the package's grouped output (its -shared.zip), and fails a
 # run whose process is not a group participant. GLES2 renders into hidden
 # 512x512 GBM windows.

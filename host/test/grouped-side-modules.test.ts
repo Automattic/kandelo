@@ -35,6 +35,7 @@ import { NodeKernelHost } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { makeHostScratchTempRoot } from './centralized-test-helper';
 import { stampFixtureAbiContract } from './support/compile-sdk-fixture';
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 const root = resolve(import.meta.dirname, '../..');
 const fixtures = join(import.meta.dirname, 'fixtures');
@@ -217,20 +218,23 @@ afterAll(() => { if (build) rmSync(build, { recursive: true, force: true }); });
 const refusal = (path: string, reason = ''): string => `${reason}: ${path}\n`;
 const BOUNDARY = 'no-variant grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) at memory-group/';
 
-async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
+/** One group of 1 GiB for the program each grouped case starts. */
+const GROUP = memoryGroupOfPages(16384);
+
+async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
   const host = new NodeKernelHost({
     rootfsImage: await image, maxPages: 16384,
-    experimentalMemoryGroup: { maximumPages: 16384 },
+    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
   try {
     await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
     const { exit } = await host.spawnFromVfs(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
-      { executionBackend });
+      backend === 'memory-group' ? { memoryGroup: GROUP } : {});
     const status = await exit;
-    return { status, stdout, stderr, groupUsage: await host.getMemoryGroupUsage() };
+    return { status, stdout, stderr };
   } finally {
     await host.destroy();
   }
@@ -349,7 +353,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     // accounting there, then lets it continue with one stdin byte.
     const host = new NodeKernelHost({
       rootfsImage: await image, maxPages: 16384,
-      experimentalMemoryGroup: { maximumPages: 16384 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -364,12 +368,12 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       const { pid, exit } = await host.spawnFromVfs(GUEST_MAIN,
         ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample', GUEST_UNSTAMPED],
         // onStarted keeps stdin open for appendStdinData (no implicit EOF).
-        { executionBackend: 'memory-group', onStarted: () => {} });
+        { memoryGroup: GROUP, onStarted: () => {} });
       const pages: number[] = [];
       for (const text of ['sample start\n', 'sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
         'sample loaded 1\n']) {
         await marker(text);
-        const usage = await host.getMemoryGroupUsage();
+        const [usage] = await host.getMemoryGroupUsage();
         expect(usage?.backing, 'a grouped run has group backing').toBeTruthy();
         pages.push(usage!.backing!.allocatedPages);
         host.appendStdinData(pid, new Uint8Array([0x0a]));

@@ -460,7 +460,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     // The display launch asks the kernel for a GPU group of its own, as a
     // KMS computer's start command does with kandelo-memgroup.
     ...(display
-      ? { memoryGroup: { create: { memoryBytes: KGPU_DISPLAY_GROUP_PAGES * 65536, gpu: true } } }
+      ? { memoryGroup: { create: { memoryBytes: KGPU_DISPLAY_GROUP_PAGES * 65536, gpu: true, name: 'display', mode: 0o777 }, joinExisting: true } }
       : options.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
     onStarted: onStartedWrapper,
   });

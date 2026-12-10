@@ -317,8 +317,8 @@ test("the shell after the Freeciv client quits is ordinary", async ({ page }) =>
   expect(Number(listing.output.trim().split(/\s+/).pop())).toBeGreaterThan(1);
   const client = await runTerminalCommand(page,
     "status=0; freeciv 2>&1 || status=$?; printf 'freeciv exit %s\\n' \"$status\"", /freeciv exit \d+/);
-  expect(client.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
-    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+  expect(client.output).toContain("kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it, and this process is not in that group (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock, with `kandelo-page-terminal --display=kms COMMAND`, or with `kandelo-memgroup` in that group");
   // The terminal's rows join without newlines, so count the prefix.
   expect(client.output.split("kandelo-gl: ")).toHaveLength(2);
   await expect(display).toHaveAttribute("data-kms-owner-pid", "0");

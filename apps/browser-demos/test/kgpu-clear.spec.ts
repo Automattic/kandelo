@@ -54,31 +54,35 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
-type Run = { arm: string; code: number; stdout: string; stderr: string; pinned: number | null };
+type Run = { arm: string; code: number; stdout: string; stderr: string; pinned: number };
 type Machine = { runs: Run[]; diagnostics: unknown[] };
+/** Where an arm's program starts: in the group the GPU serves, in a group
+ * without the GPU, or in no group. */
+type Group = 'gpu' | 'plain' | 'none';
 
 /** Boot one BrowserKernel in the page and run each arm's program once, in
- * order, returning each run's output and the group's pinned device frames
- * after its exit (null while the machine has no group backing). */
-async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; backend: 'ordinary' | 'memory-group' }>,
-    options: { grouped: boolean }): Promise<Machine> {
-    return await page.evaluate(async ({ root, out, arms, grouped }) => {
+ * order, returning each run's output and the frames still pinned for the
+ * device after its exit. */
+async function machine(page: import('@playwright/test').Page, arms: Array<{ path: string; group: Group }>): Promise<Machine> {
+    return await page.evaluate(async ({ root, out, arms }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = '';
         const diagnostics: unknown[] = [];
         const host = new BrowserKernel({
-            ...(grouped ? { experimentalMemoryGroup: { maximumPages: 512 } } : {}),
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event),
         });
         // The usage read answers EAGAIN while the guest allocator is busy.
-        const pinned = async (): Promise<number | null> => {
+        const pinned = async (): Promise<number> => {
             for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())?.backing?.devicePinnedFrames ?? null; }
+                // The kernel counts pins over every group. A group that ended
+                // with its last member has none: its backing is dropped
+                // only once nothing pins it.
+                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedFrames ?? 0; }
                 catch (error) {
                     if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
                     await new Promise(resolve => setTimeout(resolve, 10));
@@ -88,17 +92,21 @@ async function machine(page: import('@playwright/test').Page, arms: Array<{ path
         const runs: Run[] = [];
         try {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
-            for (const { path, backend } of arms) {
+            for (const { path, group } of arms) {
                 stdout = ''; stderr = '';
-                const child = await host.spawnFromVfs(path, [path], { executionBackend: backend, stdin: new Uint8Array() });
+                // An arm that starts in a group creates it, and it ends with
+                // the arm's program.
+                const memoryGroup = group === 'none' ? undefined
+                    : { create: { name: group, memoryBytes: 512 * 65536, gpu: group === 'gpu' } };
+                const child = await host.spawnFromVfs(path, [path], { ...(memoryGroup ? { memoryGroup } : {}), stdin: new Uint8Array() });
                 const code = await child.exit;
-                runs.push({ arm: `${path} ${backend}`, code, stdout, stderr, pinned: await pinned() });
+                runs.push({ arm: `${path} ${group}`, code, stdout, stderr, pinned: await pinned() });
             }
         } finally {
             await host.destroy();
         }
         return { runs, diagnostics };
-    }, { root, out, arms, grouped: options.grouped });
+    }, { root, out, arms });
 }
 
 const pixelLines = (stdout: string) => stdout.split('\n').filter(line => line.startsWith('pixel '));
@@ -114,7 +122,7 @@ async function open(page: import('@playwright/test').Page): Promise<string[]> {
 test('clears and reads back through the GPU worker', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const result = await machine(page, [{ path: '/bin/kgpu-clear', backend: 'memory-group' }], { grouped: true });
+    const result = await machine(page, [{ path: '/bin/kgpu-clear', group: 'gpu' }]);
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     const [run] = result.runs;
     expect(run.code, run.stdout).toBe(0);
@@ -128,23 +136,25 @@ test('clears and reads back through the GPU worker', async ({ page }, info) => {
 
 // The ordinary backend admits a program that imports kandelo.kgpu.v2 (the
 // import is an implemented extension), and the kernel refuses each kgpu op
-// from a task outside a memory group with EOPNOTSUPP. Both machines with
-// and without a configured group behave the same way.
-test('refuses kgpu outside a memory group with EOPNOTSUPP', async ({ page }, info) => {
+// from a task outside the group the GPU serves with EOPNOTSUPP: a process
+// in no group, and a member of a group created without the GPU attribute.
+test('refuses kgpu outside the GPU\'s memory group with EOPNOTSUPP', async ({ page }, info) => {
     test.setTimeout(120000);
     const pageErrors = await open(page);
-    const configured = await machine(page, [{ path: '/bin/kgpu-clear-ordinary', backend: 'ordinary' }], { grouped: true });
-    const plain = await machine(page, [{ path: '/bin/kgpu-clear-ordinary', backend: 'ordinary' }], { grouped: false });
-    writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, configured, plain, pageErrors }, null, 2) + '\n');
-    for (const result of [configured, plain]) {
-        const [run] = result.runs;
-        expect(run.stdout).toBe('kgpu-clear: context create failed: -95 EOPNOTSUPP\n');
-        expect(run.code).toBe(1);
-        expect(run.stderr).toBe('');
-        // Nothing ran grouped, so no group backing exists to pin.
-        expect(run.pinned).toBeNull();
-        expect(result.diagnostics).toEqual([]);
+    const result = await machine(page, [
+        { path: '/bin/kgpu-clear-ordinary', group: 'none' },
+        { path: '/bin/kgpu-clear', group: 'plain' },
+    ]);
+    writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
+    expect(result.runs).toHaveLength(2);
+    for (const run of result.runs) {
+        expect(run.stdout, run.arm).toBe('kgpu-clear: context create failed: -95 EOPNOTSUPP\n');
+        expect(run.code, run.arm).toBe(1);
+        expect(run.stderr, run.arm).toBe('');
+        // Nothing reached the device, so nothing is pinned for it.
+        expect(run.pinned, run.arm).toBe(0);
     }
+    expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
@@ -158,8 +168,7 @@ test('refuses kgpu outside a memory group with EOPNOTSUPP', async ({ page }, inf
 test('leaves no device-pinned frames after each of 20 runs exits', async ({ page }, info) => {
     test.setTimeout(240000);
     const pageErrors = await open(page);
-    const result = await machine(page, Array.from({ length: 20 }, () => ({ path: '/bin/kgpu-clear', backend: 'memory-group' as const })),
-        { grouped: true });
+    const result = await machine(page, Array.from({ length: 20 }, () => ({ path: '/bin/kgpu-clear', group: 'gpu' as const })));
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
     expect(result.runs).toHaveLength(20);
     for (const [i, run] of result.runs.entries()) {

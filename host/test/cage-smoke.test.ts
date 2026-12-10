@@ -72,7 +72,6 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
           ...compositorFiles("cage"),
           ...groupedProgram(CLIENT_PATH, new Uint8Array(readFileSync(clientBin!))),
         ]),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -83,7 +82,7 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
         host.setInputCanvasDims(CANVAS_W, CANVAS_H);
 
         const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
-          executionBackend: "memory-group",
+          memoryGroup: SESSION_MEMORY_GROUP,
           env: [...WLROOTS_ENV, "PATH=/usr/bin"],
         });
 

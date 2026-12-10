@@ -10,6 +10,7 @@ import {
   KANDELO_DEMO_CONFIG_PATH,
   parseKandeloDemoConfig,
 } from "../../web-libs/kandelo-session/src/demo-config";
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 // Boots the worktree's partial image (`./run.sh partial <image> <pkg>...`,
 // docs/package-management.md "Partial images") the way a developer would:
@@ -148,7 +149,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       // Test the explicit opt-in with its selected prepared image. Production
       // hosts never infer this capability from image metadata.
       maxWorkers: 8,
-      experimentalMemoryGroup: { maximumPages: 8192 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       rootfsImage: imageBytes(),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
@@ -210,11 +211,12 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       // This must work even when no compositor or desktop package was selected.
       const grouped = await host.spawnFromVfs('/bin/bash', ['bash', '-c',
         "printf 'generic-shared-path\\n' | grep shared | sed 's/generic-shared/producer-shared/'"], {
-        executionBackend: 'memory-group', stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
+        memoryGroup: memoryGroupOfPages(8192), stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
       });
       expect(await grouped.exit, stderr).toBe(0);
       expect(stdout).toContain('producer-shared-path');
-      expect((await host.getMemoryGroupUsage())?.admission.tasks).toBe(0);
+      // The group ended with its last member.
+      await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
       if (manifest!.packages.includes("tmux")) expect(stdout).toMatch(/tmux \d/);
       if (manifest!.packages.includes("less")) expect(stdout).toMatch(/less \d+/);
       if (manifest!.packages.includes("fbdoom")) expect(stdout).toContain("fbdoom-wrapper-ok");

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ffmpegProgram, fixture, run } from "./ffmpeg-support";
 
 // ffplay video run ordinary (not in a memory group) on the Node host: ffplay
-// links kandelo-gl, whose GPU serves only memory-group programs, so EGL
+// links kandelo-gl, whose GPU serves only the memory group that has it, so EGL
 // refuses before SDL creates a window. ffplay reports it and exits as
 // upstream does, with status 0. Documented in docs/browser-support.md ("SDL
 // rendering needs the kgpu GPU, which only a display machine provides").
@@ -45,7 +45,7 @@ describe.skipIf(!ffmpeg || !ffplay)("ffmpeg devices and ffplay (Node host)", () 
       { timeout: 60_000, env: ["SDL_AUDIODRIVER=dsp"] });
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stderr).toContain("error: XDG_RUNTIME_DIR is invalid or not set in the environment.\n");
-    expect(r.stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs");
+    expect(r.stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it");
     // One driver diagnostic, as love-audio.test.ts pins for LÖVE.
     expect(r.stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
     expect(r.stderr).toContain("Failed to create window: Can't load EGL/GL library on window creation.");
