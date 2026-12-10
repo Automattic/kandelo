@@ -1449,8 +1449,15 @@ fn apply_stack_guard(output: &str) -> Result<()> {
     if !is_wasm_module(&module) || is_relocatable(&module)? {
         return Ok(());
     }
-    if let Some(guarded) = stack_check::guard_stack_pointer(&module, true)? {
-        write_output(output, &guarded)?;
+    if let Some(guarded) = stack_check::guard(&module, true)? {
+        if guarded.removed_dwarf_lines {
+            eprintln!(
+                "kandelo: removed DWARF from {output}: its code was rewritten after linking \
+                 (an optimizer compacted it), so the shadow-stack check could not keep the \
+                 line tables' code offsets. Link -g programs without optimization to keep DWARF."
+            );
+        }
+        write_output(output, &guarded.module)?;
     }
     Ok(())
 }
