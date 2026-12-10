@@ -9,9 +9,12 @@
  *   npx tsx scripts/browser-mariadb-test-runner.ts --json
  */
 import { chromium, type Browser, type Page, type BrowserContext } from "playwright";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 
+import { resolveBinary } from "../host/src/binary-resolver";
+import { MARIADB_TEST_IMAGE_URL } from "../packages/registry/mariadb/test/environment";
 import { ViteStartupOutput } from "./vite-startup-output";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
@@ -22,6 +25,7 @@ const BROWSER_DIR = resolve(REPO_ROOT, "apps/browser-demos");
 const VITE_PORT = Number(
   process.env.KANDELO_BROWSER_MARIADB_TEST_RUNNER_PORT ?? 5198,
 );
+const VITE_ORIGIN = `http://127.0.0.1:${VITE_PORT}`;
 const DEFAULT_TIMEOUT = 60_000;
 const BOOT_TIMEOUT = 180_000; // MariaDB boot can take a while in browser
 
@@ -92,7 +96,7 @@ async function startViteServer(): Promise<ChildProcess> {
 }
 
 async function waitForMariadbReady(page: Page, timeout = BOOT_TIMEOUT): Promise<void> {
-  await page.goto(`http://127.0.0.1:${VITE_PORT}/pages/mariadb-test/`);
+  await page.goto(`${VITE_ORIGIN}/pages/mariadb-test/?prepared-image`);
   await page.waitForFunction(
     () => (window as any).__mariadbTestReady === true,
     {},
@@ -172,6 +176,8 @@ async function main() {
     console.error(`Running ${testNames.length} MariaDB test(s) in browser...`);
   }
 
+  const image = readFileSync(process.env.MARIADB_TEST_IMAGE
+    || resolveBinary("programs/wasm32/mariadb-test.kandelo-disk"));
   let viteProc: ChildProcess | null = null;
   let browser: Browser | null = null;
 
@@ -188,6 +194,10 @@ async function main() {
     });
 
     const context = await browser.newContext();
+    // Bind the image selected for this run and reuse its bytes across resets.
+    await context.route(VITE_ORIGIN + MARIADB_TEST_IMAGE_URL, route =>
+      route.fulfill({ body: image, contentType: "application/octet-stream" }),
+    );
     const page = await context.newPage();
 
     // Forward browser console errors for debugging

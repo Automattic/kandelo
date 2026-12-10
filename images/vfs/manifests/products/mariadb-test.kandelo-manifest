@@ -10,6 +10,11 @@
 /bin/dash f 0755 artifact=dash package=dash
 /usr/sbin d 0755
 /bin/coreutils f 0755 artifact=coreutils package=coreutils
+/usr/bin/grep f 0755 artifact=grep package=grep
+/usr/bin/diff f 0755 artifact=diff package=diffutils
+
+# @section test-interpreters
+archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=perl-browser-bundle
 
 # @section curated
 # The browser runner uses this ordered selection of upstream mysql-test files.
@@ -206,7 +211,7 @@
 /var/lib/kandelo-tests/mariadb/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
 
 # @section layout
-/tmp d 0755
+/tmp d 1777 chmod=always
 /home d 0755
 /dev d 0755
 /etc d 0755
@@ -218,13 +223,22 @@
 /usr/share d 0755
 /root d 0755
 /usr/sbin d 0755
-/var/lib/mysql d 0755
-/var/lib/mysql/mysql d 0755
-/var/tmp/mysql d 0755
-/var/lib/mysql/test d 0755
+# Keep the mysql-test vardir outside the server datadir so schema cleanup
+# cannot remove its scratch files. SQL ../../tmp and ../../std_data paths
+# resolve inside the vardir, as they do under upstream mysql-test-run.
+/var/lib/kandelo-tests/mariadb/var d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/my.cnf f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/mariadb/test-server.cnf
+/var/lib/kandelo-tests/mariadb/var/mysqld.1/data d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/mysqld.1/data/mysql d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/tmp d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/log d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/std_data l 0777 target=/var/lib/kandelo-tests/mariadb/std_data
+/var/log/mysql d 0775 101 101
+/run/mysqld d 0775 101 101 chmod=always
 
 # @section server
 /usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
+/usr/bin/mariadb f 0755 artifact=mariadb package=mariadb
 /usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb
 /etc/mariadb d 0755
 
@@ -236,6 +250,3 @@
 # @section sql
 /var/lib/kandelo-tests/mariadb/main/__setup.test f 0644 src=images/vfs/manifests/products/mariadb-test/files/var/lib/kandelo-tests/mariadb/main/__setup.test
 /var/lib/kandelo-tests/mariadb/main/__reset.test f 0644 src=images/vfs/manifests/products/mariadb-test/files/var/lib/kandelo-tests/mariadb/main/__reset.test
-
-# @section tmp
-/var/lib/mysql/tmp d 0775 101 101

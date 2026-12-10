@@ -113,9 +113,12 @@ export function stageMariaDbTestSources(
   options: MariaDbTestSourceCopyOptions,
 ): number {
   const mainDir = join(mysqlTestDir, testSource);
+  const mainFiles = options.includeAll ? readdirSync(mainDir).sort() : [];
   const testFiles = options.includeAll
-    ? readdirSync(mainDir).filter((name) => name.endsWith(".test")).sort()
+    ? mainFiles.filter((name) => name.endsWith(".test"))
     : options.curatedTests.map((name) => `${name}.test`);
+  // Some main tests source sibling files using paths relative to their script.
+  const siblingFixtures = mainFiles.filter((name) => /\.(inc|sql)$/.test(name));
   if (testFiles.length === 0) {
     throw new Error(`No MariaDB test sources were selected from ${mainDir}`);
   }
@@ -125,7 +128,7 @@ export function stageMariaDbTestSources(
 
   const stagedTests = join(destination, testSource);
   mkdirSync(stagedTests, { recursive: true });
-  for (const fileName of testFiles) {
+  for (const fileName of [...testFiles, ...siblingFixtures]) {
     const source = requireRegularTestSource(join(mainDir, fileName));
     writeFileSync(
       join(stagedTests, fileName),

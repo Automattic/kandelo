@@ -3,110 +3,55 @@ set -euo pipefail
 
 # Run MariaDB mysql-test suite against kandelo.
 #
-# Prerequisites:
-#   bash packages/registry/mariadb/build-mariadb.sh   # builds mariadbd + mysqltest
-#   bash build.sh                                  # builds kernel wasm
-#
-# Usage:
-#   scripts/run-mariadb-tests.sh                   # run curated passing tests
-#   scripts/run-mariadb-tests.sh --all             # run all tests (slow)
-#   scripts/run-mariadb-tests.sh test1 test2       # run specific tests
-#   scripts/run-mariadb-tests.sh --report          # run curated + write markdown report
-#   scripts/run-mariadb-tests.sh --list            # list available tests
+# Prerequisite: ./run.sh build mariadb-test
+# The normal run uses the same curated guest as the browser suite.
+# Use --all to build and run the full upstream test image.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MARIADB_LIB="$REPO_ROOT/packages/registry/mariadb"
-INSTALL_DIR="$MARIADB_LIB/mariadb-install"
-MYSQL_TEST_DIR="$INSTALL_DIR/mysql-test"
-KERNEL_WASM="$("$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm)"
 HARNESS="$REPO_ROOT/packages/registry/mariadb/test/run-tests.ts"
-
-# ── Curated test list ─────────────────────────────────────
-# All tests are now run by default (threaded server).
-# This list is kept for quick-run mode (--curated).
-
-CURATED_TESTS=()
 
 # ── Expected failures ──────────────────────────────────────
 # Tests known to fail on kandelo (threaded server mode).
 # Categories:
 #
-# innodb         — InnoDB storage engine not available (Aria only)
+# innodb         — tests that require the upstream InnoDB or server configuration
 # debug          — requires debug build (debug_dbug, debug_sync, have_debug)
-# grants         — --skip-grant-tables prevents user management
-# exec           — uses --exec/--system/perl shell commands (not supported)
+# grants         — requires the upstream runner’s test grants
+# exec           — needs upstream helper programs or supervision
 # stale_state    — test isolation: leftover tables/databases/functions
 # locale         — locale error message files (errmsg.sys) read failure
 # event          — event scheduler disabled or table schema mismatch
 # timeout        — test too slow for wasm (>300s)
 # aria           — Aria storage engine corruption/limitations
 # key_length     — Aria max key length (2000) vs InnoDB (3072)
-# behavior       — behavioral differences in Aria-only wasm build
+# behavior       — behavioral differences in the guest server configuration
 # filesystem     — filesystem path issues (tmp, LOAD DATA, etc.)
 # feature        — requires feature not compiled in (LDML collations, etc.)
 
 EXPECTED_FAIL=(
-    # innodb — InnoDB storage engine not available (58 tests)
-    alter_events
+    # innodb — tests that require the upstream InnoDB or server configuration
     alter_table
-    alter_table_autoinc-5574
     alter_table_errors
     alter_table_online
-    alter_table_trans
-    analyze_stmt_orderby
-    auto_increment_ranges_innodb
-    bug46760
-    cache_innodb
-    check_constraint_innodb
     column_compression
-    commit
     concurrent_innodb_safelog
     concurrent_innodb_unsafelog
-    consistent_snapshot
     cte_recursive
-    ctype_sjis_innodb
-    ctype_uca_innodb
-    ctype_utf8mb3_innodb
     ctype_utf8mb4_innodb
-    deadlock_innodb
     default
-    default_innodb
-    delete_innodb
-    derived_cond_pushdown_innodb
     derived_split_innodb
-    endspace
-    explain_innodb
-    explain_json_innodb
-    ext_key_noPK_6794
-    fast_prefix_index_fetch_innodb
-    flush-innodb
-    flush_block_commit
-    foreign_key
-    func_analyse
     func_group_innodb
-    func_rollback
-    function_defaults_innodb
     group_by_innodb
     group_min_max
     group_min_max_innodb
-    group_min_max_notembedded
-    index_intersect_innodb
-    information_schema_inno
     innodb_ext_key
     innodb_icp
     innodb_icp_debug
-    innodb_mrr_cpk
     insert_innodb
     join_cache
-    join_outer_innodb
-    keyread
-    loaddata_autocom_innodb
-    lock_kill
-    lock_tables_lost_commit
-    locked_temporary-5955
     long_unique_innodb
 
-    # debug — requires debug build (16 tests)
+    # debug — requires debug build
     alter_table_debug
     alter_table_upgrade_myisam_debug
     analyze_debug
@@ -124,22 +69,17 @@ EXPECTED_FAIL=(
     log_slow_debug
     long_unique_debug
 
-    # grants — --skip-grant-tables prevents user management (33 tests)
+    # grants — requires the upstream runner’s test grants
     alter_user
     analyze_stmt_privileges
-    analyze_stmt_privileges2
     bug58669
-    change_user_notembedded
     connect
     create_drop_role
-    create_user
     cte_grant
     cte_nonrecursive_not_embedded
     delete_returning_grant
     derived
     enforce_storage_engine
-    events_trans_notembedded
-    failed_auth_3909
     grant2
     grant3
     grant4
@@ -159,13 +99,10 @@ EXPECTED_FAIL=(
     kill-2
     lock_user
 
-    # exec — uses --exec/--system/perl or spawns external processes (29 tests)
+    # exec — needs upstream process helpers, including restarting the server after shutdown
     analyze_stmt_slow_query_log
-    binary_to_hex
     bootstrap
-    bug47671
-    client
-    client_xml
+    bootstrap_innodb
     crash_commit_before
     ctype_upgrade
     ctype_utf32_not_embedded
@@ -173,12 +110,7 @@ EXPECTED_FAIL=(
     ddl_i18n_utf8
     delayed
     delimiter_command_case_sensitivity
-    dirty_close
-    distinct
-    distinct_notembedded
-    drop
     drop_bad_db_type
-    drop_combinations
     empty_server_name-8224
     events_restart
     file_contents
@@ -186,19 +118,16 @@ EXPECTED_FAIL=(
     ipv4_and_ipv6
     ipv6
     load_timezones_with_alter_algorithm_inplace
-    loadxml
     log_errchk
     log_slow
 
-    # stale_state — leftover tables/databases from prior tests (29 tests)
+    # stale_state — leftover tables/databases from prior tests
     ctype_create
     engine_error_in_alter-8453
     error_simulation
-    errors
     events_logs_tests
     except
     except_all
-    explain
     flush
     func_bit
     func_compress
@@ -206,12 +135,10 @@ EXPECTED_FAIL=(
     gis_notembedded
     grant
     grant_read_only
-    grant_repair
     information_schema_chmod
     information_schema_db
     init_file
     init_file_longline_3816
-    item_types
     join_outer
     join_outer_jcl6
     log_tables
@@ -221,7 +148,7 @@ EXPECTED_FAIL=(
     long_unique_delayed
     long_unique_update
 
-    # locale — errmsg.sys read failure for non-English locales (9 tests)
+    # locale — errmsg.sys read failure for non-English locales
     ctype_errors
     ctype_ucs
     ctype_utf8
@@ -232,35 +159,28 @@ EXPECTED_FAIL=(
     func_time
     locale
 
-    # event — event scheduler disabled or table schema mismatch (7 tests)
-    events_1
+    # event — event scheduler disabled or table schema mismatch
     events_2
     events_bugs
     events_grant
-    events_scheduling
     events_slowlog
-    events_trans
 
-    # timeout — too slow for wasm (9 tests)
+    # timeout — too slow for wasm
     assign_key_cache
     ctype_binary
-    ctype_cp1251
     ctype_latin1
     gis
-    gis-precise
     gis-rt-precise
-    huge_frm-6224
     key_cache
 
-    # aria — table corruption or I/O issues (6 tests)
+    # aria — table corruption or I/O issues
     create
     derived_view
-    empty_user_table
     fulltext
     fulltext2
     fulltext_update
 
-    # behavior — behavioral differences in Aria-only wasm build (8 tests)
+    # behavior — behavioral differences in the guest server configuration
     comments
     empty_string_literal
     enforce_storage_engine_opt
@@ -270,23 +190,22 @@ EXPECTED_FAIL=(
     function_defaults
     insert_select
 
-    # key_length — Aria max key 2000 vs InnoDB 3072 (5 tests)
+    # key_length — Aria max key 2000 vs InnoDB 3072
     ctype_utf16
     ctype_utf16le
     ctype_utf32
     long_unique
     long_unique_bugs
 
-    # filesystem — path issues (3 tests)
-    analyze_stmt
+    # filesystem — path issues
     flush_logs_not_windows
     loaddata
 
-    # feature — not compiled in (2 tests)
+    # feature — not compiled in
     ctype_ldml
     ctype_like_range
 
-    # insert_delayed — INSERT DELAYED not supported on Aria (2 tests)
+    # insert_delayed — INSERT DELAYED not supported on Aria
     insert
     invisible_field
 )
@@ -309,39 +228,6 @@ is_expected_fail() {
     return 1
 }
 
-# ── Verify prerequisites ──────────────────────────────────
-
-check_prereqs() {
-    local missing=0
-
-    if [ ! -f "$INSTALL_DIR/bin/mariadbd.wasm" ]; then
-        echo "ERROR: mariadbd.wasm not found. Run: bash packages/registry/mariadb/build-mariadb.sh" >&2
-        missing=1
-    fi
-
-    if [ ! -f "$INSTALL_DIR/bin/mysqltest.wasm" ]; then
-        echo "ERROR: mysqltest.wasm not found. Run: bash packages/registry/mariadb/build-mariadb.sh" >&2
-        missing=1
-    fi
-
-    if [ ! -f "$KERNEL_WASM" ]; then
-        echo "ERROR: kernel wasm not found. Run: bash build.sh" >&2
-        missing=1
-    fi
-
-    if [ ! -d "$MYSQL_TEST_DIR" ]; then
-        echo "ERROR: mysql-test directory not found. Run: bash packages/registry/mariadb/build-mariadb.sh" >&2
-        missing=1
-    fi
-
-    if [ ! -f "$HARNESS" ]; then
-        echo "ERROR: test harness not found at $HARNESS" >&2
-        missing=1
-    fi
-
-    [ $missing -eq 0 ] || exit 1
-}
-
 # ── Main ──────────────────────────────────────────────────
 
 REPORT_MODE=false
@@ -358,57 +244,64 @@ while [ $# -gt 0 ]; do
             echo "Usage: $0 [OPTIONS] [test1 test2 ...]"
             echo ""
             echo "Options:"
-            echo "  --all       Run all 1184 tests (slow — many will timeout/fail)"
-            echo "  --list      List available tests"
+            echo "  --all       Run the full upstream selection"
+            echo "  --list      List tests in the upstream selection or the selected image"
             echo "  --report    Run tests and write markdown report"
             echo "  --help      Show this help"
             echo ""
-            echo "Without --all or test names, runs the curated set of ${#CURATED_TESTS[@]} passing tests."
+            echo "Without --all or test names, runs the curated selection."
             echo ""
             echo "Environment:"
-            echo "  TEST_TIMEOUT    Per-test timeout in ms (default: 60000)"
-            echo "  SKIP_RESULT     Set to 1 to skip .result file comparison"
+            echo "  TEST_TIMEOUT        Per-test timeout in ms (default: 300000)"
+            echo "  MARIADB_TEST_IMAGE  Use an existing MariaDB test image"
+            echo "  SKIP_RESULT         Set to 0 to compare upstream .result files"
             exit 0
             ;;
         *)  TEST_ARGS+=("$1"); shift ;;
     esac
 done
 
-check_prereqs
-
-if $LIST_MODE; then
-    exec node --experimental-wasm-exnref --import tsx/esm "$HARNESS" --list
-fi
-
-# If no specific tests given, run all tests (default is --all mode)
-if [ ${#TEST_ARGS[@]} -eq 0 ]; then
-    ALL_MODE=true
-fi
-
-echo "===== MariaDB mysql-test suite ====="
-if $ALL_MODE; then
-    echo "Mode: all tests"
-else
-    echo "Tests: ${#TEST_ARGS[@]}"
-fi
-echo ""
-
-# Run the TypeScript harness, capture JSON stdout separately from stderr
-RESULTS_FILE=$(mktemp)
-STDERR_FILE=$(mktemp)
-trap 'rm -f "$RESULTS_FILE" "$STDERR_FILE"' EXIT
-
+cd "$REPO_ROOT"
 export SKIP_RESULT="${SKIP_RESULT:-1}"
+scratch="$(mktemp -d "${KANDELO_AGENT_SCRATCH_DIR:-${TMPDIR:-/tmp}}/mariadb-node.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
 
-set +e
-NODE_OPTS="--experimental-wasm-exnref --expose-gc --max-old-space-size=16384 --import tsx/esm"
-if $ALL_MODE; then
-    node $NODE_OPTS "$HARNESS" > "$RESULTS_FILE" 2>"$STDERR_FILE"
-else
-    node $NODE_OPTS "$HARNESS" "${TEST_ARGS[@]}" > "$RESULTS_FILE" 2>"$STDERR_FILE"
+if [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
+    full_image="$ALL_MODE"
+    if $LIST_MODE; then
+        full_image=true
+    elif [ "${#TEST_ARGS[@]}" -gt 0 ] && ! $full_image; then
+        curated_tests="$(node --import tsx --input-type=module -e '
+            import { curatedMariaDbTestNames } from "./images/vfs/scripts/mariadb-test-source-copy.ts";
+            console.log(curatedMariaDbTestNames().join("\n"));
+        ')"
+        for name in "${TEST_ARGS[@]}"; do
+            if ! grep -Fxq -- "$name" <<< "$curated_tests"; then
+                full_image=true
+                break
+            fi
+        done
+    fi
+    if $full_image; then
+        export MARIADB_TEST_IMAGE="$scratch/mariadb-test-full.kandelo-disk"
+        MARIADB_TEST_VFS_OUT="$MARIADB_TEST_IMAGE" bash images/vfs/scripts/build-mariadb-test-vfs-image.sh --all
+    fi
 fi
-HARNESS_EXIT=$?
-set -e
+
+node_options=(--experimental-wasm-exnref --expose-gc --max-old-space-size=16384 --import tsx/esm)
+if $LIST_MODE; then
+    node "${node_options[@]}" "$HARNESS" --list
+    exit
+fi
+if $ALL_MODE; then
+    TEST_ARGS=(--all)
+fi
+
+echo "===== MariaDB mysql-test (Node) ====="
+RESULTS_FILE="$scratch/results.jsonl"
+STDERR_FILE="$scratch/stderr.log"
+HARNESS_EXIT=0
+node "${node_options[@]}" "$HARNESS" "${TEST_ARGS[@]+${TEST_ARGS[@]}}" > "$RESULTS_FILE" 2> "$STDERR_FILE" || HARNESS_EXIT=$?
 
 # Show harness stderr (status messages)
 cat "$STDERR_FILE" >&2
@@ -435,6 +328,8 @@ try:
     print(d['test'])
     print(d['status'])
     print(d.get('time_ms', 0))
+    print('curated' if d.get('curated') else 'upstream')
+    print(d.get('stderr', ''))
 except: pass
 " 2>/dev/null) || continue
 
@@ -449,7 +344,7 @@ except: pass
     TOTAL=$((TOTAL + 1))
 
     is_xfail=false
-    if is_expected_fail "$test_name" 2>/dev/null; then
+    if [ "$(echo "$parsed" | sed -n '4p')" != curated ] && is_expected_fail "$test_name"; then
         is_xfail=true
     fi
 
@@ -470,6 +365,7 @@ except: pass
                 XFAIL=$((XFAIL + 1))
             else
                 echo "FAIL  $test_name (${time_ms}ms)"
+                echo "$parsed" | sed -n '5,$p' >&2
                 RESULTS+=("FAIL  $test_name")
                 FAIL=$((FAIL + 1))
             fi
@@ -553,7 +449,11 @@ if $REPORT_MODE; then
     echo "Report written to: $REPORT"
 fi
 
-# Exit with error if any unexpected failures
-if [ $FAIL -gt 0 ] || [ $XPASS -gt 0 ]; then
+# A failure before test accounting is still a failure of the suite.
+if [ "$HARNESS_EXIT" -ne 0 ]; then
+    echo "MariaDB harness exited with status $HARNESS_EXIT." >&2
+    exit "$HARNESS_EXIT"
+fi
+if [ "$TOTAL" -eq 0 ] || [ "$FAIL" -gt 0 ] || [ "$XPASS" -gt 0 ]; then
     exit 1
 fi

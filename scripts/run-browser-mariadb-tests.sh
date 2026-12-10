@@ -35,7 +35,12 @@ is_expected_fail() {
 check_prereqs() {
     local missing=0
 
-    if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
+    if [ -n "${MARIADB_TEST_IMAGE:-}" ]; then
+        if [ ! -f "$MARIADB_TEST_IMAGE" ] || [ ! -s "$MARIADB_TEST_IMAGE" ]; then
+            echo "ERROR: MARIADB_TEST_IMAGE is missing or empty: $MARIADB_TEST_IMAGE" >&2
+            missing=1
+        fi
+    elif ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
         echo "ERROR: MariaDB test VFS image not found. Run: ./run.sh build mariadb-test" >&2
         missing=1
     fi
@@ -71,6 +76,7 @@ while [ $# -gt 0 ]; do
             echo "Without test names, runs the curated set declared in the curated section of mariadb-test.kandelo-manifest."
             echo ""
             echo "Environment:"
+            echo "  MARIADB_TEST_IMAGE    Use an existing MariaDB test image"
             echo "  TEST_TIMEOUT    Per-test timeout in ms (default: 60000)"
             exit 0
             ;;

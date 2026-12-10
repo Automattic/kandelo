@@ -1,5 +1,6 @@
 type = process
-command = /usr/sbin/mariadbd --no-defaults --user=mysql --datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql --default-storage-engine=Aria --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 --skip-networking=0 --port=3306 --bind-address=0.0.0.0 --socket= --max-connections=10 --wait-timeout=10 --net-read-timeout=10 --net-write-timeout=10 --lock-wait-timeout=10 --log-error=/var/log/mysql/error.log
+# Upstream cases can keep a second client idle while the first runs long SQL.
+command = /usr/sbin/mariadbd --defaults-file=/var/lib/kandelo-tests/mariadb/var/my.cnf --user=mysql --default-storage-engine=Aria --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 --skip-networking=0 --port=3306 --bind-address=0.0.0.0 --max-connections=10 --net-read-timeout=10 --net-write-timeout=10 --lock-wait-timeout=10
 env-file = /etc/dinit.d/env
 depends-on = mariadb-bootstrap
 restart = false
