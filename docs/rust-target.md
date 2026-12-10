@@ -41,7 +41,9 @@ copies of either fail: `libc` does not build, and `psm` raises `SIGSEGV` at
 its first stack switch. `wasm32posix-cargo` and the in-guest `cargo` build
 them as the SDK's Kandelo ports instead, from a private copy of the
 project's lockfile under the target directory. The project's `Cargo.toml`
-and `Cargo.lock` are unchanged.
+and `Cargo.lock` are unchanged. Every build says which ports it uses on
+stderr, and lists them in `<target-dir>/kandelo-sdk-crates/ports.txt`.
+`cargo tree` and `cargo metadata` show the ports too.
 
 - `libc` builds as `libc` 0.2.185 with `sdk/rust/libc-kandelo.patch`,
   whatever 0.2 version the project locks. A dependency that requires a

@@ -4,8 +4,11 @@
 //! either from crates.io builds against the SDK's copy instead: the Kandelo
 //! libc and the psm ports. Cargo resolves against a private copy of the
 //! project's Cargo.lock under the target directory, so the project's own
-//! Cargo.toml and Cargo.lock never change. Kandelo's `cargo` and the build
-//! machine's wasm32posix-cargo are this same code (sdk/rust/README.md,
+//! Cargo.toml and Cargo.lock never change. Every command that uses a port
+//! says so on stderr, `cargo tree` and `cargo metadata` show the ports the
+//! build uses, and each build lists them in
+//! `<target-dir>/kandelo-sdk-crates/ports.txt`. Kandelo's `cargo` and the
+//! build machine's wasm32posix-cargo are this same code (sdk/rust/README.md,
 //! "SDK-owned crate ports").
 
 use sha2::{Digest, Sha256};
@@ -20,10 +23,18 @@ const CRATES_IO: [&str; 2] = [
 const BUILD_COMMANDS: [&str; 9] = [
     "build", "run", "check", "test", "bench", "doc", "rustc", "rustdoc", "clippy",
 ];
+/// Commands that show the dependency graph: they use the ports too, so
+/// they describe the build that runs.
+const GRAPH_COMMANDS: [&str; 2] = ["tree", "metadata"];
+const RECORD: &str = "ports.txt";
 
 /// What the ports need from a Cargo command line.
 #[derive(Debug, PartialEq)]
 struct BuildOptions {
+    /// A build command, which records its ports; `tree` and `metadata` do not.
+    builds: bool,
+    /// `-q` or `--quiet`, which silences the notices.
+    quiet: bool,
     /// `--manifest-path`, which selects the workspace.
     scope: Vec<String>,
     /// `--locked`, `--frozen` and `--offline`, which govern the lockfile.
@@ -34,6 +45,8 @@ struct BuildOptions {
 impl BuildOptions {
     fn parse(args: &[String]) -> Option<Self> {
         // Global options that take a separate value come before the command.
+        let quiet_flag = |arg: &str| arg == "-q" || arg == "--quiet";
+        let mut quiet = std::env::var_os("CARGO_TERM_QUIET").is_some_and(|value| value == "true");
         let mut rest = args.iter();
         let command = loop {
             let arg = rest.next()?;
@@ -41,14 +54,19 @@ impl BuildOptions {
                 "--config" | "-Z" | "--color" | "-C" => {
                     rest.next();
                 }
-                arg if arg.starts_with('-') || arg.starts_with('+') => {}
+                arg if arg.starts_with('-') || arg.starts_with('+') => quiet |= quiet_flag(arg),
                 arg => break arg,
             }
         };
-        if !BUILD_COMMANDS.contains(&command) {
+        let builds = BUILD_COMMANDS.contains(&command);
+        if !builds && !GRAPH_COMMANDS.contains(&command) {
             return None;
         }
+        // `cargo metadata` names its platform with --filter-platform.
+        let target_flag = if command == "metadata" { "--filter-platform" } else { "--target" };
         let mut options = BuildOptions {
+            builds,
+            quiet,
             scope: Vec::new(),
             lock: Vec::new(),
             target: None,
@@ -62,28 +80,90 @@ impl BuildOptions {
                     options.scope.extend(rest.next().cloned());
                 }
                 "--locked" | "--frozen" | "--offline" => options.lock.push(arg.clone()),
-                "--target" => {
+                arg if arg == target_flag => {
                     targets += 1;
                     options.target = rest.next().cloned();
                 }
                 arg if arg.starts_with("--manifest-path=") => options.scope.push(arg.into()),
-                arg if arg.starts_with("--target=") => {
+                arg if arg.strip_prefix(target_flag).is_some_and(|value| value.starts_with('=')) => {
                     targets += 1;
-                    options.target = Some(arg["--target=".len()..].into());
+                    options.target = Some(arg[target_flag.len() + 1..].into());
                 }
-                _ => {}
+                arg => options.quiet |= quiet_flag(arg),
             }
         }
         if targets == 0 {
             options.target = Some(
                 std::env::var("CARGO_BUILD_TARGET").unwrap_or_else(|_| HOST_TARGET.into()),
             );
-        } else if targets > 1 {
-            // Several targets: resolve for all platforms.
+        } else if targets > 1 || options.target.as_deref() == Some("all") {
+            // Several targets, or `cargo tree --target all`: resolve for
+            // all platforms.
             options.target = None;
         }
         Some(options)
     }
+}
+
+/// A registry crate the command takes from the SDK's ports.
+#[derive(Debug, PartialEq)]
+struct Port {
+    name: String,
+    /// The version the project's Cargo.lock selects.
+    locked: String,
+    /// The version that builds: the port's own version for libc.
+    built: String,
+    /// The ported crate (libc) or the patch applied to the locked source.
+    port: PathBuf,
+    /// The patch's SHA-256; libc's port is a whole crate.
+    sha256: Option<String>,
+}
+
+/// One stderr line per port, then how to opt out, in the terms of the
+/// command: a build lists them in `record`.
+fn notices(ports: &[Port], record: Option<&Path>) -> String {
+    let mut text = String::new();
+    for port in ports {
+        let locked = if port.locked == port.built {
+            String::new()
+        } else {
+            format!(" for Cargo.lock's {}", port.locked)
+        };
+        let how = if port.sha256.is_some() { "crates.io source patched by " } else { "" };
+        text.push_str(&format!(
+            "Kandelo: using the SDK's port of {} {}{locked} ({how}{})\n",
+            port.name,
+            port.built,
+            port.port.display()
+        ));
+    }
+    if let Some(record) = record {
+        text.push_str(&format!("Kandelo: ports listed in {}\n", record.display()));
+    }
+    text.push_str("Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead\n");
+    text
+}
+
+/// The record a build leaves in `<target-dir>/kandelo-sdk-crates`.
+fn record_text(ports: &[Port]) -> String {
+    let mut text = String::from(
+        "# Registry crates the last Kandelo SDK build in this target directory\n\
+         # took from the SDK's ports instead of crates.io (sdk/rust/README.md,\n\
+         # \"SDK-owned crate ports\"). Builds with KANDELO_RUST_SDK_CRATES=0 leave\n\
+         # this file alone.\n\
+         # crate\tlocked\tbuilt\tport\tsha256\n",
+    );
+    for port in ports {
+        text.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            port.name,
+            port.locked,
+            port.built,
+            port.port.display(),
+            port.sha256.as_deref().unwrap_or("-")
+        ));
+    }
+    text
 }
 
 /// Cargo `--config` arguments that select the SDK's ports for this build,
@@ -137,11 +217,21 @@ pub(super) fn overrides(
             crates.push((name.to_owned(), version.to_owned(), source.to_owned()));
         }
     }
+    let private = target_dir.join("kandelo-sdk-crates");
     if crates.is_empty() {
+        if options.builds {
+            // A record from an earlier build would describe ports this one
+            // does not use.
+            match std::fs::remove_file(private.join(RECORD)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("removing {RECORD}: {error}"));
+                }
+                _ => {}
+            }
+        }
         return Ok(Vec::new());
     }
 
-    let private = target_dir.join("kandelo-sdk-crates");
     std::fs::create_dir_all(&private).map_err(|error| error.to_string())?;
     let lockfile = private.join("Cargo.lock");
     std::fs::copy(root.join("Cargo.lock"), &lockfile)
@@ -152,6 +242,7 @@ pub(super) fn overrides(
     ];
     let mut libc_locked = None;
     let mut updates = Vec::new();
+    let mut used = Vec::new();
     for (name, version, source) in &crates {
         if name == "libc" {
             libc_locked = Some(version);
@@ -162,11 +253,18 @@ pub(super) fn overrides(
             ));
             continue;
         }
-        let patch = layout.crate_patches.join(format!("{name}-{version}.patch"));
-        let patch = std::fs::read_to_string(&patch)
+        let patch_path = layout.crate_patches.join(format!("{name}-{version}.patch"));
+        let patch = std::fs::read_to_string(&patch_path)
             .map_err(|_| unported(name, version, &layout.crate_patches))?;
         let port = private.join(format!("{name}-{version}"));
         prepare_port(source, &port, &patch)?;
+        used.push(Port {
+            name: name.clone(),
+            locked: version.clone(),
+            built: version.clone(),
+            port: patch_path,
+            sha256: Some(format!("{:x}", Sha256::digest(patch.as_bytes()))),
+        });
         let key = format!("{name}_{version}").replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         config.extend([
             "--config".into(),
@@ -194,9 +292,24 @@ pub(super) fn overrides(
                 "Kandelo's libc port is libc {port}; this project's dependencies require another version (above)"
             ));
         }
+        used.insert(0, Port {
+            name: "libc".into(),
+            locked: locked.clone(),
+            built: port,
+            port: layout.libc_port.clone(),
+            sha256: None,
+        });
     }
     if !updates.is_empty() && !update(&updates)? {
         return Err("selecting the SDK's crate ports failed (above)".into());
+    }
+    let record = private.join(RECORD);
+    if options.builds {
+        std::fs::write(&record, record_text(&used))
+            .map_err(|error| format!("writing {}: {error}", record.display()))?;
+    }
+    if !options.quiet {
+        eprint!("{}", notices(&used, options.builds.then_some(record.as_path())));
     }
     Ok(config)
 }
@@ -385,17 +498,56 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_build_commands_and_stops_at_program_arguments() {
+    fn reads_build_and_graph_commands_and_stops_at_program_arguments() {
         assert_eq!(BuildOptions::parse(&args("update -p libc")), None);
-        assert_eq!(BuildOptions::parse(&args("--config x=1 metadata")), None);
+        assert_eq!(BuildOptions::parse(&args("-q fetch")), None);
         let options = BuildOptions::parse(&args(
-            "--config build.jobs=1 run --locked --manifest-path a/Cargo.toml -- --offline",
+            "--config build.jobs=1 run --locked --manifest-path a/Cargo.toml -- --offline -q",
         ))
         .unwrap();
+        assert!(options.builds && !options.quiet);
         assert_eq!(options.lock, args("--locked"));
         assert_eq!(options.scope, args("--manifest-path a/Cargo.toml"));
         let options = BuildOptions::parse(&args("build --target=x --target y")).unwrap();
         assert_eq!(options.target, None);
+        let options = BuildOptions::parse(&args("-q tree --target all")).unwrap();
+        assert!(!options.builds && options.quiet);
+        assert_eq!(options.target, None);
+        let options =
+            BuildOptions::parse(&args("metadata --quiet --filter-platform=x --target y")).unwrap();
+        assert!(!options.builds && options.quiet);
+        assert_eq!(options.target.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn notices_name_each_port_and_the_version_change() {
+        let ports = [
+            Port {
+                name: "libc".into(),
+                locked: "0.2.191".into(),
+                built: "0.2.185".into(),
+                port: "/ports/libc".into(),
+                sha256: None,
+            },
+            Port {
+                name: "psm".into(),
+                locked: "0.1.21".into(),
+                built: "0.1.21".into(),
+                port: "/ports/patches/psm-0.1.21.patch".into(),
+                sha256: Some("ab12".into()),
+            },
+        ];
+        assert_eq!(
+            notices(&ports, Some(Path::new("/t/kandelo-sdk-crates/ports.txt"))),
+            "Kandelo: using the SDK's port of libc 0.2.185 for Cargo.lock's 0.2.191 (/ports/libc)\n\
+             Kandelo: using the SDK's port of psm 0.1.21 (crates.io source patched by /ports/patches/psm-0.1.21.patch)\n\
+             Kandelo: ports listed in /t/kandelo-sdk-crates/ports.txt\n\
+             Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead\n"
+        );
+        assert!(record_text(&ports).ends_with(
+            "libc\t0.2.191\t0.2.185\t/ports/libc\t-\n\
+             psm\t0.1.21\t0.1.21\t/ports/patches/psm-0.1.21.patch\tab12\n"
+        ));
     }
 
     #[test]
@@ -517,6 +669,52 @@ mod tests {
         )
         .unwrap();
         assert!(private.contains("name = \"libc\"\nversion = \"0.2.185\"\n\n"), "{private}");
+        let record =
+            std::fs::read_to_string(project.join("target/kandelo-sdk-crates/ports.txt")).unwrap();
+        let psm_sha = format!(
+            "{:x}",
+            Sha256::digest(std::fs::read(ports.join("patches/psm-0.1.32.patch")).unwrap())
+        );
+        assert!(
+            record.ends_with(&format!(
+                "libc\t0.2.191\t0.2.185\t{}\t-\npsm\t0.1.32\t0.1.32\t{}\t{psm_sha}\n",
+                ports.join("libc").display(),
+                ports.join("patches/psm-0.1.32.patch").display()
+            )),
+            "{record}"
+        );
+
+        // `cargo tree` shows the ports the build uses, not crates.io's.
+        let tree = args(&format!("tree --locked --offline -q --target {host}"));
+        let config = overrides(&cargo, &tree, &layout).unwrap();
+        let result = cargo().args(&config).args(&tree).output().unwrap();
+        let shown = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(
+            shown.contains(&format!("libc v0.2.185 ({})", ports.join("libc").display())),
+            "{shown}"
+        );
+        let port = project.join("target/kandelo-sdk-crates/psm-0.1.32");
+        assert!(shown.contains(&format!("psm v0.1.32 ({})", port.display())), "{shown}");
+
+        // A build that no longer locks a ported crate removes the record.
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"uses-ports\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(project.join("src/lib.rs"), "").unwrap();
+        let unlocked = args(&format!("check --offline --target {host}"));
+        assert!(overrides(&cargo, &unlocked, &layout).unwrap().is_empty());
+        assert!(!project.join("target/kandelo-sdk-crates/ports.txt").exists());
+        assert!(cargo().args(["generate-lockfile", "--offline"]).status().unwrap().success());
+        std::fs::write(project.join("Cargo.lock"), &before).unwrap();
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"uses-ports\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nlibc = \"0.2\"\npsm = \"0.1\"\n[workspace]\n",
+        )
+        .unwrap();
         std::fs::remove_file(ports.join("patches/psm-0.1.32.patch")).unwrap();
         let error = overrides(&cargo, &command, &layout).unwrap_err();
         assert!(error.contains("psm 0.1.32, which has no Kandelo port"), "{error}");

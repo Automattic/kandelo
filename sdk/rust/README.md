@@ -237,7 +237,8 @@ exit condition, upstream recognition of a Kandelo tier-3 target.
 
 User projects get both ports from `wasm32posix-cargo` and the in-guest
 `cargo` (`crates/kandelo-rustc/src/sdk_crates.rs`). For `build`, `run`, `check`,
-`test`, `bench`, `doc`, `rustc`, `rustdoc` and `clippy`, they:
+`test`, `bench`, `doc`, `rustc`, `rustdoc`, `clippy`, `tree` and
+`metadata`, they:
 
 1. resolve the project with `cargo metadata`, which updates or checks its
    `Cargo.lock` as the build would, honoring `--locked`, `--frozen` and
@@ -249,6 +250,26 @@ User projects get both ports from `wasm32posix-cargo` and the in-guest
 3. copy `Cargo.lock` there, move its `libc` to the port's version and its
    `psm` to the patched copy, and build with `resolver.lockfile-path`
    pointing at that copy.
+
+Each of these commands that uses a port says so on stderr, unless given
+`-q` or `CARGO_TERM_QUIET=true`. It prints one line per port: the
+version that builds, the version `Cargo.lock` selects when the two
+differ, and the port's path. A final line names the opt-out:
+
+```
+Kandelo: using the SDK's port of libc 0.2.185 for Cargo.lock's 0.2.191 (/usr/share/kandelo/rust-sdk/crates/libc)
+Kandelo: using the SDK's port of psm 0.1.21 (crates.io source patched by /usr/share/kandelo/rust-sdk/crates/patches/psm-0.1.21.patch)
+Kandelo: ports listed in /home/maker/project/target/kandelo-sdk-crates/ports.txt
+Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead
+```
+
+`cargo tree` and `cargo metadata` show the ports, so they describe the graph
+that builds. Each build also writes
+`<target-dir>/kandelo-sdk-crates/ports.txt`, with one tab-separated row per
+port: the crate, the version `Cargo.lock` selects, the version that builds,
+the port, and the patch's SHA-256 (`-` for `libc`, whose port is a whole
+crate). A build that uses no port removes the file. A build with
+`KANDELO_RUST_SDK_CRATES=0` leaves the file as it was.
 
 The project's `Cargo.toml` and `Cargo.lock` never change, and plain
 `cargo` outside the SDK builds the upstream crates. A project that patches
