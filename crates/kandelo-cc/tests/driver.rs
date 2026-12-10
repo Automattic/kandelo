@@ -240,6 +240,24 @@ fn rdynamic_exports_the_executable_symbols() {
 }
 
 #[test]
+fn a_static_link_of_prebuilt_inputs_ignores_dynamic() {
+    // ncurses' configure wraps its libraries in `-static ... -dynamic`.
+    // clang rejects that pair only in compile jobs, which a native link of
+    // objects has none of; the SDK's glue must not add the error.
+    let args = build(&["main.o", "-static", "-lncursesw", "-dynamic", "-o", "tic"]);
+    assert!(has(&args, "-static"));
+    assert!(!has(&args, "-dynamic"));
+    let args = build(&["main.o", "-static", "-mdynamic-no-pic", "-o", "tic"]);
+    assert!(!has(&args, "-mdynamic-no-pic"));
+}
+
+#[test]
+fn a_static_compile_and_link_keeps_dynamic_for_clang_to_reject() {
+    let args = build(&["main.c", "-static", "-dynamic", "-o", "main"]);
+    assert!(has(&args, "-dynamic"));
+}
+
+#[test]
 fn uses_the_8_mib_stack_floor_for_default_and_smaller_requests() {
     // The prepared size is what links; the caller's smaller -z request is
     // forwarded but followed by the prepared value.
