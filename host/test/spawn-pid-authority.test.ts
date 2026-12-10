@@ -258,6 +258,9 @@ describe("kernel task-ID authority", () => {
           return count;
         }),
         kernel_exec_target_cancel: vi.fn(() => 0),
+        // The kernel's launch decisions: no memory group, the ordinary backend.
+        kernel_memory_group_launch_target: vi.fn(() => 0n),
+        kernel_exec_target_backend: vi.fn(() => 0),
         // The kernel decides the retained target is a runnable program.
         kernel_exec_target_admit: vi.fn((
           _pid: number,

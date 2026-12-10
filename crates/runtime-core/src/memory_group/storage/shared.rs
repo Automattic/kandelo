@@ -97,6 +97,7 @@ impl Storage {
         }
         if hold.introduced {
             self.objects.remove(&hold.id);
+            crate::memory_group::note_storage_released();
         }
     }
 
@@ -159,6 +160,7 @@ impl Storage {
                 },
             )?;
             self.objects.remove(&id);
+            crate::memory_group::note_storage_released();
             released += pages as u32;
         }
         Ok(released)

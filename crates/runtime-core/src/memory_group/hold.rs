@@ -70,6 +70,29 @@ fn with_live<R>(f: impl FnOnce(&mut Live) -> R) -> R {
     { LIVE.with(|live| f(&mut live.borrow_mut())) }
 }
 
+/// How the kernel asks its host for a later entry, installed once by the
+/// kernel crate. A group's last member retires through host-called exports
+/// with no syscall after it, and its last holder can drop anywhere, so the
+/// request for a lifetime pass asks for that entry itself instead of relying
+/// on which call happens to come next. Zero is "none": native tests settle
+/// explicitly.
+static SETTLE_WAKER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Install the function that asks the host for a background step. It is
+/// called from inside kernel calls and must only record the request.
+pub fn set_settle_waker(waker: fn()) {
+    SETTLE_WAKER.store(waker as usize, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn wake_for_settle() {
+    let waker = SETTLE_WAKER.load(core::sync::atomic::Ordering::Relaxed);
+    if waker != 0 {
+        // SAFETY: the only writer stores a valid `fn()`.
+        let waker: fn() = unsafe { core::mem::transmute(waker) };
+        waker();
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         let group = self.group;
@@ -77,6 +100,7 @@ impl Drop for Inner {
             live.holds.remove(&group);
             live.settle = true;
         });
+        wake_for_settle();
     }
 }
 
@@ -115,6 +139,7 @@ pub(crate) fn held(raw: u32) -> bool {
 /// Ask for a lifetime pass at the next kernel boundary.
 pub(crate) fn request_settle() {
     with_live(|live| live.settle = true);
+    wake_for_settle();
 }
 
 /// Whether a holder or a member went away since the last pass. Reading

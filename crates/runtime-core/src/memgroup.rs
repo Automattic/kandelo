@@ -444,6 +444,11 @@ impl ProcessTable {
         if !snapshot.accepting {
             return Err(Errno::EBUSY);
         }
+        // A vfork child still borrows its parent's address space, so no group
+        // admits one. Refuse before commit, where the caller can still run.
+        if self.get(pid).ok_or(Errno::ESRCH)?.vfork_child {
+            return Err(Errno::EOPNOTSUPP);
+        }
         let member = self.process_memory_group(pid)? == Some(group);
         if snapshot.tasks >= snapshot.limits.maximum_tasks
             || (!member && snapshot.processes >= snapshot.limits.maximum_processes)
@@ -926,6 +931,29 @@ mod tests {
         let own = open(&mut f, pid, b"g", MEMGROUP_RIGHT_JOIN).unwrap();
         assert_eq!(set_exec(&mut f, pid, own), Ok(0));
         assert_eq!(f.table.launch_memory_group(pid), Ok(LaunchTarget::Requested(group)));
+    }
+
+    #[test]
+    fn a_group_ends_after_its_joined_image_retires() {
+        let mut f = fixture();
+        let pid = f.pid;
+        let fd = create(&mut f, pid, b"g", 0o700);
+        let group = group_of(&mut f, pid, fd);
+        set_exec(&mut f, pid, fd).unwrap();
+        let build = f.target(&grouped(3));
+        f.table.commit_exec_target(&mut NoopHost, pid, pid, build).unwrap();
+        let admission = f.table.prepare_process_memory_group(group, pid).unwrap();
+        f.table.memory_groups().start(admission).unwrap();
+        settle(&mut f);
+        assert_eq!(f.table.memory_groups().state(group), Ok(MEMGROUP_STATE_OPEN));
+        f.table.memory_groups().begin_retirement(admission).unwrap();
+        f.table.memory_groups().retire_quiescent(admission).unwrap();
+        f.table.memory_groups().retire_image(pid, 1).unwrap();
+        assert!(take_settle_request());
+        settle(&mut f);
+        // Nothing held the group but its one member.
+        assert_eq!(f.table.memory_groups().snapshot(group), Err(Errno::ENOENT));
+        assert_eq!(f.table.memory_groups().machine().reserved_bytes, 0);
     }
 
     #[test]

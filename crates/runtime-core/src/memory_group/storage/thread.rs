@@ -213,6 +213,7 @@ impl Storage {
         )?;
         if return_scratch {
             self.replicas.remove(&admission.record().serial);
+            crate::memory_group::note_storage_released();
         }
         Ok(())
     }

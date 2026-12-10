@@ -165,6 +165,7 @@ impl Storage {
             Ok(!pinned)
         })?;
         self.replicas.retain(|_, member| member.image != key);
+        crate::memory_group::note_storage_released();
         for (id, _) in self.images.get(&key).unwrap().objects.iter() {
             self.objects
                 .get_mut(id)
@@ -173,6 +174,7 @@ impl Storage {
                 .remove(&key);
         }
         self.images.remove(&key);
+        crate::memory_group::note_storage_released();
         Ok(pages.len() as u32)
     }
 }
