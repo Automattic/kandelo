@@ -276,7 +276,7 @@ export class SdkToolDelegationService {
       throw new Error(`the guest SDK has ${versions.length} clang resource directories in ${GUEST_CLANG_RESOURCE_PARENT}`);
     }
     const guestResource = `${GUEST_CLANG_RESOURCE_PARENT}/${versions[0]!.name}`;
-    const nativeResource = realpathSync(await this.nativeResourceDir());
+    const nativeResource = realpathSync(await this.nativeResourceDir(sysroot, glue));
     if (basename(nativeResource) !== versions[0]!.name) {
       throw new Error(
         `the native clang (${nativeResource}) is not the guest SDK's clang ${versions[0]!.name}`,
@@ -303,10 +303,20 @@ export class SdkToolDelegationService {
     return fields;
   }
 
-  private nativeResourceDir(): Promise<string> {
+  /**
+   * Ask the driver for clang's resource directory, with the SDK it will
+   * compile against: the driver checks for a sysroot before it runs clang,
+   * and an installed driver has none of its own.
+   */
+  private nativeResourceDir(sysroot: string, glue: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(this.options.driver, ["-print-resource-dir"], {
-        env: { ...this.operatorEnv, WASM_POSIX_INVOKED_AS: "wasm32posix-cc" },
+        env: {
+          ...this.operatorEnv,
+          WASM_POSIX_INVOKED_AS: "wasm32posix-cc",
+          WASM_POSIX_SYSROOT: sysroot,
+          WASM_POSIX_GLUE_DIR: glue,
+        },
         stdio: ["ignore", "pipe", "pipe"],
       });
       let out = "";
