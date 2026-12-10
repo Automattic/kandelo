@@ -295,16 +295,6 @@ export ac_cv_sizeof_void_p=4
         --enable-widec \
         2>&1 | tail -20
 
-    # On Darwin hosts, ncurses' configure probes add `-dynamic` as the
-    # counterpart to `-static` in generated program link flags. The
-    # wasm32 SDK links static binaries and clang rejects both switches
-    # together, so strip the host-only dynamic-mode flag.
-    for makefile in progs/Makefile ncurses/Makefile; do
-        if [ -f "$makefile" ]; then
-            sed -i.bak 's/[[:space:]]-dynamic//g' "$makefile"
-        fi
-    done
-
     # The target utilities are statically linked, so the fallback table
     # must be present before `make` links clear/tput/etc. Generate it
     # with the host tic/infocmp configured above; the target tic cannot
