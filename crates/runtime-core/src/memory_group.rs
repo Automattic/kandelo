@@ -17,7 +17,24 @@ pub(crate) mod storage;
 mod backing;
 pub use backing::StorageReply;
 mod wait_queue;
+mod hold;
+pub use hold::{GroupHold, take_settle_request};
 pub use storage::{ImageLayout, ReplicaDescriptor};
+
+/// The unit the ledger and each backing count in. Sizes cross every
+/// guest and embedder interface in bytes; this unit stays inside the kernel
+/// and at the import that constructs the engine's memory.
+pub const GRANULE_BYTES: u64 = 65536;
+/// Smallest backing a group can have, in granules.
+pub const MINIMUM_PAGES: u32 = 2;
+/// Largest backing a group can have, in granules (a 32-bit address space).
+pub const MAXIMUM_PAGES: u32 = 65536;
+
+/// `configure` platform fact: the engine commits a backing's whole declared
+/// maximum when it is constructed, so the kernel provisions the whole extent
+/// up front instead of growing it.
+pub const PLATFORM_PROVISION_AT_CONSTRUCTION: u32 = 1 << 0;
+const PLATFORM_FLAGS: u32 = PLATFORM_PROVISION_AT_CONSTRUCTION;
 
 static LAST_GROUP_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -37,6 +54,85 @@ pub struct MemoryGroupLimits {
     pub maximum_processes: u32,
     /// Includes the main execution of each process and pending admissions.
     pub maximum_tasks: u32,
+}
+
+/// What a creator chooses for a group. Fixed for the group's life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryGroupAttributes {
+    /// Requested budget in bytes; rounded up to `GRANULE_BYTES`.
+    pub memory_bytes: u64,
+    /// Zero means no process quota of its own.
+    pub maximum_processes: u32,
+    /// Zero means no task quota of its own.
+    pub maximum_tasks: u32,
+    /// `wasm_posix_shared::memgroup::MEMGROUP_GPU`.
+    pub flags: u32,
+    /// Permission bits; only the low nine are kept.
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// NUL-terminated, or empty for an unnamed group.
+    pub name: [u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+}
+
+/// Who a group belongs to and how it is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryGroupIdentity {
+    /// NUL-terminated. Empty for an unnamed group, and after the group is
+    /// sealed: a sealed group's name is free for a new group.
+    pub name: [u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    pub flags: u32,
+    /// Whether the creator set quotas, so inspection can report "none".
+    pub process_quota: bool,
+    pub task_quota: bool,
+}
+
+impl MemoryGroupIdentity {
+    pub fn name(&self) -> &[u8] {
+        wasm_posix_shared::memgroup::name_bytes(&self.name).unwrap_or(&[])
+    }
+
+    /// The `MEMGROUP_RIGHT_*` bits a caller with these credentials is
+    /// granted, by the owner, group or other bits of the mode exactly as a
+    /// file open selects them. Effective uid 0 is granted every right.
+    pub fn rights_for(&self, euid: u32, egid: u32, supplementary: &[u32]) -> u32 {
+        if euid == 0 {
+            return wasm_posix_shared::memgroup::MEMGROUP_RIGHTS;
+        }
+        let shift = if euid == self.uid {
+            6
+        } else if egid == self.gid || supplementary.contains(&self.gid) {
+            3
+        } else {
+            0
+        };
+        (self.mode >> shift) & 7
+    }
+}
+
+/// The machine-wide budget and what is charged against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryGroupMachine {
+    pub configured: bool,
+    pub total_bytes: u64,
+    pub reserved_bytes: u64,
+    pub groups: u32,
+    pub maximum_groups: u32,
+}
+
+/// Who ends a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lifetime {
+    /// Created through the host's admission API. The host seals and removes
+    /// it explicitly.
+    Host,
+    /// Created by the kernel for a guest. It is sealed when its last member,
+    /// descriptor and exec reference are gone, and removed when its backing
+    /// owners are gone too.
+    Kernel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +212,8 @@ struct Task {
 struct Group {
     snapshot: MemoryGroupSnapshot,
     storage: Option<crate::IoBox<storage::Storage>>,
+    identity: MemoryGroupIdentity,
+    lifetime: Lifetime,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -169,6 +267,7 @@ pub struct MemoryGroups {
     maximum_groups: u32,
     reserved_pages: u32,
     configured: bool,
+    platform_flags: u32,
 }
 
 impl MemoryGroups {
@@ -216,6 +315,7 @@ impl MemoryGroups {
             maximum_groups: 0,
             reserved_pages: 0,
             configured: false,
+            platform_flags: 0,
         }
     }
 
@@ -238,7 +338,296 @@ impl MemoryGroups {
         Ok(())
     }
 
+    /// Configure once from the embedder's machine budget, in bytes, and the
+    /// adapter's platform facts. The total is rounded down to whole granules:
+    /// the machine never reserves more than it was given.
+    pub fn configure_machine(
+        &mut self,
+        total_bytes: u64,
+        maximum_groups: u32,
+        platform_flags: u32,
+    ) -> Result<(), Errno> {
+        if platform_flags & !PLATFORM_FLAGS != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let pages = u32::try_from(total_bytes / GRANULE_BYTES).map_err(|_| Errno::EINVAL)?;
+        self.configure(pages, maximum_groups)?;
+        self.platform_flags = platform_flags;
+        Ok(())
+    }
+
+    /// How many granules a new backing is constructed with.
+    pub fn initial_backing_pages(&self, group: MemoryGroupId) -> Result<u32, Errno> {
+        let maximum = self.snapshot(group)?.limits.maximum_pages;
+        Ok(if self.platform_flags & PLATFORM_PROVISION_AT_CONSTRUCTION != 0 { maximum } else { 1 })
+    }
+
+    pub fn machine(&self) -> MemoryGroupMachine {
+        MemoryGroupMachine {
+            configured: self.configured,
+            total_bytes: u64::from(self.maximum_reserved_pages) * GRANULE_BYTES,
+            reserved_bytes: u64::from(self.reserved_pages) * GRANULE_BYTES,
+            groups: self.groups.len() as u32,
+            maximum_groups: self.maximum_groups,
+        }
+    }
+
+    /// Create a group for a guest. The whole budget is reserved now, never
+    /// clamped: a request that does not fit fails with `ENOMEM`.
+    pub fn create_owned(&mut self, attributes: MemoryGroupAttributes) -> Result<MemoryGroupId, Errno> {
+        use wasm_posix_shared::memgroup;
+        if attributes.flags & !memgroup::MEMGROUP_FLAGS != 0 || attributes.mode & !0o777 != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let name = memgroup::name_bytes(&attributes.name).ok_or(Errno::EINVAL)?;
+        if !name.is_empty() && !memgroup::valid_name(name) {
+            return Err(Errno::EINVAL);
+        }
+        if attributes.name[name.len()..].iter().any(|&byte| byte != 0) {
+            return Err(Errno::EINVAL);
+        }
+        if attributes.memory_bytes == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let pages = attributes.memory_bytes.div_ceil(GRANULE_BYTES);
+        if pages < u64::from(MINIMUM_PAGES) || pages > u64::from(MAXIMUM_PAGES) {
+            return Err(Errno::EINVAL);
+        }
+        let maximum_tasks = match attributes.maximum_tasks { 0 => u32::MAX, tasks => tasks };
+        let maximum_processes = match attributes.maximum_processes { 0 => maximum_tasks, processes => processes };
+        if maximum_tasks < maximum_processes {
+            return Err(Errno::EINVAL);
+        }
+        if !name.is_empty() && self.find_by_name(name).is_some() {
+            return Err(Errno::EEXIST);
+        }
+        if attributes.flags & memgroup::MEMGROUP_GPU != 0 && self.gpu_group().is_some() {
+            return Err(Errno::EBUSY);
+        }
+        let identity = MemoryGroupIdentity {
+            name: attributes.name,
+            uid: attributes.uid,
+            gid: attributes.gid,
+            mode: attributes.mode,
+            flags: attributes.flags,
+            process_quota: attributes.maximum_processes != 0,
+            task_quota: attributes.maximum_tasks != 0,
+        };
+        self.create_group(
+            MemoryGroupLimits { maximum_pages: pages as u32, maximum_processes, maximum_tasks },
+            identity,
+            Lifetime::Kernel,
+        )
+    }
+
+    /// The live named group called `name`.
+    pub fn find_by_name(&self, name: &[u8]) -> Option<MemoryGroupId> {
+        if name.is_empty() {
+            return None;
+        }
+        self.groups
+            .iter()
+            .find_map(|(_, group)| (group.identity.name() == name).then_some(group.snapshot.id))
+    }
+
+    /// The group the machine's GPU device serves, while one holds the
+    /// attribute. A sealed group keeps it until it is removed: its members
+    /// may still be drawing.
+    pub fn gpu_group(&self) -> Option<MemoryGroupId> {
+        self.groups.iter().find_map(|(_, group)| {
+            (group.identity.flags & wasm_posix_shared::memgroup::MEMGROUP_GPU != 0)
+                .then_some(group.snapshot.id)
+        })
+    }
+
+    pub fn identity(&self, group: MemoryGroupId) -> Result<MemoryGroupIdentity, Errno> {
+        self.groups.get(&group.0).map(|g| g.identity).ok_or(Errno::ENOENT)
+    }
+
+    /// `MEMGROUP_STATE_*`.
+    pub fn state(&self, group: MemoryGroupId) -> Result<u32, Errno> {
+        use wasm_posix_shared::memgroup::*;
+        let snapshot = self.snapshot(group)?;
+        Ok(if snapshot.accepting {
+            MEMGROUP_STATE_OPEN
+        } else if snapshot.tasks != 0 || snapshot.images != 0 || hold::held(group.0) {
+            MEMGROUP_STATE_SEALED
+        } else {
+            MEMGROUP_STATE_DRAINING
+        })
+    }
+
+    /// A group's attributes and counts, as `STAT` and procfs report them.
+    /// `fd` and `rights` are left zero for the caller to fill. Without a
+    /// host the allocation is not read and is reported as zero.
+    pub fn stat(
+        &mut self,
+        group: MemoryGroupId,
+        host: Option<&mut dyn crate::process::HostIO>,
+    ) -> Result<wasm_posix_shared::memgroup::MemgroupStat, Errno> {
+        let snapshot = self.snapshot(group)?;
+        let identity = self.identity(group)?;
+        let state = self.state(group)?;
+        let allocated_pages = match host {
+            Some(host) => self.storage_allocated_pages(group, host)?,
+            None => 0,
+        };
+        Ok(wasm_posix_shared::memgroup::MemgroupStat {
+            fd: 0,
+            id: group.as_raw(),
+            state,
+            flags: identity.flags,
+            mode: identity.mode,
+            uid: identity.uid,
+            gid: identity.gid,
+            rights: 0,
+            memory_bytes: u64::from(snapshot.limits.maximum_pages) * GRANULE_BYTES,
+            allocated_bytes: u64::from(allocated_pages) * GRANULE_BYTES,
+            processes: snapshot.processes,
+            maximum_processes: if identity.process_quota { snapshot.limits.maximum_processes } else { 0 },
+            tasks: snapshot.tasks,
+            maximum_tasks: if identity.task_quota { snapshot.limits.maximum_tasks } else { 0 },
+            name: identity.name,
+        })
+    }
+
+    /// `/proc/kandelo/memgroups/machine`.
+    pub fn render_machine(&self) -> Result<crate::IoBuffer<u8>, Errno> {
+        let machine = self.machine();
+        let mut out = crate::IoBuffer::try_with_capacity(160)?;
+        out.try_write_fmt(format_args!(
+            "TotalBytes:\t{}\nReservedBytes:\t{}\nGroups:\t{}\nMaxGroups:\t{}\nDefaultBytes:\t{}\n",
+            machine.total_bytes,
+            machine.reserved_bytes,
+            machine.groups,
+            machine.maximum_groups,
+            wasm_posix_shared::memgroup::MEMGROUP_DEFAULT_MEMORY_BYTES,
+        ))?;
+        Ok(out)
+    }
+
+    /// `/proc/kandelo/memgroups/<id>/status`.
+    pub fn render_status(
+        &mut self,
+        group: MemoryGroupId,
+        host: Option<&mut dyn crate::process::HostIO>,
+    ) -> Result<crate::IoBuffer<u8>, Errno> {
+        use wasm_posix_shared::memgroup::*;
+        let stat = self.stat(group, host)?;
+        let snapshot = self.snapshot(group)?;
+        let name = core::str::from_utf8(name_bytes(&stat.name).unwrap_or(&[])).map_err(|_| Errno::EIO)?;
+        let state = match stat.state {
+            MEMGROUP_STATE_OPEN => "open",
+            MEMGROUP_STATE_SEALED => "sealed",
+            _ => "draining",
+        };
+        let mut out = crate::IoBuffer::try_with_capacity(384)?;
+        out.try_write_fmt(format_args!(
+            "Id:\t{}\nName:\t{}\nUid:\t{}\nGid:\t{}\nMode:\t{:04o}\nFlags:\t{}\nState:\t{}\n\
+             MemoryBytes:\t{}\nAllocatedBytes:\t{}\nProcesses:\t{}\nMaxProcesses:\t{}\n\
+             Tasks:\t{}\nMaxTasks:\t{}\nQuarantinedTasks:\t{}\nImages:\t{}\nBackingOwners:\t{}\n",
+            stat.id,
+            name,
+            stat.uid,
+            stat.gid,
+            stat.mode,
+            if stat.flags & MEMGROUP_GPU != 0 { "gpu" } else { "" },
+            state,
+            stat.memory_bytes,
+            stat.allocated_bytes,
+            stat.processes,
+            stat.maximum_processes,
+            stat.tasks,
+            stat.maximum_tasks,
+            snapshot.quarantined_tasks,
+            snapshot.images,
+            snapshot.backings,
+        ))?;
+        Ok(out)
+    }
+
+    /// The next live group after `after`, in id order. Enumeration without
+    /// allocating: procfs and shutdown walk the ledger with this.
+    pub fn next_group(&self, after: u32) -> Option<MemoryGroupId> {
+        self.groups
+            .iter()
+            .map(|(raw, _)| *raw)
+            .filter(|raw| *raw > after)
+            .min()
+            .map(MemoryGroupId)
+    }
+
+    /// A reference that keeps `group` alive while it has no members.
+    pub fn hold(&self, group: MemoryGroupId) -> Result<GroupHold, Errno> {
+        self.snapshot(group)?;
+        Ok(GroupHold::acquire(group))
+    }
+
+    /// Whether the host's admission API created this group. Such a group is
+    /// not subject to guest permissions or the kernel's lifetime rule.
+    pub fn host_owned(&self, group: MemoryGroupId) -> Result<bool, Errno> {
+        self.groups.get(&group.0).map(|g| g.lifetime == Lifetime::Host).ok_or(Errno::ENOENT)
+    }
+
+    /// Apply the lifetime rule to every kernel-created group. A group with no
+    /// member, descriptor or exec reference is sealed and gives up its name.
+    /// Once nothing owns its backing either, its storage is dropped, its
+    /// entry removed and its reservation returned.
+    pub fn settle_lifetimes(&mut self, host: &mut dyn crate::process::HostIO) {
+        let mut cursor = 0;
+        while let Some(id) = self.next_group(cursor) {
+            cursor = id.0;
+            let Some(group) = self.groups.get(&id.0) else { continue };
+            let snapshot = group.snapshot;
+            if group.lifetime != Lifetime::Kernel
+                || snapshot.tasks != 0
+                || snapshot.images != 0
+                || hold::held(id.0)
+            {
+                continue;
+            }
+            let has_storage = group.storage.is_some();
+            {
+                let group = self.groups.get_mut(&id.0).expect("enumerated group vanished");
+                group.snapshot.accepting = false;
+                group.identity.name = [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+            }
+            if has_storage {
+                // Shared objects that outlived their mappers keep the backing,
+                // and so the reservation: the group stays, draining.
+                let _ = self.sweep_storage_objects(id, host);
+                if self.drop_storage(id, host).is_err() {
+                    continue;
+                }
+            }
+            let _ = self.remove_empty(id);
+        }
+    }
+
+    /// Create a group through the host's admission API, with the host as its
+    /// owner. It has no name and no guest can open it.
     pub fn create(&mut self, limits: MemoryGroupLimits) -> Result<MemoryGroupId, Errno> {
+        self.create_group(
+            limits,
+            MemoryGroupIdentity {
+                name: [0; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES],
+                uid: 0,
+                gid: 0,
+                mode: 0,
+                flags: 0,
+                process_quota: true,
+                task_quota: true,
+            },
+            Lifetime::Host,
+        )
+    }
+
+    fn create_group(
+        &mut self,
+        limits: MemoryGroupLimits,
+        identity: MemoryGroupIdentity,
+        lifetime: Lifetime,
+    ) -> Result<MemoryGroupId, Errno> {
         if !self.configured {
             return Err(Errno::ENOTSUP);
         }
@@ -276,7 +665,7 @@ impl MemoryGroups {
             backings: 0,
             images: 0,
         };
-        let entry = slot.finish(raw, Group { snapshot, storage: None })?;
+        let entry = slot.finish(raw, Group { snapshot, storage: None, identity, lifetime })?;
         self.groups.publish_io(entry);
         self.reserved_pages = reserved;
         Ok(id)
@@ -353,6 +742,7 @@ impl MemoryGroups {
             .expect("owned group vanished")
             .snapshot
             .backings -= 1;
+        hold::request_settle();
         Ok(())
     }
 
@@ -491,6 +881,7 @@ impl MemoryGroups {
         if last_process_owner {
             snapshot.processes -= 1;
         }
+        hold::request_settle();
         Ok(())
     }
 
@@ -782,6 +1173,7 @@ impl MemoryGroups {
         if task.phase == Phase::Quarantined {
             snapshot.quarantined_tasks -= 1;
         }
+        hold::request_settle();
         Ok(())
     }
 }
@@ -1432,5 +1824,244 @@ mod tests {
         assert_eq!(groups.snapshot(id).unwrap().processes, 1);
         assert_eq!(groups.snapshot(id).unwrap().tasks, 2);
         assert_eq!(groups.prepare_process(id, 100, 0), Err(Errno::EBUSY));
+    }
+    fn attributes(name: &[u8], memory_bytes: u64) -> MemoryGroupAttributes {
+        let mut field = [0u8; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+        field[..name.len()].copy_from_slice(name);
+        MemoryGroupAttributes {
+            memory_bytes,
+            maximum_processes: 0,
+            maximum_tasks: 0,
+            flags: 0,
+            mode: 0o700,
+            uid: 1000,
+            gid: 100,
+            name: field,
+        }
+    }
+
+    fn machine_groups() -> MemoryGroups {
+        let mut groups = MemoryGroups::new();
+        groups.configure_machine(64 * GRANULE_BYTES, 3, 0).unwrap();
+        groups
+    }
+
+    #[test]
+    fn owned_group_budgets_are_bytes_rounded_up_to_the_granule() {
+        let mut groups = machine_groups();
+        assert_eq!(groups.machine(), MemoryGroupMachine {
+            configured: true, total_bytes: 64 * GRANULE_BYTES, reserved_bytes: 0, groups: 0, maximum_groups: 3,
+        });
+        assert_eq!(groups.create_owned(attributes(b"", 0)), Err(Errno::EINVAL));
+        // One granule is below the smallest backing; nothing rounds it up.
+        assert_eq!(groups.create_owned(attributes(b"", 1)), Err(Errno::EINVAL));
+        assert_eq!(groups.create_owned(attributes(b"", GRANULE_BYTES)), Err(Errno::EINVAL));
+        assert_eq!(
+            groups.create_owned(attributes(b"", (u64::from(MAXIMUM_PAGES) + 1) * GRANULE_BYTES)),
+            Err(Errno::EINVAL),
+        );
+        assert_eq!(groups.create_owned(attributes(b"", u64::MAX)), Err(Errno::EINVAL));
+        // More than the machine has is ENOMEM, never a clamp.
+        assert_eq!(groups.create_owned(attributes(b"", 65 * GRANULE_BYTES)), Err(Errno::ENOMEM));
+        assert_eq!(groups.machine().reserved_bytes, 0);
+
+        let hold_bytes = GRANULE_BYTES + 1;
+        let id = groups.create_owned(attributes(b"build", hold_bytes)).unwrap();
+        let snapshot = groups.snapshot(id).unwrap();
+        assert_eq!(snapshot.limits.maximum_pages, 2);
+        assert_eq!((snapshot.limits.maximum_processes, snapshot.limits.maximum_tasks), (u32::MAX, u32::MAX));
+        assert_eq!(groups.machine().reserved_bytes, 2 * GRANULE_BYTES);
+        let identity = groups.identity(id).unwrap();
+        assert_eq!(identity.name(), b"build");
+        assert_eq!((identity.uid, identity.gid, identity.mode), (1000, 100, 0o700));
+        assert!(!identity.process_quota && !identity.task_quota);
+        assert_eq!(groups.host_owned(id), Ok(false));
+    }
+
+    #[test]
+    fn owned_group_attributes_are_validated() {
+        let mut groups = machine_groups();
+        let size = 4 * GRANULE_BYTES;
+        for name in [&b"12"[..], b".x", b"-x", b"a b", b"a/b"] {
+            assert_eq!(groups.create_owned(attributes(name, size)), Err(Errno::EINVAL), "{name:?}");
+        }
+        let mut unterminated = attributes(b"", size);
+        unterminated.name = [b'a'; wasm_posix_shared::memgroup::MEMGROUP_NAME_BYTES];
+        assert_eq!(groups.create_owned(unterminated), Err(Errno::EINVAL));
+        let mut trailing = attributes(b"ok", size);
+        trailing.name[5] = b'z';
+        assert_eq!(groups.create_owned(trailing), Err(Errno::EINVAL));
+        let mut flags = attributes(b"", size);
+        flags.flags = 1 << 7;
+        assert_eq!(groups.create_owned(flags), Err(Errno::EINVAL));
+        let mut mode = attributes(b"", size);
+        mode.mode = 0o1700;
+        assert_eq!(groups.create_owned(mode), Err(Errno::EINVAL));
+        let mut quotas = attributes(b"", size);
+        quotas.maximum_processes = 4;
+        quotas.maximum_tasks = 3;
+        assert_eq!(groups.create_owned(quotas), Err(Errno::EINVAL));
+        assert_eq!(groups.machine().reserved_bytes, 0, "a refused create reserved memory");
+        quotas.maximum_tasks = 0;
+        let id = groups.create_owned(quotas).unwrap();
+        let identity = groups.identity(id).unwrap();
+        assert!(identity.process_quota && !identity.task_quota);
+        assert_eq!(groups.snapshot(id).unwrap().limits.maximum_processes, 4);
+        let mut tasks_only = attributes(b"", size);
+        tasks_only.maximum_tasks = 6;
+        let id = groups.create_owned(tasks_only).unwrap();
+        let limits = groups.snapshot(id).unwrap().limits;
+        assert_eq!((limits.maximum_processes, limits.maximum_tasks), (6, 6));
+    }
+
+    #[test]
+    fn group_names_are_unique_while_live_and_reusable_after_the_group_ends() {
+        use crate::process::test_host::NoopHost;
+        let mut groups = machine_groups();
+        let size = 4 * GRANULE_BYTES;
+        let first = groups.create_owned(attributes(b"desktop", size)).unwrap();
+        let first_hold = groups.hold(first).unwrap();
+        assert_eq!(groups.find_by_name(b"desktop"), Some(first));
+        assert_eq!(groups.find_by_name(b""), None);
+        assert_eq!(groups.create_owned(attributes(b"desktop", size)), Err(Errno::EEXIST));
+        let unnamed = groups.create_owned(attributes(b"", size)).unwrap();
+        let unnamed_hold = groups.hold(unnamed).unwrap();
+        let _ = groups.create_owned(attributes(b"", size)).unwrap();
+        // The machine admits three groups.
+        assert_eq!(groups.create_owned(attributes(b"more", size)), Err(Errno::ENOMEM));
+
+        // The third group was never held: the lifetime pass removes it.
+        groups.settle_lifetimes(&mut NoopHost);
+        assert_eq!(groups.machine().groups, 2);
+        assert_eq!(groups.machine().reserved_bytes, 2 * size);
+
+        drop(first_hold);
+        assert!(take_settle_request());
+        groups.settle_lifetimes(&mut NoopHost);
+        assert_eq!(groups.find_by_name(b"desktop"), None);
+        assert_eq!(groups.snapshot(first), Err(Errno::ENOENT));
+        assert_eq!(groups.machine().reserved_bytes, size);
+        let second = groups.create_owned(attributes(b"desktop", size)).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(groups.find_by_name(b"desktop"), Some(second));
+        drop(unnamed_hold);
+    }
+
+    #[test]
+    fn one_live_group_holds_the_gpu_attribute() {
+        use crate::process::test_host::NoopHost;
+        use wasm_posix_shared::memgroup::MEMGROUP_GPU;
+        let mut groups = machine_groups();
+        let mut gpu = attributes(b"display", 4 * GRANULE_BYTES);
+        gpu.flags = MEMGROUP_GPU;
+        let first = groups.create_owned(gpu).unwrap();
+        let hold = groups.hold(first).unwrap();
+        assert_eq!(groups.gpu_group(), Some(first));
+        let mut other = attributes(b"other", 4 * GRANULE_BYTES);
+        other.flags = MEMGROUP_GPU;
+        assert_eq!(groups.create_owned(other), Err(Errno::EBUSY));
+        other.flags = 0;
+        let plain = groups.create_owned(other).unwrap();
+        let _plain_hold = groups.hold(plain).unwrap();
+        assert_eq!(groups.gpu_group(), Some(first));
+        drop(hold);
+        groups.settle_lifetimes(&mut NoopHost);
+        assert_eq!(groups.gpu_group(), None);
+        other.flags = MEMGROUP_GPU;
+        other.name = attributes(b"display", 0).name;
+        assert!(groups.create_owned(other).is_ok());
+    }
+
+    #[test]
+    fn rights_follow_owner_group_and_other_mode_bits() {
+        use wasm_posix_shared::memgroup::*;
+        let mut groups = machine_groups();
+        let mut attrs = attributes(b"", 4 * GRANULE_BYTES);
+        attrs.mode = 0o750;
+        let id = groups.create_owned(attrs).unwrap();
+        let identity = groups.identity(id).unwrap();
+        assert_eq!(identity.rights_for(0, 0, &[]), MEMGROUP_RIGHTS);
+        assert_eq!(identity.rights_for(1000, 5, &[]), MEMGROUP_RIGHTS);
+        // The owner's bits apply to the owner even when the group bits grant more.
+        let mut owner_limited = identity;
+        owner_limited.mode = 0o070;
+        assert_eq!(owner_limited.rights_for(1000, 100, &[]), 0);
+        let group_rights = MEMGROUP_RIGHT_READ | MEMGROUP_RIGHT_JOIN;
+        assert_eq!(identity.rights_for(2000, 100, &[]), group_rights);
+        assert_eq!(identity.rights_for(2000, 7, &[3, 100]), group_rights);
+        assert_eq!(identity.rights_for(2000, 7, &[3]), 0);
+    }
+
+    #[test]
+    fn a_kernel_group_lives_while_it_has_a_member_or_a_holder() {
+        use crate::process::test_host::NoopHost;
+        let mut table = crate::process_table::ProcessTable::new();
+        table.memory_groups().configure_machine(64 * GRANULE_BYTES, 2, 0).unwrap();
+        let group = table.memory_groups().create_owned(attributes(b"g", 4 * GRANULE_BYTES)).unwrap();
+        let hold = table.memory_groups().hold(group).unwrap();
+        let pid = table.create_process().unwrap();
+        // A host cannot admit an image to a group its commit did not select.
+        assert_eq!(table.prepare_process_memory_group(group, pid), Err(Errno::EPERM));
+        table.note_exec_committed(pid, crate::memgroup::Backend::Grouped(group));
+        let main = table.prepare_process_memory_group(group, pid).unwrap();
+        assert!(table.get(pid).unwrap().committed_memory_group.is_none());
+        table.memory_groups().start(main).unwrap();
+        let _ = take_settle_request();
+
+        // The last descriptor closes while a member still runs.
+        drop(hold);
+        assert!(take_settle_request());
+        table.memory_groups().settle_lifetimes(&mut NoopHost);
+        let snapshot = table.memory_groups().snapshot(group).unwrap();
+        assert!(snapshot.accepting, "a running member keeps its group open");
+        assert_eq!(table.memory_groups().state(group), Ok(wasm_posix_shared::memgroup::MEMGROUP_STATE_OPEN));
+        assert_eq!(table.memory_groups().identity(group).unwrap().name(), b"g");
+
+        // A stop that cannot be proven keeps the group charged.
+        table.memory_groups().begin_retirement(main).unwrap();
+        table.memory_groups().quarantine(main).unwrap();
+        table.memory_groups().settle_lifetimes(&mut NoopHost);
+        assert!(table.memory_groups().snapshot(group).is_ok());
+        assert_eq!(table.memory_groups().machine().reserved_bytes, 4 * GRANULE_BYTES);
+
+        table.memory_groups().retire_quiescent(main).unwrap();
+        table.memory_groups().retire_image(pid, 0).unwrap();
+        assert!(take_settle_request());
+        table.memory_groups().settle_lifetimes(&mut NoopHost);
+        assert_eq!(table.memory_groups().snapshot(group), Err(Errno::ENOENT));
+        assert_eq!(table.memory_groups().machine().reserved_bytes, 0);
+        // A second pass finds nothing and returns nothing twice.
+        table.memory_groups().settle_lifetimes(&mut NoopHost);
+        assert_eq!(table.memory_groups().machine(), MemoryGroupMachine {
+            configured: true, total_bytes: 64 * GRANULE_BYTES, reserved_bytes: 0, groups: 0, maximum_groups: 2,
+        });
+    }
+
+    #[test]
+    fn a_host_created_group_is_not_ended_by_the_lifetime_rule() {
+        use crate::process::test_host::NoopHost;
+        let mut groups = MemoryGroups::new();
+        groups.configure(8192, 2).unwrap();
+        let group = groups.create(limits()).unwrap();
+        assert_eq!(groups.host_owned(group), Ok(true));
+        groups.settle_lifetimes(&mut NoopHost);
+        assert!(groups.snapshot(group).unwrap().accepting);
+        groups.seal(group).unwrap();
+        groups.settle_lifetimes(&mut NoopHost);
+        assert!(groups.snapshot(group).is_ok());
+        groups.remove_empty(group).unwrap();
+    }
+
+    #[test]
+    fn platform_facts_select_the_initial_backing_size() {
+        let mut lazy = MemoryGroups::new();
+        lazy.configure_machine(64 * GRANULE_BYTES, 1, 0).unwrap();
+        let group = lazy.create_owned(attributes(b"", 8 * GRANULE_BYTES)).unwrap();
+        assert_eq!(lazy.initial_backing_pages(group), Ok(1));
+        let mut provisioned = MemoryGroups::new();
+        assert_eq!(provisioned.configure_machine(64 * GRANULE_BYTES, 1, 1 << 9), Err(Errno::EINVAL));
+        provisioned.configure_machine(64 * GRANULE_BYTES, 1, PLATFORM_PROVISION_AT_CONSTRUCTION).unwrap();
+        let group = provisioned.create_owned(attributes(b"", 8 * GRANULE_BYTES)).unwrap();
+        assert_eq!(provisioned.initial_backing_pages(group), Ok(8));
     }
 }

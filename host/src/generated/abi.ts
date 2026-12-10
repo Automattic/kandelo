@@ -2436,6 +2436,22 @@ export const KGPU_RECORD_FIELDS = {
   completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
 } as const;
 
+/* Kernel request serving the kandelo.memgroup.v1 program extension
+* (kernel-host surface; see shared::extension_requests). */
+export const EXTENSION_REQUEST_MEMGROUP_V1 = 607 as const;
+
+/* The record size each memgroup.v1 op requires
+* (shared::memgroup::op_arg_size). The import answers -22 for any
+* other op or size before issuing the request, which bounds what the
+* host stages; the kernel re-checks. */
+export const MEMGROUP_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({
+  1: 64,
+  2: 48,
+  3: 8,
+  4: 96,
+  5: 8,
+});
+
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
 export const EXTENSION_REQUEST_STACK_FAULT_V1 = 603 as const;
@@ -2955,5 +2971,8 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   606: [
     { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
     { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
+  ],
+  607: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
 };
