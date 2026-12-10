@@ -1,12 +1,12 @@
 import { PreparedExecTargetError } from './exec-target';
 import { ERRNO } from './generated/abi';
 import { retryKernelEntryResult } from './kernel-entry-retry';
-import type { MemoryGroupLaunch } from './memory-group-launch';
+import type { MemoryGroupAttributes, MemoryGroupLaunch } from './memory-group-launch';
 
 /** The kernel calls a root launch needs. Both hosts' kernel workers supply
  * them; a test can substitute its own. */
 export interface MemoryGroupRootKernel {
-  launchCreateMemoryGroup(pid: number, attributes: Extract<MemoryGroupLaunch, { create: unknown }>['create']): number;
+  launchCreateMemoryGroup(pid: number, attributes: MemoryGroupAttributes, joinExisting: boolean): number;
   launchJoinMemoryGroup(pid: number, name: string): number;
   memoryGroupLaunchTarget(pid: number): { readonly group: number; readonly requested: boolean } | undefined;
 }
@@ -28,7 +28,7 @@ export async function relayMemoryGroupLaunch(
     throw new PreparedExecTargetError('Memory groups are not configured on this machine', ERRNO.EOPNOTSUPP);
   }
   const status = await retryKernelEntryResult(() => 'create' in launch
-    ? kernel.launchCreateMemoryGroup(pid, launch.create)
+    ? kernel.launchCreateMemoryGroup(pid, launch.create, launch.joinExisting === true)
     : kernel.launchJoinMemoryGroup(pid, launch.name));
   if (status < 0) {
     throw new PreparedExecTargetError(

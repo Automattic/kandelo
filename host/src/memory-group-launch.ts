@@ -2,6 +2,7 @@ import {
   MEMGROUP_CREATE_BYTES,
   MEMGROUP_CREATE_FIELDS,
   MEMGROUP_GPU,
+  MEMGROUP_JOIN_EXISTING,
   MEMGROUP_NAME_MAX,
 } from './generated/abi';
 
@@ -43,7 +44,10 @@ export interface MemoryGroupAttributes {
  * and is never read from image metadata or a URL.
  */
 export type MemoryGroupLaunch =
-  | { readonly create: MemoryGroupAttributes }
+  /** Create a group. With `joinExisting`, which needs `create.name`, join
+   * the live group of that name instead when there is one; the kernel makes
+   * that one decision, so several launches can each ask without a race. */
+  | { readonly create: MemoryGroupAttributes; readonly joinExisting?: boolean }
   | { readonly name: string };
 
 const u32 = (value: unknown): value is number =>
@@ -59,12 +63,13 @@ export function encodeMemoryGroupName(name: unknown): Uint8Array | null {
 
 /** The `MemgroupCreate` record for `attributes`, or null when a field cannot
  * be represented. The kernel validates every value. */
-export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes): Uint8Array | null {
+export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes, joinExisting = false): Uint8Array | null {
   const { memoryBytes, name, maximumProcesses = 0, maximumTasks = 0, gpu = false, mode = 0o700 } = attributes;
   if (typeof memoryBytes !== 'number' || !Number.isSafeInteger(memoryBytes) || memoryBytes <= 0
-      || !u32(maximumProcesses) || !u32(maximumTasks) || !u32(mode) || typeof gpu !== 'boolean') return null;
+      || !u32(maximumProcesses) || !u32(maximumTasks) || !u32(mode) || typeof gpu !== 'boolean'
+      || typeof joinExisting !== 'boolean') return null;
   const encodedName = name === undefined ? new Uint8Array(0) : encodeMemoryGroupName(name);
-  if (encodedName === null) return null;
+  if (encodedName === null || (joinExisting && name === undefined)) return null;
   const record = new Uint8Array(MEMGROUP_CREATE_BYTES);
   const view = new DataView(record.buffer);
   view.setBigUint64(MEMGROUP_CREATE_FIELDS.memoryBytes, BigInt(memoryBytes), true);
@@ -72,6 +77,7 @@ export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes): Uint
   view.setUint32(MEMGROUP_CREATE_FIELDS.maximumTasks, maximumTasks, true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.flags, gpu ? MEMGROUP_GPU : 0, true);
   view.setUint32(MEMGROUP_CREATE_FIELDS.mode, mode, true);
+  view.setUint32(MEMGROUP_CREATE_FIELDS.options, joinExisting ? MEMGROUP_JOIN_EXISTING : 0, true);
   record.set(encodedName, MEMGROUP_CREATE_FIELDS.name);
   return record;
 }
@@ -79,10 +85,11 @@ export function encodeMemoryGroupCreate(attributes: MemoryGroupAttributes): Uint
 /** Whether a structured-cloned value has the shape of a launch request. */
 export function isMemoryGroupLaunch(value: unknown): value is MemoryGroupLaunch {
   if (typeof value !== 'object' || value === null) return false;
-  const launch = value as { create?: unknown; name?: unknown };
+  const launch = value as { create?: unknown; name?: unknown; joinExisting?: unknown };
   if (launch.create !== undefined) {
     return launch.name === undefined && typeof launch.create === 'object' && launch.create !== null
-      && encodeMemoryGroupCreate(launch.create as MemoryGroupAttributes) !== null;
+      && (launch.joinExisting === undefined || typeof launch.joinExisting === 'boolean')
+      && encodeMemoryGroupCreate(launch.create as MemoryGroupAttributes, launch.joinExisting === true) !== null;
   }
-  return encodeMemoryGroupName(launch.name) !== null;
+  return launch.joinExisting === undefined && encodeMemoryGroupName(launch.name) !== null;
 }

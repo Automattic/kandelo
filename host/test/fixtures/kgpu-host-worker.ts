@@ -14,6 +14,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
+import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -146,9 +147,11 @@ async function execute() {
     onStdout: (pid, b) => stdout.set(pid, (stdout.get(pid) ?? '') + new TextDecoder().decode(b)),
     onStderr: (_pid, b) => { stderr += new TextDecoder().decode(b); },
   });
-  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 }, true,
+  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
     (pid, code) => exits.get(pid)?.(code), (_pid, error) => diagnostics.push(error.message));
-  const group = await session.initialPathGroup();
+  // The group the GPU serves, for every program a scenario starts.
+  const { group, join } = await fixtureMemoryGroup(kernel,
+    { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   const lines = (pid: number, prefix: string) => (stdout.get(pid) ?? '').split('\n')
@@ -167,12 +170,13 @@ async function execute() {
     if (args[0] === 'lose' || scenario === 'bo-crash') await retry(() => kernel.installHostStdinPipe(pid));
     let done = false;
     const exited = new Promise<number>(resolve => exits.set(pid, code => { done = true; resolve(code); }));
+    await join(pid);
     const launched = await kernel.launchInitialPath(pid, program, [program.slice(program.lastIndexOf('/') + 1), ...args], [],
       async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-        await session.launch(pid, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
+        await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
           kernel.takeCommittedExecSecureExec(pid), true);
         return 0;
-      } }), group);
+      } }));
     if (launched !== 0) throw Error('path commit ' + launched);
     return { pid, exited, done: () => done, out: () => stdout.get(pid) ?? '' };
   };
