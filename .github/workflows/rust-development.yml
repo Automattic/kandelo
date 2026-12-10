@@ -78,7 +78,7 @@ jobs:
               rust-docs mandoc-browser-bundle \
               > .context/rust-development-reports/partial-build.log 2>&1
             host_target=$(rustc -vV | sed -n "s/^host: //p")
-            for package in kandelo-rust-sdk rust-native-fixtures; do
+            for package in kandelo-rust-sdk rust-native-fixtures rust-crate-port-fixtures; do
               cargo run --release --locked --quiet -p xtask --target "$host_target" -- \
                 build-deps resolve "$package" --arch wasm32 \
                 > ".context/rust-development-reports/$package-build.log" 2>&1
@@ -95,9 +95,11 @@ jobs:
             set -euo pipefail
             sdk=$(cat .context/rust-development-reports/kandelo-rust-sdk-root.txt)
             native=$(cat .context/rust-development-reports/rust-native-fixtures-root.txt)
+            ports=$(cat .context/rust-development-reports/rust-crate-port-fixtures-root.txt)
             bash scripts/check-rust-development.sh node \
               "$sdk/kandelo-rust-sdk.zip" \
-              "$native/share/kandelo/rust-native-fixtures.zip"
+              "$native/share/kandelo/rust-native-fixtures.zip" \
+              "$ports/share/kandelo/rust-crate-port-fixtures.zip"
           '
 
       - name: Verify browser Rust development workflows
@@ -108,9 +110,11 @@ jobs:
             set -euo pipefail
             sdk=$(cat .context/rust-development-reports/kandelo-rust-sdk-root.txt)
             native=$(cat .context/rust-development-reports/rust-native-fixtures-root.txt)
+            ports=$(cat .context/rust-development-reports/rust-crate-port-fixtures-root.txt)
             bash scripts/check-rust-development.sh browser \
               "$sdk/kandelo-rust-sdk.zip" \
-              "$native/share/kandelo/rust-native-fixtures.zip"
+              "$native/share/kandelo/rust-native-fixtures.zip" \
+              "$ports/share/kandelo/rust-crate-port-fixtures.zip"
           '
 
       - name: Upload build and test evidence

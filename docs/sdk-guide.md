@@ -797,9 +797,10 @@ Overflowing the new stack then raises `SIGSEGV` like any other. libc's
 dispatcher ([fork-instrumentation.md](fork-instrumentation.md)) follow the
 same order. Upstream Rust
 `psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
-Kandelo port of each `psm` version a registry package locks, in
-`sdk/rust/crate-patches/`, and the shared Rust package helper applies it to
-every package (see [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
+Kandelo port of `psm` 0.1.21, 0.1.26 and 0.1.32 in `sdk/rust/crate-patches/`.
+Package builds, `wasm32posix-cargo` and the in-guest `cargo` apply it to
+every project that locks one of those versions (see
+[`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
 `ucontext` stays unsupported.
 
 POSIX does **not** mandate a default stack size — it is implementation-defined,

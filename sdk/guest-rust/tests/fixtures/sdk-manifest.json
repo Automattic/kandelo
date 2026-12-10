@@ -6,12 +6,13 @@
     "clippy-driver": "3a537a4b091630b12dfa4b84a7418acdd3e81bce1fbf31de139bbe2235de504e",
     "kandelo-rustc": "9606ff6a4e8f613e7971d7019eded79dec11e5eed62f2f7d40e8ab2c48e89a96",
     "kandelo-sdk": "1510ae1c4137edac0167bab37313cf99464840cf9eb50eece30369c00af9566d",
+    "rust-crate-ports": "a54cd9c27717129ad2f082ab663ecd18abb9cf625ea9836c2450807c91d9b871",
     "rust-std": "622cbbf503fd717dd2c8c2c8fbf00b26605e7ea691ee096d285558ece21052aa",
     "rustc": "d4871db7732371ba4b1fcbabeed05ec8dbb78fa6cff1344e42956a388b30dc67",
     "rustdoc": "cb0b3d2d22fff569fe69e5db09f351e0431b78e64ac431a5925932c3b778b6ed",
     "rustfmt": "2d554fbc468cf75ea44f919fdeadaf3f8bd0c7262cb3d3a5cf011ac73e9484d2",
     "wasm-fork-instrument": "144e8521665543bb155d10fab200f16cc4e834dcaf4efaa14e8f6fb0649fed9c"
   },
-  "identity": "b51410a03b334a4188b96480dc4ab4143d1fb99ac2e9e294e4dfc16d064c31d5",
+  "identity": "9b5358cc7bdd49954d615a77e569a317ca961ba56b1638cdd7312c671f2011b2",
   "schema": 1
 }
