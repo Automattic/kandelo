@@ -217,12 +217,12 @@ impl MountedFilesystem<'_> {
         index: u32,
         buf: &mut [u8],
         offset: i64,
-        root_entries: &[(&[u8], u8, u64)],
+        mount_entries: &[(&[u8], u8, u64)],
     ) -> Result<(usize, i64, bool), Errno> {
         match self {
             Self::Legacy(_) => Err(Errno::EBADF),
             Self::Standalone(mount, pins) => {
-                mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, root_entries)
+                mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, mount_entries)
             }
         }
     }

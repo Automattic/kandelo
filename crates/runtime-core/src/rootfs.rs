@@ -2481,6 +2481,23 @@ fn mkdir_ancestor_chain(path: &[u8], mode: u32, uid: u32, gid: u32) -> (usize, R
     (created, result)
 }
 
+pub(crate) fn has_foreign_mounts() -> bool {
+    FOREIGN_MOUNTS.with(|prefixes| !prefixes.is_empty())
+}
+
+/// Names of foreign mounts directly below a canonical directory.
+pub(crate) fn foreign_mount_children(directory: &[u8]) -> Vec<Vec<u8>> {
+    FOREIGN_MOUNTS.with(|prefixes| {
+        prefixes
+            .iter()
+            .filter_map(|prefix| {
+                let slash = prefix.iter().rposition(|&byte| byte == b'/')?;
+                (directory == &prefix[..slash.max(1)]).then(|| prefix[slash + 1..].to_vec())
+            })
+            .collect()
+    })
+}
+
 /// Whether `path` lies at or under a registered foreign mount prefix. The match
 /// respects path-component boundaries, so a foreign mount at `/var/lib/kandelo-tests/runner`
 /// matches `/var/lib/kandelo-tests/runner` and `/var/lib/kandelo-tests/runner/...` but not
@@ -6637,9 +6654,9 @@ pub(crate) fn directory_handle_path(handle: i64) -> Result<crate::ofd::OfdPath, 
     ROOTFS.with(|state| state.mounted_filesystem().directory_handle_path(index))
 }
 
-pub(crate) fn getdents_for_handle(handle: i64, buf: &mut [u8], offset: i64, root_entries: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
+pub(crate) fn getdents_for_handle(handle: i64, buf: &mut [u8], offset: i64, mount_entries: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
     let index = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, root_entries))
+    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, mount_entries))
 }
 
 pub(crate) fn owns_inode_description(handle: i64, directory: bool) -> bool {
@@ -12570,6 +12587,9 @@ mod tests {
         mkdir(b"/outer/held", 0o755, 0, 0).unwrap();
         let handle = open_directory_handle(&OfdPath::copy_from(b"/outer/held").unwrap()).unwrap();
         let id = fstat(handle).unwrap().st_ino;
+        let mut dirents = [0; 128];
+        let (written, _, _) = getdents_for_handle(handle, &mut dirents, 0, &[(b"mounted", 4, 91)]).unwrap();
+        assert!(dirents[..written].windows(8).any(|name| name == b"mounted\0"));
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(rename(b"/outer", b"/moved"), Err(Errno::ENOMEM));

@@ -2680,6 +2680,14 @@ pub fn inspect_namespace_directory(
                 entries.try_push(entry)?;
             }
         }
+        if crate::rootfs::claims_path(directory) {
+            // A foreign mount can be attached where the image has no entry.
+            for (name, stat) in foreign_mount_directory_entries(proc, host, directory) {
+                if !entries.iter().any(|(entry_name, _, _)| entry_name.as_slice() == name) {
+                    entries.try_push((crate::IoBuffer::copy_from(&name)?, stat, None))?;
+                }
+            }
+        }
         // Images need not contain the kernel's virtual mount directories.
         // Use the guest root listing's mount names and real namespace metadata.
         if directory.as_slice() == b"/" {
@@ -2708,6 +2716,21 @@ pub fn inspect_namespace_directory(
         }
         Err(error) => Err(error),
     }
+}
+
+fn foreign_mount_directory_entries(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    directory: &[u8],
+) -> Vec<(Vec<u8>, WasmStat)> {
+    crate::rootfs::foreign_mount_children(directory)
+        .into_iter()
+        .filter_map(|name| {
+            let path = directory_entry_path(directory, &name);
+            let stat = namespace_lstat_raw(proc, host, &path).ok()?;
+            (stat.st_mode & S_IFMT == S_IFDIR).then_some((name, stat))
+        })
+        .collect()
 }
 
 /// Copy metadata without opening devices or allocating inspection descriptors.
@@ -10165,18 +10188,28 @@ pub fn sys_getdents64(
             .get(ofd_idx)
             .ok_or(Errno::EBADF)?;
         let entry_offset = ofd.dir_entry_offset;
-        // The `/` image tree has no `/dev` or `/proc` — those are synthetic
-        // kernel mounts. Inject them into the root listing exactly as the
-        // host-served path does (ROOT_VIRTUAL_DIRENTS), so `ls /` matches.
-        let root_virtuals: Vec<(&[u8], u8, u64)> = if path.as_slice() == b"/" {
-            ROOT_VIRTUAL_DIRENTS.iter().map(|&n| (n, 4u8, 2u64)).collect()
+        // The parent directory can be in the image even when a mount owns
+        // the child name and its metadata. The rootfs iterator deduplicates
+        // these entries against any mount points already named in the image.
+        // A pinned KIFS directory can be renamed or unlinked while it is
+        // open. Use its current namespace path for mount lookup, if any.
+        let foreign = if crate::rootfs::has_foreign_mounts() {
+            directory_description_path(ofd)
+                .ok()
+                .map(|directory| foreign_mount_directory_entries(proc, host, &directory))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
+        let mut mount_points: Vec<(&[u8], u8, u64)> = Vec::new();
+        if path == b"/" {
+            mount_points.extend(ROOT_VIRTUAL_DIRENTS.iter().map(|&name| (name, 4, 2)));
+        }
+        mount_points.extend(foreign.iter().map(|(name, stat)| (name.as_slice(), 4, stat.st_ino)));
         let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
-            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &root_virtuals)?
+            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points)?
         } else {
-            crate::rootfs::getdents64(&path, buf, entry_offset, &root_virtuals)?
+            crate::rootfs::getdents64(&path, buf, entry_offset, &mount_points)?
         };
         if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
             ofd.dir_entry_offset = new_offset;
@@ -23413,6 +23446,37 @@ pub(crate) mod tests {
     impl Drop for TmpfsEnableGuard {
         fn drop(&mut self) {
             crate::tmpfs::set_enabled(self.0);
+        }
+    }
+
+    #[test]
+    fn rootfs_directory_lists_reachable_foreign_mounts() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        crate::rootfs::insert_base_dir(b"/share", 0o755, 0, 0, 2).unwrap();
+        crate::rootfs::insert_base_dir(b"/share/existing", 0o755, 0, 0, 3).unwrap();
+        crate::rootfs::set_foreign_prefixes(b"/share/mounted\0/share/existing\0/unrelated");
+        let mut host = MockHostIO::new();
+        let mut proc = Process::new(100);
+        for path in [b"/share/mounted".as_slice(), b"/share/existing", b"/unrelated"] {
+            host.set_file_with_owner(path, 12, 34, S_IFDIR | 0o755, b"");
+        }
+        let mounted = sys_lstat(&mut proc, &mut host, b"/share/mounted").unwrap();
+        let fd = sys_open(&mut proc, &mut host, b"/share", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        let mut buf = [0u8; 512];
+        let len = sys_getdents64(&mut proc, &mut host, fd, &mut buf).unwrap();
+        let records = parse_linux_dirents64(&buf, len);
+        assert!(records.iter().any(|(ino, _, name)| name == b"mounted" && *ino == mounted.st_ino));
+        assert_eq!(records.iter().filter(|(_, _, name)| name == b"existing").count(), 1);
+        assert!(!records.iter().any(|(_, _, name)| name == b"unrelated"));
+        sys_close(&mut proc, &mut host, fd).unwrap();
+
+        let inspected = inspect_namespace_directory(&proc, &mut host, b"/share").unwrap();
+        assert_eq!(inspected.len(), 2);
+        for (name, stat, _) in inspected {
+            assert!(name.as_slice() == b"mounted" || name.as_slice() == b"existing");
+            assert_eq!((stat.st_uid, stat.st_gid), (12, 34));
         }
     }
 

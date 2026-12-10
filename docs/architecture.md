@@ -5326,7 +5326,9 @@ shadowed by another mount are rejected, and guest changes are never written
 back to the source. The kernel learns each host mount's prefix
 (`kernel_rootfs_set_foreign_prefixes`) so the rootfs does not claim it, and a
 directory handle for its root (`kernel_rootfs_set_foreign_mount_roots`) to
-walk from.
+walk from. When a foreign mount supplies a child of a rootfs directory, guest
+directory reads and host namespace inspection expose its name even if the
+image has no entry at that mount point.
 
 ### rootfs image as the source of truth
 
