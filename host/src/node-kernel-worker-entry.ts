@@ -1,3 +1,4 @@
+import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
@@ -1615,7 +1616,7 @@ async function handleSpawn(msg: SpawnMessage) {
     const startProgram = async (
       programBytes: ArrayBuffer,
       programModule: WebAssembly.Module,
-      argv: string[],
+      argv: ProcessMetadataEntry[],
       committedSecureExec?: boolean,
     ): Promise<number> => {
       if (groupedSession?.accepts(programModule)) {
@@ -1670,7 +1671,7 @@ async function handleSpawn(msg: SpawnMessage) {
       // bytes is a handle onto those bytes, never a kernel copy.
       if (committedSecureExec === undefined) {
         const attached = await retryKernelEntryResult(() => kernelWorker.attachProgram(
-          pid, { bytes: new Uint8Array(programBytes), name: argv[0] || "program" },
+          pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" },
         ));
         if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
       }
@@ -2863,8 +2864,8 @@ async function handleExec(
         if (
           (
             process.env.KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE === "once"
-            || envp.includes(
-              "KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once",
+            || envp.some(value =>
+              processMetadataText(value) === "KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once"
             )
           )
           && !injectedExecWorkerConstructionFailure
@@ -3107,7 +3108,7 @@ async function handlePosixSpawn(
   parentPid: number,
   childPid: number,
   program: ResolvedSpawnProgram,
-  envp: string[],
+  envp: ProcessMetadataEntry[],
 ): Promise<number> {
   const secureExec = kernelWorker.takeCommittedExecSecureExec(childPid);
   // The shared launcher invokes this callback only after Rust committed the

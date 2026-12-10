@@ -1,3 +1,4 @@
+import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
@@ -1994,8 +1995,8 @@ interface PreparedSharedMappingInheritance {
 interface RegisterProcessOptions {
   /** An admitted host-supplied root module without a kernel exec target. */
   directProgramModule?: WebAssembly.Module;
-  argv?: string[];
-  env?: string[];
+  argv?: ProcessMetadataEntry[];
+  env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
   /** Width of the exec caller's argv/envp pointer arrays for ARG_MAX accounting. */
   metadataPtrWidth?: 4 | 8;
@@ -2187,7 +2188,7 @@ export interface GroupedForkLaunchRequest {
 export interface ResolvedSpawnProgram {
   programBytes: ArrayBuffer;
   programModule: WebAssembly.Module;
-  argv: string[];
+  argv: ProcessMetadataEntry[];
 }
 
 const threadChannelAttachmentBrand: unique symbol = Symbol(
@@ -2559,7 +2560,7 @@ export interface CentralizedKernelCallbacks {
     parentPid: number,
     childPid: number,
     program: ResolvedSpawnProgram,
-    envp: string[],
+    envp: ProcessMetadataEntry[],
   ) => Promise<number>;
 
   /**
@@ -10463,10 +10464,10 @@ export class CentralizedKernelWorker {
     // cannot replace argv/env or layout fields halfway through registration.
     const argv = options?.argv === undefined
       ? undefined
-      : [...options.argv];
+      : options.argv.map(copyProcessMetadataEntry);
     const env = options?.env === undefined
       ? undefined
-      : [...options.env];
+      : options.env.map(copyProcessMetadataEntry);
     if ((argv === undefined) !== (env === undefined)) {
       // WHY: Rust publishes argv and environment as one pair. Preserving an
       // omitted old vector would make the host's ARG_MAX proof incomplete.
@@ -10831,8 +10832,8 @@ export class CentralizedKernelWorker {
    * image instead of failing while the replacement worker is being installed.
    */
   validateExecMetadata(
-    argv: readonly string[],
-    env: readonly string[],
+    argv: readonly ProcessMetadataEntry[],
+    env: readonly ProcessMetadataEntry[],
     ptrWidth: 4 | 8 = 4,
   ): number {
     if (
@@ -10841,14 +10842,13 @@ export class CentralizedKernelWorker {
     ) {
       return -E2BIG;
     }
-    const encoder = new TextEncoder();
     // Account for the null pointer terminating each vector even when it is
     // explicitly empty. The independently checked generated count ceilings
     // are the startup representation contract; pointer/string bytes remain a
     // separate ARG_MAX contract.
     let totalBytes = 2 * ptrWidth;
     for (const value of [...argv, ...env]) {
-      const encodedLength = encoder.encode(value).byteLength;
+      const encodedLength = processMetadataBytes(value).byteLength;
       if (encodedLength > PROCESS_METADATA_ENTRY_MAX_BYTES) return -E2BIG;
       totalBytes += ptrWidth + encodedLength + 1;
       if (!Number.isSafeInteger(totalBytes) || totalBytes > POSIX_ARG_MAX_BYTES) {
@@ -10860,8 +10860,8 @@ export class CentralizedKernelWorker {
 
   #replaceProcessMetadataWithinKernelEntry(
     pid: number,
-    argv: readonly string[],
-    environment: readonly string[],
+    argv: readonly ProcessMetadataEntry[],
+    environment: readonly ProcessMetadataEntry[],
     entry: KernelWorkerEntryContext,
   ): Error | null {
     const exports = this.#kernelInstanceForEntry(entry).exports;
@@ -10906,7 +10906,6 @@ export class CentralizedKernelWorker {
       );
     }
 
-    const encoder = new TextEncoder();
     let committed = false;
     let cancelAllowed = true;
     let operationError: Error | null = null;
@@ -10917,7 +10916,7 @@ export class CentralizedKernelWorker {
       ] as const;
       for (const [kind, values] of vectors) {
         for (const value of values) {
-          const encoded = encoder.encode(value);
+          const encoded = processMetadataBytes(value);
           if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
             operationError = new Error(
               `Process metadata entry exceeds bounded scratch transport: errno ${E2BIG}`,
@@ -25163,7 +25162,7 @@ export class CentralizedKernelWorker {
     }
     const childPid = result >>> 0;
     let path: string;
-    let metadata: { argv: string[]; envp: string[] };
+    let metadata: { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] };
     try {
       const start = this.checkedProcessRange(channel, pathPtr, pathLen, "spawn path").pointer;
       path = new TextDecoder()
@@ -25200,10 +25199,9 @@ export class CentralizedKernelWorker {
   #readProcessMetadataWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
-  ): { argv: string[]; envp: string[] } {
+  ): { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] } {
     const region = this.#requireMainScratchRegion();
-    const decoder = new TextDecoder();
-    const vectors: [string[], string[]] = [[], []];
+    const vectors: [Uint8Array[], Uint8Array[]] = [[], []];
     for (const kind of [PROCESS_METADATA_KIND_ARGV, PROCESS_METADATA_KIND_ENVIRONMENT]) {
       for (let index = 0; ; index++) {
         const result = region.withLease((lease) => {
@@ -25219,7 +25217,7 @@ export class CentralizedKernelWorker {
               region.capacity,
               "kernel_process_metadata_read",
             );
-            vectors[kind].push(decoder.decode(lease.copyOut(0, bytes)));
+            vectors[kind].push(lease.copyOut(0, bytes));
           }
           return length;
         });
@@ -25449,8 +25447,8 @@ export class CentralizedKernelWorker {
     childPid: number,
     pidOutPtr: number,
     authorityPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     entry: KernelWorkerEntryContext,
   ): void {
 
@@ -25688,14 +25686,14 @@ export class CentralizedKernelWorker {
    * ceiling is the maximum the startup representation can hold; it remains
    * separate from the aggregate ARG_MAX byte budget, which includes pointers.
    */
-  private readStringArrayFromProcess(
+  private readMetadataVectorFromProcess(
     mem: CapturedProcessRead,
     arrayPtr: number,
     ptrWidth: 4 | 8 = 4,
     maxCount: number = PROCESS_STARTUP_MAX_ARGV_COUNT,
-  ): { values: string[] } | { errno: number } {
+  ): { values: Uint8Array[] } | { errno: number } {
     if (arrayPtr === 0) return { values: [] };
-    const values: string[] = [];
+    const values: Uint8Array[] = [];
     // Reserve the list's terminating null pointer up front. Every non-null
     // entry consumes at least ptrWidth + one NUL byte, so this byte budget also
     // provides a finite loop bound for arrays containing empty strings.
@@ -25748,8 +25746,7 @@ export class CentralizedKernelWorker {
       }
 
       try {
-        // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; owned bytes preserve TextDecoder compatibility.
-        values.push(new TextDecoder().decode(mem.readBytes(strPtr, byteLength)));
+        values.push(mem.readBytes(strPtr, byteLength));
       } catch { return { errno: EFAULT }; }
     }
     return { errno: E2BIG };
@@ -25797,8 +25794,8 @@ export class CentralizedKernelWorker {
   async launchInitialPath(
     pid: number,
     path: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     callback: ExecLaunchCallback,
     initialGroup?: number,
     requestedBackend?: ExecutionBackend,
@@ -25833,8 +25830,8 @@ export class CentralizedKernelWorker {
     childPid: number,
     authorityPath: string,
     diagnosticPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
   ): Promise<number> {
     const callback = this.callbacks.onSpawn;
     if (!callback) return -ENOSYS;
@@ -25893,8 +25890,8 @@ export class CentralizedKernelWorker {
     authorityPath: string,
     flags: number,
     diagnosticPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     caller: ChannelInfo,
     expectedRequest: FrozenChannelRequest | undefined,
   ): Promise<number> {
@@ -25985,13 +25982,13 @@ export class CentralizedKernelWorker {
     }
     const authorityPath = pathResult.value;
     let path = authorityPath;
-    const argvResult = this.readStringArrayFromProcess(
+    const argvResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[1],
       pw,
       PROCESS_STARTUP_MAX_ARGV_COUNT,
     );
-    const envResult = this.readStringArrayFromProcess(
+    const envResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[2],
       pw,
@@ -26235,13 +26232,13 @@ export class CentralizedKernelWorker {
       return;
     }
     const pathStr = pathResult.value;
-    const argvResult = this.readStringArrayFromProcess(
+    const argvResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[2],
       pw,
       PROCESS_STARTUP_MAX_ARGV_COUNT,
     );
-    const envResult = this.readStringArrayFromProcess(
+    const envResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[3],
       pw,

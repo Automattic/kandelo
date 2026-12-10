@@ -1,3 +1,4 @@
+import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { ProcessImportFailures } from "./process-import-failure";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
@@ -476,8 +477,8 @@ interface EncodedStartupMetadata {
 }
 
 function encodeStartupMetadata(
-  argv: readonly string[],
-  env: readonly string[],
+  argv: readonly ProcessMetadataEntry[],
+  env: readonly ProcessMetadataEntry[],
   ptrWidth: 4 | 8,
 ): EncodedStartupMetadata {
   if (argv.length > PROCESS_STARTUP_MAX_ARGV_COUNT) {
@@ -491,17 +492,19 @@ function encodeStartupMetadata(
     );
   }
 
-  const encoder = new TextEncoder();
   // The two terminating null pointers count even for empty vectors.
   let representedBytes = 2 * ptrWidth;
   const encodeVector = (
-    values: readonly string[],
+    values: readonly ProcessMetadataEntry[],
     label: string,
   ): readonly Uint8Array[] => values.map((value, index) => {
-    if (typeof value !== "string") {
-      throw new TypeError(`${label}[${index}] must be a string`);
+    if (typeof value !== "string" && !(value instanceof Uint8Array)) {
+      throw new TypeError(`${label}[${index}] must be text or a byte array`);
     }
-    const encoded = encoder.encode(value);
+    const encoded = processMetadataBytes(value);
+    if (encoded.includes(0)) {
+      throw new TypeError(`${label}[${index}] contains a NUL byte`);
+    }
     if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
       throw new RangeError(
         `${label}[${index}] exceeds the per-entry startup transfer limit: ` +
@@ -518,7 +521,7 @@ function encodeStartupMetadata(
           `errno ${STARTUP_E2BIG}`,
       );
     }
-    return encoded;
+    return typeof value === "string" ? encoded : encoded.slice();
   });
 
   // WHY: startup imports can be queried twice (size, then exact copy). Encode
@@ -534,8 +537,8 @@ function buildKernelImports(
   memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
-  argv: string[] | undefined,
-  envVars: string[] | undefined,
+  argv: ProcessMetadataEntry[] | undefined,
+  envVars: ProcessMetadataEntry[] | undefined,
   secureExec: boolean,
   onKernelExit?: (status: number) => void,
   groupedWait32?: GroupedWorkerWait32,
@@ -732,8 +735,8 @@ export function buildKernelImportsForTest(
   memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
-  argv: string[] = [],
-  env: string[] = [],
+  argv: ProcessMetadataEntry[] = [],
+  env: ProcessMetadataEntry[] = [],
   secureExec: boolean = false,
   groupedWait32?: GroupedWorkerWait32,
 ): Record<string, WebAssembly.ExportValue> {

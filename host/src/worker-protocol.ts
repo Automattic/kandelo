@@ -1,3 +1,4 @@
+import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
@@ -68,9 +69,9 @@ export interface CentralizedWorkerInitMessage {
    */
   forkHostImports?: ForkHostImportWorkerInit;
   /** Optional env vars to set up in the program */
-  env?: string[];
+  env?: ProcessMetadataEntry[];
   /** Optional argv */
-  argv?: string[];
+  argv?: ProcessMetadataEntry[];
   /** Optional cwd */
   cwd?: string;
   /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
