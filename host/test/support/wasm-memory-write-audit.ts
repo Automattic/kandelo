@@ -191,7 +191,13 @@ const WASM_INSTANCE_CONSTRUCTOR = 1 << 1;
 const WASM_INSTANTIATE_FUNCTION = 1 << 2;
 const WASM_AUTHORITY_NAMESPACE = 1 << 3;
 const WASM_GLOBAL_OBJECT = 1 << 4;
-const TYPE_PROPERTIES = new WeakMap<ts.Type, readonly ts.Symbol[]>();
+interface TypeProperty {
+  readonly name: string;
+  readonly key: ts.Symbol | undefined;
+  readonly hidden: boolean;
+}
+
+const TYPE_PROPERTIES = new WeakMap<ts.Type, readonly TypeProperty[]>();
 const INTRINSIC_ARRAY_METHODS = new WeakMap<ts.CallExpression, string | null>();
 const ARRAY_ELEMENT_RETURNING_METHODS = new Set([
   "at",
@@ -2234,36 +2240,34 @@ function hydrateTypeProperties(
   const type = checker.getTypeAtLocation(expression);
   let properties = TYPE_PROPERTIES.get(type);
   if (!properties) {
-    properties = checker.getPropertiesOfType(type);
+    const classified: TypeProperty[] = [];
+    for (const property of checker.getPropertiesOfType(type)) {
+      const hardPrivate = property.declarations?.some(declaration => {
+        const name = (declaration as ts.NamedDeclaration).name;
+        return Boolean(name && ts.isPrivateIdentifier(name));
+      });
+      if (hardPrivate) continue;
+      const hidden = Boolean(property.declarations?.some(declaration =>
+        ts.canHaveModifiers(declaration) && ts.getModifiers(declaration)?.some(modifier =>
+          modifier.kind === ts.SyntaxKind.PrivateKeyword ||
+          modifier.kind === ts.SyntaxKind.ProtectedKeyword
+        )
+      ));
+      classified.push({ name: property.name, key: canonicalSymbol(checker, property), hidden });
+    }
+    properties = classified;
     TYPE_PROPERTIES.set(type, properties);
   }
   for (const property of properties) {
-    const hardPrivate = property.declarations?.some((declaration) => {
-      const name = (declaration as ts.NamedDeclaration).name;
-      return Boolean(name && ts.isPrivateIdentifier(name));
-    });
-    if (hardPrivate) continue;
-    const hidden = Boolean(
-      property.declarations?.some(
-        (declaration) =>
-          ts.canHaveModifiers(declaration) &&
-          ts
-            .getModifiers(declaration)
-            ?.some(
-              (modifier) =>
-                modifier.kind === ts.SyntaxKind.PrivateKeyword ||
-                modifier.kind === ts.SyntaxKind.ProtectedKeyword,
-            ),
-      ),
-    );
-    const propertyValue = cloneState(
-      stateFor(states, canonicalSymbol(checker, property)),
-    );
+    // The checker metadata is immutable. A property's state can acquire
+    // capabilities between propagation passes, so read it on every visit.
+    const state = stateFor(states, property.key);
+    if (state === EMPTY_STATE) continue;
+    const propertyValue = cloneState(state);
     if (!hasCapability(propertyValue)) continue;
-    // WHY: private/protected TypeScript slots must remain selectable through
-    // explicit diagnostic casts, but must not make the whole owning wrapper a
-    // raw-memory escape. Object spread promotes these ordinary runtime fields.
-    const target = hidden ? result.hiddenProperties : result.properties;
+    // TypeScript private and protected fields remain selectable through
+    // explicit diagnostic casts. Only object spread promotes these fields.
+    const target = property.hidden ? result.hiddenProperties : result.properties;
     const existing = target.get(property.name);
     if (existing) unionState(existing, propertyValue);
     else target.set(property.name, propertyValue);
