@@ -720,14 +720,18 @@ fn build_clang_args_internal(
             // archive member (including an entire language runtime).
             let caller_limits_exports = filtered.iter().any(|arg| {
                 arg.strip_prefix("-Wl,").is_some_and(|options| {
-                    options.split(',').any(|option| option == "--no-export-dynamic")
+                    options
+                        .split(',')
+                        .any(|option| option == "--no-export-dynamic")
                 })
-            }) || filtered.windows(2).any(|pair| {
-                pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic"
-            });
-            args.extend(shared_link_flags().into_iter().filter(|flag| {
-                !caller_limits_exports || flag != "-Wl,--export-all"
-            }));
+            }) || filtered
+                .windows(2)
+                .any(|pair| pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic");
+            args.extend(
+                shared_link_flags()
+                    .into_iter()
+                    .filter(|flag| !caller_limits_exports || flag != "-Wl,--export-all"),
+            );
         } else {
             let Some(lld_major) = toolchain.lld_major else {
                 return Err("wasm-ld version is unresolved; call prepare_executable_linker() before building \
@@ -1242,6 +1246,16 @@ pub fn run_compiler_driver(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
 ) -> Result<i32> {
+    run_compiler_link(compiler, args, linking, abi_contract, false)
+}
+
+fn run_compiler_link(
+    compiler: &str,
+    args: &[String],
+    linking: bool,
+    abi_contract: Option<&[u8; 32]>,
+    spill_roots: bool,
+) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
         return run_compiler_passthrough(compiler, args);
     }
@@ -1325,6 +1339,16 @@ pub fn run_compiler_driver(
         if !failures.is_empty() {
             return Err(failures.join("; "));
         }
+        if let Some(prepared) =
+            prepare_dynamic_link(module, &facts, spill_roots).map_err(|error| {
+                let _ = std::fs::remove_file(&output);
+                error
+            })?
+        {
+            write_output(&output, &prepared)?;
+            stamp_abi_contract(&output, abi_contract)?;
+            return Ok(0);
+        }
         if is_fork_capable(module)? || has_local_continuations(module)? {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
@@ -1350,6 +1374,70 @@ pub fn run_compiler_driver(
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
+}
+
+/// Prepare guest-built plugins and their hosts at link time. The cross SDK
+/// leaves fork preparation to the package installer as usual.
+fn prepare_dynamic_link(
+    module: &[u8],
+    facts: &wasm_artifact::ArtifactFacts,
+    spill_roots: bool,
+) -> Result<Option<Vec<u8>>> {
+    if spill_roots && !facts.is_relocatable {
+        return Err("-fkandelo-conservative-roots requires a shared module link".into());
+    }
+    let spilled = spill_roots
+        .then(|| wasm_local_root_spill::spill(module, &Default::default()))
+        .transpose()
+        .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
+
+    #[cfg(target_os = "kandelo")]
+    {
+        use fork_instrument::{Options, SideModules, artifact_io::MemfdSpoolStorage, native};
+        use wasm_posix_program_abi::program_extensions::loader_v1;
+
+        if facts.is_relocatable {
+            // Add any missing guard imports before the fork pass records
+            // indices for the shared module.
+            let input = spilled.as_deref().unwrap_or(module);
+            let guarded = stack_check::guard_stack_pointer(input, true)?;
+            let prepared = native::instrument_side_module_with_storage(
+                guarded.as_deref().unwrap_or(input),
+                Default::default(),
+                &MemfdSpoolStorage,
+            )
+            .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
+            return Ok(Some(prepared.bytes.bytes().to_vec()));
+        }
+        if facts.function_import_entries.iter().any(|entry| {
+            entry.module == loader_v1::MODULE && entry.name == loader_v1::IMPORT
+        }) {
+            // Instrument even a non-forking plugin host so it can own a
+            // prepared plugin's activation. A forking host has to account
+            // for plugin entries it cannot know about while linking.
+            let options = Options {
+                side_modules: if facts.imports_kernel_fork {
+                    SideModules::AssumeAllEntriesForkReturning
+                } else {
+                    SideModules::TracedEntries
+                },
+                facts: false,
+                ..Default::default()
+            };
+            let prepared = native::instrument(module, &options, Default::default())
+                .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
+            let bytes = prepared.bytes.bytes();
+            return Ok(Some(
+                stack_check::guard_stack_pointer(bytes, false)?.unwrap_or_else(|| bytes.to_vec()),
+            ));
+        }
+    }
+
+    if let Some(spilled) = spilled {
+        let guarded = stack_check::guard_stack_pointer(&spilled, true)?;
+        return Ok(Some(guarded.unwrap_or(spilled)));
+    }
+    Ok(None)
 }
 
 /// Reject a `__stack_pointer` that would leave the thread's stack window
@@ -1474,6 +1562,14 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         Ok(read_llvm_response_file(path, &directory))
     })?;
     let user_args = expanded.as_slice();
+    let spill_roots = user_args
+        .iter()
+        .any(|arg| arg == "-fkandelo-conservative-roots");
+    let user_args: Vec<String> = expanded
+        .into_iter()
+        .filter(|arg| arg != "-fkandelo-conservative-roots")
+        .collect();
+    let user_args = user_args.as_slice();
     let mut toolchain = crate::toolchain::resolve_toolchain(arch)?;
     if user_args == ["--print-kandelo-sdk"] {
         return print_sdk_identity(&toolchain);
@@ -1514,7 +1610,13 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
     let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
-    let result = run_compiler_driver(&compiler, &args, linking, abi_contract.as_ref());
+    let result = run_compiler_link(
+        &compiler,
+        &args,
+        linking,
+        abi_contract.as_ref(),
+        spill_roots,
+    );
     drop(glue);
     result
 }

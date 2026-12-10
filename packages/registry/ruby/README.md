@@ -18,6 +18,21 @@ with it inside a Kandelo machine (`scripts/guest-build.sh`), so the
 instruction sequences are the target's own and `ruby` starts as it does
 natively, with RubyGems loaded.
 
+## Native gems
+
+Ruby ships its common and Kandelo target headers. With the Kandelo C/C++ SDK
+and make installed, RubyGems can compile C extensions at install time.
+Ruby's installed build configuration selects the SDK's conservative root
+spilling option so values held by extension code stay visible to Ruby's GC.
+
+```sh
+gem install prism -v 1.9.0
+ruby -e 'require "prism"; p Prism.parse("1+1").success?'
+```
+
+Extensions must use APIs exported by this interpreter and libraries available
+in the guest. Runtime extension loading uses ordinary Wasm process memory.
+
 ## OpenSSL
 
 `require "openssl"` loads the Ruby OpenSSL library from the runtime archive

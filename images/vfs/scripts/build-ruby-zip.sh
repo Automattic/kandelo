@@ -48,6 +48,7 @@ echo "==> Staging ruby.zip tree..."
 mkdir -p "$STAGING/bin" "$STAGING/lib"
 # stdlib tree (lib/ruby/4.0.0/...)
 cp -R "$EXTRACT/usr/lib/ruby" "$STAGING/lib/ruby"
+cp -R "$EXTRACT/usr/include" "$STAGING/include"
 # command suite from the runtime bin/, EXCEPT the interpreter itself
 # (we use the instrumented ruby.wasm output for bin/ruby).
 for f in "$EXTRACT/usr/bin/"*; do
